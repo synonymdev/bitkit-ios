@@ -870,7 +870,8 @@ class LightningService: NodeLifecycleService {
             do {
                 try await connectPeer(peer: peer)
             } catch {
-                try await connectPeer(peer: peer)
+                // connectPeer logs a second failure; the other peers are still tried
+                try? await connectPeer(peer: peer)
             }
         }
     }

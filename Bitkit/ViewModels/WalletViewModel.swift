@@ -277,9 +277,14 @@ class WalletViewModel: ObservableObject {
 
     /// Follows Blocktank nodes that moved, as the node only dials the address it saved for them.
     private func connectMovedPeers() async {
+        var listed: [ILspNode]?
         do {
-            guard let info = try await CoreService.shared.blocktank.info(refresh: true) else { return }
-            try await lightningService.connectMovedPeers(lspNodes: info.nodes)
+            listed = try await coreService.blocktank.info(refresh: true)?.nodes
+        } catch {
+            Logger.warn("Failed to fetch Blocktank nodes: \(error)", context: "WalletViewModel")
+        }
+        do {
+            try await lightningService.connectMovedPeers(lspNodes: listed ?? Env.blocktankFallbackNodes)
         } catch {
             Logger.warn("Failed to connect moved Blocktank peers: \(error)", context: "WalletViewModel")
         }

@@ -118,7 +118,7 @@ final class LightningServiceConfigTests: XCTestCase {
         let nodeId = channel.counterpartyNodeId
 
         let moved = LightningService.movedPeers(
-            peers: [peer(nodeId), peer("noChannel")],
+            peers: [peer(nodeId), peer("noChannel"), peer("notStored", isPersisted: false)],
             channels: [channel],
             lspNodes: [lspNode(nodeId, "127.0.0.1:9735"), lspNode("noChannel", "10.0.0.2:9735")]
         )
