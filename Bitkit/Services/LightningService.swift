@@ -785,8 +785,11 @@ class LightningService: NodeLifecycleService {
         let isStopped = await (try? ServiceQueue.background(.ldk) { [self] in
             setupLock.withLock { startTriedNode === current } && !current.status().isRunning
         }) ?? false
-        guard isStopped, isConfigured(current), restartLock.withLock({ pendingRestarts == 0 }) else { return nil }
-        return current
+        // A stop or restart can begin during the await, so the mark is read again.
+        let isStillStopped = isStopped && restartLock.withLock {
+            pendingRestarts == 0 && setupLock.withLock { configuredNode?.node === current && startTriedNode === current }
+        }
+        return isStillStopped ? current : nil
     }
 
     /// Releases a node that stopped itself, so the next setup builds a new one.

@@ -58,7 +58,7 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
     }
 
     func discardStoppedNode() async {
-        guard hasNode, !isRunning else { return }
+        guard hasNode, !isRunning, !isStoppedByApp else { return }
         record("discard")
         hasNode = false
     }
