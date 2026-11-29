@@ -664,6 +664,9 @@ struct AppScene: View {
             .onChange(of: wallet.walletExists) { _, newValue in handleWalletExistsChange(newValue) }
             .onChange(of: wallet.nodeLifecycleState) { _, newValue in handleNodeLifecycleChange(newValue) }
             .onChange(of: scenePhase, initial: true) { _, newValue in handleScenePhaseChange(newValue) }
+            .onChange(of: pushManager.authorizationStatus) { previous, status in
+                handleNotificationAuthorizationChange(from: previous, to: status)
+            }
             .onChange(of: network.isConnected) { _, isConnected in handleNetworkChange(isConnected) }
             .onChange(of: wipeCoordinator.gate) { previous, gate in handleWipeGateChange(from: previous, to: gate) }
             .onOpenURL { url in app.retainDeepLink(url, whileLocked: isLockedForDeepLinks) }
@@ -1564,6 +1567,20 @@ struct AppScene: View {
                     }
                 }
             }
+        }
+    }
+
+    /// Observed here because `MainNavView` is not mounted behind the PIN screen and would miss a change made there.
+    /// The first status after launch is a baseline rather than a change, so it does not undo an in-app opt-out.
+    private func handleNotificationAuthorizationChange(from previous: UNAuthorizationStatus?, to status: UNAuthorizationStatus?) {
+        guard let previous, let status, previous != status else { return }
+        if status == .authorized {
+            settings.enableNotifications = true
+            pushManager.requestPermission()
+        } else {
+            // Wakes unregister from the registration task, which tries again after a failure.
+            settings.enableNotifications = false
+            pushManager.unregister()
         }
     }
 

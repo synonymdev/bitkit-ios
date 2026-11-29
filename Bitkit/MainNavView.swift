@@ -385,17 +385,6 @@ struct MainNavView: View {
                 guard newPhase == .active else { return }
                 handleClipboardIfEnabled()
             }
-            .onChange(of: notificationManager.authorizationStatus ?? .notDetermined) { _, newStatus in
-                // Handle notification permission changes
-                if newStatus == .authorized {
-                    settings.enableNotifications = true
-                    notificationManager.requestPermission()
-                } else {
-                    // Wakes unregister from the registration task in `AppScene`, which tries again after a failure.
-                    settings.enableNotifications = false
-                    notificationManager.unregister()
-                }
-            }
             .onChange(of: settings.enableNotifications) { _, newValue in
                 Task {
                     await paykitPaymentRequestManager.synchronizeSubscriptionNotifications(enabled: newValue)
