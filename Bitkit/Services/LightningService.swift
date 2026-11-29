@@ -3093,8 +3093,8 @@ extension LightningService {
                     Logger.error(error, context: "node.eventHandled()")
                     // A node that panicked refuses the event, which stays first in the queue and would come back at once,
                     // so leave it for the next node. A running node whose write failed has removed it, and an equal
-                    // event may follow.
-                    if node.nextEvent() == event, !node.status().isRunning {
+                    // event may follow, as may one while this loop runs before the node's start returns.
+                    if node.nextEvent() == event, self.setupLock.withLock({ self.startTriedNode === node }), !node.status().isRunning {
                         Logger.warn("Event loop stopping: node refused a handled event", context: "LightningService")
                         break
                     }
