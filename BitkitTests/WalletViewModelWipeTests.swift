@@ -305,6 +305,8 @@ final class WalletViewModelWipeTests: XCTestCase {
     }
 
     func testAStartReplacesANodeThatStoppedItself() async throws {
+        // A started wallet goes on to refresh its cached state in the host app's preferences.
+        snapshotAppDefaultsDomain()
         let node = FakeNodeLifecycle()
         node.hasNode = true
         let wallet = makeWallet(node)
