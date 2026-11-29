@@ -842,6 +842,39 @@ class LightningService: NodeLifecycleService {
         return peers.filter { $0.isPersisted && !busyPeerIds.contains($0.nodeId) }.map(\.nodeId)
     }
 
+    /// Returns the Blocktank nodes that are stored channel peers saved under another address.
+    static func movedPeers(peers: [PeerDetails], channels: [ChannelDetails], lspNodes: [ILspNode]) -> [LnPeer] {
+        let channelPeerIds = Set(channels.map(\.counterpartyNodeId))
+        return lspNodes.compactMap { lspNode in
+            guard channelPeerIds.contains(lspNode.pubkey),
+                  let stored = peers.first(where: { $0.isPersisted && $0.nodeId == lspNode.pubkey }),
+                  // Listed as "host:port" or "nodeId@host:port"
+                  let address = lspNode.connectionStrings.first?.split(separator: "@").last,
+                  stored.address != String(address)
+            else { return nil }
+            return try? LnPeer(connection: "\(lspNode.pubkey)@\(address)")
+        }
+    }
+
+    /// Connects channel peers that Blocktank lists at another address, which replaces the stored one.
+    func connectMovedPeers(lspNodes: [ILspNode]) async throws {
+        guard let node else {
+            throw AppError(serviceError: .nodeNotSetup)
+        }
+
+        let moved = try await ServiceQueue.background(.ldk) {
+            Self.movedPeers(peers: node.listPeers(), channels: node.listChannels(), lspNodes: lspNodes)
+        }
+        for peer in moved {
+            // The first try can join a dial of the old address already in flight, and fail with it.
+            do {
+                try await connectPeer(peer: peer)
+            } catch {
+                try await connectPeer(peer: peer)
+            }
+        }
+    }
+
     func connectPeer(peer: LnPeer, persist: Bool = true) async throws {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)

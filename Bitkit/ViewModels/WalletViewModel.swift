@@ -262,6 +262,9 @@ class WalletViewModel: ObservableObject {
             }
         }
 
+        // Detached, so an unreachable Blocktank never delays the start
+        Task { await connectMovedPeers() }
+
         Task { @MainActor in
             try? await refreshBip21(syncPublicPaykit: false)
         }
@@ -269,6 +272,16 @@ class WalletViewModel: ObservableObject {
         // Always sync on start but don't need to wait for this
         Task { @MainActor in
             try? await sync()
+        }
+    }
+
+    /// Follows Blocktank nodes that moved, as the node only dials the address it saved for them.
+    private func connectMovedPeers() async {
+        do {
+            guard let info = try await CoreService.shared.blocktank.info(refresh: true) else { return }
+            try await lightningService.connectMovedPeers(lspNodes: info.nodes)
+        } catch {
+            Logger.warn("Failed to connect moved Blocktank peers: \(error)", context: "WalletViewModel")
         }
     }
 

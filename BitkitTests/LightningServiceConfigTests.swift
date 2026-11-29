@@ -1,4 +1,5 @@
 @testable import Bitkit
+import BitkitCore
 import LDKNode
 import XCTest
 
@@ -99,6 +100,34 @@ final class LightningServiceConfigTests: XCTestCase {
         let idle = LightningService.idlePeerIds(peers: [peer("idle")], channels: [], lightningBalances: [], pendingSweeps: sweeps)
 
         XCTAssertTrue(idle.isEmpty)
+    }
+
+    func testAChannelPeerListedAtAnotherAddressHasMoved() {
+        let channel = ChannelDetails.mock()
+        let nodeId = channel.counterpartyNodeId
+
+        let moved = LightningService.movedPeers(
+            peers: [peer(nodeId)], channels: [channel], lspNodes: [lspNode(nodeId, "10.0.0.2:9735")]
+        )
+
+        XCTAssertEqual(moved, [LnPeer(nodeId: nodeId, host: "10.0.0.2", port: 9735)])
+    }
+
+    func testPeersWithoutAChannelOrAtTheListedAddressHaveNotMoved() {
+        let channel = ChannelDetails.mock()
+        let nodeId = channel.counterpartyNodeId
+
+        let moved = LightningService.movedPeers(
+            peers: [peer(nodeId), peer("noChannel")],
+            channels: [channel],
+            lspNodes: [lspNode(nodeId, "127.0.0.1:9735"), lspNode("noChannel", "10.0.0.2:9735")]
+        )
+
+        XCTAssertTrue(moved.isEmpty)
+    }
+
+    private func lspNode(_ pubkey: String, _ address: String) -> ILspNode {
+        ILspNode(alias: "", pubkey: pubkey, connectionStrings: ["\(pubkey)@\(address)"], readonly: nil)
     }
 
     private func peer(_ nodeId: String, isPersisted: Bool = true) -> PeerDetails {
