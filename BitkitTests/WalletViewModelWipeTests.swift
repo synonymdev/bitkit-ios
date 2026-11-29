@@ -52,6 +52,12 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
         isRunning
     }
 
+    func discardStoppedNode() async {
+        guard hasNode, !isRunning else { return }
+        record("discard")
+        hasNode = false
+    }
+
     func wipeStorage(walletIndex _: Int) async throws {
         guard !hasNode else { throw Bitkit.AppError(serviceError: .nodeStillRunning) }
         record("wipeStorage")
@@ -291,5 +297,42 @@ final class WalletViewModelWipeTests: XCTestCase {
         await assertThrowsAsync { try await wallet.stopLightningNode() }
 
         XCTAssertEqual(wallet.nodeLifecycleState, .stopped)
+    }
+
+    func testAStartReplacesANodeThatStoppedItself() async throws {
+        let node = FakeNodeLifecycle()
+        node.hasNode = true
+        let wallet = makeWallet(node)
+        wallet.nodeLifecycleState = .running
+
+        try await wallet.start()
+
+        XCTAssertEqual(node.events, ["discard", "setup", "start"])
+        XCTAssertEqual(wallet.nodeLifecycleState, .running)
+    }
+
+    func testOnlyANodeThatStoppedItselfIsMarkedStopped() async {
+        let node = FakeNodeLifecycle()
+        node.hasNode = true
+        node.isRunning = true
+        let wallet = makeWallet(node)
+        wallet.nodeLifecycleState = .running
+
+        let markedWhileRunning = await wallet.markNodeStoppedIfItStoppedItself()
+        node.isRunning = false
+        let markedAfterStopping = await wallet.markNodeStoppedIfItStoppedItself()
+
+        XCTAssertFalse(markedWhileRunning)
+        XCTAssertTrue(markedAfterStopping)
+        XCTAssertEqual(wallet.nodeLifecycleState, .stopped)
+
+        node.hasNode = false
+        let markedWithoutANode = await wallet.markNodeStoppedIfItStoppedItself()
+        node.hasNode = true
+        wallet.nodeLifecycleState = .starting
+        let markedWhileStarting = await wallet.markNodeStoppedIfItStoppedItself()
+
+        XCTAssertFalse(markedWithoutANode)
+        XCTAssertFalse(markedWhileStarting)
     }
 }

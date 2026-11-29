@@ -117,6 +117,7 @@ protocol NodeLifecycleService: AnyObject {
     func start(onEvent: ((Event) -> Void)?) async throws
     func stop(clearEventCallback: Bool) async throws
     func isNodeRunning() async -> Bool
+    func discardStoppedNode() async
     func wipeStorage(walletIndex: Int) async throws
 }
 
@@ -130,6 +131,9 @@ class LightningService: NodeLifecycleService {
             }
         }
     }
+
+    /// The node a start was last tried on, which a node that is only built is not.
+    private weak var startTriedNode: Node?
 
     private var node: Node? {
         setupLock.withLock { configuredNode?.node }
@@ -623,7 +627,8 @@ class LightningService: NodeLifecycleService {
 
         Logger.debug("Starting node...")
         do {
-            try await ServiceQueue.background(.ldk) {
+            try await ServiceQueue.background(.ldk) { [self] in
+                defer { setupLock.withLock { startTriedNode = node } }
                 try node.start()
             }
         } catch {
@@ -748,6 +753,19 @@ class LightningService: NodeLifecycleService {
     func isNodeRunning() async -> Bool {
         guard let node else { return false }
         return await (try? ServiceQueue.background(.ldk) { node.status().isRunning }) ?? false
+    }
+
+    /// Releases a node that a start was tried on and is not running, so the next setup builds a new one. ldk-node stops a
+    /// node after a panic, and that node refuses to start again.
+    func discardStoppedNode() async {
+        guard let current = node, setupLock.withLock({ startTriedNode === current }), await !isNodeRunning() else { return }
+        // Stops only the node checked above, never one a restart configured since.
+        do {
+            try await stopNode(only: current)
+        } catch {
+            Logger.debug("Failed to stop a node that was not running: \(error)")
+            await releaseAfterFailedStop(of: current)
+        }
     }
 
     func wipeStorage(walletIndex: Int) async throws {
@@ -3037,6 +3055,12 @@ extension LightningService {
                     try node.eventHandled()
                 } catch {
                     Logger.error(error, context: "node.eventHandled()")
+                    // A refused event stays first in the queue and would come back at once. A node that panicked
+                    // refuses, so leave the event for the next node.
+                    if node.nextEvent() == event {
+                        Logger.warn("Event loop stopping: node refused a handled event", context: "LightningService")
+                        break
+                    }
                 }
 
                 if case .channelReady = event {
