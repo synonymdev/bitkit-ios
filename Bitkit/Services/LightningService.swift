@@ -902,8 +902,9 @@ class LightningService: NodeLifecycleService {
         Logger.debug("Reconnecting to \(peers.count) peers", context: "LightningService")
         for peer in peers {
             do {
+                // A stored peer keeps its stored address: this snapshot may predate a moved peer's repair.
                 try await ServiceQueue.background(.ldk) {
-                    try node.connect(nodeId: peer.nodeId, address: peer.address, persist: true)
+                    try node.connect(nodeId: peer.nodeId, address: peer.address, persist: !peer.isPersisted)
                 }
                 Logger.info("Reconnected to peer: \(peer.nodeId)@\(peer.address)", context: "LightningService")
             } catch {
