@@ -9,6 +9,7 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
     private var _events: [String] = []
     var hasNode = false
     var isRunning = false
+    var isStoppedByApp = false
     var startError: Error?
     var stopError: Error?
     var stopReleasesNode = true
@@ -53,7 +54,7 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
     }
 
     func hasStoppedNode() async -> Bool {
-        hasNode && !isRunning
+        hasNode && !isRunning && !isStoppedByApp
     }
 
     func discardStoppedNode() async {
@@ -324,9 +325,13 @@ final class WalletViewModelWipeTests: XCTestCase {
 
         let markedWhileRunning = await wallet.markNodeStoppedIfItStoppedItself()
         node.isRunning = false
+        node.isStoppedByApp = true
+        let markedWhileTheAppStopsIt = await wallet.markNodeStoppedIfItStoppedItself()
+        node.isStoppedByApp = false
         let markedAfterStopping = await wallet.markNodeStoppedIfItStoppedItself()
 
         XCTAssertFalse(markedWhileRunning)
+        XCTAssertFalse(markedWhileTheAppStopsIt)
         XCTAssertTrue(markedAfterStopping)
         XCTAssertEqual(wallet.nodeLifecycleState, .stopped)
 

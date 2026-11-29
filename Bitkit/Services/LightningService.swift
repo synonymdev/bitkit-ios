@@ -171,6 +171,8 @@ class LightningService: NodeLifecycleService {
     private var lastRestart: Task<Void, Error>?
     /// Counts the stops callers asked for, so a recovery start can tell that one came in after it began.
     private var requestedStops = 0
+    /// Restarts asked for and not finished, which replace the node themselves.
+    private var pendingRestarts = 0
     /// Starts while a stopped node's VSS writes keep the store busy; each build waits up to 60 s for them.
     static let busyStoreStartAttempts = 5
 
@@ -468,8 +470,10 @@ class LightningService: NodeLifecycleService {
                 try await self.restartNode(electrumServerUrl: electrumServerUrl, rgsServerUrl: rgsServerUrl, stopsBefore: stopsBefore)
             }
             lastRestart = restart
+            pendingRestarts += 1
             return restart
         }
+        defer { restartLock.withLock { pendingRestarts -= 1 } }
         try await restart.value
     }
 
@@ -711,20 +715,22 @@ class LightningService: NodeLifecycleService {
 
         Logger.debug("Stopping node...")
         await beforeNodeStop?()
-        // A node the app stops is not one that stopped itself, also while its event loop is still ending.
-        setupLock.withLock {
-            if startTriedNode === node {
-                startTriedNode = nil
-            }
-        }
         // A node whose native stop fails stays configured and keeps the lightning lock; a restart releases it after its loop ends.
-        do {
-            try await ServiceQueue.background(.ldk) {
-                try Self.stopReleasingFinishedNode(node.stop)
+        try await ServiceQueue.background(.ldk) { [self] in
+            // A node the app stops is not one that stopped itself. Unmarked on the queue, after a start still running there.
+            let wasStartTried = setupLock.withLock {
+                guard startTriedNode === node else { return false }
+                startTriedNode = nil
+                return true
             }
-        } catch {
-            setupLock.withLock { startTriedNode = node }
-            throw error
+            do {
+                try Self.stopReleasingFinishedNode(node.stop)
+            } catch {
+                if wasStartTried {
+                    setupLock.withLock { startTriedNode = node }
+                }
+                throw error
+            }
         }
         // An event the loop took is handled, and its removal from the queue persisted, before the node is cleared and a next node
         // can load that queue.
@@ -770,20 +776,28 @@ class LightningService: NodeLifecycleService {
     /// Whether a node a start was tried on is not running without the app stopping it. ldk-node stops a node after a panic,
     /// and that node refuses to start again.
     func hasStoppedNode() async -> Bool {
-        guard let current = node, setupLock.withLock({ startTriedNode === current }), await !isNodeRunning() else { return false }
-        // A stop or restart can begin during the await.
-        return setupLock.withLock { configuredNode?.node === current && startTriedNode === current }
+        await stoppedNode() != nil
+    }
+
+    private func stoppedNode() async -> Node? {
+        guard let current = node else { return nil }
+        // Read on the queue, so no start or stop runs between the mark and the status.
+        let isStopped = await (try? ServiceQueue.background(.ldk) { [self] in
+            setupLock.withLock { startTriedNode === current } && !current.status().isRunning
+        }) ?? false
+        guard isStopped, isConfigured(current), restartLock.withLock({ pendingRestarts == 0 }) else { return nil }
+        return current
     }
 
     /// Releases a node that stopped itself, so the next setup builds a new one.
     func discardStoppedNode() async {
-        guard let current = node, await hasStoppedNode() else { return }
+        guard let stopped = await stoppedNode() else { return }
         // Stops only the node checked above, never one a restart configured since.
         do {
-            try await stopNode(only: current)
+            try await stopNode(only: stopped)
         } catch {
             Logger.debug("Failed to stop a node that was not running: \(error)")
-            await releaseAfterFailedStop(of: current)
+            await releaseAfterFailedStop(of: stopped)
         }
     }
 
