@@ -1559,9 +1559,9 @@ class WalletViewModel: ObservableObject {
     }
 
     private func hasStoppedNodeWhileUp() async -> Bool {
-        guard nodeLifecycle.hasNode, await !nodeLifecycle.isNodeRunning() else { return false }
+        guard await nodeLifecycle.hasStoppedNode() else { return false }
         // Read after the await, which a start or stop can overtake.
-        return nodeLifecycle.hasNode && (nodeLifecycleState == .running || nodeLifecycleState == .stopped)
+        return nodeLifecycleState == .running || nodeLifecycleState == .stopped
     }
 
     /// Sync node status, ID and lifecycle state

@@ -117,6 +117,7 @@ protocol NodeLifecycleService: AnyObject {
     func start(onEvent: ((Event) -> Void)?) async throws
     func stop(clearEventCallback: Bool) async throws
     func isNodeRunning() async -> Bool
+    func hasStoppedNode() async -> Bool
     func discardStoppedNode() async
     func wipeStorage(walletIndex: Int) async throws
 }
@@ -710,9 +711,20 @@ class LightningService: NodeLifecycleService {
 
         Logger.debug("Stopping node...")
         await beforeNodeStop?()
+        // A node the app stops is not one that stopped itself, also while its event loop is still ending.
+        setupLock.withLock {
+            if startTriedNode === node {
+                startTriedNode = nil
+            }
+        }
         // A node whose native stop fails stays configured and keeps the lightning lock; a restart releases it after its loop ends.
-        try await ServiceQueue.background(.ldk) {
-            try Self.stopReleasingFinishedNode(node.stop)
+        do {
+            try await ServiceQueue.background(.ldk) {
+                try Self.stopReleasingFinishedNode(node.stop)
+            }
+        } catch {
+            setupLock.withLock { startTriedNode = node }
+            throw error
         }
         // An event the loop took is handled, and its removal from the queue persisted, before the node is cleared and a next node
         // can load that queue.
@@ -755,10 +767,17 @@ class LightningService: NodeLifecycleService {
         return await (try? ServiceQueue.background(.ldk) { node.status().isRunning }) ?? false
     }
 
-    /// Releases a node that a start was tried on and is not running, so the next setup builds a new one. ldk-node stops a
-    /// node after a panic, and that node refuses to start again.
+    /// Whether a node a start was tried on is not running without the app stopping it. ldk-node stops a node after a panic,
+    /// and that node refuses to start again.
+    func hasStoppedNode() async -> Bool {
+        guard let current = node, setupLock.withLock({ startTriedNode === current }), await !isNodeRunning() else { return false }
+        // A stop or restart can begin during the await.
+        return setupLock.withLock { configuredNode?.node === current && startTriedNode === current }
+    }
+
+    /// Releases a node that stopped itself, so the next setup builds a new one.
     func discardStoppedNode() async {
-        guard let current = node, setupLock.withLock({ startTriedNode === current }), await !isNodeRunning() else { return }
+        guard let current = node, await hasStoppedNode() else { return }
         // Stops only the node checked above, never one a restart configured since.
         do {
             try await stopNode(only: current)
