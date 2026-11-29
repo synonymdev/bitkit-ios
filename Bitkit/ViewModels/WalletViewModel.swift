@@ -284,7 +284,8 @@ class WalletViewModel: ObservableObject {
             Logger.warn("Failed to fetch Blocktank nodes: \(error)", context: "WalletViewModel")
         }
         do {
-            try await lightningService.connectMovedPeers(lspNodes: listed ?? Env.blocktankFallbackNodes)
+            let lspNodes = listed.flatMap { $0.isEmpty ? nil : $0 } ?? Env.blocktankFallbackNodes
+            try await lightningService.connectMovedPeers(lspNodes: lspNodes)
         } catch {
             Logger.warn("Failed to connect moved Blocktank peers: \(error)", context: "WalletViewModel")
         }
