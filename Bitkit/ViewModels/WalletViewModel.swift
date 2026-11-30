@@ -3,9 +3,6 @@ import Combine
 import LDKNode
 import SwiftUI
 
-/// The swap updates stream did not stop within `WalletViewModel.swapUpdatesWipeStopTimeout`.
-struct SwapUpdatesStopTimeoutError: Error {}
-
 @MainActor
 class WalletViewModel: ObservableObject {
     let usdtWallet: UsdtWalletManager
@@ -93,8 +90,6 @@ class WalletViewModel: ObservableObject {
         PaykitFeatureFlags.isUIAvailable && isPaykitUIEnabled
     }
 
-    private let swapUpdatesStream: SwapUpdatesStreaming
-    private let swapUpdatesWipeStopTimeout: Duration
     private let nodeLifecycleWipeTimeout: Duration
     private let lightningService: LightningService
     private let nodeLifecycle: NodeLifecycleService
@@ -132,14 +127,10 @@ class WalletViewModel: ObservableObject {
         onchainAttemptService: OnchainSendAttemptService = .shared,
         pubkyProfile: PubkyProfileManager? = nil,
         usdtWallet: UsdtWalletManager? = nil,
-        swapUpdatesStream: SwapUpdatesStreaming = BoltzService.shared,
-        swapUpdatesWipeStopTimeout: Duration = WalletViewModel.swapUpdatesWipeStopTimeout,
         nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout
     ) {
         self.nodeLifecycleWipeTimeout = nodeLifecycleWipeTimeout
         self.usdtWallet = usdtWallet ?? UsdtWalletManager()
-        self.swapUpdatesStream = swapUpdatesStream
-        self.swapUpdatesWipeStopTimeout = swapUpdatesWipeStopTimeout
         self.lightningService = lightningService
         self.nodeLifecycle = nodeLifecycle ?? lightningService
         self.coreService = coreService
@@ -520,11 +511,8 @@ class WalletViewModel: ObservableObject {
     func stopForWipe() async throws {
         closeStartAdmissionForWipe()
         try await withNodeLifecycleLockForWipe {
-            // With or without a node, as a swap flow opens the stream without one. First, so a stop that times out fails the
-            // wipe with the node untouched.
-            try await stopSwapUpdatesForWipe()
             if nodeLifecycle.hasNode {
-                try await stopNodeLocked(clearEventCallback: true, swapUpdatesStopped: true)
+                try await stopNodeLocked(clearEventCallback: true)
             }
             guard !nodeLifecycle.hasNode else {
                 throw AppError(serviceError: .nodeStillRunning)
@@ -537,12 +525,8 @@ class WalletViewModel: ObservableObject {
         cancelPaykitPostSync()
     }
 
-    private func stopNodeLocked(clearEventCallback: Bool, swapUpdatesStopped: Bool = false) async throws {
+    private func stopNodeLocked(clearEventCallback: Bool) async throws {
         nodeLifecycleState = .stopping
-        if !swapUpdatesStopped {
-            // Stop the swap updates stream with the node; it restarts on the next wallet start.
-            await stopSwapUpdates()
-        }
 
         do {
             try await nodeLifecycle.stop(clearEventCallback: clearEventCallback)
@@ -604,105 +588,10 @@ class WalletViewModel: ObservableObject {
         nodeLifecycleWaiters.removeFirst().continuation.resume(returning: true)
     }
 
-    // MARK: - Boltz swap updates stream
-
-    /// Base backoff between swap updates stream attempts; scales linearly per attempt.
-    private static let swapUpdatesRetryDelay: TimeInterval = 5
-    /// Upper bound for the backoff between swap updates stream attempts.
-    private static let swapUpdatesRetryCap: TimeInterval = 60
-    /// Ceiling on swap updates stream start attempts per run (~14 min of backoff). Giving up is
-    /// safe: the stream is retried on the next node start and when entering a swap flow.
-    private static let swapUpdatesMaxAttempts = 20
-    /// Upper bound on how long a wipe waits for the stream to stop. bitkit-core subscribes each pending swap while it holds
-    /// the lock its stop takes, for up to about 10 s a swap while Boltz is unreachable.
-    nonisolated static let swapUpdatesWipeStopTimeout: Duration = .seconds(30)
-
-    private var swapUpdatesTask: Task<Void, Never>?
     private var paykitPostSyncTask: Task<Void, Never>?
     private var pendingPaykitPostSyncSession: (@MainActor () -> Bool)?
     /// Replaces the Paykit follow-up of a sync in tests, so a pass can be held open without a homeserver.
     var paykitPostSyncOperationForTesting: (@MainActor (@escaping @MainActor () -> Bool) async -> Void)?
-    private var swapEventsTask: Task<Void, Never>?
-    private var swapUpdatesRunning = false
-
-    /// Ensure the swap updates stream is running so pending LN -> onchain swaps are tracked and
-    /// auto-claimed. A live stream is left untouched: restarting it would abort bitkit-core's
-    /// background tasks and could race an in-flight claim. Safe to call repeatedly. Runs only
-    /// where swaps are supported and enabled in dev settings, see `BoltzService.isSwapEnabled`.
-    func ensureSwapUpdatesRunning() {
-        // The stream holds the wallet's mnemonic, so once a wipe starts nothing opens it again.
-        guard !isStartAdmissionClosedForWipe, swapUpdatesStream.isSwapEnabled else { return }
-        collectSwapEventsOnce()
-        guard !swapUpdatesRunning, swapUpdatesTask == nil else { return }
-        swapUpdatesTask = Task { [weak self] in
-            await self?.startSwapUpdatesWithRetry()
-        }
-    }
-
-    /// Open the swap updates stream so any pending LN -> onchain swaps resume and auto-claim.
-    /// Uses the wallet's current fee rate for the claim tx. Retries up to a ceiling: without the
-    /// stream a paid swap has nothing to broadcast its claim, so give up only after
-    /// `swapUpdatesMaxAttempts` and leave the next trigger to retry. Once started, bitkit-core
-    /// keeps the WebSocket alive with its own reconnect loop.
-    private func startSwapUpdatesWithRetry() async {
-        var attempt = 0
-        while !Task.isCancelled, attempt < Self.swapUpdatesMaxAttempts {
-            do {
-                var feeRate: Double?
-                if let rates = await feeEstimatesManager.getEstimates() {
-                    feeRate = Double(SettingsViewModel.shared.defaultTransactionSpeed.getFeeRate(from: rates))
-                }
-                try await swapUpdatesStream.startUpdates(feeRateSatPerVb: feeRate, acceptZeroConf: true)
-                swapUpdatesRunning = true
-                return
-            } catch {
-                attempt += 1
-                Logger.warn("Failed to start swap updates, attempt \(attempt)", context: "WalletViewModel")
-                let delay = min(Self.swapUpdatesRetryDelay * Double(attempt), Self.swapUpdatesRetryCap)
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            }
-        }
-        if !Task.isCancelled {
-            Logger.warn("Gave up starting swap updates after \(attempt) attempts", context: "WalletViewModel")
-            // Free the slot so the next trigger (node start or entering a swap flow) can retry;
-            // a parked spent task would keep ensureSwapUpdatesRunning from ever starting one.
-            swapUpdatesTask = nil
-        }
-    }
-
-    /// Refresh balances when a swap lands on-chain so savings reflect it without a manual sync.
-    private func collectSwapEventsOnce() {
-        guard swapEventsTask == nil else { return }
-        swapEventsTask = Task { [weak self, swapUpdatesStream] in
-            for await event in swapUpdatesStream.events() {
-                if case let .claimed(swapId, _) = event {
-                    Logger.info("Savings swap claimed: \(swapId)", context: "WalletViewModel")
-                    await self?.syncStateAsync()
-                }
-            }
-        }
-    }
-
-    /// With `awaitingStart`, returns only once no start can land any more: a start handed to bitkit-core cannot be cancelled,
-    /// and one landing after the stop would keep the stream running. A node stop does not wait, as the next start reopens it.
-    private func stopSwapUpdates(awaitingStart: Bool = false) async {
-        let startTask = swapUpdatesTask
-        startTask?.cancel()
-        if awaitingStart {
-            await startTask?.value
-        }
-        swapUpdatesTask = nil
-        swapUpdatesRunning = false
-        await swapUpdatesStream.stopUpdates()
-    }
-
-    /// Bounded, so a wipe fails before it deletes anything instead of waiting on Boltz. The stop goes on after a timeout,
-    /// and a retried wipe waits for it again.
-    private func stopSwapUpdatesForWipe() async throws {
-        guard await withDeadline(swapUpdatesWipeStopTimeout, { await self.stopSwapUpdates(awaitingStart: true) }) != nil else {
-            throw SwapUpdatesStopTimeoutError()
-        }
-    }
 
     func createInvoice(amountSats: UInt64? = nil, note: String, expirySecs: UInt32? = nil, isPaykitEndpoint: Bool = false) async throws -> String {
         let finalExpirySecs = expirySecs ?? 60 * 60 * 24
