@@ -787,6 +787,14 @@
 "pubky_auth__approval_failed" = "فشل التفويض";
 "pubky_auth__identity_unavailable_desc" = "تحقق من اتصالك وحاول مرة أخرى.";
 "profile__auth_error_signup_code_rejected" = "لم يقبل الخادم الرئيسي رمز التسجيل هذا. حاول مرة أخرى أو استخدم رابط تسجيل آخر.";
+"wallet__onchain_abandon" = "إلغاء الدفعة منتهية الصلاحية";
+"wallet__onchain_abandon_note" = "انتهت صلاحية طلب هذه الدفعة. يتحقق Bitkit أولًا من الشبكة، ثم يعيد عملات الدفعة إلى محفظتك حتى لا تتأكد الدفعة الأصلية أبدًا. يكلّف ذلك رسوم شبكة.";
+"wallet__onchain_abandon_checking" = "جارٍ التحقق من الشبكة. قد يستغرق ذلك ما يصل إلى 30 ثانية.";
+"wallet__onchain_abandon_done" = "أُلغيت الدفعة. عادت عملاتها إلى محفظتك.";
+"wallet__onchain_abandon_refused" = "قد تصل هذه الدفعة إلى الشبكة، لذا لا يمكن إلغاؤها.";
+"wallet__onchain_abandon_pending" = "أُرسل الإلغاء لكنه لم يتأكد بعد. افتح هذه الدفعة مجددًا لاحقًا لإتمام الإلغاء.";
+"wallet__onchain_abandon_release" = "هل تريد إعادة عملات هذه الدفعة إلى محفظتك؟ رسوم الشبكة: {fee} sats.";
+"wallet__onchain_abandon_sync" = "تعذّرت مزامنة Bitkit مع الشبكة. تحقّق من اتصالك وحاول مجددًا.";
 "wallet__onchain_abandon_transfer_note" = "لم تعد التحويلات إلى رصيد الإنفاق متاحة. يتحقق Bitkit أولًا من الشبكة، ثم يعيد عملات هذا التحويل إلى محفظتك حتى لا يتأكد التحويل الأصلي أبدًا. يكلّف ذلك رسوم شبكة.";
 "wallet__onchain_abandon_exit_note" = "لم يعد هذا التحويل القسري بحاجة إلى هذه الدفعة. يتحقق Bitkit أولًا من الشبكة، ثم يعيد عملاتها إلى محفظتك حتى لا تتأكد أبدًا. يكلّف ذلك رسوم شبكة.";
 "watch_only_accounts__active_section" = "الحسابات النشطة";

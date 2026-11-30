@@ -912,6 +912,14 @@
 "pubky_auth__approval_failed" = "Autorizzazione Non Riuscita";
 "pubky_auth__identity_unavailable_desc" = "Controlla la connessione e riprova.";
 "profile__auth_error_signup_code_rejected" = "L'homeserver non ha accettato questo codice di registrazione. Riprova o usa un altro link di registrazione.";
+"wallet__onchain_abandon" = "Annulla il pagamento scaduto";
+"wallet__onchain_abandon_note" = "La richiesta di questo pagamento è scaduta. Bitkit controlla prima la rete, poi rimanda le monete del pagamento al tuo wallet, così il pagamento originale non potrà mai essere confermato. L'operazione comporta una commissione di rete.";
+"wallet__onchain_abandon_checking" = "Verifica della rete in corso. Può richiedere fino a 30 secondi.";
+"wallet__onchain_abandon_done" = "Pagamento annullato. Le monete sono di nuovo nel tuo wallet.";
+"wallet__onchain_abandon_refused" = "Questo pagamento potrebbe ancora raggiungere la rete, quindi non può essere annullato.";
+"wallet__onchain_abandon_pending" = "L'annullamento è stato inviato, ma non è ancora stato confermato. Riapri questo pagamento più tardi per completare l'annullamento.";
+"wallet__onchain_abandon_release" = "Vuoi rimandare le monete di questo pagamento al tuo wallet? Commissione di rete: {fee} sats.";
+"wallet__onchain_abandon_sync" = "Bitkit non è riuscito a sincronizzarsi con la rete. Controlla la connessione e riprova.";
 "wallet__onchain_abandon_transfer_note" = "I trasferimenti al saldo di spesa non sono più disponibili. Bitkit controlla prima la rete, poi rimanda le monete di questo trasferimento al tuo wallet, così il trasferimento originale non potrà mai essere confermato. Questo costa una commissione di rete.";
 "wallet__onchain_abandon_exit_note" = "Questo trasferimento forzato non ha più bisogno di questo pagamento. Bitkit controlla prima la rete, poi rimanda le sue monete al tuo wallet, così non potrà mai essere confermato. Questo costa una commissione di rete.";
 "watch_only_accounts__active_section" = "Account attivi";

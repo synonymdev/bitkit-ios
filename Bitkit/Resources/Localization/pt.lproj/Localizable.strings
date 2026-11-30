@@ -1,6 +1,14 @@
 "lightning__funding__text" = "A forma mais fácil é usar as suas poupanças Bitkit ou enviar bitcoin de uma carteira diferente.";
 "lightning__spending_amount__title" = "Transferir\n<accent>para gastos</accent>";
 "security__cp_text" = "Você pode alterar seu código PIN para uma nova\ncombinação de 4 dígitos. Primeiro, digite seu código PIN atual.";
+"wallet__onchain_abandon" = "Cancelar pagamento expirado";
+"wallet__onchain_abandon_note" = "O pedido deste pagamento expirou. A Bitkit verifica primeiro a rede e depois devolve as moedas do pagamento à sua carteira, para que o pagamento original nunca seja confirmado. Isto tem uma taxa de rede.";
+"wallet__onchain_abandon_checking" = "A verificar a rede. Isto pode demorar até 30 segundos.";
+"wallet__onchain_abandon_done" = "Pagamento cancelado. As moedas estão de volta à sua carteira.";
+"wallet__onchain_abandon_refused" = "Este pagamento ainda pode chegar à rede, pelo que não pode ser cancelado.";
+"wallet__onchain_abandon_pending" = "O cancelamento foi enviado, mas ainda não foi confirmado. Volte a abrir este pagamento mais tarde para concluir o cancelamento.";
+"wallet__onchain_abandon_release" = "Devolver as moedas deste pagamento à sua carteira? Taxa de rede: {fee} sats.";
+"wallet__onchain_abandon_sync" = "A Bitkit não conseguiu sincronizar com a rede. Verifique a ligação e tente novamente.";
 "wallet__onchain_abandon_transfer_note" = "As transferências para o saldo de gastos já não estão disponíveis. A Bitkit verifica primeiro a rede e depois devolve as moedas desta transferência à sua carteira, para que a transferência original nunca seja confirmada. Isto tem uma taxa de rede.";
 "wallet__onchain_abandon_exit_note" = "Esta transferência forçada já não precisa deste pagamento. A Bitkit verifica primeiro a rede e depois devolve as suas moedas à sua carteira, para que nunca seja confirmado. Isto tem uma taxa de rede.";
 "wallet__payment_recipient_rejected" = "O destinatário rejeitou este pagamento Lightning. Verifique a fatura e tente novamente.";

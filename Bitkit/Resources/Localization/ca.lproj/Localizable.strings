@@ -871,6 +871,14 @@
 "pubky_auth__approval_failed" = "Ha fallat l'autorització";
 "pubky_auth__identity_unavailable_desc" = "Comprova la connexió i torna-ho a provar.";
 "profile__auth_error_signup_code_rejected" = "L'homeserver no ha acceptat aquest codi de registre. Torna-ho a provar o utilitza un altre enllaç de registre.";
+"wallet__onchain_abandon" = "Cancel·la el pagament caducat";
+"wallet__onchain_abandon_note" = "La sol·licitud d'aquest pagament ha caducat. Bitkit primer comprova la xarxa i després retorna les monedes del pagament a la teva cartera perquè el pagament original no es pugui confirmar mai. Això té una comissió de xarxa.";
+"wallet__onchain_abandon_checking" = "S'està comprovant la xarxa. Això pot trigar fins a 30 segons.";
+"wallet__onchain_abandon_done" = "S'ha cancel·lat el pagament. Les monedes han tornat a la teva cartera.";
+"wallet__onchain_abandon_refused" = "Aquest pagament encara podria arribar a la xarxa i, per tant, no es pot cancel·lar.";
+"wallet__onchain_abandon_pending" = "La cancel·lació s'ha enviat, però encara no s'ha confirmat. Torna a obrir aquest pagament més endavant per completar la cancel·lació.";
+"wallet__onchain_abandon_release" = "Vols retornar les monedes d'aquest pagament a la teva cartera? Comissió de xarxa: {fee} sats.";
+"wallet__onchain_abandon_sync" = "Bitkit no s'ha pogut sincronitzar amb la xarxa. Comprova la connexió i torna-ho a provar.";
 "wallet__onchain_abandon_transfer_note" = "Les transferències al saldo de despesa ja no estan disponibles. Bitkit primer comprova la xarxa i després retorna les monedes d'aquesta transferència a la teva cartera perquè la transferència original no es pugui confirmar mai. Això té una comissió de xarxa.";
 "wallet__onchain_abandon_exit_note" = "Aquesta transferència forçosa ja no necessita aquest pagament. Bitkit primer comprova la xarxa i després retorna les seves monedes a la teva cartera perquè no es pugui confirmar mai. Això té una comissió de xarxa.";
 "watch_only_accounts__active_section" = "Comptes actius";
