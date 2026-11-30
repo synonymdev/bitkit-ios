@@ -928,6 +928,14 @@
 "pubky_auth__approval_failed" = "Autorisatie mislukt";
 "pubky_auth__identity_unavailable_desc" = "Controleer uw verbinding en probeer het opnieuw.";
 "profile__auth_error_signup_code_rejected" = "De homeserver heeft deze aanmeldcode niet geaccepteerd. Probeer het opnieuw of gebruik een andere aanmeldlink.";
+"wallet__onchain_abandon" = "Verlopen betaling annuleren";
+"wallet__onchain_abandon_note" = "Het verzoek voor deze betaling is niet meer actief. Bitkit controleert eerst het netwerk en stuurt de munten van de betaling dan terug naar je wallet, zodat de oorspronkelijke betaling nooit bevestigd kan worden. Hiervoor betaal je netwerkkosten.";
+"wallet__onchain_abandon_checking" = "Het netwerk wordt gecontroleerd. Dit kan tot 30 seconden duren.";
+"wallet__onchain_abandon_done" = "Betaling geannuleerd. De munten staan weer in je wallet.";
+"wallet__onchain_abandon_refused" = "Deze betaling kan het netwerk nog bereiken en kan daarom niet worden geannuleerd.";
+"wallet__onchain_abandon_pending" = "De annulering is verzonden, maar nog niet bevestigd. Open deze betaling later opnieuw om de annulering af te ronden.";
+"wallet__onchain_abandon_release" = "De munten van deze betaling terugsturen naar je wallet? Netwerkkosten: {fee} sats.";
+"wallet__onchain_abandon_sync" = "Bitkit kon niet synchroniseren met het netwerk. Controleer je verbinding en probeer het opnieuw.";
 "wallet__onchain_abandon_transfer_note" = "Overboekingen naar je bestedingssaldo zijn niet meer beschikbaar. Bitkit controleert eerst het netwerk en stuurt de munten van deze overboeking dan terug naar je wallet, zodat de oorspronkelijke overboeking nooit bevestigd wordt. Dit kost netwerkkosten.";
 "wallet__onchain_abandon_exit_note" = "Deze geforceerde overboeking heeft deze betaling niet meer nodig. Bitkit controleert eerst het netwerk en stuurt de munten dan terug naar je wallet, zodat de betaling nooit bevestigd wordt. Dit kost netwerkkosten.";
 "watch_only_accounts__active_section" = "Actieve accounts";

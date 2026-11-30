@@ -879,6 +879,14 @@
 "pubky_auth__approval_failed" = "Error de autorización";
 "pubky_auth__identity_unavailable_desc" = "Compruebe su conexión e inténtelo de nuevo.";
 "profile__auth_error_signup_code_rejected" = "El servidor principal no ha aceptado este código de registro. Inténtelo de nuevo o use otro enlace de registro.";
+"wallet__onchain_abandon" = "Cancelar pago caducado";
+"wallet__onchain_abandon_note" = "La solicitud de este pago ya no está activa. Bitkit primero comprueba la red y después devuelve las monedas del pago a tu billetera para que el pago original nunca se confirme. Esto tiene una comisión de red.";
+"wallet__onchain_abandon_checking" = "Comprobando la red. Esto puede tardar hasta 30 segundos.";
+"wallet__onchain_abandon_done" = "Pago cancelado. Las monedas han vuelto a tu billetera.";
+"wallet__onchain_abandon_refused" = "Este pago aún podría llegar a la red, por lo que no se puede cancelar.";
+"wallet__onchain_abandon_pending" = "La cancelación se ha enviado, pero aún no se ha confirmado. Vuelve a abrir este pago más tarde para completar la cancelación.";
+"wallet__onchain_abandon_release" = "¿Devolver las monedas de este pago a tu billetera? Comisión de red: {fee} sats.";
+"wallet__onchain_abandon_sync" = "Bitkit no ha podido sincronizarse con la red. Comprueba tu conexión e inténtalo de nuevo.";
 "wallet__onchain_abandon_transfer_note" = "Las transferencias al saldo de gasto ya no están disponibles. Bitkit primero comprueba la red y después devuelve las monedas de esta transferencia a tu billetera para que la transferencia original nunca se confirme. Esto tiene una comisión de red.";
 "wallet__onchain_abandon_exit_note" = "Esta transferencia forzada ya no necesita este pago. Bitkit primero comprueba la red y después devuelve sus monedas a tu billetera para que nunca se confirme. Esto tiene una comisión de red.";
 "watch_only_accounts__active_section" = "Cuentas activas";

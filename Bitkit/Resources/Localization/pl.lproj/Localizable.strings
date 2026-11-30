@@ -930,6 +930,14 @@
 "pubky_auth__approval_failed" = "Autoryzacja nie powiodła się";
 "pubky_auth__identity_unavailable_desc" = "Sprawdź połączenie i spróbuj ponownie.";
 "profile__auth_error_signup_code_rejected" = "Serwer domowy nie zaakceptował tego kodu rejestracyjnego. Spróbuj ponownie lub użyj innego linku rejestracyjnego.";
+"wallet__onchain_abandon" = "Anuluj wygasłą płatność";
+"wallet__onchain_abandon_note" = "Żądanie płatności nie jest już aktywne. Bitkit najpierw sprawdza sieć, a potem odsyła monety z tej płatności do Twojego portfela, aby pierwotna płatność nigdy nie została potwierdzona. Wiąże się to z opłatą sieciową.";
+"wallet__onchain_abandon_checking" = "Trwa sprawdzanie sieci. Może to potrwać do 30 sekund.";
+"wallet__onchain_abandon_done" = "Płatność została anulowana. Monety wróciły do Twojego portfela.";
+"wallet__onchain_abandon_refused" = "Ta płatność nadal może dotrzeć do sieci, więc nie można jej anulować.";
+"wallet__onchain_abandon_pending" = "Anulowanie zostało wysłane, ale nie jest jeszcze potwierdzone. Otwórz tę płatność ponownie później, aby zakończyć anulowanie.";
+"wallet__onchain_abandon_release" = "Czy odesłać monety z tej płatności do Twojego portfela? Opłata sieciowa: {fee} sats.";
+"wallet__onchain_abandon_sync" = "Bitkit nie mógł zsynchronizować się z siecią. Sprawdź połączenie i spróbuj ponownie.";
 "wallet__onchain_abandon_transfer_note" = "Przelewy na saldo wydatków nie są już dostępne. Bitkit najpierw sprawdza sieć, a potem odsyła monety z tego przelewu do Twojego portfela, aby pierwotny przelew nigdy nie został potwierdzony. Wiąże się to z opłatą sieciową.";
 "wallet__onchain_abandon_exit_note" = "Ten wymuszony transfer nie potrzebuje już tej płatności. Bitkit najpierw sprawdza sieć, a potem odsyła jej monety do Twojego portfela, aby nigdy nie została potwierdzona. Wiąże się to z opłatą sieciową.";
 "watch_only_accounts__active_section" = "Aktywne konta";
