@@ -79,35 +79,47 @@ final class PaymentNavigationHelperTests: XCTestCase {
         let sheets = SheetViewModel()
         sheets.showSheet(.receive, data: ReceiveConfig(view: .requestOrPay(publicKey: "pubkycontact")))
         let presentation = try XCTUnwrap(sheets.receiveSheetItem)
-        let root = UIViewController()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        window.rootViewController = root
-        window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-        }
-        let probe = RequestOrPayDismissalProbe()
-        let host = ContactPaySheetHost(rootView: RequestOrPayPresentationObserver(controller: probe))
-        host.modalPresentationStyle = .pageSheet
-        let shown = expectation(description: "UIKit sheet is visible")
-        root.present(host, animated: false) { shown.fulfill() }
-        await fulfillment(of: [shown], timeout: 3)
-        guard probe.isVisible else {
-            XCTFail("The probe should be attached to a visible sheet")
-            return
-        }
-
         let resolution = ContactPaymentGate()
         let app = contactPayApp(sheets: sheets) { _ in
             XCTFail("A dismissed payment should not reach the decoder")
             return self.contactPayInvoice
         }
+        let view = RequestOrPayView(publicKey: "pubkycontact", presentationID: presentation.id, isCurrentRoute: { true }) { _ in }
+            .environmentObject(app)
+            .environmentObject(ContactsManager())
+            .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+            .environmentObject(settings)
+            .environmentObject(sheets)
+            .environmentObject(WalletViewModel())
+            .environment(PaykitPaymentRequestManager())
+            .environment(HwWalletManager())
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = try XCTUnwrap(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
+        let previousKeyWindow = scene.keyWindow
+        let root = UIViewController()
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+        let host = ContactPaySheetHost(rootView: view)
+        host.modalPresentationStyle = .pageSheet
+        let shown = expectation(description: "UIKit sheet is visible")
+        root.present(host, animated: false) { shown.fulfill() }
+        await fulfillment(of: [shown], timeout: 3)
+        host.view.layoutIfNeeded()
+        let probe = try XCTUnwrap(contactPayDismissalProbe(in: host), "Request or Pay should install its dismissal probe")
+        let isCurrentSheet = { probe.canOpenPayment(in: sheets, presentationID: presentation.id) }
+        guard isCurrentSheet() else {
+            XCTFail("The probe should be attached to a visible sheet")
+            return
+        }
 
         let pay = Task {
-            await openContactPayment(app: app, isCurrent: {
-                sheets.receiveSheetItem?.id == presentation.id && probe.isVisible
-            }) {
+            await openContactPayment(app: app, isCurrent: isCurrentSheet) {
                 await resolution.suspend()
                 return self.contactPayResult
             } present: { _, _ in
@@ -118,7 +130,8 @@ final class PaymentNavigationHelperTests: XCTestCase {
         let dismissalStarted = expectation(description: "UIKit started dismissal")
         host.onWillDisappear = {
             XCTAssertEqual(sheets.receiveSheetItem?.id, presentation.id)
-            XCTAssertFalse(probe.isVisible)
+            XCTAssertTrue(probe.viewIfLoaded?.window === window)
+            XCTAssertFalse(isCurrentSheet())
             dismissalStarted.fulfill()
             resolution.resume()
         }
@@ -129,7 +142,7 @@ final class PaymentNavigationHelperTests: XCTestCase {
         await pay.value
         await fulfillment(of: [dismissed], timeout: 3)
 
-        XCTAssertFalse(probe.isVisible)
+        XCTAssertFalse(isCurrentSheet())
         XCTAssertEqual(sheets.receiveSheetItem?.id, presentation.id)
         XCTAssertNil(app.contactPaymentContext)
         XCTAssertFalse(app.hasSendPaymentTarget)
@@ -708,7 +721,14 @@ final class PaymentNavigationHelperTests: XCTestCase {
         }
     }
 
-    private final class ContactPaySheetHost: UIHostingController<RequestOrPayPresentationObserver> {
+    private func contactPayDismissalProbe(in controller: UIViewController) -> RequestOrPayDismissalProbe? {
+        if let probe = controller as? RequestOrPayDismissalProbe {
+            return probe
+        }
+        return controller.children.lazy.compactMap { self.contactPayDismissalProbe(in: $0) }.first
+    }
+
+    private final class ContactPaySheetHost<Content: View>: UIHostingController<Content> {
         var onWillDisappear: (() -> Void)?
 
         override func viewWillDisappear(_ animated: Bool) {

@@ -176,8 +176,8 @@ struct RequestOrPayView: View {
             settings: settings,
             alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
             isCurrent: { [weak sheets, weak dismissalProbe] in
-                isBeforeLock() && sheets?.activeSheetConfiguration?.presentationID == presentationID &&
-                    isCurrentRoute() && dismissalProbe?.isVisible == true
+                guard let sheets, let dismissalProbe else { return false }
+                return isBeforeLock() && isCurrentRoute() && dismissalProbe.canOpenPayment(in: sheets, presentationID: presentationID)
             },
             resolvePayment: { try await PrivatePaykitService.shared.beginSavedContactPayment(to: publicKey, wallet: wallet) }
         ) { route, context in
@@ -193,7 +193,7 @@ struct RequestOrPayView: View {
     }
 }
 
-struct RequestOrPayPresentationObserver: UIViewControllerRepresentable {
+private struct RequestOrPayPresentationObserver: UIViewControllerRepresentable {
     let controller: RequestOrPayDismissalProbe
 
     func makeUIViewController(context _: Context) -> RequestOrPayDismissalProbe {
@@ -205,8 +205,8 @@ struct RequestOrPayPresentationObserver: UIViewControllerRepresentable {
 
 final class RequestOrPayDismissalProbe: UIViewController {
     /// The host can already be dismissing while SwiftUI still has the sheet item and hasn't called onDisappear.
-    var isVisible: Bool {
-        guard viewIfLoaded?.window != nil else { return false }
+    func canOpenPayment(in sheets: SheetViewModel, presentationID: UUID) -> Bool {
+        guard sheets.activeSheetConfiguration?.presentationID == presentationID, viewIfLoaded?.window != nil else { return false }
         return !sequence(first: self as UIViewController, next: { $0.parent }).contains { $0.isBeingDismissed }
     }
 }
