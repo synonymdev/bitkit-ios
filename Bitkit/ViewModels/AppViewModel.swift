@@ -467,6 +467,7 @@ class AppViewModel: ObservableObject {
     private let navigationViewModel: NavigationViewModel
     private let scanPaymentOperations: ScanPaymentOperations
     private let usdtBalance: () -> UInt64?
+    private var contactPaymentPreparation: (id: UUID, isCurrent: () -> Bool)?
     @Published private var scannedDataHandlingId: UUID?
     var isHandlingScannedData: Bool {
         scannedDataHandlingId != nil
@@ -1550,10 +1551,29 @@ extension AppViewModel {
         navigationViewModel.navigate(.fundManual(nodeUri: url))
     }
 
-    func claimContactPaymentContext(_ context: ContactPaymentContext) -> Bool {
+    func claimContactPaymentContext(_ context: ContactPaymentContext, isPreparationCurrent: (() -> Bool)? = nil) -> Bool {
+        if let preparation = contactPaymentPreparation, !preparation.isCurrent() {
+            discardContactPaymentPreparation(id: preparation.id)
+        }
         guard contactPaymentContext == nil, scannedDataHandlingId == nil else { return false }
         contactPaymentContext = context
+        contactPaymentPreparation = isPreparationCurrent.map { (context.id, $0) }
         return true
+    }
+
+    func finishContactPaymentPreparation(id: UUID) {
+        if contactPaymentPreparation?.id == id {
+            contactPaymentPreparation = nil
+        }
+    }
+
+    /// Reclaims a dismissed contact's scan even if its decoder has not responded to task cancellation.
+    func discardContactPaymentPreparation(id: UUID) {
+        guard contactPaymentContext?.id == id, scannedDataHandlingId == nil || scannedDataHandlingId == id else { return }
+        resetSendState()
+        if scannedDataHandlingId == id {
+            scannedDataHandlingId = nil
+        }
     }
 
     func ownsContactPaymentContext(_ context: ContactPaymentContext) -> Bool {
@@ -1562,7 +1582,18 @@ extension AppViewModel {
 
     private func releaseContactPaymentContext(_ context: ContactPaymentContext) {
         guard ownsContactPaymentContext(context) else { return }
+        finishContactPaymentPreparation(id: context.id)
         contactPaymentContext = nil
+    }
+
+    /// Drops the context and decoded payment a contact selection left behind once the user is back on the contact picker.
+    /// A scan in flight, a payment request, another send's state and a replacement context are kept.
+    @discardableResult
+    func releaseAbandonedContactSelection(contextID: UUID, ownerID: UUID?) -> Bool {
+        guard let context = contactPaymentContext, context.id == contextID, context.incomingPaymentRequest == nil,
+              scannedDataHandlingId == nil, let ownerID, sendStateOwnerID == ownerID else { return false }
+        resetSendState(ownerID: ownerID)
+        return true
     }
 
     var hasSendPaymentTarget: Bool {
@@ -1583,6 +1614,7 @@ extension AppViewModel {
         lnurlPayData = nil
         lnurlWithdrawData = nil
         if !preservingContactPaymentContext {
+            contactPaymentPreparation = nil
             contactPaymentContext = nil
             paykitOnchainPaymentResolution = nil
         }

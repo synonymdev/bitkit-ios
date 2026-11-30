@@ -1,6 +1,8 @@
 @testable import Bitkit
 import BitkitCore
 import Paykit
+import SwiftUI
+import UIKit
 import XCTest
 
 @MainActor
@@ -71,6 +73,167 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertNil(PaymentNavigationHelper.contactPaymentErrorDescription(Bitkit.AppError(error: CancellationError())))
         let error = PrivatePaykitError.invalidPublicKey
         XCTAssertEqual(PaymentNavigationHelper.contactPaymentErrorDescription(error), error.localizedDescription)
+    }
+
+    func testContactPaymentDoesNotClaimAfterDismissalStartsBeforeTheSheetBindingClears() async throws {
+        let sheets = SheetViewModel()
+        sheets.showSheet(.receive, data: ReceiveConfig(view: .requestOrPay(publicKey: "pubkycontact")))
+        let presentation = try XCTUnwrap(sheets.receiveSheetItem)
+        let resolution = ContactPaymentGate()
+        let app = contactPayApp(sheets: sheets) { _ in
+            XCTFail("A dismissed payment should not reach the decoder")
+            return self.contactPayInvoice
+        }
+        let view = RequestOrPayView(publicKey: "pubkycontact", presentationID: presentation.id, isCurrentRoute: { true }) { _ in }
+            .environmentObject(app)
+            .environmentObject(ContactsManager())
+            .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+            .environmentObject(settings)
+            .environmentObject(sheets)
+            .environmentObject(WalletViewModel())
+            .environment(PaykitPaymentRequestManager())
+            .environment(HwWalletManager())
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = try XCTUnwrap(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
+        let previousKeyWindow = scene.keyWindow
+        let root = UIViewController()
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+        let host = ContactPaySheetHost(rootView: view)
+        host.modalPresentationStyle = .pageSheet
+        let shown = expectation(description: "UIKit sheet is visible")
+        root.present(host, animated: false) { shown.fulfill() }
+        await fulfillment(of: [shown], timeout: 3)
+        host.view.layoutIfNeeded()
+        let probe = try XCTUnwrap(contactPayDismissalProbe(in: host), "Request or Pay should install its dismissal probe")
+        let isCurrentSheet = { probe.canOpenPayment(in: sheets, presentationID: presentation.id) }
+        guard isCurrentSheet() else {
+            XCTFail("The probe should be attached to a visible sheet")
+            return
+        }
+
+        let pay = Task {
+            await openContactPayment(app: app, isCurrent: isCurrentSheet) {
+                await resolution.suspend()
+                return self.contactPayResult
+            } present: { _, _ in
+                XCTFail("A dismissing sheet must not open Send")
+            }
+        }
+        await resolution.waitUntilSuspended()
+        let dismissalStarted = expectation(description: "UIKit started dismissal")
+        host.onWillDisappear = {
+            XCTAssertEqual(sheets.receiveSheetItem?.id, presentation.id)
+            XCTAssertTrue(probe.viewIfLoaded?.window === window)
+            XCTAssertFalse(isCurrentSheet())
+            dismissalStarted.fulfill()
+            resolution.resume()
+        }
+        let dismissed = expectation(description: "UIKit finished dismissal")
+        host.dismiss(animated: true) { dismissed.fulfill() }
+        await fulfillment(of: [dismissalStarted], timeout: 3)
+        resolution.resume() // Let the task finish even if UIKit never calls the callback.
+        await pay.value
+        await fulfillment(of: [dismissed], timeout: 3)
+
+        XCTAssertFalse(isCurrentSheet())
+        XCTAssertEqual(sheets.receiveSheetItem?.id, presentation.id)
+        XCTAssertNil(app.contactPaymentContext)
+        XCTAssertFalse(app.hasSendPaymentTarget)
+    }
+
+    func testReplacingSheetDuringContactDecodeLetsRetryOpenOnceBeforeOldDecoderReturns() async throws {
+        let sheets = SheetViewModel()
+        let receive = ReceiveConfig(view: .requestOrPay(publicKey: "pubkycontact"))
+        sheets.showSheet(.receive, data: receive)
+        let first = try XCTUnwrap(sheets.receiveSheetItem)
+        let decode = ContactPaymentGate()
+        var decodeCount = 0
+        let app = contactPayApp(sheets: sheets) { _ in
+            decodeCount += 1
+            if decodeCount == 1 {
+                await decode.suspend()
+            }
+            return self.contactPayInvoice
+        }
+        let pay = Task {
+            await openContactPayment(app: app, isCurrent: {
+                sheets.receiveSheetItem?.id == first.id
+            }) {
+                self.contactPayResult
+            } present: { _, _ in
+                XCTFail("The old sheet must not open Send")
+            }
+        }
+        await decode.waitUntilSuspended()
+
+        sheets.receiveSheetItem = nil
+        sheets.showSheet(.receive, data: receive)
+        let second = try XCTUnwrap(sheets.receiveSheetItem)
+        XCTAssertNotEqual(first.id, second.id)
+
+        var openedRoutes: [SendRoute] = []
+        for _ in 0 ..< 2 {
+            await openContactPayment(app: app, isCurrent: {
+                sheets.receiveSheetItem?.id == second.id
+            }) {
+                self.contactPayResult
+            } present: { route, context in
+                XCTAssertTrue(app.ownsContactPaymentContext(context))
+                openedRoutes.append(route)
+            }
+        }
+        XCTAssertEqual(openedRoutes, [.amount])
+        XCTAssertTrue(app.hasSendPaymentTarget)
+        XCTAssertEqual(decodeCount, 2, "The duplicate claim should never start another decode")
+        let retryContext = app.contactPaymentContext
+        let retryGeneration = app.sendStateGeneration
+
+        decode.resume()
+        await pay.value
+
+        XCTAssertEqual(sheets.receiveSheetItem?.id, second.id)
+        XCTAssertTrue(try app.ownsContactPaymentContext(XCTUnwrap(retryContext)))
+        XCTAssertEqual(app.sendStateGeneration, retryGeneration)
+        XCTAssertTrue(app.hasSendPaymentTarget)
+    }
+
+    func testStaleContactDecodeDoesNotResetNewerPayment() async throws {
+        let sheets = SheetViewModel()
+        let decode = ContactPaymentGate()
+        var decodeCount = 0
+        let app = contactPayApp(sheets: sheets) { _ in
+            decodeCount += 1
+            if decodeCount == 1 {
+                await decode.suspend()
+            }
+            return self.contactPayInvoice
+        }
+        let pay = Task {
+            await openContactPayment(app: app) {
+                self.contactPayResult
+            } present: { _, _ in
+                XCTFail("A stale contact claim must not open Send")
+            }
+        }
+        await decode.waitUntilSuspended()
+
+        try await app.handleScannedData(contactPayAddress)
+        let replacement = ContactPaymentContext(publicKey: "next-contact")
+        XCTAssertTrue(app.claimContactPaymentContext(replacement))
+        let replacementGeneration = app.sendStateGeneration
+        decode.resume()
+        await pay.value
+
+        XCTAssertTrue(app.ownsContactPaymentContext(replacement))
+        XCTAssertEqual(app.sendStateGeneration, replacementGeneration)
+        XCTAssertTrue(app.hasSendPaymentTarget)
     }
 
     func testLockCheckTurnsFalseOnceTheAppLocks() {
@@ -497,6 +660,81 @@ final class PaymentNavigationHelperTests: XCTestCase {
             spendStore: spendStore,
             coordinator: coordinator
         )
+    }
+
+    private func openContactPayment(
+        app: AppViewModel,
+        isCurrent: @escaping () -> Bool = { true },
+        resolvePayment: () async throws -> PublicPaykitPaymentLaunchResult,
+        present: (SendRoute, ContactPaymentContext) -> Void
+    ) async {
+        await PaymentNavigationHelper.openPrivateContactPayment(
+            publicKey: "pubkycontact",
+            app: app,
+            currency: CurrencyViewModel(),
+            settings: settings,
+            alternativeOnchainBalanceSats: 0,
+            isCurrent: isCurrent,
+            resolvePayment: resolvePayment,
+            present: present
+        )
+    }
+
+    private let contactPayAddress = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
+
+    private var contactPayResult: PublicPaykitPaymentLaunchResult {
+        .opened(paymentRequest: contactPayAddress, privatePaymentContext: nil)
+    }
+
+    private var contactPayInvoice: BitkitCore.Scanner {
+        .onChain(invoice: OnChainInvoice(address: contactPayAddress, amountSatoshis: 0, label: nil, message: nil, params: nil))
+    }
+
+    private func contactPayApp(sheets: SheetViewModel, decode: @escaping (String) async throws -> BitkitCore.Scanner) -> AppViewModel {
+        AppViewModel(
+            sheetViewModel: sheets,
+            navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 100_000,
+                                          totalLightningBalanceSats: 0, hasChannels: false, hasUsableChannels: false) },
+                canSendLightning: { _ in false },
+                decodeInvoice: decode
+            )
+        )
+    }
+
+    private final class ContactPaymentGate {
+        private let started = AsyncStream.makeStream(of: Void.self)
+        private let finished = AsyncStream.makeStream(of: Void.self)
+
+        func suspend() async {
+            started.continuation.yield()
+            _ = await finished.stream.first { _ in true }
+        }
+
+        func waitUntilSuspended() async {
+            _ = await started.stream.first { _ in true }
+        }
+
+        func resume() {
+            finished.continuation.yield()
+        }
+    }
+
+    private func contactPayDismissalProbe(in controller: UIViewController) -> RequestOrPayDismissalProbe? {
+        if let probe = controller as? RequestOrPayDismissalProbe {
+            return probe
+        }
+        return controller.children.lazy.compactMap { self.contactPayDismissalProbe(in: $0) }.first
+    }
+
+    private final class ContactPaySheetHost<Content: View>: UIHostingController<Content> {
+        var onWillDisappear: (() -> Void)?
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            onWillDisappear?()
+        }
     }
 
     private func contactPaymentRoute(for app: AppViewModel) -> SendRoute? {

@@ -359,8 +359,10 @@
 "lightning__move_to_spark__failed_title" = "Не удалось\n<accent>перенести</accent>";
 "lightning__move_to_spark__failed_unknown" = "Что-то пошло не так при подготовке переноса. Попробуйте снова.";
 "lightning__move_to_spark__nav_title" = "Перенос в Spark";
+"lightning__move_to_spark__retry_moved" = "{moved} перемещено в Spark. {left} остаётся в вашем соединении.";
+"lightning__move_to_spark__retry_none" = "Средства не перемещены. {left} остаётся в вашем соединении.";
 "lightning__move_to_spark__update" = "Обновить";
-"lightning__move_to_spark__update_fee" = "Комиссия за обновление: {fee}";
+"lightning__move_to_spark__update_fee" = "Комиссия за обновление: до {fee}";
 "lightning__move_to_spark__update_nav_title" = "Обновить баланс расходов";
 "lightning__move_to_spark__update_text" = "Bitkit меняет Lightning-провайдера. Обновите баланс расходов, чтобы и дальше платить мгновенно и дёшево.";
 "lightning__move_to_spark__update_title" = "Обновить\n<accent>баланс расходов</accent>";
@@ -904,7 +906,7 @@
 "pubky_auth__watch_only_intro_title" = "<accent>ЗАРАБАТЫВАЙТЕ БИТКОИН</accent>\nНА СВОЁМ\nКОНТЕНТЕ";
 "pubky_auth__watch_only_account_xpub_error" = "Bitkit не смог создать действительный xpub аккаунта.";
 "pubky_auth__trust_warning" = "Убедитесь, что вы доверяете сервису, браузеру и устройству, прежде чем авторизоваться с вашим pubky.";
-"pubky_auth__authorization_relay" = "РЕТРАНСЛЯТОР АВТОРИЗАЦИИ";
+"pubky_auth__authorization_relay" = "РЕТРАНСЛЯТОР";
 "pubky_auth__authorizing" = "Авторизация...";
 "pubky_auth__success_title" = "Авторизация Выполнена";
 "pubky_auth__success_prefix" = "Вы авторизовались с pubky ";
@@ -924,7 +926,16 @@
 "pubky_auth__approval_failed" = "Ошибка Авторизации";
 "pubky_auth__identity_unavailable_desc" = "Проверьте подключение и попробуйте снова.";
 "profile__auth_error_signup_code_rejected" = "Домашний сервер не принял этот код регистрации. Попробуйте снова или используйте другую ссылку для регистрации.";
+"wallet__onchain_abandon" = "Отменить просроченный платёж";
+"wallet__onchain_abandon_note" = "Запрос на этот платёж больше не действует. Bitkit сначала проверяет сеть, а затем возвращает монеты этого платежа в ваш кошелёк, чтобы исходный платёж никогда не подтвердился. За это взимается сетевая комиссия.";
+"wallet__onchain_abandon_checking" = "Проверка сети. Это может занять до 30 секунд.";
+"wallet__onchain_abandon_done" = "Платёж отменён. Монеты вернулись в ваш кошелёк.";
+"wallet__onchain_abandon_refused" = "Этот платёж ещё может попасть в сеть, поэтому его нельзя отменить.";
+"wallet__onchain_abandon_pending" = "Отмена отправлена, но ещё не подтверждена. Откройте этот платёж позже, чтобы завершить отмену.";
+"wallet__onchain_abandon_release" = "Вернуть монеты этого платежа в ваш кошелёк? Сетевая комиссия: {fee} sats.";
+"wallet__onchain_abandon_sync" = "Bitkit не удалось синхронизироваться с сетью. Проверьте подключение и попробуйте снова.";
 "wallet__onchain_abandon_transfer_note" = "Переводы на баланс расходов больше недоступны. Bitkit сначала проверяет сеть, а затем возвращает монеты этого перевода в ваш кошелёк, чтобы исходный перевод никогда не подтвердился. За это взимается сетевая комиссия.";
+"wallet__onchain_abandon_exit_note" = "Этому принудительному переводу этот платёж больше не нужен. Bitkit сначала проверяет сеть, а затем возвращает его монеты в ваш кошелёк, чтобы он никогда не подтвердился. За это взимается сетевая комиссия.";
 "watch_only_accounts__active_section" = "Активные аккаунты";
 "watch_only_accounts__copy_xpub" = "Копировать xpub";
 "watch_only_accounts__description" = "Каждый одобренный сервер Paykit получает отдельный аккаунт Bitcoin. Отключите отслеживание, чтобы выгрузить аккаунт, не удаляя историю его кошелька.";
@@ -1311,7 +1322,7 @@
 "contacts__import_select_description" = "Выберите друзей, которых хотите импортировать.";
 "contacts__import_select_all" = "Выбрать все";
 "contacts__import_select_none" = "Снять выбор";
-"contacts__import_friends_count" = "Друзей: {count}";
+"contacts__import_friends_count" = "{count, plural, one {# друг} few {# друга} many {# друзей} other {# друга}}";
 "contacts__import_selected_count" = "Выбрано: {count}";
 "contacts__delete_active_subscription" = "Завершите активные подписки перед удалением этого контакта.";
 "contacts__delete_title" = "Удалить {name}?";
@@ -1400,6 +1411,11 @@
 "profile__edit_changed_error" = "Ваш профиль изменился в pubky.app. Bitkit загрузил последнюю версию, поэтому внесите изменение снова.";
 "profile__edit_public_note" = "Это ваш профиль pubky.app. Он публичный, и изменения, которые вы вносите здесь, также видны в pubky.app.";
 "profile__edit_tags_error" = "Bitkit не удалось сохранить ваши теги. Остальные изменения сохранены, поэтому попробуйте сохранить теги ещё раз.";
+"profile__edit_link_error" = "Исправьте ссылку {label}, чтобы сохранить профиль.";
+"profile__link_error_label_length" = "Метка должна содержать не более 100 символов.";
+"profile__link_error_label_stored" = "Не удаётся сохранить метку этой ссылки. Удалите ссылку и добавьте её снова.";
+"profile__link_error_url_invalid" = "Введите корректную веб-ссылку, например example.com.";
+"profile__link_error_url_length" = "Ссылка должна содержать не более 300 символов.";
 "profile__delete_title" = "Удалить Профиль?";
 "profile__delete_description" = "Удаление профиля удалит его из Pubky. У контактов могут остаться данные профиля и платёжные данные, которыми вы делились ранее.";
 "profile__delete_confirm" = "Да, Удалить";
@@ -1708,6 +1724,7 @@
 "wallet__payment_request_expiry_month" = "1 месяц";
 "wallet__payment_request_choose_recipient" = "Выберите Получателя";
 "wallet__payment_request_recipient" = "Получатель";
+"wallet__payment_request_recipient_failed" = "Не удалось проверить, какие контакты могут получить запрос на оплату. Проверьте подключение.";
 "wallet__payment_request_recipient_no_match" = "Нет подходящего сохранённого контакта с приватным соединением.";
 "wallet__payment_request_recipient_unavailable" = "Запросы на оплату можно отправлять только сохранённому контакту с приватным соединением.";
 "wallet__payment_request_enter_pubky" = "Введите pubky";

@@ -117,6 +117,8 @@ protocol NodeLifecycleService: AnyObject {
     func start(onEvent: ((Event) -> Void)?) async throws
     func stop(clearEventCallback: Bool) async throws
     func isNodeRunning() async -> Bool
+    func hasStoppedNode() async -> Bool
+    func discardStoppedNode() async
     func wipeStorage(walletIndex: Int) async throws
 }
 
@@ -130,6 +132,9 @@ class LightningService: NodeLifecycleService {
             }
         }
     }
+
+    /// The node a start was last tried on, which a node that is only built is not.
+    private weak var startTriedNode: Node?
 
     private var node: Node? {
         setupLock.withLock { configuredNode?.node }
@@ -166,6 +171,8 @@ class LightningService: NodeLifecycleService {
     private var lastRestart: Task<Void, Error>?
     /// Counts the stops callers asked for, so a recovery start can tell that one came in after it began.
     private var requestedStops = 0
+    /// Restarts asked for and not finished, which replace the node themselves.
+    private var pendingRestarts = 0
     /// Starts while a stopped node's VSS writes keep the store busy; each build waits up to 60 s for them.
     static let busyStoreStartAttempts = 5
 
@@ -285,6 +292,21 @@ class LightningService: NodeLifecycleService {
         rgsServerUrl: String? = nil,
         channelMigration: ChannelDataMigration? = nil
     ) async throws {
+        _ = try await setupNode(
+            walletIndex: walletIndex,
+            electrumServerUrl: electrumServerUrl,
+            rgsServerUrl: rgsServerUrl,
+            channelMigration: channelMigration
+        )
+    }
+
+    /// Returns the node this call built, or nil when another setup is running or a node is already set up.
+    private func setupNode(
+        walletIndex: Int,
+        electrumServerUrl: String? = nil,
+        rgsServerUrl: String? = nil,
+        channelMigration: ChannelDataMigration? = nil
+    ) async throws -> Node? {
         // Guard against concurrent setup calls
         let shouldProceed: Bool = setupLock.withLock {
             guard !isSettingUp && configuredNode == nil else {
@@ -294,7 +316,7 @@ class LightningService: NodeLifecycleService {
             isSettingUp = true
             return true
         }
-        guard shouldProceed else { return }
+        guard shouldProceed else { return nil }
         defer { setupLock.withLock { isSettingUp = false } }
 
         Logger.debug("Checking lightning process lock...")
@@ -335,7 +357,8 @@ class LightningService: NodeLifecycleService {
         let vssUrl = Env.vssServerUrl
         let lnurlAuthServerUrl = Env.lnurlAuthServerUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         Logger.debug("Building ldk-node with vssUrl: '\(vssUrl)'")
-        Logger.debug("Building ldk-node with lnurlAuthServerUrl: '\(lnurlAuthServerUrl)'")
+        let lnurlAuthKeyDomain = Env.lnurlAuthKeyDomain
+        Logger.debug("Building ldk-node with lnurlAuthServerUrl: '\(lnurlAuthServerUrl)', keyDomain: '\(lnurlAuthKeyDomain ?? "")'")
 
         guard !lnurlAuthServerUrl.isEmpty else {
             throw CustomServiceError.vssAuthRequired
@@ -378,6 +401,15 @@ class LightningService: NodeLifecycleService {
 
             builder.setEntropyBip39Mnemonic(mnemonic: entropyMnemonic, passphrase: entropyPassphrase)
 
+            if let lnurlAuthKeyDomain {
+                return try builder.buildWithVssStoreAndLnurlAuthKeyDomain(
+                    vssUrl: vssUrl,
+                    storeId: storeId,
+                    lnurlAuthServerUrl: lnurlAuthServerUrl,
+                    keyDomain: lnurlAuthKeyDomain,
+                    fixedHeaders: [:]
+                )
+            }
             return try builder.buildWithVssStore(
                 vssUrl: vssUrl,
                 storeId: storeId,
@@ -386,9 +418,10 @@ class LightningService: NodeLifecycleService {
             )
         }
 
-        try await ServiceQueue.background(.ldk) {
+        let node = try await ServiceQueue.background(.ldk) {
             let node = try Self.buildAcceptingPaykitServerAccounts(config: config, build: buildNode)
             self.setupLock.withLock { self.configuredNode = (node, resolvedElectrumServerUrl) }
+            return node
         }
         shouldReleaseLightningLock = false
 
@@ -397,6 +430,7 @@ class LightningService: NodeLifecycleService {
         // Clear memory
         mnemonic = ""
         passphrase = nil
+        return node
     }
 
     /// Runs `reconcile` before a wallet sync. A Paykit Server account that fails to load must not stop the wallet from
@@ -429,36 +463,37 @@ class LightningService: NodeLifecycleService {
     func restart(electrumServerUrl: String? = nil, rgsServerUrl: String? = nil) async throws {
         let restart: Task<Void, Error> = restartLock.withLock {
             let previous = lastRestart
+            // A stop requested from here on wins, also while this restart waits behind the previous one or stops the old node.
+            let stopsBefore = requestedStops
             let restart = Task {
                 _ = await previous?.result
-                try await self.restartNode(electrumServerUrl: electrumServerUrl, rgsServerUrl: rgsServerUrl)
+                try await self.restartNode(electrumServerUrl: electrumServerUrl, rgsServerUrl: rgsServerUrl, stopsBefore: stopsBefore)
             }
             lastRestart = restart
+            pendingRestarts += 1
             return restart
         }
+        defer { restartLock.withLock { pendingRestarts -= 1 } }
         try await restart.value
     }
 
-    private func restartNode(electrumServerUrl: String?, rgsServerUrl: String?) async throws {
+    private func restartNode(electrumServerUrl: String?, rgsServerUrl: String?, stopsBefore: Int) async throws {
         Logger.info("Restarting node with current configuration")
+        let stopRequested = { self.restartLock.withLock { self.requestedStops != stopsBefore } }
 
-        // Stop the current node if it exists, ignore errors if already stopped
-        if let node {
-            do {
-                try await stopNode()
-            } catch {
-                Logger.debug("Node was already stopped or failed to stop: \(error)")
-                // Clear the node reference anyway
-                await releaseAfterFailedStop(of: node)
-            }
-        }
-        let stopsBefore = restartLock.withLock { requestedStops }
+        try await stopCurrentNode(unless: stopRequested)
 
         try await Self.applyConfigChange(
-            stopRequested: { self.restartLock.withLock { self.requestedStops != stopsBefore } },
+            stopRequested: stopRequested,
             start: {
-                try await self.setup(walletIndex: self.currentWalletIndex, electrumServerUrl: electrumServerUrl, rgsServerUrl: rgsServerUrl)
-                try await self.start()
+                let built = try await self.setupNode(
+                    walletIndex: self.currentWalletIndex,
+                    electrumServerUrl: electrumServerUrl,
+                    rgsServerUrl: rgsServerUrl
+                )
+                try await Self.startUnlessStopRequested(stopRequested: stopRequested, release: { try await self.releaseNode(builtBy: built) }) {
+                    try await self.start()
+                }
             },
             recover: { try await self.restartWithPreviousConfig(stopsBefore: stopsBefore) }
         )
@@ -475,6 +510,8 @@ class LightningService: NodeLifecycleService {
             try await startRetryingBusyStore(stopRequested: stopRequested, start: start)
             Logger.info("Node restarted successfully", context: "LightningService")
         } catch {
+            // A stop that ended the change wins over the recovery too.
+            guard !stopRequested() else { throw error }
             Logger.warn("Failed ldk-node config change, attempting recovery…", context: "LightningService")
             // If recovery fails, log it but still throw the original error
             do {
@@ -486,29 +523,31 @@ class LightningService: NodeLifecycleService {
         }
     }
 
+    /// The saved servers recovery restarts with, as a normal start uses them; nil means the network defaults. The app sets it
+    /// (`WalletViewModel`); the notification extension has no server settings and keeps the defaults.
+    var savedServerUrls: () -> (electrum: String?, rgs: String?) = { (nil, nil) }
+
     /// Restarts the node with the previous stored configuration (recovery method)
     /// This is called when a config change fails to restore the node to a working state
     private func restartWithPreviousConfig(stopsBefore: Int) async throws {
         Logger.debug("Stopping node for recovery attempt")
-
-        // Stop the current node if it exists
-        if let node {
-            do {
-                try await stopNode()
-            } catch {
-                Logger.error("Failed to stop node during recovery: \(error)")
-                await releaseAfterFailedStop(of: node)
-            }
-        }
+        let stopRequested = { self.restartLock.withLock { self.requestedStops != stopsBefore } }
+        try await stopCurrentNode(unless: stopRequested)
 
         Logger.debug("Starting node with previous config for recovery")
 
         do {
             // The stopped node's VSS writes can keep retrying for minutes, past one build's wait for them.
-            try await Self.startRetryingBusyStore(stopRequested: { self.restartLock.withLock { self.requestedStops != stopsBefore } }) {
-                // Restart with nil URLs to use stored/default configuration
-                try await self.setup(walletIndex: self.currentWalletIndex, electrumServerUrl: nil, rgsServerUrl: nil)
-                try await self.start()
+            try await Self.startRetryingBusyStore(stopRequested: stopRequested) {
+                let servers = self.savedServerUrls()
+                let built = try await self.setupNode(
+                    walletIndex: self.currentWalletIndex,
+                    electrumServerUrl: servers.electrum,
+                    rgsServerUrl: servers.rgs
+                )
+                try await Self.startUnlessStopRequested(stopRequested: stopRequested, release: { try await self.releaseNode(builtBy: built) }) {
+                    try await self.start()
+                }
             }
             Logger.debug("Successfully started node with previous config")
         } catch {
@@ -543,6 +582,31 @@ class LightningService: NodeLifecycleService {
         }
     }
 
+    /// A stop requested while a restart waited in the queue wins before the restart touches the current node, which may be one
+    /// another start built after that stop.
+    static func stopCurrentNodeUnlessStopRequested(stopRequested: () -> Bool, stopCurrent: () async throws -> Void) async throws {
+        guard !stopRequested() else {
+            Logger.info("Skipped a queued restart because a stop was requested while it waited", context: "LightningService")
+            throw AppError(serviceError: .nodeNotSetup)
+        }
+        try await stopCurrent()
+    }
+
+    /// A stop requested while the node was being built found no node to stop, so it wins here: the built node is released
+    /// instead of started.
+    static func startUnlessStopRequested(
+        stopRequested: () -> Bool,
+        release: () async throws -> Void,
+        start: () async throws -> Void
+    ) async throws {
+        guard !stopRequested() else {
+            try await release()
+            Logger.info("Released the built node because a stop was requested during setup", context: "LightningService")
+            throw AppError(serviceError: .nodeNotSetup)
+        }
+        try await start()
+    }
+
     static func isKvStoreSetupFailure(_ error: Error) -> Bool {
         let underlying = (error as? AppError)?.underlyingError ?? error
         if case BuildError.KvStoreSetupFailed = underlying {
@@ -568,7 +632,8 @@ class LightningService: NodeLifecycleService {
 
         Logger.debug("Starting node...")
         do {
-            try await ServiceQueue.background(.ldk) {
+            try await ServiceQueue.background(.ldk) { [self] in
+                defer { setupLock.withLock { startTriedNode = node } }
                 try node.start()
             }
         } catch {
@@ -615,18 +680,57 @@ class LightningService: NodeLifecycleService {
         try await stopNode(clearEventCallback: clearEventCallback)
     }
 
-    /// Stops the node without counting as a requested stop, for the restart and its recovery.
-    private func stopNode(clearEventCallback: Bool = false) async throws {
-        guard let node else {
+    /// Reads the current node before checking for a stop: `stop()` counts a stop before it releases that node, so a node another
+    /// start built after the stop is never the one stopped here. Errors are ignored, as the node may already be stopped.
+    private func stopCurrentNode(unless stopRequested: () -> Bool) async throws {
+        let current = node
+        try await Self.stopCurrentNodeUnlessStopRequested(stopRequested: stopRequested) {
+            guard let current else { return }
+            do {
+                try await stopNode(only: current)
+            } catch {
+                Logger.debug("Node was already stopped or failed to stop: \(error)")
+                await releaseAfterFailedStop(of: current)
+            }
+        }
+    }
+
+    /// Stops the node a restart's own setup built, and nothing when that setup found a node already set up.
+    private func releaseNode(builtBy built: Node?) async throws {
+        guard let built else { return }
+        try await stopNode(only: built)
+    }
+
+    /// Stops the node without counting as a requested stop, for the restart and its recovery. With `only`, stops that node
+    /// alone, never one another start configured since.
+    private func stopNode(only expected: Node? = nil, clearEventCallback: Bool = false) async throws {
+        guard let node = expected ?? node else {
             Logger.warn("Node not started, nothing to stop")
+            return
+        }
+        guard isConfigured(node) else {
+            Logger.info("Node already released, nothing to stop")
             return
         }
 
         Logger.debug("Stopping node...")
         await beforeNodeStop?()
         // A node whose native stop fails stays configured and keeps the lightning lock; a restart releases it after its loop ends.
-        try await ServiceQueue.background(.ldk) {
-            try Self.stopReleasingFinishedNode(node.stop)
+        try await ServiceQueue.background(.ldk) { [self] in
+            // A node the app stops is not one that stopped itself. Unmarked on the queue, after a start still running there.
+            let wasStartTried = setupLock.withLock {
+                guard startTriedNode === node else { return false }
+                startTriedNode = nil
+                return true
+            }
+            do {
+                try Self.stopReleasingFinishedNode(node.stop)
+            } catch {
+                if wasStartTried {
+                    setupLock.withLock { startTriedNode = node }
+                }
+                throw error
+            }
         }
         // An event the loop took is handled, and its removal from the queue persisted, before the node is cleared and a next node
         // can load that queue.
@@ -667,6 +771,37 @@ class LightningService: NodeLifecycleService {
     func isNodeRunning() async -> Bool {
         guard let node else { return false }
         return await (try? ServiceQueue.background(.ldk) { node.status().isRunning }) ?? false
+    }
+
+    /// Whether a node a start was tried on is not running without the app stopping it. ldk-node stops a node after a panic,
+    /// and that node refuses to start again.
+    func hasStoppedNode() async -> Bool {
+        await stoppedNode() != nil
+    }
+
+    private func stoppedNode() async -> Node? {
+        guard let current = node else { return nil }
+        // Read on the queue, so no start or stop runs between the mark and the status.
+        let isStopped = await (try? ServiceQueue.background(.ldk) { [self] in
+            setupLock.withLock { startTriedNode === current } && !current.status().isRunning
+        }) ?? false
+        // A stop or restart can begin during the await, so the mark is read again.
+        let isStillStopped = isStopped && restartLock.withLock {
+            pendingRestarts == 0 && setupLock.withLock { configuredNode?.node === current && startTriedNode === current }
+        }
+        return isStillStopped ? current : nil
+    }
+
+    /// Releases a node that stopped itself, so the next setup builds a new one.
+    func discardStoppedNode() async {
+        guard let stopped = await stoppedNode() else { return }
+        // Stops only the node checked above, never one a restart configured since.
+        do {
+            try await stopNode(only: stopped)
+        } catch {
+            Logger.debug("Failed to stop a node that was not running: \(error)")
+            await releaseAfterFailedStop(of: stopped)
+        }
     }
 
     func wipeStorage(walletIndex: Int) async throws {
@@ -761,6 +896,40 @@ class LightningService: NodeLifecycleService {
         return peers.filter { $0.isPersisted && !busyPeerIds.contains($0.nodeId) }.map(\.nodeId)
     }
 
+    /// Returns the Blocktank nodes that are stored channel peers saved under another address.
+    static func movedPeers(peers: [PeerDetails], channels: [ChannelDetails], lspNodes: [ILspNode]) -> [LnPeer] {
+        let channelPeerIds = Set(channels.map(\.counterpartyNodeId))
+        return lspNodes.compactMap { lspNode in
+            guard channelPeerIds.contains(lspNode.pubkey),
+                  let stored = peers.first(where: { $0.isPersisted && $0.nodeId == lspNode.pubkey }),
+                  // Listed as "host:port" or "nodeId@host:port"
+                  let address = lspNode.connectionStrings.first?.split(separator: "@").last,
+                  stored.address != String(address)
+            else { return nil }
+            return try? LnPeer(connection: "\(lspNode.pubkey)@\(address)")
+        }
+    }
+
+    /// Connects channel peers that Blocktank lists at another address, which replaces the stored one.
+    func connectMovedPeers(lspNodes: [ILspNode]) async throws {
+        guard let node else {
+            throw AppError(serviceError: .nodeNotSetup)
+        }
+
+        let moved = try await ServiceQueue.background(.ldk) {
+            Self.movedPeers(peers: node.listPeers(), channels: node.listChannels(), lspNodes: lspNodes)
+        }
+        for peer in moved {
+            // The first try can join a dial of the old address already in flight, and fail with it.
+            do {
+                try await connectPeer(peer: peer)
+            } catch {
+                // connectPeer logs a second failure; the other peers are still tried
+                try? await connectPeer(peer: peer)
+            }
+        }
+    }
+
     func connectPeer(peer: LnPeer, persist: Bool = true) async throws {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
@@ -787,8 +956,9 @@ class LightningService: NodeLifecycleService {
         Logger.debug("Reconnecting to \(peers.count) peers", context: "LightningService")
         for peer in peers {
             do {
+                // A stored peer keeps its stored address: this snapshot may predate a moved peer's repair.
                 try await ServiceQueue.background(.ldk) {
-                    try node.connect(nodeId: peer.nodeId, address: peer.address, persist: true)
+                    try node.connect(nodeId: peer.nodeId, address: peer.address, persist: !peer.isPersisted)
                 }
                 Logger.info("Reconnected to peer: \(peer.nodeId)@\(peer.address)", context: "LightningService")
             } catch {
@@ -2956,6 +3126,13 @@ extension LightningService {
                     try node.eventHandled()
                 } catch {
                     Logger.error(error, context: "node.eventHandled()")
+                    // A node that panicked refuses the event, which stays first in the queue and would come back at once,
+                    // so leave it for the next node. A running node whose write failed has removed it, and an equal
+                    // event may follow, as may one while this loop runs before the node's start returns.
+                    if node.nextEvent() == event, self.setupLock.withLock({ self.startTriedNode === node }), !node.status().isRunning {
+                        Logger.warn("Event loop stopping: node refused a handled event", context: "LightningService")
+                        break
+                    }
                 }
 
                 if case .channelReady = event {

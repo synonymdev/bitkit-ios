@@ -1379,14 +1379,14 @@ class ActivityService {
         await (try? getOnchainActivityByTxId(txid: txid)) != nil
     }
 
-    /// Checks if an on-chain activity exists for a given channel (e.g., close tx has been synced)
+    /// Received only: the channel's funding send carries the same channel ID and is no sign of a sweep.
     func hasOnchainActivityForChannel(channelId: String) async -> Bool {
         guard let activities = try? await get(filter: .onchain, limit: 50, sortDirection: .desc) else {
             return false
         }
         return activities.contains { activity in
             if case let .onchain(onchain) = activity {
-                return onchain.channelId == channelId
+                return onchain.channelId == channelId && onchain.txType == .received
             }
             return false
         }

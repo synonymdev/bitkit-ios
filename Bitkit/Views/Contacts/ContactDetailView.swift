@@ -126,7 +126,7 @@ struct ContactDetailView: View {
 
     private var contactActions: some View {
         HStack(spacing: 16) {
-            GradientCircleButton(icon: "coins-regular", accessibilityLabel: t("wallet__send"), isLoading: isPayLoading) {
+            GradientCircleButton(icon: "coins", accessibilityLabel: t("wallet__send"), isLoading: isPayLoading) {
                 payTask = Task {
                     await onPayTapped()
                 }
@@ -338,9 +338,9 @@ struct ContactDetailView: View {
             app: app,
             currency: currency,
             settings: settings,
-            wallet: wallet,
-            alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats
-        ) { route in
+            alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+            resolvePayment: { try await PrivatePaykitService.shared.beginSavedContactPayment(to: publicKey, wallet: wallet) }
+        ) { route, _ in
             sheets.showSheet(.send, data: SendConfig(view: route))
         }
     }

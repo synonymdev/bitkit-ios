@@ -356,8 +356,10 @@
 "lightning__move_to_spark__failed_title" = "Could not\n<accent>move</accent>";
 "lightning__move_to_spark__failed_unknown" = "Something went wrong while preparing the move. Try again.";
 "lightning__move_to_spark__nav_title" = "Move To Spark";
+"lightning__move_to_spark__retry_moved" = "{moved} moved to Spark. {left} is still in your connection.";
+"lightning__move_to_spark__retry_none" = "No funds moved. {left} is still in your connection.";
 "lightning__move_to_spark__update" = "Update";
-"lightning__move_to_spark__update_fee" = "Update fee: {fee}";
+"lightning__move_to_spark__update_fee" = "Update fee: up to {fee}";
 "lightning__move_to_spark__update_nav_title" = "Update Spending Balance";
 "lightning__move_to_spark__update_text" = "Bitkit is switching Lightning providers. Update your spending balance to continue making instant, cheap payments.";
 "lightning__move_to_spark__update_title" = "Update\n<accent>Spending Balance</accent>";
@@ -896,7 +898,7 @@
 "pubky_auth__watch_only_intro_title" = "<accent>EARN MONEY</accent>\nFROM YOUR\nCONTENT";
 "pubky_auth__watch_only_account_xpub_error" = "Bitkit could not create a valid account xpub.";
 "pubky_auth__trust_warning" = "Make sure you trust the service, browser, and device before authorizing with your pubky.";
-"pubky_auth__authorization_relay" = "AUTHORIZATION RELAY";
+"pubky_auth__authorization_relay" = "RELAY";
 "pubky_auth__authorizing" = "Authorizing...";
 "pubky_auth__success_title" = "Authorization Successful";
 "pubky_auth__success_prefix" = "You authorized with pubky ";
@@ -1318,7 +1320,7 @@
 "contacts__import_select_description" = "Please select which friends you want to import.";
 "contacts__import_select_all" = "Select all";
 "contacts__import_select_none" = "Select none";
-"contacts__import_friends_count" = "{count} friends";
+"contacts__import_friends_count" = "{count, plural, one {# friend} other {# friends}}";
 "contacts__import_selected_count" = "{count} selected";
 "contacts__delete_active_subscription" = "End active subscriptions before deleting this contact.";
 "contacts__delete_title" = "Delete {name}?";
@@ -1416,6 +1418,11 @@
 "profile__edit_changed_error" = "Your profile changed in pubky.app. Bitkit loaded the latest version, so make your edit again.";
 "profile__edit_public_note" = "This is your pubky.app profile. It is public, and changes you make here also show on pubky.app.";
 "profile__edit_tags_error" = "Bitkit could not save your tags. Your other changes were saved, so try the tags again.";
+"profile__edit_link_error" = "Fix the {label} link to save your profile.";
+"profile__link_error_label_length" = "Label must be 100 characters or fewer.";
+"profile__link_error_label_stored" = "This link's label can't be saved. Remove the link and add it again.";
+"profile__link_error_url_invalid" = "Enter a valid web link, such as example.com.";
+"profile__link_error_url_length" = "Link must be 300 characters or fewer.";
 "profile__delete_title" = "Delete Profile?";
 "profile__delete_description" = "Deleting your profile removes it from Pubky. Contacts may still retain profile and payment information previously shared with them.";
 "profile__delete_confirm" = "Yes, Delete";
@@ -1726,6 +1733,7 @@
 "wallet__payment_request_expiry_month" = "1 month";
 "wallet__payment_request_choose_recipient" = "Choose Recipient";
 "wallet__payment_request_recipient" = "Recipient";
+"wallet__payment_request_recipient_failed" = "Couldn't check which contacts can receive a payment request. Check your connection.";
 "wallet__payment_request_recipient_no_match" = "No matching saved contact with a private connection.";
 "wallet__payment_request_recipient_unavailable" = "Payment requests can only be sent to a saved contact with a private connection.";
 "wallet__payment_request_enter_pubky" = "Enter pubky";
@@ -2052,6 +2060,7 @@
 "wallet__onchain_abandon_release" = "Send this payment's coins back to your wallet? Network fee: {fee} sats.";
 "wallet__onchain_abandon_sync" = "Bitkit could not sync with the network. Check your connection and try again.";
 "wallet__onchain_abandon_transfer_note" = "Transfers to spending are no longer available. Bitkit first checks the network, then sends this transfer's coins back to your wallet so the original transfer can never confirm. This costs a network fee.";
+"wallet__onchain_abandon_exit_note" = "This force transfer no longer needs this payment. Bitkit first checks the network, then sends its coins back to your wallet so it can never confirm. This costs a network fee.";
 // USDT
 "usdt__activity" = "Activity";
 "usdt__address" = "Recipient address";

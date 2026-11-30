@@ -49,6 +49,7 @@ class WalletViewModel: ObservableObject {
     /// True once the send flow gave up loading the fee rate, so the confirmation offers a retry instead of waiting forever.
     @Published private(set) var feeRateLoadFailed = false
     @Published var selectedSpeed: TransactionSpeed = .normal
+    private var feeRateChoice: UUID?
     @Published var selectedUtxos: [SpendableUtxo]?
     @Published var availableUtxos: [SpendableUtxo] = []
     @Published var isMaxAmountSend: Bool = false
@@ -144,6 +145,9 @@ class WalletViewModel: ObservableObject {
         self.coreService = coreService
         self.electrumConfigService = electrumConfigService
         self.rgsConfigService = rgsConfigService
+        lightningService.savedServerUrls = {
+            (electrumConfigService.getCurrentServer().fullUrl, rgsConfigService.getCurrentServerUrl())
+        }
         self.transferService = transferService
         self.sheetViewModel = sheetViewModel
         self.feeEstimatesManager = feeEstimatesManager
@@ -258,6 +262,9 @@ class WalletViewModel: ObservableObject {
             }
         }
 
+        // Detached, so an unreachable Blocktank never delays the start
+        Task { await connectMovedPeers() }
+
         Task { @MainActor in
             try? await refreshBip21(syncPublicPaykit: false)
         }
@@ -265,6 +272,23 @@ class WalletViewModel: ObservableObject {
         // Always sync on start but don't need to wait for this
         Task { @MainActor in
             try? await sync()
+        }
+    }
+
+    /// Follows Blocktank nodes that moved, as the node only dials the address it saved for them.
+    private func connectMovedPeers() async {
+        var listed: [ILspNode]?
+        do {
+            listed = try await coreService.blocktank.info(refresh: true)?.nodes
+        } catch {
+            Logger.warn("Failed to fetch Blocktank nodes: \(error)", context: "WalletViewModel")
+        }
+        do {
+            let lspNodes = listed.flatMap { $0.isEmpty ? nil : $0 } ?? Env.blocktankFallbackNodes
+            try await lightningService.connectMovedPeers(lspNodes: lspNodes)
+            await syncStateAsync()
+        } catch {
+            Logger.warn("Failed to connect moved Blocktank peers: \(error)", context: "WalletViewModel")
         }
     }
 
@@ -277,6 +301,10 @@ class WalletViewModel: ObservableObject {
         if !nodeLifecycle.hasNode, nodeLifecycleState == .running {
             Logger.warn("Node lifecycle was running but service node is missing, restarting", context: "WalletViewModel")
             nodeLifecycleState = .stopped
+        }
+
+        if nodeLifecycleState == .running {
+            await markNodeStoppedIfItStoppedItself()
         }
 
         // Guard against concurrent starts - only allow start from stopped, initializing, or error states
@@ -310,6 +338,7 @@ class WalletViewModel: ObservableObject {
 
                 await runLegacyNetworkGraphCleanupIfNeeded()
 
+                await nodeLifecycle.discardStoppedNode()
                 try await nodeLifecycle.setup(
                     walletIndex: walletIndex,
                     electrumServerUrl: electrumServerUrl,
@@ -1536,6 +1565,25 @@ class WalletViewModel: ObservableObject {
         syncState()
     }
 
+    /// Marks the node stopped when it stopped itself, which ldk-node does after a panic: nothing else notices until a later
+    /// state sync. Returns true when it did.
+    @discardableResult
+    func markNodeStoppedIfItStoppedItself() async -> Bool {
+        guard await hasStoppedNodeWhileUp() else { return false }
+        // The cached status still reads as running, and the next sync would take it.
+        await lightningService.refreshCache()
+        // A start or stop can finish during the refresh.
+        guard await hasStoppedNodeWhileUp() else { return false }
+        nodeLifecycleState = .stopped
+        return true
+    }
+
+    private func hasStoppedNodeWhileUp() async -> Bool {
+        guard await nodeLifecycle.hasStoppedNode() else { return false }
+        // Read after the await, which a start or stop can overtake.
+        return nodeLifecycleState == .running || nodeLifecycleState == .stopped
+    }
+
     /// Sync node status, ID and lifecycle state
     private func syncNodeStatus() {
         nodeStatus = lightningService.status
@@ -2191,7 +2239,22 @@ class WalletViewModel: ObservableObject {
         sendAmountSats = amountSats
     }
 
+    /// Selects a fee speed and returns the token of this choice. A later choice, of the same speed too, and a reset of
+    /// the send replace it, so a rate fetched for an earlier choice is neither applied nor allowed to navigate.
+    func beginFeeRateChoice(_ speed: TransactionSpeed) -> UUID {
+        selectedSpeed = speed
+        let choice = UUID()
+        feeRateChoice = choice
+        return choice
+    }
+
+    /// The speed is checked too: a screen that sets another speed without a choice, such as the Lightning default, ends it.
+    func isCurrentFeeRateChoice(_ choice: UUID, speed: TransactionSpeed) -> Bool {
+        feeRateChoice == choice && selectedSpeed == speed
+    }
+
     func resetSendState(speed: TransactionSpeed) {
+        feeRateChoice = nil
         sendAmountSats = nil
         selectedFeeRateSatsPerVByte = nil
         feeRateLoadFailed = false

@@ -60,6 +60,7 @@ class SheetViewModel: ObservableObject {
     @Published var activeSheetConfiguration: SheetConfiguration? = nil {
         didSet {
             if oldValue?.presentationID != activeSheetConfiguration?.presentationID {
+                presentationVersion &+= 1
                 let cleanup = oldValue?.sendState?.onDismiss
                 oldValue?.sendState?.onDismiss = nil
                 cleanup?()
@@ -73,6 +74,7 @@ class SheetViewModel: ObservableObject {
     /// Deferred replacements that have not run yet, by id. An owner can cancel its own with `cancelReplacement`.
     private var pendingReplacements: Set<Int> = []
     private var nextReplacementID = 0
+    private var presentationVersion = 0
     /// The id of the most recent deferred replacement.
     private(set) var latestReplacementID: Int?
 
@@ -150,7 +152,7 @@ class SheetViewModel: ObservableObject {
         }
     }
 
-    func hideSheetBeforePerforming(reason: String, action: @escaping () -> Void) {
+    func hideSheetBeforePerforming(reason: String, onDiscard: @escaping () -> Void = {}, action: @escaping () -> Void) {
         guard isAnySheetOpen else {
             action()
             return
@@ -159,10 +161,19 @@ class SheetViewModel: ObservableObject {
         isReplacingSheet = true
         hideSheet(reason: reason)
         let replacement = beginReplacement()
+        let expectedPresentationVersion = presentationVersion
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.replacementDelaySeconds) { [weak self] in
             guard let self else { return }
-            isReplacingSheet = false
-            guard pendingReplacements.remove(replacement) != nil, activeSheetConfiguration == nil else { return }
+            let isLatestReplacement = latestReplacementID == replacement
+            if isLatestReplacement {
+                isReplacingSheet = false
+            }
+            guard pendingReplacements.remove(replacement) != nil, isLatestReplacement,
+                  presentationVersion == expectedPresentationVersion, activeSheetConfiguration == nil
+            else {
+                onDiscard()
+                return
+            }
             action()
         }
     }

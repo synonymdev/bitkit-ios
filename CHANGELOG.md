@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [3.2.0] - 2026-11-27
+## [3.2.0] - 2026-11-30
 
 ### Added
 - Spending keeps Lightning without channels: transfers from Savings now fund a Spark wallet that sends and receives Lightning payments. #1128
@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - App Status shows an emergency exit while it runs. #1257
 
 ### Changed
+- Changed the Pubky authorization screen to show the relay's full address next to a globe icon. #1502
 - Contact payments are always on while you have a Pubky profile: private and public payment details are shared without any setup, and the payment toggles are gone from Settings. #1338
 - The terms of use now cover Pubky and Paykit in place of Slashtags, with an effective date of November 27, 2026. #1345
 - Supported pubky.app profiles moved to the new social format, and showed each sent receipt as sent or failed from its actual delivery status. #1353
@@ -31,6 +32,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Force transfer progress now says when a savings payment of the emergency fees has not confirmed yet, before you pay from another wallet. #1451
 
 ### Fixed
+- The Payment Request recipient picker now shows a loading row while it checks which contacts can receive a request, and says when that check failed instead of saying no contact can receive one. #1180
+- Fixed profile links that pubky.app would refuse blocking the profile save: the link sheet now shows what to fix before saving, and Edit Profile points to an existing link that needs fixing. #1301
+- Fixed a force transfer asking for its fees again, or letting it be cancelled, while a savings payment of them could still land after the app stopped. #1459
+- Fixed picking a contact in Send doing nothing after going back from the amount screen to the contact list. #1500
+- Fixed the contact Request or Pay sheet hiding its Pay and Request buttons on small screens and with large text. #1504
+- Fixed the contact pay button to use the Bitkit coins icon and the round action buttons to show their top highlight inside the button edge. #1505
+- The contact import overview now reads "1 friend" for a single contact and uses each language's plural forms. #1509
+- Fixed a savings payment a force transfer no longer needs blocking new on-chain sends; Send Pending now offers to cancel it instead of paying it again. #1512
+- A contact payment request refused just before sending is no longer left open if the app closes before the refusal is saved. #1522
+- Fixed Lightning starting after a stop requested while an Electrum or RGS server change was in progress. #1527
+- Fixed a savings payment to a finished force transfer being retried to its old address once a new force transfer started. #1528
+- Recovery after a failed Electrum or RGS server change now restarts Lightning on your saved servers instead of the defaults. #1530
+- Move to Spark now leaves room in its fee for a costlier route, shows that fee as a maximum, and says what the last attempt moved before asking again. #1533
+- Fixed the Lightning node staying offline after an internal error until the app was closed and reopened. #1550
+- Bitkit reconnects a Lightning connection whose Blocktank node moved to a new address. #1551
+- Bitkit keeps funds from a force-closed connection in the balance until they reach savings. #1552
+- Fixed untranslated messages when cancelling an expired payment. #1558
+- Swiping down the Request or Pay sheet while Pay is loading now cancels the pending payment setup. #1559
 - Fixed unnecessary amount entry for quoted Bitcoin requests, kept below-minimum quotes and failed coin preparation on a stable review path, preserved exact USDT amounts, and prevented backup observation crashes while retaining backup tracking across stop/restart. #1014
 - The Bitcoin Headlines widget keeps its time whole at large text sizes, shortening the source name instead. #1021
 - A Bitcoin payment whose mining fee turns out higher than the fee shown on the review screen now shows the actual fee and asks you to confirm again before anything is sent. #1079
