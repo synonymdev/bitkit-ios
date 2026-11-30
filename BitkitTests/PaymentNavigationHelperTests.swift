@@ -73,6 +73,121 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertEqual(PaymentNavigationHelper.contactPaymentErrorDescription(error), error.localizedDescription)
     }
 
+    func testContactPaymentDoesNotClaimAfterDismissalStartsBeforeTheSheetBindingClears() async throws {
+        let sheets = SheetViewModel()
+        sheets.showSheet(.receive, data: ReceiveConfig(view: .requestOrPay(publicKey: "pubkycontact")))
+        let presentation = try XCTUnwrap(sheets.receiveSheetItem)
+        let resolution = ContactPaymentGate()
+        var isDismissing = false
+        let app = contactPayApp(sheets: sheets) { _ in
+            XCTFail("A dismissed payment should not reach the decoder")
+            return self.contactPayInvoice
+        }
+
+        let pay = Task {
+            await openContactPayment(app: app, isCurrent: {
+                sheets.receiveSheetItem?.id == presentation.id && !isDismissing
+            }) {
+                await resolution.suspend()
+                return self.contactPayResult
+            } present: { _, _ in
+                XCTFail("A dismissing sheet must not open Send")
+            }
+        }
+        await resolution.waitUntilSuspended()
+        isDismissing = true
+        resolution.resume()
+        await pay.value
+
+        XCTAssertEqual(sheets.receiveSheetItem?.id, presentation.id)
+        XCTAssertNil(app.contactPaymentContext)
+        XCTAssertFalse(app.hasSendPaymentTarget)
+    }
+
+    func testReplacingSheetDuringContactDecodeReleasesClaimAndLetsRetryOpenOnce() async throws {
+        let sheets = SheetViewModel()
+        let receive = ReceiveConfig(view: .requestOrPay(publicKey: "pubkycontact"))
+        sheets.showSheet(.receive, data: receive)
+        let first = try XCTUnwrap(sheets.receiveSheetItem)
+        let decode = ContactPaymentGate()
+        var decodeCount = 0
+        let app = contactPayApp(sheets: sheets) { _ in
+            decodeCount += 1
+            if decodeCount == 1 {
+                await decode.suspend()
+            }
+            return self.contactPayInvoice
+        }
+        let pay = Task {
+            await openContactPayment(app: app, isCurrent: {
+                sheets.receiveSheetItem?.id == first.id
+            }) {
+                self.contactPayResult
+            } present: { _, _ in
+                XCTFail("The old sheet must not open Send")
+            }
+        }
+        await decode.waitUntilSuspended()
+
+        sheets.receiveSheetItem = nil
+        sheets.showSheet(.receive, data: receive)
+        let second = try XCTUnwrap(sheets.receiveSheetItem)
+        XCTAssertNotEqual(first.id, second.id)
+        decode.resume()
+        await pay.value
+
+        XCTAssertEqual(sheets.receiveSheetItem?.id, second.id)
+        XCTAssertNil(app.contactPaymentContext)
+        XCTAssertFalse(app.hasSendPaymentTarget)
+
+        var openedRoutes: [SendRoute] = []
+        for _ in 0 ..< 2 {
+            await openContactPayment(app: app, isCurrent: {
+                sheets.receiveSheetItem?.id == second.id
+            }) {
+                self.contactPayResult
+            } present: { route, context in
+                XCTAssertTrue(app.ownsContactPaymentContext(context))
+                openedRoutes.append(route)
+            }
+        }
+        XCTAssertEqual(openedRoutes, [.amount])
+        XCTAssertTrue(app.hasSendPaymentTarget)
+        XCTAssertEqual(decodeCount, 2, "The duplicate claim should never start another decode")
+    }
+
+    func testStaleContactDecodeDoesNotResetNewerPayment() async throws {
+        let sheets = SheetViewModel()
+        let decode = ContactPaymentGate()
+        var decodeCount = 0
+        let app = contactPayApp(sheets: sheets) { _ in
+            decodeCount += 1
+            if decodeCount == 1 {
+                await decode.suspend()
+            }
+            return self.contactPayInvoice
+        }
+        let pay = Task {
+            await openContactPayment(app: app) {
+                self.contactPayResult
+            } present: { _, _ in
+                XCTFail("A stale contact claim must not open Send")
+            }
+        }
+        await decode.waitUntilSuspended()
+
+        try await app.handleScannedData(contactPayAddress)
+        let replacement = ContactPaymentContext(publicKey: "next-contact")
+        XCTAssertTrue(app.claimContactPaymentContext(replacement))
+        let replacementGeneration = app.sendStateGeneration
+        decode.resume()
+        await pay.value
+
+        XCTAssertTrue(app.ownsContactPaymentContext(replacement))
+        XCTAssertEqual(app.sendStateGeneration, replacementGeneration)
+        XCTAssertTrue(app.hasSendPaymentTarget)
+    }
+
     func testLockCheckTurnsFalseOnceTheAppLocks() {
         let app = AppViewModel()
         let isBeforeLock = app.lockCheck()
@@ -497,6 +612,65 @@ final class PaymentNavigationHelperTests: XCTestCase {
             spendStore: spendStore,
             coordinator: coordinator
         )
+    }
+
+    private func openContactPayment(
+        app: AppViewModel,
+        isCurrent: () -> Bool = { true },
+        resolvePayment: () async throws -> PublicPaykitPaymentLaunchResult,
+        present: (SendRoute, ContactPaymentContext) -> Void
+    ) async {
+        await PaymentNavigationHelper.openPrivateContactPayment(
+            publicKey: "pubkycontact",
+            app: app,
+            currency: CurrencyViewModel(),
+            settings: settings,
+            alternativeOnchainBalanceSats: 0,
+            isCurrent: isCurrent,
+            resolvePayment: resolvePayment,
+            present: present
+        )
+    }
+
+    private let contactPayAddress = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
+
+    private var contactPayResult: PublicPaykitPaymentLaunchResult {
+        .opened(paymentRequest: contactPayAddress, privatePaymentContext: nil)
+    }
+
+    private var contactPayInvoice: BitkitCore.Scanner {
+        .onChain(invoice: OnChainInvoice(address: contactPayAddress, amountSatoshis: 0, label: nil, message: nil, params: nil))
+    }
+
+    private func contactPayApp(sheets: SheetViewModel, decode: @escaping (String) async throws -> BitkitCore.Scanner) -> AppViewModel {
+        AppViewModel(
+            sheetViewModel: sheets,
+            navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 100_000,
+                                          totalLightningBalanceSats: 0, hasChannels: false, hasUsableChannels: false) },
+                canSendLightning: { _ in false },
+                decodeInvoice: decode
+            )
+        )
+    }
+
+    private final class ContactPaymentGate {
+        private let started = AsyncStream.makeStream(of: Void.self)
+        private let finished = AsyncStream.makeStream(of: Void.self)
+
+        func suspend() async {
+            started.continuation.yield()
+            _ = await finished.stream.first { _ in true }
+        }
+
+        func waitUntilSuspended() async {
+            _ = await started.stream.first { _ in true }
+        }
+
+        func resume() {
+            finished.continuation.yield()
+        }
     }
 
     private func contactPaymentRoute(for app: AppViewModel) -> SendRoute? {

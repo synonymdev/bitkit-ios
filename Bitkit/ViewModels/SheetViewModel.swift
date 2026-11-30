@@ -150,7 +150,7 @@ class SheetViewModel: ObservableObject {
         }
     }
 
-    func hideSheetBeforePerforming(reason: String, action: @escaping () -> Void) {
+    func hideSheetBeforePerforming(reason: String, onDiscard: @escaping () -> Void = {}, action: @escaping () -> Void) {
         guard isAnySheetOpen else {
             action()
             return
@@ -162,7 +162,10 @@ class SheetViewModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.replacementDelaySeconds) { [weak self] in
             guard let self else { return }
             isReplacingSheet = false
-            guard pendingReplacements.remove(replacement) != nil, activeSheetConfiguration == nil else { return }
+            guard pendingReplacements.remove(replacement) != nil, activeSheetConfiguration == nil else {
+                onDiscard()
+                return
+            }
             action()
         }
     }

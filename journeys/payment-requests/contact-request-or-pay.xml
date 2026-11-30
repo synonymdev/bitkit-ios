@@ -1,12 +1,14 @@
 <journey name="Contact Request Or Pay">
   <description>
-    Verifies that Pay on a linked contact offers Request or Pay, that paying shows progress on the sheet until the amount screen opens within a few seconds, and that Request opens the Payment Request amount screen. Requires two Bitkit instances saved as each other's contacts and linked as identities, with the payer funded; see README.md. Also save a third linked contact that publishes no payment endpoints, for the resolution-failure check. Let the payer run for a minute after launch before starting, so start-up Paykit work does not dominate the timings. Open the contact with xcrun simctl openurl booted "bitkit://contact?pubky=&lt;requester-public-key&gt;".
+    Verifies that Pay on a linked contact offers Request or Pay, that paying shows progress on the sheet until the amount screen opens within a few seconds, and that Request opens the Payment Request amount screen. The iOS swipe check covers dismissing the sheet during Pay and reopening it for a successful retry. Requires two Bitkit instances saved as each other's contacts and linked as identities, with the payer funded; see README.md. Also save a third linked contact that publishes no payment endpoints, for the resolution-failure check. Let the payer run for a minute after launch before starting, so start-up Paykit work does not dominate the timings. Open the contact with xcrun simctl openurl booted "bitkit://contact?pubky=&lt;requester-public-key&gt;".
   </description>
   <actions>
     <action>Open bitkit://contact?pubky=&lt;requester-public-key&gt; on the payer</action>
     <action>Verify Contact Detail opens with the requester's name (id "ContactViewName")</action>
     <action>Tap Pay (id "ContactPay")</action>
     <action>Verify the Request or Pay sheet (id "RequestOrPaySheet") appears with a Pay and a Request button</action>
+    <action>On iOS, tap Pay on the sheet (id "RequestOrPayPay") and immediately swipe down from the grabber while Pay is loading. Verify the sheet dismisses and Contact Detail stays visible for 10 seconds without opening Send Amount (id "SendAmount"). If Amount opens before the swipe starts, close it and repeat the swipe during loading.</action>
+    <action>On iOS, tap Pay (id "ContactPay") again and verify the Request or Pay sheet reopens with Pay enabled.</action>
     <action>Tap Pay on the sheet</action>
     <action>Verify the sheet stays open, its Pay button shows a loading spinner and the Request button is disabled</action>
     <action>Verify the send amount screen (id "SendAmount") opens within 3 seconds and the Request or Pay sheet is gone</action>

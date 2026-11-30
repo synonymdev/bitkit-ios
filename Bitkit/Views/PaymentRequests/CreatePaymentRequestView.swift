@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum PaymentRequestExpiration: String, CaseIterable, CustomStringConvertible, Identifiable {
     case hour
@@ -47,12 +48,18 @@ struct RequestOrPayView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let publicKey: String
+    let presentationID: UUID
+    let isCurrentRoute: () -> Bool
     let onRequest: (PaykitPaymentRequestTarget) -> Void
 
     private static let minIllustrationHeight: CGFloat = 72
 
-    @State private var isPayLoading = false
+    @State private var dismissalProbe = RequestOrPayDismissalProbe()
     @State private var payTask: Task<Void, Never>?
+
+    private var isPayLoading: Bool {
+        payTask != nil
+    }
 
     private var target: PaykitPaymentRequestTarget? {
         paymentRequests.eligibleTarget(publicKey: publicKey)
@@ -99,9 +106,11 @@ struct RequestOrPayView: View {
                     icon: Image("arrow-up").resizable().frame(width: 16, height: 16),
                     isLoading: isPayLoading
                 ) {
+                    guard payTask == nil, canOpenPayment else { return }
                     let task = Task { await payContact() }
                     payTask = task
                     await task.value
+                    payTask = nil
                 }
                 .accessibilityIdentifier("RequestOrPayPay")
                 CustomButton(
@@ -109,7 +118,7 @@ struct RequestOrPayView: View {
                     icon: Image("arrow-down").resizable().frame(width: 16, height: 16),
                     isDisabled: target == nil || isPayLoading
                 ) {
-                    if let target {
+                    if !isPayLoading, let target {
                         onRequest(target)
                     }
                 }
@@ -121,6 +130,11 @@ struct RequestOrPayView: View {
         .navigationBarHidden(true)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("RequestOrPaySheet")
+        .background {
+            RequestOrPayPresentationObserver(controller: dismissalProbe)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .onDisappear {
             payTask?.cancel()
         }
@@ -151,21 +165,52 @@ struct RequestOrPayView: View {
         .padding(.bottom, 24)
     }
 
+    private var canOpenPayment: Bool {
+        sheets.activeSheetConfiguration?.presentationID == presentationID && isCurrentRoute() && dismissalProbe.isVisible
+    }
+
     private func payContact() async {
-        isPayLoading = true
-        defer { isPayLoading = false }
+        let isBeforeLock = app.lockCheck()
         await PaymentNavigationHelper.openPrivateContactPayment(
             publicKey: publicKey,
             app: app,
             currency: currency,
             settings: settings,
-            wallet: wallet,
-            alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats
-        ) { route in
-            sheets.hideSheetBeforePerforming(reason: "Opening contact payment") {
+            alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+            isCurrent: { isBeforeLock() && canOpenPayment },
+            resolvePayment: { try await PrivatePaykitService.shared.beginSavedContactPayment(to: publicKey, wallet: wallet) }
+        ) { route, context in
+            let discard = {
+                if app.ownsContactPaymentContext(context) {
+                    app.resetSendState()
+                }
+            }
+            sheets.hideSheetBeforePerforming(reason: "Opening contact payment", onDiscard: discard) {
+                guard isBeforeLock(), app.ownsContactPaymentContext(context) else {
+                    discard()
+                    return
+                }
                 sheets.showSheet(.send, data: SendConfig(view: route))
             }
         }
+    }
+}
+
+private struct RequestOrPayPresentationObserver: UIViewControllerRepresentable {
+    let controller: RequestOrPayDismissalProbe
+
+    func makeUIViewController(context _: Context) -> RequestOrPayDismissalProbe {
+        controller
+    }
+
+    func updateUIViewController(_: RequestOrPayDismissalProbe, context _: Context) {}
+}
+
+private final class RequestOrPayDismissalProbe: UIViewController {
+    /// The host can already be dismissing while SwiftUI still has the sheet item and hasn't called onDisappear.
+    var isVisible: Bool {
+        guard viewIfLoaded?.window != nil else { return false }
+        return !sequence(first: self as UIViewController, next: { $0.parent }).contains { $0.isBeingDismissed }
     }
 }
 

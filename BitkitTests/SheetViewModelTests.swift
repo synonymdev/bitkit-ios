@@ -86,6 +86,34 @@ final class SheetViewModelTests: XCTestCase {
         }
     }
 
+    func testDeferredActionIsDiscardedWhenAnotherSheetOpens() async {
+        let sheets = SheetViewModel()
+        sheets.showSheet(.receive)
+        let discarded = expectation(description: "Replacement discarded")
+        sheets.hideSheetBeforePerforming(reason: "Opening contact payment", onDiscard: { discarded.fulfill() }) {
+            XCTFail("The abandoned action must not replace another sheet")
+        }
+        sheets.showSheet(.scanner)
+
+        await fulfillment(of: [discarded], timeout: 3)
+        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .scanner)
+    }
+
+    func testDeferredActionOpensSendAfterReceiveCloses() async {
+        let sheets = SheetViewModel()
+        sheets.showSheet(.receive)
+        let opened = expectation(description: "Send opened")
+        opened.assertForOverFulfill = true
+        sheets.hideSheetBeforePerforming(reason: "Opening contact payment", onDiscard: { XCTFail("Valid handoff was discarded") }) {
+            sheets.showSheet(.send, data: SendConfig(view: .amount))
+            opened.fulfill()
+        }
+
+        XCTAssertNil(sheets.activeSheetConfiguration)
+        await fulfillment(of: [opened], timeout: 3)
+        XCTAssertEqual(sheets.sendSheetItem?.initialRoute, .amount)
+    }
+
     func testLateDismissOfReplacedSheetKeepsNewerSheetWithSameID() throws {
         let sheets = SheetViewModel()
 
