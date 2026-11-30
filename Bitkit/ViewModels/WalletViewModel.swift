@@ -303,6 +303,10 @@ class WalletViewModel: ObservableObject {
             nodeLifecycleState = .stopped
         }
 
+        if nodeLifecycleState == .running {
+            await markNodeStoppedIfItStoppedItself()
+        }
+
         // Guard against concurrent starts - only allow start from stopped, initializing, or error states
         switch nodeLifecycleState {
         case .stopped, .initializing, .errorStarting:
@@ -334,6 +338,7 @@ class WalletViewModel: ObservableObject {
 
                 await runLegacyNetworkGraphCleanupIfNeeded()
 
+                await nodeLifecycle.discardStoppedNode()
                 try await nodeLifecycle.setup(
                     walletIndex: walletIndex,
                     electrumServerUrl: electrumServerUrl,
@@ -1558,6 +1563,25 @@ class WalletViewModel: ObservableObject {
     func refreshAndSyncState() async {
         await updateBalanceState()
         syncState()
+    }
+
+    /// Marks the node stopped when it stopped itself, which ldk-node does after a panic: nothing else notices until a later
+    /// state sync. Returns true when it did.
+    @discardableResult
+    func markNodeStoppedIfItStoppedItself() async -> Bool {
+        guard await hasStoppedNodeWhileUp() else { return false }
+        // The cached status still reads as running, and the next sync would take it.
+        await lightningService.refreshCache()
+        // A start or stop can finish during the refresh.
+        guard await hasStoppedNodeWhileUp() else { return false }
+        nodeLifecycleState = .stopped
+        return true
+    }
+
+    private func hasStoppedNodeWhileUp() async -> Bool {
+        guard await nodeLifecycle.hasStoppedNode() else { return false }
+        // Read after the await, which a start or stop can overtake.
+        return nodeLifecycleState == .running || nodeLifecycleState == .stopped
     }
 
     /// Sync node status, ID and lifecycle state

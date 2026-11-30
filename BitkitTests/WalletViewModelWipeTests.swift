@@ -9,6 +9,7 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
     private var _events: [String] = []
     var hasNode = false
     var isRunning = false
+    var isStoppedByApp = false
     var startError: Error?
     var stopError: Error?
     var stopReleasesNode = true
@@ -50,6 +51,16 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
 
     func isNodeRunning() async -> Bool {
         isRunning
+    }
+
+    func hasStoppedNode() async -> Bool {
+        hasNode && !isRunning && !isStoppedByApp
+    }
+
+    func discardStoppedNode() async {
+        guard hasNode, !isRunning, !isStoppedByApp else { return }
+        record("discard")
+        hasNode = false
     }
 
     func wipeStorage(walletIndex _: Int) async throws {
@@ -291,5 +302,55 @@ final class WalletViewModelWipeTests: XCTestCase {
         await assertThrowsAsync { try await wallet.stopLightningNode() }
 
         XCTAssertEqual(wallet.nodeLifecycleState, .stopped)
+    }
+
+    func testAStartReplacesANodeThatStoppedItself() async throws {
+        // A started wallet goes on to refresh its cached state in the host app's preferences.
+        snapshotAppDefaultsDomain()
+        let node = FakeNodeLifecycle()
+        node.hasNode = true
+        let wallet = makeWallet(node)
+        wallet.nodeLifecycleState = .running
+
+        try await wallet.start()
+
+        XCTAssertEqual(node.events, ["discard", "setup", "start"])
+        XCTAssertEqual(wallet.nodeLifecycleState, .running)
+    }
+
+    func testOnlyANodeThatStoppedItselfIsMarkedStopped() async {
+        let node = FakeNodeLifecycle()
+        node.hasNode = true
+        node.isRunning = true
+        let wallet = makeWallet(node)
+        wallet.nodeLifecycleState = .running
+
+        let markedWhileRunning = await wallet.markNodeStoppedIfItStoppedItself()
+        node.isRunning = false
+        node.isStoppedByApp = true
+        let markedWhileTheAppStopsIt = await wallet.markNodeStoppedIfItStoppedItself()
+        node.isStoppedByApp = false
+        let markedAfterStopping = await wallet.markNodeStoppedIfItStoppedItself()
+
+        XCTAssertFalse(markedWhileRunning)
+        XCTAssertFalse(markedWhileTheAppStopsIt)
+        XCTAssertTrue(markedAfterStopping)
+        XCTAssertEqual(wallet.nodeLifecycleState, .stopped)
+
+        node.hasNode = false
+        let markedWithoutANode = await wallet.markNodeStoppedIfItStoppedItself()
+        node.hasNode = true
+        wallet.nodeLifecycleState = .starting
+        let markedWhileStarting = await wallet.markNodeStoppedIfItStoppedItself()
+
+        wallet.nodeLifecycleState = .errorStarting(cause: NodeFailure())
+        let markedAfterFailedStart = await wallet.markNodeStoppedIfItStoppedItself()
+        wallet.nodeLifecycleState = .stopped
+        let markedWhenAlreadyStopped = await wallet.markNodeStoppedIfItStoppedItself()
+
+        XCTAssertFalse(markedWithoutANode)
+        XCTAssertFalse(markedWhileStarting)
+        XCTAssertFalse(markedAfterFailedStart)
+        XCTAssertTrue(markedWhenAlreadyStopped)
     }
 }

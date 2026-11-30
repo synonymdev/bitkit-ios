@@ -1535,6 +1535,11 @@ struct AppScene: View {
                     return
                 }
                 let foregroundRestart = nodeRestarter.retryOnForeground(returnedFromBackground: returnedFromBackground)
+                Task {
+                    if await wallet.markNodeStoppedIfItStoppedItself(), network.isConnected {
+                        nodeRestarter.restart(reason: "Node stopped itself")
+                    }
+                }
                 if deferredWalletStart == .start {
                     deferredWalletStart = nil
                     let isNodeDown = switch wallet.nodeLifecycleState {
@@ -2513,11 +2518,14 @@ struct AppScene: View {
             }
 
             // Restart node if necessary (e.g. create/restore was skipped due to offline)
-            switch wallet.nodeLifecycleState {
-            case .stopped, .initializing, .errorStarting:
-                nodeRestarter.restart(reason: "Network restored")
-            default:
-                break
+            Task {
+                await wallet.markNodeStoppedIfItStoppedItself()
+                switch wallet.nodeLifecycleState {
+                case .stopped, .initializing, .errorStarting:
+                    nodeRestarter.restart(reason: "Network restored")
+                default:
+                    break
+                }
             }
         }
     }
