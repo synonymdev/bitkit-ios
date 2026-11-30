@@ -139,10 +139,10 @@ final class SparkWithdrawalTests: XCTestCase {
     }
 
     @MainActor
-    func testCloseInsteadWaitsForTheSparkFee() {
+    func testCommitWaitsForTheSparkFee() {
         let transfer = TransferViewModel()
 
-        let committed = transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: true, mode: .close)
+        let committed = transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: true)
 
         XCTAssertFalse(committed, "A Spark withdrawal was committed with no fee shown")
         XCTAssertFalse(transfer.hasChannelsToClose)
@@ -162,11 +162,11 @@ final class SparkWithdrawalTests: XCTestCase {
 
         let recheck = Task { try await transfer.recheckSparkWithdrawFee() }
         try await Task.sleep(nanoseconds: 50_000_000)
-        let committedDuringRecheck = transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: true, mode: .close)
+        let committedDuringRecheck = transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: true)
         await gate.open()
         _ = try await recheck.value
 
-        XCTAssertFalse(committedDuringRecheck, "Close instead committed while the swipe was repricing")
+        XCTAssertFalse(committedDuringRecheck, "A second commit landed while the swipe was repricing")
         XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: true))
     }
 
@@ -250,19 +250,19 @@ final class SparkWithdrawalTests: XCTestCase {
     }
 
     @MainActor
-    func testCloseInsteadWithdrawsSparkAtTheFeeShownWhenSparkIsPricedAgainBeforeTheWithdrawal() async throws {
+    func testCommitWithdrawsSparkAtTheFeeShownWhenSparkIsPricedAgainBeforeTheWithdrawal() async throws {
         let transfer = await pricedTransfer()
-        XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: true, mode: .close))
+        XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: true))
 
         let withdrawnFeeSats = try await repriceAndWithdraw(transfer)
 
-        XCTAssertEqual(withdrawnFeeSats, 1470, "Spark withdrew at a fee priced after close instead")
+        XCTAssertEqual(withdrawnFeeSats, 1470, "Spark withdrew at a fee priced after the commit")
     }
 
     @MainActor
     func testSparkIsNotWithdrawnToASavingsAddressOnAnotherChain() async throws {
         let transfer = await pricedTransfer()
-        XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: true, mode: .close))
+        XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: true))
         // A regtest Savings wallet reads its own chain unless Spark is pointed at it.
         transfer.sparkReadsSavingsChain = { false }
         let withdrawn = WithdrawnFee()

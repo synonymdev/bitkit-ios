@@ -4,7 +4,6 @@ import UIKit
 struct DevSettingsView: View {
     @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
     @AppStorage(PaykitFeatureFlags.allowancesEnabledKey) private var allowancesOverride: Bool?
-    @AppStorage(BoltzService.savingsSwapEnabledKey) private var isSavingsSwapEnabled = false
     @AppStorage(ToastWindowManager.disableAllToastsKey) private var disableAllToasts = false
     @AppStorage(SubscriptionClock.offsetDaysKey) private var subscriptionClockOffsetDays = 0
 
@@ -70,20 +69,6 @@ struct DevSettingsView: View {
                             app.hideToast()
                         }
                     }
-
-                    SettingsSectionHeader("SWAPS")
-                        .padding(.top, 16)
-
-                    NavigationLink(value: Route.swaps) {
-                        SettingsRow(title: "Swaps")
-                    }
-
-                    SettingsRow(
-                        title: "Enable Savings Swap",
-                        rightIcon: nil,
-                        toggle: $isSavingsSwapEnabled,
-                        testIdentifier: "SavingsSwapToggle"
-                    )
 
                     if Env.isDebug {
                         WakeDevSettingsSection()
