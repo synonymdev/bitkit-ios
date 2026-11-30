@@ -87,16 +87,40 @@ final class SheetViewModelTests: XCTestCase {
     }
 
     func testDeferredActionIsDiscardedWhenAnotherSheetOpens() async {
+        for closesCompetingSheet in [false, true] {
+            let sheets = SheetViewModel()
+            sheets.showSheet(.receive)
+            let discarded = expectation(description: "Replacement discarded")
+            sheets.hideSheetBeforePerforming(reason: "Opening contact payment", onDiscard: { discarded.fulfill() }) {
+                XCTFail("The abandoned action must not replace another sheet")
+            }
+            sheets.showSheet(.scanner)
+            if closesCompetingSheet {
+                sheets.hideSheet()
+            }
+
+            await fulfillment(of: [discarded], timeout: 3)
+            XCTAssertEqual(sheets.activeSheetConfiguration?.id, closesCompetingSheet ? nil : .scanner)
+        }
+    }
+
+    func testOldDeferredActionDoesNotRunWhileANewerReplacementIsQueued() async {
         let sheets = SheetViewModel()
         sheets.showSheet(.receive)
-        let discarded = expectation(description: "Replacement discarded")
+        let discarded = expectation(description: "Contact Pay handoff discarded")
+        let replacement = expectation(description: "New handoff opened")
         sheets.hideSheetBeforePerforming(reason: "Opening contact payment", onDiscard: { discarded.fulfill() }) {
-            XCTFail("The abandoned action must not replace another sheet")
+            XCTFail("The old handoff must not open between newer sheets")
+            sheets.showSheet(.send)
         }
         sheets.showSheet(.scanner)
+        sheets.hideSheetBeforePerforming(reason: "Replace scanner") {
+            sheets.showSheet(.security)
+            replacement.fulfill()
+        }
 
-        await fulfillment(of: [discarded], timeout: 3)
-        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .scanner)
+        await fulfillment(of: [discarded, replacement], timeout: 3, enforceOrder: true)
+        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .security)
     }
 
     func testDeferredActionOpensSendAfterReceiveCloses() async {

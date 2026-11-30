@@ -273,7 +273,7 @@ struct PaymentNavigationHelper {
         currency: CurrencyViewModel,
         settings: SettingsViewModel,
         alternativeOnchainBalanceSats: UInt64,
-        isCurrent: () -> Bool = { true },
+        isCurrent: @escaping () -> Bool = { true },
         resolvePayment: () async throws -> PublicPaykitPaymentLaunchResult,
         present: (SendRoute, ContactPaymentContext) -> Void
     ) async {
@@ -288,11 +288,11 @@ struct PaymentNavigationHelper {
             switch result {
             case let .opened(paymentRequest, privatePaymentContext, endpoints):
                 let context = ContactPaymentContext(publicKey: publicKey, privatePaymentContext: privatePaymentContext, endpoints: endpoints)
-                guard app.claimContactPaymentContext(context) else { return }
+                guard app.claimContactPaymentContext(context, isPreparationCurrent: isCurrent) else { return }
                 var didHandOff = false
                 defer {
-                    if !didHandOff, app.ownsContactPaymentContext(context) {
-                        app.resetSendState()
+                    if !didHandOff {
+                        app.discardContactPaymentPreparation(id: context.id)
                     }
                 }
 
@@ -320,6 +320,7 @@ struct PaymentNavigationHelper {
                       app.ownsContactPaymentContext(context),
                       let route = contactPaymentRoute(app: app, currency: currency, settings: settings)
                 else { return }
+                app.finishContactPaymentPreparation(id: context.id)
                 didHandOff = true
                 present(route, context)
 

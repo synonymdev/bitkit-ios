@@ -106,7 +106,7 @@ struct RequestOrPayView: View {
                     icon: Image("arrow-up").resizable().frame(width: 16, height: 16),
                     isLoading: isPayLoading
                 ) {
-                    guard payTask == nil, canOpenPayment else { return }
+                    guard payTask == nil else { return }
                     let task = Task { await payContact() }
                     payTask = task
                     await task.value
@@ -165,26 +165,23 @@ struct RequestOrPayView: View {
         .padding(.bottom, 24)
     }
 
-    private var canOpenPayment: Bool {
-        sheets.activeSheetConfiguration?.presentationID == presentationID && isCurrentRoute() && dismissalProbe.isVisible
-    }
-
     private func payContact() async {
         let isBeforeLock = app.lockCheck()
+        let presentationID = presentationID
+        let isCurrentRoute = isCurrentRoute
         await PaymentNavigationHelper.openPrivateContactPayment(
             publicKey: publicKey,
             app: app,
             currency: currency,
             settings: settings,
             alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
-            isCurrent: { isBeforeLock() && canOpenPayment },
+            isCurrent: { [weak sheets, weak dismissalProbe] in
+                isBeforeLock() && sheets?.activeSheetConfiguration?.presentationID == presentationID &&
+                    isCurrentRoute() && dismissalProbe?.isVisible == true
+            },
             resolvePayment: { try await PrivatePaykitService.shared.beginSavedContactPayment(to: publicKey, wallet: wallet) }
         ) { route, context in
-            let discard = {
-                if app.ownsContactPaymentContext(context) {
-                    app.resetSendState()
-                }
-            }
+            let discard = { app.discardContactPaymentPreparation(id: context.id) }
             sheets.hideSheetBeforePerforming(reason: "Opening contact payment", onDiscard: discard) {
                 guard isBeforeLock(), app.ownsContactPaymentContext(context) else {
                     discard()
@@ -196,7 +193,7 @@ struct RequestOrPayView: View {
     }
 }
 
-private struct RequestOrPayPresentationObserver: UIViewControllerRepresentable {
+struct RequestOrPayPresentationObserver: UIViewControllerRepresentable {
     let controller: RequestOrPayDismissalProbe
 
     func makeUIViewController(context _: Context) -> RequestOrPayDismissalProbe {
@@ -206,7 +203,7 @@ private struct RequestOrPayPresentationObserver: UIViewControllerRepresentable {
     func updateUIViewController(_: RequestOrPayDismissalProbe, context _: Context) {}
 }
 
-private final class RequestOrPayDismissalProbe: UIViewController {
+final class RequestOrPayDismissalProbe: UIViewController {
     /// The host can already be dismissing while SwiftUI still has the sheet item and hasn't called onDisappear.
     var isVisible: Bool {
         guard viewIfLoaded?.window != nil else { return false }

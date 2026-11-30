@@ -1,6 +1,8 @@
 @testable import Bitkit
 import BitkitCore
 import Paykit
+import SwiftUI
+import UIKit
 import XCTest
 
 @MainActor
@@ -77,8 +79,26 @@ final class PaymentNavigationHelperTests: XCTestCase {
         let sheets = SheetViewModel()
         sheets.showSheet(.receive, data: ReceiveConfig(view: .requestOrPay(publicKey: "pubkycontact")))
         let presentation = try XCTUnwrap(sheets.receiveSheetItem)
+        let root = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let probe = RequestOrPayDismissalProbe()
+        let host = ContactPaySheetHost(rootView: RequestOrPayPresentationObserver(controller: probe))
+        host.modalPresentationStyle = .pageSheet
+        let shown = expectation(description: "UIKit sheet is visible")
+        root.present(host, animated: false) { shown.fulfill() }
+        await fulfillment(of: [shown], timeout: 3)
+        guard probe.isVisible else {
+            XCTFail("The probe should be attached to a visible sheet")
+            return
+        }
+
         let resolution = ContactPaymentGate()
-        var isDismissing = false
         let app = contactPayApp(sheets: sheets) { _ in
             XCTFail("A dismissed payment should not reach the decoder")
             return self.contactPayInvoice
@@ -86,7 +106,7 @@ final class PaymentNavigationHelperTests: XCTestCase {
 
         let pay = Task {
             await openContactPayment(app: app, isCurrent: {
-                sheets.receiveSheetItem?.id == presentation.id && !isDismissing
+                sheets.receiveSheetItem?.id == presentation.id && probe.isVisible
             }) {
                 await resolution.suspend()
                 return self.contactPayResult
@@ -95,16 +115,27 @@ final class PaymentNavigationHelperTests: XCTestCase {
             }
         }
         await resolution.waitUntilSuspended()
-        isDismissing = true
-        resolution.resume()
+        let dismissalStarted = expectation(description: "UIKit started dismissal")
+        host.onWillDisappear = {
+            XCTAssertEqual(sheets.receiveSheetItem?.id, presentation.id)
+            XCTAssertFalse(probe.isVisible)
+            dismissalStarted.fulfill()
+            resolution.resume()
+        }
+        let dismissed = expectation(description: "UIKit finished dismissal")
+        host.dismiss(animated: true) { dismissed.fulfill() }
+        await fulfillment(of: [dismissalStarted], timeout: 3)
+        resolution.resume() // Let the task finish even if UIKit never calls the callback.
         await pay.value
+        await fulfillment(of: [dismissed], timeout: 3)
 
+        XCTAssertFalse(probe.isVisible)
         XCTAssertEqual(sheets.receiveSheetItem?.id, presentation.id)
         XCTAssertNil(app.contactPaymentContext)
         XCTAssertFalse(app.hasSendPaymentTarget)
     }
 
-    func testReplacingSheetDuringContactDecodeReleasesClaimAndLetsRetryOpenOnce() async throws {
+    func testReplacingSheetDuringContactDecodeLetsRetryOpenOnceBeforeOldDecoderReturns() async throws {
         let sheets = SheetViewModel()
         let receive = ReceiveConfig(view: .requestOrPay(publicKey: "pubkycontact"))
         sheets.showSheet(.receive, data: receive)
@@ -133,12 +164,6 @@ final class PaymentNavigationHelperTests: XCTestCase {
         sheets.showSheet(.receive, data: receive)
         let second = try XCTUnwrap(sheets.receiveSheetItem)
         XCTAssertNotEqual(first.id, second.id)
-        decode.resume()
-        await pay.value
-
-        XCTAssertEqual(sheets.receiveSheetItem?.id, second.id)
-        XCTAssertNil(app.contactPaymentContext)
-        XCTAssertFalse(app.hasSendPaymentTarget)
 
         var openedRoutes: [SendRoute] = []
         for _ in 0 ..< 2 {
@@ -154,6 +179,16 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertEqual(openedRoutes, [.amount])
         XCTAssertTrue(app.hasSendPaymentTarget)
         XCTAssertEqual(decodeCount, 2, "The duplicate claim should never start another decode")
+        let retryContext = app.contactPaymentContext
+        let retryGeneration = app.sendStateGeneration
+
+        decode.resume()
+        await pay.value
+
+        XCTAssertEqual(sheets.receiveSheetItem?.id, second.id)
+        XCTAssertTrue(try app.ownsContactPaymentContext(XCTUnwrap(retryContext)))
+        XCTAssertEqual(app.sendStateGeneration, retryGeneration)
+        XCTAssertTrue(app.hasSendPaymentTarget)
     }
 
     func testStaleContactDecodeDoesNotResetNewerPayment() async throws {
@@ -616,7 +651,7 @@ final class PaymentNavigationHelperTests: XCTestCase {
 
     private func openContactPayment(
         app: AppViewModel,
-        isCurrent: () -> Bool = { true },
+        isCurrent: @escaping () -> Bool = { true },
         resolvePayment: () async throws -> PublicPaykitPaymentLaunchResult,
         present: (SendRoute, ContactPaymentContext) -> Void
     ) async {
@@ -670,6 +705,15 @@ final class PaymentNavigationHelperTests: XCTestCase {
 
         func resume() {
             finished.continuation.yield()
+        }
+    }
+
+    private final class ContactPaySheetHost: UIHostingController<RequestOrPayPresentationObserver> {
+        var onWillDisappear: (() -> Void)?
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            onWillDisappear?()
         }
     }
 
