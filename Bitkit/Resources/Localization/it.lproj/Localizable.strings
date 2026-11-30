@@ -913,7 +913,7 @@
 "pubky_auth__identity_unavailable_desc" = "Controlla la connessione e riprova.";
 "profile__auth_error_signup_code_rejected" = "L'homeserver non ha accettato questo codice di registrazione. Riprova o usa un altro link di registrazione.";
 "wallet__onchain_abandon" = "Annulla il pagamento scaduto";
-"wallet__onchain_abandon_note" = "La richiesta di questo pagamento è scaduta. Bitkit controlla prima la rete, poi rimanda le monete del pagamento al tuo wallet, così il pagamento originale non potrà mai essere confermato. L'operazione comporta una commissione di rete.";
+"wallet__onchain_abandon_note" = "La richiesta di questo pagamento non è più attiva. Bitkit controlla prima la rete, poi rimanda le monete del pagamento al tuo wallet, così il pagamento originale non potrà mai essere confermato. L'operazione comporta una commissione di rete.";
 "wallet__onchain_abandon_checking" = "Verifica della rete in corso. Può richiedere fino a 30 secondi.";
 "wallet__onchain_abandon_done" = "Pagamento annullato. Le monete sono di nuovo nel tuo wallet.";
 "wallet__onchain_abandon_refused" = "Questo pagamento potrebbe ancora raggiungere la rete, quindi non può essere annullato.";

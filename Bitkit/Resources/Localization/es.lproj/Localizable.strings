@@ -880,7 +880,7 @@
 "pubky_auth__identity_unavailable_desc" = "Compruebe su conexión e inténtelo de nuevo.";
 "profile__auth_error_signup_code_rejected" = "El servidor principal no ha aceptado este código de registro. Inténtelo de nuevo o use otro enlace de registro.";
 "wallet__onchain_abandon" = "Cancelar pago caducado";
-"wallet__onchain_abandon_note" = "La solicitud de este pago ha caducado. Bitkit primero comprueba la red y después devuelve las monedas del pago a tu billetera para que el pago original nunca se confirme. Esto tiene una comisión de red.";
+"wallet__onchain_abandon_note" = "La solicitud de este pago ya no está activa. Bitkit primero comprueba la red y después devuelve las monedas del pago a tu billetera para que el pago original nunca se confirme. Esto tiene una comisión de red.";
 "wallet__onchain_abandon_checking" = "Comprobando la red. Esto puede tardar hasta 30 segundos.";
 "wallet__onchain_abandon_done" = "Pago cancelado. Las monedas han vuelto a tu billetera.";
 "wallet__onchain_abandon_refused" = "Este pago aún podría llegar a la red, por lo que no se puede cancelar.";

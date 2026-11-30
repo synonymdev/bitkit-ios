@@ -931,7 +931,7 @@
 "pubky_auth__identity_unavailable_desc" = "Verifique sua conexão e tente novamente.";
 "profile__auth_error_signup_code_rejected" = "O homeserver não aceitou este código de cadastro. Tente novamente ou use outro link de cadastro.";
 "wallet__onchain_abandon" = "Cancelar pagamento expirado";
-"wallet__onchain_abandon_note" = "A solicitação deste pagamento expirou. O Bitkit primeiro verifica a rede e depois devolve as moedas do pagamento para sua carteira, para que o pagamento original nunca seja confirmado. Isso tem uma taxa de rede.";
+"wallet__onchain_abandon_note" = "A solicitação deste pagamento não está mais ativa. O Bitkit primeiro verifica a rede e depois devolve as moedas do pagamento para sua carteira, para que o pagamento original nunca seja confirmado. Isso tem uma taxa de rede.";
 "wallet__onchain_abandon_checking" = "Verificando a rede. Isso pode levar até 30 segundos.";
 "wallet__onchain_abandon_done" = "Pagamento cancelado. As moedas estão de volta à sua carteira.";
 "wallet__onchain_abandon_refused" = "Este pagamento ainda pode chegar à rede, por isso não pode ser cancelado.";

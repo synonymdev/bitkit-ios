@@ -2,7 +2,7 @@
 "lightning__spending_amount__title" = "Transferir\n<accent>para gastos</accent>";
 "security__cp_text" = "Você pode alterar seu código PIN para uma nova\ncombinação de 4 dígitos. Primeiro, digite seu código PIN atual.";
 "wallet__onchain_abandon" = "Cancelar pagamento expirado";
-"wallet__onchain_abandon_note" = "O pedido deste pagamento expirou. A Bitkit verifica primeiro a rede e depois devolve as moedas do pagamento à sua carteira, para que o pagamento original nunca seja confirmado. Isto tem uma taxa de rede.";
+"wallet__onchain_abandon_note" = "O pedido deste pagamento já não está ativo. A Bitkit verifica primeiro a rede e depois devolve as moedas do pagamento à sua carteira, para que o pagamento original nunca seja confirmado. Isto tem uma taxa de rede.";
 "wallet__onchain_abandon_checking" = "A verificar a rede. Isto pode demorar até 30 segundos.";
 "wallet__onchain_abandon_done" = "Pagamento cancelado. As moedas estão de volta à sua carteira.";
 "wallet__onchain_abandon_refused" = "Este pagamento ainda pode chegar à rede, pelo que não pode ser cancelado.";

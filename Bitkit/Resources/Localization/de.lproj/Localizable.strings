@@ -929,7 +929,7 @@
 "pubky_auth__identity_unavailable_desc" = "Überprüfe deine Verbindung und versuche es erneut.";
 "profile__auth_error_signup_code_rejected" = "Der Homeserver hat diesen Registrierungscode nicht akzeptiert. Versuche es erneut oder verwende einen anderen Registrierungslink.";
 "wallet__onchain_abandon" = "Abgelaufene Zahlung stornieren";
-"wallet__onchain_abandon_note" = "Die Zahlungsanforderung ist abgelaufen. Bitkit prüft zuerst das Netzwerk und schickt die Coins der Zahlung dann zurück in deine Wallet, damit die ursprüngliche Zahlung nie bestätigt wird. Dafür fällt eine Netzwerkgebühr an.";
+"wallet__onchain_abandon_note" = "Die Zahlungsanforderung ist nicht mehr aktiv. Bitkit prüft zuerst das Netzwerk und schickt die Coins der Zahlung dann zurück in deine Wallet, damit die ursprüngliche Zahlung nie bestätigt wird. Dafür fällt eine Netzwerkgebühr an.";
 "wallet__onchain_abandon_checking" = "Das Netzwerk wird geprüft. Das kann bis zu 30 Sekunden dauern.";
 "wallet__onchain_abandon_done" = "Die Zahlung wurde storniert. Die Coins sind wieder in deiner Wallet.";
 "wallet__onchain_abandon_refused" = "Diese Zahlung könnte das Netzwerk noch erreichen und kann deshalb nicht storniert werden.";

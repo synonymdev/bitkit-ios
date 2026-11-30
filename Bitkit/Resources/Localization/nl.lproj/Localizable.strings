@@ -929,7 +929,7 @@
 "pubky_auth__identity_unavailable_desc" = "Controleer uw verbinding en probeer het opnieuw.";
 "profile__auth_error_signup_code_rejected" = "De homeserver heeft deze aanmeldcode niet geaccepteerd. Probeer het opnieuw of gebruik een andere aanmeldlink.";
 "wallet__onchain_abandon" = "Verlopen betaling annuleren";
-"wallet__onchain_abandon_note" = "Het verzoek voor deze betaling is verlopen. Bitkit controleert eerst het netwerk en stuurt de munten van de betaling dan terug naar je wallet, zodat de oorspronkelijke betaling nooit bevestigd kan worden. Hiervoor betaal je netwerkkosten.";
+"wallet__onchain_abandon_note" = "Het verzoek voor deze betaling is niet meer actief. Bitkit controleert eerst het netwerk en stuurt de munten van de betaling dan terug naar je wallet, zodat de oorspronkelijke betaling nooit bevestigd kan worden. Hiervoor betaal je netwerkkosten.";
 "wallet__onchain_abandon_checking" = "Het netwerk wordt gecontroleerd. Dit kan tot 30 seconden duren.";
 "wallet__onchain_abandon_done" = "Betaling geannuleerd. De munten staan weer in je wallet.";
 "wallet__onchain_abandon_refused" = "Deze betaling kan het netwerk nog bereiken en kan daarom niet worden geannuleerd.";
