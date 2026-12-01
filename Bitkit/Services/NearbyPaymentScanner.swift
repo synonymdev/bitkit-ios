@@ -6,8 +6,9 @@ import UIKit
 ///
 /// Scans for the nearby service while a payment scanner is open, connects to the strongest advertiser at
 /// or above `NearbyProtocol.minRssi`, reads meta and the needed chunks, disconnects and delivers the request.
-/// A peripheral is not retried for `retryInterval` after an attempt. Scanning pauses while a request is handled,
-/// resumes when the handler did not take it, and otherwise waits for the next `start`.
+/// A peripheral is not retried for `retryInterval` after an attempt (`failureRetryInterval` after a failed one).
+/// Scanning pauses while a request is handled, resumes when the handler did not take it, and otherwise waits for the
+/// next `start`.
 @MainActor
 @Observable
 final class NearbyPaymentScanner: NSObject {
@@ -15,6 +16,8 @@ final class NearbyPaymentScanner: NSObject {
     private(set) var isScanning = false
 
     nonisolated static let retryInterval: TimeInterval = 10
+    /// A failed read is retried sooner: it often drops while the phones are being brought together.
+    nonisolated static let failureRetryInterval: TimeInterval = 2
     private static let selectionWindow: TimeInterval = 0.3
     private static let connectTimeout: TimeInterval = 8
 
@@ -161,6 +164,9 @@ final class NearbyPaymentScanner: NSObject {
 
     private func fail(_ reason: String) {
         Logger.warn("Nearby read failed: \(reason)", context: "NearbyPaymentScanner")
+        if let connected {
+            lastAttempts[connected.identifier] = Date().addingTimeInterval(Self.failureRetryInterval - Self.retryInterval)
+        }
         disconnect()
         if let central {
             scanIfReady(central)
