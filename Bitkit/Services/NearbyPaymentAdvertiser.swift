@@ -4,8 +4,8 @@ import Foundation
 /// Serves the Receive screen's payment request to nearby phones as a Bluetooth LE GATT server.
 ///
 /// Advertises only the service UUID (no device name) while `start` is in effect. The owner calls `stop`
-/// when the Receive screen leaves the foreground or the nearby setting is off. It never asks for Bluetooth
-/// permission: it runs only once the user allowed Bluetooth (from a payment scanner's Bluetooth button).
+/// when the Receive screen leaves the foreground or the nearby setting is off. The first `start` shows the system
+/// Bluetooth prompt when the user has not answered it yet, so Receive asks for what it needs itself.
 @MainActor
 @Observable
 final class NearbyPaymentAdvertiser: NSObject {
@@ -23,9 +23,12 @@ final class NearbyPaymentAdvertiser: NSObject {
         self.authorization = authorization
     }
 
-    /// Whether advertising may start without showing the Bluetooth permission prompt.
+    /// Whether advertising may start: Bluetooth is allowed, or not asked yet, in which case starting shows the prompt.
     var canAdvertise: Bool {
-        authorization() == .allowedAlways
+        switch authorization() {
+        case .allowedAlways, .notDetermined: true
+        default: false
+        }
     }
 
     /// Starts serving `request` (a payment URI), or updates the served request while running.
@@ -55,8 +58,11 @@ final class NearbyPaymentAdvertiser: NSObject {
         request = nil
         requestsByCentral = [:]
         if let manager {
-            manager.stopAdvertising()
-            manager.removeAllServices()
+            // A manager that is not powered on refuses these calls; it has nothing to stop.
+            if manager.state == .poweredOn {
+                manager.stopAdvertising()
+                manager.removeAllServices()
+            }
             manager.delegate = nil
         }
         manager = nil

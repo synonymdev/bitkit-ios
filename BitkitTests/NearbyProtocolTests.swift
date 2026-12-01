@@ -121,14 +121,20 @@ final class NearbyProtocolTests: XCTestCase {
     }
 
     @MainActor
-    func testAdvertiserDoesNotStartWithoutBluetoothPermission() {
-        for authorization in [CBManagerAuthorization.notDetermined, .denied, .restricted] {
+    func testAdvertiserDoesNotStartWhenBluetoothIsRefused() {
+        for authorization in [CBManagerAuthorization.denied, .restricted] {
             let advertiser = NearbyPaymentAdvertiser(authorization: { authorization })
             XCTAssertFalse(advertiser.canAdvertise)
             advertiser.start(request: "bitcoin:bcrt1qexample")
             XCTAssertFalse(advertiser.isAdvertising)
             XCTAssertNil(advertiser.servedRequest(for: UUID(), characteristic: NearbyProtocol.metaUUID))
         }
+    }
+
+    @MainActor
+    func testAdvertiserMayStartBeforeBluetoothWasAskedSoReceiveShowsThePrompt() {
+        XCTAssertTrue(NearbyPaymentAdvertiser(authorization: { .notDetermined }).canAdvertise)
+        XCTAssertTrue(NearbyPaymentAdvertiser(authorization: { .allowedAlways }).canAdvertise)
     }
 
     func testScannerStatusTextBySources() {

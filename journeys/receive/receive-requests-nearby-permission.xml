@@ -1,0 +1,20 @@
+<journey name="receive requests nearby permission">
+  <description>
+    Receive asks for the Bluetooth permission it needs instead of relying on the scanner. Before this, an iPhone
+    that never tapped the scanner's Bluetooth button was never offered to nearby phones, without a sign.
+
+    Adapted from the Android journey: iOS has one Bluetooth permission and shows its prompt only once, so there is
+    no partly granted state to set up. The simulator has no Bluetooth service: it never shows the prompt and never
+    advertises, so this journey runs on a physical iPhone only.
+
+    Precondition: physical iPhone with Bluetooth on and Bitkit freshly installed (delete the app, then install the
+    build with `xcrun devicectl device install app`), so the Bluetooth prompt has not been answered; onboarded
+    wallet, Nearby payments on. Start on the wallet home screen.
+  </description>
+  <actions>
+    <action>Tap Receive and wait for the QR code</action>
+    <action>Verify the system prompt asking to allow Bitkit to use Bluetooth appears, and choose "Allow"</action>
+    <action>Close Receive and open it again; verify no Bluetooth prompt appears</action>
+    <action>Verify the label under the Receive buttons (accessibilityIdentifier "ReceiveTapToPay") is shown</action>
+  </actions>
+</journey>
