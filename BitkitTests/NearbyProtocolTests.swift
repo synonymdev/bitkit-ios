@@ -98,6 +98,9 @@ final class NearbyProtocolTests: XCTestCase {
         XCTAssertFalse(NearbyPaymentScanner.isDebounced(nil, now: now))
         XCTAssertTrue(NearbyPaymentScanner.isDebounced(now.addingTimeInterval(-9.9), now: now))
         XCTAssertFalse(NearbyPaymentScanner.isDebounced(now.addingTimeInterval(-10), now: now))
+        let failed = NearbyPaymentScanner.failedAttemptDate(now: now)
+        XCTAssertTrue(NearbyPaymentScanner.isDebounced(failed, now: now.addingTimeInterval(1.9)))
+        XCTAssertFalse(NearbyPaymentScanner.isDebounced(failed, now: now.addingTimeInterval(2.1)))
     }
 
     @MainActor

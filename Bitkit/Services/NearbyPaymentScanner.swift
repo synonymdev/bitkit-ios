@@ -135,6 +135,11 @@ final class NearbyPaymentScanner: NSObject {
         rssi >= NearbyProtocol.minRssi && rssi < 127
     }
 
+    /// The attempt time to record for a failed read, so `isDebounced` lets it retry after `failureRetryInterval`.
+    nonisolated static func failedAttemptDate(now: Date) -> Date {
+        now.addingTimeInterval(failureRetryInterval - retryInterval)
+    }
+
     nonisolated static func isDebounced(_ lastAttempt: Date?, now: Date) -> Bool {
         guard let lastAttempt else { return false }
         return now.timeIntervalSince(lastAttempt) < retryInterval
@@ -165,7 +170,7 @@ final class NearbyPaymentScanner: NSObject {
     private func fail(_ reason: String) {
         Logger.warn("Nearby read failed: \(reason)", context: "NearbyPaymentScanner")
         if let connected {
-            lastAttempts[connected.identifier] = Date().addingTimeInterval(Self.failureRetryInterval - Self.retryInterval)
+            lastAttempts[connected.identifier] = Self.failedAttemptDate(now: Date())
         }
         disconnect()
         if let central {
