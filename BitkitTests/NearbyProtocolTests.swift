@@ -10,7 +10,7 @@ final class NearbyProtocolTests: XCTestCase {
             NearbyProtocol.dataUUIDs.map(\.uuidString),
             (1 ... 8).map { String(format: "69A713E5-B0A7-42F1-8B7F-FA0BDA119C%02X", $0) }
         )
-        XCTAssertEqual(NearbyProtocol.minRssi, -60)
+        XCTAssertEqual(NearbyProtocol.minRssi, -75)
         XCTAssertEqual(NearbyProtocol.maxRequestBytes, 4096)
     }
 
@@ -90,9 +90,9 @@ final class NearbyProtocolTests: XCTestCase {
     }
 
     func testScannerEligibilityAndDebounce() {
-        XCTAssertTrue(NearbyPaymentScanner.isEligible(rssi: -60))
+        XCTAssertTrue(NearbyPaymentScanner.isEligible(rssi: -75))
         XCTAssertTrue(NearbyPaymentScanner.isEligible(rssi: -40))
-        XCTAssertFalse(NearbyPaymentScanner.isEligible(rssi: -61))
+        XCTAssertFalse(NearbyPaymentScanner.isEligible(rssi: -76))
         XCTAssertFalse(NearbyPaymentScanner.isEligible(rssi: 127))
         let now = Date()
         XCTAssertFalse(NearbyPaymentScanner.isDebounced(nil, now: now))
