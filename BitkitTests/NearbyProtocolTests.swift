@@ -114,6 +114,11 @@ final class NearbyProtocolTests: XCTestCase {
         XCTAssertNil(NearbyPaymentScanner.closest(readings.filter { !["near", "peak"].contains($0.key) }))
     }
 
+    func testScannerKeepsCollectingWhileAPeerHasTooFewReadings() {
+        XCTAssertTrue(NearbyPaymentScanner.needsMoreReadings(["slow": [-40, -41], "far": [-90, -91, -92]]))
+        XCTAssertFalse(NearbyPaymentScanner.needsMoreReadings(["far": [-90, -91, -92]]))
+    }
+
     @MainActor
     func testAdvertiserServesTheRequestEachCentralStartedReading() throws {
         let advertiser = NearbyPaymentAdvertiser(authorization: { .allowedAlways })

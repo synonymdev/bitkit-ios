@@ -6,7 +6,8 @@ import UIKit
 ///
 /// Scans for the nearby service while a payment scanner is open, collects each advertiser's RSSI for `selectionWindow`,
 /// connects to the one with the strongest median at or above `NearbyProtocol.minRssi` (`closest`), reads meta and the
-/// needed chunks, disconnects and delivers the request.
+/// needed chunks, disconnects and delivers the request. While a peer has too few readings to judge, the window goes on,
+/// up to `maxSelectionWindow`.
 /// A peripheral is not retried for `retryInterval` after an attempt (`failureRetryInterval` after a failed one).
 /// Scanning pauses while a request is handled, resumes when the handler did not take it, and otherwise waits for the
 /// next `start`.
@@ -22,6 +23,7 @@ final class NearbyPaymentScanner: NSObject {
     /// A peer needs this many readings in the window, so one spike never wins.
     nonisolated static let minReadings = 3
     private static let selectionWindow: TimeInterval = 0.5
+    private static let maxSelectionWindow: TimeInterval = 2
     private static let connectTimeout: TimeInterval = 8
 
     @ObservationIgnored private var central: CBCentralManager?
@@ -30,6 +32,7 @@ final class NearbyPaymentScanner: NSObject {
     @ObservationIgnored private var readings: [UUID: [Int]] = [:]
     @ObservationIgnored private var lastAttempts: [UUID: Date] = [:]
     @ObservationIgnored private var selectionTask: Task<Void, Never>?
+    @ObservationIgnored private var selectionStartedAt = Date()
     @ObservationIgnored private var timeoutTask: Task<Void, Never>?
     @ObservationIgnored private var connected: CBPeripheral?
     @ObservationIgnored private var expectedLength: Int?
@@ -124,14 +127,26 @@ final class NearbyPaymentScanner: NSObject {
         guard connected == nil, rssi < 127,
               !Self.isDebounced(lastAttempts[peripheral.identifier], now: Date())
         else { return }
+        if readings.isEmpty {
+            selectionStartedAt = Date()
+        }
         candidates[peripheral.identifier] = peripheral
         readings[peripheral.identifier, default: []].append(rssi)
         guard selectionTask == nil else { return }
+        scheduleSelection()
+    }
+
+    private func scheduleSelection() {
         selectionTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(Self.selectionWindow * 1_000_000_000))
             guard !Task.isCancelled else { return }
             self?.connectToStrongest()
         }
+    }
+
+    /// Whether a peer in `readings` still has fewer than `minReadings` readings, so the window should go on.
+    nonisolated static func needsMoreReadings(_ readings: [some Hashable: [Int]]) -> Bool {
+        readings.values.contains { $0.count < minReadings }
     }
 
     /// The peer to read among `readings` (each peer's RSSI over the window): the strongest median that is eligible,
@@ -162,7 +177,12 @@ final class NearbyPaymentScanner: NSObject {
 
     private func connectToStrongest() {
         selectionTask = nil
-        let best = Self.closest(readings).flatMap { candidates[$0] }
+        let bestID = Self.closest(readings)
+        let isWindowOpen = Date().timeIntervalSince(selectionStartedAt) < Self.maxSelectionWindow
+        if bestID == nil, central != nil, connected == nil, isWindowOpen, Self.needsMoreReadings(readings) {
+            return scheduleSelection()
+        }
+        let best = bestID.flatMap { candidates[$0] }
         candidates = [:]
         readings = [:]
         guard let central, connected == nil, let peripheral = best else { return }
