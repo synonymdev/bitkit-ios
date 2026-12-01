@@ -6,8 +6,8 @@ import UIKit
 ///
 /// Scans for the nearby service while a payment scanner is open, collects each advertiser's RSSI for `selectionWindow`,
 /// connects to the one with the strongest median at or above `NearbyProtocol.minRssi` (`closest`), reads meta and the
-/// needed chunks, disconnects and delivers the request. While a peer has too few readings to judge, the window goes on,
-/// up to `maxSelectionWindow`.
+/// needed chunks, disconnects and delivers the request. While no peer qualifies yet and some peer has fewer than
+/// `minReadings`, the window goes on in `selectionWindow` steps, up to `maxSelectionWindow`.
 /// A peripheral is not retried for `retryInterval` after an attempt (`failureRetryInterval` after a dropped connection
 /// or a failed read).
 /// Scanning pauses while a request is handled, resumes when the handler did not take it, and otherwise waits for the
@@ -145,7 +145,7 @@ final class NearbyPaymentScanner: NSObject {
         }
     }
 
-    /// Whether a peer in `readings` still has fewer than `minReadings` readings, so the window should go on.
+    /// Whether a peer in `readings` has fewer than `minReadings` readings; the window goes on while none qualifies.
     nonisolated static func needsMoreReadings(_ readings: [some Hashable: [Int]]) -> Bool {
         readings.values.contains { $0.count < minReadings }
     }
