@@ -10,7 +10,7 @@ final class NearbyProtocolTests: XCTestCase {
             NearbyProtocol.dataUUIDs.map(\.uuidString),
             (1 ... 8).map { String(format: "69A713E5-B0A7-42F1-8B7F-FA0BDA119C%02X", $0) }
         )
-        XCTAssertEqual(NearbyProtocol.minRssi, -60)
+        XCTAssertEqual(NearbyProtocol.minRssi, -75)
         XCTAssertEqual(NearbyProtocol.maxRequestBytes, 4096)
     }
 
@@ -90,14 +90,33 @@ final class NearbyProtocolTests: XCTestCase {
     }
 
     func testScannerEligibilityAndDebounce() {
-        XCTAssertTrue(NearbyPaymentScanner.isEligible(rssi: -60))
+        XCTAssertTrue(NearbyPaymentScanner.isEligible(rssi: -75))
         XCTAssertTrue(NearbyPaymentScanner.isEligible(rssi: -40))
-        XCTAssertFalse(NearbyPaymentScanner.isEligible(rssi: -61))
+        XCTAssertFalse(NearbyPaymentScanner.isEligible(rssi: -76))
         XCTAssertFalse(NearbyPaymentScanner.isEligible(rssi: 127))
         let now = Date()
         XCTAssertFalse(NearbyPaymentScanner.isDebounced(nil, now: now))
         XCTAssertTrue(NearbyPaymentScanner.isDebounced(now.addingTimeInterval(-9.9), now: now))
         XCTAssertFalse(NearbyPaymentScanner.isDebounced(now.addingTimeInterval(-10), now: now))
+        let failed = NearbyPaymentScanner.failedAttemptDate(now: now)
+        XCTAssertTrue(NearbyPaymentScanner.isDebounced(failed, now: now.addingTimeInterval(1.9)))
+        XCTAssertFalse(NearbyPaymentScanner.isDebounced(failed, now: now.addingTimeInterval(2.1)))
+    }
+
+    func testScannerPicksTheStrongestMedianInRange() {
+        let readings = [
+            "near": [-60, -62, -90],
+            "peak": [-50, -70, -72],
+            "spike": [-84, -75, -83, -82],
+            "few": [-40, -40],
+        ]
+        XCTAssertEqual(NearbyPaymentScanner.closest(readings), "near")
+        XCTAssertNil(NearbyPaymentScanner.closest(readings.filter { !["near", "peak"].contains($0.key) }))
+    }
+
+    func testScannerKeepsCollectingWhileAPeerHasTooFewReadings() {
+        XCTAssertTrue(NearbyPaymentScanner.needsMoreReadings(["slow": [-40, -41], "far": [-90, -91, -92]]))
+        XCTAssertFalse(NearbyPaymentScanner.needsMoreReadings(["far": [-90, -91, -92]]))
     }
 
     @MainActor

@@ -16,7 +16,7 @@ enum NearbyProtocol {
     static let chunkSize = 512
     static let chunkCount = 8
     static let maxRequestBytes = chunkSize * chunkCount
-    static let minRssi = -60
+    static let minRssi = -75
 
     /// The request as served, or nil when it is empty or too large to serve.
     static func encodeRequest(_ request: String) -> Data? {

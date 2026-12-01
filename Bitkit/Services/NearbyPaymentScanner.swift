@@ -4,10 +4,14 @@ import UIKit
 
 /// Reads a payment request from the closest Bitkit phone showing its Receive screen over Bluetooth LE.
 ///
-/// Scans for the nearby service while a payment scanner is open, connects to the strongest advertiser at
-/// or above `NearbyProtocol.minRssi`, reads meta and the needed chunks, disconnects and delivers the request.
-/// A peripheral is not retried for `retryInterval` after an attempt. Scanning pauses while a request is handled,
-/// resumes when the handler did not take it, and otherwise waits for the next `start`.
+/// Scans for the nearby service while a payment scanner is open, collects each advertiser's RSSI for `selectionWindow`,
+/// connects to the one with the strongest median at or above `NearbyProtocol.minRssi` (`closest`), reads meta and the
+/// needed chunks, disconnects and delivers the request. While a peer has too few readings to judge, the window goes on,
+/// up to `maxSelectionWindow`.
+/// A peripheral is not retried for `retryInterval` after an attempt (`failureRetryInterval` after a dropped connection
+/// or a failed read).
+/// Scanning pauses while a request is handled, resumes when the handler did not take it, and otherwise waits for the
+/// next `start`.
 @MainActor
 @Observable
 final class NearbyPaymentScanner: NSObject {
@@ -15,14 +19,21 @@ final class NearbyPaymentScanner: NSObject {
     private(set) var isScanning = false
 
     nonisolated static let retryInterval: TimeInterval = 10
-    private static let selectionWindow: TimeInterval = 0.3
+    /// A failed read is retried sooner: it often drops while the phones are being brought together.
+    nonisolated static let failureRetryInterval: TimeInterval = 2
+    /// A peer needs this many readings in the window, so one spike never wins.
+    nonisolated static let minReadings = 3
+    private static let selectionWindow: TimeInterval = 0.5
+    private static let maxSelectionWindow: TimeInterval = 2
     private static let connectTimeout: TimeInterval = 8
 
     @ObservationIgnored private var central: CBCentralManager?
     @ObservationIgnored private var onRequest: ((String, @escaping () -> Bool) async -> Bool)?
-    @ObservationIgnored private var candidates: [UUID: (peripheral: CBPeripheral, rssi: Int)] = [:]
+    @ObservationIgnored private var candidates: [UUID: CBPeripheral] = [:]
+    @ObservationIgnored private var readings: [UUID: [Int]] = [:]
     @ObservationIgnored private var lastAttempts: [UUID: Date] = [:]
     @ObservationIgnored private var selectionTask: Task<Void, Never>?
+    @ObservationIgnored private var selectionStartedAt = Date()
     @ObservationIgnored private var timeoutTask: Task<Void, Never>?
     @ObservationIgnored private var connected: CBPeripheral?
     @ObservationIgnored private var expectedLength: Int?
@@ -58,6 +69,7 @@ final class NearbyPaymentScanner: NSObject {
         }
         central = nil
         candidates = [:]
+        readings = [:]
         isScanning = false
     }
 
@@ -112,14 +124,20 @@ final class NearbyPaymentScanner: NSObject {
     }
 
     private func handleDiscovery(_ peripheral: CBPeripheral, rssi: Int) {
-        guard connected == nil, Self.isEligible(rssi: rssi),
+        // CoreBluetooth reports 127 when the RSSI is unavailable.
+        guard connected == nil, rssi < 127,
               !Self.isDebounced(lastAttempts[peripheral.identifier], now: Date())
         else { return }
-        if let existing = candidates[peripheral.identifier], existing.rssi >= rssi {
-            return
+        if readings.isEmpty {
+            selectionStartedAt = Date()
         }
-        candidates[peripheral.identifier] = (peripheral, rssi)
+        candidates[peripheral.identifier] = peripheral
+        readings[peripheral.identifier, default: []].append(rssi)
         guard selectionTask == nil else { return }
+        scheduleSelection()
+    }
+
+    private func scheduleSelection() {
         selectionTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(Self.selectionWindow * 1_000_000_000))
             guard !Task.isCancelled else { return }
@@ -127,9 +145,30 @@ final class NearbyPaymentScanner: NSObject {
         }
     }
 
+    /// Whether a peer in `readings` still has fewer than `minReadings` readings, so the window should go on.
+    nonisolated static func needsMoreReadings(_ readings: [some Hashable: [Int]]) -> Bool {
+        readings.values.contains { $0.count < minReadings }
+    }
+
+    /// The peer to read among `readings` (each peer's RSSI over the window): the strongest median that is eligible,
+    /// counting only peers with `minReadings` readings.
+    nonisolated static func closest<ID: Hashable>(_ readings: [ID: [Int]]) -> ID? {
+        readings.compactMap { id, values -> (id: ID, median: Int)? in
+            guard values.count >= minReadings else { return nil }
+            let median = values.sorted()[(values.count - 1) / 2]
+            return isEligible(rssi: median) ? (id, median) : nil
+        }
+        .max { $0.median < $1.median }?.id
+    }
+
     nonisolated static func isEligible(rssi: Int) -> Bool {
         // CoreBluetooth reports 127 when the RSSI is unavailable.
         rssi >= NearbyProtocol.minRssi && rssi < 127
+    }
+
+    /// The attempt time to record for a failed read, so `isDebounced` lets it retry after `failureRetryInterval`.
+    nonisolated static func failedAttemptDate(now: Date) -> Date {
+        now.addingTimeInterval(failureRetryInterval - retryInterval)
     }
 
     nonisolated static func isDebounced(_ lastAttempt: Date?, now: Date) -> Bool {
@@ -139,11 +178,15 @@ final class NearbyPaymentScanner: NSObject {
 
     private func connectToStrongest() {
         selectionTask = nil
-        guard let central, connected == nil,
-              let best = candidates.values.max(by: { $0.rssi < $1.rssi })
-        else { return }
+        let bestID = Self.closest(readings)
+        let isWindowOpen = Date().timeIntervalSince(selectionStartedAt) < Self.maxSelectionWindow
+        if bestID == nil, central != nil, connected == nil, isWindowOpen, Self.needsMoreReadings(readings) {
+            return scheduleSelection()
+        }
+        let best = bestID.flatMap { candidates[$0] }
         candidates = [:]
-        let peripheral = best.peripheral
+        readings = [:]
+        guard let central, connected == nil, let peripheral = best else { return }
         lastAttempts[peripheral.identifier] = Date()
         connected = peripheral
         expectedLength = nil
@@ -159,8 +202,12 @@ final class NearbyPaymentScanner: NSObject {
         }
     }
 
-    private func fail(_ reason: String) {
+    /// `retrySoon` is false for protocol failures a retry can't fix, which keep the full `retryInterval`.
+    private func fail(_ reason: String, retrySoon: Bool = true) {
         Logger.warn("Nearby read failed: \(reason)", context: "NearbyPaymentScanner")
+        if let connected {
+            lastAttempts[connected.identifier] = retrySoon ? Self.failedAttemptDate(now: Date()) : Date()
+        }
         disconnect()
         if let central {
             scanIfReady(central)
@@ -189,20 +236,20 @@ final class NearbyPaymentScanner: NSObject {
     private func readNext(_ peripheral: CBPeripheral) {
         guard let length = expectedLength else {
             guard let meta = characteristic(NearbyProtocol.metaUUID, of: peripheral) else {
-                return fail("missing meta characteristic")
+                return fail("missing meta characteristic", retrySoon: false)
             }
             peripheral.readValue(for: meta)
             return
         }
         if chunks.count < NearbyProtocol.chunks(for: length) {
             guard let data = characteristic(NearbyProtocol.dataUUIDs[chunks.count], of: peripheral) else {
-                return fail("missing data characteristic \(chunks.count)")
+                return fail("missing data characteristic \(chunks.count)", retrySoon: false)
             }
             peripheral.readValue(for: data)
             return
         }
         guard let request = NearbyProtocol.decode(chunks: chunks, length: length) else {
-            return fail("request does not match its announced length")
+            return fail("request does not match its announced length", retrySoon: false)
         }
         deliver(request)
     }
@@ -241,7 +288,7 @@ final class NearbyPaymentScanner: NSObject {
         let value = characteristic.value ?? Data()
         if characteristic.uuid == NearbyProtocol.metaUUID {
             guard let length = NearbyProtocol.requestLength(meta: value) else {
-                return fail("unsupported meta")
+                return fail("unsupported meta", retrySoon: false)
             }
             expectedLength = length
         } else {
@@ -299,7 +346,7 @@ extension NearbyPaymentScanner: CBPeripheralDelegate {
                 return fail(reason)
             }
             guard let service = peripheral.services?.first(where: { $0.uuid == NearbyProtocol.serviceUUID }) else {
-                return fail("service not found")
+                return fail("service not found", retrySoon: false)
             }
             peripheral.discoverCharacteristics([NearbyProtocol.metaUUID] + NearbyProtocol.dataUUIDs, for: service)
         }
