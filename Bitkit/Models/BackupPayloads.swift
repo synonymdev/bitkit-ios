@@ -30,12 +30,6 @@ struct MetadataBackupV1: Codable {
     /// The earlier Spark exit addresses each wallet watches, keyed `<network>/wallet<n>` as bitkit-android keys them.
     /// Nil in envelopes written before this field.
     var sparkExitEarlierAddresses: [String: [SparkExitEarlierAddressBackupV1]]?
-    /// The payment hashes of moves to Spark, lowercase hex, which Activity shows as transfers. Nil in envelopes written
-    /// before this field.
-    var moveToSparkPaymentHashes: [String]?
-    /// The payment hashes of move parts retried smaller, lowercase hex, whose failed sends Activity leaves out. Nil in
-    /// envelopes written before this field.
-    var moveToSparkDroppedPaymentHashes: [String]?
 
     init(
         version: Int,
@@ -45,9 +39,7 @@ struct MetadataBackupV1: Codable {
         pubkySession: PubkySessionBackupV1?,
         pubkyContactProfileOverrides: [String: PubkyProfileData]?,
         hwWalletNames: [String: String]? = nil,
-        sparkExitEarlierAddresses: [String: [SparkExitEarlierAddressBackupV1]]? = nil,
-        moveToSparkPaymentHashes: [String]? = nil,
-        moveToSparkDroppedPaymentHashes: [String]? = nil
+        sparkExitEarlierAddresses: [String: [SparkExitEarlierAddressBackupV1]]? = nil
     ) {
         self.version = version
         self.createdAt = createdAt
@@ -57,8 +49,6 @@ struct MetadataBackupV1: Codable {
         self.pubkyContactProfileOverrides = pubkyContactProfileOverrides
         self.hwWalletNames = hwWalletNames
         self.sparkExitEarlierAddresses = sparkExitEarlierAddresses
-        self.moveToSparkPaymentHashes = moveToSparkPaymentHashes
-        self.moveToSparkDroppedPaymentHashes = moveToSparkDroppedPaymentHashes
     }
 }
 
@@ -77,8 +67,6 @@ extension MetadataBackupV1 {
             [String: [SparkExitEarlierAddressBackupV1]].self,
             forKey: .sparkExitEarlierAddresses
         )
-        moveToSparkPaymentHashes = try? c.decodeIfPresent([String].self, forKey: .moveToSparkPaymentHashes)
-        moveToSparkDroppedPaymentHashes = try? c.decodeIfPresent([String].self, forKey: .moveToSparkDroppedPaymentHashes)
     }
 }
 

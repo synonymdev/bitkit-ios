@@ -351,21 +351,6 @@
 "lightning__transaction" = "Transakce";
 "lightning__order_fee" = "Poplatek za objednávku";
 "lightning__balance" = "Zůstatek";
-"lightning__move_to_spark__failed_nothing" = "Vaše Lightning spojení už nemají žádný zůstatek k přesunu.";
-"lightning__move_to_spark__failed_spark" = "Spark zatím není připraven přijímat. Zkuste to za chvíli znovu.";
-"lightning__move_to_spark__failed_title" = "Přesun se\n<accent>nezdařil</accent>";
-"lightning__move_to_spark__failed_unknown" = "Při přípravě přesunu se něco pokazilo. Zkuste to znovu.";
-"lightning__move_to_spark__nav_title" = "Přesun na Spark";
-"lightning__move_to_spark__retry_moved" = "Do Spark bylo přesunuto {moved}. {left} zůstává ve vašem spojení.";
-"lightning__move_to_spark__retry_none" = "Žádné prostředky nebyly přesunuty. {left} zůstává ve vašem spojení.";
-"lightning__move_to_spark__update" = "Aktualizovat";
-"lightning__move_to_spark__update_fee" = "Poplatek za aktualizaci: až {fee}";
-"lightning__move_to_spark__update_nav_title" = "Aktualizovat disponibilní zůstatek";
-"lightning__move_to_spark__update_text" = "Bitkit mění poskytovatele Lightning. Aktualizujte svůj disponibilní zůstatek, abyste mohli dál platit okamžitě a levně.";
-"lightning__move_to_spark__update_title" = "Aktualizovat\n<accent>disponibilní zůstatek</accent>";
-"lightning__move_to_spark__updated_nav_title" = "Disponibilní zůstatek aktualizován";
-"lightning__move_to_spark__updated_text" = "Váš disponibilní zůstatek byl úspěšně převeden na Spark, nového poskytovatele služeb Lightning pro Bitkit.";
-"lightning__move_to_spark__updated_title" = "Disponibilní zůstatek\n<accent>aktualizován</accent>";
 "lightning__spark" = "Spark";
 "lightning__spark_claim_fee" = "Poplatek za připsání";
 "lightning__spark_confirmations" = "{count}/3 potvrzení";
@@ -1463,7 +1448,6 @@
 "wallet__send_sync_long_title" = "<accent>Problémy</accent>\ns připojením";
 "wallet__send_sync_long_description" = "Zdá se, že jste odpojeni. Zkontrolujte prosím připojení. Bitkit se bude každých několik sekund pokoušet znovu připojit.";
 "wallet__send_to" = "Komu";
-"wallet__send_update_fee" = "Poplatek za aktualizaci";
 "wallet__send_swap_route" = "Trasa";
 "wallet__swap_route_restored_text" = "Platba kontaktu přerušená obnovou se vrátila do vašich úspor.";
 "wallet__swap_route_restored_title" = "Platba vrácena do Úspor";
@@ -1605,7 +1589,6 @@
 "wallet__activity_failed" = "Selhání";
 "wallet__activity_transfer" = "Převod";
 "wallet__activity_transferring" = "Probíhá převod";
-"wallet__activity_move_to_spark" = "Přesun na Spark";
 "wallet__activity_transfer_savings_pending" = "Z disponibilního zůstatku ({duration})";
 "wallet__activity_transfer_savings_done" = "Z útraty";
 "wallet__activity_transfer_spending_pending" = "Z úspor ({duration})";
@@ -2153,5 +2136,3 @@
 "subscriptions__allowance_auto_paid" = "Zaplaceno automaticky";
 
 "wallet__balance_updating" = "Aktualizace zůstatku…";
-"lightning__move_to_spark__in_flight_text" = "Platba je na cestě a po vypořádání se zobrazí ve Sparku. Pokud selže, částka zůstane ve vašem spojení.";
-"lightning__move_to_spark__in_flight_title" = "Přesouvání na\n<accent>Spark</accent>";

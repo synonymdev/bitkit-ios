@@ -143,7 +143,7 @@ struct ScanPaymentOperations {
                     channelOutboundSats: (channels ?? []).map(\.outboundCapacityMsat).reduce(0, +) / 1000
                 )
             },
-            canSendLightning: { MoveToSparkMath.canSendLightning(amountSats: $0, lightningService: lightningService) }
+            canSendLightning: lightningService.canSend
         )
     }
 }
@@ -289,7 +289,6 @@ class AppViewModel: ObservableObject {
     @AppStorage("hasSeenNotificationsIntro") var hasSeenNotificationsIntro: Bool = false
     @AppStorage("hasSeenQuickpayIntro") var hasSeenQuickpayIntro: Bool = false
     @AppStorage("hasSeenNfcIntro") var hasSeenNfcIntro: Bool = false
-    @AppStorage("hasSeenMoveToSparkIntro") var hasSeenMoveToSparkIntro: Bool = false
     @AppStorage("hasSeenShopIntro") var hasSeenShopIntro: Bool = false
     @AppStorage("hasSeenTransferIntro") var hasSeenTransferIntro: Bool = false
     @AppStorage("hasSeenTransferToSpendingIntro") var hasSeenTransferToSpendingIntro: Bool = false
@@ -647,7 +646,6 @@ class AppViewModel: ObservableObject {
         hasSeenNotificationsIntro = false
         hasSeenQuickpayIntro = false
         hasSeenNfcIntro = false
-        hasSeenMoveToSparkIntro = false
         hasSeenShopIntro = false
         hasSeenTransferIntro = false
         hasSeenTransferToSpendingIntro = false
@@ -2001,10 +1999,6 @@ extension AppViewModel {
     func handleLdkNodeEvent(_ event: Event) {
         switch event {
         case let .paymentReceived(paymentId, paymentHash, amountMsat, _):
-            // A move to Spark reports its outcome on its own screen.
-            if MoveToSparkPayments.contains(paymentHash) {
-                break
-            }
             Task {
                 if let paymentId {
                     if await CoreService.shared.activity.isActivitySeen(id: paymentId) {

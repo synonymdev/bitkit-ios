@@ -347,21 +347,6 @@
 "lightning__transaction" = "Транзакция";
 "lightning__order_fee" = "Комиссия Ордера";
 "lightning__balance" = "Баланс";
-"lightning__move_to_spark__failed_nothing" = "На ваших Lightning соединениях не осталось баланса для переноса.";
-"lightning__move_to_spark__failed_spark" = "Spark пока не готов принимать платежи. Попробуйте ещё раз чуть позже.";
-"lightning__move_to_spark__failed_title" = "Не удалось\n<accent>перенести</accent>";
-"lightning__move_to_spark__failed_unknown" = "Что-то пошло не так при подготовке переноса. Попробуйте снова.";
-"lightning__move_to_spark__nav_title" = "Перенос в Spark";
-"lightning__move_to_spark__retry_moved" = "{moved} перемещено в Spark. {left} остаётся в вашем соединении.";
-"lightning__move_to_spark__retry_none" = "Средства не перемещены. {left} остаётся в вашем соединении.";
-"lightning__move_to_spark__update" = "Обновить";
-"lightning__move_to_spark__update_fee" = "Комиссия за обновление: до {fee}";
-"lightning__move_to_spark__update_nav_title" = "Обновить баланс расходов";
-"lightning__move_to_spark__update_text" = "Bitkit меняет Lightning-провайдера. Обновите баланс расходов, чтобы и дальше платить мгновенно и дёшево.";
-"lightning__move_to_spark__update_title" = "Обновить\n<accent>баланс расходов</accent>";
-"lightning__move_to_spark__updated_nav_title" = "Баланс расходов обновлён";
-"lightning__move_to_spark__updated_text" = "Ваш баланс расходов успешно перенесён в Spark, нового поставщика Lightning-услуг Bitkit.";
-"lightning__move_to_spark__updated_title" = "Баланс расходов\n<accent>обновлён</accent>";
 "lightning__spark" = "Spark";
 "lightning__spark_claim_fee" = "Комиссия за зачисление";
 "lightning__spark_confirmations" = "{count}/3 подтверждений";
@@ -1459,7 +1444,6 @@
 "wallet__send_sync_long_title" = "<accent>Проблемы</accent>\nс подключением";
 "wallet__send_sync_long_description" = "Похоже, вы отключены. Проверьте подключение. Bitkit будет пытаться переподключиться каждые несколько секунд.";
 "wallet__send_to" = "Кому";
-"wallet__send_update_fee" = "Комиссия за обновление";
 "wallet__send_swap_route" = "Маршрут";
 "wallet__swap_route_restored_text" = "Платёж контакту, прерванный восстановлением, вернулся в ваши сбережения.";
 "wallet__swap_route_restored_title" = "Платёж возвращён в Сбережения";
@@ -1600,7 +1584,6 @@
 "wallet__activity_failed" = "Не удалось";
 "wallet__activity_transfer" = "Перенос";
 "wallet__activity_transferring" = "Перевод";
-"wallet__activity_move_to_spark" = "Перенос в Spark";
 "wallet__activity_transfer_savings_pending" = "От Расходов ({duration}м)";
 "wallet__activity_transfer_savings_done" = "От Расходов";
 "wallet__activity_transfer_spending_pending" = "От Сбережений ({duration}м)";
@@ -2145,5 +2128,3 @@
 "subscriptions__allowance_auto_paid" = "Оплачено автоматически";
 
 "wallet__balance_updating" = "Обновление баланса…";
-"lightning__move_to_spark__in_flight_text" = "Платёж в пути и появится в Spark после завершения. Если он не пройдёт, сумма останется в вашем соединении.";
-"lightning__move_to_spark__in_flight_title" = "Идёт перенос\nв <accent>Spark</accent>";

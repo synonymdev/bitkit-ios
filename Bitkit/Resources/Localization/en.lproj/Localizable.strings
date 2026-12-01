@@ -344,21 +344,6 @@
 "lightning__transaction" = "Transaction";
 "lightning__order_fee" = "Order fee";
 "lightning__balance" = "Balance";
-"lightning__move_to_spark__failed_nothing" = "Your Lightning connections have no balance left to move.";
-"lightning__move_to_spark__failed_spark" = "Spark is not ready to receive yet. Try again in a moment.";
-"lightning__move_to_spark__failed_title" = "Could not\n<accent>move</accent>";
-"lightning__move_to_spark__failed_unknown" = "Something went wrong while preparing the move. Try again.";
-"lightning__move_to_spark__nav_title" = "Move To Spark";
-"lightning__move_to_spark__retry_moved" = "{moved} moved to Spark. {left} is still in your connection.";
-"lightning__move_to_spark__retry_none" = "No funds moved. {left} is still in your connection.";
-"lightning__move_to_spark__update" = "Update";
-"lightning__move_to_spark__update_fee" = "Update fee: up to {fee}";
-"lightning__move_to_spark__update_nav_title" = "Update Spending Balance";
-"lightning__move_to_spark__update_text" = "Bitkit is switching Lightning providers. Update your spending balance to continue making instant, cheap payments.";
-"lightning__move_to_spark__update_title" = "Update\n<accent>Spending Balance</accent>";
-"lightning__move_to_spark__updated_nav_title" = "Spending Balance Updated";
-"lightning__move_to_spark__updated_text" = "Your spending balance has been successfully migrated to Spark, Bitkit’s new Lightning service provider.";
-"lightning__move_to_spark__updated_title" = "Spending\nBalance <accent>Updated</accent>";
 "lightning__spark" = "Spark";
 "lightning__spark_claim_fee" = "Claim fee";
 "lightning__spark_confirmations" = "{count}/3 confirmations";
@@ -1467,7 +1452,6 @@
 "wallet__send_sync_long_title" = "<accent>Connection</accent>\nissues";
 "wallet__send_sync_long_description" = "It appears you’re disconnected. Please check your connection. Bitkit will try to reconnect every few seconds.";
 "wallet__send_to" = "To";
-"wallet__send_update_fee" = "Update fee";
 "wallet__send_swap_route" = "Route";
 "wallet__swap_route_restored_text" = "A contact payment the restore interrupted came back to your savings.";
 "wallet__swap_route_restored_title" = "Payment returned to Savings";
@@ -1609,7 +1593,6 @@
 "wallet__activity_failed" = "Failed";
 "wallet__activity_transfer" = "Transfer";
 "wallet__activity_transferring" = "Transferring";
-"wallet__activity_move_to_spark" = "Move to Spark";
 "wallet__activity_transfer_savings_pending" = "From Spending ({duration})";
 "wallet__activity_transfer_savings_done" = "From Spending";
 "wallet__activity_transfer_spending_pending" = "From Savings ({duration})";
@@ -2234,5 +2217,3 @@
 "usdt__receive_copied" = "Address copied to clipboard.\nMake sure USDT is only sent on the selected network.";
 
 "wallet__balance_updating" = "Updating balance…";
-"lightning__move_to_spark__in_flight_text" = "The payment is on its way and shows in Spark once it settles. If it fails, the amount stays in your connection.";
-"lightning__move_to_spark__in_flight_title" = "Moving to\n<accent>Spark</accent>";

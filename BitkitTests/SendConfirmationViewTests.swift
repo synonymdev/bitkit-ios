@@ -447,4 +447,18 @@ final class SendConfirmationViewTests: XCTestCase {
             )
         )
     }
+
+    func testASwipeEndsWithItsScreenStayOrAChangedPayment() {
+        let visit = ConfirmScreenVisit()
+        XCTAssertFalse(visit.isLeft)
+        visit.leave()
+        XCTAssertTrue(visit.isLeft, "Leaving the screen ends its swipe even when the next stay shows an equal payment")
+
+        let swipe = SwipedPayment(
+            walletType: .lightning, bolt11: "lnbc1", onchainAddress: nil, amountSats: 1000, hasServiceLeg: false, hasSwapRoute: false
+        )
+        XCTAssertNotEqual(swipe, SwipedPayment(
+            walletType: .onchain, bolt11: "lnbc1", onchainAddress: nil, amountSats: 1000, hasServiceLeg: false, hasSwapRoute: false
+        ))
+    }
 }

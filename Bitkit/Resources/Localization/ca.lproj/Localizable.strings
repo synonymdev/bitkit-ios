@@ -336,21 +336,6 @@
 "lightning__transaction" = "Transacció";
 "lightning__order_fee" = "Comissió de comanda";
 "lightning__balance" = "Saldo";
-"lightning__move_to_spark__failed_nothing" = "Les teves connexions Lightning no tenen saldo per moure.";
-"lightning__move_to_spark__failed_spark" = "Spark encara no està preparat per rebre. Torna-ho a provar d'aquí a un moment.";
-"lightning__move_to_spark__failed_title" = "No s'ha pogut\n<accent>moure</accent>";
-"lightning__move_to_spark__failed_unknown" = "Alguna cosa ha fallat en preparar el moviment. Torna-ho a provar.";
-"lightning__move_to_spark__nav_title" = "Moure a Spark";
-"lightning__move_to_spark__retry_moved" = "S'han mogut {moved} a Spark. {left} continua a la teva connexió.";
-"lightning__move_to_spark__retry_none" = "No s'han mogut fons. {left} continua a la teva connexió.";
-"lightning__move_to_spark__update" = "Actualitzar";
-"lightning__move_to_spark__update_fee" = "Comissió d’actualització: fins a {fee}";
-"lightning__move_to_spark__update_nav_title" = "Actualitzar el saldo de despesa";
-"lightning__move_to_spark__update_text" = "Bitkit està canviant de proveïdor Lightning. Actualitza el teu saldo de despesa per continuar fent pagaments instantanis i barats.";
-"lightning__move_to_spark__update_title" = "Actualitzar\n<accent>saldo de despesa</accent>";
-"lightning__move_to_spark__updated_nav_title" = "Saldo de despesa actualitzat";
-"lightning__move_to_spark__updated_text" = "El teu saldo de despesa s'ha migrat correctament a Spark, el nou proveïdor de serveis Lightning de Bitkit.";
-"lightning__move_to_spark__updated_title" = "Saldo de despesa\n<accent>actualitzat</accent>";
 "lightning__spark" = "Spark";
 "lightning__spark_claim_fee" = "Comissió de reclamació";
 "lightning__spark_confirmations" = "{count}/3 confirmacions";
@@ -1357,7 +1342,6 @@
 "wallet__send_sync_long_title" = "Problemes de\n<accent>connexió</accent>";
 "wallet__send_sync_long_description" = "Sembla que estàs desconnectat. Comprova la connexió. Bitkit intentarà tornar a connectar-se cada pocs segons.";
 "wallet__send_to" = "A";
-"wallet__send_update_fee" = "Comissió d'actualització";
 "wallet__send_swap_route" = "Ruta";
 "wallet__swap_route_restored_text" = "Un pagament a un contacte que la restauració va interrompre ha tornat als teus estalvis.";
 "wallet__swap_route_restored_title" = "Pagament retornat a Estalvis";
@@ -1490,7 +1474,6 @@
 "wallet__activity_failed" = "Fallit";
 "wallet__activity_transfer" = "Transferència";
 "wallet__activity_transferring" = "Transferint";
-"wallet__activity_move_to_spark" = "Moure a Spark";
 "wallet__activity_transfer_savings_pending" = "Des de despesa ({duration})";
 "wallet__activity_transfer_savings_done" = "Des de despesa";
 "wallet__activity_transfer_spending_pending" = "Des d\'estalvis ({duration})";
@@ -2015,7 +1998,5 @@
 "subscriptions__allowance_auto_paid" = "Pagat automàticament";
 
 "wallet__balance_updating" = "S’està actualitzant el saldo…";
-"lightning__move_to_spark__in_flight_text" = "El pagament està en camí i apareixerà a Spark quan es liquidi. Si falla, l'import es queda a la teva connexió.";
-"lightning__move_to_spark__in_flight_title" = "Movent a\n<accent>Spark</accent>";
 "other__error_keychain" = "Problema de connexió de dades";
 "other__error_keychain_msg" = "No s'ha pogut carregar la clau principal del clauer.";

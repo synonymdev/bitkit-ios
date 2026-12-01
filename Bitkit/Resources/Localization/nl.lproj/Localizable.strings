@@ -349,21 +349,6 @@
 "lightning__transaction" = "Transactie";
 "lightning__order_fee" = "Order kosten";
 "lightning__balance" = "Saldo";
-"lightning__move_to_spark__failed_nothing" = "Je Lightning-verbindingen hebben geen saldo meer om te verplaatsen.";
-"lightning__move_to_spark__failed_spark" = "Spark is nog niet klaar om te ontvangen. Probeer het zo opnieuw.";
-"lightning__move_to_spark__failed_title" = "Verplaatsen\n<accent>mislukt</accent>";
-"lightning__move_to_spark__failed_unknown" = "Er ging iets mis bij het voorbereiden van de verplaatsing. Probeer het opnieuw.";
-"lightning__move_to_spark__nav_title" = "Verplaatsen Naar Spark";
-"lightning__move_to_spark__retry_moved" = "{moved} is naar Spark verplaatst. {left} staat nog in je verbinding.";
-"lightning__move_to_spark__retry_none" = "Er is geen saldo verplaatst. {left} staat nog in je verbinding.";
-"lightning__move_to_spark__update" = "Bijwerken";
-"lightning__move_to_spark__update_fee" = "Kosten bijwerking: tot {fee}";
-"lightning__move_to_spark__update_nav_title" = "Bestedingssaldo Bijwerken";
-"lightning__move_to_spark__update_text" = "Bitkit stapt over op een andere Lightning-provider. Werk je bestedingssaldo bij om snelle, goedkope betalingen te blijven doen.";
-"lightning__move_to_spark__update_title" = "Bestedingssaldo\n<accent>bijwerken</accent>";
-"lightning__move_to_spark__updated_nav_title" = "Bestedingssaldo Bijgewerkt";
-"lightning__move_to_spark__updated_text" = "Je bestedingssaldo is overgezet naar Spark, de nieuwe Lightning-dienstverlener van Bitkit.";
-"lightning__move_to_spark__updated_title" = "Bestedingssaldo\n<accent>bijgewerkt</accent>";
 "lightning__spark" = "Spark";
 "lightning__spark_claim_fee" = "Claimkosten";
 "lightning__spark_confirmations" = "{count}/3 bevestigingen";
@@ -1469,7 +1454,6 @@
 "wallet__send_sync_long_title" = "<accent>Verbindings</accent>\nproblemen";
 "wallet__send_sync_long_description" = "Het lijkt erop dat u niet verbonden bent. Controleer uw verbinding. Bitkit probeert om de paar seconden opnieuw verbinding te maken.";
 "wallet__send_to" = "Naar";
-"wallet__send_update_fee" = "Kosten bijwerking";
 "wallet__send_swap_route" = "Route";
 "wallet__swap_route_restored_text" = "Een betaling aan een contact die door het herstel werd onderbroken, is teruggekomen op je spaargeld.";
 "wallet__swap_route_restored_title" = "Betaling teruggestort naar Spaargeld";
@@ -1611,7 +1595,6 @@
 "wallet__activity_failed" = "Mislukt";
 "wallet__activity_transfer" = "Overboeken";
 "wallet__activity_transferring" = "Overboeken";
-"wallet__activity_move_to_spark" = "Verplaatsen naar Spark";
 "wallet__activity_transfer_savings_pending" = "Van Bestedingssaldo ({duration})";
 "wallet__activity_transfer_savings_done" = "Van Bestedingssaldo";
 "wallet__activity_transfer_spending_pending" = "Van Spaargeld ({duration})";
@@ -2158,5 +2141,3 @@
 "subscriptions__allowance_auto_paid" = "Automatisch betaald";
 
 "wallet__balance_updating" = "Saldo bijwerken…";
-"lightning__move_to_spark__in_flight_text" = "De betaling is onderweg en verschijnt in Spark zodra die is afgerond. Als die mislukt, blijft het bedrag in je verbinding.";
-"lightning__move_to_spark__in_flight_title" = "Onderweg naar\n<accent>Spark</accent>";

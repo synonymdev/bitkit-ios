@@ -351,21 +351,6 @@
 "lightning__transaction" = "Transakcja";
 "lightning__order_fee" = "Opłata za zamówienie";
 "lightning__balance" = "Saldo";
-"lightning__move_to_spark__failed_nothing" = "Na Twoich połączeniach Lightning nie zostało saldo do przeniesienia.";
-"lightning__move_to_spark__failed_spark" = "Spark nie jest jeszcze gotowy do odbioru. Spróbuj ponownie za chwilę.";
-"lightning__move_to_spark__failed_title" = "Nie udało się\n<accent>przenieść</accent>";
-"lightning__move_to_spark__failed_unknown" = "Coś poszło nie tak podczas przygotowywania przeniesienia. Spróbuj ponownie.";
-"lightning__move_to_spark__nav_title" = "Przeniesienie do Spark";
-"lightning__move_to_spark__retry_moved" = "Przeniesiono {moved} do Spark. {left} pozostaje w Twoim połączeniu.";
-"lightning__move_to_spark__retry_none" = "Nie przeniesiono żadnych środków. {left} pozostaje w Twoim połączeniu.";
-"lightning__move_to_spark__update" = "Aktualizuj";
-"lightning__move_to_spark__update_fee" = "Opłata za aktualizację: do {fee}";
-"lightning__move_to_spark__update_nav_title" = "Aktualizuj saldo wydatków";
-"lightning__move_to_spark__update_text" = "Bitkit zmienia dostawcę Lightning. Zaktualizuj saldo wydatków, aby dalej płacić natychmiast i tanio.";
-"lightning__move_to_spark__update_title" = "Aktualizuj\n<accent>saldo wydatków</accent>";
-"lightning__move_to_spark__updated_nav_title" = "Saldo wydatków zaktualizowane";
-"lightning__move_to_spark__updated_text" = "Twoje saldo wydatków zostało przeniesione do Spark, nowego dostawcy usług Lightning w Bitkit.";
-"lightning__move_to_spark__updated_title" = "Saldo wydatków\n<accent>zaktualizowane</accent>";
 "lightning__spark" = "Spark";
 "lightning__spark_claim_fee" = "Opłata za odbiór";
 "lightning__spark_confirmations" = "{count}/3 potwierdzeń";
@@ -1473,7 +1458,6 @@
 "wallet__send_sync_long_title" = "<accent>Problemy</accent>\nz połączeniem";
 "wallet__send_sync_long_description" = "Wygląda na to, że nie masz połączenia. Sprawdź połączenie. Bitkit będzie próbował połączyć się ponownie co kilka sekund.";
 "wallet__send_to" = "Do";
-"wallet__send_update_fee" = "Opłata za aktualizację";
 "wallet__send_swap_route" = "Trasa";
 "wallet__swap_route_restored_text" = "Płatność do kontaktu przerwana przez przywracanie wróciła do twoich oszczędności.";
 "wallet__swap_route_restored_title" = "Płatność zwrócona do Oszczędności";
@@ -1615,7 +1599,6 @@
 "wallet__activity_failed" = "Niepowodzenie";
 "wallet__activity_transfer" = "Transfery";
 "wallet__activity_transferring" = "Przesyłanie";
-"wallet__activity_move_to_spark" = "Przeniesienie do Spark";
 "wallet__activity_transfer_savings_pending" = "Z salda wydatków ({duration})";
 "wallet__activity_transfer_savings_done" = "Z salda wydatków";
 "wallet__activity_transfer_spending_pending" = "Z oszczędności ({duration})";
@@ -2163,5 +2146,3 @@
 "subscriptions__allowance_auto_paid" = "Opłacono automatycznie";
 
 "wallet__balance_updating" = "Aktualizowanie salda…";
-"lightning__move_to_spark__in_flight_text" = "Płatność jest w drodze i pojawi się w Spark po rozliczeniu. Jeśli się nie powiedzie, kwota pozostanie w Twoim połączeniu.";
-"lightning__move_to_spark__in_flight_title" = "Przenoszenie do\n<accent>Spark</accent>";
