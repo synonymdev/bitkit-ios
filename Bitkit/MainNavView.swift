@@ -243,13 +243,6 @@ struct MainNavView: View {
             ) {
                 config in SecuritySheet(config: config)
             }
-            .sheet(item: $sheets.moveToSparkSheetItem, onDismiss: {
-                sheets.hideSheetIfActive(.moveToSpark, reason: "Update spending balance dismissed")
-                // Forgets a settled move once the modal hides, so the next opening quotes anew.
-                MoveToSparkManager.shared.reset()
-            }) { config in
-                MoveToSparkSheet(config: config)
-            }
             .sheet(item: $sheets.usdtIntroSheetItem, onDismiss: {
                 sheets.hideSheetIfActive(.usdtIntro, reason: "USDT intro dismissed")
             }) { config in
@@ -756,8 +749,6 @@ struct MainNavView: View {
                 case .probingTool: ProbingToolScreen()
                 case .legacyRnRecovery: LegacyRnRecoveryScreen()
                 case .orders: ChannelOrders()
-                case .swaps: SwapsListView()
-                case let .swapDetail(id): SwapDetailView(swapId: id)
                 case .logs: LogView()
                 case .trezor: TrezorRootView()
                 }

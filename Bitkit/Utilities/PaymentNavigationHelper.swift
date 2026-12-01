@@ -28,11 +28,6 @@ struct PaymentNavigationHelper {
             app.noteQuickPayChosen()
             return true
         }
-        // QuickPay has no confirm screen to show the update fee, so a payment that needs the update is reviewed.
-        if MoveToSparkMath.needsUpdateToSend(amountSats: amountSats) {
-            return false
-        }
-
         let canApply = spendStore.canApply(
             amountSats: amountSats,
             enabled: settings.enableQuickpay,
@@ -272,32 +267,41 @@ struct PaymentNavigationHelper {
         app: AppViewModel,
         currency: CurrencyViewModel,
         settings: SettingsViewModel,
-        wallet: WalletViewModel,
         alternativeOnchainBalanceSats: UInt64,
-        present: (SendRoute) -> Void
+        isCurrent: @escaping () -> Bool = { true },
+        resolvePayment: () async throws -> PublicPaykitPaymentLaunchResult,
+        present: (SendRoute, ContactPaymentContext) -> Void
     ) async {
+        func canContinue() -> Bool {
+            !Task.isCancelled && isCurrent()
+        }
+        guard canContinue() else { return }
+
         do {
-            let result = try await PrivatePaykitService.shared.beginSavedContactPayment(to: publicKey, wallet: wallet)
-            guard !Task.isCancelled else { return }
+            let result = try await resolvePayment()
+            guard canContinue() else { return }
             switch result {
             case let .opened(paymentRequest, privatePaymentContext, endpoints):
                 let context = ContactPaymentContext(publicKey: publicKey, privatePaymentContext: privatePaymentContext, endpoints: endpoints)
-                guard app.claimContactPaymentContext(context) else { return }
+                guard app.claimContactPaymentContext(context, isPreparationCurrent: isCurrent) else { return }
+                var didHandOff = false
+                defer {
+                    if !didHandOff {
+                        app.discardContactPaymentPreparation(id: context.id)
+                    }
+                }
 
                 do {
                     try await app.handleScannedData(
                         paymentRequest,
                         claimedContactPaymentContext: context,
-                        alternativeOnchainBalanceSats: alternativeOnchainBalanceSats
+                        alternativeOnchainBalanceSats: alternativeOnchainBalanceSats,
+                        isCurrentScan: canContinue
                     )
                 } catch is CancellationError {
-                    if app.ownsContactPaymentContext(context) {
-                        app.resetSendState()
-                    }
                     return
                 } catch {
-                    guard app.ownsContactPaymentContext(context) else { return }
-                    app.resetSendState()
+                    guard canContinue(), app.ownsContactPaymentContext(context) else { return }
                     Logger.warn("Failed to decode private contact payment request", context: "PaymentNavigationHelper")
                     app.toast(
                         type: .warning,
@@ -307,14 +311,13 @@ struct PaymentNavigationHelper {
                     return
                 }
 
-                guard !Task.isCancelled,
+                guard canContinue(),
                       app.ownsContactPaymentContext(context),
                       let route = contactPaymentRoute(app: app, currency: currency, settings: settings)
-                else {
-                    app.resetSendState()
-                    return
-                }
-                present(route)
+                else { return }
+                app.finishContactPaymentPreparation(id: context.id)
+                didHandOff = true
+                present(route, context)
 
             case .noEndpoint, .notOpened, .privateLinkPending, .waitingForUpdatedPaymentList:
                 if let messageKey = result.contactPaymentFailureMessageKey {
@@ -324,6 +327,7 @@ struct PaymentNavigationHelper {
         } catch is CancellationError {
             return
         } catch {
+            guard canContinue() else { return }
             Logger.error(
                 "Failed to pay contact \(PubkyPublicKeyFormat.redacted(publicKey)): \(error)",
                 context: "PaymentNavigationHelper"

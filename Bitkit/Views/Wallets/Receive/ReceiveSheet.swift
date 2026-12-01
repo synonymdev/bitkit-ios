@@ -139,7 +139,7 @@ struct ReceiveSheet: View {
         case .tag:
             ReceiveTag(navigationPath: $navigationPath)
         case let .requestOrPay(publicKey):
-            RequestOrPayView(publicKey: publicKey) { target in
+            RequestOrPayView(publicKey: publicKey, presentationID: config.id, isCurrentRoute: { navigationPath.isEmpty }) { target in
                 navigationPath.append(.paymentRequestAmount(Self.defaultPaymentRequestDraft, target))
             }
         case let .paymentRequestRecipient(draft):

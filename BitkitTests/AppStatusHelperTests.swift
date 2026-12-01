@@ -55,4 +55,10 @@ final class AppStatusHelperTests: XCTestCase {
         XCTAssertEqual(AppStatusHelper.combinedStatus(of: [.ready, .ready, .ready, .pending]), .pending)
         XCTAssertEqual(AppStatusHelper.combinedStatus(of: [.ready, .pending, .ready, .error]), .error)
     }
+
+    func testSparkCannotPayDuringAnEmergencyExit() {
+        XCTAssertTrue(AppStatusHelper.canSparkPay(isReady: true, isExiting: false))
+        XCTAssertFalse(AppStatusHelper.canSparkPay(isReady: true, isExiting: true))
+        XCTAssertFalse(AppStatusHelper.canSparkPay(isReady: false, isExiting: false))
+    }
 }

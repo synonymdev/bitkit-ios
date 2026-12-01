@@ -45,14 +45,6 @@ final class ChannelFreeRailTests: XCTestCase {
         super.tearDown()
     }
 
-    func testOnlyAnExitStartCountsAsAnExitForPaymentParts() {
-        let before = SparkManager.exitStarts
-        SparkManager.notifyExitStateChanged()
-        XCTAssertEqual(SparkManager.exitStarts, before, "Exit data changes such as a recovery event do not stop payment parts")
-        SparkManager.shared.detachForExit()
-        XCTAssertEqual(SparkManager.exitStarts, before + 1)
-    }
-
     func testRailEventsBeforeTheNodeCallbackAreDeliveredOnceItIsSet() {
         let hash = "aa"
         Bitkit.LightningService.shared.emitChannelFreeRailEvent(
@@ -870,17 +862,6 @@ extension ChannelFreeRailTests {
         XCTAssertNotNil(Bitkit.LightningService.shared.railSendHolds[hash])
     }
 
-    func testAMoveToSparkForASendInDoubtUnderItsKeyIsRefusedAsPending() async throws {
-        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
-        try await sendInDoubtAfterALeafFailure()
-        rail.keyedSends.insert(hash.lowercased())
-
-        do {
-            _ = try await Bitkit.LightningService.shared.hasSettledEarlierAttempt(bolt11: Self.invoice, sats: nil)
-            XCTFail("Expected the move to be refused while the send is in doubt")
-        } catch {}
-    }
-
     func testASparkRetryOfASendInDoubtAfterALeafFailureGoesOutUnderItsKey() async throws {
         try await sendInDoubtAfterALeafFailure()
         try rail.keyedSends.insert(String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash()).lowercased())
@@ -1373,19 +1354,6 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(Bitkit.LightningService.receiveRoute(amountMsats: 500, railTakes: true), Route.refused)
         XCTAssertEqual(Bitkit.LightningService.receiveRoute(amountMsats: 500, railTakes: false), Route.node)
         XCTAssertEqual(Bitkit.LightningService.receiveRoute(amountMsats: nil, railTakes: true), Route.rail(amountSats: nil))
-    }
-
-    func testAChannelsOnlyPaymentNeverFallsBackToSpark() async {
-        // The channels can't pay it (there are none in tests) and Spark could, as after a quote whose channel went away.
-        rail.balanceSats = 100_000
-
-        do {
-            _ = try await Bitkit.LightningService.shared.send(bolt11: Self.invoice, channelsOnly: true)
-            XCTFail("Expected the payment to fail on the channels")
-        } catch {
-            XCTAssertTrue("\(error)".contains("nodeNotSetup"), "\(error)")
-        }
-        XCTAssertNil(rail.sentBolt11, "A deselected Spark balance paid a channel-funded payment")
     }
 
     func testAHeldInvoiceIsNotReleasedWhileItsSparkRetryIsInFlight() async throws {

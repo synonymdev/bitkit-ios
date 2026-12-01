@@ -1225,6 +1225,73 @@ final class TransferServiceActivityTests: XCTestCase {
         XCTAssertTrue(onchain.confirmed, "confirmation must be preserved")
         XCTAssertEqual(onchain.fee, 500, "fee must be preserved")
     }
+
+    func testOnlyAReceivedActivityCountsAsAChannelsOnchainActivity() async throws {
+        func onchain(_ id: String, _ txType: PaymentType) -> Activity {
+            .onchain(OnchainActivity(
+                walletId: WalletScope.default,
+                id: id,
+                txType: txType,
+                txId: id,
+                value: 1000,
+                fee: 500,
+                feeRate: 2,
+                address: "bc1q...",
+                confirmed: true,
+                timestamp: 1,
+                isBoosted: false,
+                boostTxIds: [],
+                isTransfer: true,
+                doesExist: true,
+                confirmTimestamp: 123,
+                channelId: "closedchan",
+                transferTxId: nil,
+                contact: nil,
+                createdAt: 1,
+                updatedAt: 1,
+                seenAt: 1
+            ))
+        }
+        try await activity.insert(onchain("funding", .sent))
+
+        let afterFunding = await activity.hasOnchainActivityForChannel(channelId: "closedchan")
+        try await activity.insert(onchain("sweep", .received))
+        let afterSweep = await activity.hasOnchainActivityForChannel(channelId: "closedchan")
+
+        XCTAssertFalse(afterFunding)
+        XCTAssertTrue(afterSweep)
+    }
+
+    func testACloseReceiptThatLeftTheMempoolIsNoChannelOnchainActivity() async throws {
+        // A force close replaced the cooperative close: its receipt keeps the channel ID but no longer exists.
+        try await activity.insert(.onchain(OnchainActivity(
+            walletId: WalletScope.default,
+            id: "coopclose",
+            txType: .received,
+            txId: "coopclose",
+            value: 99724,
+            fee: 0,
+            feeRate: 2,
+            address: "bc1q...",
+            confirmed: false,
+            timestamp: 1,
+            isBoosted: false,
+            boostTxIds: [],
+            isTransfer: true,
+            doesExist: false,
+            confirmTimestamp: nil,
+            channelId: "replacedchan",
+            transferTxId: nil,
+            contact: nil,
+            createdAt: 1,
+            updatedAt: 1,
+            seenAt: 1
+        )))
+
+        let hasActivity = await activity.hasOnchainActivityForChannel(channelId: "replacedchan")
+
+        XCTAssertFalse(hasActivity)
+    }
 }
 
 private final class HardwarePendingSavingsSpy: OnchainSendAttemptStoring, @unchecked Sendable {

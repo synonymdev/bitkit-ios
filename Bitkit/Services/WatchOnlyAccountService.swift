@@ -914,7 +914,7 @@ enum WatchOnlyAccountClaimCodec {
     ///
     /// TODO: revert to `BitkitCore.serializedExtendedPubkey` once bitkit-core lands
     /// `dd99b46d "feat: expose serialized extended public keys"` on `master` and cuts a release
-    /// carrying both it and the Boltz module. Delete this decoder and its helpers at that point;
+    /// that carries `serializedExtendedPubkey`. Delete this decoder and its helpers at that point;
     /// the `testSerializedXpub*` cases pin the behaviour either way.
     static func serializedXpub(_ xpub: String) throws -> Data {
         guard xpub.count > 4 else {

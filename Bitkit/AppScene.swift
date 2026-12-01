@@ -1249,10 +1249,6 @@ struct AppScene: View {
             }
             try await activity.syncLdkNodePayments()
 
-            // Open the swap updates stream so any pending LN -> onchain swaps resume
-            // and auto-claim once their lockup confirms. Retries until the stream starts.
-            wallet.ensureSwapUpdatesRunning()
-
             // Schedule full backup after wallet create/restore to prevent epoch dates in backup status
             await BackupService.shared.scheduleFullBackup()
         } catch {
@@ -1654,6 +1650,11 @@ struct AppScene: View {
                     return
                 }
                 let foregroundRestart = nodeRestarter.retryOnForeground(returnedFromBackground: returnedFromBackground)
+                Task {
+                    if await wallet.markNodeStoppedIfItStoppedItself(), network.isConnected {
+                        nodeRestarter.restart(reason: "Node stopped itself")
+                    }
+                }
                 if deferredWalletStart == .start {
                     deferredWalletStart = nil
                     let isNodeDown = switch wallet.nodeLifecycleState {
@@ -2632,11 +2633,14 @@ struct AppScene: View {
             }
 
             // Restart node if necessary (e.g. create/restore was skipped due to offline)
-            switch wallet.nodeLifecycleState {
-            case .stopped, .initializing, .errorStarting:
-                nodeRestarter.restart(reason: "Network restored")
-            default:
-                break
+            Task {
+                await wallet.markNodeStoppedIfItStoppedItself()
+                switch wallet.nodeLifecycleState {
+                case .stopped, .initializing, .errorStarting:
+                    nodeRestarter.restart(reason: "Network restored")
+                default:
+                    break
+                }
             }
         }
     }
