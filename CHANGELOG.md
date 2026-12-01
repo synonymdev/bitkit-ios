@@ -9,8 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [3.2.0] - 2026-11-27
 
-If RC2 ships as Bitkit 3.2.0, `v3.2.0-rc2` will be its final Git tag.
-
 ### Added
 - Spending keeps Lightning without channels: transfers from Savings now fund a Spark wallet that sends and receives Lightning payments. #1128
 - Bitkit can now pay and get paid by nearby phones: tap the NFC pill in the scanner to read a payment terminal or phone over NFC, and phones nearby can read your Receive request over Bluetooth (turn this off under Security > Nearby payments). #1178
