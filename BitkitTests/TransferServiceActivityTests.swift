@@ -1261,6 +1261,37 @@ final class TransferServiceActivityTests: XCTestCase {
         XCTAssertFalse(afterFunding)
         XCTAssertTrue(afterSweep)
     }
+
+    func testACloseReceiptThatLeftTheMempoolIsNoChannelOnchainActivity() async throws {
+        // A force close replaced the cooperative close: its receipt keeps the channel ID but no longer exists.
+        try await activity.insert(.onchain(OnchainActivity(
+            walletId: WalletScope.default,
+            id: "coopclose",
+            txType: .received,
+            txId: "coopclose",
+            value: 99724,
+            fee: 0,
+            feeRate: 2,
+            address: "bc1q...",
+            confirmed: false,
+            timestamp: 1,
+            isBoosted: false,
+            boostTxIds: [],
+            isTransfer: true,
+            doesExist: false,
+            confirmTimestamp: nil,
+            channelId: "replacedchan",
+            transferTxId: nil,
+            contact: nil,
+            createdAt: 1,
+            updatedAt: 1,
+            seenAt: 1
+        )))
+
+        let hasActivity = await activity.hasOnchainActivityForChannel(channelId: "replacedchan")
+
+        XCTAssertFalse(hasActivity)
+    }
 }
 
 private final class HardwarePendingSavingsSpy: OnchainSendAttemptStoring, @unchecked Sendable {
