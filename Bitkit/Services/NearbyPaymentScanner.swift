@@ -4,8 +4,9 @@ import UIKit
 
 /// Reads a payment request from the closest Bitkit phone showing its Receive screen over Bluetooth LE.
 ///
-/// Scans for the nearby service while a payment scanner is open, connects to the strongest advertiser at
-/// or above `NearbyProtocol.minRssi`, reads meta and the needed chunks, disconnects and delivers the request.
+/// Scans for the nearby service while a payment scanner is open, collects each advertiser's RSSI for `selectionWindow`,
+/// connects to the one with the strongest median at or above `NearbyProtocol.minRssi` (`closest`), reads meta and the
+/// needed chunks, disconnects and delivers the request.
 /// A peripheral is not retried for `retryInterval` after an attempt (`failureRetryInterval` after a failed one).
 /// Scanning pauses while a request is handled, resumes when the handler did not take it, and otherwise waits for the
 /// next `start`.
@@ -18,12 +19,15 @@ final class NearbyPaymentScanner: NSObject {
     nonisolated static let retryInterval: TimeInterval = 10
     /// A failed read is retried sooner: it often drops while the phones are being brought together.
     nonisolated static let failureRetryInterval: TimeInterval = 2
-    private static let selectionWindow: TimeInterval = 0.3
+    /// A peer needs this many readings in the window, so one spike never wins.
+    nonisolated static let minReadings = 3
+    private static let selectionWindow: TimeInterval = 0.5
     private static let connectTimeout: TimeInterval = 8
 
     @ObservationIgnored private var central: CBCentralManager?
     @ObservationIgnored private var onRequest: ((String, @escaping () -> Bool) async -> Bool)?
-    @ObservationIgnored private var candidates: [UUID: (peripheral: CBPeripheral, rssi: Int)] = [:]
+    @ObservationIgnored private var candidates: [UUID: CBPeripheral] = [:]
+    @ObservationIgnored private var readings: [UUID: [Int]] = [:]
     @ObservationIgnored private var lastAttempts: [UUID: Date] = [:]
     @ObservationIgnored private var selectionTask: Task<Void, Never>?
     @ObservationIgnored private var timeoutTask: Task<Void, Never>?
@@ -61,6 +65,7 @@ final class NearbyPaymentScanner: NSObject {
         }
         central = nil
         candidates = [:]
+        readings = [:]
         isScanning = false
     }
 
@@ -115,19 +120,29 @@ final class NearbyPaymentScanner: NSObject {
     }
 
     private func handleDiscovery(_ peripheral: CBPeripheral, rssi: Int) {
-        guard connected == nil, Self.isEligible(rssi: rssi),
+        // CoreBluetooth reports 127 when the RSSI is unavailable.
+        guard connected == nil, rssi < 127,
               !Self.isDebounced(lastAttempts[peripheral.identifier], now: Date())
         else { return }
-        if let existing = candidates[peripheral.identifier], existing.rssi >= rssi {
-            return
-        }
-        candidates[peripheral.identifier] = (peripheral, rssi)
+        candidates[peripheral.identifier] = peripheral
+        readings[peripheral.identifier, default: []].append(rssi)
         guard selectionTask == nil else { return }
         selectionTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(Self.selectionWindow * 1_000_000_000))
             guard !Task.isCancelled else { return }
             self?.connectToStrongest()
         }
+    }
+
+    /// The peer to read among `readings` (each peer's RSSI over the window): the strongest median that is eligible,
+    /// counting only peers with `minReadings` readings.
+    nonisolated static func closest<ID: Hashable>(_ readings: [ID: [Int]]) -> ID? {
+        readings.compactMap { id, values -> (id: ID, median: Int)? in
+            guard values.count >= minReadings else { return nil }
+            let median = values.sorted()[(values.count - 1) / 2]
+            return isEligible(rssi: median) ? (id, median) : nil
+        }
+        .max { $0.median < $1.median }?.id
     }
 
     nonisolated static func isEligible(rssi: Int) -> Bool {
@@ -147,11 +162,10 @@ final class NearbyPaymentScanner: NSObject {
 
     private func connectToStrongest() {
         selectionTask = nil
-        guard let central, connected == nil,
-              let best = candidates.values.max(by: { $0.rssi < $1.rssi })
-        else { return }
+        let best = Self.closest(readings).flatMap { candidates[$0] }
         candidates = [:]
-        let peripheral = best.peripheral
+        readings = [:]
+        guard let central, connected == nil, let peripheral = best else { return }
         lastAttempts[peripheral.identifier] = Date()
         connected = peripheral
         expectedLength = nil

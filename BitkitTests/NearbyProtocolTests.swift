@@ -103,6 +103,17 @@ final class NearbyProtocolTests: XCTestCase {
         XCTAssertFalse(NearbyPaymentScanner.isDebounced(failed, now: now.addingTimeInterval(2.1)))
     }
 
+    func testScannerPicksTheStrongestMedianInRange() {
+        let readings = [
+            "near": [-60, -62, -90],
+            "peak": [-50, -70, -72],
+            "spike": [-84, -75, -83, -82],
+            "few": [-40, -40],
+        ]
+        XCTAssertEqual(NearbyPaymentScanner.closest(readings), "near")
+        XCTAssertNil(NearbyPaymentScanner.closest(readings.filter { !["near", "peak"].contains($0.key) }))
+    }
+
     @MainActor
     func testAdvertiserServesTheRequestEachCentralStartedReading() throws {
         let advertiser = NearbyPaymentAdvertiser(authorization: { .allowedAlways })
