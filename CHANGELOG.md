@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a Paykit payment request you sent is paid, Bitkit now sends the payer a receipt and shows whether it was sent. #1223
 - App Status shows Spark's connection, and Lightning Connection no longer reports an error while Spark carries Lightning payments. #1256
 - App Status shows an emergency exit while it runs. #1257
+- Bitkit can wake in the background for contact payment requests when notifications are enabled. #1277
 
 ### Changed
 - Contact payments are always on while you have a Pubky profile: private and public payment details are shared without any setup, and the payment toggles are gone from Settings. #1338
@@ -53,7 +54,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed each Lightning node restart leaving the previous node running in the background. #1276
 - Pull-to-refresh updates the activity list without waiting on contact payment sync, and contact payment errors show a readable message. #1281
 - Fixed force transfer progress offering no way to pay the emergency fees from savings after their fee rose before the payment went out. #1282
-- Restoring a Pubky profile preserves its saved tags when the profile initially loads without them. #1303
 - Funds in transfer to spending through Spark follows the new design, and the Home transfer and Savings banners open the transfer or emergency exit in progress. #1318
 - A fast transfer to spending keeps its speed, its changed-fee prompt and its early claim after the app is reopened, and the transfer banner opens it at once. #1320
 - QuickPay now asks for confirmation instead of paying automatically when an invoice is opened again after QuickPay was turned off. #1325
@@ -86,7 +86,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Show the correct confirmation estimate for outgoing transactions replaced by a fee boost. #879
 - Reduced redundant transaction-history reads when loading wallet activity after a cold start. #904
 - Fixed payment URI validation to accept Bitcoin links in notes and reject ambiguous payment requests with localized errors instead of reopening a previous payment. #909
-- Bitkit no longer offers the pubky.app moderation account as a contact when importing a Pubky profile.
+- Bitkit no longer offers the pubky.app moderation account as a contact when importing a Pubky profile. #1226
 
 ### Security
 - QuickPay now asks for your payment PIN before it can be turned on or its limits raised. #1326
