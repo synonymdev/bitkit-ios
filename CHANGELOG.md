@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [3.2.0] - 2026-11-27
 
+If RC2 ships as Bitkit 3.2.0, `v3.2.0-rc2` will be its final Git tag.
+
 ### Added
 - Spending keeps Lightning without channels: transfers from Savings now fund a Spark wallet that sends and receives Lightning payments. #1128
 - Bitkit can now pay and get paid by nearby phones: tap the NFC pill in the scanner to read a payment terminal or phone over NFC, and phones nearby can read your Receive request over Bluetooth (turn this off under Security > Nearby payments). #1178
@@ -429,8 +431,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix keyboard and UI issues in the calculator widget #513
 - Preserve msat precision for LNURL pay, withdraw callbacks and bolt11 #512
 
-[Unreleased]: https://github.com/synonymdev/bitkit-ios/compare/v3.2.0...HEAD
-[3.2.0]: https://github.com/synonymdev/bitkit-ios/compare/v3.1.1...v3.2.0
+[Unreleased]: https://github.com/synonymdev/bitkit-ios/compare/v3.2.0-rc2...HEAD
+[3.2.0]: https://github.com/synonymdev/bitkit-ios/compare/v3.1.1...v3.2.0-rc2
 [3.1.1]: https://github.com/synonymdev/bitkit-ios/compare/v3.1.0...v3.1.1
 [3.1.0]: https://github.com/synonymdev/bitkit-ios/compare/v3.0.1...v3.1.0
 [3.0.1]: https://github.com/synonymdev/bitkit-ios/compare/v3.0.0..v3.0.1
