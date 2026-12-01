@@ -299,21 +299,6 @@
 "lightning__transaction" = "المعاملة";
 "lightning__order_fee" = "رسوم الطلب";
 "lightning__balance" = "الرصيد";
-"lightning__move_to_spark__failed_nothing" = "لم يتبقَّ في اتصالات Lightning الخاصة بك أي رصيد لنقله.";
-"lightning__move_to_spark__failed_spark" = "Spark غير جاهز للاستلام بعد. حاول مرة أخرى بعد لحظات.";
-"lightning__move_to_spark__failed_title" = "تعذّر\n<accent>النقل</accent>";
-"lightning__move_to_spark__failed_unknown" = "حدث خطأ أثناء التحضير للنقل. حاول مرة أخرى.";
-"lightning__move_to_spark__nav_title" = "النقل إلى Spark";
-"lightning__move_to_spark__retry_moved" = "تم نقل {moved} إلى Spark. لا يزال {left} في اتصالك.";
-"lightning__move_to_spark__retry_none" = "لم تُنقل أي أموال. لا يزال {left} في اتصالك.";
-"lightning__move_to_spark__update" = "تحديث";
-"lightning__move_to_spark__update_fee" = "رسوم التحديث: حتى {fee}";
-"lightning__move_to_spark__update_nav_title" = "تحديث رصيد الإنفاق";
-"lightning__move_to_spark__update_text" = "يغيّر Bitkit مزوّد Lightning. حدّث رصيد الإنفاق لمواصلة الدفعات الفورية والرخيصة.";
-"lightning__move_to_spark__update_title" = "تحديث\n<accent>رصيد الإنفاق</accent>";
-"lightning__move_to_spark__updated_nav_title" = "تم تحديث رصيد الإنفاق";
-"lightning__move_to_spark__updated_text" = "تم نقل رصيد الإنفاق بنجاح إلى Spark، مزوّد خدمة Lightning الجديد في Bitkit.";
-"lightning__move_to_spark__updated_title" = "رصيد الإنفاق\n<accent>محدَّث</accent>";
 "lightning__spark" = "Spark";
 "lightning__spark_claim_fee" = "رسوم المطالبة";
 "lightning__spark_confirmations" = "{count}/3 تأكيدات";
@@ -1237,7 +1222,6 @@
 "wallet__send_sync_long_title" = "مشاكل\n<accent>الاتصال</accent>";
 "wallet__send_sync_long_description" = "يبدو أنك غير متصل. يرجى التحقق من اتصالك. سيحاول Bitkit إعادة الاتصال كل بضع ثوانٍ.";
 "wallet__send_to" = "إلى";
-"wallet__send_update_fee" = "رسوم التحديث";
 "wallet__send_swap_route" = "المسار";
 "wallet__swap_route_restored_text" = "دفعة لجهة اتصال قاطعتها الاستعادة عادت إلى مدخراتك.";
 "wallet__swap_route_restored_title" = "أُعيدت الدفعة إلى المدخرات";
@@ -1750,7 +1734,6 @@
 "wallet__activity_failed" = "فشلت";
 "wallet__activity_transfer" = "تحويل";
 "wallet__activity_transferring" = "جارٍ التحويل";
-"wallet__activity_move_to_spark" = "النقل إلى Spark";
 "wallet__activity_transfer_savings_pending" = "من الإنفاق ({duration})";
 "wallet__activity_transfer_savings_done" = "من الإنفاق";
 "wallet__activity_transfer_spending_pending" = "من المدخرات ({duration})";
@@ -1831,7 +1814,5 @@
 "subscriptions__allowance_auto_paid" = "مدفوع تلقائيًا";
 
 "wallet__balance_updating" = "جارٍ تحديث الرصيد…";
-"lightning__move_to_spark__in_flight_text" = "الدفعة في طريقها وستظهر في Spark بمجرد تسويتها. إذا فشلت، يبقى المبلغ في اتصالك.";
-"lightning__move_to_spark__in_flight_title" = "جارٍ النقل إلى\n<accent>Spark</accent>";
 "other__error_keychain" = "مشكلة في الاتصال بالبيانات";
 "other__error_keychain_msg" = "تعذر تحميل المفتاح الأساسي من سلسلة المفاتيح.";

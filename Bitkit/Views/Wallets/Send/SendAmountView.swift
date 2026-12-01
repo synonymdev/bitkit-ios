@@ -113,9 +113,7 @@ struct SendAmountView: View {
             return hwSend.availableSats
         } else if app.selectedWalletToPayFrom == .lightning {
             let maxSendLightning = UInt64(max(0, wallet.maxSendLightningSats))
-            // A swap pays over one rail, so it offers only what one rail sends, as Continue checks.
-            let spendable = app.paykitSwapRoute == nil ? maxSendLightning : MoveToSparkMath.swapSpendableSats(maxSendSats: maxSendLightning)
-            return spendable >= routingFee ? spendable - routingFee : 0
+            return maxSendLightning >= routingFee ? maxSendLightning - routingFee : 0
         } else {
             // For onchain, show max sendable amount if calculated, otherwise fall back to total balance
             return maxSendableAmount ?? UInt64(wallet.spendableOnchainBalanceSats)
@@ -476,8 +474,7 @@ struct SendAmountView: View {
 
             // Lightning payment
             if app.selectedWalletToPayFrom == .lightning {
-                let maxSendSats = UInt64(max(0, wallet.maxSendLightningSats))
-                if (app.paykitSwapRoute == nil ? maxSendSats : MoveToSparkMath.swapSpendableSats(maxSendSats: maxSendSats)) < amountSats {
+                if UInt64(max(0, wallet.maxSendLightningSats)) < amountSats {
                     app.toast(
                         type: .error,
                         title: "Insufficient Funds",
@@ -550,7 +547,7 @@ struct SendAmountView: View {
             let paykitRoute = try await PubkySwapsRouteService.quote(
                 amountSats: quotedAmountSats,
                 endpoint: route.endpoint,
-                lightningSpendableSats: MoveToSparkMath.swapSpendableSats(maxSendSats: UInt64(max(0, wallet.maxSendLightningSats))),
+                lightningSpendableSats: UInt64(max(0, wallet.maxSendLightningSats)),
                 onchainSpendableSats: UInt64(wallet.spendableOnchainBalanceSats),
                 contacts: contactsManager.contacts.map(\.publicKey)
             )

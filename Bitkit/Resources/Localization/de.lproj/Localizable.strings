@@ -349,21 +349,6 @@
 "lightning__transaction" = "Transaktion";
 "lightning__order_fee" = "Auftragsgebühr";
 "lightning__balance" = "Guthaben";
-"lightning__move_to_spark__failed_nothing" = "Deine Lightning-Verbindungen haben kein Guthaben mehr, das verschoben werden kann.";
-"lightning__move_to_spark__failed_spark" = "Spark ist noch nicht bereit zu empfangen. Versuche es gleich noch einmal.";
-"lightning__move_to_spark__failed_title" = "Verschieben\n<accent>fehlgeschlagen</accent>";
-"lightning__move_to_spark__failed_unknown" = "Beim Vorbereiten der Verschiebung ist etwas schiefgelaufen. Versuche es erneut.";
-"lightning__move_to_spark__nav_title" = "Verschiebung zu Spark";
-"lightning__move_to_spark__retry_moved" = "{moved} wurden zu Spark verschoben. {left} ist noch in deiner Verbindung.";
-"lightning__move_to_spark__retry_none" = "Es wurde kein Guthaben verschoben. {left} ist noch in deiner Verbindung.";
-"lightning__move_to_spark__update" = "Aktualisieren";
-"lightning__move_to_spark__update_fee" = "Aktualisierungsgebühr: bis zu {fee}";
-"lightning__move_to_spark__update_nav_title" = "Ausgabenguthaben aktualisieren";
-"lightning__move_to_spark__update_text" = "Bitkit wechselt den Lightning-Anbieter. Aktualisiere dein Ausgabenguthaben, um weiterhin sofort und günstig zu bezahlen.";
-"lightning__move_to_spark__update_title" = "Ausgabenguthaben\n<accent>aktualisieren</accent>";
-"lightning__move_to_spark__updated_nav_title" = "Ausgabenguthaben aktualisiert";
-"lightning__move_to_spark__updated_text" = "Dein Ausgabenguthaben wurde erfolgreich zu Spark übertragen, Bitkits neuem Lightning-Dienstanbieter.";
-"lightning__move_to_spark__updated_title" = "Ausgabenguthaben\n<accent>aktualisiert</accent>";
 "lightning__spark" = "Spark";
 "lightning__spark_claim_fee" = "Einlösegebühr";
 "lightning__spark_confirmations" = "{count}/3 Bestätigungen";
@@ -1461,7 +1446,6 @@
 "wallet__send_sync_long_title" = "<accent>Verbindungs-</accent>\nprobleme";
 "wallet__send_sync_long_description" = "Anscheinend bist du nicht verbunden. Bitte überprüfe deine Verbindung. Bitkit versucht alle paar Sekunden, sich erneut zu verbinden.";
 "wallet__send_to" = "An";
-"wallet__send_update_fee" = "Aktualisierungsgebühr";
 "wallet__send_swap_route" = "Route";
 "wallet__swap_route_restored_text" = "Eine Zahlung an einen Kontakt, die die Wiederherstellung unterbrochen hat, ist in deine Ersparnisse zurückgeflossen.";
 "wallet__swap_route_restored_title" = "Zahlung an Ersparnisse zurückgegeben";
@@ -1603,7 +1587,6 @@
 "wallet__activity_failed" = "Fehlgeschlagen";
 "wallet__activity_transfer" = "Übertragung";
 "wallet__activity_transferring" = "Wird übertragen";
-"wallet__activity_move_to_spark" = "Verschiebung zu Spark";
 "wallet__activity_transfer_savings_pending" = "Von Ausgabenkonto ({duration})";
 "wallet__activity_transfer_savings_done" = "Von Ausgabenkonto";
 "wallet__activity_transfer_spending_pending" = "Von Sparkonto ({duration})";
@@ -2150,5 +2133,3 @@
 "subscriptions__allowance_auto_paid" = "Automatisch bezahlt";
 
 "wallet__balance_updating" = "Kontostand wird aktualisiert…";
-"lightning__move_to_spark__in_flight_text" = "Die Zahlung ist unterwegs und erscheint in Spark, sobald sie abgewickelt ist. Schlägt sie fehl, bleibt der Betrag in deiner Verbindung.";
-"lightning__move_to_spark__in_flight_title" = "Unterwegs zu\n<accent>Spark</accent>";

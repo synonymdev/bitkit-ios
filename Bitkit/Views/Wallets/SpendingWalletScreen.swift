@@ -8,11 +8,6 @@ struct SpendingWalletScreen: View {
     @EnvironmentObject var transfer: TransferViewModel
     @EnvironmentObject var wallet: WalletViewModel
 
-    private var canMoveToSpark: Bool {
-        MoveToSparkManager.shared.keepsMoveForItsResult
-            || MoveToSparkMath.canMove(channels: wallet.channels, isSparkUsable: MoveToSparkMath.isSparkUsable(SparkManager.shared))
-    }
-
     private var shouldShowOnboarding: Bool {
         let hasLightningActivities = activity.lightningActivities?.isEmpty == false
         return wallet.totalLightningSats == 0 && !hasLightningActivities
@@ -47,14 +42,6 @@ struct SpendingWalletScreen: View {
                     }
 
                     if !shouldShowOnboarding {
-                        if canMoveToSpark {
-                            CustomButton(title: t("lightning__move_to_spark__nav_title")) {
-                                sheets.showSheet(.moveToSpark)
-                            }
-                            .accessibilityIdentifier("MoveToSpark")
-                            .padding(.top, 28)
-                        }
-
                         if wallet.totalLightningSats > 0, wallet.channels?.isEmpty == false || SparkManager.shared.shownSpendingSats > 0 {
                             transferButton
                                 .transition(.move(edge: .leading).combined(with: .opacity))

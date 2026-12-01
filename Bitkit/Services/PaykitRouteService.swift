@@ -167,8 +167,7 @@ enum PaykitRouteService {
         return sparkBalanceSats >= amountSats ? true : nil
     }
 
-    /// What the router may spend over Lightning from `source`: Spending's whole max, so a payment that needs the spending
-    /// balance update reaches it on Confirm.
+    /// What the router may spend over Lightning from `source`: Spending's whole max.
     static func lightningSpendableSats(source: Source, maxSendLightningSats: Int) -> UInt64 {
         source == .spending ? UInt64(max(0, maxSendLightningSats)) : 0
     }

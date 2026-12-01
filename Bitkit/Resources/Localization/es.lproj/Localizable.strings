@@ -337,21 +337,6 @@
 "lightning__transaction" = "Transacción";
 "lightning__order_fee" = "Tarifa de pedido";
 "lightning__balance" = "Saldo";
-"lightning__move_to_spark__failed_nothing" = "A tus conexiones Lightning no les queda saldo que mover.";
-"lightning__move_to_spark__failed_spark" = "Spark aún no está listo para recibir. Inténtalo de nuevo en un momento.";
-"lightning__move_to_spark__failed_title" = "No se pudo\n<accent>mover</accent>";
-"lightning__move_to_spark__failed_unknown" = "Algo salió mal al preparar el movimiento. Inténtalo de nuevo.";
-"lightning__move_to_spark__nav_title" = "Mover a Spark";
-"lightning__move_to_spark__retry_moved" = "Se movieron {moved} a Spark. {left} sigue en tu conexión.";
-"lightning__move_to_spark__retry_none" = "No se movieron fondos. {left} sigue en tu conexión.";
-"lightning__move_to_spark__update" = "Actualizar";
-"lightning__move_to_spark__update_fee" = "Comisión de actualización: hasta {fee}";
-"lightning__move_to_spark__update_nav_title" = "Actualizar saldo de gastos";
-"lightning__move_to_spark__update_text" = "Bitkit está cambiando de proveedor Lightning. Actualiza tu saldo de gastos para seguir haciendo pagos instantáneos y baratos.";
-"lightning__move_to_spark__update_title" = "Actualizar\n<accent>saldo de gastos</accent>";
-"lightning__move_to_spark__updated_nav_title" = "Saldo de gastos actualizado";
-"lightning__move_to_spark__updated_text" = "Tu saldo de gastos se ha migrado correctamente a Spark, el nuevo proveedor de servicios Lightning de Bitkit.";
-"lightning__move_to_spark__updated_title" = "Saldo de gastos\n<accent>actualizado</accent>";
 "lightning__spark" = "Spark";
 "lightning__spark_claim_fee" = "Comisión de reclamo";
 "lightning__spark_confirmations" = "{count}/3 confirmaciones";
@@ -1375,7 +1360,6 @@
 "wallet__send_sync_long_title" = "Problemas de\n<accent>conexión</accent>";
 "wallet__send_sync_long_description" = "Parece que está desconectado. Compruebe su conexión. Bitkit intentará reconectarse cada pocos segundos.";
 "wallet__send_to" = "Para";
-"wallet__send_update_fee" = "Comisión de actualización";
 "wallet__send_swap_route" = "Ruta";
 "wallet__swap_route_restored_text" = "Un pago a un contacto que la restauración interrumpió ha vuelto a tus ahorros.";
 "wallet__swap_route_restored_title" = "Pago devuelto a Ahorros";
@@ -1506,7 +1490,6 @@
 "wallet__activity_failed" = "Fallido";
 "wallet__activity_transfer" = "Transferir";
 "wallet__activity_transferring" = "Transfiriendo";
-"wallet__activity_move_to_spark" = "Mover a Spark";
 "wallet__activity_transfer_savings_pending" = "Desde Gasto ({duration})";
 "wallet__activity_transfer_savings_done" = "Desde Gasto";
 "wallet__activity_transfer_spending_pending" = "Desde Ahorros ({duration})";
@@ -2036,5 +2019,3 @@
 "subscriptions__allowance_auto_paid" = "Pagado automáticamente";
 
 "wallet__balance_updating" = "Actualizando saldo…";
-"lightning__move_to_spark__in_flight_text" = "El pago está en camino y aparecerá en Spark cuando se liquide. Si falla, la cantidad se queda en tu conexión.";
-"lightning__move_to_spark__in_flight_title" = "Moviendo a\n<accent>Spark</accent>";

@@ -26,14 +26,6 @@ final class SparkManager: ChannelFreeLightningRail {
         exitStateLock.withLock { exitStateGenerationValue }
     }
 
-    private nonisolated(unsafe) static var exitStartsValue = 0
-
-    /// Bumped only when an exit becomes active, read off the main actor, so a channel payment LDK is about to submit for a
-    /// move sees the exit at once; connects and exit data changes leave it alone.
-    nonisolated static var exitStarts: Int {
-        exitStateLock.withLock { exitStartsValue }
-    }
-
     nonisolated static func notifyExitStateChanged() {
         exitStateLock.withLock { exitStateGenerationValue += 1 }
         exitStateChanged.send()
@@ -194,7 +186,6 @@ final class SparkManager: ChannelFreeLightningRail {
         if LightningService.shared.channelFreeRail === self {
             LightningService.shared.channelFreeRail = nil
         }
-        Self.exitStateLock.withLock { Self.exitStartsValue += 1 }
     }
 
     /// Saves the kept balance as an exit starts, before a refresh reads Spark as exiting and drops it: a cancelled
@@ -829,7 +820,7 @@ final class SparkManager: ChannelFreeLightningRail {
         return sendPaymentFailure(error)
     }
 
-    /// Sends again under the same key while Spark can't select the leaves to spend, as right after a move to Spark lands.
+    /// Sends again under the same key while Spark can't select the leaves to spend, as right after a payment to Spark lands.
     /// Spark selects them before anything reaches the operators, so a retry under the key can't pay twice. `canRetry`
     /// is checked before each retry, which otherwise ends with the last failure. An invoice that expires or a short balance
     /// on a retry ends it with the leaf failure, which may follow a committed transfer, so neither reads as a send that

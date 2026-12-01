@@ -2557,7 +2557,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
             var authorizationFailureCalls = 0
             let authorize: (PaykitPaymentRequest) async throws -> Void = { try await manager.ensurePaymentAllowed($0) }
             let onFailure: (Error) async -> Void = { _ in authorizationFailureCalls += 1 }
-            // Allowed up front, then the contact is blocked while the send awaits, as during a spending balance update.
+            // Allowed up front, then the contact is blocked while the send awaits.
             let send: (@escaping () async throws -> Void) async throws -> Void = { recheckBeforeSubmission in
                 await sdk.configureRecipients(
                     peers: [self.linkedPeer(counterparty: record.counterparty, state: .blocked)],

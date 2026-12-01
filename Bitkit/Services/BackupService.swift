@@ -843,13 +843,6 @@ class BackupService {
                 SparkExitEarlierAddressBackup.restore(payload.sparkExitEarlierAddresses, network: "\(Env.network)") {
                     SparkExitEarlierAddressStore(walletIndex: $0)
                 }
-                await MoveToSparkPayments.restore(payload.moveToSparkPaymentHashes)
-                await MoveToSparkPayments.restoreDropped(payload.moveToSparkDroppedPaymentHashes)
-                do {
-                    try await CoreService.shared.activity.removeFailedMoveParts(payload.moveToSparkDroppedPaymentHashes ?? [])
-                } catch {
-                    Logger.warn("Failed to remove the restored failed move parts from Activity: \(error)", context: "BackupService")
-                }
 
                 // Force address rotation by clearing onchain address
                 UserDefaults.standard.set("", forKey: "onchainAddress")
@@ -1017,15 +1010,6 @@ class BackupService {
         // METADATA (earlier Spark exit addresses)
         SparkExitEarlierAddressStore.savedPublisher
             .debounce(for: .milliseconds(500), scheduler: DispatchQueue.main)
-            .sink { @Sendable [weak self] _ in
-                guard let self, !self.shouldSkipBackup() else { return }
-                markBackupRequired(category: .metadata)
-            }
-            .store(in: cancellables)
-
-        // METADATA (moves to Spark). Marked as the hash is saved, so a stop right after can't leave a later Activity backup
-        // holding the move without the metadata that names it one.
-        MoveToSparkPayments.savedPublisher
             .sink { @Sendable [weak self] _ in
                 guard let self, !self.shouldSkipBackup() else { return }
                 markBackupRequired(category: .metadata)
@@ -1461,8 +1445,6 @@ class BackupService {
             // case to guard against. Nil rather than an empty map when nothing is named, so an
             // envelope this app writes stays byte-comparable with one bitkit-android writes.
             let hwWalletNames = HwKnownDeviceStorage.backupSnapshot()
-            let moveToSparkPaymentHashes = await MoveToSparkPayments.backupSnapshot()
-            let moveToSparkDroppedPaymentHashes = await MoveToSparkPayments.droppedBackupSnapshot()
 
             let payload = MetadataBackupV1(
                 version: 1,
@@ -1475,9 +1457,7 @@ class BackupService {
                 sparkExitEarlierAddresses: SparkExitEarlierAddressBackup.backup(
                     SparkExitEarlierAddressStore(walletIndex: LightningService.shared.currentWalletIndex),
                     walletKey: SparkExitFundingIndexes.walletKey(network: "\(Env.network)", walletIndex: LightningService.shared.currentWalletIndex)
-                ),
-                moveToSparkPaymentHashes: moveToSparkPaymentHashes.isEmpty ? nil : moveToSparkPaymentHashes,
-                moveToSparkDroppedPaymentHashes: moveToSparkDroppedPaymentHashes.isEmpty ? nil : moveToSparkDroppedPaymentHashes
+                )
             )
             return try JSONEncoder().encode(payload)
 

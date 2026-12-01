@@ -89,7 +89,7 @@ struct AppStatusHelper {
             isOnline: network.isConnected,
             hasUsableChannels: wallet.hasUsableChannels,
             hasChannels: wallet.channelCount > 0,
-            isSparkUsable: MoveToSparkMath.isSparkUsable(SparkManager.shared)
+            isSparkUsable: canSparkPay(isReady: SparkManager.shared.isReady, isExiting: SparkManager.shared.isExiting)
         )
     }
 
@@ -97,8 +97,13 @@ struct AppStatusHelper {
         isLightningViaSpark(
             isOnline: network.isConnected,
             hasUsableChannels: wallet.hasUsableChannels,
-            isSparkUsable: MoveToSparkMath.isSparkUsable(SparkManager.shared)
+            isSparkUsable: canSparkPay(isReady: SparkManager.shared.isReady, isExiting: SparkManager.shared.isExiting)
         )
+    }
+
+    /// Spark carries Lightning only while ready and out of an emergency exit, which takes it off the Lightning rail.
+    nonisolated static func canSparkPay(isReady: Bool, isExiting: Bool) -> Bool {
+        isReady && !isExiting
     }
 
     /// Spark can take payments only while the device is online, the same check that shows it "Offline...".
