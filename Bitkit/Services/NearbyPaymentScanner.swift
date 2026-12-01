@@ -8,7 +8,8 @@ import UIKit
 /// connects to the one with the strongest median at or above `NearbyProtocol.minRssi` (`closest`), reads meta and the
 /// needed chunks, disconnects and delivers the request. While a peer has too few readings to judge, the window goes on,
 /// up to `maxSelectionWindow`.
-/// A peripheral is not retried for `retryInterval` after an attempt (`failureRetryInterval` after a failed one).
+/// A peripheral is not retried for `retryInterval` after an attempt (`failureRetryInterval` after a dropped connection
+/// or a failed read).
 /// Scanning pauses while a request is handled, resumes when the handler did not take it, and otherwise waits for the
 /// next `start`.
 @MainActor
@@ -201,10 +202,11 @@ final class NearbyPaymentScanner: NSObject {
         }
     }
 
-    private func fail(_ reason: String) {
+    /// `retrySoon` is false for protocol failures a retry can't fix, which keep the full `retryInterval`.
+    private func fail(_ reason: String, retrySoon: Bool = true) {
         Logger.warn("Nearby read failed: \(reason)", context: "NearbyPaymentScanner")
         if let connected {
-            lastAttempts[connected.identifier] = Self.failedAttemptDate(now: Date())
+            lastAttempts[connected.identifier] = retrySoon ? Self.failedAttemptDate(now: Date()) : Date()
         }
         disconnect()
         if let central {
@@ -234,20 +236,20 @@ final class NearbyPaymentScanner: NSObject {
     private func readNext(_ peripheral: CBPeripheral) {
         guard let length = expectedLength else {
             guard let meta = characteristic(NearbyProtocol.metaUUID, of: peripheral) else {
-                return fail("missing meta characteristic")
+                return fail("missing meta characteristic", retrySoon: false)
             }
             peripheral.readValue(for: meta)
             return
         }
         if chunks.count < NearbyProtocol.chunks(for: length) {
             guard let data = characteristic(NearbyProtocol.dataUUIDs[chunks.count], of: peripheral) else {
-                return fail("missing data characteristic \(chunks.count)")
+                return fail("missing data characteristic \(chunks.count)", retrySoon: false)
             }
             peripheral.readValue(for: data)
             return
         }
         guard let request = NearbyProtocol.decode(chunks: chunks, length: length) else {
-            return fail("request does not match its announced length")
+            return fail("request does not match its announced length", retrySoon: false)
         }
         deliver(request)
     }
@@ -286,7 +288,7 @@ final class NearbyPaymentScanner: NSObject {
         let value = characteristic.value ?? Data()
         if characteristic.uuid == NearbyProtocol.metaUUID {
             guard let length = NearbyProtocol.requestLength(meta: value) else {
-                return fail("unsupported meta")
+                return fail("unsupported meta", retrySoon: false)
             }
             expectedLength = length
         } else {
@@ -344,7 +346,7 @@ extension NearbyPaymentScanner: CBPeripheralDelegate {
                 return fail(reason)
             }
             guard let service = peripheral.services?.first(where: { $0.uuid == NearbyProtocol.serviceUUID }) else {
-                return fail("service not found")
+                return fail("service not found", retrySoon: false)
             }
             peripheral.discoverCharacteristics([NearbyProtocol.metaUUID] + NearbyProtocol.dataUUIDs, for: service)
         }
