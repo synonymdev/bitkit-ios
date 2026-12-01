@@ -117,7 +117,7 @@ struct SavingsConfirmView: View {
         .padding(.horizontal, 16)
         .bottomSafeAreaPadding()
         .offlineOverlay(title: t("lightning__transfer__nav_title"))
-        .task(id: totalSats) {
+        .task {
             // Pull the latest node balances so a just-received payment is reflected.
             await wallet.syncStateAsync()
         }
