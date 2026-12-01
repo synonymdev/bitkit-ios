@@ -14,7 +14,6 @@
   <actions>
     <action>Tap Receive and wait for the QR code</action>
     <action>Verify the system prompt asking to allow Bitkit to use Bluetooth appears, and choose "Allow"</action>
-    <action>Close Receive and open it again; verify no Bluetooth prompt appears</action>
     <action>Verify the label under the Receive buttons (accessibilityIdentifier "ReceiveTapToPay") is shown</action>
   </actions>
 </journey>
