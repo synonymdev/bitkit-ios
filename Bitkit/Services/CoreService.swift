@@ -1379,14 +1379,15 @@ class ActivityService {
         await (try? getOnchainActivityByTxId(txid: txid)) != nil
     }
 
-    /// Received only: the channel's funding send carries the same channel ID and is no sign of a sweep.
+    /// Received and still existing only: the channel's funding send carries the same channel ID, and a receipt that left
+    /// the mempool, such as a cooperative close a force close replaced, never reaches Savings.
     func hasOnchainActivityForChannel(channelId: String) async -> Bool {
         guard let activities = try? await get(filter: .onchain, limit: 50, sortDirection: .desc) else {
             return false
         }
         return activities.contains { activity in
             if case let .onchain(onchain) = activity {
-                return onchain.channelId == channelId && onchain.txType == .received
+                return onchain.channelId == channelId && onchain.txType == .received && onchain.doesExist
             }
             return false
         }
