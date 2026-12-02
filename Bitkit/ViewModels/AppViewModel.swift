@@ -476,7 +476,7 @@ class AppViewModel: ObservableObject {
 
     // Combine infrastructure for debounced validation
     private var manualEntryValidationCancellable: AnyCancellable?
-    private let manualEntryValidationSubject = PassthroughSubject<(String, Int, Int, UInt64), Never>()
+    private let manualEntryValidationSubject = PassthroughSubject<(String, Int, Int, ScanHandlingScope, UInt64), Never>()
 
     init(
         lightningService: LightningService = .shared,
@@ -508,12 +508,14 @@ class AppViewModel: ObservableObject {
     private func setupManualEntryValidationDebounce() {
         manualEntryValidationCancellable = manualEntryValidationSubject
             .debounce(for: .milliseconds(1000), scheduler: DispatchQueue.main)
-            .sink { [weak self] rawValue, savingsBalanceSats, spendingBalanceSats, queuedSequence in
+            .sink { [weak self] rawValue, savingsBalanceSats, spendingBalanceSats, scope, queuedSequence in
                 guard let self else { return }
-                // Skip if sequence changed (reset was called or new validation queued)
-                guard queuedSequence == manualEntryValidationSequence else { return }
                 Task {
-                    await self.performValidation(rawValue, savingsBalanceSats: savingsBalanceSats, spendingBalanceSats: spendingBalanceSats)
+                    // Skip if sequence changed (reset was called or new validation queued).
+                    guard queuedSequence == self.manualEntryValidationSequence else { return }
+                    await self.performValidation(
+                        rawValue, savingsBalanceSats: savingsBalanceSats, spendingBalanceSats: spendingBalanceSats, scope: scope
+                    )
                 }
             }
     }
@@ -705,6 +707,10 @@ extension AppViewModel {
 
     func toast(_ error: Error) {
         if error is CancellationError || error.isHwUserCancellation() {
+            return
+        }
+        if case ScanHandlingError.onchainAddressRequired = error {
+            showHardwareOnchainOnlyToast()
             return
         }
         toast(type: .error, title: t("common__error"), description: Self.toastDescription(for: error))
@@ -998,7 +1004,7 @@ extension AppViewModel {
         } else {
             rawUri = uri
         }
-        let sourceURI = rawUri.removingLightningSchemes()
+        let sourceURI = Self.normalizePaymentInput(rawUri, scope: scope)
         let uri = PubkyAuthRequest.normalizedProtocolURL(sourceURI)
         if let claimedContactPaymentContext, PubkyAuthRequest.isProtocolURL(sourceURI) {
             releaseContactPaymentContext(claimedContactPaymentContext)
@@ -1074,18 +1080,7 @@ extension AppViewModel {
         let paymentState = scanPaymentOperations.state()
 
         if scope == .onchainPayments, !ShopPaymentRequest.isOnchainPayment(data) {
-            switch data {
-            case let .lightning(invoice) where !invoice.isExpired:
-                let network = NetworkValidationHelper.convertNetworkType(invoice.networkType)
-                guard !NetworkValidationHelper.isNetworkMismatch(addressNetwork: network, currentNetwork: Env.network) else {
-                    throw ScanHandlingError.unsupportedRequest
-                }
-                throw ScanHandlingError.onchainAddressRequired
-            case .lnurlPay:
-                throw ScanHandlingError.onchainAddressRequired
-            default:
-                throw ScanHandlingError.unsupportedRequest
-            }
+            throw Self.isValidLightningOnlyPayment(data) ? ScanHandlingError.onchainAddressRequired : .unsupportedRequest
         }
 
         switch data {
@@ -1638,12 +1633,34 @@ extension AppViewModel {
 // MARK: Manual entry validation
 
 extension AppViewModel {
+    private static func normalizePaymentInput(_ input: String, scope: ScanHandlingScope) -> String {
+        let stripped = input.removingLightningSchemes()
+        guard scope == .onchainPayments else { return stripped }
+        return ScannedPaymentRequest.normalized(stripped, addresslessBolt11Only: true).removingLightningSchemes()
+    }
+
+    private static func isValidLightningOnlyPayment(_ data: BitkitCore.Scanner) -> Bool {
+        switch data {
+        case let .lightning(invoice) where !invoice.isExpired:
+            let network = NetworkValidationHelper.convertNetworkType(invoice.networkType)
+            return !NetworkValidationHelper.isNetworkMismatch(addressNetwork: network, currentNetwork: Env.network)
+        case .lnurlPay:
+            return true
+        default:
+            return false
+        }
+    }
+
     func normalizeManualEntry(_ value: String) -> String {
         value.filter { !$0.isWhitespace }
     }
 
-    func resetManualEntryInput() {
+    func invalidateManualEntryValidation() {
         manualEntryValidationSequence &+= 1
+    }
+
+    func resetManualEntryInput() {
+        invalidateManualEntryValidation()
         manualEntryInput = ""
         isManualEntryInputValid = false
         manualEntryValidationResult = .empty
@@ -1657,7 +1674,7 @@ extension AppViewModel {
         scope: ScanHandlingScope = .unrestricted
     ) {
         // Increment sequence first so any pending debounced requests become stale
-        manualEntryValidationSequence &+= 1
+        invalidateManualEntryValidation()
         let currentSequence = manualEntryValidationSequence
 
         let normalized = normalizeManualEntry(rawValue)
@@ -1678,14 +1695,14 @@ extension AppViewModel {
         }
 
         // Queue the validation with debounce, including the sequence to detect stale requests
-        manualEntryValidationSubject.send((rawValue, savingsBalanceSats, spendingBalanceSats, currentSequence))
+        manualEntryValidationSubject.send((rawValue, savingsBalanceSats, spendingBalanceSats, scope, currentSequence))
     }
 
     /// Perform the actual validation
-    private func performValidation(_ rawValue: String, savingsBalanceSats: Int, spendingBalanceSats: Int) async {
+    private func performValidation(_ rawValue: String, savingsBalanceSats: Int, spendingBalanceSats: Int, scope: ScanHandlingScope) async {
         let currentSequence = manualEntryValidationSequence
 
-        let normalized = normalizeManualEntry(rawValue).removingLightningSchemes()
+        let normalized = Self.normalizePaymentInput(normalizeManualEntry(rawValue), scope: scope)
 
         guard !normalized.isEmpty else {
             manualEntryValidationResult = .empty
@@ -1716,8 +1733,7 @@ extension AppViewModel {
             return
         }
 
-        // Try to decode the invoice
-        guard let decodedData = try? await decode(invoice: normalized) else {
+        guard let decodedData = try? await scanPaymentOperations.decodeInvoice(normalized) else {
             guard currentSequence == manualEntryValidationSequence else { return }
             manualEntryValidationResult = .invalid
             isManualEntryInputValid = false
@@ -1731,6 +1747,9 @@ extension AppViewModel {
         var result: ManualEntryValidationResult = .valid
 
         switch decodedData {
+        case _ where scope == .onchainPayments && Self.isValidLightningOnlyPayment(decodedData):
+            result = .onchainOnly
+
         case let .lightning(invoice):
             // Priority 0: Check network first - treat wrong network as invalid
             let invoiceNetwork = NetworkValidationHelper.convertNetworkType(invoice.networkType)

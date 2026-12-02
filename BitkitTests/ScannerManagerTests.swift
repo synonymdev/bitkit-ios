@@ -172,6 +172,118 @@ final class ScannerManagerTests: XCTestCase {
         XCTAssertNil(app.lnurlPayData)
     }
 
+    func testHardwareSendManualEntryExplainsWhyLightningOnlyRequestsAreRejected() async {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
+        let toasts = ToastWindowManager.shared
+        defer { toasts.hideToast() }
+
+        let bolt11 = PosNfcFixtures.squareInvoice
+        let lnurl = "https://example.com/lnurlp/wallet"
+        let scanner = ScannerManager {}
+        let app = configure(scanner, decodeInvoice: { input in
+            if input == lnurl {
+                return .lnurlPay(data: LnurlPayData(
+                    uri: lnurl, callback: "https://example.com/callback", minSendable: 1000, maxSendable: 10000,
+                    metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+                ))
+            }
+            guard [bolt11, "expired-invoice", "wrong-network-invoice"].contains(input) else {
+                throw DecodingError.InvalidFormat
+            }
+            return .lightning(invoice: LightningInvoice(
+                bolt11: bolt11, paymentHash: Data(repeating: 1, count: 32), amountSatoshis: 1000,
+                timestampSeconds: 0, expirySeconds: 0, isExpired: input == "expired-invoice", description: nil,
+                networkType: input == "wrong-network-invoice" ? .bitcoin : .regtest, payeeNodeId: nil
+            ))
+        })
+
+        let cases: [(String, ScanHandlingScope, Int, ManualEntryValidationResult, String?)] = [
+            ("lightning:\(bolt11)", .onchainPayments, 0, .onchainOnly, "HardwareOnchainOnlyToast"),
+            ("bitcoin:?lightning=\(bolt11)", .onchainPayments, 0, .onchainOnly, "HardwareOnchainOnlyToast"),
+            (lnurl, .onchainPayments, 0, .onchainOnly, "HardwareOnchainOnlyToast"),
+            (bolt11, .unrestricted, 1000, .valid, nil),
+            ("expired-invoice", .onchainPayments, 1000, .expiredLightningOnly, "ExpiredLightningToast"),
+            ("wrong-network-invoice", .onchainPayments, 1000, .invalid, "InvalidAddressToast"),
+            ("unreadable", .onchainPayments, 0, .invalid, "InvalidAddressToast"),
+        ]
+        for (input, scope, spendingBalance, expected, warning) in cases {
+            toasts.hideToast()
+            let validated = expectation(description: "Manual entry validated")
+            let observation = app.$isManualEntryInputValid.dropFirst().sink { _ in validated.fulfill() }
+            app.validateManualEntryInput(input, savingsBalanceSats: 100_000, spendingBalanceSats: spendingBalance, scope: scope)
+            await fulfillment(of: [validated], timeout: 5)
+            observation.cancel()
+            XCTAssertEqual(app.manualEntryValidationResult, expected, input)
+            XCTAssertEqual(app.isManualEntryInputValid, expected == .valid, input)
+            XCTAssertEqual(toasts.currentToast?.accessibilityIdentifier, warning, input)
+        }
+    }
+
+    func testClosedHardwareManualEntryDoesNotPresentALateValidationWarning() async {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
+        let toasts = ToastWindowManager.shared
+        toasts.hideToast()
+        defer { toasts.hideToast() }
+
+        let scanner = ScannerManager {}
+        let started = expectation(description: "Manual invoice decoding started")
+        let gate = AsyncGate()
+        let bolt11 = PosNfcFixtures.squareInvoice
+        let app = configure(scanner, decodeInvoice: { _ in
+            started.fulfill()
+            await gate.wait()
+            return .lightning(invoice: LightningInvoice(
+                bolt11: bolt11, paymentHash: Data(repeating: 1, count: 32), amountSatoshis: 1000,
+                timestampSeconds: 0, expirySeconds: 0, isExpired: false, description: nil,
+                networkType: .regtest, payeeNodeId: nil
+            ))
+        })
+        let validated = expectation(description: "Closed manual entry published a result")
+        validated.isInverted = true
+        let observation = app.$manualEntryValidationResult.dropFirst().sink { _ in validated.fulfill() }
+
+        app.validateManualEntryInput(bolt11, savingsBalanceSats: 100_000, spendingBalanceSats: 0, scope: .onchainPayments)
+        await fulfillment(of: [started], timeout: 5)
+        app.invalidateManualEntryValidation()
+        gate.open()
+        await fulfillment(of: [validated], timeout: 0.25)
+
+        observation.cancel()
+        XCTAssertNil(toasts.currentToast)
+    }
+
+    func testHardwareSendManualSubmitShowsTheHardwareWarningForARejectedLightningInvoice() async {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
+        let toasts = ToastWindowManager.shared
+        defer { toasts.hideToast() }
+
+        let scanner = ScannerManager {}
+        let bolt11 = PosNfcFixtures.squareInvoice
+        let app = configure(scanner, decodeInvoice: { input in
+            guard input == bolt11 else { throw DecodingError.InvalidFormat }
+            return .lightning(invoice: LightningInvoice(
+                bolt11: bolt11, paymentHash: Data(repeating: 1, count: 32), amountSatoshis: 1000,
+                timestampSeconds: 0, expirySeconds: 0, isExpired: false, description: nil,
+                networkType: .regtest, payeeNodeId: nil
+            ))
+        })
+
+        for input in [bolt11, "bitcoin:?lightning=\(bolt11)"] {
+            toasts.hideToast()
+            do {
+                try await app.handleScannedData(input, scope: .onchainPayments)
+                XCTFail("Expected Hardware Send to reject a Lightning invoice")
+            } catch {
+                app.toast(error)
+            }
+            XCTAssertEqual(toasts.currentToast?.accessibilityIdentifier, "HardwareOnchainOnlyToast", input)
+            XCTAssertNil(app.scannedLightningInvoice)
+        }
+    }
+
     func testHardwareSendCameraKeepsOnchainAddressInUnifiedRequest() async {
         let scanner = ScannerManager {}
         let app = configure(scanner)
