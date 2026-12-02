@@ -129,9 +129,37 @@ struct ReceiveQr: View {
         wallet.canCreateReceiveLightningInvoice || wallet.hasCoherentReceiveInvoice
     }
 
-    private struct HardwareVerificationRequest: Equatable {
+    struct HardwareVerificationRequest: Equatable {
         let walletId: String
         let address: HwReceiveAddress
+
+        @MainActor
+        func resumeAfterReconnect(
+            using session: HwEngagedSession,
+            context: () -> (prompt: Self?, visible: Self?),
+            reconnect: () async throws -> Void,
+            retry: (Self) async -> Void,
+            onFailure: (Error) -> Void
+        ) async {
+            func stillOwnsPrompt() -> Bool {
+                guard !Task.isCancelled else { return false }
+                let (prompt, visible) = context()
+                return prompt == self && visible == self
+            }
+
+            do {
+                try await session.perform(walletId: walletId) {
+                    try await reconnect()
+                    guard stillOwnsPrompt() else { return }
+                    await retry(self)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard stillOwnsPrompt() else { return }
+                onFailure(error)
+            }
+        }
     }
 
     private var currentHardwareVerification: HardwareVerificationRequest? {
@@ -771,24 +799,24 @@ struct ReceiveQr: View {
                 isVerifyingPassphrase = false
                 passphraseTask = nil
             }
-            do {
-                try await engagedSession.perform(walletId: request.walletId) {
+            await request.resumeAfterReconnect(
+                using: engagedSession,
+                context: { (prompt: passphraseRequest, visible: currentHardwareVerification) },
+                reconnect: {
                     try await hwWalletManager.reconnectWithPassphrase(walletId: request.walletId, passphrase: passphrase)
-                    try Task.checkCancellation()
-                    guard passphraseRequest == request, currentHardwareVerification == request else { return }
+                },
+                retry: { request in
                     passphraseRequest = nil
                     await verifyHardwareAddress(request)
+                },
+                onFailure: { error in
+                    if case HwPassphraseError.mismatch = error {
+                        app.toast(HwTransferError.passphraseMismatch)
+                    } else {
+                        showHardwareVerifyError(error)
+                    }
                 }
-            } catch is CancellationError {
-                return
-            } catch {
-                guard !Task.isCancelled, passphraseRequest == request, currentHardwareVerification == request else { return }
-                if case HwPassphraseError.mismatch = error {
-                    app.toast(HwTransferError.passphraseMismatch)
-                } else {
-                    showHardwareVerifyError(error)
-                }
-            }
+            )
         }
     }
 
