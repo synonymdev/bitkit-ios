@@ -7,13 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [3.2.0] - 2026-11-27
+## [3.2.0] - 2026-12-02
 
 ### Added
 - Spending keeps Lightning without channels: transfers from Savings now fund a Spark wallet that sends and receives Lightning payments. #1128
 - Bitkit can now pay and get paid by nearby phones: tap the NFC pill in the scanner to read a payment terminal or phone over NFC, and phones nearby can read your Receive request over Bluetooth (turn this off under Security > Nearby payments). #1178
 - Paykit contacts who only accept on-chain bitcoin can be paid from Spark. #1191
-- Move to Spark: move a Lightning connection's balance to Spark, then close the emptied connection to return its reserve to Savings. #1206
 - Add Emergency exit, which moves your Spark balance to savings on-chain without the Spark operators. #1217
 - When a Paykit payment request you sent is paid, Bitkit now sends the payer a receipt and shows whether it was sent. #1223
 - App Status shows Spark's connection, and Lightning Connection no longer reports an error while Spark carries Lightning payments. #1256
@@ -21,17 +20,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bitkit can wake in the background for contact payment requests when notifications are enabled. #1277
 
 ### Changed
+- The CJIT receive card is removed. #1373
+- Changed the Pubky authorization screen to show the relay's full address next to a globe icon. #1502
 - Contact payments are always on while you have a Pubky profile: private and public payment details are shared without any setup, and the payment toggles are gone from Settings. #1338
 - The terms of use now cover Pubky and Paykit in place of Slashtags, with an effective date of November 27, 2026. #1345
 - Supported pubky.app profiles moved to the new social format, and showed each sent receipt as sent or failed from its actual delivery status. #1353
 - Updated the transfer to spending screens to the new design, with clearer fees, Fast and Normal speeds and a Learn More on the spending balance. #1357
 - Updated the Spark connection screen and App Status to the new design, with Spark listed under Lightning Connections. #1360
 - Updated Transfer to Savings and the Spark force transfer to the new design, with a screen for paying its fees from another wallet. #1361
-- Moving the spending balance to Spark now runs from one Update modal, closes the channels it empties and lets a Lightning payment combine both balances with one swipe; the CJIT receive card is removed. #1373
-- Moving the spending balance to Spark moves the whole balance with one tap, in several payments when one does not route; the Move Half and Move Rest screens are removed. #1380
 - Force transfer progress now says when a savings payment of the emergency fees has not confirmed yet, before you pay from another wallet. #1451
 
 ### Fixed
+- The Payment Request recipient picker now shows a loading row while it checks which contacts can receive a request, and says when that check failed instead of saying no contact can receive one. #1180
+- Spark deposit claims and exit data backups no longer stall. #1249
+- Fixed profile links that pubky.app would refuse blocking the profile save: the link sheet now shows what to fix before saving, and Edit Profile points to an existing link that needs fixing. #1301
+- Fixed a Lightning invoice paid through Spark being paid twice when the app retried it after an interrupted send, and a payment made right after funds land on Spark staying pending. #1412
+- Fixed a force transfer asking for its fees again, or letting it be cancelled, while a savings payment of them could still land after the app stopped. #1459
+- Fixed picking a contact in Send doing nothing after going back from the amount screen to the contact list. #1500
+- Fixed the contact Request or Pay sheet hiding its Pay and Request buttons on small screens and with large text. #1504
+- Fixed the contact pay button to use the Bitkit coins icon and the round action buttons to show their top highlight inside the button edge. #1505
+- The contact import overview now reads "1 friend" for a single contact and uses each language's plural forms. #1509
+- Fixed a savings payment a force transfer no longer needs blocking new on-chain sends; Send Pending now offers to cancel it instead of paying it again. #1512
+- A contact payment request refused just before sending is no longer left open if the app closes before the refusal is saved. #1522
+- Fixed Lightning starting after a stop requested while an Electrum or RGS server change was in progress. #1527
+- Fixed a savings payment to a finished force transfer being retried to its old address once a new force transfer started. #1528
+- Recovery after a failed Electrum or RGS server change now restarts Lightning on your saved servers instead of the defaults. #1530
+- Fixed the Lightning node staying offline after an internal error until the app was closed and reopened. #1550
+- Bitkit reconnects a Lightning connection whose Blocktank node moved to a new address. #1551
+- Bitkit keeps funds from a force-closed connection in the balance until they reach savings. #1552
+- Fixed untranslated messages when cancelling an expired payment. #1558
+- Swiping down the Request or Pay sheet while Pay is loading now cancels the pending payment setup. #1559
+- In Transfer keeps a closed channel's funds when a force close replaces the cooperative close. #1563
+- Bluetooth nearby payments now connect with the phones held close, without pressing them together. #1568
+- Node start no longer stalls for seconds to a minute on slow networks before the first channel backup completes. #1569
+- Receive now asks for Bluetooth access itself, so nearby phones can read your payment request without opening the scanner first. #1571
 - Fixed unnecessary amount entry for quoted Bitcoin requests, kept below-minimum quotes and failed coin preparation on a stable review path, preserved exact USDT amounts, and prevented backup observation crashes while retaining backup tracking across stop/restart. #1014
 - The Bitcoin Headlines widget keeps its time whole at large text sizes, shortening the source name instead. #1021
 - A Bitcoin payment whose mining fee turns out higher than the fee shown on the review screen now shows the actual fee and asks you to confirm again before anything is sent. #1079
@@ -50,7 +72,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Made payment requests funded from a hardware wallet ready to confirm sooner by composing the payment once. #1221
 - Scanning an on-chain request a hardware wallet's balance covers, but not with the network fee, now shows Insufficient Savings and closes the sheet instead of a Try again toast on Confirm. #1228
 - Show the USDT received celebration for a receipt that confirms while the wallet is still syncing its history after launch or restore. #1234
-- Moves to Spark now show in Activity as a Move to Spark transfer with their routing fee, and Spark deposit claims and exit data backups no longer stall. #1249
 - Fixed each Lightning node restart leaving the previous node running in the background. #1276
 - Pull-to-refresh updates the activity list without waiting on contact payment sync, and contact payment errors show a readable message. #1281
 - Fixed force transfer progress offering no way to pay the emergency fees from savings after their fee rose before the payment went out. #1282
@@ -67,7 +88,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed connecting Bitkit to Paykit Server failing when approved before the wallet finished starting. #1402
 - A Lightning invoice sent twice at once can no longer be paid a second time over Spark later. #1405
 - Fixed rare cases where a retried Lightning payment could be paid twice. #1407
-- Fixed a Lightning invoice paid through Spark being paid twice when the app retried it after an interrupted send, and a payment made right after moving funds to Spark staying pending. #1412
 - Bitkit now asks you to update the app when a profile was saved by a newer version, instead of showing a raw error. #1414
 - Keep the payment confirm screen open while a swipe is paying, so leaving can't undo it silently. #1418
 - Disconnect now removes a profile that needs a newer Bitkit from this device instead of showing a storage error. #1427
@@ -76,7 +96,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A setup or sign-in sheet opened by a scan just before Bitkit locked no longer appears after you unlock. #1433
 - The custom fee screen now shows the current fee as selected, so typing replaces it instead of adding digits to it. #1435
 - The LNURL sign-in sheet now says whether a site asks you to log in, register, link your account or approve an action, instead of always asking to log in, and its text is translated. #1436
-- Updating the spending balance now quotes its fee more closely, no longer reports success with a balance left or shows failed rows for parts it retried, and no longer fails a payment started during the update. #1444
 - Fixed the payment receipt shown when paying again an invoice that was already paid. #1453
 - Payment requests, paid by hand or through an allowance, now stop if the contact is blocked while the payment is being prepared. #1455
 - Fixed Pay from savings disappearing from force transfer progress when saving the payment failed before it was sent. #1460
@@ -429,8 +448,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix keyboard and UI issues in the calculator widget #513
 - Preserve msat precision for LNURL pay, withdraw callbacks and bolt11 #512
 
-[Unreleased]: https://github.com/synonymdev/bitkit-ios/compare/v3.2.0-rc2...HEAD
-[3.2.0]: https://github.com/synonymdev/bitkit-ios/compare/v3.1.1...v3.2.0-rc2
+[Unreleased]: https://github.com/synonymdev/bitkit-ios/compare/v3.2.0-rc3...HEAD
+[3.2.0]: https://github.com/synonymdev/bitkit-ios/compare/v3.1.1...v3.2.0-rc3
 [3.1.1]: https://github.com/synonymdev/bitkit-ios/compare/v3.1.0...v3.1.1
 [3.1.0]: https://github.com/synonymdev/bitkit-ios/compare/v3.0.1...v3.1.0
 [3.0.1]: https://github.com/synonymdev/bitkit-ios/compare/v3.0.0..v3.0.1
