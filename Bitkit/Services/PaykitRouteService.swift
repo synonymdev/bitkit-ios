@@ -167,6 +167,11 @@ enum PaykitRouteService {
         return sparkBalanceSats >= amountSats ? true : nil
     }
 
+    /// What the router may spend over Lightning from `source`: Spending's whole max.
+    static func lightningSpendableSats(source: Source, maxSendLightningSats: Int) -> UInt64 {
+        source == .spending ? UInt64(max(0, maxSendLightningSats)) : 0
+    }
+
     /// Whether a None route is a short balance rather than a contact Bitkit can't pay.
     static func isBalanceShort(amountSats: UInt64, lightningSpendableSats: UInt64, onchainSpendableSats: UInt64) -> Bool {
         amountSats > lightningSpendableSats.saturatingAdd(onchainSpendableSats)
@@ -228,6 +233,8 @@ enum PaykitRouteService {
                 try await authorize()
                 if let attemptId {
                     await markSending(attemptId)
+                    // Marking it sending awaits, so the request is authorized again after it, right before Spark sends.
+                    try await authorize()
                 }
             }
             if let attemptId {

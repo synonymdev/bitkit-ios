@@ -20,6 +20,24 @@ final class SparkExitReviewTests: XCTestCase {
         SparkExitDriver(chain: chain, recovering: withSdk ? sdk : nil, makeSigner: { _ in StubCpfpSigner() }, save: { _ in })
     }
 
+    /// A tick waits for an unsaved savings payment from the tip it first saw, then forgets it 144 blocks later, so the
+    /// ask comes back.
+    func testATickForgetsAnUnsavedSavingsPaymentOnceItsWaitEnds() async throws {
+        var record = SparkExitFixtures.record()
+        record.savingsSendStarted = .init(address: record.funding[0].address, atHeight: nil, earlierAttemptId: nil)
+        chain.tip = 1000
+        let waiting = try await driver().tick(record)
+        XCTAssertEqual(waiting.savingsSendStarted?.atHeight, 1000)
+        XCTAssertEqual(SparkExitMath.fundingState(waiting, utxos: []), .paid(txid: nil))
+
+        chain.tip = 1000 + SparkExitDriver.ownPaymentTimeoutBlocks
+        let forgotten = try await driver().tick(waiting)
+        XCTAssertNil(forgotten.savingsSendStarted)
+        guard case .ask = SparkExitMath.fundingState(forgotten, utxos: []) else {
+            return XCTFail("the ask did not come back")
+        }
+    }
+
     // MARK: Review 518bf31e5
 
     /// Funding sent from another wallet before the user picked savings is not paid twice.
@@ -66,6 +84,40 @@ final class SparkExitReviewTests: XCTestCase {
         XCTAssertEqual(outcome, .notCancellable)
     }
 
+    /// A refused savings payment is never paid again while the funding address cannot be read: another wallet may have
+    /// funded it since.
+    @MainActor func testARefusedSavingsPaymentIsNotPaidAgainOverAnUnreadFundingAddress() async throws {
+        let record = SparkExitFixtures.record()
+        let store = SparkExitStore(walletIndex: 9999)
+        try? store.deleteWithCopies()
+        try store.save(record)
+        defer { try? store.deleteWithCopies() }
+        let journal = MemoryAttemptStore()
+        let attempts = OnchainSendAttemptService(store: journal)
+        let sender = PreparedAttemptNodeMock()
+        sender.result = .rejected(txid: sender.txid, reason: "min relay fee not met")
+        _ = try? await attempts.send(using: sender, address: record.funding[0].address, amountSats: sender.amount, satsPerVbyte: 2,
+                                     utxosToSpend: nil, isMaxAmount: false)
+        let refused = try XCTUnwrap(journal.snapshot().first)
+        XCTAssertEqual(refused.status, .rejected)
+        XCTAssertTrue(refused.canRetrySamePayment)
+        chain.isUtxosUnreadable = true
+        let exit = SparkExitManager(walletIndex: 9999, chain: chain, attempts: attempts)
+        await exit.refreshRefusedSavingsPayment()
+        XCTAssertEqual(exit.refusedSavingsPayment, refused)
+
+        do {
+            try await exit.retrySavingsPayment()
+            XCTFail("Paid again over an unread funding address")
+        } catch {
+            XCTAssertEqual((error as? Bitkit.AppError)?.debugMessage, "Spark exit funding address could not be read", "error=\(error)")
+        }
+
+        XCTAssertEqual(journal.snapshot(), [refused], "A retry was dispatched")
+        XCTAssertNil(exit.record?.fundingPaymentTxid)
+        XCTAssertNil(try store.load()?.fundingPaymentTxid)
+    }
+
     /// A forgotten exit gives its funding address back, so a payment that lands there late is seen by the next exit.
     func testAForgottenExitGivesItsFundingAddressBack() {
         XCTAssertEqual(SparkExitManager.fundingCounterAfterForget(4, index: 3), 3)
@@ -83,6 +135,143 @@ final class SparkExitReviewTests: XCTestCase {
         try store.deleteWithCopies()
 
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
+    }
+
+    /// A start whose savings payment was refused before it went out for a higher fee keeps that payment with the exit,
+    /// so progress offers it at the new fee, also after a relaunch, until something reached the address.
+    func testAStartWhoseSavingsFeeRoseIsOfferedAgainOnProgress() throws {
+        let record = SparkExitFixtures.record()
+        let changed = OnchainSendAttemptError.preDispatch(SparkFundingChanged(preparedFeeSats: 650))
+        let refused = try XCTUnwrap(SparkExitManager.refusing(record, sats: 20000, after: changed))
+        let refusal = SparkExitRecord.SavingsRefusal(sats: 20000, feeSats: 650)
+
+        XCTAssertEqual(try SparkExitRecordCoder.decode(SparkExitRecordCoder.encode(refused)).savingsRefusal, refusal)
+        XCTAssertEqual(SparkExitManager.savingsRefusal(refused, fundingState: nil, hasSavingsSend: false), refusal)
+        XCTAssertEqual(SparkExitManager.savingsRefusal(refused, fundingState: .ask(sats: 20000), hasSavingsSend: false), refusal)
+        XCTAssertNil(
+            SparkExitManager.savingsRefusal(refused, fundingState: .ask(sats: 20000), hasSavingsSend: false, fundingSeenSats: 8000),
+            "funding seen before, with the address unread since"
+        )
+        XCTAssertNil(SparkExitManager.savingsRefusal(refused, fundingState: .ask(sats: 12000, receivedSats: 8000), hasSavingsSend: false))
+        XCTAssertNil(SparkExitManager.savingsRefusal(refused, fundingState: .seen(txid: "other"), hasSavingsSend: false))
+        var paid = refused
+        paid.fundingPaymentTxid = "paid"
+        XCTAssertNil(SparkExitManager.savingsRefusal(paid, fundingState: nil, hasSavingsSend: false))
+        XCTAssertNil(SparkExitManager.savingsRefusal(refused, fundingState: nil, hasSavingsSend: true), "a savings send went out")
+        var funded = refused
+        funded.funding[0].txid = "ext"
+        funded.funding[0].vout = 0
+        funded.funding[0].valueSats = 20000
+        XCTAssertNil(SparkExitManager.savingsRefusal(funded, fundingState: nil, hasSavingsSend: false), "the exit holds funding")
+
+        // Paid only over a fresh read of the address, at no less than the refused fee.
+        XCTAssertEqual(SparkExitManager.savingsRefusalToPay(refused, utxos: [], hasSavingsSend: false, feeSats: 650), refusal)
+        XCTAssertNil(SparkExitManager.savingsRefusalToPay(refused, utxos: nil, hasSavingsSend: false, feeSats: 650), "unread")
+        XCTAssertNil(SparkExitManager.savingsRefusalToPay(refused, utxos: [], hasSavingsSend: false, feeSats: 600), "older fee")
+        let arrived = [EsploraUtxo(txid: "ext", vout: 0, value: 8000, status: .init(confirmed: false, blockHeight: nil))]
+        XCTAssertNil(SparkExitManager.savingsRefusalToPay(refused, utxos: arrived, hasSavingsSend: false, feeSats: 650), "funding arrived")
+        let higher = OnchainSendAttemptError.preDispatch(SparkFundingChanged(preparedFeeSats: 800))
+        XCTAssertEqual(SparkExitManager.refusing(refused, sats: 20000, after: higher)?.savingsRefusal?.feeSats, 800)
+        XCTAssertNil(SparkExitManager.refusing(refused, sats: 20000, after: OnchainSendAttemptError.blocked(nil)), "nothing went out")
+        let journalFailed = OnchainSendAttemptError.preDispatch(CocoaError(.fileWriteUnknown))
+        XCTAssertNil(SparkExitManager.refusing(refused, sats: 20000, after: journalFailed), "nothing went out: the offer stays")
+        let wentOut = AppError(message: "refused", debugMessage: nil)
+        XCTAssertNotNil(SparkExitManager.refusing(refused, sats: 20000, after: wentOut), "a payment that went out is never offered again")
+        XCTAssertNil(SparkExitManager.refusing(refused, sats: 20000, after: wentOut)?.savingsRefusal)
+    }
+
+    /// A savings send the node accepted holds the refused payment back, also before its txid is on the record.
+    func testAnAcceptedSavingsSendIsNeverPaidAgain() throws {
+        var record = SparkExitFixtures.record()
+        record.savingsRefusal = SparkExitRecord.SavingsRefusal(sats: 20000, feeSats: 650)
+        let address = record.funding[0].address
+
+        XCTAssertFalse(SparkExitManager.hasSavingsSend(record, isRefused: false, sendAddresses: [nil, nil]))
+        XCTAssertFalse(SparkExitManager.hasSavingsSend(record, isRefused: false, sendAddresses: [nil, "bcrt1qelsewhere"]))
+        XCTAssertTrue(SparkExitManager.hasSavingsSend(record, isRefused: false, sendAddresses: [nil, address]), "accepted")
+        XCTAssertTrue(SparkExitManager.hasSavingsSend(record, isRefused: false, sendAddresses: [address, nil]), "unresolved")
+        XCTAssertTrue(SparkExitManager.hasSavingsSend(record, isRefused: true, sendAddresses: [nil, nil]), "refused")
+        let accepted = SparkExitManager.hasSavingsSend(record, isRefused: false, sendAddresses: [nil, address])
+        XCTAssertNil(SparkExitManager.savingsRefusal(record, fundingState: nil, hasSavingsSend: accepted))
+        XCTAssertNil(SparkExitManager.savingsRefusalToPay(record, utxos: [], hasSavingsSend: accepted, feeSats: 650))
+
+        // A tick keeps it as the exit's payment, before a later send can take its place in the journal.
+        let acceptedSend = refusedPayment(status: .accepted, address: address)
+        let paid = SparkExitManager.keepingSavingsSend(record, attempt: acceptedSend)
+        XCTAssertEqual(paid?.fundingPaymentTxid, "refused")
+        XCTAssertNil(paid?.savingsRefusal)
+        XCTAssertNil(SparkExitManager.keepingSavingsSend(record, attempt: refusedPayment(status: .accepted, address: "bcrt1qelsewhere")))
+        XCTAssertNil(SparkExitManager.keepingSavingsSend(record, attempt: nil))
+        var kept = record
+        kept.fundingPaymentTxid = "kept"
+        XCTAssertNil(SparkExitManager.keepingSavingsSend(kept, attempt: acceptedSend))
+        // Kept once: a payment the exit forgot since (dropped, or short) has no refusal left and is never kept again.
+        var forgotten = try XCTUnwrap(paid)
+        forgotten.fundingPaymentTxid = nil
+        XCTAssertNil(SparkExitManager.keepingSavingsSend(forgotten, attempt: acceptedSend))
+        XCTAssertTrue(SparkExitManager.canCancel(forgotten, fundingSeenSats: 0), "a forgotten payment kept the exit from cancelling")
+    }
+
+    /// Paying a refused start again reads the address first: funding that reached it shows on progress, as a tick
+    /// shows it, and savings pays nothing.
+    @MainActor func testPayingARefusedStartAgainShowsFundingThatReachedTheAddress() async throws {
+        let walletIndex = 9995
+        let store = SparkExitStore(walletIndex: walletIndex)
+        defer {
+            try? store.delete()
+            try? SparkExitEarlierAddressStore(walletIndex: walletIndex).delete()
+            try? SparkExitLostLeafStore(walletIndex: walletIndex).delete()
+        }
+        var record = SparkExitFixtures.record(phase: .awaitingFunding(requiredSats: 20000))
+        record.savingsRefusal = SparkExitRecord.SavingsRefusal(sats: 20000, feeSats: 650)
+        try store.save(record)
+        let address = try XCTUnwrap(record.funding.first?.address)
+        chain.utxosByAddress[address] = [SparkExitFixtures.utxo(String(repeating: "e", count: 64), value: 8000)]
+        let exit = SparkExitManager(walletIndex: walletIndex, chain: chain)
+        exit.load(walletIndex: walletIndex)
+
+        do {
+            try await exit.paySavingsRefusal(satsPerVbyte: 4, feeSats: 650)
+            XCTFail("savings paid after funding reached the address")
+        } catch {
+            XCTAssertTrue("\(error)".contains("No refused Spark exit savings payment"), "refused only at dispatch: \(error)")
+        }
+
+        XCTAssertEqual(exit.fundingSeenSats, 8000, "progress kept the funding seen before the read")
+        if case let .ask(_, receivedSats) = exit.fundingState {
+            XCTAssertEqual(receivedSats, 8000)
+        } else {
+            XCTFail("progress shows \(String(describing: exit.fundingState)), not the funding received")
+        }
+        XCTAssertNil(exit.record?.fundingPaymentTxid)
+    }
+
+    /// An exit that needs no funding keeps its funding as a tick leaves it, whatever the address holds.
+    @MainActor func testPayingARefusedStartAgainLeavesFundingAloneOnceTheExitNeedsNone() async throws {
+        let walletIndex = 9994
+        let store = SparkExitStore(walletIndex: walletIndex)
+        defer {
+            try? store.delete()
+            try? SparkExitEarlierAddressStore(walletIndex: walletIndex).delete()
+            try? SparkExitLostLeafStore(walletIndex: walletIndex).delete()
+        }
+        var record = SparkExitFixtures.record(phase: .running)
+        record.savingsRefusal = SparkExitRecord.SavingsRefusal(sats: 20000, feeSats: 650)
+        try store.save(record)
+        let address = try XCTUnwrap(record.funding.first?.address)
+        chain.utxosByAddress[address] = [SparkExitFixtures.utxo(String(repeating: "e", count: 64), value: 8000)]
+        let exit = SparkExitManager(walletIndex: walletIndex, chain: chain)
+        exit.load(walletIndex: walletIndex)
+
+        do {
+            try await exit.paySavingsRefusal(satsPerVbyte: 4, feeSats: 650)
+            XCTFail("savings paid for an exit that needs no funding")
+        } catch {
+            XCTAssertTrue("\(error)".contains("No refused Spark exit savings payment"), "refused only at dispatch: \(error)")
+        }
+
+        XCTAssertEqual(exit.fundingSeenSats, 0, "a running exit counted funding still to come")
+        XCTAssertNil(exit.fundingState)
     }
 
     // MARK: H1 cancel
@@ -637,6 +826,41 @@ final class SparkExitReviewTests: XCTestCase {
         XCTAssertTrue(record.isAwaitingOwnPayment)
     }
 
+    /// Progress says that payment may still land only while the exit waits for it: once the own-payment wait forgets
+    /// it, the ask comes back, even with the send journal still unresolved.
+    func testASavingsPaymentMayStillLandOnlyWhileTheExitWaitsForIt() {
+        var record = SparkExitFixtures.record()
+        record.fundingPaymentTxid = "unk"
+        XCTAssertTrue(SparkExitManager.isSavingsSendLanding(record, unresolvedSendAddress: "bcrt1qfunding"))
+        XCTAssertEqual(SparkExitMath.fundingState(record, utxos: nil), .paid(txid: "unk"))
+        XCTAssertFalse(SparkExitManager.isSavingsSendLanding(record, unresolvedSendAddress: nil), "accepted")
+        XCTAssertFalse(SparkExitManager.isSavingsSendLanding(record, unresolvedSendAddress: "bcrt1qelsewhere"))
+        XCTAssertEqual(SparkExitManager.currentFundingState(.paid(txid: "unk"), record: record), .paid(txid: "unk"))
+        var adopted = record
+        adopted.funding = [.init(index: 0, address: "bcrt1qfunding", pubkey: "02", txid: "unk", vout: 0, valueSats: 20000)]
+        XCTAssertFalse(adopted.isAwaitingOwnPayment)
+        XCTAssertNil(SparkExitManager.currentFundingState(.paid(txid: "unk"), record: adopted), "adopted: the record says what is left")
+        record.fundingPaymentTxid = nil
+        XCTAssertFalse(SparkExitManager.isSavingsSendLanding(record, unresolvedSendAddress: "bcrt1qfunding"))
+        // A paid state read before the payment was forgotten, as by a background run, no longer holds the ask.
+        XCTAssertNil(SparkExitManager.currentFundingState(.paid(txid: "unk"), record: record))
+        guard case .ask = SparkExitMath.fundingState(record, utxos: nil) else { return XCTFail("the ask comes back") }
+    }
+
+    /// A tick that forgot a short savings payment and failed to read the address again still asks only for the rest.
+    func testAShortSavingsPaymentKeepsItsRemainderAskedWhenTheRereadFails() {
+        var record = SparkExitFixtures.record()
+        let short = [SparkExitFixtures.utxo("short", value: 8000)]
+        let utxos = SparkExitManager.fundingReread(nil, earlier: short)
+        XCTAssertEqual(utxos?.map(\.txid), ["short"])
+        record.fundingPaymentTxid = nil
+        guard case let .ask(_, receivedSats) = SparkExitMath.fundingState(record, utxos: utxos) else {
+            return XCTFail("the rest is asked for")
+        }
+        XCTAssertEqual(receivedSats, 8000, "the payment the first read found still counts")
+        XCTAssertEqual(SparkExitManager.fundingReread([], earlier: short)?.count, 0, "a read that worked wins")
+    }
+
     /// The unknown payment confirming late is adopted like any funding, and the exit builds.
     func testALateConfirmationOfAnUnknownFundingSendIsAdopted() async throws {
         var record = SparkExitFixtures.record()
@@ -1119,8 +1343,15 @@ final class SparkExitReviewTests: XCTestCase {
             contexts.append(context)
             return .accepted(txid: "again")
         }
-        XCTAssertEqual(txid, "again")
+        XCTAssertEqual(txid?.txid, "again")
+        XCTAssertEqual(txid?.isAccepted, true, "an accepted payment ends its send")
         XCTAssertEqual(contexts, [OnchainSendPendingContext(attemptId: refused.id, walletId: "wallet", txid: "refused")])
+
+        let unknown = try await SparkExitManager.payRefusedAgain(refused, record: SparkExitFixtures.record()) { _ in
+            .unknown(txid: "maybe")
+        }
+        XCTAssertEqual(unknown?.txid, "maybe", "a payment that may still land is kept")
+        XCTAssertEqual(unknown?.isAccepted, false, "and its send stays open, so Progress says it may still land")
 
         do {
             _ = try await SparkExitManager.payRefusedAgain(refusedPayment(status: .unknown), record: SparkExitFixtures.record()) { context in
@@ -1130,6 +1361,27 @@ final class SparkExitReviewTests: XCTestCase {
             XCTFail("a payment that may still go out is never paid again")
         } catch {}
         XCTAssertEqual(contexts.count, 1)
+    }
+
+    /// Funding from another wallet reached the address since the refusal: savings is no longer offered, and paying
+    /// again sends nothing, since the same payment would fund it twice.
+    func testPayingAgainSendsNothingOnceAnotherWalletFundedTheAddress() async throws {
+        let record = SparkExitFixtures.record()
+        XCTAssertTrue(SparkExitManager.isSavingsPaymentRefused(record, attempt: refusedPayment(), fundingSeenSats: 0))
+        XCTAssertFalse(SparkExitManager.isSavingsPaymentRefused(record, attempt: refusedPayment(), fundingSeenSats: 4000))
+        var adopted = record
+        adopted.funding[0].valueSats = 8000
+        XCTAssertFalse(SparkExitManager.isSavingsPaymentRefused(adopted, attempt: refusedPayment()), "adopted funding is never paid again")
+
+        var retries = 0
+        do {
+            _ = try await SparkExitManager.payRefusedAgain(refusedPayment(), record: record, fundingSeenSats: 4000) { _ in
+                retries += 1
+                return .accepted(txid: "again")
+            }
+            XCTFail("an address another wallet funded is never paid again")
+        } catch {}
+        XCTAssertEqual(retries, 0)
     }
 
     /// A wipe closes Spark's connects first, then lets exit work (a tick that may reconnect) finish, and only then

@@ -16,8 +16,8 @@ enum SheetID: String, CaseIterable {
     case paymentRequests
     case subscription
     case quickpay
+    case nfcIntro
     case usdtIntro
-    case moveToSpark
     case receive
     case receivedTx
     case btcpayConnection
@@ -59,6 +59,7 @@ class SheetViewModel: ObservableObject {
     @Published var activeSheetConfiguration: SheetConfiguration? = nil {
         didSet {
             if oldValue?.presentationID != activeSheetConfiguration?.presentationID {
+                presentationVersion &+= 1
                 let cleanup = oldValue?.sendState?.onDismiss
                 oldValue?.sendState?.onDismiss = nil
                 cleanup?()
@@ -69,12 +70,20 @@ class SheetViewModel: ObservableObject {
     @Published var hardwareConnectHandlesPairing = false
     @Published private(set) var isReplacingSheet = false
     @Published private(set) var replacingSheetID: SheetID?
+    /// Deferred replacements that have not run yet, by id. An owner can cancel its own with `cancelReplacement`.
+    private var pendingReplacements: Set<Int> = []
+    private var nextReplacementID = 0
+    private var presentationVersion = 0
+    /// The id of the most recent deferred replacement.
+    private(set) var latestReplacementID: Int?
 
     var isPubkyAuthApprovalShownOrPending: Bool {
         activeSheetConfiguration?.id == .pubkyAuthApproval || replacingSheetID == .pubkyAuthApproval
     }
 
-    func showSheet(_ id: SheetID, data: Any? = nil) {
+    /// Shows a sheet. When another sheet is open, it closes first and the new one opens after a delay; the new one opens
+    /// only if `isCurrent` still holds then (e.g. the app has not locked since the route asked for it).
+    func showSheet(_ id: SheetID, data: Any? = nil, isCurrent: @escaping () -> Bool = { true }) {
         if activeSheetConfiguration?.id == .send, id == .receivedTx {
             Logger.debug("Skipping received-transaction sheet while send is active", context: "SheetViewModel")
             return
@@ -85,12 +94,18 @@ class SheetViewModel: ObservableObject {
             isReplacingSheet = true
             replacingSheetID = id
             hideSheet()
+            let replacement = beginReplacement()
 
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.replacementDelaySeconds) { [weak self] in
                 guard let self else { return }
                 isReplacingSheet = false
                 if replacingSheetID == id {
                     replacingSheetID = nil
+                }
+                guard pendingReplacements.remove(replacement) != nil else { return }
+                guard isCurrent() else {
+                    Logger.debug("Dropped sheet \(id.rawValue): its route is no longer current", context: "SheetViewModel")
+                    return
                 }
                 Logger.debug("Showing sheet \(id.rawValue) after delay", context: "SheetViewModel")
                 activeSheetConfiguration = SheetConfiguration(id: id, data: data)
@@ -136,7 +151,7 @@ class SheetViewModel: ObservableObject {
         }
     }
 
-    func hideSheetBeforePerforming(reason: String, action: @escaping () -> Void) {
+    func hideSheetBeforePerforming(reason: String, onDiscard: @escaping () -> Void = {}, action: @escaping () -> Void) {
         guard isAnySheetOpen else {
             action()
             return
@@ -144,12 +159,34 @@ class SheetViewModel: ObservableObject {
 
         isReplacingSheet = true
         hideSheet(reason: reason)
+        let replacement = beginReplacement()
+        let expectedPresentationVersion = presentationVersion
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.replacementDelaySeconds) { [weak self] in
             guard let self else { return }
-            isReplacingSheet = false
-            guard activeSheetConfiguration == nil else { return }
+            let isLatestReplacement = latestReplacementID == replacement
+            if isLatestReplacement {
+                isReplacingSheet = false
+            }
+            guard pendingReplacements.remove(replacement) != nil, isLatestReplacement,
+                  presentationVersion == expectedPresentationVersion, activeSheetConfiguration == nil
+            else {
+                onDiscard()
+                return
+            }
             action()
         }
+    }
+
+    private func beginReplacement() -> Int {
+        nextReplacementID += 1
+        pendingReplacements.insert(nextReplacementID)
+        latestReplacementID = nextReplacementID
+        return nextReplacementID
+    }
+
+    /// Stops a deferred replacement that has not run yet: its sheet is not shown and its action does not run.
+    func cancelReplacement(_ id: Int) {
+        pendingReplacements.remove(id)
     }
 
     func hideSheetIfActive(_ id: SheetID, reason: String? = nil, file: String = #file, function: String = #function, line: Int = #line) {
@@ -396,10 +433,10 @@ class SheetViewModel: ObservableObject {
         }
     }
 
-    var moveToSparkSheetItem: MoveToSparkSheetItem? {
+    var quickpaySheetItem: QuickpaySheetItem? {
         get {
-            guard activeSheetConfiguration?.id == .moveToSpark else { return nil }
-            return MoveToSparkSheetItem()
+            guard let config = activeSheetConfiguration, config.id == .quickpay else { return nil }
+            return QuickpaySheetItem()
         }
         set {
             if newValue == nil {
@@ -408,10 +445,10 @@ class SheetViewModel: ObservableObject {
         }
     }
 
-    var quickpaySheetItem: QuickpaySheetItem? {
+    var nfcIntroSheetItem: NfcIntroSheetItem? {
         get {
-            guard let config = activeSheetConfiguration, config.id == .quickpay else { return nil }
-            return QuickpaySheetItem()
+            guard let config = activeSheetConfiguration, config.id == .nfcIntro else { return nil }
+            return NfcIntroSheetItem()
         }
         set {
             if newValue == nil {

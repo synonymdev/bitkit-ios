@@ -71,6 +71,16 @@ extension AppViewModel {
     }
 }
 
+/// What pricing a hardware transfer as a Retry of its wallet's retained transfer found.
+enum SparkRetainedRetryPricing: Equatable {
+    /// No retained transfer to retry, or one whose fee rate can't be shown, so the transfer is priced anew.
+    case priceAnew
+    /// A Retry at the fee its signed bytes fixed, or nil when its claim fee couldn't be priced.
+    case retry(SparkTransferQuote?)
+    /// A later quote request started meanwhile, so this one wrote nothing.
+    case superseded
+}
+
 /// Where a transfer to spending stands once its deposit is broadcast.
 private struct KeptClaim {
     var state: SparkClaimState
@@ -78,7 +88,7 @@ private struct KeptClaim {
     var hasWaited: Bool
 }
 
-enum SparkClaimState: Equatable {
+enum SparkClaimState: Codable, Equatable {
     /// Instant was chosen and Spark has not listed the deposit yet.
     case looking
     /// Accepting the early claim.
@@ -98,6 +108,76 @@ enum SparkClaimState: Equatable {
 
     var isDone: Bool {
         self == .added
+    }
+}
+
+/// A deposit the transfer flow sent, kept until Spark claims it, so a relaunch shows and follows its claim as before: its
+/// amount for the transfer banner, the fee ceiling the user approved, and where its claim stood with the user's choice
+/// over a changed fee.
+struct SparkSentDeposit: Codable, Equatable {
+    var amountSats: UInt64
+    var sentAt: Date
+    /// The wallet that sent it, whose activity says when a fee bump replaced it; nil for the app's own wallet.
+    var walletId: String?
+    var ceilingSats: UInt64 = 0
+    /// Nil until the transfer flow saves its claim: such a deposit shows in the banner but its claim is not resumed.
+    var state: SparkClaimState?
+    var isFeeApproved = false
+    var hasWaited = false
+    /// The offer an early claim was attempted for, whose fee cap Wait clears.
+    var claimedOffer: SparkClaimOffer?
+}
+
+/// The sent deposits kept across launches, by txid.
+struct SparkSentDeposits {
+    /// A deposit Spark never claimed is kept this long: a mempool drops its transaction after 2 weeks.
+    static let lifetime: TimeInterval = 14 * 24 * 60 * 60
+    private static let key = "sparkSentDeposits"
+
+    var defaults: UserDefaults = .standard
+
+    func load(now: Date = Date()) -> [String: SparkSentDeposit] {
+        guard let data = defaults.data(forKey: Self.key),
+              let saved = try? JSONDecoder().decode([String: SparkSentDeposit].self, from: data)
+        else { return [:] }
+        return saved.filter { now.timeIntervalSince($0.value.sentAt) < Self.lifetime }
+    }
+
+    /// Keeps the deposit Spark was handed in `txid` with its amount.
+    func record(txid: String, amountSats: UInt64, walletId: String? = nil) {
+        update(txid: txid) {
+            $0.amountSats = amountSats
+            $0.walletId = walletId
+        }
+    }
+
+    /// Changes the kept deposit in `txid`. One not kept, as once Spark claimed it, is kept from now only when `isNew`.
+    func update(txid: String, isNew: Bool = true, _ change: (inout SparkSentDeposit) -> Void) {
+        var all = load()
+        let key = all.keys.first { $0.caseInsensitiveCompare(txid) == .orderedSame } ?? txid
+        guard var deposit = all[key] ?? (isNew ? SparkSentDeposit(amountSats: 0, sentAt: Date()) : nil) else { return }
+        change(&deposit)
+        all[key] = deposit
+        save(all)
+    }
+
+    /// Stops keeping the deposits in `txids`, as once Spark claimed them.
+    func remove(txids: [String]) {
+        let settled = Set(txids.map { $0.lowercased() })
+        let all = load()
+        let kept = all.filter { !settled.contains($0.key.lowercased()) }
+        guard kept.count != all.count else { return }
+        save(kept)
+    }
+
+    func clear() {
+        defaults.removeObject(forKey: Self.key)
+    }
+
+    private func save(_ deposits: [String: SparkSentDeposit]) {
+        guard !deposits.isEmpty else { return clear() }
+        guard let data = try? JSONEncoder().encode(deposits) else { return }
+        defaults.set(data, forKey: Self.key)
     }
 }
 
@@ -132,7 +212,10 @@ enum SparkClaimDecision {
 /// The Spark calls the deposit claim makes, injectable so the polling can be tested without the SDK.
 struct SparkClaimOperations {
     var offer: (String) async throws -> SparkClaimOffer?
-    var claimEarly: (SparkClaimOffer) async throws -> SparkEarlyClaim
+    /// Accepts the early claim of an offer, capped at the fee the user approved.
+    var claimEarly: (SparkClaimOffer, _ ceilingSats: UInt64) async throws -> SparkEarlyClaim
+    /// Whether Spark still lists the deposit as unclaimed, without asking the provider for a quote.
+    var isUnclaimed: (String) async throws -> Bool
     var refresh: () async -> Void
     var sleep: (Duration) async -> Void
     /// Clears the early-claim fee cap `claimEarly` left on the deposit, so only the claim at maturity is made. False when
@@ -142,7 +225,8 @@ struct SparkClaimOperations {
     static var live: SparkClaimOperations {
         SparkClaimOperations(
             offer: { try await SparkManager.shared.depositClaimOffer(txid: $0) },
-            claimEarly: { try await SparkManager.shared.claimEarly($0) },
+            claimEarly: { try await SparkManager.shared.claimEarly($0, ceilingSats: $1) },
+            isUnclaimed: { try await SparkManager.shared.isDepositUnclaimed(txid: $0) },
             refresh: { await SparkManager.shared.refreshState() },
             sleep: { try? await Task.sleep(for: $0) },
             releaseEarlyClaim: { await SparkManager.shared.releaseEarlyClaim($0) }
@@ -171,7 +255,7 @@ final class SparkTransferFlow {
     /// The paired hardware wallet that funds the transfer, or nil for savings.
     private(set) var walletId: String?
     /// Signs and broadcasts a transfer funded from a hardware wallet.
-    let hwSend = HwSendCoordinator()
+    let hwSend: HwSendCoordinator
     var speed: SparkTransferSpeed = .instant
 
     var quote: SparkTransferQuote?
@@ -202,6 +286,9 @@ final class SparkTransferFlow {
     @ObservationIgnored private(set) var fixedFeeFloorSats: UInt64?
     @ObservationIgnored private let operations: SparkClaimOperations
     @ObservationIgnored private let pollAttempts: Int
+    @ObservationIgnored private let sentDeposits: SparkSentDeposits
+    /// Deposits whose claim a relaunch took back, until Spark is ready to follow them again.
+    @ObservationIgnored private var restoredTxids: [String] = []
 
     init(
         amountSats: UInt64 = 0,
@@ -210,15 +297,43 @@ final class SparkTransferFlow {
         quote: SparkTransferQuote? = nil,
         claimState: SparkClaimState = .looking,
         operations: SparkClaimOperations = .live,
-        pollAttempts: Int = SparkTransferFlow.pollAttempts
+        pollAttempts: Int = SparkTransferFlow.pollAttempts,
+        hwSend: HwSendCoordinator? = nil,
+        sentDeposits: SparkSentDeposits = SparkSentDeposits()
     ) {
+        self.hwSend = hwSend ?? HwSendCoordinator()
         self.operations = operations
         self.pollAttempts = pollAttempts
+        self.sentDeposits = sentDeposits
         self.amountSats = amountSats
         self.isMaxAmount = isMaxAmount
         self.speed = speed
         self.quote = quote
         self.claimState = claimState
+        guard !Self.isRunningInPreview else { return }
+        for (txid, sent) in sentDeposits.load() {
+            guard let state = sent.state else { continue }
+            keptClaims[txid.lowercased()] = KeptClaim(state: state, isFeeApproved: sent.isFeeApproved, hasWaited: sent.hasWaited)
+            ceilings[txid] = sent.ceilingSats
+            claimedOffers[txid] = sent.claimedOffer
+            restoredTxids.append(txid)
+        }
+    }
+
+    /// Starts again the Instant claims a relaunch cut short, at the fee ceiling the user approved, once Spark is ready, and
+    /// clears again the early claim caps of those left to the claim at 3 confirmations.
+    func resumeSentDeposits() {
+        let txids = restoredTxids
+        restoredTxids = []
+        // Spark's first refresh drops the deposits it claimed meanwhile.
+        let kept = sentDeposits.load().keys.map { $0.lowercased() }
+        for txid in txids where watchTasks[txid] == nil && kept.contains(txid.lowercased()) {
+            switch self.txid == txid ? claimState : keptClaims[txid.lowercased()]?.state {
+            case .looking, .claiming: watch(txid: txid)
+            case .later, .unavailable, .notSeen: releaseEarlyClaimCap(txid: txid)
+            default: break
+            }
+        }
     }
 
     func start(amountSats: UInt64, isMaxAmount: Bool, walletId: String? = nil) {
@@ -317,6 +432,55 @@ final class SparkTransferFlow {
         }
     }
 
+    /// Prices a Retry of the hardware wallet's retained transfer from its signed bytes, so a fee rise that puts its amount above
+    /// today's maximum can't fail its quote. It shares `refreshQuote`'s request id, so a later quote request of either kind
+    /// supersedes it, and a delayed result never replaces the quote of a later transfer.
+    func refreshRetainedRetryQuote(
+        depositAddress: () async throws -> String = { try await SparkManager.shared.depositAddress() },
+        claimFees: (UInt64) async throws -> SparkClaimFees = { try await SparkManager.shared.depositClaimFees(amountSats: $0) }
+    ) async -> SparkRetainedRetryPricing {
+        quoteRequestId += 1
+        let requestId = quoteRequestId
+        let amountSats = amountSats
+        let walletId = walletId
+        // Busy before the first lookup, so Retry can't sign the shown quote while this one may still replace it.
+        isQuoting = true
+        defer {
+            if requestId == quoteRequestId {
+                isQuoting = false
+            }
+        }
+        guard walletId != nil, let address = try? await depositAddress(),
+              let signedTx = await hwSend.retainedSendStatus(address: address, sats: amountSats, hasIncomingRequest: false).retrySignedTx
+        else {
+            return isCurrentQuoteRequest(requestId, amountSats: amountSats, walletId: walletId) ? .priceAnew : .superseded
+        }
+        guard isCurrentQuoteRequest(requestId, amountSats: amountSats, walletId: walletId) else { return .superseded }
+        do {
+            let claimFees = try await claimFees(amountSats)
+            guard isCurrentQuoteRequest(requestId, amountSats: amountSats, walletId: walletId) else { return .superseded }
+            guard let retryQuote = SpendingHwSign.retainedRetryQuote(
+                address: address,
+                depositSats: amountSats,
+                signedTx: signedTx,
+                claimFees: claimFees
+            ) else { return .priceAnew }
+            quote = retryQuote
+            quoteError = nil
+            return .retry(retryQuote)
+        } catch {
+            Logger.error("Failed to price the retry of a retained transfer to spending: \(error)", context: "SparkTransferFlow")
+            guard isCurrentQuoteRequest(requestId, amountSats: amountSats, walletId: walletId) else { return .superseded }
+            quote = nil
+            quoteError = t("lightning__spending_confirm__error_quote")
+            return .retry(nil)
+        }
+    }
+
+    private func isCurrentQuoteRequest(_ requestId: Int, amountSats: UInt64, walletId: String?) -> Bool {
+        requestId == quoteRequestId && self.amountSats == amountSats && self.walletId == walletId
+    }
+
     // MARK: Claim
 
     /// Records the broadcast deposit and starts its claim for the chosen speed.
@@ -332,6 +496,7 @@ final class SparkTransferFlow {
         hasWaited = false
         watchTasks[txid]?.cancel()
         watchTasks[txid] = nil
+        saveClaim(of: txid, isNew: true)
         if speed == .instant {
             watch(txid: txid)
         }
@@ -345,9 +510,14 @@ final class SparkTransferFlow {
     }
 
     /// Records the early-claim ceiling and speed the user swiped, as the confirm screen keeps requoting while a payment
-    /// whose outcome is unknown waits on the pending screen.
-    func approveSwipe() {
-        approved = (ceilingSats: quote?.claimFees.instantMaxSats ?? 0, speed: speed)
+    /// whose outcome is unknown waits on the pending screen. The ceiling is never above `shownCeilingSats`, the one the
+    /// swiped quote showed, as the requote before sending can raise it. Returns the approved ceiling.
+    @discardableResult
+    func approveSwipe(shownCeilingSats: UInt64? = nil) -> UInt64 {
+        let current = quote?.claimFees.instantMaxSats ?? 0
+        let ceilingSats = shownCeilingSats.map { min($0, current) } ?? current
+        approved = (ceilingSats: ceilingSats, speed: speed)
+        return ceilingSats
     }
 
     /// Ties the last swipe's approval to the funding it left unresolved. A later swipe rejected while that funding is
@@ -403,6 +573,8 @@ final class SparkTransferFlow {
         return seenTxid == txid || deposits.contains { $0.isListed && $0.txid.caseInsensitiveCompare(txid) == .orderedSame }
     }
 
+    /// Notes from Spark's deposit list that it saw this transfer's deposit, and ends the transfer once Spark lists the
+    /// deposit as claimed.
     func noteSettled(_ deposits: [SparkDeposit]) {
         if let txid, deposits.contains(where: { $0.isListed && $0.txid.caseInsensitiveCompare(txid) == .orderedSame }) {
             seenTxid = txid
@@ -413,6 +585,7 @@ final class SparkTransferFlow {
         watchTasks[txid]?.cancel()
         watchTasks[txid] = nil
         claimState = .added
+        sentDeposits.remove(txids: [txid])
     }
 
     /// Accepts the early claim at the repriced fee.
@@ -421,6 +594,7 @@ final class SparkTransferFlow {
         ceilings[txid] = feeSats
         claimState = .claiming
         isFeeApproved = true
+        saveClaim(of: txid)
         watch(txid: txid)
     }
 
@@ -433,25 +607,37 @@ final class SparkTransferFlow {
         if let txid {
             watchTasks[txid]?.cancel()
             watchTasks[txid] = nil
-            if let offer = claimedOffers.removeValue(forKey: txid) {
-                let operations = operations
-                let attempts = max(pollAttempts, 1)
-                // Not awaited: the SDK call ignores cancellation and can take a while. Tried again while another claim of
-                // the deposit, such as Spark's own sync, leaves the cap in place.
-                Task {
-                    for attempt in 1 ... attempts {
-                        if await operations.releaseEarlyClaim(offer) {
-                            return
-                        }
-                        if attempt < attempts {
-                            await operations.sleep(Self.pollInterval)
-                        }
-                    }
-                    Logger.warn("Gave up clearing the early claim cap of Spark deposit \(offer.txid)", context: "SparkTransferFlow")
-                }
-            }
+            releaseEarlyClaimCap(txid: txid)
         }
         claimState = .later
+        if let txid {
+            saveClaim(of: txid)
+        }
+    }
+
+    /// Clears the fee cap an early claim attempt left on the deposit, so Spark no longer claims it early.
+    private func releaseEarlyClaimCap(txid: String) {
+        // Kept until cleared, so a relaunch while it is tried again clears it then.
+        guard let offer = claimedOffers[txid] else { return }
+        let operations = operations
+        let attempts = max(pollAttempts, 1)
+        // Not awaited: the SDK call ignores cancellation and can take a while. Tried again while another claim of the
+        // deposit, such as Spark's own sync, leaves the cap in place.
+        Task { [weak self] in
+            for attempt in 1 ... attempts {
+                if await operations.releaseEarlyClaim(offer) {
+                    if self?.claimedOffers[txid] == offer {
+                        self?.claimedOffers[txid] = nil
+                        self?.saveClaim(of: txid)
+                    }
+                    return
+                }
+                if attempt < attempts {
+                    await operations.sleep(Self.pollInterval)
+                }
+            }
+            Logger.warn("Gave up clearing the early claim cap of Spark deposit \(offer.txid)", context: "SparkTransferFlow")
+        }
     }
 
     /// Waits for the current transfer's claim to settle; for tests.
@@ -471,11 +657,37 @@ final class SparkTransferFlow {
     /// Shows a claim's progress only while its deposit is the transfer on screen.
     private func setClaimState(_ state: SparkClaimState, for txid: String) {
         guard !Task.isCancelled else { return }
-        guard self.txid == txid else {
+        if self.txid == txid {
+            claimState = state
+        } else {
             keptClaims[txid.lowercased()]?.state = state
-            return
         }
-        claimState = state
+        if state.isDone {
+            sentDeposits.remove(txids: [txid])
+        } else {
+            saveClaim(of: txid)
+        }
+    }
+
+    /// Keeps the claim of `txid` as it stands now, so a relaunch shows and follows it as before.
+    private func saveClaim(of txid: String, isNew: Bool = false) {
+        let isOnScreen = self.txid == txid
+        guard let kept = isOnScreen ? KeptClaim(state: claimState, isFeeApproved: isFeeApproved, hasWaited: hasWaited)
+            : keptClaims[txid.lowercased()]
+        else { return }
+        let ceilingSats = ceilings[txid] ?? 0
+        let claimedOffer = claimedOffers[txid]
+        let shownAmountSats = isOnScreen ? quote?.depositSats ?? amountSats : 0
+        sentDeposits.update(txid: txid, isNew: isNew) {
+            if $0.amountSats == 0 {
+                $0.amountSats = shownAmountSats
+            }
+            $0.ceilingSats = ceilingSats
+            $0.state = kept.state
+            $0.isFeeApproved = kept.isFeeApproved
+            $0.hasWaited = kept.hasWaited
+            $0.claimedOffer = claimedOffer
+        }
     }
 
     private func keepCurrentClaim() {
@@ -484,11 +696,25 @@ final class SparkTransferFlow {
     }
 
     private func pollDeposit(txid: String) async {
+        // After a waiting claim the fee ceiling stays on the deposit and Spark claims it early by itself once the provider
+        // offers it, so the poll only watches for the claim instead of quoting again.
+        var isClaimLeftToSpark = false
         for _ in 0 ..< pollAttempts {
             if Task.isCancelled {
                 return
             }
             do {
+                if isClaimLeftToSpark {
+                    let isUnclaimed = try await operations.isUnclaimed(txid)
+                    guard !Task.isCancelled else { return }
+                    if !isUnclaimed {
+                        setClaimState(.added, for: txid)
+                        return
+                    }
+                    await operations.refresh()
+                    await operations.sleep(Self.pollInterval)
+                    continue
+                }
                 let found = try await operations.offer(txid)
                 guard !Task.isCancelled else { return }
                 if found == nil, offers[txid] != nil {
@@ -503,14 +729,15 @@ final class SparkTransferFlow {
                         setClaimState(next, for: txid)
                         return
                     }
-                    setClaimState(.claiming, for: txid)
                     claimedOffers[txid] = found
-                    let claim = try await operations.claimEarly(found)
+                    setClaimState(.claiming, for: txid)
+                    let claim = try await operations.claimEarly(found, ceilings[txid] ?? 0)
                     guard !Task.isCancelled else { return }
                     if let state = SparkClaimDecision.onClaim(claim) {
                         setClaimState(state, for: txid)
                         return
                     }
+                    isClaimLeftToSpark = true
                 }
             } catch {
                 Logger.warn("Failed to claim Spark deposit \(txid) early: \(error)", context: "SparkTransferFlow")
@@ -522,6 +749,8 @@ final class SparkTransferFlow {
         // A deposit Spark listed whose early claim never came is waiting for its confirmations, not unseen.
         guard offers[txid] == nil else {
             Logger.info("No early claim for Spark deposit \(txid) within the polling window", context: "SparkTransferFlow")
+            // Shown at the normal speed, so Spark no longer claims it early at the approved fee.
+            releaseEarlyClaimCap(txid: txid)
             setClaimState(.unavailable, for: txid)
             return
         }

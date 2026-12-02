@@ -223,7 +223,7 @@ class ActivityService {
 
     func isActivitySeen(id: String, walletId: String = WalletScope.default) async -> Bool {
         do {
-            if let activity = try getActivityById(walletId: walletId, activityId: id) {
+            if let activity = try BackgroundTime.during("isActivitySeen", { try getActivityById(walletId: walletId, activityId: id) }) {
                 switch activity {
                 case let .onchain(onchain):
                     return onchain.seenAt != nil
@@ -990,15 +990,6 @@ class ActivityService {
         case .succeeded: .succeeded
         }
 
-        // Paying an invoice of the wallet's own Spark (Move to Spark) gives an LDK send and a Spark receive under one hash:
-        // the send is the payment, so its row wins whichever leg arrives first.
-        let isChannelFreeReceive = rail == .channelFree && payment.direction == .inbound
-        if isChannelFreeReceive, let sent = existingLightning, sent.txType == .sent {
-            try settleMove(sent, receiveState: state)
-            return
-        }
-        let replacesSelfReceive = rail == .ldk && payment.direction == .outbound && existingLightning?.txType == .received
-
         if let existing = existingLightning,
            Self.keepsLightningStatus(
                existing: existing.status,
@@ -1012,12 +1003,14 @@ class ActivityService {
         // Skip if existing activity has newer timestamp, unless payment status is changing
         if let existing = existingLightning, let existingUpdatedAt = existing.updatedAt {
             let statusChanging = existing.status != state
-            // The Spark receive of a move can settle the send before the node's routing fee is recorded.
-            let feeChanging = payment.feePaidMsat.map { $0 / 1000 != existing.fee } ?? false
             let needsPrivateContactAttribution = existing.contact == nil && payment.direction == .inbound
-            if existingUpdatedAt > paymentTimestamp && !statusChanging && !feeChanging && !needsPrivateContactAttribution
-                && !replacesSelfReceive
-            {
+            // Spark dates each attempt at its start: of two failed attempts, the later one's amount, fee and time stay.
+            let isRailFailureOverFailure = rail == .channelFree && state == .failed && existing.status == .failed
+            if isRailFailureOverFailure, existing.timestamp > paymentTimestamp {
+                return
+            }
+            let isLaterRailFailure = isRailFailureOverFailure && paymentTimestamp > existing.timestamp
+            if existingUpdatedAt > paymentTimestamp && !statusChanging && !needsPrivateContactAttribution && !isLaterRailFailure {
                 return
             }
         }
@@ -1052,11 +1045,6 @@ class ActivityService {
 
         try await ServiceQueue.background(.core) {
             let latestActivity = try getActivityById(walletId: ln.walletId, activityId: payment.id)
-            // The move's LDK send can be stored while this receive waited on its contact lookup; it still wins.
-            if isChannelFreeReceive, case let .lightning(latest)? = latestActivity, latest.txType == .sent {
-                try self.settleMove(latest, receiveState: state)
-                return
-            }
             guard let latestActivity else {
                 try upsertActivity(activity: .lightning(ln))
                 self.updateBoostTxIdsCache(for: .lightning(ln))
@@ -1076,15 +1064,6 @@ class ActivityService {
         if payment.direction == .outbound, ln.contact != nil, payment.status != .pending {
             Self.sentPaymentContacts.forget(paymentHash: payment.id)
         }
-    }
-
-    /// A succeeded Spark receive proves the move's LDK send settled, so the send's row becomes succeeded and keeps its amount and fee.
-    private func settleMove(_ sent: LightningActivity, receiveState: BitkitCore.PaymentState) throws {
-        guard receiveState == .succeeded, sent.status != .succeeded else { return }
-        var settled = sent
-        settled.status = .succeeded
-        try updateActivity(activityId: sent.id, activity: .lightning(settled))
-        activitiesChangedSubject.send()
     }
 
     private func privatePaykitContactPublicKey(forReceivedInvoicePaymentHash paymentHash: String, direction: PaymentDirection) async -> String? {
@@ -1184,7 +1163,9 @@ class ActivityService {
                 }
             }
 
-            let closedChannels = try getAllClosedChannels(sortDirection: .desc)
+            let closedChannels = try BackgroundTime.during("findClosedChannelForTransaction") {
+                try getAllClosedChannels(sortDirection: .desc)
+            }
             guard !closedChannels.isEmpty else { return nil }
 
             let details = if let provided = transactionDetails {
@@ -1323,14 +1304,15 @@ class ActivityService {
         await (try? getOnchainActivityByTxId(txid: txid)) != nil
     }
 
-    /// Checks if an on-chain activity exists for a given channel (e.g., close tx has been synced)
+    /// Received and still existing only: the channel's funding send carries the same channel ID, and a receipt that left
+    /// the mempool, such as a cooperative close a force close replaced, never reaches Savings.
     func hasOnchainActivityForChannel(channelId: String) async -> Bool {
         guard let activities = try? await get(filter: .onchain, limit: 50, sortDirection: .desc) else {
             return false
         }
         return activities.contains { activity in
             if case let .onchain(onchain) = activity {
-                return onchain.channelId == channelId
+                return onchain.channelId == channelId && onchain.txType == .received && onchain.doesExist
             }
             return false
         }
@@ -1396,6 +1378,23 @@ class ActivityService {
     private func isReplacedSentTransaction(_ activity: Activity, txIdsInBoostTxIds: Set<String>) -> Bool {
         guard case let .onchain(onchain) = activity else { return false }
         return !onchain.doesExist && onchain.txType == .sent && txIdsInBoostTxIds.contains(onchain.txId)
+    }
+
+    /// Marks the stored Lightning send `id` failed while it is still pending, read, checked and written in one core-queue
+    /// operation, so a change saved meanwhile isn't overwritten. Returns the send's status after it, nil when none is stored.
+    @discardableResult
+    func failPendingLightningSend(id: String) async throws -> PaymentState? {
+        try await ServiceQueue.background(.core) {
+            guard case let .lightning(activity) = try getActivityById(walletId: WalletScope.default, activityId: id),
+                  activity.txType == .sent
+            else { return nil }
+            guard activity.status == .pending else { return activity.status }
+            var failed = activity
+            failed.status = .failed
+            try updateActivity(activityId: id, activity: .lightning(failed))
+            self.activitiesChangedSubject.send()
+            return .failed
+        }
     }
 
     func update(id: String, activity: Activity) async throws {
@@ -2765,7 +2764,7 @@ class CoreService {
     private init(walletIndex: Int = 0) {
         self.walletIndex = walletIndex
 
-        _ = try! initDb(basePath: Env.bitkitCoreStorage(walletIndex: walletIndex).path)
+        _ = try! BackgroundTime.during("initDb") { try initDb(basePath: Env.bitkitCoreStorage(walletIndex: walletIndex).path) }
 
         // First thing ever added to the core queue so guarenteed to run first before any of above functions on the same queue
         ServiceQueue.background(.core) {

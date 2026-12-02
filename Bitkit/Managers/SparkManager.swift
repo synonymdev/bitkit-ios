@@ -95,6 +95,8 @@ final class SparkManager: ChannelFreeLightningRail {
     /// Payments whose activity failed to save, written again at the next refresh.
     @ObservationIgnored private var unsavedPayments: Set<String> = []
     @ObservationIgnored private var sdk: BreezSdk?
+    /// The connected wallet's `SparkSendKey.secret`, derived once at connect.
+    @ObservationIgnored private var sendKeySecret: Data?
     /// Whether a wallet sync ended since this run connected, so the SDK's sync error describes this run.
     @ObservationIgnored private var syncedThisRun = false
     /// The last withdrawal quote, which the withdrawal reuses while it holds.
@@ -135,7 +137,13 @@ final class SparkManager: ChannelFreeLightningRail {
     /// Set once a full activity sync succeeded in this process; `wipe` clears it.
     @ObservationIgnored private var activitiesSynced = false
 
-    private init() {}
+    private init() {
+        // A deposit the transfer flow sent before a relaunch shows at once, so the transfer banner opens its claim.
+        for (txid, sent) in SparkSentDeposits().load() where sent.amountSats > 0 {
+            broadcastDeposits[txid] = sent.amountSats
+        }
+        applyBroadcastDeposits()
+    }
 
     var isSupported: Bool {
         Self.sparkNetwork != nil
@@ -143,7 +151,18 @@ final class SparkManager: ChannelFreeLightningRail {
 
     /// Whether savings or a hardware wallet can fund Spark: its deposit goes out on Bitkit's chain, which Spark must read.
     var canFundFromChain: Bool {
-        isReady && Self.readsBitkitChain(network: Env.network, chainServiceUrl: Env.sparkChainServiceUrl(for: Env.network))
+        isReady && readsSavingsChain
+    }
+
+    var readsSavingsChain: Bool {
+        if let fixtureURL = Env.localSparkSettings.chainURL {
+            return Env.sharesLocalSparkChain(
+                sparkURL: fixtureURL,
+                nodeElectrumURL: LightningService.shared.activeElectrumServerUrl,
+                hardwareElectrumURL: OnChainHwService.getElectrumUrl()
+            )
+        }
+        return Self.readsBitkitChain(network: Env.network, chainServiceUrl: Env.sparkChainServiceUrl(for: Env.network))
     }
 
     /// On mainnet both read Bitcoin; Spark's default regtest is its own chain, so a regtest deposit reaches Spark only
@@ -200,6 +219,7 @@ final class SparkManager: ChannelFreeLightningRail {
             try? await sdk.disconnect()
         }
         sdk = nil
+        sendKeySecret = nil
         listenerId = nil
         do {
             let generation = connectGeneration
@@ -372,6 +392,11 @@ final class SparkManager: ChannelFreeLightningRail {
         .bolt11Invoice(preferSpark: prefersSpark, completionTimeoutSecs: nil)
     }
 
+    /// The network name an exit backup carries: Spark's, which names Bitcoin's main network `mainnet`.
+    nonisolated static func exitBackupNetworkName(_ network: LDKNode.Network) -> String {
+        network == .bitcoin ? "\(BreezSdkSpark.Network.mainnet)" : "\(network)"
+    }
+
     private static var sparkNetwork: BreezSdkSpark.Network? {
         switch Env.network {
         case .bitcoin: Env.breezApiKey == nil ? nil : .mainnet
@@ -404,6 +429,7 @@ final class SparkManager: ChannelFreeLightningRail {
             // Registered before the first refresh marks Spark ready, so Lightning calls never see it ready while they
             // still go to LDK, even when that refresh or the activity sync fails. An emergency exit keeps it out.
             LightningService.shared.channelFreePaymentHistory = self
+            LightningService.shared.railSendExpired = { [weak self] hash in await self?.recordExpiredSend(paymentHash: hash) }
             if !isExiting {
                 LightningService.shared.channelFreeRail = self
             }
@@ -451,14 +477,16 @@ final class SparkManager: ChannelFreeLightningRail {
             throw CustomServiceError.mnemonicNotFound
         }
         let passphrase = try Keychain.loadString(key: .bip39Passphrase(index: walletIndex))
-        let config = Self.sdkConfig(network: network, apiKey: Env.breezApiKey, isExiting: isExiting)
+        let secret = try SparkSendKey.secret(seed: mnemonicToSeed(mnemonicPhrase: mnemonic, passphrase: passphrase))
+        var config = Self.sdkConfig(network: network, apiKey: Env.breezApiKey, isExiting: isExiting)
+        let chainAPI = try Self.configureLocalSpark(&config)
         let storageDir = Env.sparkStorage(walletIndex: walletIndex)
         try FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
         // What `BreezSdkSpark.connect` builds, plus our own chain service where Env names one.
         let builder = SdkBuilder(config: config, seed: .mnemonic(mnemonic: mnemonic, passphrase: passphrase))
         await builder.withDefaultStorage(storageDir: storageDir.path)
         if let chainServiceUrl = Env.sparkChainServiceUrl(for: Env.network) {
-            await builder.withRestChainService(url: chainServiceUrl, apiType: .esplora, credentials: nil)
+            await builder.withRestChainService(url: chainServiceUrl, apiType: chainAPI, credentials: nil)
         }
         syncedThisRun = false
         let connected = try await builder.build()
@@ -470,9 +498,30 @@ final class SparkManager: ChannelFreeLightningRail {
             await self?.onSdkEvent(event)
         })
         sdk = connected
+        sendKeySecret = secret
         Logger.info("Connected Spark wallet on '\(network)'", context: "SparkManager")
         await importRestoredExitState(walletIndex: walletIndex)
         Self.notifyExitStateChanged()
+    }
+
+    private nonisolated static func configureLocalSpark(_ config: inout BreezSdkSpark.Config) throws -> ChainApiType {
+        let settings = Env.localSparkSettings
+        if settings.configBase64 == nil, settings.chainURL == nil {
+            return .esplora
+        }
+        guard let encoded = settings.configBase64,
+              let data = Data(base64Encoded: encoded),
+              let json = String(data: data, encoding: .utf8),
+              settings.chainURL != nil
+        else {
+            throw NSError(domain: "LocalSparkConfiguration", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Local Spark requires a valid SPARK_LOCAL_CONFIG_B64 and SPARK_LOCAL_CHAIN_URL",
+            ])
+        }
+        config.sparkConfig = try parseSparkConfig(json: json)
+        // The pinned regtest operators require anchored refunds.
+        config.watchtowerFeeLadderEnabled = false
+        return .mempoolSpace
     }
 
     /// The SDK config Bitkit connects with.
@@ -556,6 +605,7 @@ final class SparkManager: ChannelFreeLightningRail {
             }
         }
         sdk = nil
+        sendKeySecret = nil
         listenerId = nil
         refreshAgain = false
         activitiesSynced = false
@@ -575,10 +625,12 @@ final class SparkManager: ChannelFreeLightningRail {
         deposits = []
         withdrawals = []
         broadcastDeposits = [:]
+        SparkSentDeposits().clear()
         sendsRecordedWithoutFee = []
         unsavedPayments = []
         sentWithdrawalTxIds = []
         preparedWithdrawal = nil
+        SparkSendAttempts.clear()
         Self.pendingContactWithdrawal = nil
         Self.contactWithdrawalTxIds = []
         onStateChanged?()
@@ -598,6 +650,10 @@ final class SparkManager: ChannelFreeLightningRail {
 
     // MARK: ChannelFreeLightningRail
 
+    nonisolated func hasKeyedSend(paymentHash: String) -> Bool {
+        SparkSendAttempts.latest(paymentHash: paymentHash) != nil
+    }
+
     nonisolated func receive(amountSats: UInt64?, description: String, expirySecs: UInt32) async throws -> String {
         let method = ReceivePaymentMethod.bolt11Invoice(
             description: description,
@@ -610,13 +666,14 @@ final class SparkManager: ChannelFreeLightningRail {
         return try await requireSdk().receivePayment(request: ReceivePaymentRequest(paymentMethod: method)).paymentRequest
     }
 
-    /// Errors before `sendPayment` are `ChannelFreeRailSendRefused`, since nothing left the wallet; a failure inside it
-    /// stays uncertain, as the payment may have been dispatched, unless it is one raised before dispatch
-    /// (`sendPaymentFailure`).
+    /// Errors before `sendPayment` are `ChannelFreeRailSendRefused`, since nothing left the wallet, apart from a
+    /// `recheckBeforeSubmission` refusal, which is rethrown as it is; a failure inside it stays uncertain, as the payment
+    /// may have been dispatched, unless it is one raised before dispatch (`sendPaymentFailure`).
     nonisolated func send(
         bolt11: String,
         sats: UInt64?,
         maxFeeSats: UInt64?,
+        recheckBeforeSubmission: @escaping () async throws -> Void,
         beforeSubmission: @escaping () throws -> Void
     ) async throws -> PaymentHash {
         let prepared: PrepareSendPaymentResponse
@@ -644,21 +701,88 @@ final class SparkManager: ChannelFreeLightningRail {
         }
         // The fee limit is checked on the quote that is sent, not only on the earlier estimate.
         try Self.checkSendFee(feeSats, maxFeeSats: maxFeeSats)
+        guard let secret = await sendKeySecret else {
+            throw ChannelFreeRailSendRefused(reason: t("wallet__payment_failed_description"))
+        }
+        // A retry keeps the latest attempt's key, so Spark returns that attempt's payment instead of paying again, and
+        // moves past each attempt Spark lists failed, as a failed key can't send again. A list that can't be read
+        // keeps the latest key, which can't pay twice either.
+        let failed = try? await sdk.listPayments(request: ListPaymentsRequest(typeFilter: [.send], statusFilter: [.failed]))
+        let paymentHash = invoiceDetails.paymentHash
+        let attempt = SparkSendAttempts.next(
+            paymentHash: paymentHash,
+            secret: secret,
+            failedIds: Set(failed?.payments.map(\.id) ?? [])
+        )
+        let idempotencyKey = SparkSendKey.key(secret: secret, paymentHash: paymentHash, attempt: attempt)
+        let previousAttempt = SparkSendAttempts.latest(paymentHash: paymentHash)
+        let previousAmountSats = SparkSendAttempts.latestAmountSats(paymentHash: paymentHash)
+        let isReusedKey = previousAttempt == attempt
+        // A send in doubt whose attempt Spark lists failed is settled by that failure first, so its hold can't be taken
+        // for this new attempt's.
+        let isInDoubt = LightningService.shared.railSendHolds[paymentHash.lowercased()] != nil
+        if Self.waitsForHold(
+            isReusedKey: isReusedKey,
+            isInDoubt: isInDoubt,
+            changesAmount: previousAmountSats.map { $0 != amountSats } ?? false
+        ) {
+            throw ChannelFreeRailSendRefused(reason: t("wallet__payment_failed_description"))
+        }
+        let (sum, overflows) = invoiceDetails.timestamp.addingReportingOverflow(invoiceDetails.expiry)
+        let expiresAt = overflows ? UInt64.max : sum
+        // After the quote, balance and failed-attempt awaits, so a payment refused meanwhile never reaches `spends.run`.
+        try await recheckBeforeSubmission()
         // An exit that started while the quote was prepared refuses it here, before its hash is recorded.
-        let response: SendPaymentResponse = try await spends.run {
-            // A deadline that passed while the quote was prepared stops the payment here, before anything leaves.
-            try beforeSubmission()
-            do {
-                return try await sdk.sendPayment(request: SendPaymentRequest(
-                    prepareResponse: prepared,
-                    options: Self.bolt11SendOptions
-                ))
-            } catch {
-                throw Self.sendPaymentFailure(error)
+        let response: SendPaymentResponse
+        do {
+            response = try await spends.run {
+                // A deadline that passed while the quote was prepared stops the payment here, before anything leaves.
+                try beforeSubmission()
+                // Kept once the send is admitted, so a send refused before it leaves keeps the earlier attempt.
+                SparkSendAttempts.set(
+                    paymentHash: paymentHash, attempt: attempt, amountSats: amountSats, expiresAt: expiresAt, now: Self.nowSecs()
+                )
+                do {
+                    // A retry waits first, so it checks the request's authorization again, then the deadline after that
+                    // await; a refused retry ends with the leaf failure, as the first try may have committed a transfer.
+                    return try await Self.sendRetryingLeafSelection(canRetry: {
+                        await Self.canRetrySend(recheckBeforeSubmission: recheckBeforeSubmission, beforeSubmission: beforeSubmission)
+                    }) {
+                        try await sdk.sendPayment(request: SendPaymentRequest(
+                            prepareResponse: prepared,
+                            options: Self.bolt11SendOptions,
+                            idempotencyKey: idempotencyKey
+                        ))
+                    }
+                } catch {
+                    throw Self.bolt11SendFailure(error, isReusedKey: isReusedKey)
+                }
             }
+        } catch let refusal as ChannelFreeRailSendRefused {
+            // A refused attempt never reached Spark's operators, so its key stays unused and a retry refuses the same way.
+            if !isReusedKey {
+                SparkSendAttempts.restore(
+                    paymentHash: paymentHash, attempt: previousAttempt, amountSats: previousAmountSats, expiresAt: expiresAt
+                )
+            }
+            throw refusal
         }
         Logger.info("Sent Spark payment '\(response.payment.id)' with status '\(response.payment.status)'", context: "SparkManager")
+        try Self.checkSentPayment(response.payment.status)
         return invoiceDetails.paymentHash
+    }
+
+    /// Whether a send must wait for the hold of the invoice's earlier attempt to settle: before it takes a new key, or
+    /// when it would reuse that attempt's key at another amount, as Spark would return the earlier payment for it.
+    nonisolated static func waitsForHold(isReusedKey: Bool, isInDoubt: Bool, changesAmount: Bool) -> Bool {
+        isReusedKey ? changesAmount : isInDoubt
+    }
+
+    /// A failed payment, as Spark returns under a key it already failed when its failed list couldn't be read to move
+    /// past it, paid nothing, so the send is refused instead of read as submitted.
+    nonisolated static func checkSentPayment(_ status: BreezSdkSpark.PaymentStatus) throws {
+        guard status == .failed else { return }
+        throw ChannelFreeRailSendRefused(reason: t("wallet__payment_failed_description"))
     }
 
     nonisolated static func checkSendFee(_ feeSats: UInt64, maxFeeSats: UInt64?) throws {
@@ -672,6 +796,75 @@ final class SparkManager: ChannelFreeLightningRail {
     nonisolated static func fitsBalance(amountSats: UInt64, feeSats: UInt64, balanceSats: UInt64) -> Bool {
         let (total, overflow) = amountSats.addingReportingOverflow(feeSats)
         return !overflow && total <= balanceSats
+    }
+
+    nonisolated static func isShortBalance(_ error: Error) -> Bool {
+        if case SdkError.InsufficientFunds = error {
+            return true
+        }
+        return false
+    }
+
+    /// What a failure inside the BOLT11 `sendPayment` means for the caller. Spark picks the leaves to spend before the
+    /// operators see the key, so a short balance left nothing under a new key; under a key an earlier attempt used, it
+    /// can hide the transfer that attempt committed, so the send stays in doubt until Spark settles it. Leaves Spark
+    /// still can't select after its retries keep the send in doubt under any key, as the SDK selects them again after an
+    /// operator error, so the failure can follow a transfer this send committed.
+    nonisolated static func bolt11SendFailure(_ error: Error, isReusedKey: Bool) -> Error {
+        if isReusedKey, isShortBalance(error) || expiredInvoiceRefusal(error) != nil {
+            return error
+        }
+        if isLeafSelectionFailure(error) {
+            return error
+        }
+        return sendPaymentFailure(error)
+    }
+
+    /// Sends again under the same key while Spark can't select the leaves to spend, as right after a payment to Spark lands.
+    /// Spark selects them before anything reaches the operators, so a retry under the key can't pay twice. `canRetry`
+    /// is checked before each retry, which otherwise ends with the last failure. An invoice that expires or a short balance
+    /// on a retry ends it with the leaf failure, which may follow a committed transfer, so neither reads as a send that
+    /// never left.
+    nonisolated static func sendRetryingLeafSelection<T>(
+        retryDelay: Duration = .seconds(2),
+        canRetry: () async -> Bool,
+        _ send: () async throws -> T
+    ) async throws -> T {
+        var retries = 0
+        while true {
+            do {
+                return try await send()
+            } catch {
+                // A failed try can have committed a transfer before Spark selected leaves again, so an expiry or a
+                // short balance on a retry, which would read as nothing sent, ends with the leaf failure instead.
+                if retries > 0, expiredInvoiceRefusal(error) != nil || Self.isShortBalance(error) {
+                    throw SdkError.SparkError("Failed to select leaves after all retries")
+                }
+                guard isLeafSelectionFailure(error), retries < leafSelectionRetries else { throw error }
+                retries += 1
+                Logger.info("Retrying a Spark send as Spark could not select its leaves", context: "SparkManager")
+                try? await Task.sleep(for: retryDelay)
+                guard !Task.isCancelled, await canRetry() else { throw error }
+            }
+        }
+    }
+
+    nonisolated static let leafSelectionRetries = 3
+
+    /// Whether a send may retry: the request's authorization first, then cancellation and the deadline after that await.
+    nonisolated static func canRetrySend(
+        recheckBeforeSubmission: () async throws -> Void,
+        beforeSubmission: () throws -> Void
+    ) async -> Bool {
+        guard await (try? recheckBeforeSubmission()) != nil, !Task.isCancelled else { return false }
+        return (try? beforeSubmission()) != nil
+    }
+
+    /// Spark fails a send with this error when it holds the balance but can't select leaves to spend, before anything
+    /// reaches the operators (`select_leaves_with_retry` in the 0.28.3 SDK's `spark-wallet/src/wallet.rs`).
+    nonisolated static func isLeafSelectionFailure(_ error: Error) -> Bool {
+        guard case let SdkError.SparkError(message) = error else { return false }
+        return message.localizedCaseInsensitiveContains("Failed to select leaves after all retries")
     }
 
     /// What a failure inside `sendPayment` means for the caller.
@@ -734,17 +927,19 @@ final class SparkManager: ChannelFreeLightningRail {
 
     nonisolated func lightningPayments() async throws -> [ChannelFreeRailPayment] {
         let payments = try await requireSdk().listPayments(request: ListPaymentsRequest(sortAscending: false)).payments
-        return payments.compactMap { payment in
-            guard case let .lightning(_, _, _, htlcDetails, _, _, _, _) = payment.details else { return nil }
-            return ChannelFreeRailPayment(
-                paymentHash: htlcDetails.paymentHash,
-                direction: payment.paymentType == .send ? .outbound : .inbound,
-                status: Self.ldkStatus(payment.status),
-                preimage: htlcDetails.preimage,
-                timestamp: payment.timestamp,
-                feeSats: Self.sats(payment.fees)
-            )
-        }
+        return payments.compactMap(Self.railPayment)
+    }
+
+    nonisolated static func railPayment(_ payment: Payment) -> ChannelFreeRailPayment? {
+        guard case let .lightning(_, _, _, htlcDetails, _, _, _, _) = payment.details else { return nil }
+        return ChannelFreeRailPayment(
+            paymentHash: htlcDetails.paymentHash,
+            direction: payment.paymentType == .send ? .outbound : .inbound,
+            status: ldkStatus(payment.status),
+            preimage: htlcDetails.preimage,
+            timestamp: payment.timestamp,
+            feeSats: sats(payment.fees)
+        )
     }
 
     nonisolated func estimateRoutingFees(bolt11: String, amountSats: UInt64?) async throws -> UInt64 {
@@ -798,6 +993,12 @@ final class SparkManager: ChannelFreeLightningRail {
         return SparkClaimOffer(txid: deposit.txid, vout: deposit.vout, quote: quote)
     }
 
+    /// Whether Spark still lists the deposit in `txid` as unclaimed. Asks no provider for a quote.
+    func isDepositUnclaimed(txid: String) async throws -> Bool {
+        let unclaimed = try await requireSdk().listUnclaimedDeposits(request: ListUnclaimedDepositsRequest()).deposits
+        return unclaimed.contains { $0.txid.caseInsensitiveCompare(txid) == .orderedSame }
+    }
+
     /// Clears the fee cap an early claim of `offer` left on its deposit, back to the configured one, which never claims
     /// early (`sdkConfig`): a claim that names no cap clears the stored one before it is attempted. False when the cap
     /// may still be there: the call failed, or another claim of the deposit held it, which leaves the cap unchanged.
@@ -811,14 +1012,14 @@ final class SparkManager: ChannelFreeLightningRail {
         }
     }
 
-    /// Accepts the early claim of `offer` at its quoted fee. The fee ceiling stays on the deposit, so an early claim
-    /// not offered at this depth is still made once the provider offers it.
-    func claimEarly(_ offer: SparkClaimOffer) async throws -> SparkEarlyClaim {
+    /// Accepts the early claim of `offer`, capped at `ceilingSats`, the fee the user approved. The cap stays on the
+    /// deposit, so an early claim not offered at this depth is still made once the provider offers it within the cap.
+    func claimEarly(_ offer: SparkClaimOffer, ceilingSats: UInt64) async throws -> SparkEarlyClaim {
         guard case let .choice(earlyFeeSats, _, _, _) = offer.kind else { return .claimed }
         let request = ClaimDepositRequest(
             txid: offer.txid,
             vout: offer.vout,
-            maxFee: MaxFee(onchain: .fixed(amount: earlyFeeSats), proportionalPpm: nil)
+            maxFee: MaxFee(onchain: .fixed(amount: max(earlyFeeSats, ceilingSats)), proportionalPpm: nil)
         )
         let claim: SparkEarlyClaim
         do {
@@ -1445,15 +1646,31 @@ final class SparkManager: ChannelFreeLightningRail {
         }
     }
 
-    /// Whether restored exit data is still waiting for its import, after trying that again while connected.
-    func hasStagedExitState(walletIndex: Int) async -> Bool {
+    /// Tries the import of restored exit data again while connected, and says what became of it.
+    func importStagedExitState(walletIndex: Int) async -> SparkStagedExitImport {
         await importRestoredExitState(walletIndex: walletIndex)
-        return FileManager.default.fileExists(atPath: Env.sparkExitRestore(walletIndex: walletIndex).path)
     }
 
-    private func importRestoredExitState(walletIndex: Int) async {
+    /// The restored exit data waiting for Spark to import it, if any. Throws when a staged file can't be read.
+    func stagedExitState(walletIndex: Int) throws -> String? {
         let file = Env.sparkExitRestore(walletIndex: walletIndex)
-        guard let sdk, let data = FileManager.default.contents(atPath: file.path) else { return }
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        return try String(decoding: Data(contentsOf: file), as: UTF8.self)
+    }
+
+    /// Drops restored exit data Spark rejected, once the backup set a copy of it aside, unless newer data was staged
+    /// meanwhile. Read and delete run on the main actor with no suspension between them, as staging does.
+    func discardStagedExitState(_ exitState: String, walletIndex: Int) {
+        guard (try? stagedExitState(walletIndex: walletIndex)) == exitState else { return }
+        try? FileManager.default.removeItem(at: Env.sparkExitRestore(walletIndex: walletIndex))
+    }
+
+    @discardableResult
+    private func importRestoredExitState(walletIndex: Int) async -> SparkStagedExitImport {
+        let file = Env.sparkExitRestore(walletIndex: walletIndex)
+        guard FileManager.default.fileExists(atPath: file.path) else { return .nothingStaged }
+        // A staged file that can't be read now isn't absent: nothing may replace the remote copy until it is imported.
+        guard let data = FileManager.default.contents(atPath: file.path), let sdk else { return .pending }
         do {
             let imported = try await sdk.importUnilateralExitState(
                 request: ImportUnilateralExitStateRequest(exitState: String(decoding: data, as: UTF8.self))
@@ -1464,8 +1681,10 @@ final class SparkManager: ChannelFreeLightningRail {
                     + "'\(imported.skippedConflictingLeaves)' conflicting, '\(imported.skippedChains)' already held",
                 context: "SparkManager"
             )
+            return .imported
         } catch {
             Logger.error("Failed to import Spark exit data: \(error)", context: "SparkManager")
+            return SparkStagedExitImport(importError: error)
         }
     }
 
@@ -1495,8 +1714,9 @@ final class SparkManager: ChannelFreeLightningRail {
     /// Reads the Spark balance and deposits again, for pull to refresh.
     /// Lists a deposit the app just broadcast as pending right away, then syncs so Spark sees it sooner than its
     /// minute-long background sync; Spark's own deposit state replaces it once listed.
-    func onDepositBroadcast(txid: String, amountSats: UInt64) {
+    func onDepositBroadcast(txid: String, amountSats: UInt64, walletId: String? = nil) {
         broadcastDeposits[txid] = amountSats
+        SparkSentDeposits().record(txid: txid, amountSats: amountSats, walletId: walletId)
         applyBroadcastDeposits()
         onStateChanged?()
         Task {
@@ -1508,6 +1728,24 @@ final class SparkManager: ChannelFreeLightningRail {
             }
             await refreshState()
         }
+    }
+
+    /// The sent deposits Spark does not list whose funding a fee bump replaced or the mempool dropped: their wallet's
+    /// activity no longer exists, so they leave the banner and the pending amount.
+    static func replacedSentDeposits(
+        _ sent: [String: SparkSentDeposit],
+        listed: Set<String>,
+        doesExist: (String, String) async -> Bool? = { txid, walletId in
+            try? await CoreService.shared.activity.getOnchainActivityByTxId(txid: txid, walletId: walletId)?.doesExist
+        }
+    ) async -> [String] {
+        var replaced: [String] = []
+        for (txid, deposit) in sent where !listed.contains(txid) {
+            if await doesExist(txid, deposit.walletId ?? WalletScope.default) == false {
+                replaced.append(txid)
+            }
+        }
+        return replaced
     }
 
     private func applyBroadcastDeposits() {
@@ -1557,6 +1795,7 @@ final class SparkManager: ChannelFreeLightningRail {
         let claimed = payments.filter { $0.method == .deposit && $0.status == .completed }
         let unclaimed = Self.unclaimedDeposits(listedUnclaimed, claimed: claimed)
         let listedDeposits = await Self.deposits(unclaimed: unclaimed, claimed: claimed)
+        let replaced = await Self.replacedSentDeposits(SparkSentDeposits().load(), listed: Set(listedDeposits.map(\.txid)))
         // A wipe while this read was in flight leaves the state it cleared.
         guard self.sdk === sdk else { return }
         let pending = unclaimed.reduce(0) { $0 + $1.amountSats }
@@ -1582,9 +1821,10 @@ final class SparkManager: ChannelFreeLightningRail {
         recoverableFundsSats = info.recoverableFundsSats
         deposits = listedDeposits
         withdrawals = Self.withdrawals(payments)
-        for deposit in deposits {
-            broadcastDeposits[deposit.txid] = nil
+        for txid in deposits.map(\.txid) + replaced {
+            broadcastDeposits[txid] = nil
         }
+        SparkSentDeposits().remove(txids: deposits.filter(\.isClaimed).map(\.txid) + replaced)
         applyBroadcastDeposits()
         if changed {
             onStateChanged?()
@@ -1790,13 +2030,79 @@ final class SparkManager: ChannelFreeLightningRail {
         return result
     }
 
-    /// Payment hashes whose every Lightning send failed, so a hold on a channel retry can be released.
-    nonisolated static func failedSendHashes(_ payments: [Payment]) -> [String] {
+    /// Writes the Activity row of a send Spark never settled once its invoice expired: Spark's own attempt of it, not one
+    /// listed before it went out, or a failure of the stored pending send when Spark lists none. Returns the status saved,
+    /// nil when it wasn't.
+    private func recordExpiredSend(paymentHash: String) async -> LDKNode.PaymentStatus? {
+        guard let payments = try? await requireSdk().listPayments(request: ListPaymentsRequest()).payments else { return nil }
+        let isEarlierAttempt = { LightningService.shared.isEarlierRailAttempt(paymentHash: $0, createdAt: $1) }
+        if let own = Self.expiredSendDecidingAttempt(payments, paymentHash: paymentHash, isEarlierAttempt: isEarlierAttempt) {
+            guard await recordActivity(own) else { return nil }
+            switch own.status {
+            case .completed: return .succeeded
+            case .pending: return .pending
+            case .failed:
+                // A success saved since the list was read keeps its row, and stays paid.
+                do {
+                    return try await Self.expiredSendStatus(stored: CoreService.shared.activity.failPendingLightningSend(id: paymentHash))
+                } catch {
+                    return nil
+                }
+            }
+        }
+        do {
+            return try await Self.expiredSendStatus(stored: CoreService.shared.activity.failPendingLightningSend(id: paymentHash))
+        } catch {
+            return nil
+        }
+    }
+
+    /// The outcome of a send Spark lists no attempt of once its invoice expired, by its stored row: paid when it already
+    /// succeeded, as Spark's success can land after the list was read, and failed otherwise.
+    nonisolated static func expiredSendStatus(stored: PaymentState?) -> LDKNode.PaymentStatus {
+        stored == .succeeded ? .succeeded : .failed
+    }
+
+    /// The attempt that decides a send whose invoice expired: a paid one, then a pending one, whenever Spark dated them,
+    /// as either can still settle the invoice, else the latest attempt not listed before the send went out.
+    nonisolated static func expiredSendDecidingAttempt(
+        _ payments: [Payment],
+        paymentHash: String,
+        isEarlierAttempt: (_ hash: String, _ createdAt: UInt64) -> Bool
+    ) -> Payment? {
+        for status in [BreezSdkSpark.PaymentStatus.completed, .pending] {
+            if let live = expiredSendAttempt(payments.filter { $0.status == status }, paymentHash: paymentHash, isEarlierAttempt: { _, _ in false }) {
+                return live
+            }
+        }
+        return expiredSendAttempt(payments, paymentHash: paymentHash, isEarlierAttempt: isEarlierAttempt)
+    }
+
+    /// The latest of Spark's attempts of a send whose invoice expired, none when Spark lists only attempts before it.
+    nonisolated static func expiredSendAttempt(
+        _ payments: [Payment],
+        paymentHash: String,
+        isEarlierAttempt: (_ hash: String, _ createdAt: UInt64) -> Bool
+    ) -> Payment? {
+        payments.filter { payment in
+            guard payment.paymentType == .send, case let .lightning(_, _, _, htlcDetails, _, _, _, _) = payment.details,
+                  htlcDetails.paymentHash.caseInsensitiveCompare(paymentHash) == .orderedSame else { return false }
+            return !isEarlierAttempt(paymentHash, payment.timestamp)
+        }.max { $0.timestamp < $1.timestamp }
+    }
+
+    /// Payment hashes whose every Lightning send failed, so a hold on a channel retry can be released. A failure of an
+    /// attempt before a send Spark hasn't settled yet doesn't count: that send may still pay the invoice.
+    nonisolated static func failedSendHashes(
+        _ payments: [Payment],
+        isEarlierAttempt: (_ hash: String, _ createdAt: UInt64) -> Bool = { _, _ in false }
+    ) -> [String] {
         var failed: [String] = []
         var live: Set<String> = []
         for payment in payments where payment.paymentType == .send {
             guard case let .lightning(_, _, _, htlcDetails, _, _, _, _) = payment.details else { continue }
             if payment.status == .failed {
+                guard !isEarlierAttempt(htlcDetails.paymentHash, payment.timestamp) else { continue }
                 failed.append(htlcDetails.paymentHash)
             } else {
                 live.insert(htlcDetails.paymentHash)
@@ -1815,17 +2121,22 @@ final class SparkManager: ChannelFreeLightningRail {
         }
         // A send that failed while the app was closed released no hold on a channel retry.
         await Self.releaseFailedSendHolds { try await self.requireSdk().listPayments(request: ListPaymentsRequest()).payments }
+        await LightningService.shared.endExpiredRailSendUncertainties()
         if let recordError {
             throw recordError
         }
     }
 
-    /// Releases the holds of the sends Spark's list shows failed. The list is read after the activities were recorded,
-    /// so a retry the user started meanwhile keeps its hold, as does one recorded or ending while the list is read.
+    /// Releases the holds of the sends Spark's list shows failed, first ending those it shows settled, so a later read
+    /// of Spark's history that fails doesn't hold them again. The list is read after the activities were recorded, so a
+    /// retry the user started meanwhile keeps its hold, as does one recorded or ending while the list is read.
     static func releaseFailedSendHolds(listPayments: () async throws -> [Payment]) async {
         let mark = LightningService.shared.attemptMark
+        let heldBefore = LightningService.shared.railSendHolds
         guard let latest = try? await listPayments() else { return }
-        for paymentHash in failedSendHashes(latest) {
+        LightningService.shared.settleListedRailSends(latest.compactMap(railPayment), heldBefore: heldBefore)
+        let isEarlierAttempt = { LightningService.shared.isEarlierRailAttempt(paymentHash: $0, createdAt: $1) }
+        for paymentHash in failedSendHashes(latest, isEarlierAttempt: isEarlierAttempt) {
             LightningService.shared.releaseRailAttempt(paymentHash: paymentHash, since: mark)
         }
     }
@@ -1857,6 +2168,7 @@ final class SparkManager: ChannelFreeLightningRail {
             syncedThisRun = true
             await LightningService.shared.listRailSendsIfUnseeded()
             await refreshState()
+            await LightningService.shared.endExpiredRailSendUncertainties()
             await Self.settleAfterSync(
                 since: Self.pendingContactWithdrawal?.startedAt ?? 0,
                 hasSynced: { await self.hasSynced(after: $0) },
@@ -1870,7 +2182,7 @@ final class SparkManager: ChannelFreeLightningRail {
             await Self.handleSettledPayment(
                 payment,
                 record: { await self.recordActivity($0) },
-                emit: { LightningService.shared.emitChannelFreeRailEvent($0) },
+                emit: { LightningService.shared.emitChannelFreeRailEvent($0, paymentCreatedAt: payment.timestamp) },
                 refresh: { try await self.refresh() }
             )
         case let .paymentPending(payment):
@@ -1907,6 +2219,12 @@ final class SparkManager: ChannelFreeLightningRail {
     @discardableResult
     private func recordActivity(_ payment: Payment) async -> Bool {
         guard case let .lightning(description, invoice, _, htlcDetails, _, _, _, _) = payment.details else { return true }
+        // A failure of an attempt before a send Spark hasn't settled yet leaves that send's row pending.
+        if payment.paymentType == .send, payment.status == .failed,
+           LightningService.shared.isEarlierRailAttempt(paymentHash: htlcDetails.paymentHash, createdAt: payment.timestamp)
+        {
+            return true
+        }
         let details = PaymentDetails(
             id: htlcDetails.paymentHash,
             kind: .bolt11(
@@ -2001,8 +2319,8 @@ extension [SparkDeposit] {
 
 /// How a deposit into Spark can be claimed. The provider decides per deposit whether to credit it early, at 0
 /// confirmations or 1-2, for a fee above the standard claim's at 3 confirmations.
-struct SparkClaimOffer: Equatable {
-    enum Kind: Equatable {
+struct SparkClaimOffer: Codable, Equatable {
+    enum Kind: Codable, Equatable {
         /// No early claim is offered, so Spark claims it at `confirmations` for `feeSats`.
         case standard(feeSats: UInt64, confirmations: UInt32)
         /// The early claim fits this wallet's fee cap, so Spark claims it at `confirmations` by itself.
@@ -2046,6 +2364,25 @@ struct SparkClaimOffer: Equatable {
 struct SparkClaimFees: Equatable {
     let instantMaxSats: UInt64
     let laterSats: UInt64
+}
+
+/// What became of restored exit data staged for import.
+enum SparkStagedExitImport: Equatable {
+    case nothingStaged
+    case imported
+    /// Spark can never import it: an exit state version this SDK doesn't support, or a payload it can't parse.
+    case rejected
+    /// Not imported yet, as while Spark is not connected or the import failed for a reason that may pass.
+    case pending
+
+    /// Spark runs the import without its operators, so only invalid input fails it every time.
+    init(importError: Error) {
+        if case SdkError.InvalidInput = importError {
+            self = .rejected
+        } else {
+            self = .pending
+        }
+    }
 }
 
 /// What accepting an early claim did.

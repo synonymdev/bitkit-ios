@@ -56,6 +56,8 @@ class PubkyProfileManager: ObservableObject {
         case restored(publicKey: String)
         case restorationDeferred
         case restorationFailed
+        /// The identity's shared Paykit state was saved by a newer Paykit, so only an app update can restore it.
+        case restorationNeedsUpdate
     }
 
     typealias RemoteProfileResolver = @Sendable (String) async throws -> PubkyProfile
@@ -92,6 +94,11 @@ class PubkyProfileManager: ObservableObject {
     @Published var isInitialized = false
     @Published var initializationErrorMessage: String?
     @Published var sessionRestorationFailed = false
+    @Published var sessionRestorationNeedsUpdate = false
+    /// Retrying cannot read state saved by a newer Paykit, so the retry loop stops once a restore finds it and Profile shows why.
+    @Published private(set) var restorationNeedsUpdate = false
+    /// Foreground polling restores the saved session every minute, so each saved identity asks for the update once.
+    private var updatePromptRevision: UUID?
     @Published var adoptedSourceLost = false
     @Published private(set) var cachedName: String?
     @Published private(set) var cachedImageUri: String?
@@ -111,6 +118,13 @@ class PubkyProfileManager: ObservableObject {
     private var initializationTask: Task<Void, Never>?
     private var completedRecoveryVersion = 0
     private var sessionRestorationDeferred = false
+    private var hasUnrestoredSession = false
+
+    /// A stored profile exists but is not signed in: restoration is still starting, was deferred, or failed.
+    var isProfileSignInPending: Bool {
+        publicKey == nil && (!isInitialized || hasUnrestoredSession)
+    }
+
     private var readOnlySignOutRevision: UUID?
     private var savedIdentityLookup: (revision: UUID, exists: Bool)?
     private static var isRingAdoptionInFlight = false
@@ -292,7 +306,7 @@ class PubkyProfileManager: ObservableObject {
         while !Task.isCancelled, revision == Self.sessionRevision {
             await restoreSessionIfNeeded(hasStoredIdentity: hasStoredIdentity, initializeSession: initializeSession)
             guard !Task.isCancelled, revision == Self.sessionRevision,
-                  !isAuthenticated, (try? hasStoredIdentity()) != false
+                  !isAuthenticated, !restorationNeedsUpdate, (try? hasStoredIdentity()) != false
             else { return }
             let nextDelay: Duration
             if sessionRestorationDeferred, deferredRetries < 8 {
@@ -319,6 +333,7 @@ class PubkyProfileManager: ObservableObject {
             isInitialized = false
             initializationErrorMessage = nil
             sessionRestorationFailed = false
+            sessionRestorationNeedsUpdate = false
         }
 
         let result: SessionInitializationResult
@@ -337,9 +352,10 @@ class PubkyProfileManager: ObservableObject {
                 Logger.error("Failed to initialize paykit: \(error)", context: "PubkyProfileManager")
                 authState = .idle
                 sessionRestorationDeferred = false
+                hasUnrestoredSession = true
                 readOnlyProfile = nil
                 if case .userVisible = mode {
-                    initializationErrorMessage = error.localizedDescription
+                    initializationErrorMessage = error.profileErrorDescription
                 }
                 return
             }
@@ -355,11 +371,13 @@ class PubkyProfileManager: ObservableObject {
         switch result {
         case .noSession:
             sessionRestorationDeferred = false
+            hasUnrestoredSession = false
             clearAuthenticatedState()
             sessionRestorationFailed = false
             Logger.debug("No saved paykit session found", context: "PubkyProfileManager")
         case let .restored(pk):
             sessionRestorationDeferred = false
+            hasUnrestoredSession = false
             invalidateProfileLoads()
             if !hasReadOnlyProfileIdentity || !PubkyPublicKeyFormat.matches(readOnlyProfile?.publicKey, pk) {
                 readOnlyProfile = nil
@@ -368,15 +386,25 @@ class PubkyProfileManager: ObservableObject {
             publicKey = pk
             authState = .authenticated
             sessionRestorationFailed = false
+            restorationNeedsUpdate = false
+            updatePromptRevision = nil
             Logger.info("Paykit session restored for \(pk)", context: "PubkyProfileManager")
             Task { await loadProfile() }
-        case .restorationFailed:
+        case .restorationFailed, .restorationNeedsUpdate:
             sessionRestorationDeferred = false
+            hasUnrestoredSession = true
             clearAuthenticatedState(clearCachedProfile: false)
-            if case .userVisible = mode {
+            restorationNeedsUpdate = result == .restorationNeedsUpdate
+            if restorationNeedsUpdate {
+                if updatePromptRevision != Self.sessionRevision {
+                    updatePromptRevision = Self.sessionRevision
+                    sessionRestorationNeedsUpdate = true
+                }
+            } else if case .userVisible = mode {
                 sessionRestorationFailed = true
             }
         case .restorationDeferred:
+            hasUnrestoredSession = true
             clearAuthenticatedState(clearCachedProfile: false, clearReadOnlyProfile: false)
             sessionRestorationFailed = false
             sessionRestorationDeferred = true
@@ -392,6 +420,8 @@ class PubkyProfileManager: ObservableObject {
               SharedPubkyKeychain.isDefinitelyMissing(sourceApp: adopted.sourceApp, pubky: adopted.pubky)
         else { return }
 
+        hasUnrestoredSession = false
+        sessionRestorationDeferred = false
         clearAuthenticatedState()
         await Self.clearLocalState()
         adoptedSourceLost = true
@@ -1614,13 +1644,49 @@ class PubkyProfileManager: ObservableObject {
     }
 
     private func signOut(cleanPrivatePaykitEndpoints: Bool, allowDuringProfileDeletion: Bool = false) async throws {
-        try await signOut(allowDuringProfileDeletion: allowDuringProfileDeletion) {
+        try await signOutOrForget(allowDuringProfileDeletion: allowDuringProfileDeletion) {
             if cleanPrivatePaykitEndpoints {
                 try await Self.removePrivatePaykitEndpoints(context: "PubkyProfileManager.signOut")
             }
             await Self.removePublicPaykitEndpointsBestEffort(context: "PubkyProfileManager.signOut")
             try await PubkyService.signOut()
         }
+    }
+
+    /// Waits for a restore already running, so an identity it restores is signed out rather than only forgotten.
+    func signOutOrForget(
+        allowDuringProfileDeletion: Bool,
+        forgetSessionAccess: @escaping @Sendable () async throws -> Void = { try await PubkyService.forgetSessionAccess() },
+        signOutRestored: @escaping @Sendable () async throws -> Void
+    ) async throws {
+        while let initializationTask {
+            await initializationTask.value
+        }
+        let isRestored = publicKey != nil
+        try await signOut(allowDuringProfileDeletion: allowDuringProfileDeletion, performSessionCleanup: {
+            try await Self.signOutCleanup(
+                isRestored: isRestored,
+                forgetSessionAccess: forgetSessionAccess,
+                signOutRestored: signOutRestored
+            )
+        })
+    }
+
+    /// An identity that never restored, such as one whose shared Paykit state a newer Bitkit saved, cannot read that state
+    /// to remove its endpoints or end its session, so Disconnect only forgets it on this device. A pending endpoint cleanup
+    /// is dropped with it, so it cannot run against the next identity.
+    nonisolated static func signOutCleanup(
+        isRestored: Bool,
+        forgetSessionAccess: @Sendable () async throws -> Void = { try await PubkyService.forgetSessionAccess() },
+        dropPendingEndpointCleanup: @Sendable () -> Void = { PublicPaykitService.setCleanupPending(false) },
+        signOutRestored: @Sendable () async throws -> Void
+    ) async throws {
+        guard isRestored else {
+            try await forgetSessionAccess()
+            dropPendingEndpointCleanup()
+            return
+        }
+        try await signOutRestored()
     }
 
     func signOut(performSessionCleanup: @escaping @Sendable () async throws -> Void) async throws {
@@ -1657,6 +1723,7 @@ class PubkyProfileManager: ObservableObject {
         }
 
         setProfileSetupPending(false)
+        hasUnrestoredSession = false
         clearAuthenticatedState()
     }
 
@@ -1801,6 +1868,8 @@ class PubkyProfileManager: ObservableObject {
         }
         if clearCachedProfile {
             clearCachedProfileMetadata()
+            restorationNeedsUpdate = false
+            sessionRestorationNeedsUpdate = false
         }
         if wasAuthenticated {
             clearRingIdentityProfiles()
@@ -2130,6 +2199,10 @@ class PubkyProfileManager: ObservableObject {
                     Logger.warn("Deferred session restoration, keeping saved session", context: "PubkyProfileManager")
                     return .restorationDeferred
                 }
+                if error.isPaykitStateFromNewerVersion() {
+                    Logger.warn("Kept saved session, Paykit state needs an app update: \(error)", context: "PubkyProfileManager")
+                    return .restorationNeedsUpdate
+                }
                 Logger.warn("Failed to import saved session, attempting re-sign-in: \(error)", context: "PubkyProfileManager")
             }
         }
@@ -2155,6 +2228,9 @@ class PubkyProfileManager: ObservableObject {
             return .restored(publicKey: publicKey)
         } catch {
             Logger.warn("Re-sign-in failed, keeping saved session for retry: \(error)", context: "PubkyProfileManager")
+            if error.isPaykitStateFromNewerVersion() {
+                return .restorationNeedsUpdate
+            }
             return isTemporarySessionRestorationError(error) ? .restorationDeferred : .restorationFailed
         }
     }

@@ -82,6 +82,12 @@ struct MainNavView: View {
             navigationContent
         }
         .environment(sparkTransfer)
+        .onChange(of: SparkManager.shared.isReady, initial: true) { _, isReady in
+            // A relaunch cut short the claims it took back; they go on once Spark can quote them.
+            if isReady {
+                sparkTransfer.resumeSentDeposits()
+            }
+        }
         .onReceive(OnchainSendAttemptService.localResolutionPublisher.receive(on: DispatchQueue.main)) { resolution in
             // The swipe's funding can resolve while another screen of the transfer shows.
             guard resolution.isSparkFunding else { return }
@@ -237,11 +243,6 @@ struct MainNavView: View {
             ) {
                 config in SecuritySheet(config: config)
             }
-            .sheet(item: $sheets.moveToSparkSheetItem, onDismiss: {
-                sheets.hideSheetIfActive(.moveToSpark, reason: "Move to Spark intro dismissed")
-            }) { config in
-                MoveToSparkSheet(config: config)
-            }
             .sheet(item: $sheets.usdtIntroSheetItem, onDismiss: {
                 sheets.hideSheetIfActive(.usdtIntro, reason: "USDT intro dismissed")
             }) { config in
@@ -255,6 +256,15 @@ struct MainNavView: View {
                 }
             ) {
                 config in QuickpaySheet(config: config)
+            }
+            .sheet(
+                item: $sheets.nfcIntroSheetItem,
+                onDismiss: {
+                    sheets.hideSheetIfActive(.nfcIntro, reason: "NFC intro sheet dismissed")
+                    app.hasSeenNfcIntro = true
+                }
+            ) {
+                config in NfcIntroSheet(config: config)
             }
             .sheet(
                 item: $sheets.sendSheetItem,
@@ -717,7 +727,6 @@ struct MainNavView: View {
                 case .connections: LightningConnectionsView()
                 case let .connectionDetail(channelId): LightningConnectionDetailView(channelId: channelId)
                 case .sparkConnectionDetail: SparkConnectionDetailView()
-                case .moveToSpark: MoveToSparkView()
                 case .sparkExitIntro: SparkExitIntroView()
                 case .sparkExitQuote: SparkExitQuoteView()
                 case .sparkExitFunding: SparkExitFundingView()
@@ -740,8 +749,6 @@ struct MainNavView: View {
                 case .probingTool: ProbingToolScreen()
                 case .legacyRnRecovery: LegacyRnRecoveryScreen()
                 case .orders: ChannelOrders()
-                case .swaps: SwapsListView()
-                case let .swapDetail(id): SwapDetailView(swapId: id)
                 case .logs: LogView()
                 case .trezor: TrezorRootView()
                 }
@@ -961,7 +968,7 @@ struct MainNavView: View {
                 await scannerManager.handleScan(publicKey, context: .main)
                 return
             }
-            try await app.handleScannedData(
+            try await app.handleDeepLinkData(
                 url.absoluteString,
                 alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats
             )

@@ -112,6 +112,7 @@ class SettingsViewModel: NSObject, ObservableObject {
     @AppStorage("warnWhenSendingOver100") var warnWhenSendingOver100: Bool = false
     // QuickPay: change only through `changeQuickpaySetting`, which asks for the payment PIN before QuickPay may spend more.
     @AppStorage("enableQuickpay") private(set) var enableQuickpay: Bool = false
+    @AppStorage("enableNearbyPayments") var enableNearbyPayments: Bool = true
     @AppStorage("quickpayAmount") private(set) var quickpayAmount: Double = 5
     @AppStorage("quickpayDailyLimitMultiplier") private(set) var quickpayDailyLimitMultiplier: Double = 5
     private var pendingQuickpayChangeID: UUID?
@@ -234,6 +235,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         readClipboard = false
         warnWhenSendingOver100 = false
         enableQuickpay = false
+        enableNearbyPayments = true
         quickpayAmount = 5
         quickpayDailyLimitMultiplier = 5
         enableNotifications = false
@@ -879,9 +881,8 @@ class SettingsViewModel: NSObject, ObservableObject {
             }
         }
 
-        let electrumServerUrl = electrumConfigService.getCurrentServer().fullUrl
-        if !electrumServerUrl.isEmpty {
-            dict["electrumServer"] = electrumServerUrl
+        if let customServer = electrumConfigService.getCustomServerForBackup() {
+            dict["electrumServer"] = customServer.fullUrl
         }
 
         let rgsServerUrl = rgsConfigService.getCurrentServerUrl()
@@ -1011,11 +1012,17 @@ class SettingsViewModel: NSObject, ObservableObject {
     func restoreSettingsDictionary(_ dict: [String: Any]) {
         Self.writeRestoredSettings(dict, to: defaults)
 
+        // Older backups carry the default of their time; a retired or current default restores as no custom server.
         if let electrumServerUrl = dict["electrumServer"] as? String, !electrumServerUrl.isEmpty,
-           let server = parseElectrumServerUrlForRestore(electrumServerUrl)
+           let server = parseElectrumServerUrlForRestore(electrumServerUrl),
+           !electrumConfigService.isRetiredDefault(server),
+           !electrumConfigService.isDefault(server)
         {
             electrumConfigService.saveServerConfig(server)
+        } else {
+            electrumConfigService.clearStoredServer()
         }
+        electrumCurrentServer = electrumConfigService.getCurrentServer()
 
         if let rgsServerUrl = dict["rgsServerUrl"] as? String, !rgsServerUrl.isEmpty {
             rgsConfigService.saveServerUrl(rgsServerUrl)
@@ -1045,6 +1052,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         readClipboard = defaults.bool(forKey: "readClipboard")
         warnWhenSendingOver100 = defaults.bool(forKey: "warnWhenSendingOver100")
         reloadQuickpaySettingsFromDefaults()
+        enableNearbyPayments = defaults.object(forKey: "enableNearbyPayments") as? Bool ?? true
         enableNotifications = defaults.bool(forKey: "enableNotifications")
         requirePinForPayments = defaults.bool(forKey: "requirePinForPayments")
         useBiometrics = defaults.bool(forKey: "useBiometrics")

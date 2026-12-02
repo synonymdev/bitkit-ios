@@ -104,7 +104,6 @@ enum Route: Hashable {
     case connections
     case connectionDetail(channelId: String)
     case sparkConnectionDetail
-    case moveToSpark
     case sparkExitIntro
     case sparkExitQuote
     case sparkExitFunding
@@ -127,8 +126,6 @@ enum Route: Hashable {
     case probingTool
     case legacyRnRecovery
     case orders
-    case swaps
-    case swapDetail(id: String)
     case logs
     case trezor
 }
@@ -211,7 +208,16 @@ func resolveUsdtPaymentRoute(input: String, isEnabled: Bool = Env.isUsdtEnabled)
 
 @MainActor
 class NavigationViewModel: ObservableObject {
-    @Published var path: [Route] = []
+    @Published var path: [Route] = [] {
+        didSet {
+            if path != oldValue {
+                pathGeneration += 1
+            }
+        }
+    }
+
+    /// Changes with every change to `path`, so leaving a screen and coming back is not the same visit.
+    private(set) var pathGeneration = 0
 
     var currentRoute: Route? {
         path.last

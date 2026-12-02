@@ -1402,6 +1402,23 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         XCTAssertEqual(store.snapshot().first?.status, .pending)
     }
 
+    /// A Spark exit reads both sends from one read: one still unresolved, then the accepted one, kept after its follow-up.
+    func testSendAddressesReadTheUnresolvedThenTheAcceptedSend() async throws {
+        let service = OnchainSendAttemptService(store: MemoryAttemptStore())
+        let id = try await admit(service)
+        let pending = await service.sendAddresses()
+        XCTAssertEqual(pending.unresolved, "bcrt1qexample")
+        XCTAssertNil(pending.accepted)
+
+        try await service.record(.accepted(txid: txid), attemptId: id)
+        try await service.acknowledgeLocalFollowup(txid: txid)
+        let accepted = await service.sendAddresses()
+
+        XCTAssertNil(accepted.unresolved)
+        XCTAssertEqual(accepted.accepted?.address, "bcrt1qexample")
+        XCTAssertEqual(accepted.accepted?.txid, txid)
+    }
+
     func testAcceptedOrderCannotBeFundedAgain() async throws {
         let store = MemoryAttemptStore()
         let service = OnchainSendAttemptService(store: store)
@@ -1759,6 +1776,45 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         }
     }
 
+    /// A journal that can't save the attempt before admission sends nothing, and says so as a pre-dispatch failure.
+    /// One that can't be read stays unresolved: it may hold an earlier send.
+    func testAJournalWriteFailureBeforeAdmissionIsAPreDispatchFailure() async throws {
+        let store = MemoryAttemptStore()
+        store.failSave = true
+        let service = OnchainSendAttemptService(store: store)
+        let node = AttemptNodeMock(result: .accepted(txid: txid))
+        do {
+            _ = try await send(service, node: node)
+            XCTFail("a send the journal never admitted succeeded")
+        } catch let OnchainSendAttemptError.preDispatch(error) {
+            XCTAssertTrue(error is MemoryAttemptStoreError)
+        }
+        XCTAssertEqual(node.calls, 0)
+
+        // Clearing an unsigned attempt left from before a restart is such a write too.
+        let stale = OnchainSendAttempt(
+            id: UUID(), walletId: OnchainSendAttemptService.walletId(index: 0), requestId: nil, orderId: nil,
+            address: "bcrt1qstale", amountSats: 1000, isMaxAmount: false, status: .pending, txid: nil
+        )
+        let leftover = MemoryAttemptStore()
+        try leftover.save([stale])
+        leftover.failSave = true
+        do {
+            _ = try await send(OnchainSendAttemptService(store: leftover), node: node)
+            XCTFail("a send the journal never admitted succeeded")
+        } catch let OnchainSendAttemptError.preDispatch(error) {
+            XCTAssertTrue(error is MemoryAttemptStoreError)
+        }
+
+        let unreadable = MemoryAttemptStore()
+        unreadable.failLoad = true
+        do {
+            _ = try await send(OnchainSendAttemptService(store: unreadable), node: node)
+            XCTFail("a send with an unreadable journal succeeded")
+        } catch OnchainSendAttemptError.unresolved {}
+        XCTAssertEqual(node.calls, 0)
+    }
+
     func testGenericNodeWorkflowErrorsRetainGuard() async throws {
         for error in [MemoryAttemptStoreError.failed as Error, CancellationError()] {
             let store = MemoryAttemptStore()
@@ -1858,20 +1914,20 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         XCTAssertTrue(store.snapshot().isEmpty)
     }
 
-    func testOrdinaryPaymentIsNeverAbandoned() async throws {
+    func testOnlyASavingsSendThatMayFundASparkExitCanBeReleased() async throws {
         let store = MemoryAttemptStore()
         let service = OnchainSendAttemptService(store: store)
         let sender = PreparedAttemptNodeMock()
         sender.result = .unknown(txid: sender.txid)
         _ = try await service.send(using: sender, address: "bcrt1qordinary", amountSats: sender.amount,
                                    satsPerVbyte: 2, utxosToSpend: nil, isMaxAmount: false)
-        let attempt = try XCTUnwrap(store.snapshot().first)
+        var attempt = try XCTUnwrap(store.snapshot().first)
+        // An ordinary send is released only once a Spark exit no longer needs it (`SparkExitFundingRelease`).
+        XCTAssertTrue(attempt.mayFundSparkExit)
+        XCTAssertTrue(attempt.canBeAbandoned)
+        attempt.sparkFunding = true
+        XCTAssertFalse(attempt.mayFundSparkExit, "A Spark deposit funding is never a Spark exit's")
         XCTAssertFalse(attempt.canBeAbandoned)
-        do {
-            try await service.abandonUnbroadcast(attempt)
-            XCTFail("Released an ordinary payment")
-        } catch {}
-        XCTAssertEqual(store.snapshot(), [attempt])
     }
 }
 

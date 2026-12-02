@@ -1687,6 +1687,39 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
         XCTAssertEqual(submissionCount, 0)
     }
 
+    func testFailedLightningPaymentOfOneRequestKeepsAnotherRequestsProofOfTheSameInvoice() async throws {
+        let record = try paymentRequestRecord()
+        let request = try XCTUnwrap(PaykitPaymentRequest(record: record, now: Date()))
+        let otherRequestId = PaykitPaymentRequest.ID(paymentRequestId: "other-request", counterparty: request.id.counterparty)
+        let store = PaymentProofMemoryStore()
+        let service = paymentProofService(sdk: PaymentProofSdkMock(identity: identity, records: [record]), store: store)
+        let otherProof = PendingPaykitPaymentProof(
+            identity: identity, requestId: otherRequestId,
+            paymentAppId: "bitkit", paymentEndpointIdentifier: PublicPaykitService.MethodId.bitcoinLightningBolt11.rawValue,
+            kind: .lightning, paymentStarted: true, paymentIdentifier: paymentHash, proofData: nil
+        )
+        let otherIdentityProof = PendingPaykitPaymentProof(
+            identity: "pubky" + String(repeating: "y", count: 52), requestId: request.id,
+            paymentAppId: "bitkit", paymentEndpointIdentifier: PublicPaykitService.MethodId.bitcoinLightningBolt11.rawValue,
+            kind: .lightning, paymentStarted: true, paymentIdentifier: paymentHash, proofData: nil
+        )
+        await store.seed([
+            otherIdentityProof,
+            PendingPaykitPaymentProof(
+                identity: identity, requestId: request.id,
+                paymentAppId: "bitkit", paymentEndpointIdentifier: PublicPaykitService.MethodId.bitcoinLightningBolt11.rawValue,
+                kind: .lightning, paymentStarted: true, paymentIdentifier: paymentHash, proofData: nil
+            ),
+            otherProof,
+        ])
+
+        let removed = await service.failLightningPayment(paymentHash: paymentHash, requestId: request.id, identity: identity)
+
+        XCTAssertTrue(removed)
+        let remainingProofs = await store.snapshot()
+        XCTAssertEqual(remainingProofs, [otherIdentityProof, otherProof])
+    }
+
     func testCanceledLightningWaitPreservesCorrelationForLaterSettlement() async throws {
         let record = try paymentRequestRecord()
         let request = try XCTUnwrap(PaykitPaymentRequest(record: record, now: Date()))
@@ -1772,6 +1805,7 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
         let errors: [Error] = [
             PaykitPaymentRequestError.requestExpired,
             Bitkit.AppError(error: PaykitPaymentRequestError.requestExpired),
+            PaykitPaymentRequestError.requestUnavailable,
             Bitkit.CustomServiceError.nodeNotSetup,
             Bitkit.AppError(serviceError: .nodeNotStarted),
             NodeError.NotRunning(message: "stopped"),
@@ -3312,54 +3346,62 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
     }
 
     func testAuthorizationRollbackFailureKeepsMatchingAttemptWithoutBroadcast() async throws {
-        let endpoint = PublicPaykitService.MethodId.regtestOnchainP2wpkh.rawValue
-        let record = try paymentRequestRecord(endpoints: [endpoint])
-        let request = try XCTUnwrap(PaykitPaymentRequest(record: record, now: Date()))
-        let store = PaymentProofMemoryStore()
-        let attemptsStore = MemoryAttemptStore()
-        let attempts = OnchainSendAttemptService(store: attemptsStore)
-        let sender = PreparedAttemptNodeMock()
-        sender.amount = request.amount.atomic
-        let service = paymentProofService(
-            sdk: PaymentProofSdkMock(identity: identity, records: [record]), store: store, attemptService: attempts
-        )
-        try await service.prepare(request: request, paymentAppId: "bitkit", paymentEndpointIdentifier: endpoint, kind: .onchain)
-        do {
-            _ = try await SendConfirmationView.sendOnchainPayment(
-                request: request,
-                prepareBroadcast: { request in
-                    try await service.markOnchainPaymentStarted(request, address: self.onchainAddress, paymentIdentity: self.identity)
-                },
-                authorize: { _ in
-                    await store.failNextSave()
-                    throw CancellationError()
-                },
-                onAuthorizationFailure: { _ in
-                    guard await service.failOnchainPayment(request, paymentIdentity: self.identity) else {
-                        throw OnchainSendAttemptError.preDispatchCleanupFailed
-                    }
-                },
-                onAuthorized: { _ in },
-                send: { beforeBroadcast in
-                    try await attempts.send(
-                        using: sender, address: self.onchainAddress, amountSats: request.amount.atomic,
-                        satsPerVbyte: 2, utxosToSpend: nil, isMaxAmount: false,
-                        requestId: request.id, paymentIdentity: self.identity, beforeBroadcastAttempt: beforeBroadcast
-                    )
-                }
+        // Refused up front, or at the recheck right before the broadcast, after the allowance attempt is marked sending.
+        for refusedAtRecheck in [false, true] {
+            var authorizations = 0
+            let endpoint = PublicPaykitService.MethodId.regtestOnchainP2wpkh.rawValue
+            let record = try paymentRequestRecord(endpoints: [endpoint])
+            let request = try XCTUnwrap(PaykitPaymentRequest(record: record, now: Date()))
+            let store = PaymentProofMemoryStore()
+            let attemptsStore = MemoryAttemptStore()
+            let attempts = OnchainSendAttemptService(store: attemptsStore)
+            let sender = PreparedAttemptNodeMock()
+            sender.amount = request.amount.atomic
+            let service = paymentProofService(
+                sdk: PaymentProofSdkMock(identity: identity, records: [record]), store: store, attemptService: attempts
             )
-            XCTFail("Cancelled authorization completed")
-        } catch {}
-        let proofs = await store.snapshot()
-        XCTAssertEqual(proofs.first?.paymentStarted, true)
-        XCTAssertNil(proofs.first?.paymentIdentifier)
-        XCTAssertEqual(attemptsStore.snapshot().first?.requestId, request.id,
-                       "Failed proof rollback must keep its matching recovery guard")
-        XCTAssertEqual(sender.broadcasts, 0)
-        let rolledBack = await service.failOnchainPayment(request, paymentIdentity: identity)
-        XCTAssertTrue(rolledBack, "A later successful cleanup must remove the retained proof")
-        let remainingProofs = await store.snapshot()
-        XCTAssertTrue(remainingProofs.isEmpty)
+            try await service.prepare(request: request, paymentAppId: "bitkit", paymentEndpointIdentifier: endpoint, kind: .onchain)
+            do {
+                _ = try await SendConfirmationView.sendOnchainPayment(
+                    request: request,
+                    prepareBroadcast: { request in
+                        try await service.markOnchainPaymentStarted(request, address: self.onchainAddress, paymentIdentity: self.identity)
+                    },
+                    authorize: { _ in
+                        authorizations += 1
+                        if refusedAtRecheck, authorizations == 1 {
+                            return
+                        }
+                        await store.failNextSave()
+                        throw CancellationError()
+                    },
+                    onAuthorizationFailure: { _ in
+                        guard await service.failOnchainPayment(request, paymentIdentity: self.identity) else {
+                            throw OnchainSendAttemptError.preDispatchCleanupFailed
+                        }
+                    },
+                    onAuthorized: { _ in },
+                    send: { beforeBroadcast in
+                        try await attempts.send(
+                            using: sender, address: self.onchainAddress, amountSats: request.amount.atomic,
+                            satsPerVbyte: 2, utxosToSpend: nil, isMaxAmount: false,
+                            requestId: request.id, paymentIdentity: self.identity, beforeBroadcastAttempt: beforeBroadcast
+                        )
+                    }
+                )
+                XCTFail("Cancelled authorization completed")
+            } catch {}
+            let proofs = await store.snapshot()
+            XCTAssertEqual(proofs.first?.paymentStarted, true)
+            XCTAssertNil(proofs.first?.paymentIdentifier)
+            XCTAssertEqual(attemptsStore.snapshot().first?.requestId, request.id,
+                           "Failed proof rollback must keep its matching recovery guard")
+            XCTAssertEqual(sender.broadcasts, 0, "\(refusedAtRecheck)")
+            let rolledBack = await service.failOnchainPayment(request, paymentIdentity: identity)
+            XCTAssertTrue(rolledBack, "A later successful cleanup must remove the retained proof")
+            let remainingProofs = await store.snapshot()
+            XCTAssertTrue(remainingProofs.isEmpty)
+        }
     }
 
     func testDefiniteOnchainFailureClearsStartedProof() async throws {
@@ -4261,5 +4303,169 @@ private final class ReleaseWalletMock: OnchainReleasing, @unchecked Sendable {
                 return result
             }
         )
+    }
+}
+
+// MARK: - Spark exit funding
+
+@MainActor
+final class SparkExitFundingReleaseServiceTests: XCTestCase {
+    private let fundingAddress = "bcrt1qexitfunding"
+
+    private func exitRecord(_ phase: SparkExitRecord.Phase, fundingTxid: String? = nil) -> SparkExitRecord {
+        SparkExitRecord(
+            network: "regtest", createdAt: Date(), phase: phase, feeRateSatPerVbyte: 2, destination: "bcrt1qdestination",
+            leafIds: ["leaf-1"],
+            funding: [.init(index: 0, address: fundingAddress, pubkey: "02", txid: fundingTxid, vout: fundingTxid == nil ? nil : 0,
+                            valueSats: fundingTxid == nil ? nil : 5000)],
+            expectedSats: 1000
+        )
+    }
+
+    /// A savings send to `address` with no known outcome, and the proof service over `exit`.
+    private func unresolvedSavingsSend(
+        to address: String, exit: SparkExitFundingRelease.Exit?
+    ) async throws -> (PaykitPaymentProofService, MemoryAttemptStore, OnchainSendAttempt) {
+        let attemptsStore = MemoryAttemptStore()
+        let attempts = OnchainSendAttemptService(store: attemptsStore)
+        let sender = PreparedAttemptNodeMock()
+        sender.result = .unknown(txid: sender.txid)
+        _ = try await attempts.send(using: sender, address: address, amountSats: sender.amount, satsPerVbyte: 2,
+                                    utxosToSpend: nil, isMaxAmount: false)
+        let attempt = try XCTUnwrap(attemptsStore.snapshot().first)
+        let service = PaykitPaymentProofService(
+            sdk: PaymentProofSdkMock(identity: "pubky\(String(repeating: "z", count: 52))", records: []),
+            store: PaymentProofMemoryStore(),
+            lightningPaymentLookup: PaymentProofLightningLookup(status: .unknown),
+            hardwareTransactionLookup: PaymentProofHardwareLookup(result: .failure(PaymentProofStoreMockError.load)),
+            hardwareFollowup: { _, _ in },
+            attemptService: attempts,
+            sparkExit: { _ in exit },
+            logInfo: { _ in },
+            logWarning: { _ in }
+        )
+        return (service, attemptsStore, attempt)
+    }
+
+    private func context(_ attempt: OnchainSendAttempt) -> OnchainSendPendingContext {
+        .init(attemptId: attempt.id, walletId: attempt.walletId, txid: attempt.txid)
+    }
+
+    func testExitFundingTheExitNoLongerNeedsIsReleased() async throws {
+        let other = String(repeating: "f1", count: 32)
+        let cancelled = SparkExitEarlierAddress(address: fundingAddress, path: "m/0", kind: .cancelledFunding, date: Date())
+        var stalePayment = exitRecord(.running, fundingTxid: other)
+        stalePayment.fundingPaymentTxid = PreparedAttemptNodeMock().txid
+        let exits: [SparkExitFundingRelease.Exit] = [
+            .init(record: exitRecord(.running, fundingTxid: other), earlier: []),
+            .init(record: exitRecord(.done, fundingTxid: other), earlier: []),
+            .init(record: exitRecord(.failed(reason: "cancelled")), earlier: []),
+            .init(record: nil, earlier: [cancelled]),
+            // Funded by another wallet while this send's txid stayed behind as the exit's own payment.
+            .init(record: stalePayment, earlier: []),
+        ]
+        for exit in exits {
+            let (service, attempts, attempt) = try await unresolvedSavingsSend(to: fundingAddress, exit: exit)
+            let hasEnded = try await service.onchainRequestHasEnded(attempt)
+            XCTAssertTrue(hasEnded)
+            let wallet = ReleaseWalletMock()
+            try await service.abandonUnbroadcastOnchainPayment(context: context(attempt), wallet: wallet, approveRelease: { _ in })
+            XCTAssertEqual(wallet.broadcasts, 1)
+            XCTAssertTrue(attempts.snapshot().isEmpty, "The released send must stop blocking new sends")
+        }
+    }
+
+    func testExitFundingTheExitStillNeedsOrAdoptedIsKept() async throws {
+        let sent = PreparedAttemptNodeMock().txid
+        var awaited = exitRecord(.awaitingFunding(requiredSats: 5000))
+        awaited.fundingPaymentTxid = sent
+        var topUp = exitRecord(.needsFunding(requiredSats: 9000), fundingTxid: String(repeating: "f1", count: 32))
+        topUp.generation = 1
+        var endedPending = exitRecord(.failed(reason: "cancelled"))
+        endedPending.fundingPaymentTxid = sent
+        var sweptBack = exitRecord(.failed(reason: "cancelled"))
+        sweptBack.leftover = [.init(txid: sent, vout: 0, valueSats: 5000)]
+        let exits: [SparkExitFundingRelease.Exit?] = [
+            // Adopted: the payment landed.
+            .init(record: exitRecord(.running, fundingTxid: sent), earlier: []),
+            // Still waited for as the exit's own payment.
+            .init(record: awaited, earlier: []),
+            // Still asked for, before any funding and for a top-up.
+            .init(record: exitRecord(.awaitingFunding(requiredSats: 5000)), earlier: []),
+            .init(record: topUp, earlier: []),
+            // Ended while it was still waited for, and swept back as leftover.
+            .init(record: endedPending, earlier: []),
+            .init(record: sweptBack, earlier: []),
+            // Unreadable.
+            nil,
+        ]
+        for exit in exits {
+            let (service, attempts, attempt) = try await unresolvedSavingsSend(to: fundingAddress, exit: exit)
+            let hasEnded = try await service.onchainRequestHasEnded(attempt)
+            XCTAssertFalse(hasEnded)
+            do {
+                try await service.abandonUnbroadcastOnchainPayment(context: context(attempt), wallet: ReleaseWalletMock(), approveRelease: { _ in })
+                XCTFail("Released a send the exit still needs")
+            } catch let error as OnchainSendAbandonError {
+                XCTAssertEqual(error, .requestOpen)
+            }
+            XCTAssertEqual(attempts.snapshot(), [attempt])
+        }
+    }
+
+    func testAdoptedExitFundingIsKeptAfterItsReleaseWasApproved() async throws {
+        let sent = PreparedAttemptNodeMock().txid
+        let exit = SparkExitFundingRelease.Exit(record: exitRecord(.running, fundingTxid: sent), earlier: [])
+        let (service, attempts, attempt) = try await unresolvedSavingsSend(to: fundingAddress, exit: exit)
+        let attemptService = OnchainSendAttemptService(store: attempts)
+        let approved = try await attemptService.approveRelease(attempt)
+        let hasEnded = try await service.onchainRequestHasEnded(approved)
+        XCTAssertFalse(hasEnded)
+
+        var sweptBack = exitRecord(.failed(reason: "cancelled"))
+        sweptBack.leftover = [.init(txid: sent, vout: 0, valueSats: 5000)]
+        let (leftoverService, leftoverAttempts, leftoverAttempt) = try await unresolvedSavingsSend(
+            to: fundingAddress, exit: .init(record: sweptBack, earlier: [])
+        )
+        let approvedLeftover = try await OnchainSendAttemptService(store: leftoverAttempts).approveRelease(leftoverAttempt)
+        let leftoverHasEnded = try await leftoverService.onchainRequestHasEnded(approvedLeftover)
+        XCTAssertFalse(leftoverHasEnded, "It landed as leftover")
+    }
+
+    func testApprovedReleaseOfExitFundingStaysOwnedAfterTheExitIsGone() async throws {
+        let (service, attempts, attempt) = try await unresolvedSavingsSend(
+            to: fundingAddress, exit: .init(record: nil, earlier: [])
+        )
+        let approved = try await OnchainSendAttemptService(store: attempts).approveRelease(attempt)
+        let isExitFunding = await service.isSparkExitFunding(approved)
+        XCTAssertTrue(isExitFunding, "Send Pending must finish the release, never retry it")
+        let hasEnded = try await service.onchainRequestHasEnded(approved)
+        XCTAssertTrue(hasEnded)
+    }
+
+    func testSendPendingKnowsTheFundingOfARunningExit() async throws {
+        let running = SparkExitFundingRelease.Exit(record: exitRecord(.awaitingFunding(requiredSats: 5000)), earlier: [])
+        for (address, exit, owned) in [
+            (fundingAddress, running, true), (fundingAddress, nil, true), ("bcrt1qordinary", running, false),
+        ] as [(String, SparkExitFundingRelease.Exit?, Bool)] {
+            let (service, _, attempt) = try await unresolvedSavingsSend(to: address, exit: exit)
+            let isExitFunding = await service.isSparkExitFunding(attempt)
+            XCTAssertEqual(isExitFunding, owned)
+            XCTAssertTrue(SendPendingScreen.offersRetry(attempt, isSparkExitFunding: isExitFunding, releaseOffered: false))
+        }
+    }
+
+    func testOrdinarySendIsNeverReleasedWithoutAnExit() async throws {
+        let exit = SparkExitFundingRelease.Exit(record: exitRecord(.done, fundingTxid: String(repeating: "f1", count: 32)), earlier: [])
+        let (service, attempts, attempt) = try await unresolvedSavingsSend(to: "bcrt1qordinary", exit: exit)
+        let hasEnded = try await service.onchainRequestHasEnded(attempt)
+        XCTAssertFalse(hasEnded)
+        do {
+            try await service.abandonUnbroadcastOnchainPayment(context: context(attempt), wallet: ReleaseWalletMock(), approveRelease: { _ in })
+            XCTFail("Released an ordinary payment")
+        } catch let error as OnchainSendAbandonError {
+            XCTAssertEqual(error, .requestOpen)
+        }
+        XCTAssertEqual(attempts.snapshot(), [attempt])
     }
 }

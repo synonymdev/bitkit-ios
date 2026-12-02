@@ -674,6 +674,7 @@ struct AppScene: View {
             .onChange(of: isPinVerified) { _, verified in
                 if verified {
                     showPendingExpiryToast()
+                    showPendingPaykitUpdateToast()
                     Task { await hwWalletManager.reconnectOnForeground() }
                     Task { await presentNextIncomingPaykitItem() }
                 }
@@ -859,7 +860,10 @@ struct AppScene: View {
             .onChange(of: paykitPaymentRequestManager.silentExpirationTrigger) {
                 queueSilentExpiryToast()
             }
-            .onChange(of: scenePhase) { showPendingExpiryToast() }
+            .onChange(of: scenePhase) {
+                showPendingExpiryToast()
+                showPendingPaykitUpdateToast()
+            }
             .onChange(of: navigation.currentRoute) { oldRoute, newRoute in
                 guard shouldDiscardPendingImport(currentRoute: oldRoute, destination: newRoute) else {
                     return
@@ -873,6 +877,7 @@ struct AppScene: View {
                     app.toast(type: .error, title: t("profile__session_expired_title"), description: t("profile__session_expired_description"))
                 }
             }
+            .onChange(of: pubkyProfile.sessionRestorationNeedsUpdate) { showPendingPaykitUpdateToast() }
             .onChange(of: pubkyProfile.adoptedSourceLost) { _, lost in
                 if lost {
                     pubkyProfile.adoptedSourceLost = false
@@ -1188,9 +1193,6 @@ struct AppScene: View {
             guard !wipeCoordinator.isGateUp else { return }
             try await activity.syncLdkNodePayments()
 
-            // Open the swap updates stream so any pending LN -> onchain swaps resume
-            // and auto-claim once their lockup confirms. Retries until the stream starts.
-            wallet.ensureSwapUpdatesRunning()
             if PubkySwapsRouteService.isEnabled {
                 await PubkySwapsRouteService.resumeUnfinishedSwaps()
             }
@@ -1503,6 +1505,8 @@ struct AppScene: View {
             if settings.pinEnabled {
                 // If PIN is enabled, lock the app when the app goes to the background
                 incomingPaymentRequestPreparation?.suspendForAppLock(sheets: sheets)
+                scannerManager.invalidateScansForAppLock()
+                app.noteAppLocked()
                 isPinVerified = false
             }
             hwWalletManager.onAppBackgrounded()
@@ -1531,6 +1535,11 @@ struct AppScene: View {
                     return
                 }
                 let foregroundRestart = nodeRestarter.retryOnForeground(returnedFromBackground: returnedFromBackground)
+                Task {
+                    if await wallet.markNodeStoppedIfItStoppedItself(), network.isConnected {
+                        nodeRestarter.restart(reason: "Node stopped itself")
+                    }
+                }
                 if deferredWalletStart == .start {
                     deferredWalletStart = nil
                     let isNodeDown = switch wallet.nodeLifecycleState {
@@ -1737,7 +1746,7 @@ struct AppScene: View {
         if presentItems, canRefresh(), pubkyProfile.automaticPaykitSession == session {
             await presentNextIncomingPaykitItem()
         }
-        if mode == .full, canRefresh() {
+        if mode == .full, canRefresh(), contactsManager.hasLoaded {
             await paykitPaymentRequestManager.refreshEligibleTargets(savedPublicKeys: contactsManager.contacts.map(\.publicKey))
         }
         return refreshed
@@ -1879,6 +1888,17 @@ struct AppScene: View {
             else { return }
             for request in requests {
                 guard paykitPaymentRequestManager.isCurrentPresentation(request) else { return }
+                // A request this wallet already paid never opens, and holds back no other request.
+                if paykitAllowanceManager.hasSentPayment(request) {
+                    if paykitPaymentRequestManager.requestedPresentationId == request.id {
+                        // An automatic payment the node may still fail reads as in progress; any other payment is "already paid".
+                        let title = paykitAllowanceManager.isPayingAutomatically(request)
+                            ? "subscriptions__allowance_payment_in_progress" : "subscriptions__allowance_request_already_paid"
+                        app.toast(type: .info, title: t(title))
+                        paykitPaymentRequestManager.releaseRequestedPresentation(request)
+                    }
+                    continue
+                }
                 if await paykitAllowanceManager.isAutomaticallyHandling(request) {
                     // The next refresh presents it if the allowance flow hands it back; presenting again now would spin on it.
                     if paykitPaymentRequestManager.requestedPresentationId == request.id {
@@ -2102,10 +2122,11 @@ struct AppScene: View {
             }
         }
 
+        // A request this wallet already paid never opens, so it alone schedules no further pass.
         guard attemptedPresentation,
               shouldPresentNextRequest,
               paykitPaymentRequestManager.requestedPresentationId != nil ||
-              !paykitPaymentRequestManager.requestsForPresentation().isEmpty,
+              !paykitAllowanceManager.payable(paykitPaymentRequestManager.requestsForPresentation()).isEmpty,
               sheets.activeSheetConfiguration == nil,
               !sheets.isReplacingSheet,
               app.contactPaymentContext == nil
@@ -2183,6 +2204,15 @@ struct AppScene: View {
         guard paykitPaymentRequestManager.silentlyExpiredRequests.contains(where: { $0.id != payingRequestId }) else { return }
         hasPendingExpiryToast = true
         showPendingExpiryToast()
+    }
+
+    /// Waits until the app is in front and unlocked, as the expiry toast does, since the profile asks for the update once.
+    private func showPendingPaykitUpdateToast() {
+        guard pubkyProfile.sessionRestorationNeedsUpdate,
+              scenePhase == .active, isPinVerified || !settings.pinEnabled
+        else { return }
+        pubkyProfile.sessionRestorationNeedsUpdate = false
+        app.toast(type: .error, title: t("common__error"), description: t("profile__update_required"), interruptible: false)
     }
 
     /// Waits until the app is in front and unlocked, so the toast isn't shown, and lost, behind the PIN screen.
@@ -2308,6 +2338,16 @@ struct AppScene: View {
             })
         case .ledgerChanged:
             Task { await paykitAllowanceManager.refresh() }
+        case .paymentLeaving:
+            Task {
+                // The journal now shows the payment, so the pending views drop the request before the backup runs.
+                await paykitAllowanceManager.reloadLocalState()
+                do {
+                    try await BackupService.shared.persistWalletBackup()
+                } catch {
+                    Logger.warn("Failed to back up an automatic allowance payment: \(error)", context: "AppScene")
+                }
+            }
         }
     }
 
@@ -2478,11 +2518,14 @@ struct AppScene: View {
             }
 
             // Restart node if necessary (e.g. create/restore was skipped due to offline)
-            switch wallet.nodeLifecycleState {
-            case .stopped, .initializing, .errorStarting:
-                nodeRestarter.restart(reason: "Network restored")
-            default:
-                break
+            Task {
+                await wallet.markNodeStoppedIfItStoppedItself()
+                switch wallet.nodeLifecycleState {
+                case .stopped, .initializing, .errorStarting:
+                    nodeRestarter.restart(reason: "Network restored")
+                default:
+                    break
+                }
             }
         }
     }

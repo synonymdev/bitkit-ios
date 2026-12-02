@@ -3,9 +3,6 @@ import Combine
 import LDKNode
 import SwiftUI
 
-/// The swap updates stream did not stop within `WalletViewModel.swapUpdatesWipeStopTimeout`.
-struct SwapUpdatesStopTimeoutError: Error {}
-
 @MainActor
 class WalletViewModel: ObservableObject {
     let usdtWallet: UsdtWalletManager
@@ -49,6 +46,7 @@ class WalletViewModel: ObservableObject {
     /// True once the send flow gave up loading the fee rate, so the confirmation offers a retry instead of waiting forever.
     @Published private(set) var feeRateLoadFailed = false
     @Published var selectedSpeed: TransactionSpeed = .normal
+    private var feeRateChoice: UUID?
     @Published var selectedUtxos: [SpendableUtxo]?
     @Published var availableUtxos: [SpendableUtxo] = []
     @Published var isMaxAmountSend: Bool = false
@@ -92,8 +90,6 @@ class WalletViewModel: ObservableObject {
         PaykitFeatureFlags.isUIAvailable && isPaykitUIEnabled
     }
 
-    private let swapUpdatesStream: SwapUpdatesStreaming
-    private let swapUpdatesWipeStopTimeout: Duration
     private let nodeLifecycleWipeTimeout: Duration
     private let lightningService: LightningService
     private let nodeLifecycle: NodeLifecycleService
@@ -131,19 +127,18 @@ class WalletViewModel: ObservableObject {
         onchainAttemptService: OnchainSendAttemptService = .shared,
         pubkyProfile: PubkyProfileManager? = nil,
         usdtWallet: UsdtWalletManager? = nil,
-        swapUpdatesStream: SwapUpdatesStreaming = BoltzService.shared,
-        swapUpdatesWipeStopTimeout: Duration = WalletViewModel.swapUpdatesWipeStopTimeout,
         nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout
     ) {
         self.nodeLifecycleWipeTimeout = nodeLifecycleWipeTimeout
         self.usdtWallet = usdtWallet ?? UsdtWalletManager()
-        self.swapUpdatesStream = swapUpdatesStream
-        self.swapUpdatesWipeStopTimeout = swapUpdatesWipeStopTimeout
         self.lightningService = lightningService
         self.nodeLifecycle = nodeLifecycle ?? lightningService
         self.coreService = coreService
         self.electrumConfigService = electrumConfigService
         self.rgsConfigService = rgsConfigService
+        lightningService.savedServerUrls = {
+            (electrumConfigService.getCurrentServer().fullUrl, rgsConfigService.getCurrentServerUrl())
+        }
         self.transferService = transferService
         self.sheetViewModel = sheetViewModel
         self.feeEstimatesManager = feeEstimatesManager
@@ -218,10 +213,6 @@ class WalletViewModel: ObservableObject {
         walletExists = try Keychain.exists(key: .bip39Mnemonic(index: 0))
     }
 
-    /// The event streams of moves still waiting for their outcome, by listener id: `wipe` ends them, since the wiped
-    /// node reports no late outcome.
-    private var moveEventSinks: [String: AsyncStream<Event>.Continuation] = [:]
-
     func addOnEvent(id: String, handler: @escaping (Event) -> Void) {
         eventHandlers[id] = handler
     }
@@ -258,6 +249,9 @@ class WalletViewModel: ObservableObject {
             }
         }
 
+        // Detached, so an unreachable Blocktank never delays the start
+        Task { await connectMovedPeers() }
+
         Task { @MainActor in
             try? await refreshBip21(syncPublicPaykit: false)
         }
@@ -265,6 +259,23 @@ class WalletViewModel: ObservableObject {
         // Always sync on start but don't need to wait for this
         Task { @MainActor in
             try? await sync()
+        }
+    }
+
+    /// Follows Blocktank nodes that moved, as the node only dials the address it saved for them.
+    private func connectMovedPeers() async {
+        var listed: [ILspNode]?
+        do {
+            listed = try await coreService.blocktank.info(refresh: true)?.nodes
+        } catch {
+            Logger.warn("Failed to fetch Blocktank nodes: \(error)", context: "WalletViewModel")
+        }
+        do {
+            let lspNodes = listed.flatMap { $0.isEmpty ? nil : $0 } ?? Env.blocktankFallbackNodes
+            try await lightningService.connectMovedPeers(lspNodes: lspNodes)
+            await syncStateAsync()
+        } catch {
+            Logger.warn("Failed to connect moved Blocktank peers: \(error)", context: "WalletViewModel")
         }
     }
 
@@ -277,6 +288,10 @@ class WalletViewModel: ObservableObject {
         if !nodeLifecycle.hasNode, nodeLifecycleState == .running {
             Logger.warn("Node lifecycle was running but service node is missing, restarting", context: "WalletViewModel")
             nodeLifecycleState = .stopped
+        }
+
+        if nodeLifecycleState == .running {
+            await markNodeStoppedIfItStoppedItself()
         }
 
         // Guard against concurrent starts - only allow start from stopped, initializing, or error states
@@ -310,6 +325,7 @@ class WalletViewModel: ObservableObject {
 
                 await runLegacyNetworkGraphCleanupIfNeeded()
 
+                await nodeLifecycle.discardStoppedNode()
                 try await nodeLifecycle.setup(
                     walletIndex: walletIndex,
                     electrumServerUrl: electrumServerUrl,
@@ -491,11 +507,8 @@ class WalletViewModel: ObservableObject {
     func stopForWipe() async throws {
         closeStartAdmissionForWipe()
         try await withNodeLifecycleLockForWipe {
-            // With or without a node, as a swap flow opens the stream without one. First, so a stop that times out fails the
-            // wipe with the node untouched.
-            try await stopSwapUpdatesForWipe()
             if nodeLifecycle.hasNode {
-                try await stopNodeLocked(clearEventCallback: true, swapUpdatesStopped: true)
+                try await stopNodeLocked(clearEventCallback: true)
             }
             guard !nodeLifecycle.hasNode else {
                 throw AppError(serviceError: .nodeStillRunning)
@@ -508,12 +521,8 @@ class WalletViewModel: ObservableObject {
         cancelPaykitPostSync()
     }
 
-    private func stopNodeLocked(clearEventCallback: Bool, swapUpdatesStopped: Bool = false) async throws {
+    private func stopNodeLocked(clearEventCallback: Bool) async throws {
         nodeLifecycleState = .stopping
-        if !swapUpdatesStopped {
-            // Stop the swap updates stream with the node; it restarts on the next wallet start.
-            await stopSwapUpdates()
-        }
 
         do {
             try await nodeLifecycle.stop(clearEventCallback: clearEventCallback)
@@ -575,105 +584,10 @@ class WalletViewModel: ObservableObject {
         nodeLifecycleWaiters.removeFirst().continuation.resume(returning: true)
     }
 
-    // MARK: - Boltz swap updates stream
-
-    /// Base backoff between swap updates stream attempts; scales linearly per attempt.
-    private static let swapUpdatesRetryDelay: TimeInterval = 5
-    /// Upper bound for the backoff between swap updates stream attempts.
-    private static let swapUpdatesRetryCap: TimeInterval = 60
-    /// Ceiling on swap updates stream start attempts per run (~14 min of backoff). Giving up is
-    /// safe: the stream is retried on the next node start and when entering a swap flow.
-    private static let swapUpdatesMaxAttempts = 20
-    /// Upper bound on how long a wipe waits for the stream to stop. bitkit-core subscribes each pending swap while it holds
-    /// the lock its stop takes, for up to about 10 s a swap while Boltz is unreachable.
-    nonisolated static let swapUpdatesWipeStopTimeout: Duration = .seconds(30)
-
-    private var swapUpdatesTask: Task<Void, Never>?
     private var paykitPostSyncTask: Task<Void, Never>?
     private var pendingPaykitPostSyncSession: (@MainActor () -> Bool)?
     /// Replaces the Paykit follow-up of a sync in tests, so a pass can be held open without a homeserver.
     var paykitPostSyncOperationForTesting: (@MainActor (@escaping @MainActor () -> Bool) async -> Void)?
-    private var swapEventsTask: Task<Void, Never>?
-    private var swapUpdatesRunning = false
-
-    /// Ensure the swap updates stream is running so pending LN -> onchain swaps are tracked and
-    /// auto-claimed. A live stream is left untouched: restarting it would abort bitkit-core's
-    /// background tasks and could race an in-flight claim. Safe to call repeatedly. Runs only
-    /// where swaps are supported and enabled in dev settings, see `BoltzService.isSwapEnabled`.
-    func ensureSwapUpdatesRunning() {
-        // The stream holds the wallet's mnemonic, so once a wipe starts nothing opens it again.
-        guard !isStartAdmissionClosedForWipe, swapUpdatesStream.isSwapEnabled else { return }
-        collectSwapEventsOnce()
-        guard !swapUpdatesRunning, swapUpdatesTask == nil else { return }
-        swapUpdatesTask = Task { [weak self] in
-            await self?.startSwapUpdatesWithRetry()
-        }
-    }
-
-    /// Open the swap updates stream so any pending LN -> onchain swaps resume and auto-claim.
-    /// Uses the wallet's current fee rate for the claim tx. Retries up to a ceiling: without the
-    /// stream a paid swap has nothing to broadcast its claim, so give up only after
-    /// `swapUpdatesMaxAttempts` and leave the next trigger to retry. Once started, bitkit-core
-    /// keeps the WebSocket alive with its own reconnect loop.
-    private func startSwapUpdatesWithRetry() async {
-        var attempt = 0
-        while !Task.isCancelled, attempt < Self.swapUpdatesMaxAttempts {
-            do {
-                var feeRate: Double?
-                if let rates = await feeEstimatesManager.getEstimates() {
-                    feeRate = Double(SettingsViewModel.shared.defaultTransactionSpeed.getFeeRate(from: rates))
-                }
-                try await swapUpdatesStream.startUpdates(feeRateSatPerVb: feeRate, acceptZeroConf: true)
-                swapUpdatesRunning = true
-                return
-            } catch {
-                attempt += 1
-                Logger.warn("Failed to start swap updates, attempt \(attempt)", context: "WalletViewModel")
-                let delay = min(Self.swapUpdatesRetryDelay * Double(attempt), Self.swapUpdatesRetryCap)
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            }
-        }
-        if !Task.isCancelled {
-            Logger.warn("Gave up starting swap updates after \(attempt) attempts", context: "WalletViewModel")
-            // Free the slot so the next trigger (node start or entering a swap flow) can retry;
-            // a parked spent task would keep ensureSwapUpdatesRunning from ever starting one.
-            swapUpdatesTask = nil
-        }
-    }
-
-    /// Refresh balances when a swap lands on-chain so savings reflect it without a manual sync.
-    private func collectSwapEventsOnce() {
-        guard swapEventsTask == nil else { return }
-        swapEventsTask = Task { [weak self, swapUpdatesStream] in
-            for await event in swapUpdatesStream.events() {
-                if case let .claimed(swapId, _) = event {
-                    Logger.info("Savings swap claimed: \(swapId)", context: "WalletViewModel")
-                    await self?.syncStateAsync()
-                }
-            }
-        }
-    }
-
-    /// With `awaitingStart`, returns only once no start can land any more: a start handed to bitkit-core cannot be cancelled,
-    /// and one landing after the stop would keep the stream running. A node stop does not wait, as the next start reopens it.
-    private func stopSwapUpdates(awaitingStart: Bool = false) async {
-        let startTask = swapUpdatesTask
-        startTask?.cancel()
-        if awaitingStart {
-            await startTask?.value
-        }
-        swapUpdatesTask = nil
-        swapUpdatesRunning = false
-        await swapUpdatesStream.stopUpdates()
-    }
-
-    /// Bounded, so a wipe fails before it deletes anything instead of waiting on Boltz. The stop goes on after a timeout,
-    /// and a retried wipe waits for it again.
-    private func stopSwapUpdatesForWipe() async throws {
-        guard await withDeadline(swapUpdatesWipeStopTimeout, { await self.stopSwapUpdates(awaitingStart: true) }) != nil else {
-            throw SwapUpdatesStopTimeoutError()
-        }
-    }
 
     func createInvoice(amountSats: UInt64? = nil, note: String, expirySecs: UInt32? = nil, isPaykitEndpoint: Bool = false) async throws -> String {
         let finalExpirySecs = expirySecs ?? 60 * 60 * 24
@@ -1176,11 +1090,13 @@ class WalletViewModel: ObservableObject {
         sats: UInt64? = nil,
         timeoutSeconds: TimeInterval = 10,
         paymentDeadline: PaykitPreciseInstant? = nil,
+        recheckBeforeSubmission: @escaping () async throws -> Void = {},
         afterListening: (@MainActor (String) -> Void)? = nil,
         onTimeout: (@MainActor (String) -> Void)? = nil
     ) async throws -> SettledLightningPayment {
         let hash = try await lightningService.send(
             bolt11: bolt11, sats: sats,
+            recheckBeforeSubmission: recheckBeforeSubmission,
             beforeSubmission: { try PaykitPaymentRequest.checkPaymentDeadline(paymentDeadline) }
         )
         let paymentHash = String(hash)
@@ -1219,104 +1135,6 @@ class WalletViewModel: ObservableObject {
     func send(bolt11: String, sats: UInt64? = nil) async throws -> SettledLightningPayment {
         let hash = try await lightningService.send(bolt11: bolt11, sats: sats)
         return try await watchSend(hash: String(hash))
-    }
-
-    /// Pays from the channels only, with the routing fee capped at `maxFeeMsat`, and waits for the payment to settle.
-    /// Pays `bolt11` from the channels only and waits up to `timeout` for its outcome; `nil` means it is still in flight.
-    /// It listens before sending, so an outcome LDK reports before the send returns is not missed, and it matches a
-    /// failure by payment id as well as by hash, since LDK can report one without its hash. After a timeout it keeps
-    /// listening: a failure that arrives later calls `onLateFailure`, and a success `onLateSuccess`.
-    func sendOverChannels(
-        bolt11: String,
-        sats: UInt64,
-        maxFeeMsat: UInt64,
-        timeout: Duration = .seconds(120),
-        onTimeout: @escaping @MainActor () -> Void = {},
-        onLateFailure: @escaping @MainActor () -> Void = {},
-        onLateSuccess: @escaping @MainActor (SettledLightningPayment) -> Void = { _ in }
-    ) async throws -> SettledLightningPayment? {
-        // LDK's default route parameters, with the routing fee capped.
-        let params = RouteParametersConfig(
-            maxTotalRoutingFeeMsat: maxFeeMsat,
-            maxTotalCltvExpiryDelta: 1008,
-            maxPathCount: 10,
-            maxChannelSaturationPowerOfHalf: 2
-        )
-        let listenerId = "move-to-spark-\(UUID().uuidString)"
-        let (events, sink) = AsyncStream<Event>.makeStream(bufferingPolicy: .unbounded)
-        addOnEvent(id: listenerId) { sink.yield($0) }
-        moveEventSinks[listenerId] = sink
-        let id: String
-        do {
-            id = try await String(lightningService.send(bolt11: bolt11, sats: sats, params: params, channelsOnly: true))
-        } catch {
-            removeOnEvent(id: listenerId)
-            moveEventSinks.removeValue(forKey: listenerId)
-            sink.finish()
-            throw error
-        }
-        return try await Self.settle(
-            paymentId: id,
-            events: events,
-            timeout: timeout,
-            onTimeout: onTimeout,
-            onLateFailure: onLateFailure,
-            onLateSuccess: onLateSuccess,
-            onEnd: { [weak self] in
-                self?.removeOnEvent(id: listenerId)
-                self?.moveEventSinks.removeValue(forKey: listenerId)
-                sink.finish()
-            }
-        )
-    }
-
-    /// Waits for the payment `paymentId`'s outcome in `events`, or `nil` after `timeout`. `onTimeout` runs in the same
-    /// step that gives up waiting, so an outcome that arrives right after already finds the caller's in-flight state
-    /// and goes to `onLateFailure` or `onLateSuccess`.
-    static func settle(
-        paymentId id: String,
-        events: AsyncStream<Event>,
-        timeout: Duration,
-        onTimeout: @escaping @MainActor () -> Void,
-        onLateFailure: @escaping @MainActor () -> Void,
-        onLateSuccess: @escaping @MainActor (SettledLightningPayment) -> Void,
-        onEnd: @escaping @MainActor () -> Void = {}
-    ) async throws -> SettledLightningPayment? {
-        try await withCheckedThrowingContinuation { continuation in
-            var isAnswered = false
-            Task { @MainActor in
-                defer { onEnd() }
-                for await event in events {
-                    let outcome: Result<SettledLightningPayment?, Error>
-                    switch event {
-                    case let .paymentSuccessful(_, paymentHash, _, feePaidMsat) where paymentHash == id:
-                        outcome = .success(SettledLightningPayment(paymentHash: paymentHash, feePaidSats: (feePaidMsat ?? 0) / 1000))
-                    case let .paymentFailed(paymentId, paymentHash, reason) where paymentHash == id || paymentId == id:
-                        outcome = .failure(AppError(paymentFailureReason: reason))
-                    default:
-                        continue
-                    }
-                    if isAnswered {
-                        switch outcome {
-                        case let .success(settled?): onLateSuccess(settled)
-                        case .success: break
-                        case .failure: onLateFailure()
-                        }
-                    } else {
-                        isAnswered = true
-                        continuation.resume(with: outcome)
-                    }
-                    return
-                }
-            }
-            Task { @MainActor in
-                try? await Task.sleep(for: timeout)
-                guard !isAnswered else { return }
-                isAnswered = true
-                onTimeout()
-                continuation.resume(returning: nil)
-            }
-        }
     }
 
     /// Observes task cancellation so `waitForLightningPayment`'s task group can unwind after its
@@ -1521,6 +1339,25 @@ class WalletViewModel: ObservableObject {
     func refreshAndSyncState() async {
         await updateBalanceState()
         syncState()
+    }
+
+    /// Marks the node stopped when it stopped itself, which ldk-node does after a panic: nothing else notices until a later
+    /// state sync. Returns true when it did.
+    @discardableResult
+    func markNodeStoppedIfItStoppedItself() async -> Bool {
+        guard await hasStoppedNodeWhileUp() else { return false }
+        // The cached status still reads as running, and the next sync would take it.
+        await lightningService.refreshCache()
+        // A start or stop can finish during the refresh.
+        guard await hasStoppedNodeWhileUp() else { return false }
+        nodeLifecycleState = .stopped
+        return true
+    }
+
+    private func hasStoppedNodeWhileUp() async -> Bool {
+        guard await nodeLifecycle.hasStoppedNode() else { return false }
+        // Read after the await, which a start or stop can overtake.
+        return nodeLifecycleState == .running || nodeLifecycleState == .stopped
     }
 
     /// Sync node status, ID and lifecycle state
@@ -2175,7 +2012,22 @@ class WalletViewModel: ObservableObject {
         sendAmountSats = amountSats
     }
 
+    /// Selects a fee speed and returns the token of this choice. A later choice, of the same speed too, and a reset of
+    /// the send replace it, so a rate fetched for an earlier choice is neither applied nor allowed to navigate.
+    func beginFeeRateChoice(_ speed: TransactionSpeed) -> UUID {
+        selectedSpeed = speed
+        let choice = UUID()
+        feeRateChoice = choice
+        return choice
+    }
+
+    /// The speed is checked too: a screen that sets another speed without a choice, such as the Lightning default, ends it.
+    func isCurrentFeeRateChoice(_ choice: UUID, speed: TransactionSpeed) -> Bool {
+        feeRateChoice == choice && selectedSpeed == speed
+    }
+
     func resetSendState(speed: TransactionSpeed) {
+        feeRateChoice = nil
         sendAmountSats = nil
         selectedFeeRateSatsPerVByte = nil
         feeRateLoadFailed = false
@@ -2285,11 +2137,6 @@ class WalletViewModel: ObservableObject {
         try await SparkManager.shared.wipe(walletIndex: 0)
 
         probeOutcomes.removeAll()
-        // A move's late outcome belongs to the wiped wallet, and its node is gone: stop waiting for it
-        for sink in moveEventSinks.values {
-            sink.finish()
-        }
-        moveEventSinks.removeAll()
 
         // Reset AppStorage display values
         totalBalanceSats = 0

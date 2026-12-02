@@ -28,6 +28,8 @@ struct SendConfirmationView: View {
     var amountIsRoot = false
     /// True while the send sheet is still loading the fee rate and choosing the funding source.
     var isSetupPending = false
+    /// Tells the sheet when a running swipe holds this screen, so its drag waits too.
+    var onLockChange: (Bool) -> Void = { _ in }
 
     @State private var showDetails = false
     @State private var routedIncomingRequestId: PaykitPaymentRequest.ID?
@@ -53,6 +55,7 @@ struct SendConfirmationView: View {
     @State private var savingsFallbackWalletId: String?
     @State private var onchainFeeCalculationId: Int?
     @State private var presentationID: UUID?
+    @State private var retainedOrdinarySignedTx: HwFundingSignedTx?
     @State private var feeReapproval: FeeReapproval?
 
     /// The prepared transaction a swipe was refused for because it pays a higher mining fee than was shown, with the
@@ -85,6 +88,9 @@ struct SendConfirmationView: View {
             self.address == address && recipientAmountSats == amountSats && self.feeRate == feeRate && self.utxos == utxos
         }
     }
+
+    @State private var screenVisit = ConfirmScreenVisit()
+    @State private var swipeLock = ConfirmSwipeLock()
 
     private struct WalletSwitchRun {
         let id: UUID
@@ -210,6 +216,10 @@ struct SendConfirmationView: View {
         return paykitPaymentRequestManager.retainedHardwareRetries[request.id]
     }
 
+    private var retainedSignedTx: HwFundingSignedTx? {
+        retainedHardwareRetry?.retainedHardwareRetry?.signedTx ?? retainedOrdinarySignedTx
+    }
+
     static func confirmationFeeRate(retained: HwFundingSignedTx?, selected: UInt32?) -> UInt32? {
         guard let retained else { return selected }
         return UInt32(exactly: retained.feeRate.rounded(.up))
@@ -220,18 +230,18 @@ struct SendConfirmationView: View {
     }
 
     private var confirmationFeeRate: UInt32? {
-        Self.confirmationFeeRate(retained: retainedHardwareRetry?.retainedHardwareRetry?.signedTx, selected: wallet.selectedFeeRateSatsPerVByte)
+        Self.confirmationFeeRate(retained: retainedSignedTx, selected: wallet.selectedFeeRateSatsPerVByte)
     }
 
     private var confirmationSpeed: TransactionSpeed {
-        if retainedHardwareRetry != nil, let confirmationFeeRate {
+        if retainedSignedTx != nil, let confirmationFeeRate {
             return .custom(satsPerVByte: confirmationFeeRate)
         }
         return wallet.selectedSpeed
     }
 
     private var canEditFee: Bool {
-        Self.canEditConfirmationFee(retained: retainedHardwareRetry?.retainedHardwareRetry?.signedTx, isLoading: isHardwarePreparationLoading)
+        Self.canEditConfirmationFee(retained: retainedSignedTx, isLoading: isHardwarePreparationLoading)
     }
 
     private var canSwitchFundingSource: Bool {
@@ -299,10 +309,12 @@ struct SendConfirmationView: View {
         case fee
         case feePercentage
         case minimumFee
+        case retainedHardwarePayment
 
         var title: String {
             switch self {
             case .minimumFee: return t("wallet__send_dialog5_title")
+            case .retainedHardwarePayment: return t("lightning__transfer_hw__broadcast_uncertain_title")
             default: return t("common__are_you_sure")
             }
         }
@@ -314,6 +326,7 @@ struct SendConfirmationView: View {
             case .fee: return t("wallet__send_dialog4")
             case .feePercentage: return t("wallet__send_dialog3")
             case .minimumFee: return t("wallet__send_dialog5_description")
+            case .retainedHardwarePayment: return t("lightning__transfer_hw__broadcast_uncertain_description")
             }
         }
     }
@@ -401,7 +414,7 @@ struct SendConfirmationView: View {
         VStack(alignment: .leading, spacing: 0) {
             SheetHeader(
                 title: reviewTitle,
-                showBackButton: !navigationPath.isEmpty,
+                showBackButton: !navigationPath.isEmpty && !swipeLock.isLocked,
                 action: AnyView(SendContactHeaderAvatar(publicKey: preparingRequest?.counterparty))
             )
 
@@ -516,11 +529,16 @@ struct SendConfirmationView: View {
                     isSubmittingPayment: isSubmittingPayment
                 ),
                 isSubmitted: hasStartedAutomaticPayment,
-                swipeProgress: $swipeProgress
+                swipeProgress: $swipeProgress,
+                resetCount: swipeLock.idleReturns
             ) {
+                swipeLock.begin()
+                defer { swipeLock.end() }
                 try await submitPayment()
             }
         }
+        // The payment's inputs stay as swiped while the swipe runs
+        .allowsHitTesting(!swipeLock.isLocked)
     }
 
     private var confirmationPresentation: some View {
@@ -610,7 +628,14 @@ struct SendConfirmationView: View {
                 guard previous != nil, context == nil, confirmationContext != nil, preparingRequest == nil else { return }
                 Task { @MainActor in await startAutomaticPaymentIfNeeded() }
             }
+            .onAppear {
+                if screenVisit.isLeft {
+                    screenVisit = ConfirmScreenVisit()
+                }
+            }
+            .confirmSwipeLock(swipeLock, isSubmittingPayment: isSubmittingPayment, onLockChange: onLockChange)
             .onDisappear {
+                screenVisit.leave()
                 startWalletSwitch(context: nil)
                 if !isEditingSendDetails || sendContext != walletSwitchContext {
                     walletSwitchContext = nil
@@ -618,6 +643,7 @@ struct SendConfirmationView: View {
                 feeCalculationId += 1
             }
             .onChange(of: hwSend.walletId) {
+                retainedOrdinarySignedTx = nil
                 guard preparingRequest == nil else { return }
                 Task { await calculateTransactionFee(afterFundingSwitch: true) }
             }
@@ -669,6 +695,8 @@ struct SendConfirmationView: View {
         ) else { return }
         hasStartedAutomaticPayment = true
         do {
+            swipeLock.begin()
+            defer { swipeLock.end() }
             try await submitPayment(isAutomatic: true)
         } catch is CancellationError {
             navigationPath.append(.failure(SendFailureContext(
@@ -894,23 +922,15 @@ struct SendConfirmationView: View {
                 }
             }
 
-            HStack(alignment: .top, spacing: 16) {
-                SendSectionView(t("wallet__send_fee_and_speed")) {
-                    HStack(spacing: 0) {
-                        Image("bolt-hollow")
-                            .foregroundColor(.purpleAccent)
-                            .frame(width: 16, height: 16)
-                            .padding(.trailing, 4)
-                        BodySSBText("\(t("fee__instant__title")) (")
-                        MoneyText(sats: Int(totalFeeSat), size: .bodySSB, symbol: true, symbolColor: .textPrimary)
-                        BodySSBText(")")
-                    }
-                }
-
-                SendSectionView(t("wallet__send_swap_route")) {
-                    BodySSBText(Self.routeName(route))
-                        .lineLimit(2)
-                        .accessibilityIdentifier("ReviewSwapRoute")
+            SendSectionView(t("wallet__send_fee_and_speed")) {
+                HStack(spacing: 0) {
+                    Image("bolt-hollow")
+                        .foregroundColor(.purpleAccent)
+                        .frame(width: 16, height: 16)
+                        .padding(.trailing, 4)
+                    BodySSBText("\(t("fee__instant__title")) (")
+                    MoneyText(sats: Int(totalFeeSat), size: .bodySSB, symbol: true, symbolColor: .textPrimary)
+                    BodySSBText(")")
                 }
             }
 
@@ -930,10 +950,6 @@ struct SendConfirmationView: View {
                 PaymentRequestInvoiceNote(note: note)
             }
         }
-    }
-
-    private static func routeName(_ route: PaykitRouteUi) -> String {
-        route.serviceLeg?.service == SparkManager.routeService ? "Spark" : route.serviceLeg?.service ?? ""
     }
 
     func lightningView(_ invoice: LightningInvoice) -> some View {
@@ -1101,6 +1117,8 @@ struct SendConfirmationView: View {
 
     private func submitPayment(isAutomatic: Bool = false) async throws {
         guard !isSubmittingPayment else { return }
+        // Read now: returning from the PIN screen recalculates the fee, which would hide what this swipe approved.
+        let reviewedRetainedTx = retainedOrdinarySignedTx
         guard !requiresAmountReview, preparingRequest == nil, !isRequestSetupPending, walletSwitchContext == nil,
               refusedRouteSource != app.selectedWalletToPayFrom,
               isAutomatic || !prepareRequestCoinsIfNeeded() else { throw CancellationError() }
@@ -1145,6 +1163,10 @@ struct SendConfirmationView: View {
                 showManualConfirmation(reason: "onchain fee unknown")
                 return
             }
+        }
+
+        if try await showEarlierSendIfRepeat() {
+            return
         }
 
         // The fee the warnings and this approval are for; an estimate finishing later must not stand in for it.
@@ -1204,6 +1226,27 @@ struct SendConfirmationView: View {
         }
 
         if hwSend.isActive {
+            let consentedToNewSignature = warnings.contains(.retainedHardwarePayment)
+            if consentedToNewSignature, let invoice = app.scannedOnchainInvoice {
+                hwSend.consentToNewSignature(address: invoice.address, sats: wallet.sendAmountSats ?? invoice.amountSatoshis)
+            }
+            let rebroadcastTx: HwFundingSignedTx? = if let address = app.scannedOnchainInvoice?.address, let sats = wallet.sendAmountSats {
+                await hwSend.retainedRebroadcastTx(
+                    address: address, sats: sats, hasIncomingRequest: app.contactPaymentContext?.incomingPaymentRequest != nil
+                )
+            } else {
+                nil
+            }
+            if Self.mustReviewCurrentFeeBeforeSigning(
+                reviewedRetainedTx: reviewedRetainedTx, rebroadcastTx: rebroadcastTx, consentedToNewSignature: consentedToNewSignature
+            ) {
+                retainedOrdinarySignedTx = nil
+                transactionFee = 0
+                hwSend.discardPreviewFee()
+                await calculateTransactionFee()
+                // Resets the swipe, so the next one signs the fee now on screen. The consent is still held, so it does not warn again.
+                throw CancellationError()
+            }
             navigationPath.append(.hardwareSign)
         } else if let quote = app.paykitSwapRoute?.quote {
             await performSwapRoutedPayment(quote)
@@ -1212,6 +1255,17 @@ struct SendConfirmationView: View {
         } else {
             try await performPayment(isAutomatic: isAutomatic, reviewedFeeSats: reviewedFeeSats)
         }
+    }
+
+    /// A review locked to a retained fee approved only those signed bytes. Signing anything else there would use a fee the user
+    /// never saw, so the review must show the current fee first.
+    static func mustReviewCurrentFeeBeforeSigning(
+        reviewedRetainedTx: HwFundingSignedTx?,
+        rebroadcastTx: HwFundingSignedTx?,
+        consentedToNewSignature: Bool
+    ) -> Bool {
+        guard let reviewedRetainedTx else { return false }
+        return consentedToNewSignature || rebroadcastTx?.serializedTx != reviewedRetainedTx.serializedTx
     }
 
     /// A swap route pays its quote's debit from spending, though the scanned invoice is on-chain, so the amount
@@ -1278,13 +1332,56 @@ struct SendConfirmationView: View {
         return .uncertain
     }
 
+    private func showEarlierSendIfRepeat() async throws -> Bool {
+        // A contact's payment keeps its request, proof and route steps, so only a plain invoice is decided here.
+        guard app.selectedWalletToPayFrom == .lightning, app.contactPaymentContext == nil, app.paykitSwapRoute == nil,
+              app.paykitRoute?.serviceLeg == nil, let invoice = app.scannedLightningInvoice else { return false }
+        let paymentHash = invoice.paymentHash.hex
+        let swipe = swipedPayment
+        let visit = screenVisit
+        let earlierSend: Activity?
+        do {
+            earlierSend = try await CoreService.shared.activity.getActivity(id: paymentHash)
+        } catch {
+            Logger.warn("Failed to read an earlier send of '\(paymentHash)': \(error)", context: "SendConfirmationView")
+            earlierSend = nil
+        }
+        // Leaving Confirm or a changed payment while reading stops this swipe.
+        guard !visit.isLeft, swipedPayment == swipe else { throw CancellationError() }
+        do {
+            guard let earlierSentSats = try Self.earlierLightningSendSats(earlierSend, bolt11: invoice.bolt11) else { return false }
+            Logger.info("Showed the earlier send of '\(paymentHash)' for paying it again", context: "SendConfirmationView")
+            wallet.sendAmountSats = earlierSentSats
+            navigationPath.append(.success(paymentId: paymentHash))
+        } catch {
+            navigationPath.append(.failure(SendFailureContext(
+                error: error,
+                retryRoute: .confirm,
+                routingCacheResetAttempted: routingCacheResetAttempted,
+                paymentRequest: invoice.bolt11
+            )))
+        }
+        return true
+    }
+
+    static func earlierLightningSendSats(_ activity: Activity?, bolt11: String) throws -> UInt64? {
+        guard case let .lightning(earlier) = activity, earlier.txType == .sent, earlier.status == .succeeded else { return nil }
+        // A send recorded without its invoice ("No invoice", "migrated:<id>") cannot tell which invoice it paid.
+        guard earlier.invoice.lowercased().hasPrefix("ln") else { return nil }
+        guard earlier.invoice.caseInsensitiveCompare(bolt11) == .orderedSame else {
+            Logger.warn("Refused paying '\(earlier.id)', another invoice with its hash was paid", context: "SendConfirmationView")
+            throw InvoiceAlreadyPaidError()
+        }
+        return earlier.value
+    }
+
     static func sendLightningPayment<Result>(
         invoiceAmountSats: UInt64,
         reviewedAmountSats: UInt64,
         request: PaykitPaymentRequest?,
-        authorize: (PaykitPaymentRequest) async throws -> Void,
-        onAuthorizationFailure: (Error) async -> Void,
-        send: () async throws -> Result
+        authorize: @escaping (PaykitPaymentRequest) async throws -> Void,
+        onAuthorizationFailure: @escaping (Error) async -> Void,
+        send: (_ recheckBeforeSubmission: @escaping () async throws -> Void) async throws -> Result
     ) async throws -> Result {
         do {
             guard invoiceAmountSats == 0 || invoiceAmountSats == reviewedAmountSats else {
@@ -1297,7 +1394,22 @@ struct SendConfirmationView: View {
             await onAuthorizationFailure(error)
             throw error
         }
-        return try await send()
+        // The send runs this again after its last await before submission, so a contact blocked meanwhile isn't paid.
+        do {
+            return try await send {
+                guard let request else { return }
+                do {
+                    try await authorize(request)
+                } catch {
+                    throw SubmissionRecheckRefusal(error: error)
+                }
+            }
+        } catch let refusal as SubmissionRecheckRefusal {
+            // Ended as a refusal only when the refusal comes back: a retry of a send still in doubt comes back pending,
+            // and keeps its proof.
+            await onAuthorizationFailure(refusal.error)
+            throw refusal.error
+        }
     }
 
     static func sendOnchainPayment<Result>(
@@ -1310,14 +1422,21 @@ struct SendConfirmationView: View {
     ) async throws -> Result {
         try await send {
             guard let request else { return }
-            try await prepareBroadcast(request)
-            do {
-                try await authorize(request)
-            } catch {
-                try await onAuthorizationFailure(error)
-                throw error
+            // A refusal fails the started proof before the send's guard is cleared, so a kill between the two can't
+            // leave a started proof without its guard.
+            func authorizeOrRollBack() async throws {
+                do {
+                    try await authorize(request)
+                } catch {
+                    try await onAuthorizationFailure(error)
+                    throw error
+                }
             }
+            try await prepareBroadcast(request)
+            try await authorizeOrRollBack()
             await onAuthorized(request)
+            // `onAuthorized` awaits, so the request is authorized again after it, right before the broadcast.
+            try await authorizeOrRollBack()
         }
     }
 
@@ -1738,7 +1857,7 @@ struct SendConfirmationView: View {
             route,
             amountSats: amountSats,
             source: source,
-            lightningSpendableSats: source == .spending ? UInt64(max(0, wallet.maxSendLightningSats)) : 0,
+            lightningSpendableSats: PaykitRouteService.lightningSpendableSats(source: source, maxSendLightningSats: wallet.maxSendLightningSats),
             onchainSpendableSats: source == .savings ? UInt64(max(0, wallet.spendableOnchainBalanceSats)) : 0,
             request: request
         )
@@ -2022,15 +2141,21 @@ struct SendConfirmationView: View {
                     request: incomingPaymentRequest,
                     authorize: { try await paykitPaymentRequestManager.ensurePaymentAllowed($0) },
                     onAuthorizationFailure: { _ in
+                        // A refusal at the recheck before submission sent nothing, so it ends as a refusal up front does.
+                        privatePaymentListOutcome = .definitePreBroadcastFailure
+                        if let manualAllowanceAttemptId {
+                            await PaykitAllowanceExecutor.shared.manualLightningPaymentRefused(attemptId: manualAllowanceAttemptId)
+                        }
                         await PaykitPaymentProofService.shared.failLightningPayment(paymentHash: paymentHash)
                     }
-                ) {
+                ) { recheckBeforeSubmission in
                     do {
                         privatePaymentListOutcome = .uncertain
                         try await wallet.sendWithTimeout(
                             bolt11: invoice.bolt11,
                             sats: paymentSats,
                             paymentDeadline: incomingPaymentRequest?.submissionDeadline(quoteId: app.paykitPaymentTerms?.quoteId),
+                            recheckBeforeSubmission: recheckBeforeSubmission,
                             afterListening: { _ in lightningPaymentSubmitted = true },
                             onTimeout: { timedOutHash in
                                 app.addPendingPaymentHash(timedOutHash, contactPaymentContext: contactPaymentContext)
@@ -2051,6 +2176,9 @@ struct SendConfirmationView: View {
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch {
+                        if error is SubmissionRecheckRefusal {
+                            throw error
+                        }
                         if incomingPaymentRequest != nil, !lightningPaymentSubmitted {
                             let proofFailureWasDefinite = await PaykitPaymentProofService.shared.failLightningPayment(
                                 paymentHash: paymentHash,
@@ -2103,9 +2231,19 @@ struct SendConfirmationView: View {
                     authorize: { try await paykitPaymentRequestManager.ensurePaymentAllowed($0) },
                     onAuthorizationFailure: { _ in
                         guard let incomingPaymentRequest else { return }
+                        // A refusal after the manual allowance is marked sending ends it as failed before the proof
+                        // rolls back, so a kill in between can't leave it sending with nothing sent.
+                        // A failed outcome that isn't recorded keeps the proof, so the allowance settles from it later.
+                        if onchainPaymentStarted, let manualAllowanceAttemptId {
+                            guard await PaykitAllowanceExecutor.shared.finishManualPayment(attemptId: manualAllowanceAttemptId, outcome: .failed)
+                            else { throw OnchainSendAttemptError.preDispatchCleanupFailed }
+                        }
                         guard await PaykitPaymentProofService.shared.failOnchainPayment(
                             incomingPaymentRequest, paymentIdentity: originalPaymentIdentity
                         ) else { throw OnchainSendAttemptError.preDispatchCleanupFailed }
+                        // Rolled back, so the send ends as one that never started rather than as uncertain.
+                        onchainPaymentStarted = false
+                        privatePaymentListOutcome = .definitePreBroadcastFailure
                     },
                     onAuthorized: { _ in
                         onchainPaymentStarted = true
@@ -2292,11 +2430,10 @@ struct SendConfirmationView: View {
             if shouldCancelPaymentProof, let incomingPaymentRequest {
                 await PaykitPaymentProofService.shared.cancelPreparation(incomingPaymentRequest)
             }
-            Logger.error("Payment failed: \(error)")
-
             if let paymentId = createdMetadataPaymentId {
                 try? await CoreService.shared.activity.deletePreActivityMetadata(paymentId: paymentId)
             }
+            Logger.error("Payment failed: \(error)")
 
             if case let OnchainSendAttemptError.preDispatch(refused) = error, let increased = refused as? OnchainSendFeeIncreased,
                let onchainSend, let feeRate = wallet.selectedFeeRateSatsPerVByte
@@ -2471,6 +2608,15 @@ struct SendConfirmationView: View {
             wallet.sendAmountSats ?? invoice.amountSatoshis
         } else {
             0
+        }
+
+        if let address = app.scannedOnchainInvoice?.address {
+            let status = await hwSend.retainedSendStatus(
+                address: address, sats: amount, hasIncomingRequest: app.contactPaymentContext?.incomingPaymentRequest != nil
+            )
+            if status == .blocking {
+                warnings.append(.retainedHardwarePayment)
+            }
         }
 
         // Check if amount > 50% of balance
@@ -2879,6 +3025,24 @@ struct SendConfirmationView: View {
             return
         }
 
+        // A retained send needs no current fee rate, so it must stay reachable while rates cannot load.
+        if let walletId = hwSend.walletId {
+            let status = await hwSend.retainedSendStatus(
+                address: address, sats: amountSats, hasIncomingRequest: app.contactPaymentContext?.incomingPaymentRequest != nil
+            )
+            guard isCurrentSend() else { return }
+            retainedOrdinarySignedTx = status.retrySignedTx
+            if let retainedOrdinarySignedTx {
+                hwSend.seedAvailable(
+                    walletId: walletId,
+                    availableSats: hwWalletManager.fundingBalance(walletId: walletId),
+                    retainedFeeSats: retainedOrdinarySignedTx.miningFeeSats
+                )
+                apply(retainedOrdinarySignedTx.miningFeeSats)
+                return
+            }
+        }
+
         guard let feeRate = confirmationFeeRate else {
             if hwSend.isActive {
                 await hwSend.refreshAvailable(
@@ -2914,7 +3078,8 @@ struct SendConfirmationView: View {
                     manager: hwWalletManager,
                     address: address,
                     sats: amountSats,
-                    satsPerVByte: UInt64(feeRate)
+                    satsPerVByte: UInt64(feeRate),
+                    hasIncomingRequest: app.contactPaymentContext?.incomingPaymentRequest != nil
                 ) else { return }
                 apply(fee)
                 savingsFallbackWalletId = nil
@@ -3011,6 +3176,106 @@ struct SendConfirmationView: View {
             wallet.routingFeeEstimateSats = 0
         }
     }
+
+    /// What a swipe pays, compared after an async step so a swipe never goes on with a changed payment.
+    private var swipedPayment: SwipedPayment {
+        SwipedPayment(
+            walletType: app.selectedWalletToPayFrom,
+            bolt11: app.scannedLightningInvoice?.bolt11,
+            onchainAddress: app.scannedOnchainInvoice?.address,
+            // An invoice's own amount, which stays the same while the send amount is filled in from it after PIN.
+            amountSats: app.scannedLightningInvoice.map(\.amountSatoshis).flatMap { $0 > 0 ? $0 : nil } ?? wallet.sendAmountSats,
+            hasServiceLeg: app.paykitRoute?.serviceLeg != nil,
+            hasSwapRoute: app.paykitSwapRoute != nil
+        )
+    }
+}
+
+/// The payment a swipe on Confirm started on: its source, route, invoices and amount.
+struct SwipedPayment: Equatable {
+    let walletType: WalletType
+    let bolt11: String?
+    let onchainAddress: String?
+    let amountSats: UInt64?
+    let hasServiceLeg: Bool
+    let hasSwapRoute: Bool
+}
+
+/// One stay of a confirm screen on top of the send flow. Going Back, closing the sheet or opening the next screen leaves
+/// it, so a step that finishes after that does not continue, even for an equal payment.
+final class ConfirmScreenVisit {
+    private(set) var isLeft = false
+
+    func leave() {
+        isLeft = true
+    }
+}
+
+/// Holds a confirm screen while a swipe of it, or the payment it started, runs, until it moves on to the next screen or
+/// returns to Confirm: Back, swipe back, the sheet's drag and the payment's inputs wait meanwhile. Each change reports at
+/// once, not on the next redraw, since a screen covered by the PIN may not redraw.
+@MainActor
+@Observable
+final class ConfirmSwipeLock {
+    private(set) var runs = 0
+    private(set) var isVisible = false
+    private(set) var isSubmittingPayment = false
+    /// Counts the returns to Confirm with nothing running, such as Back or Try again after a failed payment, which leave
+    /// the swipe as it ended.
+    private(set) var idleReturns = 0
+    @ObservationIgnored var onLockChange: (Bool) -> Void = { _ in }
+    @ObservationIgnored private var isHolding = false
+
+    var isLocked: Bool {
+        (runs > 0 || isSubmittingPayment) && isVisible
+    }
+
+    func begin() {
+        runs += 1
+        report()
+    }
+
+    func end() {
+        runs = max(0, runs - 1)
+        report()
+    }
+
+    func setVisible(_ isVisible: Bool) {
+        self.isVisible = isVisible
+        if isVisible, runs == 0, !isSubmittingPayment {
+            idleReturns += 1
+        }
+        report()
+    }
+
+    func setSubmittingPayment(_ isSubmittingPayment: Bool) {
+        self.isSubmittingPayment = isSubmittingPayment
+        report()
+    }
+
+    private func report() {
+        guard isLocked != isHolding else { return }
+        isHolding = isLocked
+        SwipeBackState.confirmSwipeHolds += isLocked ? 1 : -1
+        onLockChange(isLocked)
+    }
+}
+
+extension View {
+    /// Tracks the screen's stay and payment for `lock`, which tells the sheet of each change.
+    func confirmSwipeLock(
+        _ lock: ConfirmSwipeLock,
+        isSubmittingPayment: Bool,
+        onLockChange: @escaping (Bool) -> Void
+    ) -> some View {
+        onAppear {
+            lock.onLockChange = onLockChange
+            lock.setSubmittingPayment(isSubmittingPayment)
+            lock.setVisible(true)
+        }
+        .onDisappear { lock.setVisible(false) }
+        .onChange(of: isSubmittingPayment) { _, isSubmitting in lock.setSubmittingPayment(isSubmitting) }
+    }
 }
 
 #Preview("Spark leg with a request note") {
@@ -3052,4 +3317,10 @@ struct SendConfirmationView: View {
     .environmentObject(TagManager())
     .environment(HwWalletManager())
     .preferredColorScheme(.dark)
+}
+
+/// A payment request refused by the recheck right before submission. It reaches the send's caller only when nothing of the
+/// payment is in doubt.
+struct SubmissionRecheckRefusal: Error {
+    let error: Error
 }

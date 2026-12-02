@@ -109,6 +109,11 @@ enum Env {
         isE2E && e2eBackend == "local"
     }
 
+    static var localSparkSettings: (configBase64: String?, chainURL: String?) {
+        guard isDebug, isLocalE2EBackend, network == .regtest else { return (nil, nil) }
+        return (infoPlistValue("SPARK_LOCAL_CONFIG_B64"), infoPlistValue("SPARK_LOCAL_CHAIN_URL"))
+    }
+
     private static var e2eLocalHost: String {
         configValue("E2E_LOCAL_HOST") ?? "127.0.0.1"
     }
@@ -170,13 +175,6 @@ enum Env {
         return .bitcoin
     }()
 
-    /// Whether LN -> onchain swaps can reach a Boltz backend. Boltz only serves a public API on
-    /// mainnet: its testnet deployment is deprecated and regtest resolves to a local backend that
-    /// no build of ours can reach. Elsewhere the transfer to savings closes a channel instead.
-    static var isSwapSupported: Bool {
-        network == .bitcoin
-    }
-
     static let ldkLogLevel = LDKNode.LogLevel.trace
 
     static let walletSyncIntervalSecs: UInt64 = 10 // TODO: play around with this
@@ -222,20 +220,40 @@ enum Env {
     }
 
     /// Esplora REST API Spark reads the chain from and broadcasts through, in place of the SDK's default
-    /// (mempool.space with blockstream as fallback on mainnet); nil keeps the default. On regtest a debug or E2E build
-    /// can point Spark at Bitkit's own chain with `SPARK_CHAIN_SERVICE_URL`, so a Savings deposit reaches it.
-    static func sparkChainServiceUrl(for network: LDKNode.Network) -> String? {
+    /// (mempool.space with blockstream as fallback on mainnet); nil keeps the default. A local E2E build uses its
+    /// pinned regtest fixture for both deposits and exits.
+    static func sparkChainServiceUrl(
+        for network: LDKNode.Network,
+        localRegtestURL: String? = localSparkSettings.chainURL,
+        configuredURL: String? = configValue("SPARK_CHAIN_SERVICE_URL")
+    ) -> String? {
         switch network {
-        case .bitcoin: "https://bitkit.to/electrs"
-        default: configValue("SPARK_CHAIN_SERVICE_URL")
+        case .bitcoin: "https://api.bitkit.to/electrs"
+        case .regtest: localRegtestURL ?? configuredURL
+        default: configuredURL
         }
     }
 
     static var electrumServerUrl: String {
         if isE2E, e2eBackend == "local" {
-            return "tcp://\(e2eLocalHost):60001"
+            return localElectrumServerUrl(host: e2eLocalHost)
         }
         return electrumServerUrl(for: network)
+    }
+
+    /// The pinned fixture's Spark REST and Savings Electrum endpoints serve the same regtest.
+    static func sharesLocalSparkChain(
+        sparkURL: String,
+        nodeElectrumURL: String?,
+        hardwareElectrumURL: String,
+        fixtureHost: String = e2eLocalHost
+    ) -> Bool {
+        let electrumURL = localElectrumServerUrl(host: fixtureHost)
+        return sparkURL == "http://\(fixtureHost):23090/api" && nodeElectrumURL == electrumURL && hardwareElectrumURL == electrumURL
+    }
+
+    private static func localElectrumServerUrl(host: String) -> String {
+        "tcp://\(host):60001"
     }
 
     /// Whether a Paykit payment may route through a Pubky Swaps provider when no balance reaches the contact's
@@ -257,6 +275,16 @@ enum Env {
 
     static var trezorBridgeUrl: String {
         configValue("TREZOR_BRIDGE_URL") ?? "http://127.0.0.1:21325"
+    }
+
+    /// Whether the Jade QEMU emulator from bitkit-docker (`jade-emulator`) replaces Bluetooth Jades.
+    static var jadeEmulatorEnabled: Bool {
+        (isDebug || isE2E) && boolConfigValue("JADE_EMULATOR")
+    }
+
+    /// The emulator's serial over TCP port, as `host:port`.
+    static var jadeEmulatorUrl: String {
+        configValue("JADE_EMULATOR_URL") ?? "127.0.0.1:30121"
     }
 
     /// Basic auth (`user:password`) for Blocktank's regtest routes, read only in Debug and E2E builds.
@@ -365,6 +393,16 @@ enum Env {
         }
     }
 
+    /// Blocktank's nodes, used when its API, which is going away, can't be reached.
+    static var blocktankFallbackNodes: [ILspNode] {
+        guard network == .bitcoin else { return [] }
+        return [
+            ("039b8b4dd1d88c2c5db374290cda397a8f5d79f312d6ea5d5bfdfc7c6ff363eae3", "34.65.111.104:9735"),
+            ("03816141f1dce7782ec32b66a300783b1d436b19777e7c686ed00115bd4b88ff4b", "34.65.191.64:9735"),
+            ("02a371038863605300d0b3fc9de0cf5ccb57728b7f8906535709a831b16e311187", "34.65.127.202:9735"),
+        ].map { ILspNode(alias: "", pubkey: $0.0, connectionStrings: [$0.1], readonly: nil) }
+    }
+
     static var blocktankBaseUrl: String {
         switch network {
         case .bitcoin: "https://api1.blocktank.to"
@@ -379,15 +417,21 @@ enum Env {
         }
     }
 
-    /// The wake gateway the app registers with for background pushes. Wakes do nothing without one. No gateway is
-    /// deployed yet, so only a debug build given `WAKE_GATEWAY_URL` in its environment or launch arguments has one.
+    /// The wake gateway the app registers with for background pushes. Wakes do nothing without one. A debug build
+    /// given `WAKE_GATEWAY_URL` in its environment or launch arguments uses that one instead. Unit tests have none.
     static var wakeGatewayUrl: String? {
         if isDebug, let override = configValue("WAKE_GATEWAY_URL") {
             return override
         }
+        return isUnitTest ? nil : wakeGatewayUrl(for: network)
+    }
+
+    /// The deployed gateway for `network`, or nil where none runs.
+    static func wakeGatewayUrl(for network: LDKNode.Network) -> String? {
         switch network {
-        case .bitcoin: return nil
-        case .testnet, .signet, .regtest: return nil
+        case .bitcoin: "https://wake.bitkit.to"
+        case .regtest: "https://wake.staging.bitkit.to"
+        case .testnet, .signet: nil
         }
     }
 
@@ -458,7 +502,7 @@ enum Env {
             }
         #endif
         switch network {
-        case .bitcoin: return "https://bitkit.to/vss_rs_auth"
+        case .bitcoin: return "https://api.bitkit.to/vss_rs_auth"
         default: return "https://bitkit.stag0.blocktank.to/vss_rs_auth"
         }
     }
@@ -470,8 +514,22 @@ enum Env {
             }
         #endif
         switch network {
-        case .bitcoin: return "https://bitkit.to/lnurl_auth/auth"
+        case .bitcoin: return "https://api.bitkit.to/lnurl_auth/auth"
         default: return "https://bitkit.stag0.blocktank.to/lnurl_auth/auth"
+        }
+    }
+
+    /// Domain the VSS LNURL-auth linking key is derived for. Mainnet keeps `bitkit.to`, where the
+    /// auth server used to live, so wallets keep their VSS identity. `nil` uses the returned LNURL's domain.
+    static var lnurlAuthKeyDomain: String? {
+        #if DEBUG || E2E_BUILD
+            if backupTestEndpoints != nil {
+                return nil
+            }
+        #endif
+        switch network {
+        case .bitcoin: return "bitkit.to"
+        default: return nil
         }
     }
 

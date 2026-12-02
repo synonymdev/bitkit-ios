@@ -30,6 +30,7 @@ struct SendAmountView: View {
     @State private var amountConversion = PaykitAmountEntryConversion()
     @State private var conversionError: String?
     @State private var showingFundingSources = false
+    @State private var retainedRetrySats: UInt64?
 
     var amountSats: UInt64 {
         amountViewModel.amountSats
@@ -111,7 +112,7 @@ struct SendAmountView: View {
         if hwSend.isActive {
             return hwSend.availableSats
         } else if app.selectedWalletToPayFrom == .lightning {
-            let maxSendLightning = UInt64(wallet.maxSendLightningSats)
+            let maxSendLightning = UInt64(max(0, wallet.maxSendLightningSats))
             return maxSendLightning >= routingFee ? maxSendLightning - routingFee : 0
         } else {
             // For onchain, show max sendable amount if calculated, otherwise fall back to total balance
@@ -133,7 +134,21 @@ struct SendAmountView: View {
         {
             return false
         }
-        return amountSats >= minAmount && amountSats <= availableAmount
+        return amountSats >= minAmount && Self.isWithinSendableLimit(
+            amountSats: amountSats,
+            availableSats: availableAmount,
+            retainedRetrySats: retainedRetrySats
+        )
+    }
+
+    static func isWithinSendableLimit(amountSats: UInt64, availableSats: UInt64, retainedRetrySats: UInt64?) -> Bool {
+        amountSats <= availableSats || amountSats == retainedRetrySats
+    }
+
+    /// Without a cap when nothing is sendable, so the pad stays usable (Continue stays disabled instead).
+    static func amountInputCap(availableSats: UInt64, retainedRetrySats: UInt64?) -> UInt64? {
+        let cap = max(availableSats, retainedRetrySats ?? 0)
+        return cap > 0 ? cap : nil
     }
 
     /// Spark's whole balance pays a withdrawal to the contact, so Lightning's limit never caps it.
@@ -366,7 +381,11 @@ struct SendAmountView: View {
                 }
             }
         }
+        .task(id: [hwSend.walletId, app.scannedOnchainInvoice?.address]) {
+            await loadRetainedRetrySats()
+        }
         .onChange(of: inputCapSats, initial: true) { updateInputCap() }
+        .onChange(of: retainedRetrySats) { updateInputCap() }
         .onChange(of: amountViewModel.maxExceededCount) { showMaxExceededToast() }
     }
 
@@ -403,8 +422,17 @@ struct SendAmountView: View {
             wallet.isMaxAmountSend = isMaxAmountSend
 
             if hwSend.isActive {
+                let hasIncomingRequest = app.contactPaymentContext?.incomingPaymentRequest != nil
+                let retainedSignedTx: HwFundingSignedTx? = if let address = app.scannedOnchainInvoice?.address {
+                    await hwSend.retainedSendStatus(address: address, sats: amountSats, hasIncomingRequest: hasIncomingRequest).retrySignedTx
+                } else {
+                    nil
+                }
                 guard let address = app.scannedOnchainInvoice?.address,
-                      let feeRate = wallet.selectedFeeRateSatsPerVByte
+                      let feeRate = SendConfirmationView.confirmationFeeRate(
+                          retained: retainedSignedTx,
+                          selected: wallet.selectedFeeRateSatsPerVByte
+                      )
                 else {
                     throw AppError(message: t("other__try_again"), debugMessage: "Missing hardware send address or fee rate")
                 }
@@ -412,7 +440,8 @@ struct SendAmountView: View {
                     manager: hwWalletManager,
                     address: address,
                     sats: amountSats,
-                    satsPerVByte: UInt64(feeRate)
+                    satsPerVByte: UInt64(feeRate),
+                    hasIncomingRequest: hasIncomingRequest
                 ) != nil else { return }
                 navigationPath.append(.confirm)
                 return
@@ -445,7 +474,7 @@ struct SendAmountView: View {
 
             // Lightning payment
             if app.selectedWalletToPayFrom == .lightning {
-                if UInt64(wallet.maxSendLightningSats) < amountSats {
+                if UInt64(max(0, wallet.maxSendLightningSats)) < amountSats {
                     app.toast(
                         type: .error,
                         title: "Insufficient Funds",
@@ -518,7 +547,7 @@ struct SendAmountView: View {
             let paykitRoute = try await PubkySwapsRouteService.quote(
                 amountSats: quotedAmountSats,
                 endpoint: route.endpoint,
-                lightningSpendableSats: UInt64(wallet.maxSendLightningSats),
+                lightningSpendableSats: UInt64(max(0, wallet.maxSendLightningSats)),
                 onchainSpendableSats: UInt64(wallet.spendableOnchainBalanceSats),
                 contacts: contactsManager.contacts.map(\.publicKey)
             )
@@ -573,7 +602,7 @@ struct SendAmountView: View {
             route,
             amountSats: amountSats,
             source: source,
-            lightningSpendableSats: source == .spending ? UInt64(max(0, wallet.maxSendLightningSats)) : 0,
+            lightningSpendableSats: PaykitRouteService.lightningSpendableSats(source: source, maxSendLightningSats: wallet.maxSendLightningSats),
             onchainSpendableSats: source == .savings ? maxSendableAmount ?? UInt64(max(0, wallet.spendableOnchainBalanceSats)) : 0,
             request: request,
             hasSwapFallback: hasSwapFallback
@@ -581,8 +610,20 @@ struct SendAmountView: View {
     }
 
     private func updateInputCap() {
-        // Don't cap when nothing is sendable, so the pad stays usable (Continue stays disabled instead).
-        amountViewModel.maxAmountOverride = inputCapSats > 0 ? inputCapSats : nil
+        amountViewModel.maxAmountOverride = Self.amountInputCap(availableSats: inputCapSats, retainedRetrySats: retainedRetrySats)
+    }
+
+    private func loadRetainedRetrySats() async {
+        guard let address = app.scannedOnchainInvoice?.address else {
+            retainedRetrySats = nil
+            return
+        }
+        let sats = await hwSend.retainedRetrySats(
+            address: address,
+            hasIncomingRequest: app.contactPaymentContext?.incomingPaymentRequest != nil
+        )
+        guard !Task.isCancelled else { return }
+        retainedRetrySats = sats
     }
 
     private var fundingSourceMenu: some View {

@@ -78,7 +78,7 @@ final class SendConfirmationViewTests: XCTestCase {
                     request: nil,
                     authorize: { _ in },
                     onAuthorizationFailure: { _ in }
-                ) { sent = true }
+                ) { _ in sent = true }
                 XCTAssertTrue(expectedSend)
             } catch {
                 XCTAssertFalse(expectedSend)
@@ -97,6 +97,68 @@ final class SendConfirmationViewTests: XCTestCase {
         XCTAssertEqual(SendConfirmationView.confirmationFeeRate(retained: nil, selected: 17), 17)
         XCTAssertTrue(SendConfirmationView.canEditConfirmationFee(retained: nil, isLoading: false))
         XCTAssertFalse(SendConfirmationView.canEditConfirmationFee(retained: nil, isLoading: true))
+    }
+
+    func testRetainedOrdinarySendLocksReviewToItsOriginalFee() {
+        let signed = HwFundingSignedTx(serializedTx: "original", miningFeeSats: 181, feeRate: 2.25, totalSpent: 42181)
+
+        XCTAssertEqual(SendConfirmationView.confirmationFeeRate(retained: signed, selected: 99), 3)
+        XCTAssertEqual(SendConfirmationView.confirmationFeeRate(retained: signed, selected: nil), 3)
+        XCTAssertFalse(SendConfirmationView.canEditConfirmationFee(retained: signed, isLoading: false))
+    }
+
+    func testConsentingFromALockedReviewShowsTheCurrentFeeBeforeSigning() {
+        let signed = HwFundingSignedTx(serializedTx: "original", miningFeeSats: 181, feeRate: 2.25, totalSpent: 42181)
+
+        XCTAssertTrue(SendConfirmationView.mustReviewCurrentFeeBeforeSigning(
+            reviewedRetainedTx: signed, rebroadcastTx: nil, consentedToNewSignature: true
+        ))
+        // The record stays until the new bytes are signed, and that must not keep the review on the old fee.
+        XCTAssertTrue(SendConfirmationView.mustReviewCurrentFeeBeforeSigning(
+            reviewedRetainedTx: signed, rebroadcastTx: signed, consentedToNewSignature: true
+        ))
+    }
+
+    func testConsentingFromAnUnlockedReviewGoesStraightToSigning() {
+        XCTAssertFalse(SendConfirmationView.mustReviewCurrentFeeBeforeSigning(
+            reviewedRetainedTx: nil, rebroadcastTx: nil, consentedToNewSignature: true
+        ))
+    }
+
+    func testLockedReviewSignsOnlyWhenItsBytesWouldBeRebroadcast() {
+        let signed = HwFundingSignedTx(serializedTx: "original", miningFeeSats: 181, feeRate: 2.25, totalSpent: 42181)
+        let other = HwFundingSignedTx(serializedTx: "other", miningFeeSats: 181, feeRate: 2.25, totalSpent: 42181)
+
+        XCTAssertFalse(SendConfirmationView.mustReviewCurrentFeeBeforeSigning(
+            reviewedRetainedTx: signed, rebroadcastTx: signed, consentedToNewSignature: false
+        ))
+        for rebroadcastTx in [nil, other] {
+            XCTAssertTrue(SendConfirmationView.mustReviewCurrentFeeBeforeSigning(
+                reviewedRetainedTx: signed, rebroadcastTx: rebroadcastTx, consentedToNewSignature: false
+            ))
+        }
+        XCTAssertFalse(SendConfirmationView.mustReviewCurrentFeeBeforeSigning(
+            reviewedRetainedTx: nil, rebroadcastTx: signed, consentedToNewSignature: false
+        ))
+    }
+
+    func testAmountScreenAcceptsOnlyTheRetainedAmountAboveTheCurrentMaximum() {
+        let available: UInt64 = 90000
+        let retained: UInt64 = 95000
+
+        XCTAssertTrue(SendAmountView.isWithinSendableLimit(amountSats: retained, availableSats: available, retainedRetrySats: retained))
+        XCTAssertTrue(SendAmountView.isWithinSendableLimit(amountSats: available, availableSats: available, retainedRetrySats: retained))
+        XCTAssertFalse(SendAmountView.isWithinSendableLimit(amountSats: retained - 1, availableSats: available, retainedRetrySats: retained))
+        XCTAssertFalse(SendAmountView.isWithinSendableLimit(amountSats: retained + 1, availableSats: available, retainedRetrySats: retained))
+        XCTAssertFalse(SendAmountView.isWithinSendableLimit(amountSats: retained, availableSats: available, retainedRetrySats: nil))
+    }
+
+    func testAmountInputCapLetsTheRetainedAmountBeTyped() {
+        XCTAssertEqual(SendAmountView.amountInputCap(availableSats: 90000, retainedRetrySats: 95000), 95000)
+        XCTAssertEqual(SendAmountView.amountInputCap(availableSats: 90000, retainedRetrySats: 42000), 90000)
+        XCTAssertEqual(SendAmountView.amountInputCap(availableSats: 90000, retainedRetrySats: nil), 90000)
+        XCTAssertEqual(SendAmountView.amountInputCap(availableSats: 0, retainedRetrySats: 95000), 95000)
+        XCTAssertNil(SendAmountView.amountInputCap(availableSats: 0, retainedRetrySats: nil))
     }
 
     func testAutomaticPaymentRequiresManualConfirmationOnlyForHardwareFunding() {
@@ -338,5 +400,65 @@ final class SendConfirmationViewTests: XCTestCase {
             routingCacheResetAttempted: false
         )
         guard case .failure = refused else { return XCTFail("A leg Spark refused before sending can be tried again") }
+    }
+
+    func testRepayingAnInvoiceShowsTheAmountItsEarlierSendPaid() throws {
+        let earlier = Self.sentLightning(invoice: "lnbcrt1amountless", value: 1000, status: .succeeded)
+        XCTAssertEqual(try SendConfirmationView.earlierLightningSendSats(earlier, bolt11: "LNBCRT1AMOUNTLESS"), 1000)
+        XCTAssertNil(try SendConfirmationView.earlierLightningSendSats(nil, bolt11: "lnbcrt1amountless"))
+    }
+
+    func testRepayingAnInvoiceWhoseEarlierSendFailedPaysNormally() throws {
+        let earlier = Self.sentLightning(invoice: "lnbcrt1failed", value: 1000, status: .failed)
+        XCTAssertNil(try SendConfirmationView.earlierLightningSendSats(earlier, bolt11: "lnbcrt1failed"))
+    }
+
+    func testAnEarlierSendRecordedWithoutItsInvoicePaysNormally() throws {
+        for placeholder in ["No invoice", "migrated:42"] {
+            let earlier = Self.sentLightning(invoice: placeholder, value: 1000, status: .succeeded)
+            XCTAssertNil(try SendConfirmationView.earlierLightningSendSats(earlier, bolt11: "lnbcrt1original"))
+        }
+    }
+
+    func testAnInvoiceSharingThePaymentHashOfAnotherPaidInvoiceIsRefusedAsPaid() {
+        let earlier = Self.sentLightning(invoice: "lnbcrt1otherpayee", value: 1000, status: .succeeded)
+        XCTAssertThrowsError(try SendConfirmationView.earlierLightningSendSats(earlier, bolt11: "lnbcrt1samehash")) {
+            XCTAssertEqual(sendFailureMessage(for: $0), t("wallet__send_quickpay__already_paid"))
+        }
+    }
+
+    private static func sentLightning(invoice: String, value: UInt64, status: PaymentState) -> Activity {
+        .lightning(
+            LightningActivity(
+                walletId: WalletScope.default,
+                id: "hash",
+                txType: .sent,
+                status: status,
+                value: value,
+                fee: 0,
+                invoice: invoice,
+                message: "",
+                timestamp: 0,
+                preimage: nil,
+                contact: nil,
+                createdAt: nil,
+                updatedAt: nil,
+                seenAt: nil
+            )
+        )
+    }
+
+    func testASwipeEndsWithItsScreenStayOrAChangedPayment() {
+        let visit = ConfirmScreenVisit()
+        XCTAssertFalse(visit.isLeft)
+        visit.leave()
+        XCTAssertTrue(visit.isLeft, "Leaving the screen ends its swipe even when the next stay shows an equal payment")
+
+        let swipe = SwipedPayment(
+            walletType: .lightning, bolt11: "lnbc1", onchainAddress: nil, amountSats: 1000, hasServiceLeg: false, hasSwapRoute: false
+        )
+        XCTAssertNotEqual(swipe, SwipedPayment(
+            walletType: .onchain, bolt11: "lnbc1", onchainAddress: nil, amountSats: 1000, hasServiceLeg: false, hasSwapRoute: false
+        ))
     }
 }

@@ -1,6 +1,7 @@
 import BitkitCore
 import Combine
 import LDKNode
+import os
 import enum Paykit.PaykitError
 import SwiftUI
 
@@ -211,6 +212,70 @@ class AppViewModel: ObservableObject {
         lockedDeepLinkRoutesInFlight > 0
     }
 
+    private var quickPaySuppressions: Set<UUID> = []
+    /// Raised each time the app locks behind the PIN.
+    private var appLockGeneration = 0
+    /// The lock generation when QuickPay was last chosen for a request.
+    private var quickPayChosenAtLockGeneration: Int?
+
+    /// Counts app locks for checks that run off the main actor, such as the one right before a payment is submitted.
+    private let appLocks = OSAllocatedUnfairLock(initialState: 0)
+
+    /// True until the app locks behind the PIN after this call, so work that outlasts a lock can drop its result.
+    func lockCheck() -> () -> Bool {
+        let lockGeneration = appLockGeneration
+        return { [weak self] in
+            self?.appLockGeneration == lockGeneration
+        }
+    }
+
+    /// Called when the app locks behind the PIN.
+    func noteAppLocked() {
+        appLockGeneration += 1
+        appLocks.withLock { $0 += 1 }
+    }
+
+    /// A check for the moment a QuickPay payment is submitted, which can come after waits that outlast a lock and runs
+    /// off the main actor: it throws once the app has locked since this call.
+    func quickPaySubmissionCheck() -> @Sendable () throws -> Void {
+        let appLocks = appLocks
+        let seen = Self.count(appLocks)
+        return {
+            if Self.count(appLocks) != seen {
+                throw SendStoppedBeforeSubmission()
+            }
+        }
+    }
+
+    private nonisolated static func count(_ locks: OSAllocatedUnfairLock<Int>) -> Int {
+        locks.withLock { $0 }
+    }
+
+    /// Called when a request is routed to QuickPay.
+    func noteQuickPayChosen() {
+        quickPayChosenAtLockGeneration = appLockGeneration
+    }
+
+    /// Whether the app locked after QuickPay was chosen. The QuickPay screen can appear only later (for example once
+    /// the node is ready), and a payment chosen before a lock must not start on its own after the unlock.
+    var didLockSinceQuickPayWasChosen: Bool {
+        quickPayChosenAtLockGeneration.map { $0 != appLockGeneration } ?? false
+    }
+
+    /// True while a payment request that must always be reviewed (for example one read over Bluetooth) routes.
+    var isQuickPaySuppressed: Bool {
+        !quickPaySuppressions.isEmpty
+    }
+
+    func suppressQuickPay(_ id: UUID) {
+        quickPaySuppressions.insert(id)
+    }
+
+    /// Releasing an id that is no longer held does nothing.
+    func releaseQuickPaySuppression(_ id: UUID) {
+        quickPaySuppressions.remove(id)
+    }
+
     /// The last routed deep link. On a cold start the same link reaches the app twice (`onOpenURL` and the scene
     /// delegate replay), and the startup gates can route the first delivery before the second arrives.
     private var lastRoutedDeepLink: (url: URL, date: Date)?
@@ -223,7 +288,7 @@ class AppViewModel: ObservableObject {
     @AppStorage("hasSeenProfileIntro") var hasSeenProfileIntro: Bool = false
     @AppStorage("hasSeenNotificationsIntro") var hasSeenNotificationsIntro: Bool = false
     @AppStorage("hasSeenQuickpayIntro") var hasSeenQuickpayIntro: Bool = false
-    @AppStorage("hasSeenMoveToSparkIntro") var hasSeenMoveToSparkIntro: Bool = false
+    @AppStorage("hasSeenNfcIntro") var hasSeenNfcIntro: Bool = false
     @AppStorage("hasSeenShopIntro") var hasSeenShopIntro: Bool = false
     @AppStorage("hasSeenTransferIntro") var hasSeenTransferIntro: Bool = false
     @AppStorage("hasSeenTransferToSpendingIntro") var hasSeenTransferToSpendingIntro: Bool = false
@@ -401,6 +466,7 @@ class AppViewModel: ObservableObject {
     private let navigationViewModel: NavigationViewModel
     private let scanPaymentOperations: ScanPaymentOperations
     private let usdtBalance: () -> UInt64?
+    private var contactPaymentPreparation: (id: UUID, isCurrent: () -> Bool)?
     @Published private var scannedDataHandlingId: UUID?
     var isHandlingScannedData: Bool {
         scannedDataHandlingId != nil
@@ -579,7 +645,7 @@ class AppViewModel: ObservableObject {
         hasSeenProfileIntro = false
         hasSeenNotificationsIntro = false
         hasSeenQuickpayIntro = false
-        hasSeenMoveToSparkIntro = false
+        hasSeenNfcIntro = false
         hasSeenShopIntro = false
         hasSeenTransferIntro = false
         hasSeenTransferToSpendingIntro = false
@@ -603,7 +669,8 @@ extension AppViewModel {
         description: String? = nil,
         autoHide: Bool = true,
         visibilityTime: Double = 4.0,
-        accessibilityIdentifier: String? = nil
+        accessibilityIdentifier: String? = nil,
+        interruptible: Bool = true
     ) {
         guard !ToastWindowManager.areToastsDisabled() else { return }
 
@@ -626,7 +693,8 @@ extension AppViewModel {
             description: description,
             autoHide: autoHide,
             visibilityTime: visibilityTime,
-            accessibilityIdentifier: accessibilityIdentifier
+            accessibilityIdentifier: accessibilityIdentifier,
+            interruptible: interruptible
         )
         ToastWindowManager.shared.showToast(toast)
     }
@@ -1236,6 +1304,18 @@ extension AppViewModel {
         }
     }
 
+    /// Handles the payment or sign-in data of a deep link. A lookup (e.g. an LNURL) that outlasts a PIN lock is
+    /// dropped, so neither its sheet nor its error shows after the unlock.
+    func handleDeepLinkData(_ uri: String, alternativeOnchainBalanceSats: UInt64 = 0) async throws {
+        let isBeforeLock = lockCheck()
+        do {
+            try await handleScannedData(uri, alternativeOnchainBalanceSats: alternativeOnchainBalanceSats, isCurrentScan: isBeforeLock)
+        } catch {
+            guard isBeforeLock() else { throw CancellationError() }
+            throw error
+        }
+    }
+
     private func ensureScannedDataHandlingOwnership(
         _ handlingId: UUID,
         claimedContactPaymentContext: ContactPaymentContext?,
@@ -1257,7 +1337,13 @@ extension AppViewModel {
             return
         }
 
-        sheetViewModel.showSheet(.btcpayConnection, data: BTCPayConnectionConfig(setup: setup))
+        showScannedRouteSheet(.btcpayConnection, data: BTCPayConnectionConfig(setup: setup))
+    }
+
+    /// Opens the setup or approval sheet a scanned route asks for. When it replaces an open sheet (the scanner or Send),
+    /// it opens after the replacement delay; a PIN lock in that delay drops it, so it does not open after the unlock.
+    private func showScannedRouteSheet(_ id: SheetID, data: Any) {
+        sheetViewModel.showSheet(id, data: data, isCurrent: lockCheck())
     }
 
     private func handleInvalidBTCPayConnection(_ uri: String) {
@@ -1383,7 +1469,7 @@ extension AppViewModel {
             return
         }
 
-        sheetViewModel.showSheet(.lnurlAuth, data: LnurlAuthConfig(lnurl: lnurl, authData: data))
+        showScannedRouteSheet(.lnurlAuth, data: LnurlAuthConfig(lnurl: lnurl, authData: data))
     }
 
     private func handlePubkyAuthApproval(_ authUrl: String) async {
@@ -1411,10 +1497,7 @@ extension AppViewModel {
                     return
                 }
                 if !hasIdentity {
-                    sheetViewModel.showSheet(
-                        .pubkyAuthApproval,
-                        data: PubkyAuthApprovalConfig(request: request)
-                    )
+                    showScannedRouteSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
                     return
                 }
             } catch {
@@ -1431,13 +1514,34 @@ extension AppViewModel {
             toast(type: .warning, title: t("pubky_auth__no_identity"), description: t("pubky_auth__no_identity_desc"))
             return
         }
-        guard PubkyProfileManager.activeSecretKeyHex() != nil else {
+        let secretKeyHex = PubkyProfileManager.activeSecretKeyHex()
+        let signerPublicKey = secretKeyHex.flatMap { try? PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: $0) }
+            ?? AdoptedPubkyReference.current?.pubky
+        presentPubkyAuthApproval(request, signerPublicKey: signerPublicKey, hasSecretKey: secretKeyHex != nil)
+    }
+
+    /// Opens the approval sheet for a sign-in, unless it names a pubky other than this wallet's or the key is out of reach.
+    func presentPubkyAuthApproval(_ request: PubkyAuthRequest, signerPublicKey: String?, hasSecretKey: Bool) {
+        if let expectedSigner = request.expectedSigner, let signerPublicKey,
+           !PubkyAuthRequest.isExpectedSigner(expectedSigner, publicKey: signerPublicKey)
+        {
+            Logger.warn("Refused pubky auth request for another pubky", context: "AppViewModel")
+            sheetViewModel.hideSheetIfActive(.scanner, reason: "Pubky auth request names another pubky")
+            toast(
+                type: .error,
+                title: t("pubky_auth__approval_failed"),
+                description: pubkyAuthOtherPubkyDescription(expectedSigner),
+                accessibilityIdentifier: "PubkyAuthOtherPubkyToast"
+            )
+            return
+        }
+        guard hasSecretKey else {
             sheetViewModel.hideSheetIfActive(.scanner, reason: "Pubky identity requires Ring")
             toast(type: .warning, title: t("pubky_auth__use_ring"), description: t("pubky_auth__use_ring_desc"))
             return
         }
 
-        sheetViewModel.showSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
+        showScannedRouteSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
     }
 
     private func handleNodeUri(_ url: String) {
@@ -1445,10 +1549,29 @@ extension AppViewModel {
         navigationViewModel.navigate(.fundManual(nodeUri: url))
     }
 
-    func claimContactPaymentContext(_ context: ContactPaymentContext) -> Bool {
+    func claimContactPaymentContext(_ context: ContactPaymentContext, isPreparationCurrent: (() -> Bool)? = nil) -> Bool {
+        if let preparation = contactPaymentPreparation, !preparation.isCurrent() {
+            discardContactPaymentPreparation(id: preparation.id)
+        }
         guard contactPaymentContext == nil, scannedDataHandlingId == nil else { return false }
         contactPaymentContext = context
+        contactPaymentPreparation = isPreparationCurrent.map { (context.id, $0) }
         return true
+    }
+
+    func finishContactPaymentPreparation(id: UUID) {
+        if contactPaymentPreparation?.id == id {
+            contactPaymentPreparation = nil
+        }
+    }
+
+    /// Reclaims a dismissed contact's scan even if its decoder has not responded to task cancellation.
+    func discardContactPaymentPreparation(id: UUID) {
+        guard contactPaymentContext?.id == id, scannedDataHandlingId == nil || scannedDataHandlingId == id else { return }
+        resetSendState()
+        if scannedDataHandlingId == id {
+            scannedDataHandlingId = nil
+        }
     }
 
     func ownsContactPaymentContext(_ context: ContactPaymentContext) -> Bool {
@@ -1457,7 +1580,18 @@ extension AppViewModel {
 
     private func releaseContactPaymentContext(_ context: ContactPaymentContext) {
         guard ownsContactPaymentContext(context) else { return }
+        finishContactPaymentPreparation(id: context.id)
         contactPaymentContext = nil
+    }
+
+    /// Drops the context and decoded payment a contact selection left behind once the user is back on the contact picker.
+    /// A scan in flight, a payment request, another send's state and a replacement context are kept.
+    @discardableResult
+    func releaseAbandonedContactSelection(contextID: UUID, ownerID: UUID?) -> Bool {
+        guard let context = contactPaymentContext, context.id == contextID, context.incomingPaymentRequest == nil,
+              scannedDataHandlingId == nil, let ownerID, sendStateOwnerID == ownerID else { return false }
+        resetSendState(ownerID: ownerID)
+        return true
     }
 
     var hasSendPaymentTarget: Bool {
@@ -1478,6 +1612,7 @@ extension AppViewModel {
         lnurlPayData = nil
         lnurlWithdrawData = nil
         if !preservingContactPaymentContext {
+            contactPaymentPreparation = nil
             contactPaymentContext = nil
             paykitOnchainPaymentResolution = nil
         }
@@ -1864,10 +1999,6 @@ extension AppViewModel {
     func handleLdkNodeEvent(_ event: Event) {
         switch event {
         case let .paymentReceived(paymentId, paymentHash, amountMsat, _):
-            // A move to Spark reports its outcome on its own screen.
-            if MoveToSparkPayments.contains(paymentHash) {
-                break
-            }
             Task {
                 if let paymentId {
                     if await CoreService.shared.activity.isActivitySeen(id: paymentId) {
