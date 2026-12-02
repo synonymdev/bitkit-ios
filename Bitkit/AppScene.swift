@@ -1571,17 +1571,38 @@ struct AppScene: View {
     }
 
     /// Observed here because `MainNavView` is not mounted behind the PIN screen and would miss a change made there.
-    /// The first status after launch is a baseline rather than a change, so it does not undo an in-app opt-out.
     private func handleNotificationAuthorizationChange(from previous: UNAuthorizationStatus?, to status: UNAuthorizationStatus?) {
-        guard let previous, let status, previous != status else { return }
-        if status == .authorized {
+        switch Self.notificationSettingChange(from: previous, to: status, isEnabled: settings.enableNotifications) {
+        case .enable:
             settings.enableNotifications = true
             pushManager.requestPermission()
-        } else {
+        case .disable:
             // Wakes unregister from the registration task, which tries again after a failure.
             settings.enableNotifications = false
             pushManager.unregister()
+        case nil:
+            break
         }
+    }
+
+    enum NotificationSettingChange: Equatable {
+        case enable
+        case disable
+    }
+
+    /// What a change of the iOS notification permission does to the in-app setting. The first status after launch is a
+    /// baseline rather than a change, so it does not undo an in-app opt-out. Only a revoke applies there: it may have been
+    /// made while Bitkit was not running, and `.denied` is never an opt-in.
+    static func notificationSettingChange(
+        from previous: UNAuthorizationStatus?,
+        to status: UNAuthorizationStatus?,
+        isEnabled: Bool
+    ) -> NotificationSettingChange? {
+        if previous == nil, status == .denied, isEnabled {
+            return .disable
+        }
+        guard let previous, let status, previous != status else { return nil }
+        return status == .authorized ? .enable : .disable
     }
 
     private var wakeRegistrationInputs: WakeRegistrationInputs {

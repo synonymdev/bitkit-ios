@@ -657,3 +657,30 @@ final class WalletLaunchPolicyTests: XCTestCase {
         XCTAssertEqual(retry(false, false, .active), PendingRestoreRetry.none)
     }
 }
+
+final class NotificationSettingChangeTests: XCTestCase {
+    private func change(
+        _ previous: UNAuthorizationStatus?,
+        _ status: UNAuthorizationStatus?,
+        _ isEnabled: Bool
+    ) -> AppScene.NotificationSettingChange? {
+        AppScene.notificationSettingChange(from: previous, to: status, isEnabled: isEnabled)
+    }
+
+    func testALaunchAppliesOnlyARevokeMadeWhileBitkitWasNotRunning() {
+        XCTAssertEqual(change(nil, .denied, true), .disable, "Revoked in iOS Settings while Bitkit was not running")
+        XCTAssertNil(change(nil, .denied, false))
+        XCTAssertNil(change(nil, .authorized, false), "An in-app opt-out survives a cold launch")
+        XCTAssertNil(change(nil, .authorized, true))
+        XCTAssertNil(change(nil, .notDetermined, true))
+        XCTAssertNil(change(nil, nil, true))
+    }
+
+    func testAPermissionChangeAfterLaunchFollowsIOS() {
+        XCTAssertEqual(change(.denied, .authorized, false), .enable)
+        XCTAssertEqual(change(.authorized, .denied, true), .disable)
+        XCTAssertEqual(change(.notDetermined, .denied, true), .disable)
+        XCTAssertNil(change(.denied, .denied, true), "A repeated status is not a change")
+        XCTAssertNil(change(.authorized, .authorized, false), "An in-app opt-out survives a foreground return")
+    }
+}
