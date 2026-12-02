@@ -170,6 +170,28 @@ final class PubkySwapsTrackerTests: XCTestCase {
         XCTAssertNil(store.holdPayment(for: "swap"))
     }
 
+    func testAWipeEndsAClaimWaitWithoutAdvancingItsSwapAgain() async throws {
+        let advance = ScriptedAdvance([.success(.awaitingLockup(confirmations: 0, required: 1))])
+        let tracker = makeTracker(advance)
+        await tracker.didCommit("swap")
+        let wait = Task { try await tracker.awaitClaim(swapId: "swap", timeout: 5) }
+        try await Task.sleep(for: .milliseconds(20))
+
+        await tracker.resetForWipe()
+
+        do {
+            _ = try await wait.value
+            XCTFail("A wipe ends the wait")
+        } catch is CancellationError {}
+        let callsAtWipe = await advance.calls
+        try await Task.sleep(for: .milliseconds(50))
+        let callsLater = await advance.calls
+        XCTAssertEqual(callsLater, callsAtWipe, "Nothing advances the wiped wallet's swap")
+        let isAdvancing = await tracker.isAdvancing("swap")
+        XCTAssertFalse(isAdvancing)
+        XCTAssertEqual(store.swapIds, [])
+    }
+
     // MARK: - Helpers
 
     private var store: UnfinishedPubkySwapsStore {

@@ -86,6 +86,8 @@ actor PubkySwapsTracker {
     private var committed: Set<String> = []
     /// Swaps whose hold payment failed this session, which nothing advances again.
     private var dropped: Set<String> = []
+    /// Counts wipes, so a claim wait started for a wiped wallet ends at its next step and its result advances nothing.
+    private var generation = 0
 
     init(
         store: UnfinishedPubkySwapsStore = UnfinishedPubkySwapsStore(),
@@ -142,8 +144,10 @@ actor PubkySwapsTracker {
         store.untrack(swapId)
     }
 
-    /// Stops the wiped wallet's swaps, so a wallet restored next starts from nothing.
+    /// Stops the wiped wallet's swaps, so a wallet restored next starts from nothing. A claim wait still running ends at
+    /// its next step, without advancing its swap in the background.
     func resetForWipe() {
+        generation += 1
         advancing.values.forEach { $0.cancel() }
         advancing.removeAll()
         claiming.removeAll()
@@ -157,17 +161,23 @@ actor PubkySwapsTracker {
     /// the background too, as the provider may still settle the hold payment.
     func awaitClaim(swapId: String, timeout: TimeInterval) async throws -> String {
         guard !dropped.contains(swapId) else { throw PubkySwapClaimError.holdFailed }
+        let started = generation
         claiming.insert(swapId)
         defer { claiming.remove(swapId) }
         do {
-            let txid = try await pollClaim(swapId: swapId, interval: claimPollInterval, timeout: timeout, untilConfirmed: false)
+            let txid = try await pollClaim(
+                swapId: swapId, generation: started, interval: claimPollInterval, timeout: timeout, untilConfirmed: false
+            )
             advanceInBackground(swapId)
             return txid
         } catch let PubkySwapClaimError.timedOut(lastFailure) {
             advanceInBackground(swapId)
             throw PubkySwapClaimError.timedOut(lastFailure)
         } catch is CancellationError {
-            advanceInBackground(swapId)
+            // A swap of a wallet wiped since the wait began is no one's to advance.
+            if generation == started {
+                advanceInBackground(swapId)
+            }
             throw CancellationError()
         } catch {
             store.untrack(swapId)
@@ -177,12 +187,15 @@ actor PubkySwapsTracker {
 
     private func advanceInBackground(_ swapId: String) {
         guard advancing[swapId] == nil, !dropped.contains(swapId) else { return }
-        advancing[swapId] = Task { await self.awaitConfirmation(swapId) }
+        let started = generation
+        advancing[swapId] = Task { await self.awaitConfirmation(swapId, generation: started) }
     }
 
-    private func awaitConfirmation(_ swapId: String) async {
+    private func awaitConfirmation(_ swapId: String, generation started: Int) async {
         do {
-            let txid = try await pollClaim(swapId: swapId, interval: confirmationPollInterval, timeout: nil, untilConfirmed: true)
+            let txid = try await pollClaim(
+                swapId: swapId, generation: started, interval: confirmationPollInterval, timeout: nil, untilConfirmed: true
+            )
             Logger.info("Confirmed Pubky Swaps claim \(txid) for \(swapId)", context: "PubkySwapsRoute")
         } catch is CancellationError {
             return
@@ -198,30 +211,50 @@ actor PubkySwapsTracker {
         store.untrack(swapId)
     }
 
-    private func pollClaim(swapId: String, interval: Duration, timeout: TimeInterval?, untilConfirmed: Bool) async throws -> String {
+    /// Ends work started for a wallet wiped since, as a wipe can land while it awaits.
+    private func checkNotWiped(since started: Int) throws {
+        guard generation == started else { throw CancellationError() }
+    }
+
+    private func pollClaim(
+        swapId: String,
+        generation started: Int,
+        interval: Duration,
+        timeout: TimeInterval?,
+        untilConfirmed: Bool
+    ) async throws -> String {
         let deadline = timeout.map { Date().addingTimeInterval($0) }
         var lastFailure: Error = AppError(message: "Swap \(swapId) not claimed yet", debugMessage: nil)
         while true {
             try Task.checkCancellation()
+            try checkNotWiped(since: started)
             // A swap whose hold failed, also while the app was closed or over Spark, is never funded.
             if dropped.contains(swapId) {
                 throw PubkySwapClaimError.holdFailed
             }
-            if untilConfirmed, let hold = store.holdPayment(for: swapId), await isHoldPaymentFailed(hold) {
-                throw PubkySwapClaimError.holdFailed
+            if untilConfirmed, let hold = store.holdPayment(for: swapId) {
+                let holdFailed = await isHoldPaymentFailed(hold)
+                try checkNotWiped(since: started)
+                if holdFailed {
+                    throw PubkySwapClaimError.holdFailed
+                }
             }
-            let state: PubkySwapRouteState?
+            var state: PubkySwapRouteState?
+            var advanceFailure: Error?
             do {
                 state = try await advance(swapId)
             } catch {
+                advanceFailure = error
+            }
+            try checkNotWiped(since: started)
+            if let advanceFailure {
                 // A swap bitkit-core has no record of, as one carried over by a backup, never advances.
-                if PubkySwapsRouteService.isUnknownSwap(error) {
-                    throw error
+                if PubkySwapsRouteService.isUnknownSwap(advanceFailure) {
+                    throw advanceFailure
                 }
                 // A failed advance, such as a transient Electrum error, is retried: the swap is already funded.
-                Logger.warn("Failed to advance Pubky Swaps route \(swapId): \(error)", context: "PubkySwapsRoute")
-                lastFailure = error
-                state = nil
+                Logger.warn("Failed to advance Pubky Swaps route \(swapId): \(advanceFailure)", context: "PubkySwapsRoute")
+                lastFailure = advanceFailure
             }
             switch state {
             case let .claimed(txid)?:
