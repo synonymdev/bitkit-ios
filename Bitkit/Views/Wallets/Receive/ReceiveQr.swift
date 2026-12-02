@@ -25,7 +25,8 @@ struct ReceiveQr: View {
     @State private var hardwareAddressLoadFailed = false
     @State private var isLoadingHardwareAddress = false
     @State private var isVerifyingHardwareAddress = false
-    @State private var isPassphraseRequired = false
+    @State private var passphraseRequest: HardwareVerificationRequest?
+    @State private var isPassphraseSheetVisible = false
     @State private var isVerifyingPassphrase = false
     @State private var verifyTask: Task<Void, Never>?
     @State private var passphraseTask: Task<Void, Never>?
@@ -128,10 +129,28 @@ struct ReceiveQr: View {
         wallet.canCreateReceiveLightningInvoice || wallet.hasCoherentReceiveInvoice
     }
 
+    private struct HardwareVerificationRequest: Equatable {
+        let walletId: String
+        let address: HwReceiveAddress
+    }
+
+    private var currentHardwareVerification: HardwareVerificationRequest? {
+        guard selectedTab == .hardware, let walletId = selectedHardwareWalletId, let address = displayedHardwareAddress else {
+            return nil
+        }
+        return HardwareVerificationRequest(walletId: walletId, address: address)
+    }
+
+    private var isPassphrasePromptCoveringPager: Bool {
+        passphraseRequest != nil || isPassphraseSheetVisible
+    }
+
     private var selectedTabBinding: Binding<ReceiveTab> {
         Binding(
             get: { selectedTab },
             set: { newTab in
+                // Keep the address being verified selected through keyboard presentation and dismissal.
+                guard !isPassphrasePromptCoveringPager else { return }
                 selectedTab = newTab
                 hasUserSelectedTab = true
                 hasAppliedDefaultTab = true
@@ -288,12 +307,13 @@ struct ReceiveQr: View {
             isShown = false
             nearbyAdvertiser.stop()
         }
-        .sheet(isPresented: passphrasePromptBinding) {
+        .sheet(isPresented: passphrasePromptBinding, onDismiss: { isPassphraseSheetVisible = false }) {
             HwPassphrasePromptSheet(
                 isVerifying: isVerifyingPassphrase,
                 onSubmit: reconnectWithPassphrase,
                 onCancel: dismissPassphrase
             )
+            .onAppear { isPassphraseSheetVisible = true }
         }
         .task(id: selectedHardwareWalletId) {
             if selectedTab == .hardware {
@@ -303,7 +323,7 @@ struct ReceiveQr: View {
         .onChange(of: selectedHardwareWalletId) {
             abandonHardwareVerification()
         }
-        .onChange(of: displayedHardwareAddress?.address) { previousAddress, _ in
+        .onChange(of: displayedHardwareAddress) { previousAddress, _ in
             guard previousAddress != nil else { return }
             abandonHardwareVerification()
         }
@@ -342,6 +362,7 @@ struct ReceiveQr: View {
             verifyTask = nil
             passphraseTask?.cancel()
             passphraseTask = nil
+            passphraseRequest = nil
             engagedSession.release(through: hwWalletManager)
         }
     }
@@ -507,7 +528,7 @@ struct ReceiveQr: View {
     /// Whether a pushed route (Edit), the passphrase prompt or the hardware pairing sheet covers the QR page. A
     /// presented sheet or a pop by swipe does not trigger `onAppear` or `onDisappear` when it changes.
     private var isQrCovered: Bool {
-        !navigationPath.isEmpty || isPassphraseRequired || trezorManager.showPairingCode
+        !navigationPath.isEmpty || isPassphrasePromptCoveringPager || trezorManager.showPairingCode
     }
 
     private func updateNearbyAdvertising() {
@@ -680,9 +701,9 @@ struct ReceiveQr: View {
 
     private var passphrasePromptBinding: Binding<Bool> {
         Binding(
-            get: { isPassphraseRequired },
+            get: { passphraseRequest != nil },
             set: {
-                if !$0 {
+                if !$0, passphraseRequest != nil {
                     dismissPassphrase()
                 }
             }
@@ -713,37 +734,37 @@ struct ReceiveQr: View {
     }
 
     @MainActor
-    private func verifyHardwareAddress() async {
-        guard !isVerifyingHardwareAddress,
-              let walletId = selectedHardwareWalletId,
-              let hardwareAddress = displayedHardwareAddress
-        else { return }
+    private func verifyHardwareAddress(_ request: HardwareVerificationRequest) async {
+        guard !isVerifyingHardwareAddress, !Task.isCancelled, currentHardwareVerification == request else { return }
 
         isVerifyingHardwareAddress = true
         defer { isVerifyingHardwareAddress = false }
         do {
-            try await engagedSession.perform(walletId: walletId) {
-                try await hwWalletManager.verifyReceiveAddress(walletId: walletId, receiveAddress: hardwareAddress)
+            try await engagedSession.perform(walletId: request.walletId) {
+                try await hwWalletManager.verifyReceiveAddress(walletId: request.walletId, receiveAddress: request.address)
             }
         } catch is CancellationError {
             return
-        } catch HwPassphraseError.required {
-            isPassphraseRequired = true
         } catch {
-            showHardwareVerifyError(error)
+            guard !Task.isCancelled, currentHardwareVerification == request else { return }
+            if case HwPassphraseError.required = error {
+                passphraseRequest = request
+            } else {
+                showHardwareVerifyError(error)
+            }
         }
     }
 
     private func startHardwareAddressVerification() {
-        guard verifyTask == nil else { return }
+        guard verifyTask == nil, let request = currentHardwareVerification else { return }
         verifyTask = Task { @MainActor in
             defer { verifyTask = nil }
-            await verifyHardwareAddress()
+            await verifyHardwareAddress(request)
         }
     }
 
     private func reconnectWithPassphrase(_ passphrase: String) {
-        guard passphraseTask == nil, let walletId = selectedHardwareWalletId else { return }
+        guard passphraseTask == nil, let request = passphraseRequest, currentHardwareVerification == request else { return }
         isVerifyingPassphrase = true
         passphraseTask = Task { @MainActor in
             defer {
@@ -751,25 +772,29 @@ struct ReceiveQr: View {
                 passphraseTask = nil
             }
             do {
-                try await engagedSession.perform(walletId: walletId) {
-                    try await hwWalletManager.reconnectWithPassphrase(walletId: walletId, passphrase: passphrase)
-                    guard isPassphraseRequired else { throw CancellationError() }
-                    isPassphraseRequired = false
-                    await verifyHardwareAddress()
+                try await engagedSession.perform(walletId: request.walletId) {
+                    try await hwWalletManager.reconnectWithPassphrase(walletId: request.walletId, passphrase: passphrase)
+                    try Task.checkCancellation()
+                    guard passphraseRequest == request, currentHardwareVerification == request else { return }
+                    passphraseRequest = nil
+                    await verifyHardwareAddress(request)
                 }
             } catch is CancellationError {
                 return
-            } catch HwPassphraseError.mismatch {
-                app.toast(HwTransferError.passphraseMismatch)
             } catch {
-                showHardwareVerifyError(error)
+                guard !Task.isCancelled, passphraseRequest == request, currentHardwareVerification == request else { return }
+                if case HwPassphraseError.mismatch = error {
+                    app.toast(HwTransferError.passphraseMismatch)
+                } else {
+                    showHardwareVerifyError(error)
+                }
             }
         }
     }
 
     private func dismissPassphrase() {
         passphraseTask?.cancel()
-        isPassphraseRequired = false
+        passphraseRequest = nil
         isVerifyingPassphrase = false
         engagedSession.release(through: hwWalletManager)
     }
@@ -781,7 +806,7 @@ struct ReceiveQr: View {
         verifyTask?.cancel()
         verifyTask = nil
         passphraseTask?.cancel()
-        if isPassphraseRequired {
+        if passphraseRequest != nil {
             dismissPassphrase()
         }
     }

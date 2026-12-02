@@ -598,12 +598,7 @@ class AppViewModel: ObservableObject {
                 accessibilityIdentifier: "InvalidAddressToast"
             )
         case .onchainOnly:
-            toast(
-                type: .error,
-                title: t("hardware__send_onchain_only_title"),
-                description: t("hardware__send_onchain_only_text"),
-                accessibilityIdentifier: "HardwareOnchainOnlyToast"
-            )
+            showHardwareOnchainOnlyToast()
         case .insufficientSavings:
             toast(
                 type: .error,
@@ -663,6 +658,15 @@ class AppViewModel: ObservableObject {
 // MARK: Toast notifications
 
 extension AppViewModel {
+    func showHardwareOnchainOnlyToast() {
+        toast(
+            type: .error,
+            title: t("hardware__send_onchain_only_title"),
+            description: t("hardware__send_onchain_only_text"),
+            accessibilityIdentifier: "HardwareOnchainOnlyToast"
+        )
+    }
+
     func toast(
         type: Toast.ToastType,
         title: String,
@@ -1069,8 +1073,19 @@ extension AppViewModel {
         }
         let paymentState = scanPaymentOperations.state()
 
-        if scope == .onchainPayments {
-            guard ShopPaymentRequest.isOnchainPayment(data) else { throw ScanHandlingError.unsupportedRequest }
+        if scope == .onchainPayments, !ShopPaymentRequest.isOnchainPayment(data) {
+            switch data {
+            case let .lightning(invoice) where !invoice.isExpired:
+                let network = NetworkValidationHelper.convertNetworkType(invoice.networkType)
+                guard !NetworkValidationHelper.isNetworkMismatch(addressNetwork: network, currentNetwork: Env.network) else {
+                    throw ScanHandlingError.unsupportedRequest
+                }
+                throw ScanHandlingError.onchainAddressRequired
+            case .lnurlPay:
+                throw ScanHandlingError.onchainAddressRequired
+            default:
+                throw ScanHandlingError.unsupportedRequest
+            }
         }
 
         switch data {

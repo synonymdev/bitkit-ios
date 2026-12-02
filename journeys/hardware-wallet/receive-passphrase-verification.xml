@@ -1,0 +1,18 @@
+<journey name="trezor receive keeps the hidden wallet while the keyboard opens">
+  <description>
+    Use an onboarded simulator wallet with USDT enabled and the passphrase-protected Trezor
+    Bridge emulator. Pair the standard wallet and a hidden wallet using passphrase-pairing.xml,
+    then relaunch Bitkit so the hidden session is no longer active. Keep the emulator unlocked.
+    Stop at address verification without sending funds.
+  </description>
+  <actions>
+    <action>Open the hidden wallet tile (id "ActivityHardware"), tap Receive, and verify the Trezor tab (id "Tab-trezor") is selected</action>
+    <action>Tap Show Details (id "ShowDetails") and record the displayed Bitcoin address</action>
+    <action>Tap Verify on device (id "HardwareVerifyAddress"), wait for the keyboard, and verify the passphrase prompt (id "HwTransferPassphraseSheet") stays open and Continue is disabled with the field empty</action>
+    <action>Tap Cancel (id "HwTransferPassphraseCancel") and verify the Trezor tab is selected, the details still show the same address, and Verify on device is enabled again</action>
+    <action>Tap Verify on device again, enter the emulator's hidden-wallet passphrase, and tap Continue (id "HwTransferPassphraseContinue")</action>
+    <action>On the emulator, verify the displayed address matches the recorded Bitcoin address and confirm it</action>
+    <action>Verify the prompt closes, the Trezor tab still shows the recorded address, and the verify button finishes loading</action>
+    <action>Swipe right across the Receive page and verify USDT is selected, then tap the Trezor tab and verify the hardware Bitcoin QR is shown again</action>
+  </actions>
+</journey>

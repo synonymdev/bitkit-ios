@@ -36,6 +36,7 @@ enum ShopPaymentRequest {
 }
 
 enum ScanHandlingError: LocalizedError {
+    case onchainAddressRequired
     case pubkyAuthRequest
     case unsupportedRequest
 
