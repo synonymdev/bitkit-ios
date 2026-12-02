@@ -1,29 +1,6 @@
 import BitkitCore
 import SwiftUI
 
-struct CopyableText: View {
-    let text: String
-    @State private var isPressed = false
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: text.count > 20 ? 10 : 12, design: .monospaced))
-            .lineLimit(1)
-            .scaleEffect(isPressed ? 0.95 : 1.0)
-            .animation(.spring(response: 0.3, dampingFraction: 0.6), value: isPressed)
-            .onTapGesture {
-                UIPasteboard.general.string = text
-                Haptics.play(.copiedToClipboard)
-                withAnimation {
-                    isPressed = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                        isPressed = false
-                    }
-                }
-            }
-    }
-}
-
 struct OrderRow: View {
     let order: IBtOrder
 
