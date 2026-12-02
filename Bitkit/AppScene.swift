@@ -1193,10 +1193,6 @@ struct AppScene: View {
             guard !wipeCoordinator.isGateUp else { return }
             try await activity.syncLdkNodePayments()
 
-            if PubkySwapsRouteService.isEnabled {
-                await PubkySwapsRouteService.resumeUnfinishedSwaps()
-            }
-
             // Schedule full backup after wallet create/restore to prevent epoch dates in backup status
             await BackupService.shared.scheduleFullBackup()
         } catch {
