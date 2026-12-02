@@ -1688,6 +1688,12 @@ struct SendConfirmationView: View {
         return true
     }
 
+    /// Whether a hold payment whose send threw may still go out: only a refusal before submission, such as Spark's, proves
+    /// nothing left the wallet.
+    static func holdPaymentMayHaveLeft(_ error: Error) -> Bool {
+        !PaykitPaymentProofService.submissionSentNothing(error)
+    }
+
     /// Only a swap bitkit-core failed ends a sent hold payment for sure; any other claim error leaves it open.
     static func isDefiniteSwapFailure(_ error: Error) -> Bool {
         guard case PubkySwapClaimError.failed = error else { return false }
@@ -1727,7 +1733,13 @@ struct SendConfirmationView: View {
             // Recorded before the payment goes out, so a hold failing at any point stops the swap.
             await PubkySwapsRouteService.watchHold(swapId: payment.swapId, paymentHash: paymentHash, invoice: payment.invoice)
             // The hold invoice settles only after the claim reveals the preimage, so its payment stays pending until then.
-            _ = try await LightningService.shared.send(bolt11: payment.invoice)
+            do {
+                _ = try await LightningService.shared.send(bolt11: payment.invoice)
+            } catch let error where Self.holdPaymentMayHaveLeft(error) {
+                // Spark settles a send that failed once submitted at a later sync, so the swap is driven as paid: its hold
+                // payment failing stops it, and pending has no way back to a fresh quote that could pay the contact twice.
+                Logger.warn("Hold payment of Pubky Swaps route \(payment.swapId) may still go out: \(error)", context: "SendConfirmation")
+            }
             unpaidSwapId = nil
             // The hold payment's tags stay with it from here.
             createdMetadataPaymentId = nil

@@ -378,6 +378,17 @@ final class SendConfirmationViewTests: XCTestCase {
         XCTAssertFalse(SendConfirmationView.isDefiniteSwapFailure(electrumError))
     }
 
+    func testOnlyARefusalBeforeSubmissionStopsASwapHoldPayment() {
+        struct Lost: Error {}
+        XCTAssertFalse(SendConfirmationView.holdPaymentMayHaveLeft(Bitkit.ChannelFreeRailSendRefused(reason: "refused")))
+        XCTAssertFalse(SendConfirmationView.holdPaymentMayHaveLeft(AppError(serviceError: .nodeNotStarted)))
+        XCTAssertTrue(SendConfirmationView.holdPaymentMayHaveLeft(Lost()), "Spark may have submitted it before the call failed")
+        XCTAssertTrue(
+            SendConfirmationView.holdPaymentMayHaveLeft(NodeError.DuplicatePayment(message: "pending")),
+            "An earlier attempt of the hold invoice is still in flight"
+        )
+    }
+
     func testASparkLegThatMayHaveSentStaysPendingInsteadOfOfferingTryAgain() {
         struct Refused: Error {}
         struct Lost: Error {}
