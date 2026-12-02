@@ -47,6 +47,27 @@ final class PubkySwapsTrackerTests: XCTestCase {
         XCTAssertEqual(calls, 2)
     }
 
+    func testAnAdvanceThatKeepsFailingBacksOff() async throws {
+        let advance = ScriptedAdvance([.failure(PubkySwapError.Transport(errorDetails: "unreachable electrum"))])
+        let tracker = makeTracker(advance)
+        store.track(["swap"])
+
+        await tracker.resume()
+        try await Task.sleep(for: .seconds(1))
+
+        let calls = await advance.calls
+        await tracker.resetForWipe()
+        // 1 s at a 5 ms interval: a loop that never backs off advances ~100+ times.
+        XCTAssertLessThanOrEqual(calls, 20, "advance called \(calls) times in 1 s while every call failed: no backoff")
+    }
+
+    func testOnlyTheBackgroundLoopBacksOffAndAtMost64Intervals() {
+        XCTAssertEqual(PubkySwapsTracker.backoff(afterFailures: 0, untilConfirmed: true), 1)
+        XCTAssertEqual(PubkySwapsTracker.backoff(afterFailures: 3, untilConfirmed: true), 8)
+        XCTAssertEqual(PubkySwapsTracker.backoff(afterFailures: 40, untilConfirmed: true), 64)
+        XCTAssertEqual(PubkySwapsTracker.backoff(afterFailures: 3, untilConfirmed: false), 1)
+    }
+
     func testResumeForgetsAFailedSwapOrOneBitkitCoreDoesNotKnow() async throws {
         let outcomes: [Result<PubkySwapRouteState, Error>] = [
             .success(.failed(reason: "refunded")),

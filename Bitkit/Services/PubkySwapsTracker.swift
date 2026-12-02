@@ -225,6 +225,7 @@ actor PubkySwapsTracker {
     ) async throws -> String {
         let deadline = timeout.map { Date().addingTimeInterval($0) }
         var lastFailure: Error = AppError(message: "Swap \(swapId) not claimed yet", debugMessage: nil)
+        var consecutiveFailures = 0
         while true {
             try Task.checkCancellation()
             try checkNotWiped(since: started)
@@ -255,6 +256,9 @@ actor PubkySwapsTracker {
                 // A failed advance, such as a transient Electrum error, is retried: the swap is already funded.
                 Logger.warn("Failed to advance Pubky Swaps route \(swapId): \(advanceFailure)", context: "PubkySwapsRoute")
                 lastFailure = advanceFailure
+                consecutiveFailures += 1
+            } else {
+                consecutiveFailures = 0
             }
             switch state {
             case let .claimed(txid)?:
@@ -272,7 +276,13 @@ actor PubkySwapsTracker {
             if let deadline, Date() >= deadline {
                 throw PubkySwapClaimError.timedOut(lastFailure)
             }
-            try await Task.sleep(for: interval)
+            try await Task.sleep(for: interval * Self.backoff(afterFailures: consecutiveFailures, untilConfirmed: untilConfirmed))
         }
+    }
+
+    /// The background loop waits twice as long after each advance that failed in a row, as against an Electrum server
+    /// that stays unreachable, up to 64 intervals (32 minutes at 30 seconds). A claim wait keeps its interval.
+    static func backoff(afterFailures failures: Int, untilConfirmed: Bool) -> Int {
+        untilConfirmed ? 1 << min(failures, 6) : 1
     }
 }
