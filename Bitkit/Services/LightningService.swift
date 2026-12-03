@@ -1066,19 +1066,26 @@ class LightningService: NodeLifecycleService {
         static let watchOnlyAccountsLoadRetryDelay: Duration = .seconds(15)
 
         /// Loads the Paykit Server accounts into `node`, which is built without them so its start does not grow with their
-        /// number, then syncs the wallet so their funds and activity show. Background time keeps the load going when the app
-        /// closes right after start. A transient failure is retried while `node` runs; an xpub the node rejects is not.
+        /// number, unloads the ones the store dropped, then syncs the wallet so their funds and activity show. Each attempt
+        /// holds background time, which keeps the load going when the app closes right after start. A transient failure is
+        /// retried while `node` runs; an xpub the node rejects is not.
         private func loadWatchOnlyAccountsInBackground(into node: Node) {
-            let records = (try? WatchOnlyAccountStore.enabledAccounts(for: currentWalletIndex)) ?? []
-            guard let configs = try? Self.watchOnlyAccountConfigs(records: records), !configs.isEmpty else { return }
+            let walletIndex = currentWalletIndex
+            guard let snapshot = try? WatchOnlyAccountStore.reconciliationSnapshot(),
+                  snapshot.managedAccounts.contains(where: { $0.walletIndex == walletIndex })
+            else { return }
+            let walletRecords = snapshot.accounts.filter { $0.walletIndex == walletIndex }
+            let hasAccountsToLoad = !((try? Self.watchOnlyAccountConfigs(records: walletRecords)) ?? []).isEmpty
             Task.detached { [weak self] in
-                await BackgroundTime.during("load Paykit Server accounts") {
-                    await Self.loadWatchOnlyAccounts(
-                        isCurrent: { [weak self] in self?.node === node },
-                        reconcile: { [weak self] in try await self?.reconcileWatchOnlyAccounts() },
-                        sync: { [weak self] in try await self?.sync() }
-                    )
-                }
+                await Self.loadWatchOnlyAccounts(
+                    isCurrent: { [weak self] in self?.node === node },
+                    reconcile: { [weak self] in try await self?.reconcileWatchOnlyAccounts() },
+                    sync: {
+                        [weak self] in if hasAccountsToLoad {
+                            try await self?.sync()
+                        }
+                    }
+                )
             }
         }
 
@@ -1089,20 +1096,30 @@ class LightningService: NodeLifecycleService {
             retryDelay: Duration = watchOnlyAccountsLoadRetryDelay
         ) async {
             while isCurrent() {
-                do {
-                    try await reconcile()
-                    Logger.info("Loaded Paykit Server accounts")
+                let isDone = await BackgroundTime.during("load Paykit Server accounts") { () async -> Bool in
+                    do {
+                        try await reconcile()
+                        Logger.info("Loaded Paykit Server accounts")
+                    } catch {
+                        guard isRejectedPaykitServerAccount(error) else {
+                            Logger.warn("Failed to load Paykit Server accounts, retrying: \(error)")
+                            return false
+                        }
+                        Logger.warn("Skipped Paykit Server accounts the node rejects: \(error)")
+                    }
+                    // The node may have been stopped or replaced while the accounts loaded.
+                    guard isCurrent() else { return true }
                     do {
                         try await sync()
                     } catch {
-                        Logger.warn("Wallet sync after loading Paykit Server accounts failed: \(error)")
+                        Logger.warn("Failed to sync wallet after loading Paykit Server accounts: \(error)")
                     }
-                    return
-                } catch {
-                    guard !isRejectedPaykitServerAccount(error) else { return }
-                    Logger.warn("Failed to load Paykit Server accounts, retrying: \(error)")
-                    try? await Task.sleep(for: retryDelay)
+                    return true
                 }
+                if isDone {
+                    return
+                }
+                try? await Task.sleep(for: retryDelay)
             }
         }
 
@@ -1128,7 +1145,9 @@ class LightningService: NodeLifecycleService {
 
             let managedKeys = Set(managedWalletRecords.map { "\($0.addressType):\($0.accountIndex)" })
             let desiredKeys = Set(desiredConfigs.map { "\($0.addressType.stringValue):\($0.accountIndex)" })
+            // The node may be stopped or replaced between hops; nothing more loads into it then.
             try await ServiceQueue.background(.ldk) {
+                guard self.node === node else { return }
                 for trackedAccount in node.listOnchainWalletAccounts() {
                     let key = "\(trackedAccount.addressType.stringValue):\(trackedAccount.accountIndex)"
                     if managedKeys.contains(key), !desiredKeys.contains(key) {
@@ -1145,8 +1164,10 @@ class LightningService: NodeLifecycleService {
             // of a rejected xpub so the caller retries it.
             var failures: [Error] = []
             for config in desiredConfigs {
+                guard self.node === node else { return }
                 do {
                     try await ServiceQueue.background(.ldk) {
+                        guard self.node === node else { return }
                         let isTracked = node.listOnchainWalletAccounts().contains {
                             $0.addressType == config.addressType && $0.accountIndex == config.accountIndex
                         }

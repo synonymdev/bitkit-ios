@@ -28,8 +28,9 @@ final class LightningServiceConfigTests: XCTestCase {
         XCTAssertEqual(syncs, 1)
     }
 
-    func testAccountLoadDoesNotRetryAnAccountTheNodeRejects() async {
+    func testAccountLoadSyncsWithoutRetryWhenTheNodeRejectsAnAccount() async {
         var attempts = 0
+        var syncs = 0
 
         await LightningService.loadWatchOnlyAccounts(
             isCurrent: { true },
@@ -37,11 +38,12 @@ final class LightningServiceConfigTests: XCTestCase {
                 attempts += 1
                 throw AppError(error: NodeError.InvalidSeedBytes(message: "xpub mismatch"))
             },
-            sync: { XCTFail("Expected no sync") },
+            sync: { syncs += 1 },
             retryDelay: .zero
         )
 
         XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(syncs, 1)
     }
 
     func testAccountLoadStopsOnceTheNodeIsReplaced() async {
