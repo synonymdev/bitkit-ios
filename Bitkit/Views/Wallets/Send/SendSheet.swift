@@ -454,7 +454,8 @@ struct SendSheet: View {
             return false
         }
         let route = flow.navigationPath.last ?? currentRoot
-        if Self.isRecipientStep(route) {
+        // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
+        if Self.isRecipientStep(route) || Self.isPastReview(route) {
             return false
         }
 
