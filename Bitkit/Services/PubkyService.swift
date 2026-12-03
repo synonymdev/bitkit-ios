@@ -237,9 +237,7 @@ enum PubkyService {
                 let payload = try claim.unsignedPayload(account: account, usdtEndpoint: approvedEndpoint())
                 // The server can hold the claim as soon as it is sent, so the account is tracked before delivery and
                 // stays tracked whatever the outcome.
-                if !account.isTrackingEnabled {
-                    try await accountManager.setTrackingEnabled(id: account.id, enabled: true)
-                }
+                try await accountManager.trackReusedAccount(id: account.id)
                 try await companionApproval(authUrl, request.clientID, claim, payload, secretKeyHex)
                 return
             }

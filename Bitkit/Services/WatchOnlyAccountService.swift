@@ -642,6 +642,43 @@ final class WatchOnlyAccountManager {
         }
     }
 
+    /// Tracks a reused account before its claim is sent, failing when it is no longer active on this wallet.
+    /// The store can say tracked while the node lost the account, so the node is always asked to track it.
+    func trackReusedAccount(id: UUID) async throws {
+        let walletIndex = node.currentWalletIndex
+        try await lifecycleCoordinator.withLock {
+            guard let index = accounts.firstIndex(where: {
+                $0.id == id && $0.walletIndex == walletIndex && $0.setupState == .active
+            }) else {
+                throw WatchOnlyAccountError.authorizationAccountMissing
+            }
+            let record = accounts[index]
+            guard let addressType = LDKNode.AddressType.from(string: record.addressType) else {
+                throw WatchOnlyAccountError.invalidExtendedPublicKey
+            }
+            try await node.setWatchOnlyAccountTracking(
+                accountIndex: record.accountIndex,
+                addressType: addressType,
+                xpub: record.xpub,
+                enabled: true
+            )
+            guard !record.isTrackingEnabled else { return }
+            accounts[index].isTrackingEnabled = true
+            do {
+                try persist()
+            } catch {
+                accounts[index].isTrackingEnabled = false
+                try? await node.setWatchOnlyAccountTracking(
+                    accountIndex: record.accountIndex,
+                    addressType: addressType,
+                    xpub: record.xpub,
+                    enabled: false
+                )
+                throw error
+            }
+        }
+    }
+
     func acquireSetupAuthorizationAttempt(id: UUID) throws -> WatchOnlyAccountAuthorizationAttempt {
         guard activeAuthorizationAttempt == nil else {
             throw WatchOnlyAccountError.authorizationInProgress

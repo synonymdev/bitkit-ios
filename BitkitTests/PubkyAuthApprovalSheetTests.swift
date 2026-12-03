@@ -485,6 +485,32 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
     }
 
     @MainActor
+    func testReapprovalAsksTheNodeToTrackAnAlreadyTrackedAccount() async throws {
+        let suiteName = "PubkyAuthApprovalSheetTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let node = ApprovalFakeWatchOnlyAccountNode()
+        let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
+        let firstUrl = approvalTestAuthUrl()
+        try await PubkyService.approveAuthRequest(
+            request: PubkyAuthRequest.parse(url: firstUrl), authUrl: firstUrl,
+            accountName: "paykit account", secretKeyHex: "secret", accountManager: manager,
+            companionApproval: { _, _, _, _, _ in }
+        )
+        let original = try XCTUnwrap(manager.accounts.first)
+
+        let againUrl = approvalTestAuthUrl(secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        try await PubkyService.approveAuthRequest(
+            request: PubkyAuthRequest.parse(url: againUrl), authUrl: againUrl,
+            accountName: "paykit account", reusedAccountId: original.id, secretKeyHex: "secret", accountManager: manager,
+            companionApproval: { _, _, _, _, _ in }
+        )
+
+        XCTAssertEqual(manager.accounts.first?.isTrackingEnabled, true)
+        XCTAssertEqual(node.trackingChanges, [true, true])
+    }
+
+    @MainActor
     func testReapprovalRejectsAnAccountThatIsNotActiveOnThisWallet() async throws {
         let suiteName = "PubkyAuthApprovalSheetTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
