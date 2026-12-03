@@ -2388,6 +2388,10 @@ extension ChannelFreeRailTests {
         XCTAssertTrue(SendSheet.isPastReview(.quickpay))
         XCTAssertFalse(SendSheet.isPastReview(.amount))
         XCTAssertFalse(SendSheet.isPastReview(.confirm))
+        XCTAssertFalse(SendSheet.isPastSubmission(.quickpay, quickPayStarted: false))
+        XCTAssertTrue(SendSheet.isPastSubmission(.quickpay, quickPayStarted: true))
+        XCTAssertTrue(SendSheet.isPastSubmission(.success(paymentId: "id"), quickPayStarted: false))
+        XCTAssertFalse(SendSheet.isPastSubmission(.confirm, quickPayStarted: false))
     }
 
     func testSparkTakesTheAmountOfAnAmountlessInvoiceOnly() {

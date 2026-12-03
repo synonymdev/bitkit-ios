@@ -455,8 +455,8 @@ struct SendSheet: View {
         }
         let route = flow.navigationPath.last ?? currentRoot
         // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
-        // QuickPay pays once it shows, so it still waits behind the overlay
-        if Self.isRecipientStep(route) || (Self.isPastReview(route) && route != .quickpay) {
+        let quickPayStarted = QuickPayPaymentCoordinator.shared.isAttached(to: quickPaySessionID)
+        if Self.isRecipientStep(route) || Self.isPastSubmission(route, quickPayStarted: quickPayStarted) {
             return false
         }
 
@@ -482,6 +482,27 @@ struct SendSheet: View {
     }
 
     /// The routes after a payment was submitted, which a late validation must not navigate away from.
+    private var quickPaySessionID: QuickPayPaymentCoordinator.SessionID {
+        QuickPayPaymentCoordinator.SessionID(
+            presentationID: flow.quickPayPresentationID,
+            sendStateGeneration: app.sendStateGeneration,
+            attempt: flow.quickPaySession
+        )
+    }
+
+    /// Whether this send was already submitted, so a late node start must not validate it again.
+    private var hasSubmittedPayment: Bool {
+        flow.didFinish || flow.isSubmittingPayment || PaykitPaymentActivity.shared.isActive || Self.isPastSubmission(
+            flow.navigationPath.last ?? currentRoot,
+            quickPayStarted: QuickPayPaymentCoordinator.shared.isAttached(to: quickPaySessionID)
+        )
+    }
+
+    /// QuickPay waits behind the sync overlay and pays only once it shows, so until then its send is not submitted.
+    static func isPastSubmission(_ route: SendRoute, quickPayStarted: Bool) -> Bool {
+        route == .quickpay ? quickPayStarted : isPastReview(route)
+    }
+
     static func isPastReview(_ route: SendRoute) -> Bool {
         switch route {
         case .pending, .onchainPending, .sparkWithdrawalPending, .onchainOperationPending, .hardwarePending,
@@ -627,8 +648,7 @@ struct SendSheet: View {
             guard hasScannedInvoice else { return }
 
             // Spark can pay before the node runs, so a send may already be paying or settled when it starts
-            guard !flow.didFinish, !flow.isSubmittingPayment, !PaykitPaymentActivity.shared.isActive,
-                  !Self.isPastReview(flow.navigationPath.last ?? currentRoot) else { return }
+            guard !hasSubmittedPayment else { return }
 
             if state == .running, !flow.hasValidatedAfterSync {
                 validatePaymentAfterSync()
@@ -1377,11 +1397,7 @@ struct SendSheet: View {
                 navigationPath: $flow.navigationPath,
                 routingCacheResetAttempted: flow.routingCacheResetAttempted,
                 replaceQuickPay: replaceQuickPay(with:),
-                sessionID: QuickPayPaymentCoordinator.SessionID(
-                    presentationID: flow.quickPayPresentationID,
-                    sendStateGeneration: app.sendStateGeneration,
-                    attempt: flow.quickPaySession
-                ),
+                sessionID: quickPaySessionID,
                 isCurrentPresentation: { isCurrentPresentation }
             )
             .id(flow.quickPaySession)
