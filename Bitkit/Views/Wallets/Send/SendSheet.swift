@@ -455,7 +455,8 @@ struct SendSheet: View {
         }
         let route = flow.navigationPath.last ?? currentRoot
         // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
-        if Self.isRecipientStep(route) || Self.isPastReview(route) {
+        // QuickPay pays once it shows, so it still waits behind the overlay
+        if Self.isRecipientStep(route) || (Self.isPastReview(route) && route != .quickpay) {
             return false
         }
 
