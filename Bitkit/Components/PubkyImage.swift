@@ -127,7 +127,8 @@ struct PubkyImage: View {
 }
 
 enum PubkyImagePolicy {
-    static let maxDownloadBytes: UInt64 = 1024 * 1024
+    /// Pubky App's image upload limit, so any avatar it accepts loads.
+    static let maxDownloadBytes: UInt64 = 5 * 1024 * 1024
     static let maxPixelSize = 512
     static let memoryCacheBytes = 32 * 1024 * 1024
     static let diskCacheBytes = 32 * 1024 * 1024
