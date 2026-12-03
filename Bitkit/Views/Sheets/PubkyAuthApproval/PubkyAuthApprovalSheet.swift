@@ -105,6 +105,8 @@ struct PubkyAuthApprovalSheet: View {
     @State private var usdtAddress: String?
     @State private var usdtUnavailable = false
     @State private var shareUsdt = false
+    @State private var existingAccounts: [WatchOnlyAccountRecord] = []
+    @State private var selectedAccountId: UUID?
 
     private var createsIdentity: Bool {
         Self.requiresIdentityCreation(for: config.request, profile: pubkyProfile)
@@ -112,6 +114,7 @@ struct PubkyAuthApprovalSheet: View {
 
     enum ApprovalState: Equatable {
         case watchOnlyConsent
+        case chooseAccount
         case authorize
         case authorizing
         case success
@@ -132,9 +135,9 @@ struct PubkyAuthApprovalSheet: View {
         }
 
         @MainActor
-        mutating func approveWatchOnlyConsent() -> Bool {
+        mutating func approveWatchOnlyConsent(offersAccountChoice: Bool = false) -> Bool {
             guard self == .watchOnlyConsent else { return false }
-            self = .authorize
+            self = offersAccountChoice ? .chooseAccount : .authorize
             return true
         }
 
@@ -161,6 +164,14 @@ struct PubkyAuthApprovalSheet: View {
         return claim?.sharesBitcoin == true || (claim?.sharesUsdt == true && isUsdtEnabled) ? .watchOnlyConsent : .authorize
     }
 
+    /// A same-name account is preselected, tracked first, then newest; with none, a new account keeps servers apart.
+    static func preselectedAccountId(in accounts: [WatchOnlyAccountRecord], name: String) -> UUID? {
+        accounts
+            .filter { $0.name == name.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .max { ($0.isTrackingEnabled ? 1 : 0, $0.createdAt) < ($1.isTrackingEnabled ? 1 : 0, $1.createdAt) }?
+            .id
+    }
+
     static func requiresIdentityCreation(for request: PubkyAuthRequest, profile: PubkyProfileManager) -> Bool {
         request.requiresIdentityCreation(hasIdentity: profile.hasExistingIdentity)
     }
@@ -169,6 +180,8 @@ struct PubkyAuthApprovalSheet: View {
         switch state {
         case .watchOnlyConsent:
             t("pubky_auth__watch_only_intro_nav_title")
+        case .chooseAccount:
+            t("pubky_auth__account_nav_title")
         case .authorize, .authorizing:
             t("pubky_auth__title")
         case .success:
@@ -185,7 +198,11 @@ struct PubkyAuthApprovalSheet: View {
     }
 
     private var showsBackButton: Bool {
-        state == .authorize || state == .success
+        state == .chooseAccount || state == .authorize || state == .success
+    }
+
+    private var offersAccountChoice: Bool {
+        config.request.bitkitClaim?.sharesBitcoin == true && !existingAccounts.isEmpty
     }
 
     var body: some View {
@@ -213,6 +230,14 @@ struct PubkyAuthApprovalSheet: View {
                 usdtAddress = nil
             }
             await loadUsdtAddress()
+        }
+        .task {
+            guard config.request.bitkitClaim?.sharesBitcoin == true,
+                  !WatchOnlyAccountManager.shared.hasIncompleteSetup(authUrl: config.request.rawUrl)
+            else { return }
+            existingAccounts = WatchOnlyAccountManager.shared.accounts(for: LightningService.shared.currentWalletIndex)
+                .filter { $0.setupState == .active }
+            selectedAccountId = Self.preselectedAccountId(in: existingAccounts, name: watchOnlyAccountName)
         }
         .interactiveDismissDisabled(!state.canDismiss)
         .fullScreenCover(isPresented: $isShowingAuthCheck) {
@@ -275,7 +300,7 @@ struct PubkyAuthApprovalSheet: View {
                 CustomButton(title: t("pubky_auth__watch_only_intro_approve"), isDisabled: receivingDetailsUnavailable,
                              titleKerning: 0, titleLineHeight: 20)
                 {
-                    _ = state.approveWatchOnlyConsent()
+                    _ = state.approveWatchOnlyConsent(offersAccountChoice: offersAccountChoice)
                 }
                 .accessibilityIdentifier("PubkyAuthWatchOnlyApprove")
             }
@@ -346,6 +371,8 @@ struct PubkyAuthApprovalSheet: View {
             switch state {
             case .watchOnlyConsent:
                 EmptyView()
+            case .chooseAccount:
+                chooseAccountContent
             case .authorize:
                 authorizeContent
             case .authorizing:
@@ -374,6 +401,58 @@ struct PubkyAuthApprovalSheet: View {
                 .accessibilityIdentifier("PubkyAuthAuthorize")
             }
         }
+    }
+
+    // MARK: - Account Choice
+
+    private var chooseAccountContent: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    BodyMText(t("pubky_auth__account_description"), kerning: 0, lineHeight: 22)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.bottom, 16)
+
+                    ForEach(existingAccounts) { account in
+                        accountChoiceRow(
+                            title: account.name,
+                            subtitle: account.derivationPath,
+                            id: account.id,
+                            testIdentifier: "PubkyAuthAccount_\(account.accountIndex)"
+                        )
+                    }
+                    accountChoiceRow(title: t("pubky_auth__account_new"), subtitle: nil, id: nil, testIdentifier: "PubkyAuthAccountNew")
+                }
+            }
+            .scrollIndicators(.hidden)
+
+            Spacer(minLength: 32)
+
+            HStack(spacing: 16) {
+                CustomButton(title: t("common__cancel"), variant: .secondary, titleKerning: 0, titleLineHeight: 20) {
+                    sheets.hideSheet()
+                }
+                .accessibilityIdentifier("PubkyAuthAccountCancel")
+                CustomButton(title: t("common__continue"), titleKerning: 0, titleLineHeight: 20) {
+                    state = .authorize
+                }
+                .accessibilityIdentifier("PubkyAuthAccountContinue")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("PubkyAuthChooseAccount")
+    }
+
+    private func accountChoiceRow(title: String, subtitle: String?, id: UUID?, testIdentifier: String) -> some View {
+        Button {
+            selectedAccountId = id
+        } label: {
+            SettingsRow(title: title, subtitle: subtitle, rightIcon: selectedAccountId == id ? .checkmark : nil)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(testIdentifier)
+        .accessibilityAddTraits(selectedAccountId == id ? .isSelected : [])
     }
 
     // MARK: - Authorization Progress
@@ -729,6 +808,7 @@ struct PubkyAuthApprovalSheet: View {
                 request: config.request,
                 authUrl: config.request.rawUrl,
                 accountName: watchOnlyAccountName,
+                reusedAccountId: offersAccountChoice ? selectedAccountId : nil,
                 secretKeyHex: secretKey,
                 approvedUsdtAddress: shareUsdt && settings.isUsdtEnabled ? usdtAddress : nil,
                 usdtEndpoint: { try await usdt.paymentEndpoint() },
@@ -753,6 +833,11 @@ struct PubkyAuthApprovalSheet: View {
                 Logger.error("Failed to approve pubky auth: \(error)", context: "PubkyAuthApprovalSheet")
             }
             app.toast(type: .error, title: t("pubky_auth__approval_failed"), description: pubkyAuthApprovalFailureDescription(error))
+            // A retry resumes the unfinished new account, so the choice of an existing one is no longer offered.
+            if WatchOnlyAccountManager.shared.hasIncompleteSetup(authUrl: config.request.rawUrl) {
+                existingAccounts = []
+                selectedAccountId = nil
+            }
             state = .authorize
         }
     }
@@ -769,7 +854,11 @@ struct PubkyAuthApprovalSheet: View {
 
     private func onBack() {
         guard state.canDismiss else { return }
-        if state == .authorize, hasReceivingDetails {
+        if state == .chooseAccount {
+            state = .watchOnlyConsent
+        } else if state == .authorize, offersAccountChoice {
+            state = .chooseAccount
+        } else if state == .authorize, hasReceivingDetails {
             state = .watchOnlyConsent
         } else {
             sheets.hideSheet()

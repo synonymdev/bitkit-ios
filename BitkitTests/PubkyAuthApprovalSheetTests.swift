@@ -455,6 +455,192 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
     }
 
     @MainActor
+    func testReapprovalSharesTheChosenAccountAgainAndTracksIt() async throws {
+        let suiteName = "PubkyAuthApprovalSheetTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let node = ApprovalFakeWatchOnlyAccountNode()
+        let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
+        let firstUrl = approvalTestAuthUrl()
+        try await PubkyService.approveAuthRequest(
+            request: PubkyAuthRequest.parse(url: firstUrl), authUrl: firstUrl,
+            accountName: "paykit account", secretKeyHex: "secret", accountManager: manager,
+            companionApproval: { _, _, _, _, _ in }
+        )
+        let original = try XCTUnwrap(manager.accounts.first)
+        try await manager.setTrackingEnabled(id: original.id, enabled: false)
+
+        let againUrl = approvalTestAuthUrl(secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        var deliveredPayload: Data?
+        try await PubkyService.approveAuthRequest(
+            request: PubkyAuthRequest.parse(url: againUrl), authUrl: againUrl,
+            accountName: "paykit account", reusedAccountId: original.id, secretKeyHex: "secret", accountManager: manager,
+            companionApproval: { _, _, _, payload, _ in deliveredPayload = payload }
+        )
+
+        XCTAssertEqual(deliveredPayload, try Bitkit.WatchOnlyAccountClaimCodec.encode(record: original))
+        XCTAssertEqual(manager.accounts.map(\.id), [original.id])
+        XCTAssertEqual(manager.accounts.first?.isTrackingEnabled, true)
+        XCTAssertEqual(node.trackingChanges, [true, false, true])
+    }
+
+    @MainActor
+    func testReapprovalRejectsAnAccountThatIsNotActiveOnThisWallet() async throws {
+        let suiteName = "PubkyAuthApprovalSheetTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let node = ApprovalFakeWatchOnlyAccountNode()
+        let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
+        let url = approvalTestAuthUrl()
+        try await PubkyService.approveAuthRequest(
+            request: PubkyAuthRequest.parse(url: url), authUrl: url,
+            accountName: "paykit account", secretKeyHex: "secret", accountManager: manager,
+            companionApproval: { _, _, _, _, _ in }
+        )
+        let original = try XCTUnwrap(manager.accounts.first)
+        node.currentWalletIndex = 1
+
+        for id in [original.id, UUID()] {
+            await XCTAssertThrowsErrorAsync {
+                try await PubkyService.approveAuthRequest(
+                    request: PubkyAuthRequest.parse(url: url), authUrl: url,
+                    accountName: "paykit account", reusedAccountId: id, secretKeyHex: "secret", accountManager: manager,
+                    companionApproval: { _, _, _, _, _ in XCTFail("A missing account must not be delivered") }
+                )
+            }
+        }
+        XCTAssertEqual(manager.accounts.count, 1)
+    }
+
+    @MainActor
+    func testReusedAccountIsTrackedWhenAuthorizationFailsAfterDelivery() async throws {
+        let suiteName = "PubkyAuthApprovalSheetTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let node = ApprovalFakeWatchOnlyAccountNode()
+        let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
+        let firstUrl = approvalTestAuthUrl()
+        try await PubkyService.approveAuthRequest(
+            request: PubkyAuthRequest.parse(url: firstUrl), authUrl: firstUrl,
+            accountName: "paykit account", secretKeyHex: "secret", accountManager: manager,
+            companionApproval: { _, _, _, _, _ in }
+        )
+        let original = try XCTUnwrap(manager.accounts.first)
+        try await manager.setTrackingEnabled(id: original.id, enabled: false)
+
+        let againUrl = approvalTestAuthUrl(secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        await XCTAssertThrowsErrorAsync {
+            try await PubkyService.approveAuthRequest(
+                request: PubkyAuthRequest.parse(url: againUrl), authUrl: againUrl,
+                accountName: "paykit account", reusedAccountId: original.id, secretKeyHex: "secret", accountManager: manager,
+                companionApproval: { _, _, _, _, _ in
+                    throw Paykit.PubkyAuthCompanionClaimApprovalError.AuthorizationFailure(reason: "normal auth failed")
+                }
+            )
+        }
+
+        XCTAssertEqual(manager.accounts.map(\.id), [original.id])
+        XCTAssertEqual(manager.accounts.first?.isTrackingEnabled, true)
+    }
+
+    @MainActor
+    func testReusedAccountStaysUntrackedWhenAuthorizationFailsBeforeDelivery() async throws {
+        let suiteName = "PubkyAuthApprovalSheetTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let node = ApprovalFakeWatchOnlyAccountNode()
+        let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
+        let firstUrl = approvalTestAuthUrl()
+        try await PubkyService.approveAuthRequest(
+            request: PubkyAuthRequest.parse(url: firstUrl), authUrl: firstUrl,
+            accountName: "paykit account", secretKeyHex: "secret", accountManager: manager,
+            companionApproval: { _, _, _, _, _ in }
+        )
+        let original = try XCTUnwrap(manager.accounts.first)
+        try await manager.setTrackingEnabled(id: original.id, enabled: false)
+
+        let againUrl = approvalTestAuthUrl(secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        await XCTAssertThrowsErrorAsync {
+            try await PubkyService.approveAuthRequest(
+                request: PubkyAuthRequest.parse(url: againUrl), authUrl: againUrl,
+                accountName: "paykit account", reusedAccountId: original.id, secretKeyHex: "secret", accountManager: manager,
+                companionApproval: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) }
+            )
+        }
+
+        XCTAssertEqual(manager.accounts.map(\.id), [original.id])
+        XCTAssertEqual(manager.accounts.first?.isTrackingEnabled, false)
+    }
+
+    @MainActor
+    func testUnfinishedSetupForTheRequestIsResumedInsteadOfAChosenAccount() async throws {
+        let suiteName = "PubkyAuthApprovalSheetTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let node = ApprovalFakeWatchOnlyAccountNode()
+        let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
+        let firstUrl = approvalTestAuthUrl()
+        try await PubkyService.approveAuthRequest(
+            request: PubkyAuthRequest.parse(url: firstUrl), authUrl: firstUrl,
+            accountName: "paykit account", secretKeyHex: "secret", accountManager: manager,
+            companionApproval: { _, _, _, _, _ in }
+        )
+        let original = try XCTUnwrap(manager.accounts.first)
+        let againUrl = approvalTestAuthUrl(secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        await XCTAssertThrowsErrorAsync {
+            try await PubkyService.approveAuthRequest(
+                request: PubkyAuthRequest.parse(url: againUrl), authUrl: againUrl,
+                accountName: "paykit account", secretKeyHex: "secret", accountManager: manager,
+                companionApproval: { _, _, _, _, _ in
+                    throw Paykit.PubkyAuthCompanionClaimApprovalError.AuthorizationFailure(reason: "normal auth failed")
+                }
+            )
+        }
+        let unfinished = try XCTUnwrap(manager.accounts.first { $0.id != original.id })
+        XCTAssertTrue(manager.hasIncompleteSetup(authUrl: againUrl))
+
+        var deliveredPayload: Data?
+        try await PubkyService.approveAuthRequest(
+            request: PubkyAuthRequest.parse(url: againUrl), authUrl: againUrl,
+            accountName: "paykit account", reusedAccountId: original.id, secretKeyHex: "secret", accountManager: manager,
+            companionApproval: { _, _, _, payload, _ in deliveredPayload = payload }
+        )
+
+        XCTAssertNotNil(deliveredPayload)
+        XCTAssertNotEqual(deliveredPayload, try Bitkit.WatchOnlyAccountClaimCodec.encode(record: original))
+        XCTAssertEqual(manager.accounts.first { $0.id == unfinished.id }?.setupState, .active)
+        XCTAssertFalse(manager.hasIncompleteSetup(authUrl: againUrl))
+    }
+
+    @MainActor
+    func testConsentOffersTheAccountChoiceWhenAccountsExist() throws {
+        let request = try PubkyAuthRequest.parse(url: approvalTestAuthUrl())
+        var state = PubkyAuthApprovalSheet.initialState(for: request)
+
+        XCTAssertTrue(state.approveWatchOnlyConsent(offersAccountChoice: true))
+        XCTAssertEqual(state, .chooseAccount)
+    }
+
+    func testPreselectsTheTrackedNewestSameNameAccountOrANewOne() {
+        func account(_ name: String, tracked: Bool, createdAt: UInt64) -> Bitkit.WatchOnlyAccountRecord {
+            Bitkit.WatchOnlyAccountRecord(
+                id: UUID(), walletIndex: 0, accountIndex: UInt32(createdAt), addressType: "nativeSegwit", xpub: approvalTestXpub,
+                requestFingerprint: "", createdAt: createdAt, name: name, isTrackingEnabled: tracked, setupState: .active
+            )
+        }
+        let untracked = account("paykit account", tracked: false, createdAt: 3)
+        let tracked = account("paykit account", tracked: true, createdAt: 1)
+        let newer = account("paykit account", tracked: true, createdAt: 2)
+        let other = account("shop account", tracked: true, createdAt: 4)
+
+        XCTAssertEqual(
+            PubkyAuthApprovalSheet.preselectedAccountId(in: [untracked, tracked, newer, other], name: "paykit account"),
+            newer.id
+        )
+        XCTAssertNil(PubkyAuthApprovalSheet.preselectedAccountId(in: [other], name: "paykit account"))
+    }
+
+    @MainActor
     func testPaykitOnlyApprovalDoesNotCreateOrTrackAnAccount() async throws {
         let suiteName = "PubkyAuthApprovalSheetTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))

@@ -620,6 +620,28 @@ final class WatchOnlyAccountManager {
         }
     }
 
+    /// Whether this request already has an account whose setup has not finished; approving it resumes that account.
+    func hasIncompleteSetup(authUrl: String) -> Bool {
+        let fingerprint = Self.requestFingerprint(authUrl)
+        let walletIndex = node.currentWalletIndex
+        return accounts.contains {
+            $0.walletIndex == walletIndex && $0.requestFingerprint == fingerprint && $0.setupState != .active
+        }
+    }
+
+    /// The active account of the current wallet that the user chose to share again when re-approving a server.
+    func reusableAccount(id: UUID) async throws -> WatchOnlyAccountRecord {
+        let walletIndex = node.currentWalletIndex
+        return try await lifecycleCoordinator.withLock {
+            guard let record = accounts.first(where: {
+                $0.id == id && $0.walletIndex == walletIndex && $0.setupState == .active
+            }) else {
+                throw WatchOnlyAccountError.authorizationAccountMissing
+            }
+            return record
+        }
+    }
+
     func acquireSetupAuthorizationAttempt(id: UUID) throws -> WatchOnlyAccountAuthorizationAttempt {
         guard activeAuthorizationAttempt == nil else {
             throw WatchOnlyAccountError.authorizationInProgress
