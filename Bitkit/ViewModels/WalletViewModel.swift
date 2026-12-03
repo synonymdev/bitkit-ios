@@ -1461,7 +1461,18 @@ class WalletViewModel: ObservableObject {
             forceCloseClaimableAtHeight = forceCloseTransfer?.claimableAtHeight
         } catch {
             Logger.error("Failed to update balance state: \(error)", context: "WalletViewModel")
+            let spark = SparkManager.shared
+            maxSendLightningSats = Self.maxSendLightningWithoutNode(
+                currentSats: maxSendLightningSats,
+                sparkSendableSats: spark.sendableSats,
+                isExiting: spark.isExiting
+            )
         }
+    }
+
+    /// The node's balances are unknown until it runs, but Spark can already pay, so a stored limit can't stay below it.
+    nonisolated static func maxSendLightningWithoutNode(currentSats: Int, sparkSendableSats: UInt64, isExiting: Bool) -> Int {
+        isExiting ? currentSats : max(currentSats, Int(sparkSendableSats))
     }
 
     var totalInboundLightningSats: UInt64? {

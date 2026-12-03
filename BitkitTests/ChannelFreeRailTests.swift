@@ -2394,6 +2394,12 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.isPastSubmission(.confirm, quickPayStarted: false))
     }
 
+    func testSparkLiftsAStaleSendLimitBeforeTheNodeRuns() {
+        XCTAssertEqual(WalletViewModel.maxSendLightningWithoutNode(currentSats: 1000, sparkSendableSats: 5000, isExiting: false), 5000)
+        XCTAssertEqual(WalletViewModel.maxSendLightningWithoutNode(currentSats: 9000, sparkSendableSats: 5000, isExiting: false), 9000)
+        XCTAssertEqual(WalletViewModel.maxSendLightningWithoutNode(currentSats: 1000, sparkSendableSats: 5000, isExiting: true), 1000)
+    }
+
     func testSparkTakesTheAmountOfAnAmountlessInvoiceOnly() {
         XCTAssertTrue(SendSheet.sparkTakesAmount(invoiceSats: 0, isReady: true, balanceSats: 100_000))
         XCTAssertFalse(SendSheet.sparkTakesAmount(invoiceSats: 1000, isReady: true, balanceSats: 100_000))
