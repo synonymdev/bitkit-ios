@@ -1083,7 +1083,10 @@ struct SendSheet: View {
 
                     // Onchain balance is sufficient → navigate to amount screen
                     // (the sheet may have opened with .confirm or .quickpay route)
-                    if requestedAmount == nil {
+                    if currentRoot == .quickpay {
+                        // QuickPay pays as soon as its root shows, so it must leave the stack, not sit under Amount
+                        replaceRootRoute(with: requestedAmount == nil ? .amount : .confirm)
+                    } else if requestedAmount == nil {
                         flow.navigationPath = [.amount]
                     }
                     if let onchainAmount {
