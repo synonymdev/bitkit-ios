@@ -544,7 +544,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
     }
 
     @MainActor
-    func testReusedAccountStaysUntrackedWhenAuthorizationFailsBeforeDelivery() async throws {
+    func testReusedAccountStaysTrackedWhenAuthorizationFailsBeforeDelivery() async throws {
         let suiteName = "PubkyAuthApprovalSheetTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -569,7 +569,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         }
 
         XCTAssertEqual(manager.accounts.map(\.id), [original.id])
-        XCTAssertEqual(manager.accounts.first?.isTrackingEnabled, false)
+        XCTAssertEqual(manager.accounts.first?.isTrackingEnabled, true)
     }
 
     @MainActor

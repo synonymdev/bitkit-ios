@@ -107,6 +107,7 @@ struct PubkyAuthApprovalSheet: View {
     @State private var shareUsdt = false
     @State private var existingAccounts: [WatchOnlyAccountRecord] = []
     @State private var selectedAccountId: UUID?
+    @State private var deliveredAccountId: UUID?
 
     private var createsIdentity: Bool {
         Self.requiresIdentityCreation(for: config.request, profile: pubkyProfile)
@@ -808,7 +809,7 @@ struct PubkyAuthApprovalSheet: View {
                 request: config.request,
                 authUrl: config.request.rawUrl,
                 accountName: watchOnlyAccountName,
-                reusedAccountId: offersAccountChoice ? selectedAccountId : nil,
+                reusedAccountId: reusedAccountId,
                 secretKeyHex: secretKey,
                 approvedUsdtAddress: shareUsdt && settings.isUsdtEnabled ? usdtAddress : nil,
                 usdtEndpoint: { try await usdt.paymentEndpoint() },
@@ -833,13 +834,21 @@ struct PubkyAuthApprovalSheet: View {
                 Logger.error("Failed to approve pubky auth: \(error)", context: "PubkyAuthApprovalSheet")
             }
             app.toast(type: .error, title: t("pubky_auth__approval_failed"), description: pubkyAuthApprovalFailureDescription(error))
-            // A retry resumes the unfinished new account, so the choice of an existing one is no longer offered.
+            // A retry resumes an unfinished new account, or shares again the account the server already holds,
+            // so the choice is no longer offered.
             if WatchOnlyAccountManager.shared.hasIncompleteSetup(authUrl: config.request.rawUrl) {
                 existingAccounts = []
                 selectedAccountId = nil
+            } else if let reusedAccountId, PubkyService.didDeliverCompanionClaim(error: error) {
+                deliveredAccountId = reusedAccountId
+                existingAccounts = []
             }
             state = .authorize
         }
+    }
+
+    private var reusedAccountId: UUID? {
+        deliveredAccountId ?? (offersAccountChoice ? selectedAccountId : nil)
     }
 
     private var watchOnlyAccountName: String {
