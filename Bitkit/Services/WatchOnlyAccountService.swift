@@ -631,8 +631,8 @@ final class WatchOnlyAccountManager {
 
     /// The active account of the current wallet that the user chose to share again when re-approving a server.
     func reusableAccount(id: UUID) async throws -> WatchOnlyAccountRecord {
-        let walletIndex = node.currentWalletIndex
-        return try await lifecycleCoordinator.withLock {
+        try await lifecycleCoordinator.withLock {
+            let walletIndex = node.currentWalletIndex
             guard let record = accounts.first(where: {
                 $0.id == id && $0.walletIndex == walletIndex && $0.setupState == .active
             }) else {
@@ -645,8 +645,8 @@ final class WatchOnlyAccountManager {
     /// Tracks a reused account before its claim is sent, failing when it is no longer active on this wallet.
     /// The store can say tracked while the node lost the account, so the node is always asked to track it.
     func trackReusedAccount(id: UUID) async throws {
-        let walletIndex = node.currentWalletIndex
         try await lifecycleCoordinator.withLock {
+            let walletIndex = node.currentWalletIndex
             guard let index = accounts.firstIndex(where: {
                 $0.id == id && $0.walletIndex == walletIndex && $0.setupState == .active
             }) else {
