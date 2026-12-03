@@ -62,6 +62,26 @@ final class LightningServiceConfigTests: XCTestCase {
         XCTAssertEqual(attempts, 2)
     }
 
+    func testAccountLoadSkipsTheSyncOnceTheNodeIsReplacedDuringTheLoad() async {
+        var isCurrent = true
+
+        await LightningService.loadWatchOnlyAccounts(
+            isCurrent: { isCurrent },
+            reconcile: { isCurrent = false },
+            sync: { XCTFail("Expected no sync") },
+            retryDelay: .zero
+        )
+    }
+
+    func testAccountLoadReportsATransientFailureAheadOfARejectedAccount() {
+        let rejected = NodeError.InvalidSeedBytes(message: "xpub mismatch")
+        let transient = NodeError.PersistenceFailed(message: "vss write failed")
+
+        let failure = LightningService.watchOnlyAccountLoadFailure([rejected, transient])
+
+        XCTAssertFalse(failure.map(LightningService.isRejectedPaykitServerAccount) ?? true)
+    }
+
     func testNodeConfigTrustsNoPeer() {
         let config = LightningService.nodeConfig(walletIndex: 0)
 

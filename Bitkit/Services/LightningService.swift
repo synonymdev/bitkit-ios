@@ -130,6 +130,8 @@ class LightningService: NodeLifecycleService {
 
     /// The node a start was last tried on, which a node that is only built is not.
     private weak var startTriedNode: Node?
+    /// The node a Paykit Server account loader is running for.
+    private weak var watchOnlyAccountsLoadNode: Node?
 
     private var node: Node? {
         setupLock.withLock { configuredNode?.node }
@@ -1070,8 +1072,21 @@ class LightningService: NodeLifecycleService {
         /// holds background time, which keeps the load going when the app closes right after start. A transient failure is
         /// retried while `node` runs; an xpub the node rejects is not.
         private func loadWatchOnlyAccountsInBackground(into node: Node) {
+            // A repeated start of a running node keeps the loader it already has.
+            let isLoading = setupLock.withLock {
+                defer { watchOnlyAccountsLoadNode = node }
+                return watchOnlyAccountsLoadNode === node
+            }
+            guard !isLoading else { return }
             let walletIndex = currentWalletIndex
-            Task.detached { [weak self] in
+            Task.detached { [weak self, weak node] in
+                defer {
+                    self?.setupLock.withLock {
+                        if self?.watchOnlyAccountsLoadNode === node {
+                            self?.watchOnlyAccountsLoadNode = nil
+                        }
+                    }
+                }
                 // Read under the lifecycle lock, so an approval that began before the node ran has saved its tracking.
                 guard let snapshot = try? await WatchOnlyAccountManager.shared.reconciliationSnapshot(),
                       snapshot.managedAccounts.contains(where: { $0.walletIndex == walletIndex })
@@ -1079,7 +1094,7 @@ class LightningService: NodeLifecycleService {
                 let walletRecords = snapshot.accounts.filter { $0.walletIndex == walletIndex }
                 let hasAccountsToLoad = !((try? Self.watchOnlyAccountConfigs(records: walletRecords)) ?? []).isEmpty
                 await Self.loadWatchOnlyAccounts(
-                    isCurrent: { [weak self] in self?.node === node },
+                    isCurrent: { [weak self, weak node] in node != nil && self?.node === node },
                     reconcile: { [weak self] in try await self?.reconcileWatchOnlyAccounts() },
                     sync: {
                         [weak self] in if hasAccountsToLoad {
@@ -1105,6 +1120,7 @@ class LightningService: NodeLifecycleService {
                         isLoaded = true
                     } catch {
                         guard isRejectedPaykitServerAccount(error) else {
+                            guard isCurrent() else { return true }
                             Logger.info("Retrying Paykit Server accounts that failed to load")
                             return false
                         }
@@ -1138,6 +1154,9 @@ class LightningService: NodeLifecycleService {
             if case NodeError.InvalidSeedBytes = underlying {
                 return true
             }
+            if case WatchOnlyAccountError.invalidExtendedPublicKey = underlying {
+                return true
+            }
             return false
         }
 
@@ -1154,10 +1173,11 @@ class LightningService: NodeLifecycleService {
 
             let managedKeys = Set(managedWalletRecords.map { "\($0.addressType):\($0.accountIndex)" })
             let desiredKeys = Set(desiredConfigs.map { "\($0.addressType.stringValue):\($0.accountIndex)" })
-            // The node may be stopped or replaced between hops; nothing more loads into it then.
+            // The node may be stopped or replaced between hops; nothing more loads into it then, and the throw keeps the
+            // pending unloads for the next node.
             do {
                 try await ServiceQueue.background(.ldk) {
-                    guard self.node === node else { return }
+                    guard self.node === node else { throw AppError(serviceError: .nodeNotSetup) }
                     for trackedAccount in node.listOnchainWalletAccounts() {
                         let key = "\(trackedAccount.addressType.stringValue):\(trackedAccount.accountIndex)"
                         if managedKeys.contains(key), !desiredKeys.contains(key) {
@@ -1178,10 +1198,10 @@ class LightningService: NodeLifecycleService {
             // of a rejected xpub so the caller retries it.
             var failures: [Error] = []
             for config in desiredConfigs {
-                guard self.node === node else { return }
+                guard self.node === node else { throw AppError(serviceError: .nodeNotSetup) }
                 do {
                     try await ServiceQueue.background(.ldk) {
-                        guard self.node === node else { return }
+                        guard self.node === node else { throw AppError(serviceError: .nodeNotSetup) }
                         let isTracked = node.listOnchainWalletAccounts().contains {
                             $0.addressType == config.addressType && $0.accountIndex == config.accountIndex
                         }
@@ -1199,13 +1219,19 @@ class LightningService: NodeLifecycleService {
                         )
                     }
                 } catch {
+                    guard self.node === node else { throw error }
                     Logger.error(error, context: "Failed to load Paykit Server account \(config.accountIndex)")
                     failures.append(error)
                 }
             }
-            if let failure = failures.first(where: { !Self.isRejectedPaykitServerAccount($0) }) ?? failures.first {
+            if let failure = Self.watchOnlyAccountLoadFailure(failures) {
                 throw failure
             }
+        }
+
+        /// The failure to report for an account load: a transient one ahead of a rejected xpub, so the caller retries it.
+        static func watchOnlyAccountLoadFailure(_ failures: [Error]) -> Error? {
+            failures.first(where: { !isRejectedPaykitServerAccount($0) }) ?? failures.first
         }
 
         private static func watchOnlyAccountConfigs(records: [WatchOnlyAccountRecord]) throws -> [OnchainWalletAccountConfig] {
