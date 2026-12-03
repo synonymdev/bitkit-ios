@@ -141,12 +141,31 @@ final class ScannerManagerTests: XCTestCase {
         XCTAssertNotNil(app.scannedLightningInvoice)
         XCTAssertNil(toasts.currentToast)
 
-        for (isExpired, network): (Bool, NetworkType) in [(true, .regtest), (false, .bitcoin)] {
-            toasts.hideToast()
+        let invalidInvoices: [(Bool, NetworkType, String, String)] = [
+            (true, .regtest, "ExpiredLightningToast", "other__scan__error__expired"),
+            (false, .bitcoin, "InvalidAddressToast", "other__scan__error__generic"),
+            (true, .bitcoin, "InvalidAddressToast", "other__scan__error__generic"),
+        ]
+        for (isExpired, network, identifier, message) in invalidInvoices {
             invoice.isExpired = isExpired
             invoice.networkType = network
+
+            toasts.hideToast()
             await scanner.handleSendScan(payload, scope: .onchainPayments) { XCTAssertNil($0) }
-            XCTAssertEqual(toasts.currentToast?.title, t("other__qr_error_header"))
+            XCTAssertEqual(toasts.currentToast?.accessibilityIdentifier, identifier)
+            XCTAssertEqual(toasts.currentToast?.description, t(message))
+            XCTAssertNil(app.scannedLightningInvoice)
+
+            toasts.hideToast()
+            let routedNearby = await scanner.handleSendNearbyRequest(uri, scope: .onchainPayments) { XCTAssertNil($0) }
+            XCTAssertFalse(routedNearby)
+            XCTAssertEqual(toasts.currentToast?.accessibilityIdentifier, identifier)
+            XCTAssertEqual(toasts.currentToast?.description, t(message))
+            XCTAssertNil(app.scannedLightningInvoice)
+
+            toasts.hideToast()
+            await scanner.handleSendScan(payload) { XCTAssertNil($0) }
+            XCTAssertEqual(toasts.currentToast?.accessibilityIdentifier, identifier)
             XCTAssertNil(app.scannedLightningInvoice)
         }
     }
@@ -203,7 +222,7 @@ final class ScannerManagerTests: XCTestCase {
             ("bitcoin:?lightning=\(bolt11)", .onchainPayments, 0, .onchainOnly, "HardwareOnchainOnlyToast"),
             (lnurl, .onchainPayments, 0, .onchainOnly, "HardwareOnchainOnlyToast"),
             (bolt11, .unrestricted, 1000, .valid, nil),
-            ("expired-invoice", .onchainPayments, 1000, .expiredLightningOnly, "ExpiredLightningToast"),
+            ("expired-invoice", .onchainPayments, 0, .expiredLightningOnly, "ExpiredLightningToast"),
             ("wrong-network-invoice", .onchainPayments, 1000, .invalid, "InvalidAddressToast"),
             ("unreadable", .onchainPayments, 0, .invalid, "InvalidAddressToast"),
         ]

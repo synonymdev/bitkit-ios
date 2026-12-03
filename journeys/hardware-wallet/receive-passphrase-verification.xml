@@ -13,6 +13,6 @@
     <action>Tap Verify on device again, enter the emulator's hidden-wallet passphrase, and tap Continue (id "HwTransferPassphraseContinue")</action>
     <action>On the emulator, verify the displayed address matches the recorded Bitcoin address and confirm it</action>
     <action>Verify the prompt closes, the Trezor tab still shows the recorded address, and the verify button finishes loading</action>
-    <action>Swipe right across the Receive page and verify USDT is selected, then tap the Trezor tab and verify the hardware Bitcoin QR is shown again</action>
+    <action>Swipe right across the Receive page and verify USDT is selected, then tap the Trezor tab and verify the Bitcoin details show the same address</action>
   </actions>
 </journey>

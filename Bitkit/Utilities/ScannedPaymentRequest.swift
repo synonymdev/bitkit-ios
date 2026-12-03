@@ -26,6 +26,7 @@ enum ScannedPaymentRequest {
     /// does not read, may repeat and are skipped when an invoice is present. A URI whose `amount` differs from the
     /// invoice's, or that sets an amount for an amountless invoice, is kept too: the scanner cannot carry the outer
     /// amount, so it rejects the request instead of asking for a different one.
+    /// With `addresslessBolt11Only`, only a BOLT11 invoice in `lightning` can be unwrapped.
     /// Anything else is returned trimmed and unchanged.
     static func normalized(_ text: String, addresslessBolt11Only: Bool = false) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

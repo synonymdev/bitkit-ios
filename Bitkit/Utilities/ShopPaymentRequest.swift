@@ -37,6 +37,8 @@ enum ShopPaymentRequest {
 
 enum ScanHandlingError: LocalizedError {
     case onchainAddressRequired
+    case expiredLightningInvoice
+    case wrongLightningNetwork
     case pubkyAuthRequest
     case unsupportedRequest
 

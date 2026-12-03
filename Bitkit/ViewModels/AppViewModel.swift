@@ -709,11 +709,14 @@ extension AppViewModel {
         if error is CancellationError || error.isHwUserCancellation() {
             return
         }
-        if case ScanHandlingError.onchainAddressRequired = error {
-            showHardwareOnchainOnlyToast()
-            return
-        }
+        guard !showHardwareSendScanError(error) else { return }
         toast(type: .error, title: t("common__error"), description: Self.toastDescription(for: error))
+    }
+
+    func showHardwareSendScanError(_ error: Error) -> Bool {
+        guard let result = Self.hardwareSendValidationResult(for: error) else { return false }
+        showValidationErrorToast(for: result)
+        return true
     }
 
     /// Paykit errors describe themselves as the raw Swift enum (`Paykit.PaykitError.Transport(code: ..., context: ...)`),
@@ -1080,7 +1083,7 @@ extension AppViewModel {
         let paymentState = scanPaymentOperations.state()
 
         if scope == .onchainPayments, !ShopPaymentRequest.isOnchainPayment(data) {
-            throw Self.isValidLightningOnlyPayment(data) ? ScanHandlingError.onchainAddressRequired : .unsupportedRequest
+            throw Self.hardwareSendLightningError(for: data) ?? .unsupportedRequest
         }
 
         switch data {
@@ -1639,15 +1642,27 @@ extension AppViewModel {
         return ScannedPaymentRequest.normalized(stripped, addresslessBolt11Only: true).removingLightningSchemes()
     }
 
-    private static func isValidLightningOnlyPayment(_ data: BitkitCore.Scanner) -> Bool {
+    private static func hardwareSendLightningError(for data: BitkitCore.Scanner) -> ScanHandlingError? {
         switch data {
-        case let .lightning(invoice) where !invoice.isExpired:
+        case let .lightning(invoice):
             let network = NetworkValidationHelper.convertNetworkType(invoice.networkType)
-            return !NetworkValidationHelper.isNetworkMismatch(addressNetwork: network, currentNetwork: Env.network)
+            if NetworkValidationHelper.isNetworkMismatch(addressNetwork: network, currentNetwork: Env.network) {
+                return .wrongLightningNetwork
+            }
+            return invoice.isExpired ? .expiredLightningInvoice : .onchainAddressRequired
         case .lnurlPay:
-            return true
+            return .onchainAddressRequired
         default:
-            return false
+            return nil
+        }
+    }
+
+    private static func hardwareSendValidationResult(for error: Error) -> ManualEntryValidationResult? {
+        switch error {
+        case ScanHandlingError.onchainAddressRequired: .onchainOnly
+        case ScanHandlingError.expiredLightningInvoice: .expiredLightningOnly
+        case ScanHandlingError.wrongLightningNetwork: .invalid
+        default: nil
         }
     }
 
@@ -1743,13 +1758,20 @@ extension AppViewModel {
 
         guard currentSequence == manualEntryValidationSequence else { return }
 
+        if scope == .onchainPayments,
+           let error = Self.hardwareSendLightningError(for: decodedData),
+           let rejection = Self.hardwareSendValidationResult(for: error)
+        {
+            manualEntryValidationResult = rejection
+            isManualEntryInputValid = false
+            showValidationErrorToast(for: rejection)
+            return
+        }
+
         // Determine validation result based on invoice type and balance
         var result: ManualEntryValidationResult = .valid
 
         switch decodedData {
-        case _ where scope == .onchainPayments && Self.isValidLightningOnlyPayment(decodedData):
-            result = .onchainOnly
-
         case let .lightning(invoice):
             // Priority 0: Check network first - treat wrong network as invalid
             let invoiceNetwork = NetworkValidationHelper.convertNetworkType(invoice.networkType)

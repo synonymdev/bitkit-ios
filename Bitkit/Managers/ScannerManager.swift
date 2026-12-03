@@ -318,9 +318,7 @@ class ScannerManager: ObservableObject {
             completion(route)
         } catch {
             guard isCurrent(), !(error is CancellationError) else { return }
-            if case ScanHandlingError.onchainAddressRequired = error {
-                app.showHardwareOnchainOnlyToast()
-            } else {
+            if !app.showHardwareSendScanError(error) {
                 Logger.error(error, context: "Failed to read data from QR")
                 showUnsupportedQRCodeError()
             }
