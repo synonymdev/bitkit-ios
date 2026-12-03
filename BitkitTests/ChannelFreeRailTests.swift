@@ -2395,9 +2395,14 @@ extension ChannelFreeRailTests {
     }
 
     func testSparkLiftsAStaleSendLimitBeforeTheNodeRuns() {
-        XCTAssertEqual(WalletViewModel.maxSendLightningWithoutNode(currentSats: 1000, sparkSendableSats: 5000, isExiting: false), 5000)
-        XCTAssertEqual(WalletViewModel.maxSendLightningWithoutNode(currentSats: 9000, sparkSendableSats: 5000, isExiting: false), 9000)
-        XCTAssertEqual(WalletViewModel.maxSendLightningWithoutNode(currentSats: 1000, sparkSendableSats: 5000, isExiting: true), 1000)
+        let limit = WalletViewModel.maxSendLightningWithoutNode
+        XCTAssertEqual(limit(1000, 1000, 5000, false), 5000)
+        XCTAssertEqual(limit(9000, 9000, 5000, false), 9000)
+        // A Spark payment before the node runs lowers the limit again
+        XCTAssertEqual(limit(0, 100_000, 20000, false), 20000)
+        XCTAssertEqual(limit(3000, 5000, 5000, true), 3000)
+        // Channels never stored apart: the stored limit stands in for them
+        XCTAssertEqual(limit(-1, 9000, 5000, false), 9000)
     }
 
     func testSparkTakesTheAmountOfAnAmountlessInvoiceOnly() {

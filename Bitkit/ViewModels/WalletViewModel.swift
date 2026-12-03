@@ -13,6 +13,8 @@ class WalletViewModel: ObservableObject {
     @AppStorage("totalOnchainSats") var totalOnchainSats: Int = 0 // The total balance of our on-chain wallet
     @AppStorage("totalLightningSats") var totalLightningSats: Int = 0 // Combined LN
     @AppStorage("spendableOnchainBalanceSats") var spendableOnchainBalanceSats: Int = 0 // The spendable balance of our on-chain wallet
+    /// The channels' part of [maxSendLightningSats] when the node last reported it; -1 until it first does.
+    @AppStorage("maxSendChannelSats") private var maxSendChannelSats: Int = -1
     @AppStorage("maxSendLightningSats") var maxSendLightningSats: Int = 0 // Maximum amount that can be sent via lightning (outbound capacity)
     @AppStorage("channelFundableBalanceSats") var channelFundableBalanceSats: Int = 0 // Balance usable for channel funding (excludes Legacy UTXOs)
 
@@ -1440,6 +1442,7 @@ class WalletViewModel: ObservableObject {
             totalLightningSats = Int(state.totalLightningSats + sparkBalanceSats)
             totalBalanceSats = Int(state.totalBalanceSats + sparkBalanceSats + spark.pendingDepositSats)
             // A payment goes over one rail, so the larger of the two balances caps it.
+            maxSendChannelSats = Int(state.maxSendLightningSats)
             maxSendLightningSats = Int(max(state.maxSendLightningSats, spark.isExiting ? 0 : spark.sendableSats))
 
             // Update channel fundable balance (excludes Legacy UTXOs and accounts for funding tx fee)
@@ -1463,6 +1466,7 @@ class WalletViewModel: ObservableObject {
             Logger.error("Failed to update balance state: \(error)", context: "WalletViewModel")
             let spark = SparkManager.shared
             maxSendLightningSats = Self.maxSendLightningWithoutNode(
+                channelSats: maxSendChannelSats,
                 currentSats: maxSendLightningSats,
                 sparkSendableSats: spark.sendableSats,
                 isExiting: spark.isExiting
@@ -1470,9 +1474,16 @@ class WalletViewModel: ObservableObject {
         }
     }
 
-    /// The node's balances are unknown until it runs, but Spark can already pay, so a stored limit can't stay below it.
-    nonisolated static func maxSendLightningWithoutNode(currentSats: Int, sparkSendableSats: UInt64, isExiting: Bool) -> Int {
-        isExiting ? currentSats : max(currentSats, Int(sparkSendableSats))
+    /// The node's balances are unknown until it runs, so its channels count as last reported and Spark as it is now.
+    /// Before the channels were ever stored apart, the stored limit stands in for them.
+    nonisolated static func maxSendLightningWithoutNode(
+        channelSats: Int,
+        currentSats: Int,
+        sparkSendableSats: UInt64,
+        isExiting: Bool
+    ) -> Int {
+        let channels = channelSats >= 0 ? channelSats : currentSats
+        return max(channels, isExiting ? 0 : Int(sparkSendableSats))
     }
 
     var totalInboundLightningSats: UInt64? {
@@ -2154,6 +2165,7 @@ class WalletViewModel: ObservableObject {
         totalOnchainSats = 0
         totalLightningSats = 0
         maxSendLightningSats = 0
+        maxSendChannelSats = -1
         channelCount = 0
 
         onchainAddress = ""
