@@ -815,6 +815,8 @@ struct SendSheet: View {
         }
         flow.hasValidatedAfterSync = false
         flow.quickPayAwaitsValidation = false
+        // This runs after the overlay's first change, so a QuickPay opened while the node syncs is caught here
+        flow.quickPayAwaitsValidation = (flow.navigationPath.last ?? currentRoot) == .quickpay && shouldShowSyncOverlay
         flow.syncTimedOut = false
         if currentRoot == .options {
             app.resetSendState(ownerID: config.presentationID)
