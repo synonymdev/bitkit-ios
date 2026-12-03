@@ -625,7 +625,8 @@ struct SendSheet: View {
             guard hasScannedInvoice else { return }
 
             // Spark can pay before the node runs, so a send may already be paying or settled when it starts
-            guard !flow.didFinish, !Self.isPastReview(flow.navigationPath.last ?? currentRoot) else { return }
+            guard !flow.didFinish, !flow.isSubmittingPayment, !PaykitPaymentActivity.shared.isActive,
+                  !Self.isPastReview(flow.navigationPath.last ?? currentRoot) else { return }
 
             if state == .running, !flow.hasValidatedAfterSync {
                 validatePaymentAfterSync()
