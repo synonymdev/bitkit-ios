@@ -847,7 +847,7 @@ struct TosContent: View {
                     )
 
                     Text(
-                        "18.4 To the fullest extent permissible by Law, the maximum aggregate monetary liability of Synonym under these Terms shall in no event exceed the greater of (i) the fees paid by you to Synonym (if any) in respect of the Bitkit Services in relation to which the liability has arisen and (ii) [US$100]."
+                        "18.4 To the fullest extent permissible by Law, the maximum aggregate monetary liability of Synonym under these Terms shall in no event exceed the greater of (i) the fees paid by you to Synonym (if any) in respect of the Bitkit Services in relation to which the liability has arisen and (ii) US$100."
                     )
                 }
 
