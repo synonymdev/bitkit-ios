@@ -135,6 +135,25 @@ class LightningService: NodeLifecycleService {
         setupLock.withLock { configuredNode?.node }
     }
 
+    /// Paykit Server accounts and other extra wallets sync on their own, less often than the wallet.
+    private static let additionalWalletSyncIntervalSecs: UInt64 = 60
+
+    private let onchainSyncLock = NSLock()
+    private var onchainSyncTracker = OnchainSyncTracker()
+
+    /// The lowest height every on-chain wallet has synced to since the node started, once each has.
+    var allOnchainWalletsSyncedHeight: UInt32? {
+        onchainSyncLock.withLock { onchainSyncTracker.allWalletsSyncedHeight }
+    }
+
+    func recordOnchainSync(_ syncType: SyncType, height: UInt32, hasAdditionalWallets: Bool) {
+        onchainSyncLock.withLock { onchainSyncTracker.record(syncType, height: height, hasAdditionalWallets: hasAdditionalWallets) }
+    }
+
+    func resetOnchainSyncs() {
+        onchainSyncLock.withLock { onchainSyncTracker.reset() }
+    }
+
     var activeElectrumServerUrl: String? {
         setupLock.withLock { configuredNode?.electrumServerUrl }
     }
@@ -369,7 +388,8 @@ class LightningService: NodeLifecycleService {
                 backgroundSyncConfig: .init(
                     onchainWalletSyncIntervalSecs: Env.walletSyncIntervalSecs,
                     lightningWalletSyncIntervalSecs: Env.walletSyncIntervalSecs,
-                    feeRateCacheUpdateIntervalSecs: Env.walletSyncIntervalSecs
+                    feeRateCacheUpdateIntervalSecs: Env.walletSyncIntervalSecs,
+                    additionalWalletSyncIntervalSecs: Self.additionalWalletSyncIntervalSecs
                 ),
                 connectionTimeoutSecs: 10,
                 additionalWalletFullScanBatchSize: 100,
@@ -619,6 +639,11 @@ class LightningService: NodeLifecycleService {
 
         if let onEvent {
             setEventCallback(onEvent)
+        }
+
+        // A node already running keeps what it synced.
+        if !node.status().isRunning {
+            resetOnchainSyncs()
         }
 
         guard let startedLoop = listenForEvents(for: node, onEvent: eventCallbackLock.withLock { storedEventCallback }) else {
@@ -3117,6 +3142,11 @@ extension LightningService {
                 if self.isStaleFailure(event, from: .ldk) {
                     Logger.info("Ignored an LDK failure for a payment retried over Spark: \(event)", context: "LightningService")
                     continue
+                }
+
+                // Recorded before the app handles the event, which reads it.
+                if case let .syncCompleted(syncType, syncedBlockHeight) = event, OnchainSyncTracker.isOnchain(syncType) {
+                    self.recordOnchainSync(syncType, height: syncedBlockHeight, hasAdditionalWallets: node.listOnchainWalletAccounts().count > 1)
                 }
 
                 let onchainActivityCompletion = await deliverEvent(event, onEvent: onEvent)

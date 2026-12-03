@@ -331,6 +331,7 @@ class AppViewModel: ObservableObject {
 
     /// Whether the post-restore sweep is running, so a later sync cannot start a second one.
     private var isCompletingRestoreHold = false
+    private(set) var restorePruneTask: Task<Void, Never>?
 
     /// When a payment that was shown on the pending screen succeeds or fails, this is set so SendPendingScreen can navigate.
     /// Consumed by SendPendingScreen via consumeSendSheetPendingResolution.
@@ -2288,25 +2289,30 @@ extension AppViewModel {
             Logger.debug("Sync progress: \(syncType) \(progressPercent)%")
         case let .syncCompleted(syncType, syncedBlockHeight):
             Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
+            // Restore work waits for every on-chain wallet: the extra wallets sync in their own pass.
+            let allWalletsSyncedHeight = OnchainSyncTracker.isOnchain(syncType) ? lightningService.allOnchainWalletsSyncedHeight : nil
 
             // After mnemonic restore, prune empty address types once sync has completed
-            if SettingsViewModel.shared.pendingRestoreAddressTypePrune {
+            if allWalletsSyncedHeight != nil, SettingsViewModel.shared.pendingRestoreAddressTypePrune {
                 SettingsViewModel.shared.pendingRestoreAddressTypePrune = false
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 30 * 1_000_000_000) // 30s delay after sync
+                restorePruneTask = Task { @MainActor in
+                    // 30s delay after sync
+                    guard await (try? Task.sleep(nanoseconds: 30 * 1_000_000_000)) != nil else { return }
                     await SettingsViewModel.shared.pruneEmptyAddressTypesAfterRestore()
                 }
             }
 
             // After a seed restore, the first on-chain sync has now discovered the historical txs.
             // Mark them seen so they don't pop a "Received" sheet, and lift the restore suppression. #588
-            if syncType == .onchainWallet, beginCompletingPendingRestoreActivitySeen() {
+            if let allWalletsSyncedHeight, beginCompletingPendingRestoreActivitySeen() {
                 Task { @MainActor in
-                    await self.completePendingRestoreActivitySeen(syncedBlockHeight: syncedBlockHeight)
+                    await self.completePendingRestoreActivitySeen(syncedBlockHeight: allWalletsSyncedHeight)
                 }
             }
 
-            beginPostMigrationSync()
+            if allWalletsSyncedHeight != nil {
+                beginPostMigrationSync()
+            }
 
         // MARK: Balance Events
 

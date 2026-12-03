@@ -1,0 +1,85 @@
+@testable import Bitkit
+import LDKNode
+import XCTest
+
+/// After a restore, the empty address type prune and the restore hold wait for every on-chain wallet: ldk-node syncs
+/// the extra wallets in their own pass, after which the wallet's own pass no longer means they are synced.
+@MainActor
+final class RestoreSyncGateTests: XCTestCase {
+    /// The test target compiles its own copy of `LightningService`; `AppViewModel` reads the app's.
+    override func setUp() {
+        super.setUp()
+        snapshotAppDefaults("pendingRestoreActivitySeenSince", "pendingRestoreAddressTypePrune", "restoreSyncedBlockHeight")
+        SettingsViewModel.shared.pendingRestoreActivitySeenSince = 0
+        SettingsViewModel.shared.pendingRestoreAddressTypePrune = false
+        Bitkit.LightningService.shared.resetOnchainSyncs()
+    }
+
+    override func tearDown() {
+        Bitkit.LightningService.shared.resetOnchainSyncs()
+        super.tearDown()
+    }
+
+    func testPruneWaitsForTheExtraWalletsPass() throws {
+        SettingsViewModel.shared.pendingRestoreAddressTypePrune = true
+        let app = try makeApp()
+
+        sync(app, .onchainWallet, height: 100)
+        sync(app, .lightningWallet, height: 100)
+        XCTAssertTrue(SettingsViewModel.shared.pendingRestoreAddressTypePrune)
+
+        sync(app, .additionalOnchainWallets, height: 98)
+        XCTAssertFalse(SettingsViewModel.shared.pendingRestoreAddressTypePrune)
+        // Never prune the host wallet's address types.
+        app.restorePruneTask?.cancel()
+    }
+
+    func testRestoreHoldWaitsForTheExtraWalletsPassAndRecordsTheirLowerHeight() async throws {
+        // Activities started before 1 s past the epoch: the sweep marks none of the host's activities seen.
+        SettingsViewModel.shared.pendingRestoreActivitySeenSince = 1
+        let app = try makeApp()
+        XCTAssertTrue(app.holdReceiveDuringRestore(txid: "tx", amountSats: 1000))
+
+        sync(app, .onchainWallet, height: 100)
+        sync(app, .lightningWallet, height: 100)
+        XCTAssertEqual(app.restoreHeldReceives.count, 1)
+
+        sync(app, .additionalOnchainWallets, height: 98)
+        XCTAssertTrue(app.restoreHeldReceives.isEmpty)
+        for _ in 0 ..< 50 where SettingsViewModel.shared.pendingRestoreActivitySeen {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTAssertFalse(SettingsViewModel.shared.pendingRestoreActivitySeen)
+        XCTAssertEqual(SettingsViewModel.shared.restoreSyncedBlockHeight, 98)
+    }
+
+    func testLightningSyncDoesNotEndTheRestoreHold() throws {
+        let app = try makeApp()
+        sync(app, .onchainWallet, height: 100)
+        sync(app, .additionalOnchainWallets, height: 98)
+
+        SettingsViewModel.shared.pendingRestoreActivitySeenSince = 1
+        XCTAssertTrue(app.holdReceiveDuringRestore(txid: "tx", amountSats: 1000))
+        sync(app, .lightningWallet, height: 100)
+        XCTAssertEqual(app.restoreHeldReceives.count, 1)
+    }
+
+    /// An app with its own migration state, so the host's never runs a post-migration sync here.
+    private func makeApp() throws -> AppViewModel {
+        let suite = "RestoreSyncGate.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        return AppViewModel(
+            sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
+            migrations: Bitkit.MigrationsService(userDefaults: defaults),
+            postMigrationSyncOperations: PostMigrationSyncOperations(syncPayments: {}, markActivitiesSeen: {}, reapplyMetadata: { _ in })
+        )
+    }
+
+    private func sync(_ app: AppViewModel, _ syncType: SyncType, height: UInt32) {
+        if OnchainSyncTracker.isOnchain(syncType) {
+            Bitkit.LightningService.shared.recordOnchainSync(syncType, height: height, hasAdditionalWallets: true)
+        }
+        app.handleLdkNodeEvent(.syncCompleted(syncType: syncType, syncedBlockHeight: height))
+    }
+}
