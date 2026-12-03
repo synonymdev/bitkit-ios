@@ -664,7 +664,9 @@ struct SendSheet: View {
                 || app.lnurlPayData != nil
                 || app.selectedWalletToPayFrom == .lightning
 
-            if isLightningPayment, hasUsable, wallet.nodeLifecycleState == .running, !flow.hasValidatedAfterSync {
+            if isLightningPayment, hasUsable, wallet.nodeLifecycleState == .running, !flow.hasValidatedAfterSync,
+               !hasSubmittedPayment
+            {
                 validatePaymentAfterSync()
             }
         }
