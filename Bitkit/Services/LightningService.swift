@@ -1071,12 +1071,13 @@ class LightningService: NodeLifecycleService {
         /// retried while `node` runs; an xpub the node rejects is not.
         private func loadWatchOnlyAccountsInBackground(into node: Node) {
             let walletIndex = currentWalletIndex
-            guard let snapshot = try? WatchOnlyAccountStore.reconciliationSnapshot(),
-                  snapshot.managedAccounts.contains(where: { $0.walletIndex == walletIndex })
-            else { return }
-            let walletRecords = snapshot.accounts.filter { $0.walletIndex == walletIndex }
-            let hasAccountsToLoad = !((try? Self.watchOnlyAccountConfigs(records: walletRecords)) ?? []).isEmpty
             Task.detached { [weak self] in
+                // Read under the lifecycle lock, so an approval that began before the node ran has saved its tracking.
+                guard let snapshot = try? await WatchOnlyAccountManager.shared.reconciliationSnapshot(),
+                      snapshot.managedAccounts.contains(where: { $0.walletIndex == walletIndex })
+                else { return }
+                let walletRecords = snapshot.accounts.filter { $0.walletIndex == walletIndex }
+                let hasAccountsToLoad = !((try? Self.watchOnlyAccountConfigs(records: walletRecords)) ?? []).isEmpty
                 await Self.loadWatchOnlyAccounts(
                     isCurrent: { [weak self] in self?.node === node },
                     reconcile: { [weak self] in try await self?.reconcileWatchOnlyAccounts() },
@@ -1097,18 +1098,26 @@ class LightningService: NodeLifecycleService {
         ) async {
             while isCurrent() {
                 let isDone = await BackgroundTime.during("load Paykit Server accounts") { () async -> Bool in
+                    // `reconcileWatchOnlyAccountTracking` logs each failure.
+                    var isLoaded = false
                     do {
                         try await reconcile()
-                        Logger.info("Loaded Paykit Server accounts")
+                        isLoaded = true
                     } catch {
                         guard isRejectedPaykitServerAccount(error) else {
-                            Logger.warn("Failed to load Paykit Server accounts, retrying: \(error)")
+                            Logger.info("Retrying Paykit Server accounts that failed to load")
                             return false
                         }
-                        Logger.warn("Skipped Paykit Server accounts the node rejects: \(error)")
+                        Logger.info("Skipped Paykit Server accounts the node rejects")
                     }
                     // The node may have been stopped or replaced while the accounts loaded.
-                    guard isCurrent() else { return true }
+                    guard isCurrent() else {
+                        Logger.info("Skipped loading Paykit Server accounts: node stopped")
+                        return true
+                    }
+                    if isLoaded {
+                        Logger.info("Loaded Paykit Server accounts")
+                    }
                     do {
                         try await sync()
                     } catch {
@@ -1146,17 +1155,22 @@ class LightningService: NodeLifecycleService {
             let managedKeys = Set(managedWalletRecords.map { "\($0.addressType):\($0.accountIndex)" })
             let desiredKeys = Set(desiredConfigs.map { "\($0.addressType.stringValue):\($0.accountIndex)" })
             // The node may be stopped or replaced between hops; nothing more loads into it then.
-            try await ServiceQueue.background(.ldk) {
-                guard self.node === node else { return }
-                for trackedAccount in node.listOnchainWalletAccounts() {
-                    let key = "\(trackedAccount.addressType.stringValue):\(trackedAccount.accountIndex)"
-                    if managedKeys.contains(key), !desiredKeys.contains(key) {
-                        try node.removeOnchainWalletAccount(
-                            addressType: trackedAccount.addressType,
-                            accountIndex: trackedAccount.accountIndex
-                        )
+            do {
+                try await ServiceQueue.background(.ldk) {
+                    guard self.node === node else { return }
+                    for trackedAccount in node.listOnchainWalletAccounts() {
+                        let key = "\(trackedAccount.addressType.stringValue):\(trackedAccount.accountIndex)"
+                        if managedKeys.contains(key), !desiredKeys.contains(key) {
+                            try node.removeOnchainWalletAccount(
+                                addressType: trackedAccount.addressType,
+                                accountIndex: trackedAccount.accountIndex
+                            )
+                        }
                     }
                 }
+            } catch {
+                Logger.error(error, context: "Failed to unload Paykit Server accounts")
+                throw error
             }
 
             // Each account loads in its own LDK queue hop: one takes about 2 s, and sends must not wait behind all of them.
