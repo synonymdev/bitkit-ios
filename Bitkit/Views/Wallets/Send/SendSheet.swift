@@ -453,6 +453,10 @@ struct SendSheet: View {
         {
             return false
         }
+        let route = flow.navigationPath.last ?? currentRoot
+        if Self.isRecipientStep(route) {
+            return false
+        }
 
         let isLightningPayment = app.scannedLightningInvoice != nil
             || app.lnurlPayData != nil
@@ -462,8 +466,32 @@ struct SendSheet: View {
             isLightningPayment: isLightningPayment,
             hasAnyChannels: (wallet.channels?.isEmpty == false) || wallet.channelCount > 0,
             hasUsableChannels: wallet.hasUsableChannels,
-            sparkCanPay: sparkCanPayScannedInvoice
+            sparkCanPay: sparkCanPayScannedInvoice || (route == .amount && sparkTakesScannedAmount)
         )
+    }
+
+    /// The steps before a payment is decoded: choosing, scanning or typing a recipient. Nothing there needs the node,
+    /// and a Lightning invoice Spark can pay must get through them, so the sync overlay waits for the next step.
+    static func isRecipientStep(_ route: SendRoute) -> Bool {
+        switch route {
+        case .options, .contact, .manual, .comingSoon: return true
+        default: return false
+        }
+    }
+
+    /// An amountless Lightning invoice's amount can be entered without the node when Spark can send, since an amount
+    /// within its balance pays without channels. An LNURL payment still waits for the node.
+    private var sparkTakesScannedAmount: Bool {
+        guard let invoice = app.scannedLightningInvoice, app.lnurlPayData == nil else { return false }
+        let paysLightning = app.scannedOnchainInvoice == nil || app.selectedWalletToPayFrom == .lightning
+        let spark = SparkManager.shared
+        return paysLightning && Self.sparkTakesAmount(
+            invoiceSats: invoice.amountSatoshis, isReady: spark.isReady && !spark.isExiting, balanceSats: spark.balanceSats
+        )
+    }
+
+    static func sparkTakesAmount(invoiceSats: UInt64, isReady: Bool, balanceSats: UInt64) -> Bool {
+        invoiceSats == 0 && isReady && ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) > 0
     }
 
     /// A Lightning payment Spark can pay goes ahead without the node. Otherwise the node must run, and a Lightning

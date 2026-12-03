@@ -2374,6 +2374,22 @@ extension ChannelFreeRailTests {
         ))
     }
 
+    func testTheSendSheetNeverWaitsForTheNodeBeforeARecipientIsDecoded() {
+        for route in [SendRoute.options, .contact, .manual, .comingSoon] {
+            XCTAssertTrue(SendSheet.isRecipientStep(route), "\(route)")
+        }
+        for route in [SendRoute.amount, .confirm, .quickpay, .lnurlPayAmount] {
+            XCTAssertFalse(SendSheet.isRecipientStep(route), "\(route)")
+        }
+    }
+
+    func testSparkTakesTheAmountOfAnAmountlessInvoiceOnly() {
+        XCTAssertTrue(SendSheet.sparkTakesAmount(invoiceSats: 0, isReady: true, balanceSats: 100_000))
+        XCTAssertFalse(SendSheet.sparkTakesAmount(invoiceSats: 1000, isReady: true, balanceSats: 100_000))
+        XCTAssertFalse(SendSheet.sparkTakesAmount(invoiceSats: 0, isReady: false, balanceSats: 100_000))
+        XCTAssertFalse(SendSheet.sparkTakesAmount(invoiceSats: 0, isReady: true, balanceSats: 0))
+    }
+
     func testInsufficientFundsInsideTheSparkSendIsARefusal() {
         let failure = Bitkit.SparkManager.sendPaymentFailure(SdkError.InsufficientFunds(tokenIdentifier: nil))
 
