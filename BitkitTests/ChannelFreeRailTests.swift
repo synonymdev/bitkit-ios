@@ -2383,6 +2383,13 @@ extension ChannelFreeRailTests {
         }
     }
 
+    func testALateNodeStartLeavesASubmittedSendAlone() {
+        XCTAssertTrue(SendSheet.isPastReview(.success(paymentId: "id")))
+        XCTAssertTrue(SendSheet.isPastReview(.quickpay))
+        XCTAssertFalse(SendSheet.isPastReview(.amount))
+        XCTAssertFalse(SendSheet.isPastReview(.confirm))
+    }
+
     func testSparkTakesTheAmountOfAnAmountlessInvoiceOnly() {
         XCTAssertTrue(SendSheet.sparkTakesAmount(invoiceSats: 0, isReady: true, balanceSats: 100_000))
         XCTAssertFalse(SendSheet.sparkTakesAmount(invoiceSats: 1000, isReady: true, balanceSats: 100_000))

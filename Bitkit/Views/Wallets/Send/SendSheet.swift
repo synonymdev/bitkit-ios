@@ -479,6 +479,17 @@ struct SendSheet: View {
         }
     }
 
+    /// The routes after a payment was submitted, which a late validation must not navigate away from.
+    static func isPastReview(_ route: SendRoute) -> Bool {
+        switch route {
+        case .pending, .onchainPending, .sparkWithdrawalPending, .onchainOperationPending, .hardwarePending,
+             .success, .recoveredSuccess, .failure, .quickpay, .lnurlWithdrawFailure:
+            return true
+        default:
+            return false
+        }
+    }
+
     /// An amountless Lightning invoice's amount can be entered without the node when Spark can send, since an amount
     /// within its balance pays without channels. An LNURL payment still waits for the node.
     private var sparkTakesScannedAmount: Bool {
@@ -612,6 +623,9 @@ struct SendSheet: View {
                 || app.scannedOnchainInvoice != nil
                 || app.lnurlPayData != nil
             guard hasScannedInvoice else { return }
+
+            // Spark can pay before the node runs, so a send may already be paying or settled when it starts
+            guard !flow.didFinish, !Self.isPastReview(flow.navigationPath.last ?? currentRoot) else { return }
 
             if state == .running, !flow.hasValidatedAfterSync {
                 validatePaymentAfterSync()
