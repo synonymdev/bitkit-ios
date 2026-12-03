@@ -627,6 +627,19 @@ struct SendAmountView: View {
     }
 
     private var fundingSourceMenu: some View {
+        ViewThatFits(in: .vertical) {
+            fundingSourceRows
+
+            ScrollView {
+                fundingSourceRows
+            }
+        }
+        .frame(width: 250)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("SendFundingSources")
+    }
+
+    private var fundingSourceRows: some View {
         let sources: [SendFundingSource] = [.savings, .spending] + hwWalletManager.wallets.map {
             .hardware(walletId: $0.walletId)
         } + (settings.isUsdtEnabled || app.paykitUsesUsdt ? [.usdt] : [])
@@ -677,9 +690,6 @@ struct SendAmountView: View {
             }
         }
         .padding(.horizontal, 24).padding(.vertical, 12)
-        .frame(width: 250)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("SendFundingSources")
     }
 
     private func fundingSourceLabel(_ source: SendFundingSource) -> String {
