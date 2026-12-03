@@ -94,6 +94,8 @@ final class SendPresentationState {
     var quickPaySession = 0
     let quickPayPresentationID = UUID()
     var hasValidatedAfterSync = false
+    /// A QuickPay root that waited behind the sync overlay, which then stays up until the late validation has run.
+    var quickPayAwaitsValidation = false
     var incomingPaymentRequest: PaykitPaymentRequest?
     var isSubmittingPayment = false
     /// Confirm screens a running swipe holds; the sheet's drag waits for them too.
@@ -459,6 +461,14 @@ struct SendSheet: View {
         if Self.isRecipientStep(route) || Self.isPastSubmission(route, quickPayStarted: quickPayStarted) {
             return false
         }
+        // QuickPay pays as it appears, which comes before the node-start validation can pick another route
+        if Self.holdsQuickPay(
+            route: route,
+            awaitsValidation: flow.quickPayAwaitsValidation,
+            hasValidated: flow.hasValidatedAfterSync
+        ) {
+            return true
+        }
 
         let isLightningPayment = app.scannedLightningInvoice != nil
             || app.lnurlPayData != nil
@@ -496,6 +506,10 @@ struct SendSheet: View {
             flow.navigationPath.last ?? currentRoot,
             quickPayStarted: QuickPayPaymentCoordinator.shared.isAttached(to: quickPaySessionID)
         )
+    }
+
+    static func holdsQuickPay(route: SendRoute, awaitsValidation: Bool, hasValidated: Bool) -> Bool {
+        route == .quickpay && awaitsValidation && !hasValidated
     }
 
     /// QuickPay waits behind the sync overlay and pays only once it shows, so until then its send is not submitted.
@@ -613,6 +627,9 @@ struct SendSheet: View {
         }
         .onChange(of: shouldShowSyncOverlay, initial: true) { _, isShowing in
             Logger.debug("shouldShowSyncOverlay: \(isShowing) (node: \(wallet.nodeLifecycleState))", context: "SendSheet")
+            if isShowing, (flow.navigationPath.last ?? currentRoot) == .quickpay {
+                flow.quickPayAwaitsValidation = true
+            }
         }
         .onChange(of: flow.navigationPath) { oldPath, newPath in
             if flow.noteContactPickerNavigation(oldPath: oldPath, newPath: newPath) {
@@ -797,6 +814,7 @@ struct SendSheet: View {
             tagManager.clearSelectedTags()
         }
         flow.hasValidatedAfterSync = false
+        flow.quickPayAwaitsValidation = false
         flow.syncTimedOut = false
         if currentRoot == .options {
             app.resetSendState(ownerID: config.presentationID)

@@ -2405,6 +2405,14 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(limit(-1, 9000, 5000, false), 9000)
     }
 
+    func testAQuickPayThatWaitedForTheNodeStaysHeldUntilValidated() {
+        XCTAssertTrue(SendSheet.holdsQuickPay(route: .quickpay, awaitsValidation: true, hasValidated: false))
+        XCTAssertFalse(SendSheet.holdsQuickPay(route: .quickpay, awaitsValidation: true, hasValidated: true))
+        // Opened with the node ready, QuickPay never waited and pays at once
+        XCTAssertFalse(SendSheet.holdsQuickPay(route: .quickpay, awaitsValidation: false, hasValidated: false))
+        XCTAssertFalse(SendSheet.holdsQuickPay(route: .amount, awaitsValidation: true, hasValidated: false))
+    }
+
     func testSparkTakesTheAmountOfAnAmountlessInvoiceOnly() {
         XCTAssertTrue(SendSheet.sparkTakesAmount(invoiceSats: 0, isReady: true, balanceSats: 100_000))
         XCTAssertFalse(SendSheet.sparkTakesAmount(invoiceSats: 1000, isReady: true, balanceSats: 100_000))
