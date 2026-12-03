@@ -2406,11 +2406,13 @@ extension ChannelFreeRailTests {
     }
 
     func testAQuickPayThatWaitedForTheNodeStaysHeldUntilValidated() {
-        XCTAssertTrue(SendSheet.holdsQuickPay(route: .quickpay, awaitsValidation: true, hasValidated: false))
-        XCTAssertFalse(SendSheet.holdsQuickPay(route: .quickpay, awaitsValidation: true, hasValidated: true))
+        XCTAssertTrue(SendSheet.holdsQuickPay(route: .quickpay, awaitsValidation: true, hasValidated: false, sparkCanPay: false))
+        XCTAssertFalse(SendSheet.holdsQuickPay(route: .quickpay, awaitsValidation: true, hasValidated: true, sparkCanPay: false))
         // Opened with the node ready, QuickPay never waited and pays at once
-        XCTAssertFalse(SendSheet.holdsQuickPay(route: .quickpay, awaitsValidation: false, hasValidated: false))
-        XCTAssertFalse(SendSheet.holdsQuickPay(route: .amount, awaitsValidation: true, hasValidated: false))
+        XCTAssertFalse(SendSheet.holdsQuickPay(route: .quickpay, awaitsValidation: false, hasValidated: false, sparkCanPay: false))
+        XCTAssertFalse(SendSheet.holdsQuickPay(route: .amount, awaitsValidation: true, hasValidated: false, sparkCanPay: false))
+        // Spark ready while the node still starts pays without it
+        XCTAssertFalse(SendSheet.holdsQuickPay(route: .quickpay, awaitsValidation: true, hasValidated: false, sparkCanPay: true))
     }
 
     func testSparkTakesTheAmountOfAnAmountlessInvoiceOnly() {

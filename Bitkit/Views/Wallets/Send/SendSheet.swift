@@ -465,7 +465,8 @@ struct SendSheet: View {
         if Self.holdsQuickPay(
             route: route,
             awaitsValidation: flow.quickPayAwaitsValidation,
-            hasValidated: flow.hasValidatedAfterSync
+            hasValidated: flow.hasValidatedAfterSync,
+            sparkCanPay: sparkCanPayScannedInvoice
         ) {
             return true
         }
@@ -508,8 +509,9 @@ struct SendSheet: View {
         )
     }
 
-    static func holdsQuickPay(route: SendRoute, awaitsValidation: Bool, hasValidated: Bool) -> Bool {
-        route == .quickpay && awaitsValidation && !hasValidated
+    /// Spark becoming ready can pay it without the node, so it releases the hold like the validation would.
+    static func holdsQuickPay(route: SendRoute, awaitsValidation: Bool, hasValidated: Bool, sparkCanPay: Bool) -> Bool {
+        route == .quickpay && awaitsValidation && !hasValidated && !sparkCanPay
     }
 
     /// QuickPay waits behind the sync overlay and pays only once it shows, so until then its send is not submitted.
