@@ -1886,7 +1886,8 @@ extension AppViewModel {
         guard restoreStartedAt > 0, await markAllSeen(restoreStartedAt) else { return }
         SettingsViewModel.shared.restoreSyncedBlockHeight = syncedBlockHeight
         SettingsViewModel.shared.pendingRestoreActivitySeenSince = 0
-        let heldTip = min(syncedBlockHeight, restoreScanTip ?? syncedBlockHeight)
+        // Every block above the wallet's own first pass came after the restore, whatever the extra wallets reached.
+        let heldTip = restoreScanTip ?? syncedBlockHeight
         restoreScanTip = nil
 
         let held = restoreHeldReceives
