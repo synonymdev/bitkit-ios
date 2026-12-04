@@ -606,6 +606,40 @@ final class WatchOnlyAccountServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testTrackingAReusedAccountNeedsItActiveOnThisWallet() async throws {
+        let suiteName = "WatchOnlyAccountServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let node = FakeWatchOnlyAccountNode()
+        let manager = WatchOnlyAccountManager(defaults: defaults, node: node)
+        let prepared = try await manager.prepareUnsignedClaim(authUrl: "pubkyauth:///?secret=reuse", name: "Reused")
+
+        func assertMissing(_ id: UUID) async {
+            do {
+                try await manager.trackReusedAccount(id: id)
+                XCTFail("Tracking must fail for an account that is not active on this wallet")
+            } catch {
+                XCTAssertEqual(error as? WatchOnlyAccountError, .authorizationAccountMissing)
+            }
+        }
+
+        await assertMissing(prepared.0.id)
+        await assertMissing(UUID())
+        try await activateSetupAuthorization(manager: manager, id: prepared.0.id)
+        node.currentWalletIndex = 1
+        await assertMissing(prepared.0.id)
+        XCTAssertEqual(node.trackingChanges, [.init(accountIndex: 1, enabled: true)])
+
+        node.currentWalletIndex = 0
+        try await manager.trackReusedAccount(id: prepared.0.id)
+        XCTAssertEqual(
+            node.trackingChanges,
+            [.init(accountIndex: 1, enabled: true), .init(accountIndex: 1, enabled: true)]
+        )
+    }
+
+    @MainActor
     func testRenameTrackingAndActiveStatePersist() async throws {
         let suiteName = "WatchOnlyAccountServiceTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -783,6 +817,42 @@ final class WatchOnlyAccountServiceTests: XCTestCase {
         let stored = try XCTUnwrap(try WatchOnlyAccountStore.load(defaults: defaults).first)
         XCTAssertEqual(stored.setupState, .active)
         XCTAssertTrue(stored.isTrackingEnabled)
+    }
+
+    @MainActor
+    func testReconciliationSnapshotWaitsForTheLifecycleLock() async throws {
+        let suiteName = "WatchOnlyAccountServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let contentionProbe = LifecycleQueueProbe()
+        let coordinator = WatchOnlyAccountLifecycleCoordinator {
+            contentionProbe.markQueued()
+        }
+        let lockGate = LifecycleTestGate()
+        let lockProbe = LifecycleLockProbe()
+        let manager = WatchOnlyAccountManager(
+            defaults: defaults,
+            lifecycleCoordinator: coordinator,
+            node: FakeWatchOnlyAccountNode()
+        )
+        let record = makeRecord(accountIndex: 1, xpub: testXpub, setupState: .authorizing)
+        let lockHolder = Task {
+            try await coordinator.withLock {
+                await lockProbe.markEntered()
+                await lockGate.wait()
+                try WatchOnlyAccountStore.save([record], defaults: defaults)
+            }
+        }
+        try await waitUntil { await lockProbe.hasEntered }
+
+        let snapshot = Task { @MainActor in try await manager.reconciliationSnapshot() }
+        try await waitUntil { contentionProbe.queuedCount >= 1 }
+        await lockGate.open()
+        try await lockHolder.value
+
+        let snapshotIds = try await snapshot.value.accounts.map(\.id)
+        XCTAssertEqual(snapshotIds, [record.id])
     }
 
     @MainActor

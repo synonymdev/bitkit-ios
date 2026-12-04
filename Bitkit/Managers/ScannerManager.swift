@@ -256,7 +256,7 @@ class ScannerManager: ObservableObject {
     }
 
     private func processSendScan(
-        _ uri: String,
+        _ input: String,
         scope: ScanHandlingScope = .unrestricted,
         isCurrent: () -> Bool = { true },
         completion: @escaping (SendRoute?) -> Void
@@ -266,6 +266,7 @@ class ScannerManager: ObservableObject {
             return
         }
 
+        let uri = scope == .onchainPayments ? ScannedPaymentRequest.normalized(input, addresslessBolt11Only: true) : input
         guard !PubkyAuthRequest.isProtocolURL(uri) else {
             app.toast(
                 type: .error,
@@ -317,12 +318,10 @@ class ScannerManager: ObservableObject {
             completion(route)
         } catch {
             guard isCurrent(), !(error is CancellationError) else { return }
-            Logger.error(error, context: "Failed to read data from QR")
-            app.toast(
-                type: .error,
-                title: t("other__qr_error_header"),
-                description: t("other__qr_error_text")
-            )
+            if !app.showHardwareSendScanError(error) {
+                Logger.error(error, context: "Failed to read data from QR")
+                showUnsupportedQRCodeError()
+            }
             completion(nil)
         }
     }
@@ -371,7 +370,7 @@ class ScannerManager: ObservableObject {
         func isStillCurrent() -> Bool {
             isOnVisit() && owns(scanID)
         }
-        guard let uri = await readNfcPaymentRequest(isCurrent: isStillCurrent), isStillCurrent() else {
+        guard let uri = await readNfcPaymentRequest(scope: scope, isCurrent: isStillCurrent), isStillCurrent() else {
             completion(nil)
             return
         }
@@ -441,7 +440,7 @@ class ScannerManager: ObservableObject {
         isCurrent: @escaping () -> Bool = { true },
         completion: @escaping (SendRoute?) -> Void
     ) async -> Bool {
-        let uri = ScannedPaymentRequest.normalized(request)
+        let uri = ScannedPaymentRequest.normalized(request, addresslessBolt11Only: scope == .onchainPayments)
         guard app != nil, Self.isNearbyPaymentRequest(uri) else {
             if isCurrent() {
                 showUnsupportedQRCodeError()
@@ -521,10 +520,10 @@ class ScannerManager: ObservableObject {
 
     /// Reads a payment request over NFC. A failure shows its error only while [isCurrent] holds: a read that ends after
     /// the payer left the scanner, or the app locked, ends quietly.
-    private func readNfcPaymentRequest(isCurrent: () -> Bool) async -> String? {
+    private func readNfcPaymentRequest(scope: ScanHandlingScope = .unrestricted, isCurrent: () -> Bool) async -> String? {
         do {
             let request = try await nfcReader.readPaymentRequest(alertMessage: t("other__nfc_alert"))
-            let uri = ScannedPaymentRequest.normalized(request)
+            let uri = ScannedPaymentRequest.normalized(request, addresslessBolt11Only: scope == .onchainPayments)
             // A QR code with a required parameter still goes to the decoder; core handles those after its bump (#1344).
             guard !ScannedPaymentRequest.hasRequiredParameter(uri) else { throw NfcReadError.noPaymentRequest }
             return uri

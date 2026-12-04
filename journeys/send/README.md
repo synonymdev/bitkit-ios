@@ -13,3 +13,9 @@ The shared journey verifies the recipient and amount in the payment UI. Metadata
 `contact-reselect-after-back.xml` checks that going back from a contact payment to the contact list lets the same or another contact be picked again without reopening Send. It needs Paykit UI, a Pubky profile and two saved contacts that publish public payment details; the journey opens the review screen once to check the fee and never swipes to pay.
 
 `repay-paid-invoice.xml` pays an amountless invoice twice with two amounts and checks that the second Success shows the amount the first payment sent, with nothing sent twice. Android's journey of the same name does the same.
+
+`funding-source-dropdown-overflow.xml` covers the iOS popover on an iPhone 13-sized screen. Use the
+[passphrase pairing recipe](../hardware-wallet/README.md) to pair a standard wallet and two distinct
+hidden wallets from one Trezor emulator, or use three already paired test wallets. Deposit and
+confirm regtest funds at each wallet's native-SegWit receive address, and opt into USDT so the
+disabled USDT row is present for the on-chain-only payment.

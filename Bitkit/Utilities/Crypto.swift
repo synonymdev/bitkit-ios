@@ -180,7 +180,7 @@ class Crypto {
 
     static func dsha256(_ data: [UInt8]) throws -> [UInt8] {
         let sha256 = SHA256.hash(data: Data(data))
-        return SHA256.hash(data: Data(sha256)).bytes
+        return Array(SHA256.hash(data: Data(sha256)))
     }
 
     /// Sign using Lightning Network message signing format

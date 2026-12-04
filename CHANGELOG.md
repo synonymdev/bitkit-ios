@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [3.2.0] - 2026-12-02
+## [3.2.0] - 2026-12-04
 
 ### Added
 - Spending keeps Lightning without channels: transfers from Savings now fund a Spark wallet that sends and receives Lightning payments. #1128
@@ -20,10 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bitkit can wake in the background for contact payment requests when notifications are enabled. #1277
 
 ### Changed
+- The terms of use now carry the December 2026 text: Lightning payments through Spark, the USDT feature, legacy Lightning channels, and public payments while you have a Pubky profile. #1342
+- The terms of use now cover Pubky and Paykit in place of Slashtags, with an effective date of December 7, 2026. #1345
+- The wallet starts faster when it tracks Paykit server accounts. #1583
 - The CJIT receive card is removed. #1373
 - Changed the Pubky authorization screen to show the relay's full address next to a globe icon. #1502
 - Contact payments are always on while you have a Pubky profile: private and public payment details are shared without any setup, and the payment toggles are gone from Settings. #1338
-- The terms of use now cover Pubky and Paykit in place of Slashtags, with an effective date of November 27, 2026. #1345
 - Supported pubky.app profiles moved to the new social format, and showed each sent receipt as sent or failed from its actual delivery status. #1353
 - Updated the transfer to spending screens to the new design, with clearer fees, Fast and Normal speeds and a Learn More on the spending balance. #1357
 - Updated the Spark connection screen and App Status to the new design, with Spark listed under Lightning Connections. #1360
@@ -31,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Force transfer progress now says when a savings payment of the emergency fees has not confirmed yet, before you pay from another wallet. #1451
 
 ### Fixed
+- Hardware Send explains when a Bitcoin address is required, and Trezor Receive keeps the Bitcoin address selected during passphrase verification. #1577
+- Fixed the Send Amount payment-source picker so you can scroll to every option when the list is long. #1581
+- Fixed Pubky profile pictures over 1 MB not loading. #1586
+- Re-approving a Paykit server now offers to share an existing server account instead of always creating a new one. #1587
 - The Payment Request recipient picker now shows a loading row while it checks which contacts can receive a request, and says when that check failed instead of saying no contact can receive one. #1180
 - Spark deposit claims and exit data backups no longer stall. #1249
 - Fixed profile links that pubky.app would refuse blocking the profile save: the link sheet now shows what to fix before saving, and Edit Profile points to an existing link that needs fixing. #1301
@@ -109,12 +115,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 - QuickPay now asks for your payment PIN before it can be turned on or its limits raised. #1326
-
-
-
-
-
-
 
 ## [3.1.1] - 2026-11-12
 
