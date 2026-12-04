@@ -331,6 +331,8 @@ class AppViewModel: ObservableObject {
 
     /// Whether the post-restore sweep is running, so a later sync cannot start a second one.
     private var isCompletingRestoreHold = false
+    /// Whether the wallet's own first pass after the restore already dropped its replayed receives.
+    private var hasDroppedRestoreScanReceives = false
     private(set) var restorePruneTask: Task<Void, Never>?
 
     /// When a payment that was shown on the pending screen succeeds or fails, this is set so SendPendingScreen can navigate.
@@ -1902,14 +1904,28 @@ extension AppViewModel {
     }
 
     /// Starts lifting the restore hold on an on-chain `syncCompleted`, returning whether the caller
-    /// should run `completePendingRestoreActivitySeen`. Runs synchronously in the event handler: the
-    /// receives held so far came from the restore scan itself and are dropped as history, and only
-    /// one sweep runs, so a later sync cannot raise the recorded restore tip. #588
+    /// should run `completePendingRestoreActivitySeen`. Runs synchronously in the event handler: unless
+    /// the wallet's own pass already dropped them, the receives held so far came from the restore scan
+    /// and are dropped as history, and only one sweep runs, so a later sync cannot raise the recorded
+    /// restore tip. #588
     func beginCompletingPendingRestoreActivitySeen() -> Bool {
         guard SettingsViewModel.shared.pendingRestoreActivitySeen, !isCompletingRestoreHold else { return false }
-        restoreHeldReceives.removeAll()
+        if !hasDroppedRestoreScanReceives {
+            restoreHeldReceives.removeAll()
+        }
+        hasDroppedRestoreScanReceives = false
         isCompletingRestoreHold = true
         return true
+    }
+
+    /// Drops the receives the wallet's own first pass after a restore replayed. The extra wallets scan
+    /// in their own pass, so a payment the wallet sees before that pass ends is kept and presented.
+    func dropRestoreScanReceivesIfNeeded(syncType: SyncType) {
+        guard syncType == .onchainWallet, SettingsViewModel.shared.pendingRestoreActivitySeen,
+              !isCompletingRestoreHold, !hasDroppedRestoreScanReceives
+        else { return }
+        restoreHeldReceives.removeAll()
+        hasDroppedRestoreScanReceives = true
     }
 
     /// Holds an on-chain receive while the restore hold is up, returning whether it was held.
@@ -2289,6 +2305,7 @@ extension AppViewModel {
             Logger.debug("Sync progress: \(syncType) \(progressPercent)%")
         case let .syncCompleted(syncType, syncedBlockHeight):
             Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
+            dropRestoreScanReceivesIfNeeded(syncType: syncType)
             // Restore work waits for every on-chain wallet: the extra wallets sync in their own pass.
             let allWalletsSyncedHeight = OnchainSyncTracker.isOnchain(syncType) ? lightningService.allOnchainWalletsSyncedHeight : nil
 

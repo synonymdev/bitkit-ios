@@ -42,7 +42,7 @@ final class RestoreSyncGateTests: XCTestCase {
 
         sync(app, .onchainWallet, height: 100)
         sync(app, .lightningWallet, height: 100)
-        XCTAssertEqual(app.restoreHeldReceives.count, 1)
+        XCTAssertTrue(app.restoreHeldReceives.isEmpty)
 
         sync(app, .additionalOnchainWallets, height: 98)
         XCTAssertTrue(app.restoreHeldReceives.isEmpty)
@@ -51,6 +51,32 @@ final class RestoreSyncGateTests: XCTestCase {
         }
         XCTAssertFalse(SettingsViewModel.shared.pendingRestoreActivitySeen)
         XCTAssertEqual(SettingsViewModel.shared.restoreSyncedBlockHeight, 98)
+    }
+
+    func testReceiveAfterTheWalletPassIsPresentedWhenTheExtraWalletsPassOpensTheGate() async throws {
+        SettingsViewModel.shared.pendingRestoreActivitySeenSince = 1
+        let app = try makeApp()
+        XCTAssertTrue(app.holdReceiveDuringRestore(txid: "history", amountSats: 1000))
+
+        // The wallet's own pass ends the restore scan; the extra wallets' first scan is still running.
+        sync(app, .onchainWallet, height: 100)
+        XCTAssertNil(Bitkit.LightningService.shared.allOnchainWalletsSyncedHeight)
+
+        // A later wallet pass, inside the hold, sees a new payment.
+        XCTAssertTrue(app.holdReceiveDuringRestore(txid: "new", amountSats: 1000))
+
+        // The extra wallets' pass opens the gate, with a spy in place of the received sheet.
+        Bitkit.LightningService.shared.recordOnchainSync(.additionalOnchainWallets, height: 98, hasAdditionalWallets: true)
+        let height = try XCTUnwrap(Bitkit.LightningService.shared.allOnchainWalletsSyncedHeight)
+        XCTAssertTrue(app.beginCompletingPendingRestoreActivitySeen())
+        var presented: [String] = []
+        await app.completePendingRestoreActivitySeen(
+            syncedBlockHeight: height,
+            markAllSeen: { _ in true },
+            presentReceive: { txid, _ in presented.append(txid) }
+        )
+
+        XCTAssertEqual(presented, ["new"])
     }
 
     func testLightningSyncDoesNotEndTheRestoreHold() throws {
