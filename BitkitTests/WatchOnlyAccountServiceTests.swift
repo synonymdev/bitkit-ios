@@ -820,6 +820,42 @@ final class WatchOnlyAccountServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testReconciliationSnapshotWaitsForTheLifecycleLock() async throws {
+        let suiteName = "WatchOnlyAccountServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let contentionProbe = LifecycleQueueProbe()
+        let coordinator = WatchOnlyAccountLifecycleCoordinator {
+            contentionProbe.markQueued()
+        }
+        let lockGate = LifecycleTestGate()
+        let lockProbe = LifecycleLockProbe()
+        let manager = WatchOnlyAccountManager(
+            defaults: defaults,
+            lifecycleCoordinator: coordinator,
+            node: FakeWatchOnlyAccountNode()
+        )
+        let record = makeRecord(accountIndex: 1, xpub: testXpub, setupState: .authorizing)
+        let lockHolder = Task {
+            try await coordinator.withLock {
+                await lockProbe.markEntered()
+                await lockGate.wait()
+                try WatchOnlyAccountStore.save([record], defaults: defaults)
+            }
+        }
+        try await waitUntil { await lockProbe.hasEntered }
+
+        let snapshot = Task { @MainActor in try await manager.reconciliationSnapshot() }
+        try await waitUntil { contentionProbe.queuedCount >= 1 }
+        await lockGate.open()
+        try await lockHolder.value
+
+        let snapshotIds = try await snapshot.value.accounts.map(\.id)
+        XCTAssertEqual(snapshotIds, [record.id])
+    }
+
+    @MainActor
     func testAuthorizationSerializesReconciliationUntilTrackingStateIsPersisted() async throws {
         let suiteName = "WatchOnlyAccountServiceTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))

@@ -885,6 +885,12 @@ final class WatchOnlyAccountManager {
     }
 
     #if !BITKIT_NOTIFICATION_EXTENSION
+        func reconciliationSnapshot() async throws -> WatchOnlyAccountReconciliationSnapshot {
+            try await lifecycleCoordinator.withLock {
+                try WatchOnlyAccountStore.reconciliationSnapshot(defaults: defaults)
+            }
+        }
+
         func reconcileTracking() async throws {
             try await lifecycleCoordinator.withLock {
                 let snapshot = try WatchOnlyAccountStore.reconciliationSnapshot(defaults: defaults)

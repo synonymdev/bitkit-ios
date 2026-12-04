@@ -4,63 +4,82 @@ import LDKNode
 import XCTest
 
 final class LightningServiceConfigTests: XCTestCase {
-    private struct BuildAttemptEnded: Error {}
-
-    func testReconcileBeforeSyncContinuesAfterAnAccountFailure() async throws {
-        try await LightningService.reconcileBeforeSync { throw BuildAttemptEnded() }
+    func testNodeConfigLoadsNoPaykitServerAccountAtBuild() {
+        XCTAssertTrue(LightningService.nodeConfig(walletIndex: 0).onchainWalletAccounts.isEmpty)
     }
 
-    func testReconcileBeforeSyncStopsWhenCancelled() async {
-        do {
-            try await LightningService.reconcileBeforeSync { throw CancellationError() }
-            XCTFail("Expected cancellation to propagate")
-        } catch {
-            XCTAssertTrue(error is CancellationError)
-        }
-    }
-
-    func testBuildRetriesWithoutPaykitServerAccountsWhenTheNodeRejectsOne() {
-        var config = LightningService.nodeConfig(walletIndex: 0)
-        config.onchainWalletAccounts = [OnchainWalletAccountConfig(addressType: .nativeSegwit, accountIndex: 1, xpub: "xpub-1")]
-        var attempts: [[OnchainWalletAccountConfig]] = []
-
-        XCTAssertThrowsError(try LightningService.buildAcceptingPaykitServerAccounts(config: config) { config in
-            attempts.append(config.onchainWalletAccounts)
-            if !config.onchainWalletAccounts.isEmpty {
-                throw BuildError.InvalidSeedBytes(message: "xpub mismatch")
-            }
-            throw BuildAttemptEnded()
-        }) {
-            XCTAssertTrue($0 is BuildAttemptEnded)
-        }
-
-        XCTAssertEqual(attempts.map(\.count), [1, 0])
-    }
-
-    func testBuildDoesNotRetryWithoutPaykitServerAccounts() {
-        var config = LightningService.nodeConfig(walletIndex: 0)
-        config.onchainWalletAccounts = []
+    func testAccountLoadRetriesATransientFailureThenSyncs() async {
         var attempts = 0
+        var syncs = 0
 
-        XCTAssertThrowsError(try LightningService.buildAcceptingPaykitServerAccounts(config: config) { _ in
-            attempts += 1
-            throw BuildError.InvalidSeedBytes(message: "bad seed")
-        })
+        await LightningService.loadWatchOnlyAccounts(
+            isCurrent: { true },
+            reconcile: {
+                attempts += 1
+                if attempts == 1 {
+                    throw NodeError.PersistenceFailed(message: "vss write failed")
+                }
+            },
+            sync: { syncs += 1 },
+            retryDelay: .zero
+        )
+
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(syncs, 1)
+    }
+
+    func testAccountLoadSyncsWithoutRetryWhenTheNodeRejectsAnAccount() async {
+        var attempts = 0
+        var syncs = 0
+
+        await LightningService.loadWatchOnlyAccounts(
+            isCurrent: { true },
+            reconcile: {
+                attempts += 1
+                throw AppError(error: NodeError.InvalidSeedBytes(message: "xpub mismatch"))
+            },
+            sync: { syncs += 1 },
+            retryDelay: .zero
+        )
 
         XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(syncs, 1)
     }
 
-    func testBuildDoesNotRetryOnOtherBuildErrors() {
-        var config = LightningService.nodeConfig(walletIndex: 0)
-        config.onchainWalletAccounts = [OnchainWalletAccountConfig(addressType: .nativeSegwit, accountIndex: 1, xpub: "xpub-1")]
+    func testAccountLoadStopsOnceTheNodeIsReplaced() async {
         var attempts = 0
 
-        XCTAssertThrowsError(try LightningService.buildAcceptingPaykitServerAccounts(config: config) { _ in
-            attempts += 1
-            throw BuildError.WalletSetupFailed(message: "wallet")
-        })
+        await LightningService.loadWatchOnlyAccounts(
+            isCurrent: { attempts < 2 },
+            reconcile: {
+                attempts += 1
+                throw NodeError.PersistenceFailed(message: "vss write failed")
+            },
+            sync: { XCTFail("Expected no sync") },
+            retryDelay: .zero
+        )
 
-        XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(attempts, 2)
+    }
+
+    func testAccountLoadSkipsTheSyncOnceTheNodeIsReplacedDuringTheLoad() async {
+        var isCurrent = true
+
+        await LightningService.loadWatchOnlyAccounts(
+            isCurrent: { isCurrent },
+            reconcile: { isCurrent = false },
+            sync: { XCTFail("Expected no sync") },
+            retryDelay: .zero
+        )
+    }
+
+    func testAccountLoadReportsATransientFailureAheadOfARejectedAccount() {
+        let rejected = NodeError.InvalidSeedBytes(message: "xpub mismatch")
+        let transient = NodeError.PersistenceFailed(message: "vss write failed")
+
+        let failure = LightningService.watchOnlyAccountLoadFailure([rejected, transient])
+
+        XCTAssertFalse(failure.map(LightningService.isRejectedPaykitServerAccount) ?? true)
     }
 
     func testNodeConfigTrustsNoPeer() {
