@@ -71,7 +71,16 @@ class WalletViewModel: ObservableObject {
     var invoiceAmountSats: UInt64 = 0
     var invoiceNote: String = ""
 
-    @Published var nodeLifecycleState: NodeLifecycleState = .stopped
+    @Published var nodeLifecycleState: NodeLifecycleState = .stopped {
+        didSet {
+            if nodeLifecycleState != .running {
+                hasSyncedOnchainSinceStart = false
+            }
+        }
+    }
+
+    /// Until the node's on-chain wallet syncs after it starts, its Savings balance can predate a deposit.
+    @Published var hasSyncedOnchainSinceStart = false
     @Published var nodeStatus: NodeStatus?
     @Published var nodeId: String?
     @Published var balanceDetails: BalanceDetails?
@@ -431,6 +440,9 @@ class WalletViewModel: ObservableObject {
 
                     case let .syncCompleted(syncType, syncedBlockHeight):
                         self.isSyncingWallet = false
+                        if syncType == .onchainWallet {
+                            self.hasSyncedOnchainSinceStart = true
+                        }
                         self.currentBlockHeight = syncedBlockHeight
                         Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
                         let isSessionCurrent = self.publicPaykitPublicationAdmission()
@@ -662,6 +674,9 @@ class WalletViewModel: ObservableObject {
         }
 
         isSyncingWallet = false
+        if nodeLifecycleState == .running {
+            hasSyncedOnchainSinceStart = true
+        }
         syncState()
         QuickPayPaymentCoordinator.shared.reconcileAgainstLdk()
         schedulePaykitPostSync(isSessionCurrent: isSessionCurrent)

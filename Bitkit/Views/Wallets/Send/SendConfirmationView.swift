@@ -584,6 +584,13 @@ struct SendConfirmationView: View {
                     await startAutomaticPaymentIfNeeded()
                 }
             }
+            .onChange(of: wallet.hasSyncedOnchainSinceStart) { _, hasSynced in
+                guard hasSynced, preparingRequest == nil, !prepareRequestCoinsIfNeeded() else { return }
+                Task {
+                    await selectCoinsForDirectOnchainSendIfNeeded()
+                    await calculateTransactionFee()
+                }
+            }
             .onChange(of: wallet.selectedFeeRateSatsPerVByte) {
                 guard preparingRequest == nil, !prepareRequestCoinsIfNeeded() else { return }
                 Task {
@@ -2933,6 +2940,8 @@ struct SendConfirmationView: View {
               app.selectedWalletToPayFrom == .onchain, !hwSend.isActive,
               settings.coinSelectionMethod == .autopilot, wallet.selectedUtxos == nil,
               wallet.selectedFeeRateSatsPerVByte != nil,
+              // Coins exist only once the node runs and its on-chain wallet has synced; a sync runs this again
+              wallet.hasSyncedOnchainSinceStart,
               let context = confirmationContext
         else { return }
 

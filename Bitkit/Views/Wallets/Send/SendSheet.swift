@@ -707,6 +707,12 @@ struct SendSheet: View {
                 validatePaymentAfterSync()
             }
         }
+        .onChange(of: wallet.hasSyncedOnchainSinceStart) { _, hasSynced in
+            // A Savings refusal deferred until the on-chain sync is decided now
+            guard hasSynced, !isPreparingRequest, app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running,
+                  !flow.hasValidatedAfterSync, !hasSubmittedPayment else { return }
+            validatePaymentAfterSync()
+        }
         .onChange(of: wallet.hasUsableChannels) { _, hasUsable in
             guard !isPreparingRequest else { return }
             // Only validate if channels just became usable and we have a scanned invoice
@@ -925,6 +931,17 @@ struct SendSheet: View {
         }
     }
 
+    private var currentOnchainBalanceSats: UInt64 {
+        max(LightningService.shared.balances?.spendableOnchainBalanceSats ?? 0, hwWalletManager.maximumFundingBalanceSats)
+    }
+
+    /// The node's Savings can predate a deposit until its on-chain wallet syncs after it starts, so a refusal waits for
+    /// that sync, and the validation runs again when it lands.
+    static func defersSavingsRefusal(invoiceAmount: UInt64, onchainBalance: UInt64, hasSyncedOnchain: Bool) -> Bool {
+        guard !hasSyncedOnchain else { return false }
+        return invoiceAmount > 0 ? onchainBalance < invoiceAmount : onchainBalance == 0
+    }
+
     /// Validates the onchain request amount and balance, showing setup failure feedback when invalid.
     private func validateOnchainBalanceAndDismissIfInsufficient(invoiceAmount: UInt64, onchainBalance: UInt64) -> Bool {
         if app.contactPaymentContext?.incomingPaymentRequest != nil, invoiceAmount < Env.dustLimit {
@@ -1115,6 +1132,14 @@ struct SendSheet: View {
             if !canSend {
                 // For unified invoices, fall back to onchain
                 if let onchainInvoice = app.scannedOnchainInvoice {
+                    if request == nil, Self.defersSavingsRefusal(
+                        invoiceAmount: onchainInvoice.amountSatoshis,
+                        onchainBalance: currentOnchainBalanceSats,
+                        hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart
+                    ) {
+                        return .waiting
+                    }
+
                     // Switch to onchain wallet type
                     app.selectedWalletToPayFrom = .onchain
                     app.scannedOnchainInvoice = onchainInvoice
@@ -1172,10 +1197,14 @@ struct SendSheet: View {
 
         // Validate onchain payment balance (for pure onchain invoices); a swap route or a Spark route can pay it from spending
         if app.paykitSwapRoute == nil, app.paykitRoute?.offersSparkLeg != true, let onchainInvoice = app.scannedOnchainInvoice {
-            let onchainBalance = max(
-                LightningService.shared.balances?.spendableOnchainBalanceSats ?? 0,
-                hwWalletManager.maximumFundingBalanceSats
-            )
+            let onchainBalance = currentOnchainBalanceSats
+            if Self.defersSavingsRefusal(
+                invoiceAmount: requestedAmount ?? onchainInvoice.amountSatoshis,
+                onchainBalance: onchainBalance,
+                hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart
+            ) {
+                return .waiting
+            }
             guard validateOnchainBalanceAndDismissIfInsufficient(
                 invoiceAmount: requestedAmount ?? onchainInvoice.amountSatoshis,
                 onchainBalance: onchainBalance
