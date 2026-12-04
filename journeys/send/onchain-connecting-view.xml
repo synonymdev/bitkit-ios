@@ -8,8 +8,9 @@
 
     Precondition: onboarded regtest wallet with confirmed Savings and no channels. Copy another
     regtest wallet's on-chain address without an amount. Launch with `-E2E_LOCAL_HOST=127.0.0.2`
-    so the node cannot start (relaunching without it releases startup). Manual test 4 checks that
-    the overlay clears once the node runs.
+    so the node cannot start. Relaunching releases startup but closes the sheet, so whether the
+    overlay clears once the node runs is checked by hand, with a startup hold released inside the
+    same Send sheet.
   </description>
   <actions>
     <action>Open Send (identifier "Send") while the node is not running yet</action>
