@@ -1198,8 +1198,11 @@ struct SendSheet: View {
         // Validate onchain payment balance (for pure onchain invoices); a swap route or a Spark route can pay it from spending
         if app.paykitSwapRoute == nil, app.paykitRoute?.offersSparkLeg != true, let onchainInvoice = app.scannedOnchainInvoice {
             let onchainBalance = currentOnchainBalanceSats
-            if Self.defersSavingsRefusal(
-                invoiceAmount: requestedAmount ?? onchainInvoice.amountSatoshis,
+            let invoiceAmount = requestedAmount ?? onchainInvoice.amountSatoshis
+            // A request below the on-chain minimum is refused on its amount alone, without waiting for the sync
+            let isBelowRequestMinimum = request != nil && invoiceAmount < Env.dustLimit
+            if !isBelowRequestMinimum, Self.defersSavingsRefusal(
+                invoiceAmount: invoiceAmount,
                 onchainBalance: onchainBalance,
                 hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart
             ) {
