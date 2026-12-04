@@ -2447,6 +2447,12 @@ extension ChannelFreeRailTests {
         XCTAssertTrue(SendSheet.isLightningPayment(
             hasLightningInvoice: true, hasLnurlPay: false, hasOnchainInvoice: false, paysFromSpending: false
         ))
+        XCTAssertFalse(SendSheet.isLightningPayment(
+            hasLightningInvoice: false, hasLnurlPay: true, hasOnchainInvoice: true, paysFromSpending: false
+        ))
+        XCTAssertTrue(SendSheet.isLightningPayment(
+            hasLightningInvoice: false, hasLnurlPay: true, hasOnchainInvoice: false, paysFromSpending: false
+        ))
         XCTAssertFalse(SendSheet.waitsForNode(
             isNodeRunning: true,
             isLightningPayment: SendSheet.isLightningPayment(

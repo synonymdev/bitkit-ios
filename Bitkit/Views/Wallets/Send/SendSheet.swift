@@ -584,19 +584,19 @@ struct SendSheet: View {
         !hasOnchainInvoice || paysFromSpending
     }
 
-    /// A unified invoice switched to Savings keeps its Lightning invoice but pays on-chain, so it waits only for the
-    /// node, never for a channel.
+    /// A unified invoice, or a contact's LNURL beside an on-chain endpoint, switched to Savings keeps its Lightning
+    /// target but pays on-chain, so it waits only for the node, never for a channel.
     static func isLightningPayment(
         hasLightningInvoice: Bool,
         hasLnurlPay: Bool,
         hasOnchainInvoice: Bool,
         paysFromSpending: Bool
     ) -> Bool {
-        let invoicePaysLightning = hasLightningInvoice && spendingPays(
+        let targetPaysLightning = (hasLightningInvoice || hasLnurlPay) && spendingPays(
             hasOnchainInvoice: hasOnchainInvoice,
             paysFromSpending: paysFromSpending
         )
-        return invoicePaysLightning || hasLnurlPay || paysFromSpending
+        return targetPaysLightning || paysFromSpending
     }
 
     /// Leaves room for Spark's fee, as `LightningService.canSend` does.
