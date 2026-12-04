@@ -2431,6 +2431,21 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(SendSheet.deferredLightningAmount(requested: 5000, invoiceSats: 0, enteredSats: 200_000), 5000)
     }
 
+    func testManualEntryDoesNotRefuseOnSavingsStoredWhileTheNodeIsDown() {
+        XCTAssertEqual(
+            AppViewModel.manualEntrySavingsSats(storedSats: 0, hardwareSats: 0, isNodeRunning: false, isHardwareSend: false),
+            Int.max
+        )
+        XCTAssertEqual(
+            AppViewModel.manualEntrySavingsSats(storedSats: 0, hardwareSats: 500, isNodeRunning: true, isHardwareSend: false),
+            500
+        )
+        XCTAssertEqual(
+            AppViewModel.manualEntrySavingsSats(storedSats: 0, hardwareSats: 700, isNodeRunning: false, isHardwareSend: true),
+            700
+        )
+    }
+
     func testSparkPaysAUnifiedInvoiceOnlyFromSpending() {
         XCTAssertTrue(SendSheet.spendingPays(hasOnchainInvoice: false, paysFromSpending: false))
         XCTAssertTrue(SendSheet.spendingPays(hasOnchainInvoice: true, paysFromSpending: true))

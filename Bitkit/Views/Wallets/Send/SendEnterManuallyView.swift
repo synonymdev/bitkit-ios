@@ -29,9 +29,11 @@ struct SendEnterManuallyView: View {
     private func validateInput(_ input: String) {
         app.validateManualEntryInput(
             input,
-            savingsBalanceSats: max(
-                wallet.spendableOnchainBalanceSats,
-                Int(clamping: hwWalletManager.maximumFundingBalanceSats)
+            savingsBalanceSats: AppViewModel.manualEntrySavingsSats(
+                storedSats: wallet.spendableOnchainBalanceSats,
+                hardwareSats: Int(clamping: hwWalletManager.maximumFundingBalanceSats),
+                isNodeRunning: wallet.nodeLifecycleState == .running,
+                isHardwareSend: hwSend.isActive
             ),
             spendingBalanceSats: wallet.maxSendLightningSats,
             scope: hwSend.isActive ? .onchainPayments : .unrestricted

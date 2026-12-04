@@ -2734,7 +2734,12 @@ struct SendConfirmationView: View {
         app.manualEntryInput = value
         app.validateManualEntryInput(
             value,
-            savingsBalanceSats: wallet.spendableOnchainBalanceSats,
+            savingsBalanceSats: AppViewModel.manualEntrySavingsSats(
+                storedSats: wallet.spendableOnchainBalanceSats,
+                hardwareSats: 0,
+                isNodeRunning: wallet.nodeLifecycleState == .running,
+                isHardwareSend: hwSend.isActive
+            ),
             spendingBalanceSats: wallet.maxSendLightningSats,
             scope: hwSend.isActive ? .onchainPayments : .unrestricted
         )
