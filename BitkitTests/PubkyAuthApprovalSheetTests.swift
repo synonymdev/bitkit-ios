@@ -647,25 +647,6 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         XCTAssertEqual(state, .chooseAccount)
     }
 
-    func testPreselectsTheTrackedNewestSameNameAccountOrANewOne() {
-        func account(_ name: String, tracked: Bool, createdAt: UInt64) -> Bitkit.WatchOnlyAccountRecord {
-            Bitkit.WatchOnlyAccountRecord(
-                id: UUID(), walletIndex: 0, accountIndex: UInt32(createdAt), addressType: "nativeSegwit", xpub: approvalTestXpub,
-                requestFingerprint: "", createdAt: createdAt, name: name, isTrackingEnabled: tracked, setupState: .active
-            )
-        }
-        let untracked = account("paykit account", tracked: false, createdAt: 3)
-        let tracked = account("paykit account", tracked: true, createdAt: 1)
-        let newer = account("paykit account", tracked: true, createdAt: 2)
-        let other = account("shop account", tracked: true, createdAt: 4)
-
-        XCTAssertEqual(
-            PubkyAuthApprovalSheet.preselectedAccountId(in: [untracked, tracked, newer, other], name: "paykit account"),
-            newer.id
-        )
-        XCTAssertNil(PubkyAuthApprovalSheet.preselectedAccountId(in: [other], name: "paykit account"))
-    }
-
     @MainActor
     func testPaykitOnlyApprovalDoesNotCreateOrTrackAnAccount() async throws {
         let suiteName = "PubkyAuthApprovalSheetTests.\(UUID().uuidString)"

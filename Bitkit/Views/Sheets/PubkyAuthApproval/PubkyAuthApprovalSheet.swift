@@ -165,14 +165,6 @@ struct PubkyAuthApprovalSheet: View {
         return claim?.sharesBitcoin == true || (claim?.sharesUsdt == true && isUsdtEnabled) ? .watchOnlyConsent : .authorize
     }
 
-    /// A same-name account is preselected, tracked first, then newest; with none, a new account keeps servers apart.
-    static func preselectedAccountId(in accounts: [WatchOnlyAccountRecord], name: String) -> UUID? {
-        accounts
-            .filter { $0.name == name.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .max { ($0.isTrackingEnabled ? 1 : 0, $0.createdAt) < ($1.isTrackingEnabled ? 1 : 0, $1.createdAt) }?
-            .id
-    }
-
     static func requiresIdentityCreation(for request: PubkyAuthRequest, profile: PubkyProfileManager) -> Bool {
         request.requiresIdentityCreation(hasIdentity: profile.hasExistingIdentity)
     }
@@ -238,7 +230,7 @@ struct PubkyAuthApprovalSheet: View {
             else { return }
             existingAccounts = WatchOnlyAccountManager.shared.accounts(for: LightningService.shared.currentWalletIndex)
                 .filter { $0.setupState == .active }
-            selectedAccountId = Self.preselectedAccountId(in: existingAccounts, name: watchOnlyAccountName)
+            // Every server's request has the same default name, so no account is preselected: sharing one needs a pick.
         }
         .interactiveDismissDisabled(!state.canDismiss)
         .fullScreenCover(isPresented: $isShowingAuthCheck) {
