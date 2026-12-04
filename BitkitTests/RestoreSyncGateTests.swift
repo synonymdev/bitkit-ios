@@ -79,6 +79,31 @@ final class RestoreSyncGateTests: XCTestCase {
         XCTAssertEqual(presented, ["new"])
     }
 
+    func testAFailedSweepKeepsTheReceivesHeldAfterTheWalletPassForTheRetry() async throws {
+        SettingsViewModel.shared.pendingRestoreActivitySeenSince = 1
+        let app = try makeApp()
+        sync(app, .onchainWallet, height: 100)
+        XCTAssertTrue(app.holdReceiveDuringRestore(txid: "new", amountSats: 1000))
+
+        Bitkit.LightningService.shared.recordOnchainSync(.additionalOnchainWallets, height: 98, hasAdditionalWallets: true)
+        XCTAssertTrue(app.beginCompletingPendingRestoreActivitySeen())
+        await app.completePendingRestoreActivitySeen(syncedBlockHeight: 98, markAllSeen: { _ in false }, presentReceive: { _, _ in })
+        XCTAssertTrue(SettingsViewModel.shared.pendingRestoreActivitySeen)
+
+        // The next wallet pass must not drop it as restore history.
+        app.dropRestoreScanReceivesIfNeeded(syncType: .onchainWallet)
+        XCTAssertEqual(app.restoreHeldReceives.count, 1)
+        XCTAssertTrue(app.beginCompletingPendingRestoreActivitySeen())
+        var presented: [String] = []
+        await app.completePendingRestoreActivitySeen(
+            syncedBlockHeight: 98,
+            markAllSeen: { _ in true },
+            presentReceive: { txid, _ in presented.append(txid) }
+        )
+
+        XCTAssertEqual(presented, ["new"])
+    }
+
     func testLightningSyncDoesNotEndTheRestoreHold() throws {
         let app = try makeApp()
         sync(app, .onchainWallet, height: 100)

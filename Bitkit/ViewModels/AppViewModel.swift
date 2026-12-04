@@ -1885,6 +1885,7 @@ extension AppViewModel {
         guard restoreStartedAt > 0, await markAllSeen(restoreStartedAt) else { return }
         SettingsViewModel.shared.restoreSyncedBlockHeight = syncedBlockHeight
         SettingsViewModel.shared.pendingRestoreActivitySeenSince = 0
+        hasDroppedRestoreScanReceives = false
 
         let held = restoreHeldReceives
         restoreHeldReceives.removeAll()
@@ -1912,14 +1913,15 @@ extension AppViewModel {
         guard SettingsViewModel.shared.pendingRestoreActivitySeen, !isCompletingRestoreHold else { return false }
         if !hasDroppedRestoreScanReceives {
             restoreHeldReceives.removeAll()
+            hasDroppedRestoreScanReceives = true
         }
-        hasDroppedRestoreScanReceives = false
         isCompletingRestoreHold = true
         return true
     }
 
     /// Drops the receives the wallet's own first pass after a restore replayed. The extra wallets scan
     /// in their own pass, so a payment the wallet sees before that pass ends is kept and presented.
+    /// An extra wallet's replayed unconfirmed receive is kept too: the event names no wallet.
     func dropRestoreScanReceivesIfNeeded(syncType: SyncType) {
         guard syncType == .onchainWallet, SettingsViewModel.shared.pendingRestoreActivitySeen,
               !isCompletingRestoreHold, !hasDroppedRestoreScanReceives
