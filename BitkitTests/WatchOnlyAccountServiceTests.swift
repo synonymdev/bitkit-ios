@@ -606,6 +606,40 @@ final class WatchOnlyAccountServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testTrackingAReusedAccountNeedsItActiveOnThisWallet() async throws {
+        let suiteName = "WatchOnlyAccountServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let node = FakeWatchOnlyAccountNode()
+        let manager = WatchOnlyAccountManager(defaults: defaults, node: node)
+        let prepared = try await manager.prepareUnsignedClaim(authUrl: "pubkyauth:///?secret=reuse", name: "Reused")
+
+        func assertMissing(_ id: UUID) async {
+            do {
+                try await manager.trackReusedAccount(id: id)
+                XCTFail("Tracking must fail for an account that is not active on this wallet")
+            } catch {
+                XCTAssertEqual(error as? WatchOnlyAccountError, .authorizationAccountMissing)
+            }
+        }
+
+        await assertMissing(prepared.0.id)
+        await assertMissing(UUID())
+        try await activateSetupAuthorization(manager: manager, id: prepared.0.id)
+        node.currentWalletIndex = 1
+        await assertMissing(prepared.0.id)
+        XCTAssertEqual(node.trackingChanges, [.init(accountIndex: 1, enabled: true)])
+
+        node.currentWalletIndex = 0
+        try await manager.trackReusedAccount(id: prepared.0.id)
+        XCTAssertEqual(
+            node.trackingChanges,
+            [.init(accountIndex: 1, enabled: true), .init(accountIndex: 1, enabled: true)]
+        )
+    }
+
+    @MainActor
     func testRenameTrackingAndActiveStatePersist() async throws {
         let suiteName = "WatchOnlyAccountServiceTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))

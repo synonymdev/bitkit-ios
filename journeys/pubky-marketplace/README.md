@@ -80,6 +80,10 @@ receive the request.
 without delivering secrets. Open the fixture's `bitkit://pubky-auth/setup` URL with
 `xcrun simctl openurl <simulator-id> "<url>"`.
 
+`reapprove-server-account.xml` checks that re-approving a server offers its existing account with "New account"
+selected, keeps one account when the existing one is picked and adds one when "New account" is kept. Every server's
+request has the same default account name, so no account is preselected.
+
 `approval-before-node-starts.xml` checks that a Bitcoin watch-only setup approved on a cold start, before the
 node has started, completes on the first Authorize and is tracked once the node starts.
 
