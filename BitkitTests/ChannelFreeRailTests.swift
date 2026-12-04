@@ -2431,6 +2431,12 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(SendSheet.deferredLightningAmount(requested: 5000, invoiceSats: 0, enteredSats: 200_000), 5000)
     }
 
+    func testSparkPaysAUnifiedInvoiceOnlyFromSpending() {
+        XCTAssertTrue(SendSheet.spendingPays(hasOnchainInvoice: false, paysFromSpending: false))
+        XCTAssertTrue(SendSheet.spendingPays(hasOnchainInvoice: true, paysFromSpending: true))
+        XCTAssertFalse(SendSheet.spendingPays(hasOnchainInvoice: true, paysFromSpending: false))
+    }
+
     func testAFundingSwitchKeepsTheTypedBitcoinAmount() {
         XCTAssertEqual(SendAmountView.draftToKeep(amountSats: 12345, usesUsdt: false), 12345)
         XCTAssertNil(SendAmountView.draftToKeep(amountSats: 0, usesUsdt: false))

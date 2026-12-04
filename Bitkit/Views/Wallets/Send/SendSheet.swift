@@ -566,9 +566,19 @@ struct SendSheet: View {
 
     /// Spark pays without channels, so a channel that is still reconnecting is no reason to wait.
     private var sparkCanPayScannedInvoice: Bool {
+        guard Self.spendingPays(
+            hasOnchainInvoice: app.scannedOnchainInvoice != nil,
+            paysFromSpending: app.selectedWalletToPayFrom == .lightning
+        ) else { return false }
         let spark = SparkManager.shared
         let amountSats = wallet.sendAmountSats ?? app.scannedLightningInvoice?.amountSatoshis ?? 0
         return !spark.isExiting && Self.sparkCanPay(amountSats: amountSats, isReady: spark.isReady, balanceSats: spark.balanceSats)
+    }
+
+    /// Spark only pays when Spending does: a unified invoice switched to Savings keeps its Lightning invoice, so Savings
+    /// still waits for the node, as `sparkTakesScannedAmount` does.
+    static func spendingPays(hasOnchainInvoice: Bool, paysFromSpending: Bool) -> Bool {
+        !hasOnchainInvoice || paysFromSpending
     }
 
     /// Leaves room for Spark's fee, as `LightningService.canSend` does.
