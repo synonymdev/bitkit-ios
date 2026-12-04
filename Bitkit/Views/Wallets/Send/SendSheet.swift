@@ -463,8 +463,7 @@ struct SendSheet: View {
         }
         let route = flow.navigationPath.last ?? currentRoot
         // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
-        let quickPayStarted = QuickPayPaymentCoordinator.shared.isAttached(to: quickPaySessionID)
-        if Self.isRecipientStep(route) || Self.isPastSubmission(route, quickPayStarted: quickPayStarted) {
+        if Self.isRecipientStep(route) || hasSubmittedPayment {
             return false
         }
         // QuickPay pays as it appears, which comes before the node-start validation can pick another route
