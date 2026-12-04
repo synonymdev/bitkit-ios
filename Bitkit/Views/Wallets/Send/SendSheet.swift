@@ -163,6 +163,12 @@ final class SendPresentationState {
         return input
     }
 
+    func beginQuickPayRetry() {
+        quickPaySession += 1
+        quickPayAwaitsValidation = false
+        hasValidatedAfterSync = false
+    }
+
     init(initialRoute: SendRoute) {
         rootRoute = initialRoute
     }
@@ -1712,21 +1718,28 @@ struct SendSheet: View {
 
     private func resetNavigationForRetry(_ retryRoute: SendRetryRoute) {
         let route = retryRoute.sendRoute
+        let wasAwaitingValidation = flow.quickPayAwaitsValidation
         if retryRoute == .quickpay {
             app.resetQuickPay()
             // Retrying is the payer's own choice, made after any lock.
             app.noteQuickPayChosen()
-            flow.quickPaySession += 1
+            flow.beginQuickPayRetry()
         }
         if route == config.initialRoute || currentRoot == route {
             if route == config.initialRoute {
                 flow.rootOverride = nil
             }
             flow.navigationPath = []
-            return
+        } else {
+            flow.navigationPath = [route]
         }
 
-        flow.navigationPath = [route]
+        if retryRoute == .quickpay {
+            flow.quickPayAwaitsValidation = shouldShowSyncOverlay
+            if wasAwaitingValidation, !flow.quickPayAwaitsValidation, !sparkCanPayScannedInvoice {
+                validatePaymentAfterSync()
+            }
+        }
     }
 
     private func exitMissingLnurlPayment() {

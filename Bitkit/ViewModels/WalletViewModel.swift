@@ -13,7 +13,7 @@ class WalletViewModel: ObservableObject {
     @AppStorage("totalOnchainSats") var totalOnchainSats: Int = 0 // The total balance of our on-chain wallet
     @AppStorage("totalLightningSats") var totalLightningSats: Int = 0 // Combined LN
     @AppStorage("spendableOnchainBalanceSats") var spendableOnchainBalanceSats: Int = 0 // The spendable balance of our on-chain wallet
-    /// The channels' part of [maxSendLightningSats] when the node last reported it; -1 until it first does.
+    /// Last reported channel limit, seeded from the legacy Spending limit before the first separate snapshot.
     @AppStorage("maxSendChannelSats") private var maxSendChannelSats: Int = -1
     @AppStorage("maxSendLightningSats") var maxSendLightningSats: Int = 0 // Maximum amount that can be sent via lightning (outbound capacity)
     @AppStorage("channelFundableBalanceSats") var channelFundableBalanceSats: Int = 0 // Balance usable for channel funding (excludes Legacy UTXOs)
@@ -1466,7 +1466,7 @@ class WalletViewModel: ObservableObject {
             Logger.error("Failed to update balance state: \(error)", context: "WalletViewModel")
             let spark = SparkManager.shared
             maxSendLightningSats = Self.maxSendLightningWithoutNode(
-                channelSats: maxSendChannelSats,
+                channelSats: &maxSendChannelSats,
                 currentSats: maxSendLightningSats,
                 sparkSendableSats: spark.sendableSats,
                 isExiting: spark.isExiting
@@ -1477,13 +1477,15 @@ class WalletViewModel: ObservableObject {
     /// The node's balances are unknown until it runs, so its channels count as last reported and Spark as it is now.
     /// Before the channels were ever stored apart, the stored limit stands in for them.
     nonisolated static func maxSendLightningWithoutNode(
-        channelSats: Int,
+        channelSats: inout Int,
         currentSats: Int,
         sparkSendableSats: UInt64,
         isExiting: Bool
     ) -> Int {
-        let channels = channelSats >= 0 ? channelSats : currentSats
-        return max(channels, isExiting ? 0 : Int(sparkSendableSats))
+        if channelSats < 0 {
+            channelSats = currentSats
+        }
+        return max(channelSats, isExiting ? 0 : Int(sparkSendableSats))
     }
 
     var totalInboundLightningSats: UInt64? {

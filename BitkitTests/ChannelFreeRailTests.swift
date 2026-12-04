@@ -2395,14 +2395,33 @@ extension ChannelFreeRailTests {
     }
 
     func testSparkLiftsAStaleSendLimitBeforeTheNodeRuns() {
-        let limit = WalletViewModel.maxSendLightningWithoutNode
-        XCTAssertEqual(limit(1000, 1000, 5000, false), 5000)
-        XCTAssertEqual(limit(9000, 9000, 5000, false), 9000)
-        // A Spark payment before the node runs lowers the limit again
-        XCTAssertEqual(limit(0, 100_000, 20000, false), 20000)
-        XCTAssertEqual(limit(3000, 5000, 5000, true), 3000)
-        // Channels never stored apart: the stored limit stands in for them
-        XCTAssertEqual(limit(-1, 9000, 5000, false), 9000)
+        var channels = -1
+        var spending = 1000
+        func refresh(_ spark: UInt64, exiting: Bool = false) {
+            spending = WalletViewModel.maxSendLightningWithoutNode(
+                channelSats: &channels, currentSats: spending, sparkSendableSats: spark, isExiting: exiting
+            )
+        }
+        refresh(9000)
+        XCTAssertEqual(spending, 9000)
+        XCTAssertEqual(channels, 1000)
+        refresh(2000)
+        XCTAssertEqual(spending, 2000)
+        refresh(2000, exiting: true)
+        XCTAssertEqual(spending, 1000)
+        channels = 0
+        refresh(0)
+        XCTAssertEqual(spending, 0)
+    }
+
+    func testQuickPayRetryStartsWithAFreshValidationHold() {
+        let flow = SendPresentationState(initialRoute: .quickpay)
+        flow.quickPayAwaitsValidation = true
+        flow.hasValidatedAfterSync = true
+        flow.beginQuickPayRetry()
+        XCTAssertEqual(flow.quickPaySession, 1)
+        XCTAssertFalse(flow.quickPayAwaitsValidation)
+        XCTAssertFalse(flow.hasValidatedAfterSync)
     }
 
     func testAQuickPayThatWaitedForTheNodeStaysHeldUntilValidated() {
