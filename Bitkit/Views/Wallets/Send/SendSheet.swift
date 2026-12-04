@@ -497,7 +497,7 @@ struct SendSheet: View {
         }
     }
 
-    /// The routes after a payment was submitted, which a late validation must not navigate away from.
+    /// This sheet's current QuickPay attempt, as the payment coordinator tracks it.
     private var quickPaySessionID: QuickPayPaymentCoordinator.SessionID {
         QuickPayPaymentCoordinator.SessionID(
             presentationID: flow.quickPayPresentationID,
@@ -519,7 +519,8 @@ struct SendSheet: View {
         route == .quickpay && awaitsValidation && !hasValidated && !sparkCanPay
     }
 
-    /// QuickPay waits behind the sync overlay and pays only once it shows, so until then its send is not submitted.
+    /// The routes after a payment was submitted, which a late validation must not navigate away from. QuickPay waits
+    /// behind the sync overlay and pays only once it shows, so until then its send is not submitted.
     static func isPastSubmission(_ route: SendRoute, quickPayStarted: Bool) -> Bool {
         route == .quickpay ? quickPayStarted : isPastReview(route)
     }
