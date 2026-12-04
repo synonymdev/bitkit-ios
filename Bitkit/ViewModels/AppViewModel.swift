@@ -1681,6 +1681,18 @@ extension AppViewModel {
         manualEntryValidationResult = .empty
     }
 
+    /// Savings stored from the last run can predate a deposit, so while the node is down manual entry does not refuse an
+    /// address on it: Continue checks Savings once the node has synced. A hardware send reads its own balance.
+    nonisolated static func manualEntrySavingsSats(
+        storedSats: Int,
+        hardwareSats: Int,
+        isNodeRunning: Bool,
+        isHardwareSend: Bool
+    ) -> Int {
+        guard isNodeRunning || isHardwareSend else { return Int.max }
+        return max(storedSats, hardwareSats)
+    }
+
     /// Queue validation with debounce
     func validateManualEntryInput(
         _ rawValue: String,

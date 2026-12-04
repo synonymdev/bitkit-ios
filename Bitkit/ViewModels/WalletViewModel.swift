@@ -13,6 +13,8 @@ class WalletViewModel: ObservableObject {
     @AppStorage("totalOnchainSats") var totalOnchainSats: Int = 0 // The total balance of our on-chain wallet
     @AppStorage("totalLightningSats") var totalLightningSats: Int = 0 // Combined LN
     @AppStorage("spendableOnchainBalanceSats") var spendableOnchainBalanceSats: Int = 0 // The spendable balance of our on-chain wallet
+    /// Last reported channel limit, seeded from the legacy Spending limit before the first separate snapshot.
+    @AppStorage("maxSendChannelSats") private var maxSendChannelSats: Int = -1
     @AppStorage("maxSendLightningSats") var maxSendLightningSats: Int = 0 // Maximum amount that can be sent via lightning (outbound capacity)
     @AppStorage("channelFundableBalanceSats") var channelFundableBalanceSats: Int = 0 // Balance usable for channel funding (excludes Legacy UTXOs)
 
@@ -69,7 +71,16 @@ class WalletViewModel: ObservableObject {
     var invoiceAmountSats: UInt64 = 0
     var invoiceNote: String = ""
 
-    @Published var nodeLifecycleState: NodeLifecycleState = .stopped
+    @Published var nodeLifecycleState: NodeLifecycleState = .stopped {
+        didSet {
+            if nodeLifecycleState != .running {
+                hasSyncedOnchainSinceStart = false
+            }
+        }
+    }
+
+    /// Until the node's on-chain wallet syncs after it starts, its Savings balance can predate a deposit.
+    @Published var hasSyncedOnchainSinceStart = false
     @Published var nodeStatus: NodeStatus?
     @Published var nodeId: String?
     @Published var balanceDetails: BalanceDetails?
@@ -429,6 +440,9 @@ class WalletViewModel: ObservableObject {
 
                     case let .syncCompleted(syncType, syncedBlockHeight):
                         self.isSyncingWallet = false
+                        if syncType == .onchainWallet {
+                            self.hasSyncedOnchainSinceStart = true
+                        }
                         self.currentBlockHeight = syncedBlockHeight
                         Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
                         let isSessionCurrent = self.publicPaykitPublicationAdmission()
@@ -660,6 +674,9 @@ class WalletViewModel: ObservableObject {
         }
 
         isSyncingWallet = false
+        if nodeLifecycleState == .running {
+            hasSyncedOnchainSinceStart = true
+        }
         syncState()
         QuickPayPaymentCoordinator.shared.reconcileAgainstLdk()
         schedulePaykitPostSync(isSessionCurrent: isSessionCurrent)
@@ -1440,6 +1457,7 @@ class WalletViewModel: ObservableObject {
             totalLightningSats = Int(state.totalLightningSats + sparkBalanceSats)
             totalBalanceSats = Int(state.totalBalanceSats + sparkBalanceSats + spark.pendingDepositSats)
             // A payment goes over one rail, so the larger of the two balances caps it.
+            maxSendChannelSats = Int(state.maxSendLightningSats)
             maxSendLightningSats = Int(max(state.maxSendLightningSats, spark.isExiting ? 0 : spark.sendableSats))
 
             // Update channel fundable balance (excludes Legacy UTXOs and accounts for funding tx fee)
@@ -1461,7 +1479,28 @@ class WalletViewModel: ObservableObject {
             forceCloseClaimableAtHeight = forceCloseTransfer?.claimableAtHeight
         } catch {
             Logger.error("Failed to update balance state: \(error)", context: "WalletViewModel")
+            let spark = SparkManager.shared
+            maxSendLightningSats = Self.maxSendLightningWithoutNode(
+                channelSats: &maxSendChannelSats,
+                currentSats: maxSendLightningSats,
+                sparkSendableSats: spark.sendableSats,
+                isExiting: spark.isExiting
+            )
         }
+    }
+
+    /// The node's balances are unknown until it runs, so its channels count as last reported and Spark as it is now.
+    /// Before the channels were ever stored apart, the stored limit stands in for them.
+    nonisolated static func maxSendLightningWithoutNode(
+        channelSats: inout Int,
+        currentSats: Int,
+        sparkSendableSats: UInt64,
+        isExiting: Bool
+    ) -> Int {
+        if channelSats < 0 {
+            channelSats = currentSats
+        }
+        return max(channelSats, isExiting ? 0 : Int(sparkSendableSats))
     }
 
     var totalInboundLightningSats: UInt64? {
@@ -2143,6 +2182,7 @@ class WalletViewModel: ObservableObject {
         totalOnchainSats = 0
         totalLightningSats = 0
         maxSendLightningSats = 0
+        maxSendChannelSats = -1
         channelCount = 0
 
         onchainAddress = ""
