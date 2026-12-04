@@ -1912,10 +1912,13 @@ extension AppViewModel {
     /// the wallet's own pass already dropped them, the receives held so far came from the restore scan
     /// and are dropped as history, and only one sweep runs, so a later sync cannot raise the recorded
     /// restore tip. #588
-    func beginCompletingPendingRestoreActivitySeen() -> Bool {
+    /// `walletSyncedHeight` stands in for the wallet's own pass when the extra wallets' event is handled
+    /// before it: the tracker records both passes as ldk-node reports them, ahead of the handlers.
+    func beginCompletingPendingRestoreActivitySeen(walletSyncedHeight: UInt32? = nil) -> Bool {
         guard SettingsViewModel.shared.pendingRestoreActivitySeen, !isCompletingRestoreHold else { return false }
         if restoreScanTip == nil {
             restoreHeldReceives.removeAll()
+            restoreScanTip = walletSyncedHeight
         }
         isCompletingRestoreHold = true
         return true
@@ -2325,7 +2328,9 @@ extension AppViewModel {
 
             // After a seed restore, the first on-chain sync has now discovered the historical txs.
             // Mark them seen so they don't pop a "Received" sheet, and lift the restore suppression. #588
-            if let allWalletsSyncedHeight, beginCompletingPendingRestoreActivitySeen() {
+            if let allWalletsSyncedHeight,
+               beginCompletingPendingRestoreActivitySeen(walletSyncedHeight: lightningService.walletOnchainSyncedHeight)
+            {
                 Task { @MainActor in
                     await self.completePendingRestoreActivitySeen(syncedBlockHeight: allWalletsSyncedHeight)
                 }

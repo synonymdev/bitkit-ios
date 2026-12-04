@@ -8,6 +8,11 @@ struct OnchainSyncTracker {
     /// The lowest height every on-chain wallet has synced to since the node started, once each has.
     private(set) var allWalletsSyncedHeight: UInt32?
 
+    /// The height of the wallet's own latest pass since the node started.
+    var walletSyncedHeight: UInt32? {
+        syncedHeights[.onchainWallet]
+    }
+
     static func isOnchain(_ syncType: SyncType) -> Bool {
         syncType == .onchainWallet || syncType == .additionalOnchainWallets
     }

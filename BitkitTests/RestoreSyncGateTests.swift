@@ -145,6 +145,26 @@ final class RestoreSyncGateTests: XCTestCase {
         XCTAssertTrue(presented.isEmpty)
     }
 
+    func testTheWalletPassHeightCountsWhenTheExtraWalletsEventIsHandledFirst() async throws {
+        SettingsViewModel.shared.pendingRestoreActivitySeenSince = 1
+        let app = try makeApp()
+        // Both passes recorded, the wallet's own event still queued behind the extra wallets'.
+        XCTAssertTrue(app.beginCompletingPendingRestoreActivitySeen(walletSyncedHeight: 102))
+        let now = UInt64(Date().timeIntervalSince1970)
+        // The wallet's restore history, delivered during the sweep.
+        XCTAssertTrue(app.holdReceiveDuringRestore(txid: "history", amountSats: 1000, blockHeight: 101, confirmationTime: now))
+        app.dropRestoreScanReceivesIfNeeded(syncType: .onchainWallet, syncedBlockHeight: 102)
+
+        var presented: [String] = []
+        await app.completePendingRestoreActivitySeen(
+            syncedBlockHeight: 98,
+            markAllSeen: { _ in true },
+            presentReceive: { txid, _ in presented.append(txid) }
+        )
+
+        XCTAssertTrue(presented.isEmpty)
+    }
+
     func testLightningSyncDoesNotEndTheRestoreHold() throws {
         let app = try makeApp()
         sync(app, .onchainWallet, height: 100)

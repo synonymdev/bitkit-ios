@@ -146,6 +146,11 @@ class LightningService: NodeLifecycleService {
         onchainSyncLock.withLock { onchainSyncTracker.allWalletsSyncedHeight }
     }
 
+    /// The height of the wallet's own latest on-chain pass since the node started.
+    var walletOnchainSyncedHeight: UInt32? {
+        onchainSyncLock.withLock { onchainSyncTracker.walletSyncedHeight }
+    }
+
     func recordOnchainSync(_ syncType: SyncType, height: UInt32, hasAdditionalWallets: Bool) {
         onchainSyncLock.withLock { onchainSyncTracker.record(syncType, height: height, hasAdditionalWallets: hasAdditionalWallets) }
     }
