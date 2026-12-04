@@ -2431,6 +2431,12 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(SendSheet.deferredLightningAmount(requested: 5000, invoiceSats: 0, enteredSats: 200_000), 5000)
     }
 
+    func testAFundingSwitchKeepsTheTypedBitcoinAmount() {
+        XCTAssertEqual(SendAmountView.draftToKeep(amountSats: 12345, usesUsdt: false), 12345)
+        XCTAssertNil(SendAmountView.draftToKeep(amountSats: 0, usesUsdt: false))
+        XCTAssertNil(SendAmountView.draftToKeep(amountSats: 12345, usesUsdt: true))
+    }
+
     func testARetryRunsTheNodeStartValidationItSkipped() {
         // The node started while the first attempt was in flight, so its validation never ran
         XCTAssertTrue(SendSheet.revalidatesRetry(

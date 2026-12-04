@@ -768,8 +768,17 @@ struct SendAmountView: View {
                 showsLoading: true
             )
         }
+        // Switching to Savings before the node runs swaps Amount for the sync screen, which drops this view's draft
+        if let draft = Self.draftToKeep(amountSats: amountSats, usesUsdt: app.paykitUsesUsdt) {
+            wallet.sendAmountSats = draft
+        }
         Self.selectWallet(of: source, app: app)
         updateFixedLightningAmount()
+    }
+
+    /// The typed bitcoin amount to keep across a funding-source switch, which can replace this view before Continue.
+    static func draftToKeep(amountSats: UInt64, usesUsdt: Bool) -> UInt64? {
+        usesUsdt || amountSats == 0 ? nil : amountSats
     }
 
     /// Points the send at the wallet `source` pays from. A hardware wallet skips the router on Continue, so a Spark leg
