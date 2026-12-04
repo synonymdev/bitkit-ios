@@ -484,7 +484,7 @@ struct SendSheet: View {
             isLightningPayment: isLightningPayment,
             hasAnyChannels: (wallet.channels?.isEmpty == false) || wallet.channelCount > 0,
             hasUsableChannels: wallet.hasUsableChannels,
-            sparkCanPay: sparkCanPayScannedInvoice || (route == .amount && sparkTakesScannedAmount && !isReconnecting)
+            sparkCanPay: sparkCanPayScannedInvoice || (route == .amount && sparkTakesScannedAmount)
         )
     }
 
@@ -495,13 +495,6 @@ struct SendSheet: View {
         case .options, .contact, .manual, .comingSoon: return true
         default: return false
         }
-    }
-
-    /// A running node whose channels are not usable yet, as right after a start, until its peers reconnect. Its
-    /// published Spending limit leaves those channels out, so an amount is not taken from Spark alone meanwhile.
-    private var isReconnecting: Bool {
-        let hasAnyChannels = (wallet.channels?.isEmpty == false) || wallet.channelCount > 0
-        return wallet.nodeLifecycleState == .running && hasAnyChannels && !wallet.hasUsableChannels
     }
 
     /// This sheet's current QuickPay attempt, as the payment coordinator tracks it.
