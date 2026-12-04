@@ -2437,6 +2437,27 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.spendingPays(hasOnchainInvoice: true, paysFromSpending: false))
     }
 
+    func testAUnifiedInvoicePaidFromSavingsIsNoLightningPayment() {
+        XCTAssertFalse(SendSheet.isLightningPayment(
+            hasLightningInvoice: true, hasLnurlPay: false, hasOnchainInvoice: true, paysFromSpending: false
+        ))
+        XCTAssertTrue(SendSheet.isLightningPayment(
+            hasLightningInvoice: true, hasLnurlPay: false, hasOnchainInvoice: true, paysFromSpending: true
+        ))
+        XCTAssertTrue(SendSheet.isLightningPayment(
+            hasLightningInvoice: true, hasLnurlPay: false, hasOnchainInvoice: false, paysFromSpending: false
+        ))
+        XCTAssertFalse(SendSheet.waitsForNode(
+            isNodeRunning: true,
+            isLightningPayment: SendSheet.isLightningPayment(
+                hasLightningInvoice: true, hasLnurlPay: false, hasOnchainInvoice: true, paysFromSpending: false
+            ),
+            hasAnyChannels: true,
+            hasUsableChannels: false,
+            sparkCanPay: false
+        ))
+    }
+
     func testAFundingSwitchKeepsTheTypedBitcoinAmount() {
         XCTAssertEqual(SendAmountView.draftToKeep(amountSats: 12345, usesUsdt: false), 12345)
         XCTAssertNil(SendAmountView.draftToKeep(amountSats: 0, usesUsdt: false))

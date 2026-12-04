@@ -476,9 +476,12 @@ struct SendSheet: View {
             return true
         }
 
-        let isLightningPayment = app.scannedLightningInvoice != nil
-            || app.lnurlPayData != nil
-            || app.selectedWalletToPayFrom == .lightning
+        let isLightningPayment = Self.isLightningPayment(
+            hasLightningInvoice: app.scannedLightningInvoice != nil,
+            hasLnurlPay: app.lnurlPayData != nil,
+            hasOnchainInvoice: app.scannedOnchainInvoice != nil,
+            paysFromSpending: app.selectedWalletToPayFrom == .lightning
+        )
         return Self.waitsForNode(
             isNodeRunning: wallet.nodeLifecycleState == .running,
             isLightningPayment: isLightningPayment,
@@ -579,6 +582,21 @@ struct SendSheet: View {
     /// still waits for the node, as `sparkTakesScannedAmount` does.
     static func spendingPays(hasOnchainInvoice: Bool, paysFromSpending: Bool) -> Bool {
         !hasOnchainInvoice || paysFromSpending
+    }
+
+    /// A unified invoice switched to Savings keeps its Lightning invoice but pays on-chain, so it waits only for the
+    /// node, never for a channel.
+    static func isLightningPayment(
+        hasLightningInvoice: Bool,
+        hasLnurlPay: Bool,
+        hasOnchainInvoice: Bool,
+        paysFromSpending: Bool
+    ) -> Bool {
+        let invoicePaysLightning = hasLightningInvoice && spendingPays(
+            hasOnchainInvoice: hasOnchainInvoice,
+            paysFromSpending: paysFromSpending
+        )
+        return invoicePaysLightning || hasLnurlPay || paysFromSpending
     }
 
     /// Leaves room for Spark's fee, as `LightningService.canSend` does.
