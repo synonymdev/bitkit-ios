@@ -1725,7 +1725,6 @@ struct SendSheet: View {
 
     private func resetNavigationForRetry(_ retryRoute: SendRetryRoute) {
         let route = retryRoute.sendRoute
-        let wasAwaitingValidation = flow.quickPayAwaitsValidation
         if retryRoute == .quickpay {
             app.resetQuickPay()
             // Retrying is the payer's own choice, made after any lock.
@@ -1743,10 +1742,30 @@ struct SendSheet: View {
 
         if retryRoute == .quickpay {
             flow.quickPayAwaitsValidation = shouldShowSyncOverlay
-            if wasAwaitingValidation, !flow.quickPayAwaitsValidation, !sparkCanPayScannedInvoice {
-                validatePaymentAfterSync()
-            }
         }
+        // A node that started while the payment was in flight skipped its validation, and does not start again
+        let hasScannedInvoice = app.scannedLightningInvoice != nil || app.scannedOnchainInvoice != nil
+        if Self.revalidatesRetry(
+            hasScannedInvoice: hasScannedInvoice,
+            isNodeRunning: wallet.nodeLifecycleState == .running,
+            hasValidated: flow.hasValidatedAfterSync,
+            isWaiting: shouldShowSyncOverlay,
+            sparkCanPay: sparkCanPayScannedInvoice
+        ) {
+            validatePaymentAfterSync()
+        }
+    }
+
+    /// A retry that Spark cannot pay runs the node-start validation now when it was skipped, so a unified invoice
+    /// can still fall back to Savings; one still waiting for the node is validated when the node is ready.
+    static func revalidatesRetry(
+        hasScannedInvoice: Bool,
+        isNodeRunning: Bool,
+        hasValidated: Bool,
+        isWaiting: Bool,
+        sparkCanPay: Bool
+    ) -> Bool {
+        hasScannedInvoice && isNodeRunning && !hasValidated && !isWaiting && !sparkCanPay
     }
 
     private func exitMissingLnurlPayment() {

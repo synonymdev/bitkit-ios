@@ -2424,6 +2424,54 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(flow.hasValidatedAfterSync)
     }
 
+    func testARetryRunsTheNodeStartValidationItSkipped() {
+        // The node started while the first attempt was in flight, so its validation never ran
+        XCTAssertTrue(SendSheet.revalidatesRetry(
+            hasScannedInvoice: true,
+            isNodeRunning: true,
+            hasValidated: false,
+            isWaiting: false,
+            sparkCanPay: false
+        ))
+        // Spark pays the retry itself
+        XCTAssertFalse(SendSheet.revalidatesRetry(
+            hasScannedInvoice: true,
+            isNodeRunning: true,
+            hasValidated: false,
+            isWaiting: false,
+            sparkCanPay: true
+        ))
+        // Already validated, or still waiting for the node, which validates when it is ready
+        XCTAssertFalse(SendSheet.revalidatesRetry(
+            hasScannedInvoice: true,
+            isNodeRunning: true,
+            hasValidated: true,
+            isWaiting: false,
+            sparkCanPay: false
+        ))
+        XCTAssertFalse(SendSheet.revalidatesRetry(
+            hasScannedInvoice: true,
+            isNodeRunning: false,
+            hasValidated: false,
+            isWaiting: true,
+            sparkCanPay: false
+        ))
+        XCTAssertFalse(SendSheet.revalidatesRetry(
+            hasScannedInvoice: true,
+            isNodeRunning: true,
+            hasValidated: false,
+            isWaiting: true,
+            sparkCanPay: false
+        ))
+        XCTAssertFalse(SendSheet.revalidatesRetry(
+            hasScannedInvoice: false,
+            isNodeRunning: true,
+            hasValidated: false,
+            isWaiting: false,
+            sparkCanPay: false
+        ))
+    }
+
     func testAQuickPayThatWaitedForTheNodeStaysHeldUntilValidated() {
         XCTAssertTrue(SendSheet.holdsQuickPay(route: .quickpay, awaitsValidation: true, hasValidated: false, sparkCanPay: false))
         XCTAssertFalse(SendSheet.holdsQuickPay(route: .quickpay, awaitsValidation: true, hasValidated: true, sparkCanPay: false))
