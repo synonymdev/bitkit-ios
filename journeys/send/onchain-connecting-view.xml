@@ -7,15 +7,15 @@
     channels have loaded keeps the purple Spending variant.
 
     Precondition: onboarded regtest wallet with confirmed Savings and no channels. Copy another
-    regtest wallet's on-chain address without an amount. Use a cold launch with node startup
-    held long enough to paste the address, then release startup at the step below.
+    regtest wallet's on-chain address without an amount. Launch with `-E2E_LOCAL_HOST=127.0.0.2`
+    so the node cannot start (relaunching without it releases startup). Manual test 4 checks that
+    the overlay clears once the node runs.
   </description>
   <actions>
     <action>Open Send (identifier "Send") while the node is not running yet</action>
     <action>Verify Recipient shows Scan, Paste and Enter Manually and the connecting overlay is absent</action>
     <action>Tap Paste to open Amount for the copied on-chain address</action>
     <action>Verify the Send sheet shows the "Send Bitcoin" header, "Connecting to network" with "Connecting" in orange, the bitcoin coin inside orange rings, the text "Please wait for Bitkit to connect to the bitcoin network (±10 seconds)." and a spinner</action>
-    <action>Release node startup and verify the overlay clears to Amount with Savings available and the number pad enabled</action>
     <action>Close the Send sheet</action>
   </actions>
 </journey>
