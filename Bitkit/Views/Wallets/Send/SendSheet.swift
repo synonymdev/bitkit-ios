@@ -1129,7 +1129,8 @@ struct SendSheet: View {
                         // QuickPay pays as soon as its root shows, so it must leave the stack, not sit under Amount
                         replaceRootRoute(with: requestedAmount == nil ? .amount : .confirm)
                     } else if requestedAmount == nil {
-                        flow.navigationPath = [.amount]
+                        // An amountless invoice already has Amount as its root, so it is not pushed a second time
+                        flow.navigationPath = currentRoot == .amount ? [] : [.amount]
                     }
                     if let onchainAmount {
                         selectHardwareFundingSourceAfterOnchainFallback(amountSats: onchainAmount)
