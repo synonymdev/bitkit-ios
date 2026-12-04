@@ -1077,7 +1077,11 @@ struct SendSheet: View {
             }
 
             // Check if we can afford the lightning payment
-            let paymentAmount = requestedAmount ?? lightningInvoice.amountSatoshis
+            let paymentAmount = Self.deferredLightningAmount(
+                requested: requestedAmount,
+                invoiceSats: lightningInvoice.amountSatoshis,
+                enteredSats: wallet.sendAmountSats
+            )
             let canSend = LightningService.shared.canSend(amountSats: paymentAmount)
 
             if !canSend {
@@ -1747,6 +1751,18 @@ struct SendSheet: View {
         ) {
             validatePaymentAfterSync()
         }
+    }
+
+    /// The amount deferred validation checks: a payment request's, the invoice's own, or for an amountless invoice the
+    /// amount entered once the payer has supplied one, so an amount above Spark can still fall back to Savings.
+    static func deferredLightningAmount(requested: UInt64?, invoiceSats: UInt64, enteredSats: UInt64?) -> UInt64 {
+        if let requested {
+            return requested
+        }
+        if invoiceSats > 0 {
+            return invoiceSats
+        }
+        return enteredSats ?? 0
     }
 
     /// A retry that Spark cannot pay runs the node-start validation now when it was skipped, so a unified invoice

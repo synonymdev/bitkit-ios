@@ -2424,6 +2424,13 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(flow.hasValidatedAfterSync)
     }
 
+    func testDeferredValidationChecksTheEnteredAmountOfAnAmountlessInvoice() {
+        XCTAssertEqual(SendSheet.deferredLightningAmount(requested: nil, invoiceSats: 0, enteredSats: 200_000), 200_000)
+        XCTAssertEqual(SendSheet.deferredLightningAmount(requested: nil, invoiceSats: 0, enteredSats: nil), 0)
+        XCTAssertEqual(SendSheet.deferredLightningAmount(requested: nil, invoiceSats: 1000, enteredSats: 200_000), 1000)
+        XCTAssertEqual(SendSheet.deferredLightningAmount(requested: 5000, invoiceSats: 0, enteredSats: 200_000), 5000)
+    }
+
     func testARetryRunsTheNodeStartValidationItSkipped() {
         // The node started while the first attempt was in flight, so its validation never ran
         XCTAssertTrue(SendSheet.revalidatesRetry(
