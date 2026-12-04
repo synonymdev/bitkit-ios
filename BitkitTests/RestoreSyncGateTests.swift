@@ -91,7 +91,7 @@ final class RestoreSyncGateTests: XCTestCase {
         XCTAssertTrue(SettingsViewModel.shared.pendingRestoreActivitySeen)
 
         // The next wallet pass must not drop it as restore history.
-        app.dropRestoreScanReceivesIfNeeded(syncType: .onchainWallet)
+        app.dropRestoreScanReceivesIfNeeded(syncType: .onchainWallet, syncedBlockHeight: 101)
         XCTAssertEqual(app.restoreHeldReceives.count, 1)
         XCTAssertTrue(app.beginCompletingPendingRestoreActivitySeen())
         var presented: [String] = []
@@ -102,6 +102,28 @@ final class RestoreSyncGateTests: XCTestCase {
         )
 
         XCTAssertEqual(presented, ["new"])
+    }
+
+    func testAConfirmationAfterTheWalletPassIsPresentedWhenTheExtraWalletsFinishHigher() async throws {
+        SettingsViewModel.shared.pendingRestoreActivitySeenSince = 1
+        let app = try makeApp()
+        sync(app, .onchainWallet, height: 100)
+        let now = UInt64(Date().timeIntervalSince1970)
+        XCTAssertTrue(app.holdReceiveDuringRestore(txid: "new", amountSats: 1000, blockHeight: 101, confirmationTime: now))
+
+        Bitkit.LightningService.shared.recordOnchainSync(.onchainWallet, height: 101, hasAdditionalWallets: true)
+        Bitkit.LightningService.shared.recordOnchainSync(.additionalOnchainWallets, height: 101, hasAdditionalWallets: true)
+        let height = try XCTUnwrap(Bitkit.LightningService.shared.allOnchainWalletsSyncedHeight)
+        XCTAssertTrue(app.beginCompletingPendingRestoreActivitySeen())
+        var presented: [String] = []
+        await app.completePendingRestoreActivitySeen(
+            syncedBlockHeight: height,
+            markAllSeen: { _ in true },
+            presentReceive: { txid, _ in presented.append(txid) }
+        )
+
+        XCTAssertEqual(presented, ["new"])
+        XCTAssertEqual(SettingsViewModel.shared.restoreSyncedBlockHeight, 101)
     }
 
     func testLightningSyncDoesNotEndTheRestoreHold() throws {
