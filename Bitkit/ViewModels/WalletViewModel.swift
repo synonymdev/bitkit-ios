@@ -234,6 +234,12 @@ class WalletViewModel: ObservableObject {
         // A start that finished late does nothing more once a wipe is under way
         guard !isStartAdmissionClosedForWipe, !WipeCoordinator.shared.isGateUp else { return }
 
+        // Every node start resumes the unfinished swaps, before steps that can throw, such as the caller's activity sync:
+        // a paid swap is claimed only while the app advances it.
+        if PubkySwapsRouteService.isEnabled {
+            await PubkySwapsRouteService.resumeUnfinishedSwaps()
+        }
+
         do {
             try await lightningService.disconnectIdlePeers()
         } catch {
