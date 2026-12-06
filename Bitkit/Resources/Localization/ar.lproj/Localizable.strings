@@ -45,7 +45,7 @@
 "hardware__found_title" = "تم العثور على جهاز";
 "hardware__found_header" = "تم العثور على\n<accent>Trezor</accent>";
 "hardware__found_header_jade" = "تم العثور على\n<accent>Jade</accent>";
-"hardware__found_text" = "هل تريد إقران جهاز {model} هذا مع Bitkit بشكل آمن؟";
+"hardware__found_text" = "هل تريد إقران جهاز {model} هذا مع Bitkit؟";
 "hardware__jade_device_busy" = "جهاز Jade الخاص بك مشغول. أكمل ما يظهر على الجهاز، ثم حاول مرة أخرى.";
 "hardware__jade_enter_pin" = "أدخل رمز PIN على جهاز Jade لفتح قفله.";
 "hardware__jade_firmware_outdated" = "البرنامج الثابت لجهاز Jade قديم جدًا لهذا الإجراء. حدّثه باستخدام تطبيق Blockstream، ثم حاول مرة أخرى.";

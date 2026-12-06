@@ -56,7 +56,7 @@
 "hardware__found_title" = "Dispositivo Encontrado";
 "hardware__found_header" = "Encontrado\n<accent>Trezor</accent>";
 "hardware__found_header_jade" = "Encontrado\n<accent>Jade</accent>";
-"hardware__found_text" = "Deseja parear este {model} com a Bitkit de forma segura?";
+"hardware__found_text" = "Deseja parear este {model} com a Bitkit?";
 "hardware__jade_device_busy" = "Seu Jade está ocupado. Conclua o que é exibido no dispositivo e tente novamente.";
 "hardware__jade_enter_pin" = "Digite seu PIN no Jade para desbloqueá-lo.";
 "hardware__jade_firmware_outdated" = "O firmware do seu Jade é antigo demais para esta ação. Atualize-o com o app Blockstream e tente novamente.";
