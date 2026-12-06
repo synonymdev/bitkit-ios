@@ -498,6 +498,10 @@ try await ServiceQueue.background(.ldk) {
 }
 ```
 
+### Background Work
+
+Work that uses the network and must not stop when the user closes the app (loading the Paykit Server accounts after node start) runs in a detached `Task` wrapped in `BackgroundTime.during(_:_:)`, which asks iOS for background running time (`beginBackgroundTask`), never in a view's or view model's task that ends with the screen. Work that must run again later while the app stays closed is scheduled with `BGTaskScheduler`, as `SparkExitManager` does.
+
 ### State Management Patterns
 
 **Node Lifecycle:**

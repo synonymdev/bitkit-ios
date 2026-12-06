@@ -1,0 +1,31 @@
+<journey name="restore waits for the extra wallets">
+  <description>
+    ldk-node syncs the wallet's own address type and its extra wallets (other monitored address types,
+    Paykit Server accounts) in separate background passes: the wallet's every 10 s, the extras' every
+    60 s. A restore must not treat the wallet's pass alone as "every wallet synced": the restore hold
+    that marks replayed activities seen waits until both passes have completed since the node started.
+
+    Funds on a monitored Taproot address make the extras' pass matter: their receive is only found by
+    that pass, so it must not pop a "Received" sheet after the restore, and the balance must include it.
+
+    Precondition: a regtest build, onboarded with a NEW wallet, and a way to deposit to and mine on the
+    regtest chain the build targets. The journey wipes the wallet half way through, so do not run it
+    against a wallet whose funds matter.
+  </description>
+  <actions>
+    <action>Launch the Bitkit app and go to the wallet home screen</action>
+    <action>Open Settings, then the "Advanced" tab (id "Tab-advanced"), then "Address Type" (id "AddressTypePreference"), and verify the monitoring section is shown; a debug build has dev mode on by default, otherwise turn it on by opening the menu, Support (id "DrawerSupport") and tapping the version row five times</action>
+    <action>Select Taproot as the primary address type (id "p2tr") and wait for the change to apply</action>
+    <action>Return to Home, tap the Receive button (id "Receive"), tap "Show Details" (id "ShowDetails") and read the on-chain savings address (id "ReceiveOnchainAddress"); verify it starts with `bcrt1p`</action>
+    <action>Deposit 300 000 sats to that address, mine 3 blocks, and wait for the receive to appear on Home</action>
+    <action>Open Settings, then the "Advanced" tab, then "Address Type", select Native Segwit as the primary address type (id "p2wpkh") and verify Taproot stays monitored (id "MonitorToggle-p2tr" on)</action>
+    <action>Open Settings, then the "Security" tab (id "Tab-security"), then tap "Back Up Your Money" (id "BackupWallet"), tap to reveal the phrase (id "TapToReveal") and record the phrase from the word grid (id "SeedContainer")</action>
+    <action>Return to Home and wait two minutes, then read the app log and verify `Sync completed: onchainWallet` and `Sync completed: additionalOnchainWallets` lines both appear, each repeating on its own schedule</action>
+    <action>Open Settings, then the "Security" tab, then "Reset And Restore" (id "ResetAndRestore"), tap "Reset Wallet" and confirm in the dialog</action>
+    <action>On the onboarding screen tap "Restore" (id "RestoreWallet"), tap "Understood" (id "MultipleDevices-button"), enter the recorded words into the word inputs (id "Word-0" onwards) and tap Restore (id "RestoreButton")</action>
+    <action>Wait for the restore to finish and tap "Get Started" (id "GetStartedButton")</action>
+    <action>Stay on Home for two minutes and verify no "Received" sheet opens for the 300 000 sat receive</action>
+    <action>Verify Home lists the 300 000 sat receive and the savings balance includes it</action>
+    <action>Read the app log after the restore and verify a `Sync completed: additionalOnchainWallets` line appears after the first `Sync completed: onchainWallet` one, and that any `Skipping received sheet for tx` line for the 300 000 sat receive is followed by no sheet</action>
+  </actions>
+</journey>

@@ -331,6 +331,10 @@ class AppViewModel: ObservableObject {
 
     /// Whether the post-restore sweep is running, so a later sync cannot start a second one.
     private var isCompletingRestoreHold = false
+    /// The height of the wallet's own first pass after the restore, once it dropped the receives it
+    /// replayed. Held confirmations above it arrived after the restore scan.
+    private var restoreScanTip: UInt32?
+    private(set) var restorePruneTask: Task<Void, Never>?
 
     /// When a payment that was shown on the pending screen succeeds or fails, this is set so SendPendingScreen can navigate.
     /// Consumed by SendPendingScreen via consumeSendSheetPendingResolution.
@@ -1894,6 +1898,9 @@ extension AppViewModel {
         guard restoreStartedAt > 0, await markAllSeen(restoreStartedAt) else { return }
         SettingsViewModel.shared.restoreSyncedBlockHeight = syncedBlockHeight
         SettingsViewModel.shared.pendingRestoreActivitySeenSince = 0
+        // Every block above the wallet's own first pass came after the restore, whatever the extra wallets reached.
+        let heldTip = restoreScanTip ?? syncedBlockHeight
+        restoreScanTip = nil
 
         let held = restoreHeldReceives
         restoreHeldReceives.removeAll()
@@ -1905,7 +1912,7 @@ extension AppViewModel {
                 guard Self.shouldPresentConfirmedOnlyReceive(
                     confirmationTime: confirmationTime,
                     blockHeight: blockHeight,
-                    restoreSyncedBlockHeight: syncedBlockHeight
+                    restoreSyncedBlockHeight: heldTip
                 ) else { continue }
             }
             present(receive.txid, receive.amountSats)
@@ -1913,14 +1920,31 @@ extension AppViewModel {
     }
 
     /// Starts lifting the restore hold on an on-chain `syncCompleted`, returning whether the caller
-    /// should run `completePendingRestoreActivitySeen`. Runs synchronously in the event handler: the
-    /// receives held so far came from the restore scan itself and are dropped as history, and only
-    /// one sweep runs, so a later sync cannot raise the recorded restore tip. #588
-    func beginCompletingPendingRestoreActivitySeen() -> Bool {
+    /// should run `completePendingRestoreActivitySeen`. Runs synchronously in the event handler: unless
+    /// the wallet's own pass already dropped them, the receives held so far came from the restore scan
+    /// and are dropped as history, and only one sweep runs, so a later sync cannot raise the recorded
+    /// restore tip. #588
+    /// `walletSyncedHeight` stands in for the wallet's own pass when the extra wallets' event is handled
+    /// before it: the tracker records both passes as ldk-node reports them, ahead of the handlers.
+    func beginCompletingPendingRestoreActivitySeen(walletSyncedHeight: UInt32? = nil) -> Bool {
         guard SettingsViewModel.shared.pendingRestoreActivitySeen, !isCompletingRestoreHold else { return false }
-        restoreHeldReceives.removeAll()
+        if restoreScanTip == nil {
+            restoreHeldReceives.removeAll()
+            restoreScanTip = walletSyncedHeight
+        }
         isCompletingRestoreHold = true
         return true
+    }
+
+    /// Drops the receives the wallet's own first pass after a restore replayed. The extra wallets scan
+    /// in their own pass, so a payment the wallet sees before that pass ends is kept and presented.
+    /// An extra wallet's replayed unconfirmed receive is kept too: the event names no wallet.
+    func dropRestoreScanReceivesIfNeeded(syncType: SyncType, syncedBlockHeight: UInt32) {
+        guard syncType == .onchainWallet, SettingsViewModel.shared.pendingRestoreActivitySeen,
+              !isCompletingRestoreHold, restoreScanTip == nil
+        else { return }
+        restoreHeldReceives.removeAll()
+        restoreScanTip = syncedBlockHeight
     }
 
     /// Holds an on-chain receive while the restore hold is up, returning whether it was held.
@@ -2300,25 +2324,33 @@ extension AppViewModel {
             Logger.debug("Sync progress: \(syncType) \(progressPercent)%")
         case let .syncCompleted(syncType, syncedBlockHeight):
             Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
+            dropRestoreScanReceivesIfNeeded(syncType: syncType, syncedBlockHeight: syncedBlockHeight)
+            // Restore work waits for every on-chain wallet: the extra wallets sync in their own pass.
+            let allWalletsSyncedHeight = OnchainSyncTracker.isOnchain(syncType) ? lightningService.allOnchainWalletsSyncedHeight : nil
 
             // After mnemonic restore, prune empty address types once sync has completed
-            if SettingsViewModel.shared.pendingRestoreAddressTypePrune {
+            if allWalletsSyncedHeight != nil, SettingsViewModel.shared.pendingRestoreAddressTypePrune {
                 SettingsViewModel.shared.pendingRestoreAddressTypePrune = false
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 30 * 1_000_000_000) // 30s delay after sync
+                restorePruneTask = Task { @MainActor in
+                    // 30s delay after sync
+                    guard await (try? Task.sleep(nanoseconds: 30 * 1_000_000_000)) != nil else { return }
                     await SettingsViewModel.shared.pruneEmptyAddressTypesAfterRestore()
                 }
             }
 
             // After a seed restore, the first on-chain sync has now discovered the historical txs.
             // Mark them seen so they don't pop a "Received" sheet, and lift the restore suppression. #588
-            if syncType == .onchainWallet, beginCompletingPendingRestoreActivitySeen() {
+            if let allWalletsSyncedHeight,
+               beginCompletingPendingRestoreActivitySeen(walletSyncedHeight: lightningService.walletOnchainSyncedHeight)
+            {
                 Task { @MainActor in
-                    await self.completePendingRestoreActivitySeen(syncedBlockHeight: syncedBlockHeight)
+                    await self.completePendingRestoreActivitySeen(syncedBlockHeight: allWalletsSyncedHeight)
                 }
             }
 
-            beginPostMigrationSync()
+            if allWalletsSyncedHeight != nil {
+                beginPostMigrationSync()
+            }
 
         // MARK: Balance Events
 

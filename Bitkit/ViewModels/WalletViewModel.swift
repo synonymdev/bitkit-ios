@@ -9,6 +9,8 @@ class WalletViewModel: ObservableObject {
     @Published var walletExists: Bool? = nil
     private var cancellables = Set<AnyCancellable>()
     @Published var isSyncingWallet = false // Syncing both LN and on chain
+    /// Set while `sync()` runs, which clears `isSyncingWallet` itself once every pass it joined finishes.
+    var isManualSyncInFlight = false
     @AppStorage("totalBalanceSats") var totalBalanceSats: Int = 0 // Combined onchain and LN
     @AppStorage("totalOnchainSats") var totalOnchainSats: Int = 0 // The total balance of our on-chain wallet
     @AppStorage("totalLightningSats") var totalLightningSats: Int = 0 // Combined LN
@@ -432,18 +434,14 @@ class WalletViewModel: ObservableObject {
                     // MARK: Sync Events
 
                     case let .syncProgress(syncType, progressPercent, syncCurrentBlockHeight, _):
-                        self.isSyncingWallet = true
-                        if syncCurrentBlockHeight > self.currentBlockHeight {
-                            self.currentBlockHeight = syncCurrentBlockHeight
-                        }
+                        self.applySyncProgress(syncType, blockHeight: syncCurrentBlockHeight)
                         Logger.debug("Sync progress: \(syncType) \(progressPercent)%")
 
                     case let .syncCompleted(syncType, syncedBlockHeight):
-                        self.isSyncingWallet = false
+                        self.applySyncCompleted(syncType, blockHeight: syncedBlockHeight)
                         if syncType == .onchainWallet {
                             self.hasSyncedOnchainSinceStart = true
                         }
-                        self.currentBlockHeight = syncedBlockHeight
                         Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
                         let isSessionCurrent = self.publicPaykitPublicationAdmission()
                         Task {
@@ -647,6 +645,25 @@ class WalletViewModel: ObservableObject {
         return nodeLifecycleState == .running
     }
 
+    /// The extra wallets' background pass is not the wallet sync `isSyncingWallet` tracks.
+    func applySyncProgress(_ syncType: SyncType, blockHeight: UInt32) {
+        if syncType != .additionalOnchainWallets {
+            isSyncingWallet = true
+        }
+        if blockHeight > currentBlockHeight {
+            currentBlockHeight = blockHeight
+        }
+    }
+
+    /// The extra wallets' pass reports their lowest tip, which can trail the chain tip.
+    func applySyncCompleted(_ syncType: SyncType, blockHeight: UInt32) {
+        guard syncType != .additionalOnchainWallets else { return }
+        if !isManualSyncInFlight {
+            isSyncingWallet = false
+        }
+        currentBlockHeight = blockHeight
+    }
+
     func sync() async throws {
         let isSessionCurrent = publicPaykitPublicationAdmission()
         syncState()
@@ -664,6 +681,8 @@ class WalletViewModel: ObservableObject {
         }
 
         isSyncingWallet = true
+        isManualSyncInFlight = true
+        defer { isManualSyncInFlight = false }
         syncState()
 
         do {
