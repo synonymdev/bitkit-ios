@@ -19,7 +19,7 @@ cooldown; Homeserver 0.15 does not eliminate every uncertain-publication case.
 - Empty, unknown, or duplicate items and duplicate companion-claim parameters are rejected. Ordinary Pubky Auth without a companion claim shares only the session.
 - Watch-only approval creates a fresh native-SegWit account. New account indexes start at `1`, increase monotonically, and are never recycled. Retrying the same logical auth request reuses its incomplete account even if query parameters are reordered.
 - Bitkit automatically names the account from the requesting service. The user can rename it later. The local name is not disclosed in the claim.
-- Reconnecting requests only `paykit-access-v1`; the server retains its existing watch-only account and verifies the approving identity. Bitkit does not allocate or share an xpub for this request. The server rejects an unexpected replacement xpub or account index.
+- Paykit Server's default reconnect (`/setup/reconnect` without `asset`) requests the same items as setup, so Bitkit offers the account choice again. A Paykit-only reconnect requests only `paykit-access-v1`; the server retains its existing watch-only account and verifies the approving identity. Bitkit does not allocate or share an xpub for this request. The server rejects an unexpected replacement xpub or account index.
 - Paykit-only approval neither allocates nor loads a Bitcoin account. Its approval screen explains access to private Paykit state and communication, without watch-only or content-earning UI.
 
 ## Claim payload
