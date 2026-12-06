@@ -49,7 +49,7 @@ The [bitkit-docker](https://github.com/synonymdev/bitkit-docker) `marketplace` p
 - The fixture has no reconnect command. For a creator whose setup completed (`setup-wait`), fetch Paykit Server's
   `/setup/reconnect?return_to=http%3A%2F%2Flocalhost%3A8080&state=<new state>&creator=<wallet pubky>` page
   (`http://127.0.0.1:23101`, or the `MARKETPLACE_PAYKIT_PORT` override; URL quoted) and take the auth URL from its "Continue with Bitkit" link's `data-ios-href`
-  (the `bitkit://pubky-auth/setup` form, opened like `ios_url`) and the flow id from its `flowId`; `setup-wait <flow>`
+  (the `bitkit://pubky-auth/setup` form, opened like `ios_url`) HTML-decoded (`&amp;` becomes `&`, or Bitkit rejects the request), and the flow id from its `flowId`; `setup-wait <flow>`
   then waits for that flow too. Without an `asset` parameter it requests the same claims as `/setup`, the watch-only
   account included (`reapprove-server-account.xml`), not the Paykit-only claim.
 - `./pubky-marketplace seller-auth` prints the marketplace grant request as its first JSON line and waits for the
