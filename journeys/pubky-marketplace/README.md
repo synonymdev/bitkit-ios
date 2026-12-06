@@ -46,6 +46,12 @@ The [bitkit-docker](https://github.com/synonymdev/bitkit-docker) `marketplace` p
 
 - `./pubky-marketplace setup-url` prints the setup request with its `ios_url`, which opens through
   `xcrun simctl openurl <simulator-id> '<ios_url>'`; `setup-wait <flow>` waits for the setup to complete.
+- The fixture has no reconnect command. For a creator whose setup completed (`setup-wait`), fetch Paykit Server's
+  `/setup/reconnect?return_to=http%3A%2F%2Flocalhost%3A8080&state=<new state>&creator=<wallet pubky>` page
+  (`http://127.0.0.1:3001`, URL quoted) and take the auth URL from its "Continue with Bitkit" link's `data-ios-href`
+  (the `bitkit://pubky-auth/setup` form, opened like `ios_url`) and the flow id from its `flowId`; `setup-wait <flow>`
+  then waits for that flow too. Without an `asset` parameter it requests the same claims as `/setup`, the watch-only
+  account included (`reapprove-server-account.xml`), not the Paykit-only claim.
 - `./pubky-marketplace seller-auth` prints the marketplace grant request as its first JSON line and waits for the
   approval. iOS has no deep link for this request: put its `auth_url` on the simulator clipboard with
   `printf %s '<auth_url>' | xcrun simctl pbcopy <simulator-id>`, then in the seller wallet use Scan QR Code
