@@ -56,7 +56,7 @@
 "hardware__found_title" = "Dispositiu trobat";
 "hardware__found_header" = "Trezor\n<accent>trobat</accent>";
 "hardware__found_header_jade" = "Jade\n<accent>trobat</accent>";
-"hardware__found_text" = "Vols vincular de forma segura aquest {model} amb Bitkit?";
+"hardware__found_text" = "Vols vincular aquest {model} amb Bitkit?";
 "hardware__jade_device_busy" = "El teu Jade està ocupat. Acaba el que es mostra al dispositiu i torna-ho a provar.";
 "hardware__jade_enter_pin" = "Introdueix el PIN al teu Jade per desbloquejar-lo.";
 "hardware__jade_firmware_outdated" = "El firmware del teu Jade és massa antic per a aquesta acció. Actualitza'l amb l'app de Blockstream i torna-ho a provar.";

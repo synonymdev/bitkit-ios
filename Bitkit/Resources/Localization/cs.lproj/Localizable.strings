@@ -56,7 +56,7 @@
 "hardware__found_title" = "Nalezené zařízení";
 "hardware__found_header" = "Nalezen\n<accent>Trezor</accent>";
 "hardware__found_header_jade" = "Nalezen\n<accent>Jade</accent>";
-"hardware__found_text" = "Chcete bezpečně spárovat toto zařízení {model} s Bitkitem?";
+"hardware__found_text" = "Chcete spárovat toto zařízení {model} s Bitkitem?";
 "hardware__jade_device_busy" = "Váš Jade je zaneprázdněn. Dokončete akci zobrazenou na zařízení a zkuste to znovu.";
 "hardware__jade_enter_pin" = "Zadejte PIN na svém Jade a odemkněte ho.";
 "hardware__jade_firmware_outdated" = "Firmware vašeho Jade je pro tuto akci příliš starý. Aktualizujte ho v aplikaci Blockstream a zkuste to znovu.";

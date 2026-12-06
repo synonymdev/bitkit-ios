@@ -331,6 +331,10 @@ class AppViewModel: ObservableObject {
 
     /// Whether the post-restore sweep is running, so a later sync cannot start a second one.
     private var isCompletingRestoreHold = false
+    /// The height of the wallet's own first pass after the restore, once it dropped the receives it
+    /// replayed. Held confirmations above it arrived after the restore scan.
+    private var restoreScanTip: UInt32?
+    private(set) var restorePruneTask: Task<Void, Never>?
 
     /// When a payment that was shown on the pending screen succeeds or fails, this is set so SendPendingScreen can navigate.
     /// Consumed by SendPendingScreen via consumeSendSheetPendingResolution.
@@ -476,7 +480,7 @@ class AppViewModel: ObservableObject {
 
     // Combine infrastructure for debounced validation
     private var manualEntryValidationCancellable: AnyCancellable?
-    private let manualEntryValidationSubject = PassthroughSubject<(String, Int, Int, UInt64), Never>()
+    private let manualEntryValidationSubject = PassthroughSubject<(String, Int, Int, ScanHandlingScope, UInt64), Never>()
 
     init(
         lightningService: LightningService = .shared,
@@ -508,12 +512,14 @@ class AppViewModel: ObservableObject {
     private func setupManualEntryValidationDebounce() {
         manualEntryValidationCancellable = manualEntryValidationSubject
             .debounce(for: .milliseconds(1000), scheduler: DispatchQueue.main)
-            .sink { [weak self] rawValue, savingsBalanceSats, spendingBalanceSats, queuedSequence in
+            .sink { [weak self] rawValue, savingsBalanceSats, spendingBalanceSats, scope, queuedSequence in
                 guard let self else { return }
-                // Skip if sequence changed (reset was called or new validation queued)
-                guard queuedSequence == manualEntryValidationSequence else { return }
                 Task {
-                    await self.performValidation(rawValue, savingsBalanceSats: savingsBalanceSats, spendingBalanceSats: spendingBalanceSats)
+                    // Skip if sequence changed (reset was called or new validation queued).
+                    guard queuedSequence == self.manualEntryValidationSequence else { return }
+                    await self.performValidation(
+                        rawValue, savingsBalanceSats: savingsBalanceSats, spendingBalanceSats: spendingBalanceSats, scope: scope
+                    )
                 }
             }
     }
@@ -598,12 +604,7 @@ class AppViewModel: ObservableObject {
                 accessibilityIdentifier: "InvalidAddressToast"
             )
         case .onchainOnly:
-            toast(
-                type: .error,
-                title: t("hardware__send_onchain_only_title"),
-                description: t("hardware__send_onchain_only_text"),
-                accessibilityIdentifier: "HardwareOnchainOnlyToast"
-            )
+            showHardwareOnchainOnlyToast()
         case .insufficientSavings:
             toast(
                 type: .error,
@@ -663,6 +664,15 @@ class AppViewModel: ObservableObject {
 // MARK: Toast notifications
 
 extension AppViewModel {
+    func showHardwareOnchainOnlyToast() {
+        toast(
+            type: .error,
+            title: t("hardware__send_onchain_only_title"),
+            description: t("hardware__send_onchain_only_text"),
+            accessibilityIdentifier: "HardwareOnchainOnlyToast"
+        )
+    }
+
     func toast(
         type: Toast.ToastType,
         title: String,
@@ -703,7 +713,14 @@ extension AppViewModel {
         if error is CancellationError || error.isHwUserCancellation() {
             return
         }
+        guard !showHardwareSendScanError(error) else { return }
         toast(type: .error, title: t("common__error"), description: Self.toastDescription(for: error))
+    }
+
+    func showHardwareSendScanError(_ error: Error) -> Bool {
+        guard let result = Self.hardwareSendValidationResult(for: error) else { return false }
+        showValidationErrorToast(for: result)
+        return true
     }
 
     /// Paykit errors describe themselves as the raw Swift enum (`Paykit.PaykitError.Transport(code: ..., context: ...)`),
@@ -994,7 +1011,7 @@ extension AppViewModel {
         } else {
             rawUri = uri
         }
-        let sourceURI = rawUri.removingLightningSchemes()
+        let sourceURI = Self.normalizePaymentInput(rawUri, scope: scope)
         let uri = PubkyAuthRequest.normalizedProtocolURL(sourceURI)
         if let claimedContactPaymentContext, PubkyAuthRequest.isProtocolURL(sourceURI) {
             releaseContactPaymentContext(claimedContactPaymentContext)
@@ -1069,8 +1086,8 @@ extension AppViewModel {
         }
         let paymentState = scanPaymentOperations.state()
 
-        if scope == .onchainPayments {
-            guard ShopPaymentRequest.isOnchainPayment(data) else { throw ScanHandlingError.unsupportedRequest }
+        if scope == .onchainPayments, !ShopPaymentRequest.isOnchainPayment(data) {
+            throw Self.hardwareSendLightningError(for: data) ?? .unsupportedRequest
         }
 
         switch data {
@@ -1623,12 +1640,46 @@ extension AppViewModel {
 // MARK: Manual entry validation
 
 extension AppViewModel {
+    private static func normalizePaymentInput(_ input: String, scope: ScanHandlingScope) -> String {
+        let stripped = input.removingLightningSchemes()
+        guard scope == .onchainPayments else { return stripped }
+        return ScannedPaymentRequest.normalized(stripped, addresslessBolt11Only: true).removingLightningSchemes()
+    }
+
+    private static func hardwareSendLightningError(for data: BitkitCore.Scanner) -> ScanHandlingError? {
+        switch data {
+        case let .lightning(invoice):
+            let network = NetworkValidationHelper.convertNetworkType(invoice.networkType)
+            if NetworkValidationHelper.isNetworkMismatch(addressNetwork: network, currentNetwork: Env.network) {
+                return .wrongLightningNetwork
+            }
+            return invoice.isExpired ? .expiredLightningInvoice : .onchainAddressRequired
+        case .lnurlPay:
+            return .onchainAddressRequired
+        default:
+            return nil
+        }
+    }
+
+    private static func hardwareSendValidationResult(for error: Error) -> ManualEntryValidationResult? {
+        switch error {
+        case ScanHandlingError.onchainAddressRequired: .onchainOnly
+        case ScanHandlingError.expiredLightningInvoice: .expiredLightningOnly
+        case ScanHandlingError.wrongLightningNetwork: .invalid
+        default: nil
+        }
+    }
+
     func normalizeManualEntry(_ value: String) -> String {
         value.filter { !$0.isWhitespace }
     }
 
-    func resetManualEntryInput() {
+    func invalidateManualEntryValidation() {
         manualEntryValidationSequence &+= 1
+    }
+
+    func resetManualEntryInput() {
+        invalidateManualEntryValidation()
         manualEntryInput = ""
         isManualEntryInputValid = false
         manualEntryValidationResult = .empty
@@ -1642,7 +1693,7 @@ extension AppViewModel {
         scope: ScanHandlingScope = .unrestricted
     ) {
         // Increment sequence first so any pending debounced requests become stale
-        manualEntryValidationSequence &+= 1
+        invalidateManualEntryValidation()
         let currentSequence = manualEntryValidationSequence
 
         let normalized = normalizeManualEntry(rawValue)
@@ -1663,14 +1714,14 @@ extension AppViewModel {
         }
 
         // Queue the validation with debounce, including the sequence to detect stale requests
-        manualEntryValidationSubject.send((rawValue, savingsBalanceSats, spendingBalanceSats, currentSequence))
+        manualEntryValidationSubject.send((rawValue, savingsBalanceSats, spendingBalanceSats, scope, currentSequence))
     }
 
     /// Perform the actual validation
-    private func performValidation(_ rawValue: String, savingsBalanceSats: Int, spendingBalanceSats: Int) async {
+    private func performValidation(_ rawValue: String, savingsBalanceSats: Int, spendingBalanceSats: Int, scope: ScanHandlingScope) async {
         let currentSequence = manualEntryValidationSequence
 
-        let normalized = normalizeManualEntry(rawValue).removingLightningSchemes()
+        let normalized = Self.normalizePaymentInput(normalizeManualEntry(rawValue), scope: scope)
 
         guard !normalized.isEmpty else {
             manualEntryValidationResult = .empty
@@ -1701,8 +1752,7 @@ extension AppViewModel {
             return
         }
 
-        // Try to decode the invoice
-        guard let decodedData = try? await decode(invoice: normalized) else {
+        guard let decodedData = try? await scanPaymentOperations.decodeInvoice(normalized) else {
             guard currentSequence == manualEntryValidationSequence else { return }
             manualEntryValidationResult = .invalid
             isManualEntryInputValid = false
@@ -1711,6 +1761,16 @@ extension AppViewModel {
         }
 
         guard currentSequence == manualEntryValidationSequence else { return }
+
+        if scope == .onchainPayments,
+           let error = Self.hardwareSendLightningError(for: decodedData),
+           let rejection = Self.hardwareSendValidationResult(for: error)
+        {
+            manualEntryValidationResult = rejection
+            isManualEntryInputValid = false
+            showValidationErrorToast(for: rejection)
+            return
+        }
 
         // Determine validation result based on invoice type and balance
         var result: ManualEntryValidationResult = .valid
@@ -1826,6 +1886,9 @@ extension AppViewModel {
         guard restoreStartedAt > 0, await markAllSeen(restoreStartedAt) else { return }
         SettingsViewModel.shared.restoreSyncedBlockHeight = syncedBlockHeight
         SettingsViewModel.shared.pendingRestoreActivitySeenSince = 0
+        // Every block above the wallet's own first pass came after the restore, whatever the extra wallets reached.
+        let heldTip = restoreScanTip ?? syncedBlockHeight
+        restoreScanTip = nil
 
         let held = restoreHeldReceives
         restoreHeldReceives.removeAll()
@@ -1837,7 +1900,7 @@ extension AppViewModel {
                 guard Self.shouldPresentConfirmedOnlyReceive(
                     confirmationTime: confirmationTime,
                     blockHeight: blockHeight,
-                    restoreSyncedBlockHeight: syncedBlockHeight
+                    restoreSyncedBlockHeight: heldTip
                 ) else { continue }
             }
             present(receive.txid, receive.amountSats)
@@ -1845,14 +1908,31 @@ extension AppViewModel {
     }
 
     /// Starts lifting the restore hold on an on-chain `syncCompleted`, returning whether the caller
-    /// should run `completePendingRestoreActivitySeen`. Runs synchronously in the event handler: the
-    /// receives held so far came from the restore scan itself and are dropped as history, and only
-    /// one sweep runs, so a later sync cannot raise the recorded restore tip. #588
-    func beginCompletingPendingRestoreActivitySeen() -> Bool {
+    /// should run `completePendingRestoreActivitySeen`. Runs synchronously in the event handler: unless
+    /// the wallet's own pass already dropped them, the receives held so far came from the restore scan
+    /// and are dropped as history, and only one sweep runs, so a later sync cannot raise the recorded
+    /// restore tip. #588
+    /// `walletSyncedHeight` stands in for the wallet's own pass when the extra wallets' event is handled
+    /// before it: the tracker records both passes as ldk-node reports them, ahead of the handlers.
+    func beginCompletingPendingRestoreActivitySeen(walletSyncedHeight: UInt32? = nil) -> Bool {
         guard SettingsViewModel.shared.pendingRestoreActivitySeen, !isCompletingRestoreHold else { return false }
-        restoreHeldReceives.removeAll()
+        if restoreScanTip == nil {
+            restoreHeldReceives.removeAll()
+            restoreScanTip = walletSyncedHeight
+        }
         isCompletingRestoreHold = true
         return true
+    }
+
+    /// Drops the receives the wallet's own first pass after a restore replayed. The extra wallets scan
+    /// in their own pass, so a payment the wallet sees before that pass ends is kept and presented.
+    /// An extra wallet's replayed unconfirmed receive is kept too: the event names no wallet.
+    func dropRestoreScanReceivesIfNeeded(syncType: SyncType, syncedBlockHeight: UInt32) {
+        guard syncType == .onchainWallet, SettingsViewModel.shared.pendingRestoreActivitySeen,
+              !isCompletingRestoreHold, restoreScanTip == nil
+        else { return }
+        restoreHeldReceives.removeAll()
+        restoreScanTip = syncedBlockHeight
     }
 
     /// Holds an on-chain receive while the restore hold is up, returning whether it was held.
@@ -2232,25 +2312,33 @@ extension AppViewModel {
             Logger.debug("Sync progress: \(syncType) \(progressPercent)%")
         case let .syncCompleted(syncType, syncedBlockHeight):
             Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
+            dropRestoreScanReceivesIfNeeded(syncType: syncType, syncedBlockHeight: syncedBlockHeight)
+            // Restore work waits for every on-chain wallet: the extra wallets sync in their own pass.
+            let allWalletsSyncedHeight = OnchainSyncTracker.isOnchain(syncType) ? lightningService.allOnchainWalletsSyncedHeight : nil
 
             // After mnemonic restore, prune empty address types once sync has completed
-            if SettingsViewModel.shared.pendingRestoreAddressTypePrune {
+            if allWalletsSyncedHeight != nil, SettingsViewModel.shared.pendingRestoreAddressTypePrune {
                 SettingsViewModel.shared.pendingRestoreAddressTypePrune = false
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 30 * 1_000_000_000) // 30s delay after sync
+                restorePruneTask = Task { @MainActor in
+                    // 30s delay after sync
+                    guard await (try? Task.sleep(nanoseconds: 30 * 1_000_000_000)) != nil else { return }
                     await SettingsViewModel.shared.pruneEmptyAddressTypesAfterRestore()
                 }
             }
 
             // After a seed restore, the first on-chain sync has now discovered the historical txs.
             // Mark them seen so they don't pop a "Received" sheet, and lift the restore suppression. #588
-            if syncType == .onchainWallet, beginCompletingPendingRestoreActivitySeen() {
+            if let allWalletsSyncedHeight,
+               beginCompletingPendingRestoreActivitySeen(walletSyncedHeight: lightningService.walletOnchainSyncedHeight)
+            {
                 Task { @MainActor in
-                    await self.completePendingRestoreActivitySeen(syncedBlockHeight: syncedBlockHeight)
+                    await self.completePendingRestoreActivitySeen(syncedBlockHeight: allWalletsSyncedHeight)
                 }
             }
 
-            beginPostMigrationSync()
+            if allWalletsSyncedHeight != nil {
+                beginPostMigrationSync()
+            }
 
         // MARK: Balance Events
 

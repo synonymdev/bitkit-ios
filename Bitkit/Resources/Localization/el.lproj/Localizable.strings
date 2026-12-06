@@ -53,7 +53,7 @@
 "hardware__found_title" = "Βρέθηκε συσκευή";
 "hardware__found_header" = "Βρέθηκε\n<accent>Trezor</accent>";
 "hardware__found_header_jade" = "Βρέθηκε\n<accent>Jade</accent>";
-"hardware__found_text" = "Θέλετε να συζεύξετε με ασφάλεια αυτό το {model} με το Bitkit;";
+"hardware__found_text" = "Θέλετε να συζεύξετε αυτό το {model} με το Bitkit;";
 "hardware__jade_device_busy" = "Το Jade σου είναι απασχολημένο. Ολοκλήρωσε ό,τι εμφανίζεται στη συσκευή και δοκίμασε ξανά.";
 "hardware__jade_enter_pin" = "Εισήγαγε το PIN στο Jade σου για να το ξεκλειδώσεις.";
 "hardware__jade_firmware_outdated" = "Το firmware του Jade είναι πολύ παλιό για αυτή την ενέργεια. Ενημέρωσέ το με την εφαρμογή Blockstream και δοκίμασε ξανά.";

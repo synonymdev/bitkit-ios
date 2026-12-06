@@ -84,6 +84,267 @@ final class ScannerManagerTests: XCTestCase {
         XCTAssertNotNil(app.scannedOnchainInvoice)
     }
 
+    func testHardwareSendCameraAndNearbyExplainWhyLightningInvoiceIsRejected() async {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
+        let toasts = ToastWindowManager.shared
+        toasts.hideToast()
+        defer { toasts.hideToast() }
+
+        let uri = "lightning:\(PosNfcFixtures.squareInvoice)"
+        var invoice = LightningInvoice(
+            bolt11: PosNfcFixtures.squareInvoice, paymentHash: Data(repeating: 1, count: 32), amountSatoshis: 0,
+            timestampSeconds: 0, expirySeconds: 0, isExpired: false, description: nil,
+            networkType: .regtest, payeeNodeId: nil
+        )
+        let offerOnly = "bitcoin:?lno=\(invoice.bolt11)"
+        let scanner = ScannerManager(nfcReader: FakeNfcReader(.success(offerOnly))) {}
+        let app = configure(scanner, decodeInvoice: { input in
+            if input == invoice.bolt11 {
+                return .lightning(invoice: invoice)
+            }
+            return try await decode(invoice: input)
+        })
+        let payload = QRCodePayload(string: uri, data: nil)
+        var routes: [SendRoute?] = []
+
+        await scanner.handleSendScan(payload, scope: .onchainPayments) { routes.append($0) }
+        XCTAssertEqual(toasts.currentToast?.accessibilityIdentifier, "HardwareOnchainOnlyToast")
+        XCTAssertEqual(toasts.currentToast?.title, t("hardware__send_onchain_only_title"))
+        XCTAssertEqual(toasts.currentToast?.description, t("hardware__send_onchain_only_text"))
+
+        toasts.hideToast()
+        let wrappedPayload = QRCodePayload(string: "bitcoin:?lightning=\(invoice.bolt11)", data: nil)
+        await scanner.handleSendScan(wrappedPayload, scope: .onchainPayments) { XCTAssertNil($0) }
+        XCTAssertEqual(toasts.currentToast?.accessibilityIdentifier, "HardwareOnchainOnlyToast")
+
+        toasts.hideToast()
+        let wasTaken = await scanner.handleSendNearbyRequest(uri, scope: .onchainPayments) { routes.append($0) }
+        XCTAssertFalse(wasTaken)
+        XCTAssertEqual(toasts.currentToast?.accessibilityIdentifier, "HardwareOnchainOnlyToast")
+        XCTAssertEqual(routes, [nil, nil])
+        XCTAssertNil(app.scannedLightningInvoice)
+        XCTAssertNil(app.scannedOnchainInvoice)
+
+        toasts.hideToast()
+        let tookOffer = await scanner.handleSendNearbyRequest(offerOnly, scope: .onchainPayments) { XCTAssertNil($0) }
+        XCTAssertFalse(tookOffer)
+        XCTAssertEqual(toasts.currentToast?.title, t("other__qr_error_header"))
+
+        toasts.hideToast()
+        await scanner.handleSendNfcRead(scope: .onchainPayments) { XCTAssertNil($0) }
+        XCTAssertEqual(toasts.currentToast?.title, t("other__qr_error_header"))
+
+        toasts.hideToast()
+        await scanner.handleSendScan(payload) { routes.append($0) }
+        XCTAssertEqual(routes, [nil, nil, .amount])
+        XCTAssertNotNil(app.scannedLightningInvoice)
+        XCTAssertNil(toasts.currentToast)
+
+        let invalidInvoices: [(Bool, NetworkType, String, String)] = [
+            (true, .regtest, "ExpiredLightningToast", "other__scan__error__expired"),
+            (false, .bitcoin, "InvalidAddressToast", "other__scan__error__generic"),
+            (true, .bitcoin, "InvalidAddressToast", "other__scan__error__generic"),
+        ]
+        for (isExpired, network, identifier, message) in invalidInvoices {
+            invoice.isExpired = isExpired
+            invoice.networkType = network
+
+            toasts.hideToast()
+            await scanner.handleSendScan(payload, scope: .onchainPayments) { XCTAssertNil($0) }
+            XCTAssertEqual(toasts.currentToast?.accessibilityIdentifier, identifier)
+            XCTAssertEqual(toasts.currentToast?.description, t(message))
+            XCTAssertNil(app.scannedLightningInvoice)
+
+            toasts.hideToast()
+            let routedNearby = await scanner.handleSendNearbyRequest(uri, scope: .onchainPayments) { XCTAssertNil($0) }
+            XCTAssertFalse(routedNearby)
+            XCTAssertEqual(toasts.currentToast?.accessibilityIdentifier, identifier)
+            XCTAssertEqual(toasts.currentToast?.description, t(message))
+            XCTAssertNil(app.scannedLightningInvoice)
+
+            toasts.hideToast()
+            await scanner.handleSendScan(payload) { XCTAssertNil($0) }
+            XCTAssertEqual(toasts.currentToast?.accessibilityIdentifier, identifier)
+            XCTAssertNil(app.scannedLightningInvoice)
+        }
+    }
+
+    func testHardwareSendCameraExplainsWhyLnurlPayIsRejected() async {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
+        let toasts = ToastWindowManager.shared
+        toasts.hideToast()
+        defer { toasts.hideToast() }
+
+        let scanner = ScannerManager {}
+        let uri = "https://example.com/lnurlp/wallet"
+        let request = LnurlPayData(
+            uri: uri, callback: "https://example.com/callback", minSendable: 1000, maxSendable: 10000,
+            metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+        )
+        let app = configure(scanner, decodeInvoice: { _ in .lnurlPay(data: request) })
+        let payload = QRCodePayload(string: uri, data: nil)
+
+        await scanner.handleSendScan(payload, scope: .onchainPayments) { XCTAssertNil($0) }
+        XCTAssertEqual(toasts.currentToast?.accessibilityIdentifier, "HardwareOnchainOnlyToast")
+        XCTAssertNil(app.lnurlPayData)
+    }
+
+    func testHardwareSendManualEntryExplainsWhyLightningOnlyRequestsAreRejected() async {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
+        let toasts = ToastWindowManager.shared
+        defer { toasts.hideToast() }
+
+        let bolt11 = PosNfcFixtures.squareInvoice
+        let lnurl = "https://example.com/lnurlp/wallet"
+        let scanner = ScannerManager {}
+        let app = configure(scanner, decodeInvoice: { input in
+            if input == lnurl {
+                return .lnurlPay(data: LnurlPayData(
+                    uri: lnurl, callback: "https://example.com/callback", minSendable: 1000, maxSendable: 10000,
+                    metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+                ))
+            }
+            guard [bolt11, "expired-invoice", "wrong-network-invoice"].contains(input) else {
+                throw DecodingError.InvalidFormat
+            }
+            return .lightning(invoice: LightningInvoice(
+                bolt11: bolt11, paymentHash: Data(repeating: 1, count: 32), amountSatoshis: 1000,
+                timestampSeconds: 0, expirySeconds: 0, isExpired: input == "expired-invoice", description: nil,
+                networkType: input == "wrong-network-invoice" ? .bitcoin : .regtest, payeeNodeId: nil
+            ))
+        })
+
+        let cases: [(String, ScanHandlingScope, Int, ManualEntryValidationResult, String?)] = [
+            ("lightning:\(bolt11)", .onchainPayments, 0, .onchainOnly, "HardwareOnchainOnlyToast"),
+            ("bitcoin:?lightning=\(bolt11)", .onchainPayments, 0, .onchainOnly, "HardwareOnchainOnlyToast"),
+            (lnurl, .onchainPayments, 0, .onchainOnly, "HardwareOnchainOnlyToast"),
+            (bolt11, .unrestricted, 1000, .valid, nil),
+            ("expired-invoice", .onchainPayments, 0, .expiredLightningOnly, "ExpiredLightningToast"),
+            ("wrong-network-invoice", .onchainPayments, 1000, .invalid, "InvalidAddressToast"),
+            ("unreadable", .onchainPayments, 0, .invalid, "InvalidAddressToast"),
+        ]
+        for (input, scope, spendingBalance, expected, warning) in cases {
+            toasts.hideToast()
+            let validated = expectation(description: "Manual entry validated")
+            let observation = app.$isManualEntryInputValid.dropFirst().sink { _ in validated.fulfill() }
+            app.validateManualEntryInput(input, savingsBalanceSats: 100_000, spendingBalanceSats: spendingBalance, scope: scope)
+            await fulfillment(of: [validated], timeout: 5)
+            observation.cancel()
+            XCTAssertEqual(app.manualEntryValidationResult, expected, input)
+            XCTAssertEqual(app.isManualEntryInputValid, expected == .valid, input)
+            XCTAssertEqual(toasts.currentToast?.accessibilityIdentifier, warning, input)
+        }
+    }
+
+    func testClosedHardwareManualEntryDoesNotPresentALateValidationWarning() async {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
+        let toasts = ToastWindowManager.shared
+        toasts.hideToast()
+        defer { toasts.hideToast() }
+
+        let scanner = ScannerManager {}
+        let started = expectation(description: "Manual invoice decoding started")
+        let gate = AsyncGate()
+        let bolt11 = PosNfcFixtures.squareInvoice
+        let app = configure(scanner, decodeInvoice: { _ in
+            started.fulfill()
+            await gate.wait()
+            return .lightning(invoice: LightningInvoice(
+                bolt11: bolt11, paymentHash: Data(repeating: 1, count: 32), amountSatoshis: 1000,
+                timestampSeconds: 0, expirySeconds: 0, isExpired: false, description: nil,
+                networkType: .regtest, payeeNodeId: nil
+            ))
+        })
+        let validated = expectation(description: "Closed manual entry published a result")
+        validated.isInverted = true
+        let observation = app.$manualEntryValidationResult.dropFirst().sink { _ in validated.fulfill() }
+
+        app.validateManualEntryInput(bolt11, savingsBalanceSats: 100_000, spendingBalanceSats: 0, scope: .onchainPayments)
+        await fulfillment(of: [started], timeout: 5)
+        app.invalidateManualEntryValidation()
+        gate.open()
+        await fulfillment(of: [validated], timeout: 0.25)
+
+        observation.cancel()
+        XCTAssertNil(toasts.currentToast)
+    }
+
+    func testHardwareSendManualSubmitShowsTheHardwareWarningForARejectedLightningInvoice() async {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
+        let toasts = ToastWindowManager.shared
+        defer { toasts.hideToast() }
+
+        let scanner = ScannerManager {}
+        let bolt11 = PosNfcFixtures.squareInvoice
+        let app = configure(scanner, decodeInvoice: { input in
+            guard input == bolt11 else { throw DecodingError.InvalidFormat }
+            return .lightning(invoice: LightningInvoice(
+                bolt11: bolt11, paymentHash: Data(repeating: 1, count: 32), amountSatoshis: 1000,
+                timestampSeconds: 0, expirySeconds: 0, isExpired: false, description: nil,
+                networkType: .regtest, payeeNodeId: nil
+            ))
+        })
+
+        for input in [bolt11, "bitcoin:?lightning=\(bolt11)"] {
+            toasts.hideToast()
+            do {
+                try await app.handleScannedData(input, scope: .onchainPayments)
+                XCTFail("Expected Hardware Send to reject a Lightning invoice")
+            } catch {
+                app.toast(error)
+            }
+            XCTAssertEqual(toasts.currentToast?.accessibilityIdentifier, "HardwareOnchainOnlyToast", input)
+            XCTAssertNil(app.scannedLightningInvoice)
+        }
+    }
+
+    func testHardwareSendCameraKeepsOnchainAddressInUnifiedRequest() async {
+        let scanner = ScannerManager {}
+        let app = configure(scanner)
+        let payload = QRCodePayload(string: paymentURI + "?lightning=" + PosNfcFixtures.squareInvoice, data: nil)
+        var routes: [SendRoute?] = []
+
+        await scanner.handleSendScan(payload, scope: .onchainPayments) { routes.append($0) }
+        XCTAssertEqual(routes, [.amount])
+        XCTAssertEqual(app.scannedOnchainInvoice?.address, paymentURI.replacingOccurrences(of: "bitcoin:", with: ""))
+        XCTAssertNil(app.scannedLightningInvoice)
+    }
+
+    func testHardwareSendCameraKeepsUnreadableQRCodeWarning() async {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
+        let toasts = ToastWindowManager.shared
+        toasts.hideToast()
+        defer { toasts.hideToast() }
+
+        let scanner = ScannerManager {}
+        _ = configure(scanner)
+        var routes: [SendRoute?] = []
+
+        let unreadableInputs: [String?] = [
+            nil,
+            "not a payment request",
+            "bitcoin:?lightning=\(paymentURI)",
+            "bitcoin:?lightning=\(PosNfcFixtures.squareInvoice)&req-pop=callback",
+            "bitcoin:?lno=\(PosNfcFixtures.squareInvoice)",
+            "bitcoin:?lightning=&lno=\(PosNfcFixtures.squareInvoice)",
+        ]
+        for value in unreadableInputs {
+            toasts.hideToast()
+            await scanner.handleSendScan(QRCodePayload(string: value, data: nil), scope: .onchainPayments) {
+                routes.append($0)
+            }
+            XCTAssertEqual(toasts.currentToast?.title, t("other__qr_error_header"))
+            XCTAssertEqual(toasts.currentToast?.description, t("other__qr_error_text"))
+        }
+        XCTAssertEqual(routes, Array(repeating: nil, count: unreadableInputs.count))
+    }
+
     func testSendScanOfUsdtAddressContinuesInSendSheet() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled, "USDT is not configured in this build")
         let recipient = "0x18503bD685aF84E6A7bC289898bAa1C3f5d8527E"

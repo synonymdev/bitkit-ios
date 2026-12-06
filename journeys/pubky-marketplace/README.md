@@ -46,6 +46,12 @@ The [bitkit-docker](https://github.com/synonymdev/bitkit-docker) `marketplace` p
 
 - `./pubky-marketplace setup-url` prints the setup request with its `ios_url`, which opens through
   `xcrun simctl openurl <simulator-id> '<ios_url>'`; `setup-wait <flow>` waits for the setup to complete.
+- The fixture has no reconnect command. For a creator whose setup completed (`setup-wait`), fetch Paykit Server's
+  `/setup/reconnect?return_to=http%3A%2F%2Flocalhost%3A8080&state=<new state>&creator=<wallet pubky>` page
+  (`http://127.0.0.1:23101`, or the `MARKETPLACE_PAYKIT_PORT` override; URL quoted) and take the auth URL from its "Continue with Bitkit" link's `data-ios-href`
+  (the `bitkit://pubky-auth/setup` form, opened like `ios_url`) HTML-decoded (`&amp;` becomes `&`, or Bitkit rejects the request), and the flow id from its `flowId`; `setup-wait <flow>`
+  then waits for that flow too. Without an `asset` parameter it requests the same claims as `/setup`, the watch-only
+  account included (`reapprove-server-account.xml`), not the Paykit-only claim.
 - `./pubky-marketplace seller-auth` prints the marketplace grant request as its first JSON line and waits for the
   approval. iOS has no deep link for this request: put its `auth_url` on the simulator clipboard with
   `printf %s '<auth_url>' | xcrun simctl pbcopy <simulator-id>`, then in the seller wallet use Scan QR Code
@@ -80,12 +86,16 @@ receive the request.
 without delivering secrets. Open the fixture's `bitkit://pubky-auth/setup` URL with
 `xcrun simctl openurl <simulator-id> "<url>"`.
 
+`reapprove-server-account.xml` checks that re-approving a server offers its existing account with "New account"
+selected, keeps one account when the existing one is picked and adds one when "New account" is kept. Every server's
+request has the same default account name, so no account is preselected.
+
 `approval-before-node-starts.xml` checks that a Bitcoin watch-only setup approved on a cold start, before the
 node has started, completes on the first Authorize and is tracked once the node starts.
 
 For successful delivery, use a controlled live relay. Verify a Paykit-only recipient
 receives the current Paykit key/generation but no account material, and that no account
-is allocated. For reconnect, the server requests only Paykit access for the existing
+is allocated. For a Paykit-only reconnect (`paykit-reconnect.xml`), the server requests only Paykit access for the existing
 creator. Verify setup preserves its xpub, index, tracking, pending invoices, and address allocation. Do not
 record secret-bearing URLs or Paykit keys in evidence.
 

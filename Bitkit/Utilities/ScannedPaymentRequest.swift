@@ -1,9 +1,8 @@
 import Foundation
 
-/// Prepares a payment request read from an NFC tag or a nearby device for the scanner.
+/// Prepares a payment request for the scanner.
 enum ScannedPaymentRequest {
     private static let bitcoinWithoutAddress = "bitcoin:?"
-    private static let lightningParams = ["lightning", "lno"]
     private static let requiredParamPrefix = "req-"
     /// Keys BIP 321 ("Query Keys") says must not repeat. `pop` with `req-pop` also counts as a repeat, and any
     /// `req-` key already keeps the URI. Unknown optional keys may repeat.
@@ -27,8 +26,9 @@ enum ScannedPaymentRequest {
     /// does not read, may repeat and are skipped when an invoice is present. A URI whose `amount` differs from the
     /// invoice's, or that sets an amount for an amountless invoice, is kept too: the scanner cannot carry the outer
     /// amount, so it rejects the request instead of asking for a different one.
+    /// With `addresslessBolt11Only`, only a BOLT11 invoice in `lightning` can be unwrapped.
     /// Anything else is returned trimmed and unchanged.
-    static func normalized(_ text: String) -> String {
+    static func normalized(_ text: String, addresslessBolt11Only: Bool = false) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard hasLiteralPrefix(trimmed.lowercased(), bitcoinWithoutAddress) else { return trimmed }
         var params: [String: String] = [:]
@@ -53,7 +53,10 @@ enum ScannedPaymentRequest {
             guard parts.count == 2, !parts[1].isEmpty else { continue }
             params[key] = parts[1]
         }
-        guard let request = lightningParams.lazy.compactMap({ params[$0] }).first else { return trimmed }
+        let offer = addresslessBolt11Only ? nil : params["lno"]
+        guard let request = params["lightning"] ?? offer,
+              !addresslessBolt11Only || isBolt11Invoice(request)
+        else { return trimmed }
         if let amount = params["amount"] {
             guard let btc = btcAmount(amount), btc == bolt11Amount(request) else { return trimmed }
         }

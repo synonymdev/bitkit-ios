@@ -57,7 +57,7 @@
 "hardware__found_title" = "Found Device";
 "hardware__found_header" = "Found\n<accent>Trezor</accent>";
 "hardware__found_header_jade" = "Found\n<accent>Jade</accent>";
-"hardware__found_text" = "Would you like to securely pair this {model} with Bitkit?";
+"hardware__found_text" = "Want to pair this {model} with Bitkit?";
 "hardware__jade_device_busy" = "Your Jade is busy. Finish what is shown on the device, then try again.";
 "hardware__jade_enter_pin" = "Enter your PIN on your Jade to unlock it.";
 "hardware__jade_firmware_outdated" = "Your Jade firmware is too old for this action. Update it with the Blockstream app, then try again.";
@@ -866,6 +866,9 @@
 "pubky_auth__details" = "DETAILS";
 "pubky_auth__before_you_continue" = "BEFORE YOU CONTINUE";
 "pubky_auth__requested_permissions" = "REQUESTED PERMISSIONS";
+"pubky_auth__account_description" = "Choose the Bitcoin account this server can view. A new account keeps this server apart from your other servers.";
+"pubky_auth__account_nav_title" = "Bitcoin Account";
+"pubky_auth__account_new" = "New account";
 "pubky_auth__watch_only_account_default_name" = "{service} account";
 "pubky_auth__watch_only_account_fallback_name" = "Paykit server account";
 "pubky_auth__watch_only_account_name_error" = "Enter an account name between 1 and 64 characters.";

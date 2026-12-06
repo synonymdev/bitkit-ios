@@ -182,6 +182,7 @@ enum PubkyService {
         request: PubkyAuthRequest,
         authUrl: String,
         accountName: String,
+        reusedAccountId: UUID? = nil,
         secretKeyHex: String,
         accountManager: WatchOnlyAccountManager? = nil,
         approvedUsdtAddress: String? = nil,
@@ -228,6 +229,18 @@ enum PubkyService {
         }
         if let claim = request.bitkitClaim, claim.includesWatchOnlyAccount {
             let accountManager = accountManager ?? .shared
+            // An unfinished setup for this request is resumed; otherwise a chosen active account only needs tracking on.
+            if let reusedAccountId, !accountManager.hasIncompleteSetup(authUrl: authUrl) {
+                let authorizationAttempt = try accountManager.acquireSetupAuthorizationAttempt(id: reusedAccountId)
+                defer { accountManager.finishSetupAuthorizationAttempt(authorizationAttempt) }
+                let account = try await accountManager.reusableAccount(id: reusedAccountId)
+                let payload = try claim.unsignedPayload(account: account, usdtEndpoint: approvedEndpoint())
+                // The server can hold the claim as soon as it is sent, so the account is tracked before delivery and
+                // stays tracked whatever the outcome.
+                try await accountManager.trackReusedAccount(id: account.id)
+                try await companionApproval(authUrl, request.clientID, claim, payload, secretKeyHex)
+                return
+            }
             let preparedClaim = try await accountManager.prepareUnsignedClaim(
                 authUrl: authUrl, name: accountName
             )
