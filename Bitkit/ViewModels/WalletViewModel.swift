@@ -439,13 +439,14 @@ class WalletViewModel: ObservableObject {
 
                     case let .syncCompleted(syncType, syncedBlockHeight):
                         self.applySyncCompleted(syncType, blockHeight: syncedBlockHeight)
-                        if syncType == .onchainWallet {
-                            self.hasSyncedOnchainSinceStart = true
-                        }
                         Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
                         let isSessionCurrent = self.publicPaykitPublicationAdmission()
                         Task {
                             await self.refreshAndSyncState()
+                            // Only once the refresh has published the synced Savings balance
+                            if syncType == .onchainWallet, self.nodeLifecycleState == .running {
+                                self.hasSyncedOnchainSinceStart = true
+                            }
                             await self.refreshPublicPaykitAddressIfNeeded(isSessionCurrent: isSessionCurrent)
                         }
 
@@ -693,9 +694,6 @@ class WalletViewModel: ObservableObject {
         }
 
         isSyncingWallet = false
-        if nodeLifecycleState == .running {
-            hasSyncedOnchainSinceStart = true
-        }
         syncState()
         QuickPayPaymentCoordinator.shared.reconcileAgainstLdk()
         schedulePaykitPostSync(isSessionCurrent: isSessionCurrent)
