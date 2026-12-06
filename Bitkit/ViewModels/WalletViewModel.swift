@@ -2060,6 +2060,9 @@ class WalletViewModel: ObservableObject {
 
     /// Amount restores the scanned amount over an edited one; coins and a Max choice made for the edit no longer fit,
     /// and a Confirm opened directly from the scan keeps them unless they are cleared here.
+    /// Set when a funding switch saves the typed amount: a scanned BIP21 amount then no longer replaces it.
+    var keepsSendAmountDraft = false
+
     func restoreScannedSendAmount(_ amountSats: UInt64) {
         if sendAmountSats != amountSats {
             selectedUtxos = nil
@@ -2085,6 +2088,7 @@ class WalletViewModel: ObservableObject {
     func resetSendState(speed: TransactionSpeed) {
         feeRateChoice = nil
         sendAmountSats = nil
+        keepsSendAmountDraft = false
         selectedFeeRateSatsPerVByte = nil
         feeRateLoadFailed = false
         selectedUtxos = nil

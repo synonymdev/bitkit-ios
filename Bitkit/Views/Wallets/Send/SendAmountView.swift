@@ -319,7 +319,10 @@ struct SendAmountView: View {
             }
 
             if app.contactPaymentContext?.incomingPaymentRequest == nil {
-                if let invoice = app.scannedOnchainInvoice, invoice.amountSatoshis > 0 {
+                if let draft = wallet.sendAmountSats, draft > 0, wallet.keepsSendAmountDraft {
+                    // A draft saved by a funding switch outlives the view; the scanned amount was only its prefill
+                    amountViewModel.updateFromSats(draft, currency: currency)
+                } else if let invoice = app.scannedOnchainInvoice, invoice.amountSatoshis > 0 {
                     // Set the amount to the scanned onchain invoice amount if it exists
                     amountViewModel.updateFromSats(invoice.amountSatoshis, currency: currency)
                     wallet.restoreScannedSendAmount(invoice.amountSatoshis)
@@ -771,6 +774,7 @@ struct SendAmountView: View {
         // Switching to Savings before the node runs swaps Amount for the sync screen, which drops this view's draft
         if let draft = Self.draftToKeep(amountSats: amountSats, usesUsdt: app.paykitUsesUsdt) {
             wallet.sendAmountSats = draft
+            wallet.keepsSendAmountDraft = true
         }
         Self.selectWallet(of: source, app: app)
         updateFixedLightningAmount()
