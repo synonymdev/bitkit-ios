@@ -1970,7 +1970,7 @@ class ActivityService {
             let applyToActivity = { (row: BitkitCore.PreActivityMetadata) throws -> Bool in
                 guard row.walletId == WalletScope.default, let id = try activityId(row) else { return false }
                 let own = try getTags(walletId: row.walletId, activityId: id)
-                let added = row.tags.filter { !own.contains($0) }
+                let added = row.tags.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !own.contains($0) }
                 guard !added.isEmpty else { return true }
                 // A failed write throws and fails the whole merge, so the stored copy is merged again later.
                 try addTags(walletId: row.walletId, activityId: id, tags: added)
