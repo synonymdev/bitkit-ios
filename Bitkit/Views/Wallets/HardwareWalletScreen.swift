@@ -202,9 +202,10 @@ private struct DeviceIllustrationPlacement {
     init(vendor: HwWalletVendor) {
         switch vendor {
         case .trezor:
-            rotation = .degrees(-15)
-            offset = CGSize(width: 9, height: 13)
-            trailingOverhang = 105
+            // The angled Trezor render is Figma's Trezor illustration as is, in the 256pt box at x 236.
+            rotation = .zero
+            offset = .zero
+            trailingOverhang = 117
         case .blockstream:
             // Figma's Jade illustration lies at -45°, in the same 256pt box the frame places at x 236.
             rotation = vendor.imageRotation
