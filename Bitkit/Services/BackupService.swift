@@ -105,7 +105,7 @@ class BackupService {
     /// How many times observing tries to merge the other device's stored copies before waiting for the next start.
     private static let startupMergeAttempts = 4
     /// The first wait before a failed startup merge is retried, in nanoseconds; each later wait doubles it.
-    private static let startupMergeRetryDelay: UInt64 = 5_000_000_000
+    private static let startupMergeRetryDelay: UInt64 = 10_000_000_000
 
     private enum MetadataBackupError: Error {
         case deferred
@@ -363,14 +363,6 @@ class BackupService {
 
             Logger.debug("Start observing backup statuses and data store changes", context: "BackupService")
             await installBackupObservers(generation: observation.generation, foregroundGeneration: observation.foregroundGeneration)
-            // Registered in the step that checks the generation, so a stop either runs first or finds the merge to wait for.
-            let merge = try? await ServiceQueue.background(.backup) { () -> Task<Void, Never>? in
-                guard self.stateQueue.sync(execute: { self.observationGeneration == observation.generation }) else { return nil }
-                let task = Task { await self.mergeStoredCopiesWithRetry(generation: observation.generation) }
-                self.startupMergeTask = task
-                return task
-            }
-            await merge?.value
 
             // Spark's exit data signals are missed while observing is stopped, as it is while the node stops and Spark
             // stays connected: mark it when the exit data changed since it was last marked, not on every restart.
@@ -378,6 +370,20 @@ class BackupService {
             if stateQueue.sync(execute: { sparkExitMark.claim(version: version) }) {
                 markBackupRequired(category: .sparkExit)
             }
+
+            // Registered in the step that checks the generation, so a stop either runs first or finds the merge to wait
+            // for. A new merge waits for one an earlier stop cancelled, so waiting for the latest waits for both.
+            let merge = try? await ServiceQueue.background(.backup) { () -> Task<Void, Never>? in
+                guard self.stateQueue.sync(execute: { self.observationGeneration == observation.generation }) else { return nil }
+                let previous = self.startupMergeTask
+                let task = Task {
+                    await previous?.value
+                    await self.mergeStoredCopiesWithRetry(generation: observation.generation)
+                }
+                self.startupMergeTask = task
+                return task
+            }
+            await merge?.value
         }
     }
 
@@ -389,7 +395,12 @@ class BackupService {
     func requestStopObservingBackups() -> Task<Void, Never> {
         let request = nextObservationRequest()
         return Task {
-            let stopped = try? await ServiceQueue.background(.backup) { () -> (wasObserving: Bool, generation: UInt64)? in
+            let stopped = try? await ServiceQueue.background(.backup) { () -> (
+                wasObserving: Bool,
+                generation: UInt64,
+                mergeTask: Task<Void, Never>?,
+                activityTask: Task<BackupOutcome, Never>?
+            )? in
                 guard self.stateQueue.sync(execute: { self.observationRequestGeneration == request }) else { return nil }
                 let wasObserving = self.isObserving
                 self.isObserving = false
@@ -405,14 +416,20 @@ class BackupService {
                 self.startupMergeTask?.cancel()
                 self.periodicCheckTask?.cancel()
                 self.periodicCheckTask = nil
-                return (wasObserving: wasObserving, generation: generation)
+                return (
+                    wasObserving: wasObserving,
+                    generation: generation,
+                    mergeTask: self.startupMergeTask,
+                    activityTask: self.runningBackupTasks[.activity]
+                )
             }
 
             let metadataTask = try? await ServiceQueue.background(.backup) { self.runningBackupTasks[.metadata] }
             _ = await metadataTask?.value
-            // A merge still writing would put the old wallet's rows back after a wipe, so the stop waits for it.
-            let mergeTask = try? await ServiceQueue.background(.backup) { self.startupMergeTask }
-            await mergeTask?.value
+            // A merge still writing would put the old wallet's rows back after a wipe, so the stop waits for the startup
+            // merge and for an activity backup, which merges the stored copy before it writes.
+            _ = await stopped?.activityTask?.value
+            await stopped?.mergeTask?.value
             await walletBackupWriter.waitUntilIdle()
             await usdtBackupWriter.waitUntilIdle()
             guard let stopped else { return }
@@ -619,7 +636,7 @@ class BackupService {
 
     static func isTemporaryBackupFailure(_ error: Error) -> Bool {
         switch error {
-        case is VssMergeConflict, ConditionalWriteError.OutcomeUnknown, VssError.GetError:
+        case is VssMergeConflict, ConditionalWriteError.OutcomeUnknown:
             true
         case MetadataBackupError.walletTemporarilyUnavailable,
              PaykitError.ConcurrentUpdate, PaykitError.SharedStateBusy, PaykitError.Transport,
@@ -1561,7 +1578,7 @@ class BackupService {
         for attempt in 0 ..< Self.startupMergeAttempts {
             if attempt > 0 {
                 do {
-                    try await Task.sleep(nanoseconds: Self.startupMergeRetryDelay << UInt64(attempt))
+                    try await Task.sleep(nanoseconds: Self.startupMergeRetryDelay << UInt64(attempt - 1))
                 } catch {
                     return
                 }
@@ -1581,7 +1598,7 @@ class BackupService {
             guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
             do {
                 guard let stored = try await VssBackupClient.shared.getObject(key: category.rawValue),
-                      stored.version != mergedVersion(category)
+                      stored.version != mergedVersion(category) || stored.version == VssBackupClient.legacyVersion
                 else { continue }
                 guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
                 let changed = try await mergeStored(category: category, data: stored.value)

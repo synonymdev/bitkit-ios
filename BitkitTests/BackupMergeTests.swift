@@ -33,6 +33,18 @@ final class BackupMergeTests: XCTestCase {
         XCTAssertEqual(merged, [metadata(paymentId: "my-invoice", tags: ["food", "rent"], address: "bcrt1qsame")])
     }
 
+    func testTagMetadataForOneReceiveAddressGoesInAsOneRowWithEveryTag() {
+        let merged = BackupMerge.mergedTagMetadata(
+            stored: [
+                metadata(paymentId: "hw-1", tags: ["a"], address: "bcrt1qreused"),
+                metadata(paymentId: "hw-2", tags: ["b"], address: "bcrt1qreused"),
+            ],
+            local: []
+        )
+
+        XCTAssertEqual(merged, [metadata(paymentId: "hw-1", tags: ["a", "b"], address: "bcrt1qreused")])
+    }
+
     func testMissingTagsKeepsOnlyEntriesWithATagNotHere() {
         let stored = [
             ActivityTags(walletId: "w", activityId: "a1", tags: ["food", "rent"]),
@@ -51,6 +63,15 @@ final class BackupMergeTests: XCTestCase {
         let local = [lightning(id: "ln1", message: ""), lightning(id: "ln2", message: "tea")]
 
         XCTAssertEqual(BackupMerge.notedActivities(stored: stored, local: local), [lightning(id: "ln1", message: "lunch")])
+    }
+
+    func testStoredNoteReplacesOnlyAnEmptyMessageOrADescriptionHash() {
+        let hash = String(repeating: "a", count: 64)
+
+        XCTAssertTrue(ActivityService.takesStoredNote("lunch", over: ""))
+        XCTAssertTrue(ActivityService.takesStoredNote("lunch", over: hash))
+        XCTAssertFalse(ActivityService.takesStoredNote("lunch", over: "tea"))
+        XCTAssertFalse(ActivityService.takesStoredNote(hash, over: ""))
     }
 
     private func metadata(paymentId: String, tags: [String], address: String? = nil) -> PreActivityMetadata {

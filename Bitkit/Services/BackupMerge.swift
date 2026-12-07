@@ -56,7 +56,7 @@ enum BackupMerge {
         let channels = stored.closedChannels.filter { !localChannels.contains($0.channelId) }
 
         if !missing.isEmpty {
-            try await activity.upsertList(missing)
+            try await activity.insertMissing(missing)
         }
         if !tags.isEmpty {
             try await activity.upsertTags(tags)
@@ -84,7 +84,7 @@ enum BackupMerge {
         // address, so a stored row for an address this device also holds adds its tags to the local row.
         let ownByAddress = Dictionary(local.compactMap { row in receiveAddressKey(row).map { ($0, row) } },
                                       uniquingKeysWith: { first, _ in first })
-        return stored.compactMap { remote in
+        let rows = stored.compactMap { remote -> BitkitCore.PreActivityMetadata? in
             guard var entry = own[metadataKey(remote)] ?? receiveAddressKey(remote).flatMap({ ownByAddress[$0] })
             else { return remote }
             let added = remote.tags.filter { !entry.tags.contains($0) }
@@ -92,6 +92,19 @@ enum BackupMerge {
             entry.tags += added
             return entry
         }
+        // Rows for one receive address would replace each other in Core, so they go in as one row with every tag.
+        var folded: [BitkitCore.PreActivityMetadata] = []
+        var indexByKey: [String: Int] = [:]
+        for row in rows {
+            let key = receiveAddressKey(row) ?? metadataKey(row)
+            guard let index = indexByKey[key] else {
+                indexByKey[key] = folded.count
+                folded.append(row)
+                continue
+            }
+            folded[index].tags += row.tags.filter { !folded[index].tags.contains($0) }
+        }
+        return folded
     }
 
     static func missingTags(stored: [ActivityTags], local: [ActivityTags]) -> [ActivityTags] {
@@ -104,8 +117,9 @@ enum BackupMerge {
     static func notedActivities(stored: [Activity], local: [Activity]) -> [Activity] {
         let own = Dictionary(local.map { (scopedId($0), $0) }, uniquingKeysWith: { first, _ in first })
         return stored.compactMap { remote in
-            guard case let .lightning(storedLightning) = remote, !storedLightning.message.isEmpty,
-                  case var .lightning(ownLightning) = own[scopedId(remote)], ownLightning.message.isEmpty
+            guard case let .lightning(storedLightning) = remote,
+                  case var .lightning(ownLightning) = own[scopedId(remote)],
+                  ActivityService.takesStoredNote(storedLightning.message, over: ownLightning.message)
             else { return nil }
             ownLightning.message = storedLightning.message
             return .lightning(ownLightning)

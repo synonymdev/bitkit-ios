@@ -468,6 +468,28 @@ class ActivityService {
         }
     }
 
+    /// Inserts the `activities` this database does not hold yet, reading and writing in one core-queue step, so a row a
+    /// payment sync stores meanwhile is never written over with an older copy.
+    func insertMissing(_ activities: [Activity]) async throws {
+        let inserted = try await ServiceQueue.background(.core) { () -> Bool in
+            let missing = try activities.filter { activity in
+                let (walletId, id) = switch activity {
+                case let .lightning(lightning): (lightning.walletId, lightning.id)
+                case let .onchain(onchain): (onchain.walletId, onchain.id)
+                }
+                return try getActivityById(walletId: walletId, activityId: id) == nil
+            }
+            guard !missing.isEmpty else { return false }
+            try upsertActivities(activities: missing)
+            return true
+        }
+        guard inserted else { return }
+        try await ServiceQueue.background(.core) {
+            await self.refreshBoostTxIdsCache()
+            self.activitiesChangedSubject.send()
+        }
+    }
+
     func upsertList(_ activities: [Activity]) async throws {
         try await ServiceQueue.background(.core) {
             try upsertActivities(activities: activities)
@@ -1405,13 +1427,23 @@ class ActivityService {
         }
     }
 
-    /// Stores `note`, a payment note another device on the same wallet backed up, on the Lightning activity `id` unless it
-    /// already holds a note. The row is read and written in one core-queue step, so a payment sync never has its status
-    /// written over from an older read. Returns whether the note was stored.
+    /// A stored note replaces only an empty message or the description hash LDK reports as a description-hash invoice's
+    /// message, so an invoice's own description is kept, and a stored note that is itself such a hash is no note.
+    static func takesStoredNote(_ note: String, over message: String) -> Bool {
+        !note.isEmpty && !isDescriptionHash(note) && (message.isEmpty || isDescriptionHash(message))
+    }
+
+    private static func isDescriptionHash(_ text: String) -> Bool {
+        text.count == 64 && text.allSatisfy { $0.isHexDigit && !$0.isUppercase }
+    }
+
+    /// Stores `note`, a payment note another device on the same wallet backed up, on the Lightning activity `id` as
+    /// `takesStoredNote` allows. The row is read and written in one core-queue step, so a payment sync never
+    /// has its status written over from an older read. Returns whether the note was stored.
     func setStoredNoteIfEmpty(id: String, walletId: String, note: String) async throws -> Bool {
         try await ServiceQueue.background(.core) {
             guard case var .lightning(current) = try getActivityById(walletId: walletId, activityId: id),
-                  current.message.isEmpty
+                  Self.takesStoredNote(note, over: current.message)
             else { return false }
             current.message = note
             try updateActivity(activityId: id, activity: .lightning(current))

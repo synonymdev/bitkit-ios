@@ -62,6 +62,9 @@ struct VssMergeConflict: LocalizedError {
 
 class VssBackupClient {
     private static let mergeAttempts = 5
+    /// The version an unconditional write resets a key to. An app version from before conditional writes stores that way,
+    /// so a copy at this version may hold another device's data even when this device last saw it.
+    static let legacyVersion: Int64 = 1
 
     static let shared = VssBackupClient()
 
@@ -158,8 +161,8 @@ class VssBackupClient {
     /// Uploads `key` only over the stored copy it has just read, so a copy another device on the same wallet stored in
     /// the meantime is never replaced unseen. Each try reads the stored copy and, unless it is still at `seenVersion`
     /// (the version this device last wrote or merged), hands it to `merge` to fold into local state first; then it stores
-    /// what `build` returns over that copy's version. A copy stored in between starts the next try. Returns the version
-    /// stored.
+    /// what `build` returns over that copy's version. A copy stored in between starts the next try. A copy this build
+    /// cannot read or decode is written over, so it never blocks the upload. Returns the version stored.
     func putMerged(
         key: String,
         seenVersion: Int64,
@@ -168,9 +171,13 @@ class VssBackupClient {
     ) async throws -> Int64 {
         try await awaitSetup()
         for attempt in 1 ... Self.mergeAttempts {
-            let stored = try await vssGet(key: key)
-            if let stored, stored.version != seenVersion {
-                try await merge(stored.value)
+            let stored = try await readStored(key: key)
+            if let stored, let value = stored.value, stored.version != seenVersion || stored.version == Self.legacyVersion {
+                do {
+                    try await merge(value)
+                } catch is DecodingError {
+                    Logger.warn("Replacing stored '\(key)' that this build cannot decode", context: "VssBackupClient")
+                }
             }
             let item = try await ConditionalKeyValue(key: key, value: build(), expectedVersion: stored?.version ?? 0)
             do {
@@ -182,6 +189,15 @@ class VssBackupClient {
             }
         }
         throw VssMergeConflict(key: key)
+    }
+
+    private func readStored(key: String) async throws -> (version: Int64, value: Data?)? {
+        do {
+            return try await vssGet(key: key).map { (version: $0.version, value: $0.value) }
+        } catch VssError.GetError {
+            Logger.warn("Replacing stored '\(key)' that this build cannot read", context: "VssBackupClient")
+            return try await vssListKeys(prefix: key).first { $0.key == key }.map { (version: $0.version, value: nil) }
+        }
     }
 
     func getObject(key: String) async throws -> VssItem? {
