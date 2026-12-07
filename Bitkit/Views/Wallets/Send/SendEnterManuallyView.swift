@@ -32,7 +32,7 @@ struct SendEnterManuallyView: View {
             savingsBalanceSats: AppViewModel.manualEntrySavingsSats(
                 storedSats: wallet.spendableOnchainBalanceSats,
                 hardwareSats: Int(clamping: hwWalletManager.maximumFundingBalanceSats),
-                isNodeRunning: wallet.nodeLifecycleState == .running,
+                hasSyncedSavings: wallet.hasSyncedOnchainSinceStart,
                 isHardwareSend: hwSend.isActive
             ),
             spendingBalanceSats: wallet.maxSendLightningSats,
@@ -80,6 +80,12 @@ struct SendEnterManuallyView: View {
         }
         .onChange(of: wallet.maxSendLightningSats) {
             // A rising Spending limit, such as Spark becoming ready during startup, can make the typed invoice payable
+            if !app.manualEntryInput.isEmpty {
+                validateInput(app.manualEntryInput)
+            }
+        }
+        .onChange(of: wallet.hasSyncedOnchainSinceStart) {
+            // Savings are checked from the first on-chain sync on
             if !app.manualEntryInput.isEmpty {
                 validateInput(app.manualEntryInput)
             }

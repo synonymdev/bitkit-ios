@@ -1685,15 +1685,15 @@ extension AppViewModel {
         manualEntryValidationResult = .empty
     }
 
-    /// Savings stored from the last run can predate a deposit, so while the node is down manual entry does not refuse an
-    /// address on it: Continue checks Savings once the node has synced. A hardware send reads its own balance.
+    /// Savings stored from the last run can predate a deposit, so until the node's first on-chain sync manual entry does
+    /// not refuse an address on it: Continue checks Savings after that sync. A hardware send reads its own balance.
     nonisolated static func manualEntrySavingsSats(
         storedSats: Int,
         hardwareSats: Int,
-        isNodeRunning: Bool,
+        hasSyncedSavings: Bool,
         isHardwareSend: Bool
     ) -> Int {
-        guard isNodeRunning || isHardwareSend else { return Int.max }
+        guard hasSyncedSavings || isHardwareSend else { return Int.max }
         return max(storedSats, hardwareSats)
     }
 
