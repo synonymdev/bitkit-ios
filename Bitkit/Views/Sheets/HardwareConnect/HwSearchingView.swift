@@ -24,7 +24,7 @@ struct HwSearchingView: View {
                 )
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 32)
+            .padding(.horizontal, 16)
 
             HwSearchingAnimation()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -33,7 +33,7 @@ struct HwSearchingView: View {
                 onCancel()
             }
             .accessibilityIdentifier("HardwareWalletSearchingCancel")
-            .padding(.horizontal, 32)
+            .padding(.horizontal, 16)
             .padding(.bottom, 16)
         }
         .accessibilityElement(children: .contain)

@@ -43,7 +43,7 @@ struct HwPairCodeView: View {
                 Spacer()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.horizontal, 32)
+            .padding(.horizontal, 16)
 
             NumberPad(type: .simple, isDisabled: submitted, onPress: handleKey)
                 .frame(height: NumberPad.contentHeight)

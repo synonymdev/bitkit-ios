@@ -174,7 +174,7 @@ private struct HardwareConnectFlow: View {
                 .padding(.top, 32)
                 .padding(.bottom, 16)
             }
-            .padding(.horizontal, 32)
+            .padding(.horizontal, 16)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("HardwareWalletIntroScreen")
