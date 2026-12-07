@@ -2265,6 +2265,45 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(manager.contacts.map(\.displayName), ["Alice"])
     }
 
+    /// The contact left the list, closing its screens, while its private endpoints were still being removed, so the delete's
+    /// toast showed seconds after Contacts did.
+    func testRemovedContactStaysListedUntilItsEndpointsAreGone() async throws {
+        snapshotAppDefaults("pubkyContactProfileOverrides")
+        let removedKey = "pubky" + String(repeating: "r", count: 52)
+        let box = ListedDuringCleanup()
+        let manager = ContactsManager(removeContactRecord: { _ in }, forgetRemovedContacts: { _ in
+            await MainActor.run { box.keys = box.manager?.contacts.map(\.publicKey) }
+        })
+        box.manager = manager
+        manager.contacts = [makeContact(publicKey: removedKey)]
+
+        try await manager.removeContact(publicKey: removedKey)
+
+        XCTAssertEqual(box.keys, [removedKey], "The contact is still listed while its endpoints are removed")
+        XCTAssertTrue(manager.contacts.isEmpty)
+    }
+
+    /// A sign-out or identity switch while a removed contact's endpoints were being removed let the removal drop the same
+    /// key from the next session's contacts.
+    func testContactRemovalLeavesTheContactsOfASessionThatStartedMeanwhile() async throws {
+        snapshotAppDefaults("pubkyContactProfileOverrides")
+        let removedKey = "pubky" + String(repeating: "r", count: 52)
+        let box = ListedDuringCleanup()
+        let manager = ContactsManager(removeContactRecord: { _ in }, forgetRemovedContacts: { _ in
+            await MainActor.run {
+                box.manager?.reset()
+                box.manager?.contacts = [box.nextSessionContact].compactMap { $0 }
+            }
+        })
+        box.manager = manager
+        box.nextSessionContact = makeContact(publicKey: removedKey)
+        manager.contacts = [makeContact(publicKey: removedKey)]
+
+        try await manager.removeContact(publicKey: removedKey)
+
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [removedKey])
+    }
+
     func testDeletingAllContactsStopsTheRunningProfileRefresh() async throws {
         snapshotAppDefaults("pubkyContactProfileOverrides")
         let slot = PaykitSdkReadLimiter(maxConcurrent: 1)
@@ -2817,4 +2856,11 @@ private actor SuspendedContactRecords {
         continuation?.resume()
         continuation = nil
     }
+}
+
+@MainActor
+private final class ListedDuringCleanup {
+    weak var manager: ContactsManager?
+    var keys: [String]?
+    var nextSessionContact: Bitkit.PubkyContact?
 }

@@ -970,15 +970,22 @@ class ContactsManager: ObservableObject {
     /// Also stops the profile lookups of the contact, the running refresh's and any a screen started.
     func removeContact(publicKey: String) async throws {
         let prefixedKey = ensurePubkyPrefix(publicKey)
+        let profilesGeneration = resolvedProfilesGeneration
         let removeContactRecord = removeContactRecord
 
         try await Task.detached {
             try await removeContactRecord(prefixedKey)
         }.value
-        contacts.removeAll { $0.publicKey == prefixedKey }
         stopProfileLookups(for: [prefixedKey])
-        Self.removeContactProfileOverride(publicKey: prefixedKey)
+        // The contact leaves the list, and its screens close, only once its private endpoints are gone too, so the delete's
+        // progress and toast cover all of it.
         await forgetRemovedContacts([prefixedKey])
+        guard profilesGeneration == resolvedProfilesGeneration else {
+            Logger.info("Kept the contacts a reset loaded during a contact removal", context: "ContactsManager")
+            return
+        }
+        Self.removeContactProfileOverride(publicKey: prefixedKey)
+        contacts.removeAll { $0.publicKey == prefixedKey }
 
         Logger.info("Removed contact \(PubkyPublicKeyFormat.redacted(prefixedKey))", context: "ContactsManager")
     }
