@@ -29,3 +29,7 @@ buildServer.json
 
 # Local build secrets (see Secrets.xcconfig.template)
 Secrets.xcconfig
+
+# Local Paykit v0.2 build (scripts/fetch-paykit.sh)
+LocalPackages/Paykit/PaykitFFI.xcframework
+LocalPackages/Paykit/Sources
