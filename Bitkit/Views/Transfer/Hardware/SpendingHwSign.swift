@@ -133,6 +133,7 @@ struct SpendingHwSign: View {
                                 .resizable()
                                 .aspectRatio(contentMode: .fit)
                                 .frame(width: 254, height: 254)
+                                .rotationEffect(vendor.imageRotation)
                                 .frame(height: 187, alignment: .top)
                                 .clipped()
                                 .frame(maxWidth: .infinity)

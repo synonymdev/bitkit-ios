@@ -52,6 +52,7 @@ struct HwSendSignView: View {
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 256, height: 256)
+                    .rotationEffect(vendor.imageRotation)
                     .frame(maxWidth: .infinity)
                     .offset(y: 54)
                     .accessibilityHidden(true)

@@ -123,7 +123,7 @@ let cards: [SuggestionCardData] = [
         id: "hardware",
         title: t("cards__hardware__title"),
         description: t("cards__hardware__description"),
-        imageName: "trezor-card",
+        imageName: "trezor-angled",
         color: .blue24,
         action: .hardware
     ),

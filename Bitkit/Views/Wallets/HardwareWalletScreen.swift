@@ -98,23 +98,22 @@ struct HardwareWalletScreen: View {
     }
 
     /// The vendor's shared device, transformed to match the Figma "Wallet Overview" visual:
-    /// cover-filled into a square, stood upright at a slight lean, and clipped to a 256pt box that
-    /// bleeds off the screen's trailing edge. Reuses the generic device asset (no screen-specific
-    /// crop is baked in), so the same image can be adapted elsewhere with SwiftUI.
+    /// cover-filled into a square, turned per vendor (the angled Trezor render as is, the Jade at
+    /// -45°, both as in Figma), and clipped to a 256pt box that bleeds off the screen's trailing edge.
+    /// Reuses the generic device asset (no screen-specific crop is baked in), so the same image can
+    /// be adapted elsewhere with SwiftUI.
     private func deviceIllustration(for vendor: HwWalletVendor) -> some View {
-        let placement = DeviceIllustrationPlacement(vendor: vendor)
-
-        return Image(vendor.deviceImageName)
+        Image(vendor.deviceImageName)
             .resizable()
             .aspectRatio(contentMode: .fill)
             .frame(width: 268, height: 268)
             .clipped()
-            .rotationEffect(placement.rotation)
-            .offset(placement.offset)
+            .rotationEffect(vendor.imageRotation)
             .frame(width: 256, height: 256)
             .clipped()
-            // Align the device's top with the balance header and bleed off the trailing edge.
-            .offset(x: placement.trailingOverhang, y: ScreenLayout.topPaddingWithoutSafeArea)
+            // Figma's 256pt box at x 236: align the device's top with the balance header and bleed
+            // 117pt off the trailing edge.
+            .offset(x: 117, y: ScreenLayout.topPaddingWithoutSafeArea)
     }
 
     private var transferButton: some View {
@@ -186,30 +185,6 @@ struct HardwareWalletScreen: View {
             try await hwWalletManager.removeWallet(walletId: wallet.id, keepBackupData: keepBackupData)
         } catch {
             app.toast(type: .error, title: t("common__error"), description: RemoveHwWalletDialog.errorDescription(for: error))
-        }
-    }
-}
-
-/// How each vendor's device asset is turned and placed so that it peeks in from the trailing edge of
-/// the wallet overview with its recognizable face on screen.
-private struct DeviceIllustrationPlacement {
-    let rotation: Angle
-    let offset: CGSize
-    /// How far the 256pt box extends past the screen's trailing edge.
-    let trailingOverhang: CGFloat
-
-    init(vendor: HwWalletVendor) {
-        switch vendor {
-        case .trezor:
-            rotation = .degrees(-15)
-            offset = CGSize(width: 9, height: 13)
-            trailingOverhang = 105
-        case .blockstream:
-            // The Jade asset already stands upright at a three-quarter angle, so it needs only a slight
-            // lean. The smaller overhang keeps its screen and wordmark on screen above the activity list.
-            rotation = .degrees(-5)
-            offset = CGSize(width: 0, height: 5)
-            trailingOverhang = 70
         }
     }
 }
