@@ -1544,15 +1544,17 @@ class WalletViewModel: ObservableObject {
     @discardableResult
     func refreshReusableOnchainAddress() async throws -> String {
         let addressType = LDKNode.AddressType.fromStorage(UserDefaults.standard.string(forKey: "selectedAddressType"))
-        let address = onchainAddress
+        var address = onchainAddress
         // The reservation check resolves addresses through the node, so while it starts an unused cached address is
         // kept, as Spark's invoice needs no node; the refresh once the node runs checks it again. A new address comes
-        // from the node, so it is waited for.
+        // from the node, so it is waited for, and another refresh may have set one meanwhile.
         if nodeLifecycleState != .running {
             if !address.isEmpty, try await !coreService.utility.isAddressUsed(address: address) {
                 return address
             }
             _ = await waitForNodeToRun()
+            try Task.checkCancellation()
+            address = onchainAddress
         }
         let isUnavailable = await PrivatePaykitAddressReservationStore.shared.isUnavailableForReusableReceive(address: address)
         if address.isEmpty || isUnavailable {

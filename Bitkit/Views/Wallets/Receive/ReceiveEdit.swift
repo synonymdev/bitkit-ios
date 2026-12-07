@@ -185,7 +185,8 @@ struct ReceiveEdit: View {
         // Spark makes the invoice without the node; otherwise wait until the node is running if it's starting
         var isReady = wallet.canReceiveWithSpark
         if !isReady {
-            isReady = await wallet.waitForNodeToRun()
+            // Spark may connect while the node is still starting
+            isReady = await wallet.waitForNodeToRun() || wallet.canReceiveWithSpark
         }
         if isReady {
             do {
