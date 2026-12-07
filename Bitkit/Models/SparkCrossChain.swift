@@ -1,0 +1,392 @@
+import BigNumber
+import BitkitCore
+import BreezSdkSpark
+import Foundation
+
+/// Paying a USDT address from Spending: Breez's cross-chain route through Flashnet Orchestra turns Spark sats into USDT
+/// delivered on the recipient's network. Route matching, quote mapping, error copy and the record of a sent transfer.
+enum SparkCrossChain {
+    nonisolated static let provider = "orchestra"
+
+    /// The EVM chain id and USDT contract of each network Spending can pay a USDT address on, as bitkit-core's USDT
+    /// module lists them. A network without both is never offered.
+    nonisolated static func usdtToken(for destination: UsdtDestination) -> (chainId: UInt64, contract: String)? {
+        switch destination {
+        case .arbitrum: (42161, "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9")
+        case .ethereum: (1, "0xdac17f958d2ee523a2206206994597c13d831ec7")
+        case .polygon: (137, "0xc2132d05d31c914a87c6611c10748aeb04b58e8f")
+        case .base: (8453, "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2")
+        case .bsc: (56, "0x55d398326f99059ff775485246999027b3197955")
+        case .stable, .plasma, .solana, .tron: nil
+        }
+    }
+
+    /// The Orchestra route that takes Spark bitcoin to USDT on `destination`, matched by chain id and contract, never by
+    /// chain name.
+    nonisolated static func route(in routes: [CrossChainRoutePair], for destination: UsdtDestination) -> CrossChainRoutePair? {
+        guard let token = usdtToken(for: destination) else { return nil }
+        return routes.first { route in
+            route.provider == .orchestra
+                && route.acceptedAssets.contains { $0.asset == .bitcoin }
+                && route.chainId == String(token.chainId)
+                && route.contractAddress?.caseInsensitiveCompare(token.contract) == .orderedSame
+        }
+    }
+
+    /// The sats a USDT amount (6 decimals) is worth at the BTC/USD rate, rounded up to whole sats; nil without a fresh rate.
+    nonisolated static func sats(usdtAtomic: UInt64, rate: PaykitExchangeRate?, now: Date = Date()) -> UInt64? {
+        guard usdtAtomic > 0, let price = try? rate?.value(at: now), price > 0 else { return nil }
+        var value = Decimal(usdtAtomic) * 100 / price
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &value, 0, .up)
+        guard rounded <= Decimal(UInt64.max) else { return nil }
+        return NSDecimalNumber(decimal: rounded).uint64Value
+    }
+
+    /// An amount in an asset's base units as USDT's 6 decimals, rounded down unless `roundingUp`.
+    nonisolated static func usdtAtomic(_ value: BInt, decimals: UInt32, roundingUp: Bool = false) -> UInt64 {
+        usdtAtomic(value.description, decimals: decimals, roundingUp: roundingUp) ?? 0
+    }
+
+    nonisolated static func usdtAtomic(_ value: String, decimals: UInt32, roundingUp: Bool = false) -> UInt64? {
+        guard var amount = Decimal(string: value, locale: Locale(identifier: "en_US_POSIX")), amount >= 0 else { return nil }
+        let shift = 6 - Int(decimals)
+        amount = shift >= 0 ? amount * pow(Decimal(10), shift) : amount / pow(Decimal(10), -shift)
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &amount, 0, roundingUp ? .up : .down)
+        guard rounded <= Decimal(UInt64.max) else { return nil }
+        return NSDecimalNumber(decimal: rounded).uint64Value
+    }
+
+    nonisolated static func expiry(_ value: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        if let date = formatter.date(from: value) {
+            return date
+        }
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: value)
+    }
+
+    /// What the review says for a failed quote or send, in the USDT send sheet's words.
+    nonisolated static func message(for error: Error) -> String {
+        switch error {
+        case let SdkError.CrossChainAmountOutOfRange(reason: _, tooSmall: tooSmall, boundAmount: _, boundUsdCents: cents, docsUrl: _):
+            let amount = cents.map { String($0).usdCents }
+            if tooSmall {
+                return amount.map { t("usdt__deposit_minimum", variables: ["amount": $0]) } ?? t("usdt__error_bridge_minimum")
+            }
+            return amount.map { t("usdt__deposit_maximum", variables: ["amount": $0]) } ?? t("usdt__error_bridge_maximum")
+        case let SdkError.CrossChainRouteUnavailable(reason: _, temporary: temporary, docsUrl: _):
+            return t(temporary ? "usdt__error_bridge_liquidity" : "usdt__error_route")
+        case SdkError.CrossChainDisabled:
+            return t("usdt__error_route")
+        case SdkError.InsufficientFunds:
+            return t("usdt__error_balance_spending")
+        case let refused as ChannelFreeRailSendRefused:
+            return refused.reason
+        case SparkCrossChainError.quoteExpired:
+            return t("usdt__error_quote_refreshed")
+        default:
+            return t("usdt__error_network")
+        }
+    }
+
+    /// Whether `sendPayment` failed before anything left the wallet, so no payment can exist for the attempt.
+    nonisolated static func isRefusedBeforeSending(_ error: Error) -> Bool {
+        switch error {
+        case is ChannelFreeRailSendRefused, SdkError.CrossChainAmountOutOfRange, SdkError.CrossChainRouteUnavailable,
+             SdkError.CrossChainDisabled, SdkError.InsufficientFunds, SdkError.InvalidInput:
+            true
+        default:
+            false
+        }
+    }
+
+    /// The cross-chain send of an attempt in Spark's payments: its own payment by id once known, else a new send to the
+    /// attempt's recipient for its quote (or amount) that Spark did not list before the attempt started.
+    nonisolated static func matchingSend(_ attempt: SparkCrossChainAttempt, in payments: [BreezSdkSpark.Payment]) -> BreezSdkSpark.Payment? {
+        if let id = attempt.paymentId {
+            return payments.first { $0.id == id }
+        }
+        let earlier = Set(attempt.earlierPaymentIds)
+        return payments.first { payment in
+            guard payment.paymentType == .send, !earlier.contains(payment.id), let order = payment.orchestraOrder,
+                  order.recipientAddress.caseInsensitiveCompare(attempt.recipient) == .orderedSame
+            else { return false }
+            return order.quoteId == attempt.quoteId || UInt64(payment.amount.description) == attempt.amountSats
+        }
+    }
+
+    /// The record of a cross-chain send kept with its activity; nil for any other payment.
+    nonisolated static func record(of payment: BreezSdkSpark.Payment, sourcePubkey: String?) -> SparkCrossChainRecord? {
+        guard let order = payment.orchestraOrder else { return nil }
+        return SparkCrossChainRecord(
+            provider: provider,
+            orderId: order.orderId,
+            quoteId: order.quoteId,
+            sourcePubkey: sourcePubkey,
+            chain: order.chain,
+            chainId: order.chainId,
+            asset: order.asset,
+            assetDecimals: order.assetDecimals,
+            assetContract: order.assetContract,
+            recipient: order.recipientAddress,
+            estimatedAmount: order.estimatedOut.description,
+            deliveredAmount: order.deliveredAmount?.description,
+            txHash: order.externalTxHash,
+            status: SparkCrossChainStatus(order.status)
+        )
+    }
+
+    /// The recipient as the USDT payment URI its activity keeps as the invoice.
+    nonisolated static func paymentURI(recipient: String, chainId: String?) -> String {
+        chainId.map { "ethereum:\(recipient)@\($0)" } ?? "ethereum:\(recipient)"
+    }
+}
+
+enum SparkCrossChainError: Error, Equatable {
+    /// The quote expired before the send; the review was quoted again.
+    case quoteExpired
+    /// Another cross-chain send is in flight, or this quote was already sent.
+    case alreadySending
+    /// Spark returned something other than a cross-chain quote.
+    case unexpectedQuote
+}
+
+/// A cross-chain quote as the review shows it. USDT amounts are in 6 decimals.
+struct SparkCrossChainQuote {
+    let prepared: PrepareSendPaymentResponse
+    let destination: UsdtDestination
+    let recipient: String
+    let quoteId: String
+    /// The USDT amount the payment is for: the typed amount, or what the recipient is quoted for a maximum.
+    let usdtAmount: UInt64
+    let estimatedOut: UInt64
+    let fee: UInt64
+    let amountInSats: UInt64
+    let sourceTransferFeeSats: UInt64
+    let expiresAt: Date?
+    let isMaximum: Bool
+
+    init(prepared: PrepareSendPaymentResponse, destination: UsdtDestination, usdtAmount: UInt64?, isMaximum: Bool) throws {
+        guard let terms = prepared.paymentMethod.crossChainTerms else { throw SparkCrossChainError.unexpectedQuote }
+        let decimals = UInt32(terms.route.decimals)
+        self.prepared = prepared
+        self.destination = destination
+        recipient = terms.recipientAddress
+        quoteId = terms.quoteId ?? ""
+        estimatedOut = SparkCrossChain.usdtAtomic(terms.estimatedOut, decimals: decimals)
+        fee = SparkCrossChain.usdtAtomic(terms.feeAmount, decimals: decimals, roundingUp: true)
+        self.usdtAmount = isMaximum ? estimatedOut : usdtAmount ?? estimatedOut
+        amountInSats = UInt64(terms.amountIn.description) ?? 0
+        sourceTransferFeeSats = terms.sourceTransferFeeSats
+        expiresAt = SparkCrossChain.expiry(terms.expiresAt)
+        self.isMaximum = isMaximum
+    }
+
+    /// What Spending pays: the sats Orchestra receives plus the Spark transfer fee.
+    var totalDebitSats: UInt64 {
+        let (total, overflow) = amountInSats.addingReportingOverflow(sourceTransferFeeSats)
+        return overflow ? .max : total
+    }
+
+    /// The quote can still be sent: more than 5 seconds left, as the USDT path reuses its quotes.
+    func isFresh(now: Date = Date()) -> Bool {
+        expiresAt.map { $0.timeIntervalSince(now) > 5 } ?? false
+    }
+
+    func matches(recipient: String, usdtAmount: UInt64?, destination: UsdtDestination, now: Date = Date()) -> Bool {
+        self.recipient.caseInsensitiveCompare(recipient) == .orderedSame && self.destination == destination
+            && (isMaximum ? usdtAmount == nil : self.usdtAmount == usdtAmount) && isFresh(now: now)
+    }
+}
+
+/// A cross-chain send journaled before `sendPayment`, so the payment is found again if the send throws or the app is
+/// killed while it runs.
+struct SparkCrossChainAttempt: Codable, Equatable {
+    let quoteId: String
+    let recipient: String
+    let amountSats: UInt64
+    let startedAt: UInt64
+    var earlierPaymentIds: [String]
+    var paymentId: String?
+
+    nonisolated static let expirySecs: UInt64 = 600
+}
+
+/// Lets one cross-chain send run at a time, and each quote be sent once.
+struct SparkCrossChainSendGuard {
+    private(set) var isSending = false
+    private(set) var sentQuoteIds: Set<String> = []
+
+    mutating func claim(quoteId: String) -> Bool {
+        guard !isSending, !sentQuoteIds.contains(quoteId) else { return false }
+        isSending = true
+        return true
+    }
+
+    /// Ends the send; a quote that may have been sent can't be sent again.
+    mutating func release(quoteId: String, mayHaveSent: Bool) {
+        isSending = false
+        if mayHaveSent {
+            sentQuoteIds.insert(quoteId)
+        }
+    }
+}
+
+/// Mirrors bitkit-core's `CrossChainTransfer`, which `LightningActivity.crossChain` takes from the next bitkit-core
+/// release. Amounts are in the asset's base units (`assetDecimals`), as decimal strings.
+struct SparkCrossChainRecord: Equatable {
+    let provider: String
+    let orderId: String
+    let quoteId: String?
+    /// The paying wallet's Spark identity public key (hex).
+    let sourcePubkey: String?
+    let chain: String
+    let chainId: String?
+    let asset: String
+    let assetDecimals: UInt32
+    let assetContract: String?
+    let recipient: String
+    let estimatedAmount: String
+    let deliveredAmount: String?
+    let txHash: String?
+    let status: SparkCrossChainStatus
+
+    /// What the recipient got, or was quoted, in USDT's 6 decimals, and whether it is only the estimate.
+    var receivedUsdt: (amount: UInt64, isEstimate: Bool)? {
+        if let delivered = deliveredAmount.flatMap({ SparkCrossChain.usdtAtomic($0, decimals: assetDecimals) }) {
+            return (delivered, false)
+        }
+        return SparkCrossChain.usdtAtomic(estimatedAmount, decimals: assetDecimals).map { ($0, true) }
+    }
+
+    var destination: UsdtDestination? {
+        guard let chainId else { return nil }
+        let destinations: [UsdtDestination] = [.arbitrum, .ethereum, .polygon, .base, .bsc]
+        return destinations.first { SparkCrossChain.usdtToken(for: $0).map { String($0.chainId) } == chainId }
+    }
+}
+
+/// Mirrors bitkit-core's `CrossChainTransferStatus`.
+enum SparkCrossChainStatus: Equatable {
+    case pending
+    case completed
+    case failed
+    case refundNeeded
+    case refunded
+
+    init(_ status: BreezSdkSpark.ConversionStatus) {
+        switch status {
+        case .pending: self = .pending
+        case .completed: self = .completed
+        case .failed: self = .failed
+        case .refundNeeded: self = .refundNeeded
+        case .refunded: self = .refunded
+        }
+    }
+}
+
+/// The fields of a cross-chain quote the app reads, taken in one place with every label of the 0.28.3 bindings.
+struct SparkCrossChainTerms {
+    let route: CrossChainRoutePair
+    let recipientAddress: String
+    let amountIn: BInt
+    let estimatedOut: BInt
+    let feeAmount: BInt
+    let sourceTransferFeeSats: UInt64
+    let expiresAt: String
+    let quoteId: String?
+}
+
+/// An Orchestra order as a payment's conversion info reports it, without its read token.
+struct SparkOrchestraOrder {
+    let orderId: String
+    let quoteId: String
+    let chain: String
+    let chainId: String?
+    let asset: String
+    let recipientAddress: String
+    let estimatedOut: BInt
+    let deliveredAmount: BInt?
+    let externalTxHash: String?
+    let status: BreezSdkSpark.ConversionStatus
+    let assetDecimals: UInt32
+    let assetContract: String?
+}
+
+extension SendPaymentMethod {
+    var crossChainTerms: SparkCrossChainTerms? {
+        guard case let .crossChainAddress(
+            route: route,
+            recipientAddress: recipientAddress,
+            amountIn: amountIn,
+            assetAmountIn: _,
+            estimatedOut: estimatedOut,
+            feeAmount: feeAmount,
+            serviceFeeAmount: _,
+            serviceFeeAsset: _,
+            serviceFeeAssetDecimals: _,
+            sourceTransferFeeSats: sourceTransferFeeSats,
+            feeMode: _,
+            expiresAt: expiresAt,
+            providerContext: providerContext
+        ) = self else { return nil }
+        let quoteId: String? = if case let .orchestra(quoteId: quoteId, depositAddress: _, depositAmount: _) = providerContext {
+            quoteId
+        } else {
+            nil
+        }
+        return SparkCrossChainTerms(
+            route: route,
+            recipientAddress: recipientAddress,
+            amountIn: amountIn,
+            estimatedOut: estimatedOut,
+            feeAmount: feeAmount,
+            sourceTransferFeeSats: sourceTransferFeeSats,
+            expiresAt: expiresAt,
+            quoteId: quoteId
+        )
+    }
+}
+
+extension BreezSdkSpark.Payment {
+    var orchestraOrder: SparkOrchestraOrder? {
+        guard case let .spark(invoiceDetails: _, htlcDetails: _, conversionInfo: info) = details,
+              case let .orchestra(
+                  orderId: orderId,
+                  quoteId: quoteId,
+                  readToken: _,
+                  chain: chain,
+                  chainId: chainId,
+                  asset: asset,
+                  recipientAddress: recipientAddress,
+                  assetAmountIn: _,
+                  estimatedOut: estimatedOut,
+                  deliveredAmount: deliveredAmount,
+                  externalTxHash: externalTxHash,
+                  status: status,
+                  feeAmount: _,
+                  serviceFeeAmount: _,
+                  serviceFeeAsset: _,
+                  serviceFeeAssetDecimals: _,
+                  assetDecimals: assetDecimals,
+                  assetContract: assetContract
+              )? = info
+        else { return nil }
+        return SparkOrchestraOrder(
+            orderId: orderId,
+            quoteId: quoteId,
+            chain: chain,
+            chainId: chainId,
+            asset: asset,
+            recipientAddress: recipientAddress,
+            estimatedOut: estimatedOut,
+            deliveredAmount: deliveredAmount,
+            externalTxHash: externalTxHash,
+            status: status,
+            assetDecimals: assetDecimals,
+            assetContract: assetContract
+        )
+    }
+}

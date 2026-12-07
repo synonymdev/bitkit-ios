@@ -1,0 +1,376 @@
+import BigNumber
+@testable import Bitkit
+import BitkitCore
+import BreezSdkSpark
+import XCTest
+
+final class SparkCrossChainTests: XCTestCase {
+    private static let recipient = "0x1111111111111111111111111111111111111111"
+    private static let usdt0 = "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9"
+
+    // MARK: - Route matching
+
+    func testPicksTheOrchestraBitcoinRouteByChainIdAndContract() {
+        let usdc = Self.route(chainId: "42161", contract: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", asset: "USDC")
+        let usdt = Self.route(chainId: "42161", contract: Self.usdt0.lowercased())
+
+        XCTAssertEqual(SparkCrossChain.route(in: [usdc, usdt], for: .arbitrum), usdt)
+    }
+
+    func testNeverMatchesByChainName() {
+        let renamed = Self.route(chain: "arbitrum-one", chainId: "42161", contract: Self.usdt0)
+        let sameNameOtherChain = Self.route(chain: "arbitrum", chainId: "42170", contract: Self.usdt0)
+
+        XCTAssertEqual(SparkCrossChain.route(in: [sameNameOtherChain, renamed], for: .arbitrum), renamed)
+        XCTAssertNil(SparkCrossChain.route(in: [sameNameOtherChain], for: .arbitrum))
+    }
+
+    func testSkipsRoutesThatDoNotTakeSparkBitcoinOrComeFromAnotherProvider() {
+        let tokenOnly = Self.route(chainId: "42161", contract: Self.usdt0, acceptedAssets: [.token(tokenIdentifier: "usdb")])
+        let boltz = Self.route(provider: .boltz, chainId: "42161", contract: Self.usdt0)
+        let noContract = Self.route(chainId: "42161", contract: nil)
+
+        XCTAssertNil(SparkCrossChain.route(in: [tokenOnly, boltz, noContract], for: .arbitrum))
+    }
+
+    func testOffersNoRouteOnNetworksWithoutAKnownChainIdAndContract() {
+        let routes = [Self.route(chainId: "9745", contract: "0xB8CE59FC3717ada4C02eaDF9682A9e934F625ebb")]
+
+        for destination in [UsdtDestination.plasma, .stable, .solana, .tron] {
+            XCTAssertNil(SparkCrossChain.route(in: routes, for: destination), "\(destination)")
+        }
+        XCTAssertEqual(SparkCrossChain.usdtToken(for: .base)?.chainId, 8453)
+        XCTAssertEqual(SparkCrossChain.usdtToken(for: .arbitrum)?.contract, PaykitUsdt.token)
+    }
+
+    // MARK: - Amounts
+
+    func testConvertsUsdtToSatsAtTheRateRoundingUp() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let rate = PaykitExchangeRate(price: "100000", timestamp: now)
+
+        XCTAssertEqual(SparkCrossChain.sats(usdtAtomic: 1_000_000, rate: rate, now: now), 1000)
+        XCTAssertEqual(SparkCrossChain.sats(usdtAtomic: 1_000_001, rate: rate, now: now), 1001)
+        XCTAssertEqual(SparkCrossChain.sats(usdtAtomic: 1, rate: rate, now: now), 1)
+        XCTAssertNil(SparkCrossChain.sats(usdtAtomic: 0, rate: rate, now: now))
+        XCTAssertNil(SparkCrossChain.sats(usdtAtomic: 1_000_000, rate: rate, now: now.addingTimeInterval(PaykitExchangeRate.maximumAge + 1)))
+        XCTAssertNil(SparkCrossChain.sats(usdtAtomic: 1_000_000, rate: nil, now: now))
+    }
+
+    func testScalesAssetAmountsToUsdtDecimals() throws {
+        let eighteenDecimals = try XCTUnwrap(BInt("1500000000000000001"))
+        XCTAssertEqual(SparkCrossChain.usdtAtomic(BInt(1_234_567), decimals: 6), 1_234_567)
+        XCTAssertEqual(SparkCrossChain.usdtAtomic(eighteenDecimals, decimals: 18), 1_500_000)
+        XCTAssertEqual(SparkCrossChain.usdtAtomic(eighteenDecimals, decimals: 18, roundingUp: true), 1_500_001)
+        XCTAssertEqual(SparkCrossChain.usdtAtomic("12", decimals: 4), 1200)
+    }
+
+    // MARK: - Quote
+
+    func testMapsAFeesExcludedQuoteToTheReviewValues() throws {
+        let quote = try SparkCrossChainQuote(
+            prepared: Self.prepared(amountIn: 10000, estimatedOut: 9_950_000, fee: 50000, transferFeeSats: 3),
+            destination: .arbitrum,
+            usdtAmount: 10_000_000,
+            isMaximum: false
+        )
+
+        XCTAssertEqual(quote.usdtAmount, 10_000_000)
+        XCTAssertEqual(quote.estimatedOut, 9_950_000)
+        XCTAssertEqual(quote.fee, 50000)
+        XCTAssertEqual(quote.amountInSats, 10000)
+        XCTAssertEqual(quote.totalDebitSats, 10003)
+        XCTAssertEqual(quote.quoteId, "quote-1")
+        XCTAssertEqual(quote.recipient, Self.recipient)
+        XCTAssertEqual(quote.expiresAt, Date(timeIntervalSince1970: 1_800_000_000))
+        XCTAssertTrue(quote.isFresh(now: Date(timeIntervalSince1970: 1_800_000_000 - 6)))
+        XCTAssertFalse(quote.isFresh(now: Date(timeIntervalSince1970: 1_800_000_000 - 5)))
+        XCTAssertTrue(quote.matches(
+            recipient: Self.recipient.uppercased(), usdtAmount: 10_000_000, destination: .arbitrum, now: Date(timeIntervalSince1970: 0)
+        ))
+        XCTAssertFalse(quote.matches(recipient: Self.recipient, usdtAmount: 9_000_000, destination: .arbitrum, now: Date(timeIntervalSince1970: 0)))
+        XCTAssertFalse(quote.matches(recipient: Self.recipient, usdtAmount: 10_000_000, destination: .base, now: Date(timeIntervalSince1970: 0)))
+    }
+
+    func testAMaximumPaysWhatTheRecipientIsQuoted() throws {
+        let quote = try SparkCrossChainQuote(
+            prepared: Self.prepared(amountIn: 49000, estimatedOut: 48_100_000, fee: 120_000, transferFeeSats: 0, feeMode: .feesIncluded),
+            destination: .arbitrum,
+            usdtAmount: nil,
+            isMaximum: true
+        )
+
+        XCTAssertEqual(quote.usdtAmount, 48_100_000)
+        XCTAssertEqual(quote.totalDebitSats, 49000)
+        XCTAssertTrue(quote.matches(recipient: Self.recipient, usdtAmount: nil, destination: .arbitrum, now: Date(timeIntervalSince1970: 0)))
+    }
+
+    func testReadsFractionalSecondExpiries() {
+        XCTAssertEqual(SparkCrossChain.expiry("2027-01-15T08:00:00.250Z")?.timeIntervalSince1970, 1_799_913_600.25)
+        XCTAssertNil(SparkCrossChain.expiry("soon"))
+    }
+
+    // MARK: - Errors
+
+    func testMapsSdkErrorsToTheUsdtSendCopy() {
+        XCTAssertEqual(
+            SparkCrossChain.message(for: SdkError.CrossChainAmountOutOfRange(
+                reason: "", tooSmall: true, boundAmount: nil, boundUsdCents: 1000, docsUrl: ""
+            )),
+            t("usdt__deposit_minimum", variables: ["amount": "1000".usdCents])
+        )
+        XCTAssertEqual(
+            SparkCrossChain.message(for: SdkError.CrossChainAmountOutOfRange(
+                reason: "", tooSmall: false, boundAmount: nil, boundUsdCents: nil, docsUrl: ""
+            )),
+            t("usdt__error_bridge_maximum")
+        )
+        XCTAssertEqual(
+            SparkCrossChain.message(for: SdkError.CrossChainRouteUnavailable(reason: "", temporary: true, docsUrl: "")),
+            t("usdt__error_bridge_liquidity")
+        )
+        XCTAssertEqual(
+            SparkCrossChain.message(for: SdkError.CrossChainRouteUnavailable(reason: "", temporary: false, docsUrl: "")),
+            t("usdt__error_route")
+        )
+        XCTAssertEqual(SparkCrossChain.message(for: SdkError.CrossChainDisabled(docsUrl: "")), t("usdt__error_route"))
+        XCTAssertEqual(SparkCrossChain.message(for: SdkError.InsufficientFunds(tokenIdentifier: nil)), t("usdt__error_balance_spending"))
+        XCTAssertEqual(SparkCrossChain.message(for: SdkError.NetworkError("offline")), t("usdt__error_network"))
+        XCTAssertEqual(SparkCrossChain.message(for: SparkCrossChainError.quoteExpired), t("usdt__error_quote_refreshed"))
+    }
+
+    // MARK: - Send safety
+
+    func testSendsEachQuoteOnceAndOneAtATime() {
+        var guardian = SparkCrossChainSendGuard()
+
+        XCTAssertTrue(guardian.claim(quoteId: "a"))
+        XCTAssertFalse(guardian.claim(quoteId: "b"), "A second send must wait for the first")
+        guardian.release(quoteId: "a", mayHaveSent: true)
+        XCTAssertFalse(guardian.claim(quoteId: "a"), "A quote that may have been sent is never sent again")
+        XCTAssertTrue(guardian.claim(quoteId: "b"))
+        guardian.release(quoteId: "b", mayHaveSent: false)
+        XCTAssertTrue(guardian.claim(quoteId: "b"), "A quote refused before sending can be sent")
+    }
+
+    @MainActor
+    func testASendThatThrowsContinuesWithThePaymentSparkLists() async throws {
+        let listed = Self.payment(status: .pending)
+        var closed = false
+
+        let payment = try await SparkManager.sendLookingUpOnFailure(
+            send: { throw SdkError.NetworkError("timeout") },
+            lookup: { listed },
+            closeUnsent: { closed = true }
+        )
+
+        XCTAssertEqual(payment.id, listed.id)
+        XCTAssertFalse(closed)
+    }
+
+    @MainActor
+    func testASendThatThrowsWithNoListedPaymentFailsAndKeepsItsJournal() async {
+        var closed = false
+        do {
+            _ = try await SparkManager.sendLookingUpOnFailure(
+                send: { throw SdkError.NetworkError("timeout") },
+                lookup: { nil },
+                closeUnsent: { closed = true }
+            )
+            XCTFail("Expected the send to fail")
+        } catch {
+            XCTAssertFalse(closed)
+        }
+    }
+
+    @MainActor
+    func testASendRefusedBeforeSendingClosesItsJournalWithoutALookup() async {
+        var closed = false
+        var lookedUp = false
+        do {
+            _ = try await SparkManager.sendLookingUpOnFailure(
+                send: { throw SdkError.InsufficientFunds(tokenIdentifier: nil) },
+                lookup: { lookedUp = true; return nil },
+                closeUnsent: { closed = true }
+            )
+            XCTFail("Expected the send to fail")
+        } catch {
+            XCTAssertTrue(closed)
+            XCTAssertFalse(lookedUp)
+        }
+    }
+
+    func testFindsTheAttemptsOwnSendAmongSparksPayments() {
+        let attempt = SparkCrossChainAttempt(
+            quoteId: "quote-1", recipient: Self.recipient.uppercased(), amountSats: 10000, startedAt: 100, earlierPaymentIds: ["old"]
+        )
+        let earlier = Self.payment(id: "old", status: .completed)
+        let otherRecipient = Self.payment(id: "other", status: .pending, recipient: "0x2222222222222222222222222222222222222222")
+        let own = Self.payment(id: "own", status: .pending)
+
+        XCTAssertEqual(SparkCrossChain.matchingSend(attempt, in: [earlier, otherRecipient, own])?.id, "own")
+        XCTAssertNil(SparkCrossChain.matchingSend(attempt, in: [earlier, otherRecipient]))
+        var known = attempt
+        known.paymentId = "old"
+        XCTAssertEqual(SparkCrossChain.matchingSend(known, in: [earlier, own])?.id, "old")
+    }
+
+    // MARK: - Activity
+
+    func testRecordsTheOrderAndUpdatesItOnceDelivered() throws {
+        let pending = try XCTUnwrap(SparkCrossChain.record(of: Self.payment(status: .pending), sourcePubkey: "02abc"))
+
+        XCTAssertEqual(pending, SparkCrossChainRecord(
+            provider: "orchestra",
+            orderId: "order-1",
+            quoteId: "quote-1",
+            sourcePubkey: "02abc",
+            chain: "arbitrum",
+            chainId: "42161",
+            asset: "USDT0",
+            assetDecimals: 6,
+            assetContract: Self.usdt0,
+            recipient: Self.recipient,
+            estimatedAmount: "9950000",
+            deliveredAmount: nil,
+            txHash: nil,
+            status: .pending
+        ))
+        XCTAssertEqual(pending.receivedUsdt?.amount, 9_950_000)
+        XCTAssertEqual(pending.receivedUsdt?.isEstimate, true)
+        XCTAssertEqual(pending.destination, .arbitrum)
+
+        let delivered = try XCTUnwrap(SparkCrossChain.record(
+            of: Self.payment(status: .completed, conversion: .completed, delivered: 9_961_000, txHash: "0xdead"),
+            sourcePubkey: "02abc"
+        ))
+
+        XCTAssertEqual(delivered.status, .completed)
+        XCTAssertEqual(delivered.deliveredAmount, "9961000")
+        XCTAssertEqual(delivered.txHash, "0xdead")
+        XCTAssertEqual(delivered.receivedUsdt?.amount, 9_961_000)
+        XCTAssertEqual(delivered.receivedUsdt?.isEstimate, false)
+    }
+
+    func testSavesACrossChainSendAsASentLightningPayment() throws {
+        let payment = Self.payment(status: .completed, conversion: .completed, delivered: 9_961_000, txHash: "0xdead")
+        let record = try XCTUnwrap(SparkCrossChain.record(of: payment, sourcePubkey: nil))
+
+        let saved = SparkManager.crossChainActivityPayment(payment, record: record)
+
+        XCTAssertEqual(saved.id, "spark-payment")
+        XCTAssertEqual(saved.direction, .outbound)
+        XCTAssertEqual(saved.status, .succeeded)
+        XCTAssertEqual(saved.amountMsat, 10000 * 1000)
+        XCTAssertEqual(saved.feePaidMsat, 3 * 1000)
+        XCTAssertEqual(saved.latestUpdateTimestamp, 1_700_000_000)
+        guard case let .bolt11(hash, preimage, _, description, bolt11) = saved.kind else { return XCTFail("Expected a bolt11 kind") }
+        XCTAssertEqual(hash, "spark-payment")
+        XCTAssertNil(preimage)
+        XCTAssertEqual(description, "")
+        XCTAssertEqual(bolt11, "ethereum:\(Self.recipient)@42161")
+    }
+
+    func testSkipsPaymentsThatAreNotCrossChain() {
+        let transfer = Payment(
+            id: "transfer", paymentType: .send, status: .completed, amount: 1000, fees: 0, timestamp: 1, method: .spark,
+            details: .spark(invoiceDetails: nil, htlcDetails: nil, conversionInfo: nil), conversionDetails: nil
+        )
+
+        XCTAssertNil(SparkCrossChain.record(of: transfer, sourcePubkey: nil))
+        XCTAssertNil(transfer.orchestraOrder)
+    }
+
+    // MARK: - Fixtures
+
+    private static func route(
+        provider: CrossChainProvider = .orchestra,
+        chain: String = "arbitrum",
+        chainId: String?,
+        contract: String?,
+        asset: String = "USDT0",
+        acceptedAssets: [SparkAsset] = [.bitcoin]
+    ) -> CrossChainRoutePair {
+        CrossChainRoutePair(
+            provider: provider,
+            chain: chain,
+            chainId: chainId,
+            asset: asset,
+            contractAddress: contract,
+            decimals: 6,
+            exactOutEligible: false,
+            acceptedAssets: acceptedAssets.map { CrossChainAcceptedAsset(asset: $0, limits: nil) },
+            deliveryMethods: [.spark]
+        )
+    }
+
+    private static func prepared(
+        amountIn: UInt64,
+        estimatedOut: UInt64,
+        fee: UInt64,
+        transferFeeSats: UInt64,
+        feeMode: CrossChainFeeMode = .feesExcluded
+    ) -> PrepareSendPaymentResponse {
+        PrepareSendPaymentResponse(
+            paymentMethod: .crossChainAddress(
+                route: route(chainId: "42161", contract: usdt0),
+                recipientAddress: recipient,
+                amountIn: BInt(Int(amountIn)),
+                assetAmountIn: BInt(Int(amountIn)),
+                estimatedOut: BInt(Int(estimatedOut)),
+                feeAmount: BInt(Int(fee)),
+                serviceFeeAmount: 0,
+                serviceFeeAsset: nil,
+                serviceFeeAssetDecimals: nil,
+                sourceTransferFeeSats: transferFeeSats,
+                feeMode: feeMode,
+                expiresAt: "2027-01-15T08:00:00Z",
+                providerContext: .orchestra(quoteId: "quote-1", depositAddress: "spark1deposit", depositAmount: BInt(Int(amountIn)))
+            ),
+            amount: BInt(Int(amountIn)),
+            tokenIdentifier: nil,
+            conversionEstimate: nil,
+            feePolicy: feeMode == .feesIncluded ? .feesIncluded : .feesExcluded
+        )
+    }
+
+    private static func payment(
+        id: String = "spark-payment",
+        status: BreezSdkSpark.PaymentStatus,
+        recipient: String = recipient,
+        conversion: ConversionStatus = .pending,
+        delivered: Int? = nil,
+        txHash: String? = nil
+    ) -> BreezSdkSpark.Payment {
+        Payment(
+            id: id,
+            paymentType: .send,
+            status: status,
+            amount: 10000,
+            fees: 3,
+            timestamp: 1_700_000_000,
+            method: .spark,
+            details: .spark(invoiceDetails: nil, htlcDetails: nil, conversionInfo: .orchestra(
+                orderId: "order-1",
+                quoteId: "quote-1",
+                readToken: "secret-read-token",
+                chain: "arbitrum",
+                chainId: "42161",
+                asset: "USDT0",
+                recipientAddress: recipient,
+                assetAmountIn: nil,
+                estimatedOut: 9_950_000,
+                deliveredAmount: delivered.map { BInt($0) },
+                externalTxHash: txHash,
+                status: conversion,
+                feeAmount: 50000,
+                serviceFeeAmount: nil,
+                serviceFeeAsset: nil,
+                serviceFeeAssetDecimals: nil,
+                assetDecimals: 6,
+                assetContract: usdt0
+            )),
+            conversionDetails: nil
+        )
+    }
+}
