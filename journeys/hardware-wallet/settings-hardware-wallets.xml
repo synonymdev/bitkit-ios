@@ -14,6 +14,7 @@
     <action>Tap the "Hardware Wallets" row</action>
     <action>Verify the Hardware Wallets screen opens (id "HardwareWalletsScreen") with the top bar titled "Hardware Wallets"</action>
     <action>Verify the paired device is listed with its name, a bitcoin balance prefixed with the ₿ symbol, and a green connection indicator on the left</action>
+    <action>Verify by screenshot that the angled Trezor illustration (blank black screen) sits about 64pt below the device rows, at most 311pt wide, and is part of the list, not pinned</action>
     <action>Tap the paired device name on the Hardware Wallets screen</action>
     <action>Verify the "Rename Hardware Wallet" sheet opens (id "RenameHardwareWalletInput") with the current name prefilled</action>
     <action>Clear the Name field, type "Renamed Trezor", tap "Save" (id "RenameHardwareWalletSave"), and verify the sheet closes</action>
@@ -27,6 +28,7 @@
     <action>Tap "Cancel" and verify the device is still listed on the Hardware Wallets screen</action>
     <action>Tap the trash (delete) icon again, then tap "Remove" in the confirm dialog</action>
     <action>Verify the device is removed: the list no longer shows it and an empty state is displayed</action>
+    <action>Verify by screenshot that the empty state shows the whole angled Trezor (base and lock icon included) above "Add your hardware wallet", clear of the top bar, with the header, body and Add Hardware Wallet button fully visible</action>
     <action>Navigate back to Settings and verify the "Hardware Wallets" row value decreased (or the row shows 0)</action>
     <action>Open the menu, navigate to Settings, then Dev Settings, then tap the "Trezor" row, tap "Scan" (id "TrezorScanButton"), and tap the discovered device to re-pair it</action>
     <action>Verify the device connects within 15 seconds</action>
