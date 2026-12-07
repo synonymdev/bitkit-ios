@@ -299,6 +299,46 @@ final class BackupServiceTests: XCTestCase {
         XCTAssertEqual(restarted.getBackupStatus(category: .wallet), pending)
     }
 
+    func testSuspendingVssClientsForgetsSeenCopies() async throws {
+        let key = "BackupServiceTests.\(UUID().uuidString)"
+        let value = Data("old-wallet-copy".utf8)
+        Bitkit.VssBackupClient.shared.markSeen(key: key, value: value)
+        try await Bitkit.VssBackupClient.shared.withSuspendedClients {}
+        XCTAssertFalse(Bitkit.VssBackupClient.shared.isSeen(key: key, value: value))
+    }
+
+    func testMergedUploadStopsWhenAWipeStartsDuringIt() async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let recorder = BackupRecorder()
+        var service: BackupService?
+        var merged = false
+        var built = false
+        service = BackupService(defaults: defaults, backupData: { _ in Data("activity".utf8) }, uploadBackup: { key, data in
+            await recorder.recordUpload(key: key, data: data)
+        }, putMerged: { _, _, merge, build in
+            service?.setWiping(true)
+            service?.setWiping(false)
+            do {
+                try await merge(Data("other-device".utf8))
+                merged = true
+            } catch is CancellationError {}
+            _ = try await build()
+            built = true
+            return 2
+        })
+        let sut = try XCTUnwrap(service)
+        let outcome = await sut.triggerBackup(category: .activity)
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertFalse(merged)
+        XCTAssertFalse(built)
+        let uploads = await recorder.uploads
+        XCTAssertTrue(uploads.isEmpty)
+        XCTAssertNil(defaults.object(forKey: "backupMergedVersion.\(BackupCategory.activity.rawValue)"))
+        await sut.stopObservingBackups()
+    }
+
     func testATransportErrorIsATemporaryBackupFailureAndAnUnreadableCopyIsNot() {
         XCTAssertTrue(BackupService.isTemporaryBackupFailure(VssError.UnknownError(
             errorDetails: "error sending request for url (https://backup.example/vss/putObjects)"

@@ -150,18 +150,18 @@ class VssBackupClient {
     private init() {}
 
     func reset() async {
-        await coordinator.reset {
-            vssShutdownClient()
-            vssShutdownLdkClient()
-        }
-        seenLock.withLock { seenDigests.removeAll() }
+        await coordinator.reset { shutdownClients() }
     }
 
     func withSuspendedClients<T>(_ operation: () async throws -> T) async throws -> T {
-        try await coordinator.withSuspendedClients(shutdown: {
-            vssShutdownClient()
-            vssShutdownLdkClient()
-        }, operation: operation)
+        try await coordinator.withSuspendedClients(shutdown: { shutdownClients() }, operation: operation)
+    }
+
+    /// Runs while admission is closed, so no admitted call can record a copy as seen after the old wallet's are forgotten.
+    private func shutdownClients() {
+        vssShutdownClient()
+        vssShutdownLdkClient()
+        seenLock.withLock { seenDigests.removeAll() }
     }
 
     /// Returns LNURL-auth params when configured. Callers fail closed if this returns nil.
@@ -261,6 +261,7 @@ class VssBackupClient {
     ) async throws -> Int64 {
         try await coordinator.withClient(domain: .app, setup: { [self] in try await setup() }) {
             for attempt in 1 ... Self.mergeAttempts {
+                try Task.checkCancellation()
                 let stored = try await readStored(key: key)
                 let isOwnCopy = stored?.value.map { isSeen(key: key, value: $0) } ?? false
                 if let stored, let value = stored.value, !isOwnCopy, stored.version != seenVersion || stored.version == Self.legacyVersion {

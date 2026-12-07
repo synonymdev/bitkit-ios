@@ -435,10 +435,8 @@ class BackupService {
                 }
                 self.backupJobs.removeAll()
                 running.forEach { $0.cancel() }
-                // A merge still writing would put the old wallet's rows back after a wipe, so a stop waits for it.
-                if self.stateQueue.sync(execute: { self.isWiping }) {
-                    self.startupMergeTask?.cancel()
-                }
+                // A merge still writing would put the old wallet's rows back after a wipe, so a stop cancels and waits for it.
+                self.startupMergeTask?.cancel()
                 return (scheduled, running, self.startupMergeTask)
             }
             // Cleanup uses the backup queue too, so drain outside it before a replacement starts.
@@ -619,6 +617,7 @@ class BackupService {
                         }
                         _ = try await mergeStored(category: category, data: $0)
                     }, build)
+                    try requireWipeGeneration(wipeGeneration)
                     setMergedVersion(version, category: category)
                 } else {
                     try await uploadBackup(category.rawValue, build())
@@ -757,9 +756,11 @@ class BackupService {
         do {
             try await usdtBackupWriter.write {
                 guard !self.isWipingOrRestoringUsdt() else { throw UsdtError.BackupUnavailable }
+                let wipeGeneration = try self.captureWipeGeneration()
                 let paymentState = try await PaykitUsdtPaymentService.shared.backupSnapshot()
                 try Task.checkCancellation()
                 guard !self.isWipingOrRestoringUsdt() else { throw UsdtError.BackupUnavailable }
+                try self.requireWipeGeneration(wipeGeneration)
                 try await self.usdtRecoveryBackup.persist(snapshot: snapshot, paymentState: paymentState)
             }
         } catch {
@@ -777,6 +778,7 @@ class BackupService {
         guard let wallet = await usdtWallet else { throw UsdtError.BackupUnavailable }
         try await usdtBackupWriter.write {
             guard !self.isWipingOrRestoringUsdt() else { throw UsdtError.BackupUnavailable }
+            let wipeGeneration = try self.captureWipeGeneration()
             let changes = Publishers.Merge(UsdtWalletManager.walletBackupDataChangedPublisher,
                                            PaykitUsdtPaymentService.walletBackupDataChangedPublisher).eraseToAnyPublisher()
             let tracker = WalletBackupChangeTracker(changes: changes)
@@ -785,7 +787,9 @@ class BackupService {
                 return try await UsdtRecoveryBackupV1(version: 1, usdtWallet: core,
                                                       paykitUsdtState: PaykitUsdtPaymentService.shared.backupSnapshot())
             }
+            try Task.checkCancellation()
             guard !self.isWipingOrRestoringUsdt() else { throw UsdtError.BackupUnavailable }
+            try self.requireWipeGeneration(wipeGeneration)
             if let snapshot {
                 try await self.usdtRecoveryBackup.persist(snapshot: snapshot.usdtWallet, paymentState: snapshot.paykitUsdtState)
             }
@@ -797,9 +801,11 @@ class BackupService {
     private func writeWalletBackup() async throws {
         try await walletBackupWriter.write {
             guard !self.shouldSkipBackup() else { throw UsdtError.BackupUnavailable }
+            let wipeGeneration = try self.captureWipeGeneration()
             let data = try await self.getBackupDataBytes(category: .wallet)
             try Task.checkCancellation()
             guard !self.shouldSkipBackup() else { throw UsdtError.BackupUnavailable }
+            try self.requireWipeGeneration(wipeGeneration)
             try await self.uploadBackup(BackupCategory.wallet.rawValue, data)
         }
     }
@@ -1726,8 +1732,12 @@ class BackupService {
 
     /// Returns false when a category failed to merge, so the caller can try again.
     private func mergeStoredCopies(generation: UInt64) async -> Bool {
-        guard putMerged != nil else { return true }
-        let isCurrent = { [self] in !Task.isCancelled && stateQueue.sync { schedulingGeneration == generation && !isWiping } }
+        guard putMerged != nil, let wipeGeneration = try? captureWipeGeneration() else { return true }
+        let isCurrent = { [self] in
+            !Task.isCancelled && stateQueue.sync {
+                schedulingGeneration == generation && !isWiping && self.wipeGeneration == wipeGeneration
+            }
+        }
         var merged = true
         for category in [BackupCategory.metadata, .activity] {
             guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
@@ -1743,9 +1753,12 @@ class BackupService {
                         markBackupRequired(category: category)
                     }
                 }
+                guard isCurrent() else { return true }
                 setMergedVersion(stored.version, category: category)
                 VssBackupClient.shared.markSeen(key: category.rawValue, value: stored.value)
                 Logger.info("Merged stored '\(category.rawValue)' at version \(stored.version)", context: "BackupService")
+            } catch is CancellationError {
+                return true
             } catch {
                 Logger.warn("Failed to merge stored '\(category.rawValue)': \(error)", context: "BackupService")
                 merged = false
