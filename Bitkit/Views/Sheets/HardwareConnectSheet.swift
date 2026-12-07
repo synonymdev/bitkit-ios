@@ -151,8 +151,13 @@ private struct HardwareConnectFlow: View {
             SheetHeader(title: t("hardware__intro_title"))
                 .padding(.horizontal, 16)
 
-            HwDeviceIllustrations()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Image(decorative: "hw-intro-devices")
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: 256, maxHeight: 256)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .padding(.bottom, 32)
+                .layoutPriority(-1)
 
             VStack(alignment: .leading, spacing: 0) {
                 DisplayText(t("hardware__intro_header"), accentColor: .blueAccent)
