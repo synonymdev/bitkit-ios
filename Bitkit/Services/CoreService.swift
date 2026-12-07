@@ -1933,7 +1933,9 @@ class ActivityService {
     ) async throws -> Bool {
         try await ServiceQueue.background(.core) {
             var receivedAddresses: Set<String>?
+            // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
             let isUsed = { (row: BitkitCore.PreActivityMetadata) -> Bool in
+                guard row.walletId == WalletScope.default else { return false }
                 let ids = [row.paymentId, row.paymentHash].compactMap { $0 }
                 if ids.contains(where: { (try? getActivityById(walletId: row.walletId, activityId: $0)) != nil }) {
                     return true
