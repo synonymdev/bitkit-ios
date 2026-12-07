@@ -101,6 +101,7 @@ class BackupService {
 
     /// The categories two devices on one wallet both write and merge: tags, notes and activities.
     static let mergedCategories: Set<BackupCategory> = [.metadata, .activity]
+    private static let blocktankBackupKey = "BLOCKTANK"
     private static let mergedVersionKeyPrefix = "backupMergedVersion."
     /// How many times observing tries to merge the other device's stored copies before waiting for the next start.
     private static let startupMergeAttempts = 4
@@ -917,18 +918,7 @@ class BackupService {
                 await PrivatePaykitAddressReservationStore.shared.reconcileReservedIndexesWithLdk()
             }
 
-            try await performRestore(category: .blocktank) { dataBytes in
-                let payload = try JSONDecoder().decode(BlocktankBackupV1.self, from: AndroidBackupJson.normalized(dataBytes))
-
-                try await CoreService.shared.blocktank.upsertOrdersList(payload.orders)
-                try await CoreService.shared.blocktank.upsertCjitEntriesList(payload.cjitEntries)
-
-                if let info = payload.info {
-                    try await CoreService.shared.blocktank.setInfo(info)
-                }
-
-                Logger.debug("Restored \(payload.orders.count) orders, \(payload.cjitEntries.count) CJITs", context: "BackupService")
-            }
+            await restoreBlocktankOrders()
 
             await restoreSparkExit()
             markRestoreComplete(category: .sparkExit)
@@ -1080,15 +1070,6 @@ class BackupService {
             .sink { @Sendable [weak self] _ in
                 guard let self, !self.shouldSkipBackup() else { return }
                 markBackupRequired(category: .metadata)
-            }
-            .store(in: cancellables)
-
-        // BLOCKTANK
-        CoreService.shared.blocktank.stateChangedPublisher
-            .debounce(for: .milliseconds(500), scheduler: DispatchQueue.main)
-            .sink { @Sendable [weak self] _ in
-                guard let self, !self.shouldSkipBackup() else { return }
-                markBackupRequired(category: .blocktank)
             }
             .store(in: cancellables)
 
@@ -1519,21 +1500,6 @@ class BackupService {
             )
             return try JSONEncoder().encode(payload)
 
-        case .blocktank:
-            let orders = try await CoreService.shared.blocktank.orders()
-            let cjitEntries = try await CoreService.shared.blocktank.cjitOrders()
-            let info = try? await CoreService.shared.blocktank.info(refresh: false)
-
-            let payload = BlocktankBackupV1(
-                version: 1,
-                createdAt: UInt64(Date().timeIntervalSince1970 * 1000),
-                orders: orders,
-                cjitEntries: cjitEntries,
-                info: info
-            )
-
-            return try JSONEncoder().encode(payload)
-
         case .activity:
             let activities = try await CoreService.shared.activity.get()
             let closedChannels = try await CoreService.shared.activity.closedChannels()
@@ -1781,6 +1747,25 @@ class BackupService {
         try allowanceStore.setPausedAfterRestore(true)
         guard let paymentState = payload.paykitPaymentState else { return }
         try await restore(paymentState, payload.paykitSdkBackupState != nil)
+    }
+
+    /// Backups made before Blocktank stopped selling channels hold its orders, which the app no longer backs up.
+    private func restoreBlocktankOrders() async {
+        do {
+            guard let dataBytes = try await vssBackupClient.getObject(key: Self.blocktankBackupKey)?.value else { return }
+            let payload = try JSONDecoder().decode(BlocktankBackupV1.self, from: AndroidBackupJson.normalized(dataBytes))
+
+            try await CoreService.shared.blocktank.upsertOrdersList(payload.orders)
+            try await CoreService.shared.blocktank.upsertCjitEntriesList(payload.cjitEntries)
+
+            if let info = payload.info {
+                try await CoreService.shared.blocktank.setInfo(info)
+            }
+
+            Logger.info("Restored \(payload.orders.count) orders, \(payload.cjitEntries.count) CJITs", context: "BackupService")
+        } catch {
+            Logger.warn("Restore error for: '\(Self.blocktankBackupKey)': \(error)", context: "BackupService")
+        }
     }
 
     func markRestoreComplete(category: BackupCategory) {

@@ -4,7 +4,6 @@ import SwiftUI
 
 struct LightningConnectionsView: View {
     @EnvironmentObject var app: AppViewModel
-    @EnvironmentObject var blocktank: BlocktankViewModel
     @EnvironmentObject var channelDetails: ChannelDetailsViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var network: NetworkMonitor
@@ -266,26 +265,12 @@ struct LightningConnectionsView: View {
     // MARK: - Helper Methods
 
     private func loadData() async {
-        await withTaskGroup(of: Void.self) { group in
-            // Load pending connections
-            group.addTask {
-                let connections = await channelDetails.pendingConnections(wallet: wallet)
-                await MainActor.run {
-                    pendingConnections = connections
-                }
-            }
+        pendingConnections = channelDetails.pendingConnections(wallet: wallet)
 
-            // Load closed channels
-            group.addTask {
-                do {
-                    let channels = try await CoreService.shared.activity.closedChannels()
-                    await MainActor.run {
-                        closedChannels = channels
-                    }
-                } catch {
-                    Logger.error("Failed to load closed channels: \(error)")
-                }
-            }
+        do {
+            closedChannels = try await CoreService.shared.activity.closedChannels()
+        } catch {
+            Logger.error("Failed to load closed channels: \(error)")
         }
     }
 
@@ -294,15 +279,6 @@ struct LightningConnectionsView: View {
         isRefreshing = true
 
         await withTaskGroup(of: Void.self) { group in
-            // Refresh Blocktank orders
-            group.addTask {
-                do {
-                    try await blocktank.refreshOrders()
-                } catch {
-                    Logger.error("Failed to refresh Blocktank orders: \(error)")
-                }
-            }
-
             group.addTask {
                 await SparkManager.shared.refreshState()
             }
@@ -381,7 +357,6 @@ private struct EmptyStateView: View {
     NavigationStack {
         LightningConnectionsView()
             .environmentObject(WalletViewModel())
-            .environmentObject(BlocktankViewModel())
     }
     .preferredColorScheme(.dark)
 }
