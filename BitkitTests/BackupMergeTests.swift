@@ -4,10 +4,10 @@ import XCTest
 
 /// Covers how a backup copy another device on the same wallet stored merges into this device's data.
 final class BackupMergeTests: XCTestCase {
-    func testTagMetadataAddsMissingEntriesAndTheOtherDevicesTags() {
+    func testTagMetadataAddsMissingEntriesAndTheOtherDevicesTags() throws {
         let other = metadata(paymentId: "p2", tags: ["rent"])
 
-        let merged = BackupMerge.mergedTagMetadata(
+        let merged = try BackupMerge.mergedTagMetadata(
             stored: [metadata(paymentId: "p1", tags: ["tag2"]), other],
             local: [metadata(paymentId: "p1", tags: ["tag1"])]
         )
@@ -15,8 +15,8 @@ final class BackupMergeTests: XCTestCase {
         XCTAssertEqual(merged, [metadata(paymentId: "p1", tags: ["tag1", "tag2"]), other])
     }
 
-    func testTagMetadataChangesNothingWhenTheStoredTagsAreHere() {
-        let merged = BackupMerge.mergedTagMetadata(
+    func testTagMetadataChangesNothingWhenTheStoredTagsAreHere() throws {
+        let merged = try BackupMerge.mergedTagMetadata(
             stored: [metadata(paymentId: "p1", tags: ["tag1"])],
             local: [metadata(paymentId: "p1", tags: ["tag1", "tag2"])]
         )
@@ -24,8 +24,8 @@ final class BackupMergeTests: XCTestCase {
         XCTAssertTrue(merged.isEmpty)
     }
 
-    func testTagMetadataForTheSameReceiveAddressAddsToTheLocalRow() {
-        let merged = BackupMerge.mergedTagMetadata(
+    func testTagMetadataForTheSameReceiveAddressAddsToTheLocalRow() throws {
+        let merged = try BackupMerge.mergedTagMetadata(
             stored: [metadata(paymentId: "their-invoice", tags: ["rent"], address: "bcrt1qsame")],
             local: [metadata(paymentId: "my-invoice", tags: ["food"], address: "bcrt1qsame")]
         )
@@ -33,8 +33,8 @@ final class BackupMergeTests: XCTestCase {
         XCTAssertEqual(merged, [metadata(paymentId: "my-invoice", tags: ["food", "rent"], address: "bcrt1qsame")])
     }
 
-    func testTagMetadataForOneReceiveAddressGoesInAsOneRowWithEveryTag() {
-        let merged = BackupMerge.mergedTagMetadata(
+    func testTagMetadataForOneReceiveAddressGoesInAsOneRowWithEveryTag() throws {
+        let merged = try BackupMerge.mergedTagMetadata(
             stored: [
                 metadata(paymentId: "hw-1", tags: ["a"], address: "bcrt1qreused"),
                 metadata(paymentId: "hw-2", tags: ["b"], address: "bcrt1qreused"),
@@ -45,16 +45,16 @@ final class BackupMergeTests: XCTestCase {
         XCTAssertEqual(merged, [metadata(paymentId: "hw-1", tags: ["a", "b"], address: "bcrt1qreused")])
     }
 
-    func testTagMetadataKeepsHardwareRowsForOneReceiveAddressApart() {
+    func testTagMetadataKeepsHardwareRowsForOneReceiveAddressApart() throws {
         let first = metadata(paymentId: "hw-1", tags: ["a"], address: "bcrt1qreused", walletId: "hw")
         let second = metadata(paymentId: "hw-2", tags: ["b"], address: "bcrt1qreused", walletId: "hw")
 
-        let merged = BackupMerge.mergedTagMetadata(stored: [second], local: [first])
+        let merged = try BackupMerge.mergedTagMetadata(stored: [second], local: [first])
 
         XCTAssertEqual(merged, [second])
     }
 
-    func testTagMetadataDoesNotAddBackARowThisDeviceAlreadyMovedOntoItsActivity() {
+    func testTagMetadataDoesNotAddBackARowThisDeviceAlreadyMovedOntoItsActivity() throws {
         let used = metadata(paymentId: "bcrt1qpaid", tags: ["rent"], address: "bcrt1qpaid")
 
         let merged = BackupMerge.mergedTagMetadata(stored: [used], local: [], applyToActivity: { $0 == used })
@@ -62,7 +62,7 @@ final class BackupMergeTests: XCTestCase {
         XCTAssertTrue(merged.isEmpty)
     }
 
-    func testTagMetadataPutsARowWhosePaymentArrivedOntoItEvenWhenALocalRowHoldsItsAddress() {
+    func testTagMetadataPutsARowWhosePaymentArrivedOntoItEvenWhenALocalRowHoldsItsAddress() throws {
         let paid = metadata(paymentId: "their-invoice", tags: ["rent"], address: "bcrt1qsame")
 
         let merged = BackupMerge.mergedTagMetadata(

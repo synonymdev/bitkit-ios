@@ -24,7 +24,7 @@ enum BackupMerge {
             try await activity.appendTags(toActivity: activityId, added, walletId: remote.walletId)
             changed = true
         }
-        let merged = try await activity.mergePreActivityMetadata { mergedTagMetadata(stored: rows, local: $0, applyToActivity: $1) }
+        let merged = try await activity.mergePreActivityMetadata { try mergedTagMetadata(stored: rows, local: $0, applyToActivity: $1) }
         return changed || merged
     }
 
@@ -80,18 +80,18 @@ enum BackupMerge {
     static func mergedTagMetadata(
         stored: [BitkitCore.PreActivityMetadata],
         local: [BitkitCore.PreActivityMetadata],
-        applyToActivity: (BitkitCore.PreActivityMetadata) -> Bool = { _ in false }
-    ) -> [BitkitCore.PreActivityMetadata] {
+        applyToActivity: (BitkitCore.PreActivityMetadata) throws -> Bool = { _ in false }
+    ) rethrows -> [BitkitCore.PreActivityMetadata] {
         let own = Dictionary(local.map { (metadataKey($0), $0) }, uniquingKeysWith: { first, _ in first })
         // Core keeps one receive row per address and replaces it on upsert, and both devices hand out the same next
         // address, so a stored row for an address this device also holds adds its tags to the local row.
         let ownByAddress = Dictionary(local.compactMap { row in receiveAddressKey(row).map { ($0, row) } },
                                       uniquingKeysWith: { first, _ in first })
-        let rows = stored.compactMap { remote -> BitkitCore.PreActivityMetadata? in
+        let rows = try stored.compactMap { remote -> BitkitCore.PreActivityMetadata? in
             let byId = own[metadataKey(remote)]
             // Core deletes a row once its tags move onto the activity, so a row whose activity is here goes onto it
             // instead of coming back as a row, even when this device holds a row for the same address.
-            if byId == nil, applyToActivity(remote) {
+            if byId == nil, try applyToActivity(remote) {
                 return nil
             }
             guard var entry = byId ?? receiveAddressKey(remote).flatMap({ ownByAddress[$0] }) else { return remote }

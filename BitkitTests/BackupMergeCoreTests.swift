@@ -80,7 +80,7 @@ final class BackupMergeCoreTests: XCTestCase {
         var used: [String] = []
 
         let changed = try await activity.mergePreActivityMetadata { _, applyToActivity in
-            used = rows.filter(applyToActivity).map(\.paymentId)
+            used = try rows.filter(applyToActivity).map(\.paymentId)
             return []
         }
 
@@ -98,7 +98,7 @@ final class BackupMergeCoreTests: XCTestCase {
         var used: [String] = []
 
         _ = try await activity.mergePreActivityMetadata { _, applyToActivity in
-            used = rows.filter(applyToActivity).map(\.paymentId)
+            used = try rows.filter(applyToActivity).map(\.paymentId)
             return []
         }
 

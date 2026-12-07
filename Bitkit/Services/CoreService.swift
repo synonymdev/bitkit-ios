@@ -1137,7 +1137,7 @@ class ActivityService {
                 throw error
             }
 
-            Logger.info("Synced LDK payments - Added: \(addedCount) - Updated: \(updatedCount)", context: "ActivityService")
+            Logger.info("Synced LDK payments - Added: \(addedCount) - Updated: \(updatedCount)", context: "CoreService")
             self.activitiesChangedSubject.send()
         }
     }
@@ -1930,12 +1930,18 @@ class ActivityService {
     func mergePreActivityMetadata(
         _ merge: @escaping (
             [BitkitCore.PreActivityMetadata],
-            (BitkitCore.PreActivityMetadata) -> Bool
-        ) -> [BitkitCore.PreActivityMetadata]
+            (BitkitCore.PreActivityMetadata) throws -> Bool
+        ) throws -> [BitkitCore.PreActivityMetadata]
     ) async throws -> Bool {
         try await ServiceQueue.background(.core) {
             var receivedIds: [String: String]?
             var applied = false
+            // Tags already put onto activities are announced even when a later write fails.
+            defer {
+                if applied {
+                    self.activitiesChangedSubject.send()
+                }
+            }
             let activityId = { (row: BitkitCore.PreActivityMetadata) -> String? in
                 if let id = [row.paymentId, row.paymentHash].compactMap({ $0 })
                     .first(where: { (try? getActivityById(walletId: row.walletId, activityId: $0)) != nil })
@@ -1959,18 +1965,13 @@ class ActivityService {
                 return receivedIds?["\(row.walletId):\(address)"]
             }
             // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
-            let applyToActivity = { (row: BitkitCore.PreActivityMetadata) -> Bool in
+            let applyToActivity = { (row: BitkitCore.PreActivityMetadata) throws -> Bool in
                 guard row.walletId == WalletScope.default, let id = activityId(row) else { return false }
-                do {
-                    let own = try getTags(walletId: row.walletId, activityId: id)
-                    let added = row.tags.filter { !own.contains($0) }
-                    guard !added.isEmpty else { return true }
-                    try addTags(walletId: row.walletId, activityId: id, tags: added)
-                } catch {
-                    // Keeping the row lets the next merge try again instead of losing its tags.
-                    Logger.warn("Failed to put stored tags onto activity '\(id)': \(error)", context: "ActivityService")
-                    return false
-                }
+                let own = try getTags(walletId: row.walletId, activityId: id)
+                let added = row.tags.filter { !own.contains($0) }
+                guard !added.isEmpty else { return true }
+                // A failed write throws and fails the whole merge, so the stored copy is merged again later.
+                try addTags(walletId: row.walletId, activityId: id, tags: added)
                 applied = true
                 return true
             }
@@ -1978,9 +1979,6 @@ class ActivityService {
             if !changed.isEmpty {
                 try BitkitCore.upsertPreActivityMetadata(preActivityMetadata: changed)
                 self.metadataChangedSubject.send()
-            }
-            if applied {
-                self.activitiesChangedSubject.send()
             }
             // Main-wallet tags put onto an activity travel in the activity backup, so only changed rows count here.
             return !changed.isEmpty
@@ -2053,7 +2051,7 @@ class ActivityService {
             var activityId = 0
 
             for (periodName, baseTimestamp, activities) in testDataSets {
-                Logger.info("Generating \(periodName) test data with \(activities.count) activities", context: "ActivityService")
+                Logger.info("Generating \(periodName) test data with \(activities.count) activities", context: "CoreService")
 
                 for template in activities {
                     let timestamp = baseTimestamp + UInt64.random(in: 0 ... 3600) // Add some randomness within the day
@@ -2119,7 +2117,7 @@ class ActivityService {
                 }
             }
 
-            Logger.info("Generated \(activityId) test activities across all time periods", context: "ActivityService")
+            Logger.info("Generated \(activityId) test activities across all time periods", context: "CoreService")
             self.activitiesChangedSubject.send()
         }
     }
@@ -2883,9 +2881,9 @@ class CoreService {
         } completion: { result in
             switch result {
             case let .success(value):
-                Logger.info("bitkit-core database init: \(value)", context: "ActivityService")
+                Logger.info("bitkit-core database init: \(value)", context: "CoreService")
             case let .failure(error):
-                Logger.error("bitkit-core database init failed: \(error)", context: "ActivityService")
+                Logger.error("bitkit-core database init failed: \(error)", context: "CoreService")
             }
         }
 
@@ -2894,9 +2892,9 @@ class CoreService {
         } completion: { result in
             switch result {
             case .success():
-                Logger.info("Blocktank URL updated to \(Env.blocktankClientServer)", context: "ActivityService")
+                Logger.info("Blocktank URL updated to \(Env.blocktankClientServer)", context: "CoreService")
             case let .failure(error):
-                Logger.error("Failed to update Blocktank URL: \(error)", context: "ActivityService")
+                Logger.error("Failed to update Blocktank URL: \(error)", context: "CoreService")
             }
         }
     }
