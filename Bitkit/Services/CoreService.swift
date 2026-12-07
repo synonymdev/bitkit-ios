@@ -2507,7 +2507,8 @@ private func generateTestDataSets() -> [(String, UInt64, [ActivityTemplate])] {
 
 // MARK: - Blocktank Service
 
-/// Reads the Blocktank orders and CJIT entries saved on the device, which Blocktank no longer creates, and its info for fee rates.
+/// Reads the Blocktank orders saved on the device, which Blocktank no longer creates, restores old backups' orders and CJIT
+/// entries, and reads Blocktank's info for fee rates.
 class BlocktankService {
     private let coreService: CoreService
 

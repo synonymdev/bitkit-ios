@@ -292,18 +292,6 @@ struct LightningConnectionsView: View {
                     Logger.error("Failed to sync wallet: \(error)")
                 }
             }
-
-            // Load closed channels from bitkit-core
-            group.addTask {
-                do {
-                    let channels = try await CoreService.shared.activity.closedChannels()
-                    await MainActor.run {
-                        closedChannels = channels
-                    }
-                } catch {
-                    Logger.error("Failed to load closed channels: \(error)")
-                }
-            }
         }
 
         // Reload after refresh
