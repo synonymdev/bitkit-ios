@@ -36,7 +36,7 @@ struct HwFoundView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 32)
+            .padding(.horizontal, 16)
             .animation(.easeInOut(duration: 0.2), value: isUnlocking)
 
             Image(vendor.deviceImageName)
@@ -61,7 +61,7 @@ struct HwFoundView: View {
                 }
                 .accessibilityIdentifier("HardwareWalletFoundConnect")
             }
-            .padding(.horizontal, 32)
+            .padding(.horizontal, 16)
             .padding(.bottom, 16)
         }
         .accessibilityElement(children: .contain)

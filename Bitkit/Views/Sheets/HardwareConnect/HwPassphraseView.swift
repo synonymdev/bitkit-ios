@@ -41,7 +41,7 @@ struct HwPassphraseView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 32)
+            .padding(.horizontal, 16)
 
             GeometryReader { geo in
                 Image("shield-figure")
@@ -73,7 +73,7 @@ struct HwPassphraseView: View {
                 }
                 .accessibilityIdentifier("HardwareWalletPassphraseContinue")
             }
-            .padding(.horizontal, 32)
+            .padding(.horizontal, 16)
             .padding(.bottom, 16)
         }
         .screenshotPreventMask(true)
