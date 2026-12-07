@@ -101,7 +101,7 @@ class BackupService {
 
     /// The categories two devices on one wallet both write and merge: tags, notes and activities.
     static let mergedCategories: Set<BackupCategory> = [.metadata, .activity]
-    private static let blocktankBackupKey = "BLOCKTANK"
+    static let blocktankBackupKey = "BLOCKTANK"
     private static let mergedVersionKeyPrefix = "backupMergedVersion."
     /// How many times observing tries to merge the other device's stored copies before waiting for the next start.
     private static let startupMergeAttempts = 4
@@ -1270,11 +1270,15 @@ class BackupService {
         $0 != .lightningConnections && $0 != .usdt && $0 != .sparkExit
     }
 
+    /// The remote keys read for the latest backup time. The legacy Blocktank key stays in, so a wallet whose newest backup
+    /// holds its old orders still restores from VSS and gets them back.
+    static let latestBackupTimeKeys = latestBackupTimeCategories.map(\.rawValue) + [blocktankBackupKey]
+
     func getLatestBackupTime() async -> UInt64? {
         let timestamps = await withTaskGroup(of: UInt64?.self) { group in
-            for category in Self.latestBackupTimeCategories {
+            for key in Self.latestBackupTimeKeys {
                 group.addTask {
-                    await self.getRemoteBackupTimestamp(category: category)
+                    await self.getRemoteBackupTimestamp(key: key)
                 }
             }
 
@@ -1290,9 +1294,9 @@ class BackupService {
         return timestamps.max()
     }
 
-    private func getRemoteBackupTimestamp(category: BackupCategory) async -> UInt64? {
+    private func getRemoteBackupTimestamp(key: String) async -> UInt64? {
         do {
-            guard let item = try await vssBackupClient.getObject(key: category.rawValue) else {
+            guard let item = try await vssBackupClient.getObject(key: key) else {
                 return nil
             }
 
@@ -1307,7 +1311,7 @@ class BackupService {
             // Convert from milliseconds to seconds (matching Android behavior)
             return createdAtMillis / 1000
         } catch {
-            Logger.warn("Failed to get remote backup timestamp for \(category.rawValue): \(error)", context: "BackupService")
+            Logger.warn("Failed to get remote backup timestamp for \(key): \(error)", context: "BackupService")
             return nil
         }
     }
