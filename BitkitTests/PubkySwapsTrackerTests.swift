@@ -68,6 +68,72 @@ final class PubkySwapsTrackerTests: XCTestCase {
         XCTAssertEqual(PubkySwapsTracker.backoff(afterFailures: 3, untilConfirmed: false), 1)
     }
 
+    func testResumeRetriesASwapThatIsBackingOff() async throws {
+        let advance = ScriptedAdvance([.failure(PubkySwapError.Transport(errorDetails: "unreachable electrum"))])
+        let tracker = PubkySwapsTracker(
+            store: store,
+            advance: { _ in try await advance.next() },
+            isHoldPaymentFailed: { _ in false },
+            claimPollInterval: .milliseconds(20),
+            confirmationPollInterval: .milliseconds(20)
+        )
+        store.track(["swap"])
+        await tracker.resume()
+
+        // After 6 failures in a row the loop sleeps 64 intervals (~1.28 s).
+        var before = 0
+        for _ in 0 ..< 400 {
+            before = await advance.calls
+            if before >= 6 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThanOrEqual(before, 6)
+
+        // A node start resumes the swaps again.
+        await tracker.resume()
+        try await Task.sleep(for: .milliseconds(500))
+
+        let after = await advance.calls
+        await tracker.resetForWipe()
+        XCTAssertGreaterThan(
+            after,
+            before,
+            "resume() on a node start did not advance a backing-off swap: \(before) calls before, \(after) 500 ms after"
+        )
+    }
+
+    func testResumeDuringAFailingAdvanceAdvancesAgainWithoutOverlapping() async throws {
+        let advance = SlowFailingAdvance(delay: .milliseconds(200))
+        let tracker = PubkySwapsTracker(
+            store: store,
+            advance: { _ in try await advance.next() },
+            isHoldPaymentFailed: { _ in false },
+            claimPollInterval: .seconds(10),
+            confirmationPollInterval: .seconds(10)
+        )
+        store.track(["swap"])
+        await tracker.resume()
+        try await Task.sleep(for: .milliseconds(50))
+
+        // A node start while the first advance is under way, which then fails and would start a 20 s backoff.
+        await tracker.resume()
+
+        var calls = 0
+        for _ in 0 ..< 200 {
+            calls = await advance.calls
+            if calls >= 2 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let maxInFlight = await advance.maxInFlight
+        await tracker.resetForWipe()
+        XCTAssertGreaterThanOrEqual(calls, 2, "The advance under way at the node start was not followed by another")
+        XCTAssertEqual(maxInFlight, 1, "The node start overlapped a second advance with the one under way")
+    }
+
     func testResumeForgetsAFailedSwapOrOneBitkitCoreDoesNotKnow() async throws {
         let outcomes: [Result<PubkySwapRouteState, Error>] = [
             .success(.failed(reason: "refunded")),
@@ -256,5 +322,26 @@ actor ScriptedAdvance {
     func next() throws -> PubkySwapRouteState {
         defer { calls += 1 }
         return try outcomes[min(calls, outcomes.count - 1)].get()
+    }
+}
+
+/// Fails each advance after a delay, as against an unreachable Electrum server, recording how many ran at once.
+actor SlowFailingAdvance {
+    private let delay: Duration
+    private(set) var calls = 0
+    private(set) var maxInFlight = 0
+    private var inFlight = 0
+
+    init(delay: Duration) {
+        self.delay = delay
+    }
+
+    func next() async throws -> PubkySwapRouteState {
+        calls += 1
+        inFlight += 1
+        maxInFlight = max(maxInFlight, inFlight)
+        defer { inFlight -= 1 }
+        try await Task.sleep(for: delay)
+        throw PubkySwapError.Transport(errorDetails: "unreachable electrum")
     }
 }

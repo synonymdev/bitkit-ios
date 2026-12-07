@@ -82,6 +82,10 @@ actor PubkySwapsTracker {
     private var claiming: Set<String> = []
     /// The loop advancing each swap in the background, one per swap.
     private var advancing: [String: Task<Void, Never>] = [:]
+    /// The sleep each background loop is in between two advances, which a node start cuts short.
+    private var sleeps: [String: Task<Void, Never>] = [:]
+    /// Background loops a node start found mid-advance, which advance again without sleeping.
+    private var advanceAgain: Set<String> = []
     /// Swaps this session committed, which the send flow drives, so a restore listing them leaves them alone.
     private var committed: Set<String> = []
     /// Swaps whose hold payment failed this session, which nothing advances again.
@@ -129,10 +133,25 @@ actor PubkySwapsTracker {
         return (restored, known)
     }
 
-    /// Advances each swap a closed app left unfinished until its claim confirms or it fails.
+    /// Advances each swap a closed app left unfinished until its claim confirms or it fails. A swap already advancing
+    /// advances again now: a node start may bring Electrum back, and its loop may be backing off for up to 32 minutes.
     func resume() {
         for swapId in store.swapIds where !claiming.contains(swapId) {
-            advanceInBackground(swapId)
+            if advancing[swapId] != nil {
+                wake(swapId)
+            } else {
+                advanceInBackground(swapId)
+            }
+        }
+    }
+
+    /// Cuts the loop's sleep short. A loop mid-advance is left to finish, as a second advance beside it would overlap,
+    /// and advances again once it does, since that advance began before the node start.
+    private func wake(_ swapId: String) {
+        if let sleep = sleeps.removeValue(forKey: swapId) {
+            sleep.cancel()
+        } else {
+            advanceAgain.insert(swapId)
         }
     }
 
@@ -141,6 +160,7 @@ actor PubkySwapsTracker {
     func drop(_ swapId: String) {
         dropped.insert(swapId)
         advancing.removeValue(forKey: swapId)?.cancel()
+        advanceAgain.remove(swapId)
         store.untrack(swapId)
     }
 
@@ -150,6 +170,8 @@ actor PubkySwapsTracker {
         generation += 1
         advancing.values.forEach { $0.cancel() }
         advancing.removeAll()
+        sleeps.removeAll()
+        advanceAgain.removeAll()
         claiming.removeAll()
         committed.removeAll()
         dropped.removeAll()
@@ -208,6 +230,7 @@ actor PubkySwapsTracker {
         // A drop or a wipe that cancelled this loop already removed it.
         guard !Task.isCancelled else { return }
         advancing[swapId] = nil
+        advanceAgain.remove(swapId)
         store.untrack(swapId)
     }
 
@@ -276,8 +299,30 @@ actor PubkySwapsTracker {
             if let deadline, Date() >= deadline {
                 throw PubkySwapClaimError.timedOut(lastFailure)
             }
-            try await Task.sleep(for: interval * Self.backoff(afterFailures: consecutiveFailures, untilConfirmed: untilConfirmed))
+            let pause = interval * Self.backoff(afterFailures: consecutiveFailures, untilConfirmed: untilConfirmed)
+            if untilConfirmed {
+                try await sleepInBackground(swapId, for: pause)
+            } else {
+                try await Task.sleep(for: pause)
+            }
         }
+    }
+
+    /// Sleeps between two advances of the background loop, ending early at a node start (`wake`), or not at all if one
+    /// came during the advance. A drop or a wipe that cancels the loop ends the sleep too.
+    private func sleepInBackground(_ swapId: String, for pause: Duration) async throws {
+        guard advanceAgain.remove(swapId) == nil else { return }
+        let sleep = Task { _ = try? await Task.sleep(for: pause) }
+        sleeps[swapId] = sleep
+        await withTaskCancellationHandler {
+            await sleep.value
+        } onCancel: {
+            sleep.cancel()
+        }
+        if sleeps[swapId] == sleep {
+            sleeps[swapId] = nil
+        }
+        try Task.checkCancellation()
     }
 
     /// The background loop waits twice as long after each advance that failed in a row, as against an Electrum server
