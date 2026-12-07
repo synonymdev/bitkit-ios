@@ -289,6 +289,31 @@ final class BackupMergeCoreTests: XCTestCase {
         XCTAssertEqual(snapshot.stored.map(\.paymentId), ["ln1"])
     }
 
+    func testAStartupMergeHoldsTheStoredCopysRowsWhileTheHeldRowsAreUnknown() async throws {
+        let row = metadata(paymentId: "ln8-\(UUID().uuidString)", tags: ["rent"])
+        let writes = WriteLog()
+        let copy = try metadataCopy([row], createdAt: 3)
+        let service = try mergingService(stored: [], writes: writes, store: FakeStore(mergesCopy: false), getStoredBackup: { key in
+            key == BackupCategory.metadata.rawValue ? VssItem(key: key, value: copy, version: 1) : nil
+        })
+        _ = await service.mergeStoredCopies(generation: 0)
+
+        let outcome = await service.triggerBackup(category: .metadata)
+
+        XCTAssertTrue(outcome == .completed)
+        let written = await writes.keys
+        XCTAssertEqual(written, [BackupCategory.metadata.rawValue])
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
+    func testHardwareWalletTagRowsAreNeverHeld() {
+        var hardware = metadata(paymentId: "hw1", tags: ["food"])
+        hardware.walletId = "jade:wallet"
+
+        XCTAssertEqual(BackupService.tagRowIds([metadata(paymentId: "ln1", tags: ["rent"]), hardware]), ["\(WalletScope.default)/ln1"])
+    }
+
     func testTheActivityBackupSnapshotHoldsOnlyTheMainWallet() async throws {
         let activity = Bitkit.CoreService.shared.activity
         let hardware = "jade:wallet"
@@ -373,7 +398,14 @@ final class BackupMergeCoreTests: XCTestCase {
                 }
                 return 2
             },
-            getStoredBackup: getStoredBackup
+            // The client's version rule: a copy merges when its version is not the one this device last merged.
+            mergeStoredCopy: { key, seenVersion, merge in
+                guard let stored = try await getStoredBackup(key) else { return nil }
+                if stored.version != seenVersion || stored.version == 1 {
+                    try await merge(stored.value)
+                }
+                return stored.version
+            }
         )
     }
 
@@ -382,18 +414,6 @@ final class BackupMergeCoreTests: XCTestCase {
         return try JSONEncoder().encode(MetadataBackupV1(
             version: 1, createdAt: createdAt, tagMetadata: rows, cache: cache, pubkySession: nil, pubkyContactProfileOverrides: nil
         ))
-    }
-
-    func testASeenCopyIsKnownUntilReset() async {
-        let client = VssBackupClient.shared
-        let copy = Data("tags:a".utf8)
-        client.markSeen(key: "TEST_SEEN", value: copy)
-
-        XCTAssertTrue(client.isSeen(key: "TEST_SEEN", value: copy))
-        XCTAssertFalse(client.isSeen(key: "TEST_SEEN", value: Data("tags:b".utf8)))
-        XCTAssertFalse(client.isSeen(key: "OTHER", value: copy))
-        await client.reset()
-        XCTAssertFalse(client.isSeen(key: "TEST_SEEN", value: copy))
     }
 
     private func metadata(paymentId: String, tags: [String]) -> PreActivityMetadata {
