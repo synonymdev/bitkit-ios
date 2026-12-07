@@ -42,6 +42,7 @@ struct HwFoundView: View {
             Image(vendor.deviceImageName)
                 .resizable()
                 .scaledToFit()
+                .rotationEffect(vendor.imageRotation)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.vertical, 24)
 

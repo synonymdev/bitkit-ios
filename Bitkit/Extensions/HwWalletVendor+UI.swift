@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 /// How each vendor's devices are shown and named across the hardware wallet screens.
 extension HwWalletVendor {
@@ -23,6 +23,14 @@ extension HwWalletVendor {
         switch self {
         case .trezor: "trezor-angled"
         case .blockstream: "jade-card"
+        }
+    }
+
+    /// Tilt of the device illustration; Figma's Jade illustration lies at -45° on every screen.
+    var imageRotation: Angle {
+        switch self {
+        case .trezor: .zero
+        case .blockstream: .degrees(-45)
         }
     }
 

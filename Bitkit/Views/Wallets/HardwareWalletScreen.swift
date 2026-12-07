@@ -98,9 +98,10 @@ struct HardwareWalletScreen: View {
     }
 
     /// The vendor's shared device, transformed to match the Figma "Wallet Overview" visual:
-    /// cover-filled into a square, stood upright at a slight lean, and clipped to a 256pt box that
-    /// bleeds off the screen's trailing edge. Reuses the generic device asset (no screen-specific
-    /// crop is baked in), so the same image can be adapted elsewhere with SwiftUI.
+    /// cover-filled into a square, turned per vendor (the Trezor leans slightly, the Jade lies at
+    /// -45° as in Figma), and clipped to a 256pt box that bleeds off the screen's trailing edge.
+    /// Reuses the generic device asset (no screen-specific crop is baked in), so the same image can
+    /// be adapted elsewhere with SwiftUI.
     private func deviceIllustration(for vendor: HwWalletVendor) -> some View {
         let placement = DeviceIllustrationPlacement(vendor: vendor)
 
@@ -205,11 +206,10 @@ private struct DeviceIllustrationPlacement {
             offset = CGSize(width: 9, height: 13)
             trailingOverhang = 105
         case .blockstream:
-            // The Jade asset already stands upright at a three-quarter angle, so it needs only a slight
-            // lean. The smaller overhang keeps its screen and wordmark on screen above the activity list.
-            rotation = .degrees(-5)
-            offset = CGSize(width: 0, height: 5)
-            trailingOverhang = 70
+            // Figma's Jade illustration lies at -45°, in the same 256pt box the frame places at x 236.
+            rotation = vendor.imageRotation
+            offset = .zero
+            trailingOverhang = 117
         }
     }
 }
