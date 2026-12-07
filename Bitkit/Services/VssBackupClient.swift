@@ -52,7 +52,17 @@ private actor VssSetupCoordinator {
     }
 }
 
+struct VssMergeConflict: LocalizedError {
+    let key: String
+
+    var errorDescription: String? {
+        "VSS '\(key)' kept changing while merging"
+    }
+}
+
 class VssBackupClient {
+    private static let mergeAttempts = 5
+
     static let shared = VssBackupClient()
 
     private let setupCoordinator = VssSetupCoordinator()
@@ -143,6 +153,35 @@ class VssBackupClient {
             Logger.debug("VSS 'putObject' error for '\(key)': \(error)", context: "VssBackupClient")
             throw error
         }
+    }
+
+    /// Uploads `key` only over the stored copy it has just read, so a copy another device on the same wallet stored in
+    /// the meantime is never replaced unseen. Each try reads the stored copy and, unless it is still at `seenVersion`
+    /// (the version this device last wrote or merged), hands it to `merge` to fold into local state first; then it stores
+    /// what `build` returns over that copy's version. A copy stored in between starts the next try. Returns the version
+    /// stored.
+    func putMerged(
+        key: String,
+        seenVersion: Int64,
+        merge: (Data) async throws -> Void,
+        build: () async throws -> Data
+    ) async throws -> Int64 {
+        try await awaitSetup()
+        for attempt in 1 ... Self.mergeAttempts {
+            let stored = try await vssGet(key: key)
+            if let stored, stored.version != seenVersion {
+                try await merge(stored.value)
+            }
+            let item = try await ConditionalKeyValue(key: key, value: build(), expectedVersion: stored?.version ?? 0)
+            do {
+                let version = try await vssPutConditional(items: [item]).first?.version ?? item.expectedVersion + 1
+                Logger.debug("VSS 'putMerged' success for '\(key)' at version: \(version)", context: "VssBackupClient")
+                return version
+            } catch ConditionalWriteError.Conflict {
+                Logger.debug("Retrying VSS 'putMerged' for '\(key)' after a concurrent write (\(attempt))", context: "VssBackupClient")
+            }
+        }
+        throw VssMergeConflict(key: key)
     }
 
     func getObject(key: String) async throws -> VssItem? {
