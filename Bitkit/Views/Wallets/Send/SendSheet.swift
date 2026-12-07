@@ -719,9 +719,14 @@ struct SendSheet: View {
             // (Validation already happened in AppViewModel if channels were already usable)
             guard app.hasSendPaymentTarget else { return }
 
-            let isLightningPayment = app.scannedLightningInvoice != nil
-                || app.lnurlPayData != nil
-                || app.selectedWalletToPayFrom == .lightning
+            // A unified invoice switched to Savings pays on-chain: a channel coming up must not revalidate its Lightning
+            // target, which could replace the open Savings review with Amount.
+            let isLightningPayment = Self.isLightningPayment(
+                hasLightningInvoice: app.scannedLightningInvoice != nil,
+                hasLnurlPay: app.lnurlPayData != nil,
+                hasOnchainInvoice: app.scannedOnchainInvoice != nil,
+                paysFromSpending: app.selectedWalletToPayFrom == .lightning
+            )
 
             if isLightningPayment, hasUsable, wallet.nodeLifecycleState == .running, !flow.hasValidatedAfterSync,
                !hasSubmittedPayment
