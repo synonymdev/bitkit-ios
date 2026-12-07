@@ -138,8 +138,12 @@ enum BackupMerge {
         "\(metadata.walletId):\(metadata.paymentId)"
     }
 
+    /// Only main-wallet receive rows share a key by address: the device holding a hardware wallet's activities sends a
+    /// row for each of them, so joining two hardware rows would only put one payment's tags on another.
     private static func receiveAddressKey(_ metadata: BitkitCore.PreActivityMetadata) -> String? {
-        guard metadata.isReceive, let address = metadata.address, !address.isEmpty else { return nil }
+        guard metadata.walletId == WalletScope.default, metadata.isReceive, let address = metadata.address,
+              !address.isEmpty
+        else { return nil }
         return "\(metadata.walletId):\(address)"
     }
 

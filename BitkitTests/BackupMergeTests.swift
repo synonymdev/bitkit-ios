@@ -45,6 +45,15 @@ final class BackupMergeTests: XCTestCase {
         XCTAssertEqual(merged, [metadata(paymentId: "hw-1", tags: ["a", "b"], address: "bcrt1qreused")])
     }
 
+    func testTagMetadataKeepsHardwareRowsForOneReceiveAddressApart() {
+        let first = metadata(paymentId: "hw-1", tags: ["a"], address: "bcrt1qreused", walletId: "hw")
+        let second = metadata(paymentId: "hw-2", tags: ["b"], address: "bcrt1qreused", walletId: "hw")
+
+        let merged = BackupMerge.mergedTagMetadata(stored: [second], local: [first])
+
+        XCTAssertEqual(merged, [second])
+    }
+
     func testTagMetadataDoesNotAddBackARowThisDeviceAlreadyMovedOntoItsActivity() {
         let used = metadata(paymentId: "bcrt1qpaid", tags: ["rent"], address: "bcrt1qpaid")
 
