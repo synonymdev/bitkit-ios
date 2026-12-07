@@ -1449,6 +1449,17 @@ class WalletViewModel: ObservableObject {
     }
 
     func updateBalanceState() async {
+        if nodeLifecycleState != .running {
+            // The cache refresh waits on the LDK queue, which a node start holds: Spark's part of the limit is
+            // published first, so Amount does not cap a Spark payment at a stale Spending limit meanwhile
+            let spark = SparkManager.shared
+            maxSendLightningSats = Self.maxSendLightningWithoutNode(
+                channelSats: &maxSendChannelSats,
+                currentSats: maxSendLightningSats,
+                sparkSendableSats: spark.sendableSats,
+                isExiting: spark.isExiting
+            )
+        }
         // Ensure we have fresh data from LDK before computing balance
         await lightningService.refreshCache()
 
