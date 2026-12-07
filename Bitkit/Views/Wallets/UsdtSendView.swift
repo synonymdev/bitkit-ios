@@ -462,6 +462,12 @@ struct UsdtSendView: View {
             PaymentReviewIllustration(swipeProgress: 0, imageSize: 329)
                 .padding(.top, 16).frame(height: 256)
             Spacer(minLength: 0)
+            if fundingSources.count > 1 {
+                SendSectionView(t("usdt__pay_from"), dividerSpacing: 15, labelKerning: 1, labelLineHeight: 18) {
+                    fundingSourceButton
+                }
+                .padding(.bottom, 16)
+            }
             if let error {
                 BodySText(error, textColor: .brandAccent).accessibilityIdentifier("UsdtError").padding(.bottom, 16)
                 CustomButton(title: t("common__try_again"), variant: .secondary, isDisabled: busy) {
@@ -1237,7 +1243,8 @@ struct UsdtSendView: View {
     /// Switches the source the payment is paid from, dropping its quotes; a review is quoted again from the new source.
     private func selectFundingSource(_ source: SendFundingSource) {
         guard source != fundingSource, !busy, !submitted else { return }
-        let wasReviewing = hasReview
+        // A fixed amount waits on its quote, so it is quoted again from the new source as a review is.
+        let wasReviewing = hasReview || (editingAmount && isAmountFixed)
         fundingSource = source
         quote = nil
         spendingQuote = nil

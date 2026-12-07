@@ -105,8 +105,9 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertTrue(quote.matches(recipient: Self.recipient, usdtAmount: nil, destination: .arbitrum, now: Date(timeIntervalSince1970: 0)))
     }
 
-    func testReadsFractionalSecondExpiries() {
-        XCTAssertEqual(SparkCrossChain.expiry("2027-01-15T08:00:00.250Z")?.timeIntervalSince1970, 1_799_913_600.25)
+    func testReadsFractionalSecondExpiries() throws {
+        let expiry = try XCTUnwrap(SparkCrossChain.expiry("2027-01-15T08:00:00.250Z"))
+        XCTAssertEqual(expiry.timeIntervalSince1970, 1_800_000_000.25, accuracy: 0.001)
         XCTAssertNil(SparkCrossChain.expiry("soon"))
     }
 

@@ -547,9 +547,7 @@ final class SparkManager: ChannelFreeLightningRail {
         config.leafOptimizationConfig.autoEnabled = !isExiting
         // Registers Flashnet Orchestra as a cross-chain provider, so Spending can pay USDT addresses. Orchestra runs on
         // mainnet only; its API key is fetched on first use and its order monitor idles while no order is open.
-        if network == .mainnet {
-            config.crossChainConfig = CrossChainConfig()
-        }
+        config.crossChainConfig = network == .mainnet ? CrossChainConfig() : nil
         return config
     }
 
