@@ -214,8 +214,15 @@ class VssBackupClient {
         do {
             return try await vssGet(key: key).map { (version: $0.version, value: $0.value) }
         } catch VssError.GetError {
-            Logger.warn("Replacing stored '\(key)' that this build cannot read", context: "VssBackupClient")
-            return try await vssListKeys(prefix: key).first { $0.key == key }.map { (version: $0.version, value: nil) }
+            // The version to replace is listed before a second read, so a copy another device writes meanwhile is
+            // either read and merged or makes the conditional write conflict, never replaced unread.
+            let listed = try await vssListKeys(prefix: key).first { $0.key == key }?.version
+            do {
+                return try await vssGet(key: key).map { (version: $0.version, value: $0.value) }
+            } catch VssError.GetError {
+                Logger.warn("Replacing stored '\(key)' that this build cannot read", context: "VssBackupClient")
+                return listed.map { (version: $0, value: nil) }
+            }
         }
     }
 
