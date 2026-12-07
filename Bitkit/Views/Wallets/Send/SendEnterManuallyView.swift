@@ -78,6 +78,12 @@ struct SendEnterManuallyView: View {
                 validateInput(app.manualEntryInput)
             }
         }
+        .onChange(of: wallet.maxSendLightningSats) {
+            // A rising Spending limit, such as Spark becoming ready during startup, can make the typed invoice payable
+            if !app.manualEntryInput.isEmpty {
+                validateInput(app.manualEntryInput)
+            }
+        }
         .onDisappear {
             app.invalidateManualEntryValidation()
         }
