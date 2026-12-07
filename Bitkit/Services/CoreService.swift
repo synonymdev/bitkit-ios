@@ -1926,10 +1926,35 @@ class ActivityService {
     /// Reads every pre-activity metadata row, writes the rows `merge` builds from them, and returns whether it wrote any,
     /// all in one core-queue step, so a tag added here meanwhile is never written over from an older read.
     func mergePreActivityMetadata(
-        _ merge: @escaping ([BitkitCore.PreActivityMetadata]) -> [BitkitCore.PreActivityMetadata]
+        _ merge: @escaping (
+            [BitkitCore.PreActivityMetadata],
+            (BitkitCore.PreActivityMetadata) -> Bool
+        ) -> [BitkitCore.PreActivityMetadata]
     ) async throws -> Bool {
         try await ServiceQueue.background(.core) {
-            let changed = try merge(BitkitCore.getAllPreActivityMetadata())
+            var receivedAddresses: Set<String>?
+            let isUsed = { (row: BitkitCore.PreActivityMetadata) -> Bool in
+                let ids = [row.paymentId, row.paymentHash].compactMap { $0 }
+                if ids.contains(where: { (try? getActivityById(walletId: row.walletId, activityId: $0)) != nil }) {
+                    return true
+                }
+                if let txId = row.txId, (try? BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId)) != nil {
+                    return true
+                }
+                guard row.isReceive, let address = row.address, !address.isEmpty else { return false }
+                if receivedAddresses == nil {
+                    let received = (try? getActivities(
+                        walletId: nil, filter: .onchain, txType: .received, tags: nil, search: nil,
+                        minDate: nil, maxDate: nil, limit: nil, sortDirection: nil
+                    )) ?? []
+                    receivedAddresses = Set(received.compactMap { activity -> String? in
+                        guard case let .onchain(onchain) = activity else { return nil }
+                        return "\(onchain.walletId):\(onchain.address)"
+                    })
+                }
+                return receivedAddresses?.contains("\(row.walletId):\(address)") ?? false
+            }
+            let changed = try merge(BitkitCore.getAllPreActivityMetadata(), isUsed)
             guard !changed.isEmpty else { return false }
             try BitkitCore.upsertPreActivityMetadata(preActivityMetadata: changed)
             self.metadataChangedSubject.send()

@@ -23,7 +23,7 @@ enum BackupMerge {
             try await activity.appendTags(toActivity: activityId, added, walletId: remote.walletId)
             changed = true
         }
-        let merged = try await activity.mergePreActivityMetadata { mergedTagMetadata(stored: rows, local: $0) }
+        let merged = try await activity.mergePreActivityMetadata { mergedTagMetadata(stored: rows, local: $0, isUsed: $1) }
         return changed || merged
     }
 
@@ -78,7 +78,8 @@ enum BackupMerge {
 
     static func mergedTagMetadata(
         stored: [BitkitCore.PreActivityMetadata],
-        local: [BitkitCore.PreActivityMetadata]
+        local: [BitkitCore.PreActivityMetadata],
+        isUsed: (BitkitCore.PreActivityMetadata) -> Bool = { _ in false }
     ) -> [BitkitCore.PreActivityMetadata] {
         let own = Dictionary(local.map { (metadataKey($0), $0) }, uniquingKeysWith: { first, _ in first })
         // Core keeps one receive row per address and replaces it on upsert, and both devices hand out the same next
@@ -87,7 +88,8 @@ enum BackupMerge {
                                       uniquingKeysWith: { first, _ in first })
         let rows = stored.compactMap { remote -> BitkitCore.PreActivityMetadata? in
             guard var entry = own[metadataKey(remote)] ?? receiveAddressKey(remote).flatMap({ ownByAddress[$0] })
-            else { return remote }
+            // Core deletes a row once its tags move onto the activity, so a used row is not added back.
+            else { return isUsed(remote) ? nil : remote }
             let added = remote.tags.filter { !entry.tags.contains($0) }
             guard !added.isEmpty else { return nil }
             entry.tags += added

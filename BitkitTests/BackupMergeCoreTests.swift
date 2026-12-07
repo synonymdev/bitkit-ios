@@ -44,7 +44,7 @@ final class BackupMergeCoreTests: XCTestCase {
         let activity = Bitkit.CoreService.shared.activity
         try await activity.upsertPreActivityMetadata([metadata(paymentId: "p1", tags: ["food"])])
 
-        let wrote = try await activity.mergePreActivityMetadata { local in
+        let wrote = try await activity.mergePreActivityMetadata { local, _ in
             local.map { row in
                 var merged = row
                 merged.tags += ["rent"]
@@ -71,6 +71,32 @@ final class BackupMergeCoreTests: XCTestCase {
         else { return XCTFail("missing activities") }
         XCTAssertEqual(kept.status, .succeeded)
         XCTAssertEqual(added.status, .pending)
+    }
+
+    func testMetadataMergeSeesWhichRowsAnActivityAlreadyUsed() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.insert(lightning(id: "ln1", message: "", status: .succeeded))
+        let rows = [metadata(paymentId: "ln1", tags: []), metadata(paymentId: "ln2", tags: [])]
+        var used: [String] = []
+
+        _ = try await activity.mergePreActivityMetadata { _, isUsed in
+            used = rows.filter(isUsed).map(\.paymentId)
+            return []
+        }
+
+        XCTAssertEqual(used, ["ln1"])
+    }
+
+    func testASeenCopyIsKnownUntilReset() async {
+        let client = VssBackupClient.shared
+        let copy = Data("tags:a".utf8)
+        client.markSeen(key: "TEST_SEEN", value: copy)
+
+        XCTAssertTrue(client.isSeen(key: "TEST_SEEN", value: copy))
+        XCTAssertFalse(client.isSeen(key: "TEST_SEEN", value: Data("tags:b".utf8)))
+        XCTAssertFalse(client.isSeen(key: "OTHER", value: copy))
+        await client.reset()
+        XCTAssertFalse(client.isSeen(key: "TEST_SEEN", value: copy))
     }
 
     private func metadata(paymentId: String, tags: [String]) -> PreActivityMetadata {

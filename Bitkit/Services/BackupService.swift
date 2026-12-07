@@ -636,7 +636,7 @@ class BackupService {
             true
         case MetadataBackupError.walletTemporarilyUnavailable,
              PaykitError.ConcurrentUpdate, PaykitError.SharedStateBusy, PaykitError.Transport,
-             VssError.ConnectionError, VssError.NetworkError, VssError.StoreError, VssError.PutError:
+             VssError.ConnectionError, VssError.NetworkError, VssError.StoreError, VssError.PutError, VssError.UnknownError:
             true
         default:
             false
@@ -1597,12 +1597,15 @@ class BackupService {
                       stored.version != mergedVersion(category) || stored.version == VssBackupClient.legacyVersion
                 else { continue }
                 guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
-                let changed = try await mergeStored(category: category, data: stored.value)
-                guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
-                if changed {
-                    markBackupRequired(category: category)
+                if !VssBackupClient.shared.isSeen(key: category.rawValue, value: stored.value) {
+                    let changed = try await mergeStored(category: category, data: stored.value)
+                    guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
+                    if changed {
+                        markBackupRequired(category: category)
+                    }
                 }
                 setMergedVersion(stored.version, category: category)
+                VssBackupClient.shared.markSeen(key: category.rawValue, value: stored.value)
                 Logger.info("Merged stored '\(category.rawValue)' at version \(stored.version)", context: "BackupService")
             } catch {
                 Logger.warn("Failed to merge stored '\(category.rawValue)': \(error)", context: "BackupService")
@@ -1746,6 +1749,7 @@ class BackupService {
                 try await restoreAction(dataBytes)
                 if let item, Self.mergedCategories.contains(category) {
                     setMergedVersion(item.version, category: category)
+                    vssBackupClient.markSeen(key: category.rawValue, value: item.value)
                 }
                 Logger.info("Restore success for: '\(category.rawValue)'", context: "BackupService")
             } else {

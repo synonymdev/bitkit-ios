@@ -45,6 +45,14 @@ final class BackupMergeTests: XCTestCase {
         XCTAssertEqual(merged, [metadata(paymentId: "hw-1", tags: ["a", "b"], address: "bcrt1qreused")])
     }
 
+    func testTagMetadataDoesNotAddBackARowThisDeviceAlreadyMovedOntoItsActivity() {
+        let used = metadata(paymentId: "bcrt1qpaid", tags: ["rent"], address: "bcrt1qpaid")
+
+        let merged = BackupMerge.mergedTagMetadata(stored: [used], local: [], isUsed: { $0 == used })
+
+        XCTAssertTrue(merged.isEmpty)
+    }
+
     func testMissingTagsKeepsOnlyEntriesWithATagNotHere() {
         let stored = [
             ActivityTags(walletId: "w", activityId: "a1", tags: ["food", "rent"]),
