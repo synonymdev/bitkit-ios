@@ -1942,23 +1942,25 @@ class ActivityService {
                     self.activitiesChangedSubject.send()
                 }
             }
-            let activityId = { (row: BitkitCore.PreActivityMetadata) -> String? in
-                if let id = [row.paymentId, row.paymentHash].compactMap({ $0 })
-                    .first(where: { (try? getActivityById(walletId: row.walletId, activityId: $0)) != nil })
+            // Lookup errors throw like a failed write, so the merge fails and runs again instead of re-adding the row.
+            let activityId = { (row: BitkitCore.PreActivityMetadata) throws -> String? in
+                if let id = try [row.paymentId, row.paymentHash].compactMap({ $0 })
+                    .first(where: { try getActivityById(walletId: row.walletId, activityId: $0) != nil })
                 {
                     return id
                 }
-                if let txId = row.txId, let onchain = try? BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId) {
+                if let txId = row.txId, let onchain = try BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId) {
                     return onchain.id
                 }
                 guard row.isReceive, let address = row.address, !address.isEmpty else { return nil }
                 if receivedIds == nil {
-                    let received = (try? getActivities(
+                    let received = try getActivities(
                         walletId: WalletScope.default, filter: .onchain, txType: .received, tags: nil, search: nil,
                         minDate: nil, maxDate: nil, limit: nil, sortDirection: nil
-                    )) ?? []
+                    )
+                    // Newest first, and the first kept, so a reused address maps to its latest payment that still exists.
                     receivedIds = Dictionary(received.compactMap { activity -> (String, String)? in
-                        guard case let .onchain(onchain) = activity else { return nil }
+                        guard case let .onchain(onchain) = activity, onchain.doesExist else { return nil }
                         return ("\(onchain.walletId):\(onchain.address)", onchain.id)
                     }, uniquingKeysWith: { first, _ in first })
                 }
@@ -1966,7 +1968,7 @@ class ActivityService {
             }
             // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
             let applyToActivity = { (row: BitkitCore.PreActivityMetadata) throws -> Bool in
-                guard row.walletId == WalletScope.default, let id = activityId(row) else { return false }
+                guard row.walletId == WalletScope.default, let id = try activityId(row) else { return false }
                 let own = try getTags(walletId: row.walletId, activityId: id)
                 let added = row.tags.filter { !own.contains($0) }
                 guard !added.isEmpty else { return true }
