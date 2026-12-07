@@ -1,4 +1,5 @@
 @testable import Bitkit
+import BitkitCore
 import BreezSdkSpark
 import LDKNode
 import XCTest
@@ -1347,6 +1348,21 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(Bitkit.LightningService.receiveRoute(amountMsats: 222_538, railTakes: false), Route.node)
         XCTAssertEqual(Bitkit.LightningService.receiveRoute(amountMsats: 222_538, railTakes: true), Route.refused)
         XCTAssertEqual(Bitkit.LightningService.receiveRoute(amountMsats: 222_000, railTakes: true), Route.rail(amountSats: 222))
+    }
+
+    func testAWithdrawalTheRailReceivesSkipsTheWaitForTheNode() {
+        func withdraw(min: UInt64, max: UInt64) -> LnurlWithdrawData {
+            LnurlWithdrawData(
+                uri: "lnurl", callback: "callback", k1: "k1", defaultDescription: "desc",
+                minWithdrawable: min, maxWithdrawable: max, tag: "withdraw"
+            )
+        }
+        let variable = withdraw(min: 1000, max: 50000)
+
+        XCTAssertTrue(AppViewModel.isWithdrawReceivedOnRail(variable, isRailReady: true))
+        XCTAssertTrue(AppViewModel.isWithdrawReceivedOnRail(withdraw(min: 222_000, max: 222_000), isRailReady: true))
+        XCTAssertFalse(AppViewModel.isWithdrawReceivedOnRail(withdraw(min: 222_538, max: 222_538), isRailReady: true))
+        XCTAssertFalse(AppViewModel.isWithdrawReceivedOnRail(variable, isRailReady: false))
     }
 
     func testAnAmountUnderASatIsNeverInvoicedAsAmountless() {

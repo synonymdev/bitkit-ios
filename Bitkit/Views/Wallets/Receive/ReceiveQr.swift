@@ -713,7 +713,7 @@ struct ReceiveQr: View {
     }
 
     func refreshBip21() async {
-        guard wallet.nodeLifecycleState == .running else { return }
+        guard wallet.nodeLifecycleState == .running || wallet.canReceiveWithSpark else { return }
         invoiceRefreshFailed = false
         do {
             if needsInvoiceRefresh, let paymentId = await wallet.paymentId(), !paymentId.isEmpty {

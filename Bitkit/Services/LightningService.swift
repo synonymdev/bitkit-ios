@@ -1444,7 +1444,8 @@ class LightningService: NodeLifecycleService {
     @MainActor
     private func shouldReceiveWithRail(_ rail: ChannelFreeLightningRail, amountSats: UInt64?, isPaykitEndpoint: Bool) -> Bool {
         guard rail.isReady else { return false }
-        let readyChannels = (channels ?? []).filter(\.isChannelReady)
+        // Before the node runs its channels can't take an invoice, so the rail takes it whenever it can.
+        let readyChannels = status?.isRunning == true ? (channels ?? []).filter(\.isChannelReady) : []
         let inboundSats: UInt64? = readyChannels.isEmpty ? nil : readyChannels.map(\.inboundCapacityMsat).reduce(0, +) / 1000
         return Self.receivesOnRail(amountSats: amountSats, readyInboundSats: inboundSats, isPaykitEndpoint: isPaykitEndpoint)
     }
