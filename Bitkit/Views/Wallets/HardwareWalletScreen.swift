@@ -103,19 +103,17 @@ struct HardwareWalletScreen: View {
     /// Reuses the generic device asset (no screen-specific crop is baked in), so the same image can
     /// be adapted elsewhere with SwiftUI.
     private func deviceIllustration(for vendor: HwWalletVendor) -> some View {
-        let placement = DeviceIllustrationPlacement(vendor: vendor)
-
-        return Image(vendor.deviceImageName)
+        Image(vendor.deviceImageName)
             .resizable()
             .aspectRatio(contentMode: .fill)
             .frame(width: 268, height: 268)
             .clipped()
-            .rotationEffect(placement.rotation)
-            .offset(placement.offset)
+            .rotationEffect(vendor.imageRotation)
             .frame(width: 256, height: 256)
             .clipped()
-            // Align the device's top with the balance header and bleed off the trailing edge.
-            .offset(x: placement.trailingOverhang, y: ScreenLayout.topPaddingWithoutSafeArea)
+            // Figma's 256pt box at x 236: align the device's top with the balance header and bleed
+            // 117pt off the trailing edge.
+            .offset(x: 117, y: ScreenLayout.topPaddingWithoutSafeArea)
     }
 
     private var transferButton: some View {
@@ -187,30 +185,6 @@ struct HardwareWalletScreen: View {
             try await hwWalletManager.removeWallet(walletId: wallet.id, keepBackupData: keepBackupData)
         } catch {
             app.toast(type: .error, title: t("common__error"), description: RemoveHwWalletDialog.errorDescription(for: error))
-        }
-    }
-}
-
-/// How each vendor's device asset is turned and placed so that it peeks in from the trailing edge of
-/// the wallet overview with its recognizable face on screen.
-private struct DeviceIllustrationPlacement {
-    let rotation: Angle
-    let offset: CGSize
-    /// How far the 256pt box extends past the screen's trailing edge.
-    let trailingOverhang: CGFloat
-
-    init(vendor: HwWalletVendor) {
-        switch vendor {
-        case .trezor:
-            // The angled Trezor render is Figma's Trezor illustration as is, in the 256pt box at x 236.
-            rotation = .zero
-            offset = .zero
-            trailingOverhang = 117
-        case .blockstream:
-            // Figma's Jade illustration lies at -45°, in the same 256pt box the frame places at x 236.
-            rotation = vendor.imageRotation
-            offset = .zero
-            trailingOverhang = 117
         }
     }
 }
