@@ -692,9 +692,11 @@ struct SendSheet: View {
             // External links can decode while this sheet is still open; only adopt our own scans.
             if isCurrentPresentation, let ownerID = app.sendStateOwnerID, ownerID == config.presentationID {
                 flow.ownedSendStateGeneration = app.sendStateGeneration
-                // A new target gets its own deferred validation and channel timeout, not the previous target's
+                // A new target gets its own deferred validation, channel timeout and QuickPay hold, not the previous
+                // target's
                 flow.hasValidatedAfterSync = false
                 flow.channelWaitExpired = false
+                flow.quickPayAwaitsValidation = false
             }
         }
         .task(id: config.preparation?.resolvedRoute) {
@@ -1200,6 +1202,8 @@ struct SendSheet: View {
                     if currentRoot == .quickpay {
                         // QuickPay pays as soon as its root shows, so it must leave the stack, not sit under Amount
                         replaceRootRoute(with: requestedAmount == nil ? .amount : .confirm)
+                        // Its hold went with it, and must not hold back a later QuickPay in this sheet
+                        flow.quickPayAwaitsValidation = false
                     } else if requestedAmount == nil {
                         // An amountless invoice already has Amount as its root, so it is not pushed a second time
                         flow.navigationPath = currentRoot == .amount ? [] : [.amount]
