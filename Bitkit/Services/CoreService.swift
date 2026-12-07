@@ -1137,7 +1137,7 @@ class ActivityService {
                 throw error
             }
 
-            Logger.info("Synced LDK payments - Added: \(addedCount) - Updated: \(updatedCount)", context: "CoreService")
+            Logger.info("Synced LDK payments - Added: \(addedCount) - Updated: \(updatedCount)", context: "ActivityService")
             self.activitiesChangedSubject.send()
         }
     }
@@ -1923,8 +1923,10 @@ class ActivityService {
         }
     }
 
-    /// Reads every pre-activity metadata row, writes the rows `merge` builds from them, and returns whether it wrote any,
-    /// all in one core-queue step, so a tag added here meanwhile is never written over from an older read.
+    /// Reads every pre-activity metadata row, writes the rows `merge` builds from them, and returns whether it changed a
+    /// row, all in one core-queue step, so a tag added here meanwhile is never written over from an older read.
+    /// `merge` gets `applyToActivity`, which puts a row's tags onto the activity that already holds its payment, as Core
+    /// does when the payment arrives, and returns whether there was one.
     func mergePreActivityMetadata(
         _ merge: @escaping (
             [BitkitCore.PreActivityMetadata],
@@ -1932,35 +1934,56 @@ class ActivityService {
         ) -> [BitkitCore.PreActivityMetadata]
     ) async throws -> Bool {
         try await ServiceQueue.background(.core) {
-            var receivedAddresses: Set<String>?
-            // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
-            let isUsed = { (row: BitkitCore.PreActivityMetadata) -> Bool in
-                guard row.walletId == WalletScope.default else { return false }
-                let ids = [row.paymentId, row.paymentHash].compactMap { $0 }
-                if ids.contains(where: { (try? getActivityById(walletId: row.walletId, activityId: $0)) != nil }) {
-                    return true
+            var receivedIds: [String: String]?
+            var applied = false
+            let activityId = { (row: BitkitCore.PreActivityMetadata) -> String? in
+                if let id = [row.paymentId, row.paymentHash].compactMap({ $0 })
+                    .first(where: { (try? getActivityById(walletId: row.walletId, activityId: $0)) != nil })
+                {
+                    return id
                 }
-                if let txId = row.txId, (try? BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId)) != nil {
-                    return true
+                if let txId = row.txId, let onchain = try? BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId) {
+                    return onchain.id
                 }
-                guard row.isReceive, let address = row.address, !address.isEmpty else { return false }
-                if receivedAddresses == nil {
+                guard row.isReceive, let address = row.address, !address.isEmpty else { return nil }
+                if receivedIds == nil {
                     let received = (try? getActivities(
-                        walletId: nil, filter: .onchain, txType: .received, tags: nil, search: nil,
+                        walletId: WalletScope.default, filter: .onchain, txType: .received, tags: nil, search: nil,
                         minDate: nil, maxDate: nil, limit: nil, sortDirection: nil
                     )) ?? []
-                    receivedAddresses = Set(received.compactMap { activity -> String? in
+                    receivedIds = Dictionary(received.compactMap { activity -> (String, String)? in
                         guard case let .onchain(onchain) = activity else { return nil }
-                        return "\(onchain.walletId):\(onchain.address)"
-                    })
+                        return ("\(onchain.walletId):\(onchain.address)", onchain.id)
+                    }, uniquingKeysWith: { first, _ in first })
                 }
-                return receivedAddresses?.contains("\(row.walletId):\(address)") ?? false
+                return receivedIds?["\(row.walletId):\(address)"]
             }
-            let changed = try merge(BitkitCore.getAllPreActivityMetadata(), isUsed)
-            guard !changed.isEmpty else { return false }
-            try BitkitCore.upsertPreActivityMetadata(preActivityMetadata: changed)
-            self.metadataChangedSubject.send()
-            return true
+            // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
+            let applyToActivity = { (row: BitkitCore.PreActivityMetadata) -> Bool in
+                guard row.walletId == WalletScope.default, let id = activityId(row) else { return false }
+                do {
+                    let own = try getTags(walletId: row.walletId, activityId: id)
+                    let added = row.tags.filter { !own.contains($0) }
+                    guard !added.isEmpty else { return true }
+                    try addTags(walletId: row.walletId, activityId: id, tags: added)
+                } catch {
+                    // Keeping the row lets the next merge try again instead of losing its tags.
+                    Logger.warn("Failed to put stored tags onto activity '\(id)': \(error)", context: "ActivityService")
+                    return false
+                }
+                applied = true
+                return true
+            }
+            let changed = try merge(BitkitCore.getAllPreActivityMetadata(), applyToActivity)
+            if !changed.isEmpty {
+                try BitkitCore.upsertPreActivityMetadata(preActivityMetadata: changed)
+                self.metadataChangedSubject.send()
+            }
+            if applied {
+                self.activitiesChangedSubject.send()
+            }
+            // Main-wallet tags put onto an activity travel in the activity backup, so only changed rows count here.
+            return !changed.isEmpty
         }
     }
 
@@ -2030,7 +2053,7 @@ class ActivityService {
             var activityId = 0
 
             for (periodName, baseTimestamp, activities) in testDataSets {
-                Logger.info("Generating \(periodName) test data with \(activities.count) activities", context: "CoreService")
+                Logger.info("Generating \(periodName) test data with \(activities.count) activities", context: "ActivityService")
 
                 for template in activities {
                     let timestamp = baseTimestamp + UInt64.random(in: 0 ... 3600) // Add some randomness within the day
@@ -2096,7 +2119,7 @@ class ActivityService {
                 }
             }
 
-            Logger.info("Generated \(activityId) test activities across all time periods", context: "CoreService")
+            Logger.info("Generated \(activityId) test activities across all time periods", context: "ActivityService")
             self.activitiesChangedSubject.send()
         }
     }
@@ -2860,9 +2883,9 @@ class CoreService {
         } completion: { result in
             switch result {
             case let .success(value):
-                Logger.info("bitkit-core database init: \(value)", context: "CoreService")
+                Logger.info("bitkit-core database init: \(value)", context: "ActivityService")
             case let .failure(error):
-                Logger.error("bitkit-core database init failed: \(error)", context: "CoreService")
+                Logger.error("bitkit-core database init failed: \(error)", context: "ActivityService")
             }
         }
 
@@ -2871,9 +2894,9 @@ class CoreService {
         } completion: { result in
             switch result {
             case .success():
-                Logger.info("Blocktank URL updated to \(Env.blocktankClientServer)", context: "CoreService")
+                Logger.info("Blocktank URL updated to \(Env.blocktankClientServer)", context: "ActivityService")
             case let .failure(error):
-                Logger.error("Failed to update Blocktank URL: \(error)", context: "CoreService")
+                Logger.error("Failed to update Blocktank URL: \(error)", context: "ActivityService")
             }
         }
     }

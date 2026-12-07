@@ -48,7 +48,19 @@ final class BackupMergeTests: XCTestCase {
     func testTagMetadataDoesNotAddBackARowThisDeviceAlreadyMovedOntoItsActivity() {
         let used = metadata(paymentId: "bcrt1qpaid", tags: ["rent"], address: "bcrt1qpaid")
 
-        let merged = BackupMerge.mergedTagMetadata(stored: [used], local: [], isUsed: { $0 == used })
+        let merged = BackupMerge.mergedTagMetadata(stored: [used], local: [], applyToActivity: { $0 == used })
+
+        XCTAssertTrue(merged.isEmpty)
+    }
+
+    func testTagMetadataPutsARowWhosePaymentArrivedOntoItEvenWhenALocalRowHoldsItsAddress() {
+        let paid = metadata(paymentId: "their-invoice", tags: ["rent"], address: "bcrt1qsame")
+
+        let merged = BackupMerge.mergedTagMetadata(
+            stored: [paid],
+            local: [metadata(paymentId: "my-invoice", tags: [], address: "bcrt1qsame")],
+            applyToActivity: { $0 == paid }
+        )
 
         XCTAssertTrue(merged.isEmpty)
     }
@@ -82,9 +94,14 @@ final class BackupMergeTests: XCTestCase {
         XCTAssertFalse(ActivityService.takesStoredNote(hash, over: ""))
     }
 
-    private func metadata(paymentId: String, tags: [String], address: String? = nil) -> PreActivityMetadata {
+    private func metadata(
+        paymentId: String,
+        tags: [String],
+        address: String? = nil,
+        walletId: String = WalletScope.default
+    ) -> PreActivityMetadata {
         PreActivityMetadata(
-            walletId: WalletScope.default,
+            walletId: walletId,
             paymentId: paymentId,
             tags: tags,
             paymentHash: nil,

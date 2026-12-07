@@ -73,18 +73,38 @@ final class BackupMergeCoreTests: XCTestCase {
         XCTAssertEqual(added.status, .pending)
     }
 
-    func testMetadataMergeSeesWhichRowsAnActivityAlreadyUsed() async throws {
+    func testMetadataMergePutsARowWhoseActivityIsHereOntoIt() async throws {
         let activity = Bitkit.CoreService.shared.activity
         try await activity.insert(lightning(id: "ln1", message: "", status: .succeeded))
-        let rows = [metadata(paymentId: "ln1", tags: []), metadata(paymentId: "ln2", tags: [])]
+        let rows = [metadata(paymentId: "ln1", tags: ["rent"]), metadata(paymentId: "ln2", tags: [])]
         var used: [String] = []
 
-        _ = try await activity.mergePreActivityMetadata { _, isUsed in
-            used = rows.filter(isUsed).map(\.paymentId)
+        let changed = try await activity.mergePreActivityMetadata { _, applyToActivity in
+            used = rows.filter(applyToActivity).map(\.paymentId)
+            return []
+        }
+
+        XCTAssertFalse(changed)
+        XCTAssertEqual(used, ["ln1"])
+        let tags = try await activity.tags(forActivity: "ln1", walletId: WalletScope.default)
+        XCTAssertEqual(tags, ["rent"])
+    }
+
+    func testMetadataMergeUsesARowWhoseTagsTheActivityHasWithoutAddingThemAgain() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.insert(lightning(id: "ln1", message: "", status: .succeeded))
+        try await activity.appendTags(toActivity: "ln1", ["rent"], walletId: WalletScope.default)
+        let rows = [metadata(paymentId: "ln1", tags: ["rent"])]
+        var used: [String] = []
+
+        _ = try await activity.mergePreActivityMetadata { _, applyToActivity in
+            used = rows.filter(applyToActivity).map(\.paymentId)
             return []
         }
 
         XCTAssertEqual(used, ["ln1"])
+        let tags = try await activity.tags(forActivity: "ln1", walletId: WalletScope.default)
+        XCTAssertEqual(tags, ["rent"])
     }
 
     func testASeenCopyIsKnownUntilReset() async {
