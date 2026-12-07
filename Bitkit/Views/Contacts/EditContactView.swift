@@ -138,9 +138,6 @@ struct EditContactView: View {
                 title: t("contacts__delete_success"),
                 accessibilityIdentifier: "ContactDeletedToast"
             )
-            if !contactsManager.contacts.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) }) {
-                navigation.returnToContactsAfterRemoving(publicKey: publicKey)
-            }
         } catch let PubkyServiceError.activeSubscription(endsAt) {
             let description = endsAt.map {
                 t("subscriptions__expires_date", variables: ["date": $0.formatted(date: .long, time: .omitted)])
@@ -149,6 +146,10 @@ struct EditContactView: View {
         } catch {
             Logger.error("Failed to delete contact: \(error)", context: "EditContactView")
             app.toast(type: .error, title: t("contacts__delete_error"))
+        }
+        // A refresh during a failed delete can also have dropped the contact; its screens wait for the delete, so leave here.
+        if !contactsManager.contacts.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) }) {
+            navigation.returnToContactsAfterRemoving(publicKey: publicKey)
         }
     }
 

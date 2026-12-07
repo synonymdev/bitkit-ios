@@ -279,6 +279,7 @@ class ContactsManager: ObservableObject {
         contactRefresh?.task.cancel()
         contactRefresh = nil
         loadGeneration += 1
+        endRemovalSession()
         forgetResolvedProfiles(owner: nil)
         contacts = []
         isLoading = false
@@ -677,6 +678,9 @@ class ContactsManager: ObservableObject {
     private func useResolvedProfiles(of ownerPublicKey: String) {
         let owner = PubkyPublicKeyFormat.normalized(ownerPublicKey) ?? ownerPublicKey
         guard owner != resolvedProfilesOwner else { return }
+        if resolvedProfilesOwner != nil {
+            endRemovalSession()
+        }
         forgetResolvedProfiles(owner: owner)
     }
 
@@ -967,10 +971,34 @@ class ContactsManager: ObservableObject {
 
     // MARK: - Delete Contact
 
+    /// The running deletes of each contact in this session. Its screens wait for the delete to finish instead of closing
+    /// when a contacts refresh no longer lists it, so the delete's progress and toast stay together.
+    private var runningRemovals: [String: Set<UUID>] = [:]
+    /// Moves on a sign-out or a switch to another identity, never on the session's first load.
+    private var removalSession = 0
+
+    func isRemoving(publicKey: String) -> Bool {
+        runningRemovals.keys.contains { PubkyPublicKeyFormat.matches($0, publicKey) }
+    }
+
+    private func endRemovalSession() {
+        removalSession += 1
+        runningRemovals = [:]
+    }
+
     /// Also stops the profile lookups of the contact, the running refresh's and any a screen started.
     func removeContact(publicKey: String) async throws {
         let prefixedKey = ensurePubkyPrefix(publicKey)
-        let profilesGeneration = resolvedProfilesGeneration
+        let removalKey = PubkyPublicKeyFormat.normalized(publicKey) ?? prefixedKey
+        let session = removalSession
+        let removal = UUID()
+        runningRemovals[removalKey, default: []].insert(removal)
+        defer {
+            runningRemovals[removalKey]?.remove(removal)
+            if runningRemovals[removalKey]?.isEmpty == true {
+                runningRemovals[removalKey] = nil
+            }
+        }
         let removeContactRecord = removeContactRecord
 
         try await Task.detached {
@@ -980,7 +1008,7 @@ class ContactsManager: ObservableObject {
         // The contact leaves the list, and its screens close, only once its private endpoints are gone too, so the delete's
         // progress and toast cover all of it.
         await forgetRemovedContacts([prefixedKey])
-        guard profilesGeneration == resolvedProfilesGeneration else {
+        guard session == removalSession else {
             Logger.info("Kept the contacts a reset loaded during a contact removal", context: "ContactsManager")
             return
         }

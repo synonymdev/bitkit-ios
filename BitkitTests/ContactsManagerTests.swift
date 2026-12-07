@@ -2272,7 +2272,10 @@ final class ContactsManagerTests: XCTestCase {
         let removedKey = "pubky" + String(repeating: "r", count: 52)
         let box = ListedDuringCleanup()
         let manager = ContactsManager(removeContactRecord: { _ in }, forgetRemovedContacts: { _ in
-            await MainActor.run { box.keys = box.manager?.contacts.map(\.publicKey) }
+            await MainActor.run {
+                box.keys = box.manager?.contacts.map(\.publicKey)
+                box.removing = box.manager?.isRemoving(publicKey: removedKey)
+            }
         })
         box.manager = manager
         manager.contacts = [makeContact(publicKey: removedKey)]
@@ -2280,7 +2283,9 @@ final class ContactsManagerTests: XCTestCase {
         try await manager.removeContact(publicKey: removedKey)
 
         XCTAssertEqual(box.keys, [removedKey], "The contact is still listed while its endpoints are removed")
+        XCTAssertEqual(box.removing, true, "Its screens know the delete is running")
         XCTAssertTrue(manager.contacts.isEmpty)
+        XCTAssertFalse(manager.isRemoving(publicKey: removedKey))
     }
 
     /// A sign-out or identity switch while a removed contact's endpoints were being removed let the removal drop the same
@@ -2292,6 +2297,7 @@ final class ContactsManagerTests: XCTestCase {
         let manager = ContactsManager(removeContactRecord: { _ in }, forgetRemovedContacts: { _ in
             await MainActor.run {
                 box.manager?.reset()
+                box.removing = box.manager?.isRemoving(publicKey: removedKey)
                 box.manager?.contacts = [box.nextSessionContact].compactMap { $0 }
             }
         })
@@ -2301,6 +2307,62 @@ final class ContactsManagerTests: XCTestCase {
 
         try await manager.removeContact(publicKey: removedKey)
 
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [removedKey])
+        XCTAssertEqual(box.removing, false, "The reset ends the old session's running delete at once")
+        XCTAssertFalse(manager.isRemoving(publicKey: removedKey))
+    }
+
+    /// The session's first contacts load counted as a session change, so a delete started before it kept the contact and
+    /// stopped holding its screens open.
+    func testFirstContactsLoadDuringARemovalKeepsItRunning() async throws {
+        snapshotAppDefaults("pubkyContactProfileOverrides")
+        let removedKey = "pubky" + String(repeating: "r", count: 52)
+        let box = ListedDuringCleanup()
+        let stillListed = unprofiledRecord(key: removedKey, label: "Removed")
+        let manager = ContactsManager(removeContactRecord: { _ in }, forgetRemovedContacts: { _ in
+            let manager = await MainActor.run { box.manager }
+            try? await manager?.loadContacts(for: "owner", fetchContactRecords: { [stillListed] }, fetchRemoteProfile: { _ in nil })
+            await MainActor.run { box.removing = box.manager?.isRemoving(publicKey: removedKey) }
+        }, pruneUnsavedContactState: { _, _ in })
+        box.manager = manager
+        manager.contacts = [makeContact(publicKey: removedKey)]
+
+        try await manager.removeContact(publicKey: removedKey)
+
+        XCTAssertEqual(box.removing, true, "The delete still holds its screens after the first load")
+        XCTAssertFalse(manager.contacts.contains { $0.publicKey == removedKey })
+        XCTAssertFalse(manager.isRemoving(publicKey: removedKey))
+    }
+
+    /// Switching to another identity during a removal must end it and keep the new identity's contact with the same key.
+    func testIdentitySwitchDuringARemovalKeepsTheNewIdentitysContact() async throws {
+        snapshotAppDefaults("pubkyContactProfileOverrides")
+        let removedKey = "pubky" + String(repeating: "r", count: 52)
+        let sameKey = unprofiledRecord(key: removedKey, label: "Also saved by the other identity")
+        let box = ListedDuringCleanup()
+        let manager = ContactsManager(removeContactRecord: { _ in }, forgetRemovedContacts: { _ in
+            let manager = await MainActor.run { box.manager }
+            try? await manager?.loadContacts(for: "other owner", fetchContactRecords: { [sameKey] }, fetchRemoteProfile: { _ in nil })
+            await MainActor.run { box.removing = box.manager?.isRemoving(publicKey: removedKey) }
+        }, pruneUnsavedContactState: { _, _ in })
+        box.manager = manager
+        let firstOwnersRecord = unprofiledRecord(key: removedKey, label: "Removed")
+        try await manager.loadContacts(for: "owner", fetchContactRecords: { [firstOwnersRecord] }, fetchRemoteProfile: { _ in nil })
+
+        try await manager.removeContact(publicKey: removedKey)
+
+        XCTAssertEqual(box.removing, false, "The switch ends the old identity's running delete")
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [removedKey])
+    }
+
+    func testFailedContactRemovalEndsItsRunningMark() async {
+        let removedKey = "pubky" + String(repeating: "r", count: 52)
+        let manager = ContactsManager(removeContactRecord: { _ in throw CancellationError() }, forgetRemovedContacts: { _ in })
+        manager.contacts = [makeContact(publicKey: removedKey)]
+
+        try? await manager.removeContact(publicKey: removedKey)
+
+        XCTAssertFalse(manager.isRemoving(publicKey: removedKey))
         XCTAssertEqual(manager.contacts.map(\.publicKey), [removedKey])
     }
 
@@ -2863,4 +2925,5 @@ private final class ListedDuringCleanup {
     weak var manager: ContactsManager?
     var keys: [String]?
     var nextSessionContact: Bitkit.PubkyContact?
+    var removing: Bool?
 }
