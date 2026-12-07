@@ -54,15 +54,15 @@ struct HardwareWalletsSettingsScreen: View {
 
     private var emptyState: some View {
         VStack(spacing: 0) {
-            // Figma's empty state: the angled Trezor in a full-width 343 x 311 box, its base cropped, 64 above the text.
+            // Figma's empty state box: full width by 311 (343 x 311), 64 above the text, with the whole
+            // angled Trezor fitted inside.
             Color.clear
                 .aspectRatio(343 / 311, contentMode: .fit)
-                .overlay(alignment: .top) {
+                .overlay {
                     Image("trezor-angled")
                         .resizable()
-                        .scaledToFill()
+                        .scaledToFit()
                 }
-                .clipped()
                 .padding(.horizontal, 16)
                 .frame(maxHeight: .infinity, alignment: .bottom)
                 .layoutPriority(-1)
