@@ -107,6 +107,12 @@ final class BackupMergeCoreTests: XCTestCase {
         XCTAssertEqual(tags, ["rent"])
     }
 
+    func testAStoredVersionIsNewUnlessThisDeviceSawItOrItIsVersionOne() {
+        XCTAssertFalse(VssBackupClient.isNewVersion(5, seen: 5))
+        XCTAssertTrue(VssBackupClient.isNewVersion(6, seen: 5))
+        XCTAssertTrue(VssBackupClient.isNewVersion(1, seen: 1))
+    }
+
     func testASeenCopyIsKnownUntilReset() async {
         let client = VssBackupClient.shared
         let copy = Data("tags:a".utf8)
