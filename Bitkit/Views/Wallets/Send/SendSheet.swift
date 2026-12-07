@@ -752,8 +752,9 @@ struct SendSheet: View {
                 paysFromSpending: app.selectedWalletToPayFrom == .lightning
             )
 
+            // A target the payer went Back from is no longer being reviewed, so it can neither open nor close anything.
             if isLightningPayment, hasUsable, wallet.nodeLifecycleState == .running, !flow.hasValidatedAfterSync,
-               !hasSubmittedPayment
+               !hasSubmittedPayment, !Self.isRecipientStep(flow.navigationPath.last ?? currentRoot)
             {
                 validatePaymentAfterSync()
             }
