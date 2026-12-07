@@ -267,6 +267,12 @@ struct SparkCrossChainRecord: Equatable {
         return SparkCrossChain.usdtAtomic(estimatedAmount, decimals: assetDecimals).map { ($0, true) }
     }
 
+    /// The delivery transaction on the chain's explorer, for the chains the app links to one.
+    var explorerURL: URL? {
+        guard let txHash, destination == .arbitrum else { return nil }
+        return URL(string: "https://arbiscan.io/tx/" + txHash)
+    }
+
     var destination: UsdtDestination? {
         guard let chainId else { return nil }
         let destinations: [UsdtDestination] = [.arbitrum, .ethereum, .polygon, .base, .bsc]

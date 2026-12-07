@@ -20,6 +20,8 @@ struct ActivityItemView: View {
     @State private var isCpfpChild: Bool = false
     /// Spark sent this transaction, so LDK holds no input of it to boost.
     @State private var isSparkWithdrawal = false
+    /// The USDT delivery of a Spending payment to a USDT address.
+    @State private var crossChain: SparkCrossChainRecord?
 
     private var isPaykitUIActive: Bool {
         PaykitFeatureFlags.isUIAvailable && isPaykitUIEnabled
@@ -227,6 +229,9 @@ struct ActivityItemView: View {
                     statusSection
                     timestampSection
                     feeSection
+                    if let crossChain {
+                        ActivityCrossChainSection(record: crossChain, accentColor: accentColor)
+                    }
                     contactTagsSection
                     note
                     buttons
@@ -266,6 +271,10 @@ struct ActivityItemView: View {
                !activity.boostTxIds.isEmpty
             {
                 await loadBoostTxDoesExist()
+            }
+            // TODO(bitkit-core cross_chain): read `activity.crossChain` once the bitkit-core pin has it.
+            if case let .lightning(activity) = viewModel.activity, activity.txType == .sent, activity.invoice.hasPrefix("ethereum:") {
+                crossChain = await SparkManager.shared.crossChainRecord(paymentId: activity.id)
             }
             // Load channel if this is a transfer
             if isTransfer, let channelId = transferChannelId {
