@@ -22,6 +22,7 @@ struct ContactDetailView: View {
     @State private var showAddTagSheet = false
     @State private var hasResolvedContactFromContacts = false
     @State private var showDeleteConfirmation = false
+    @State private var isDeleting = false
     @State private var isPayLoading = false
     @State private var payTask: Task<Void, Never>?
 
@@ -41,6 +42,8 @@ struct ContactDetailView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.customBlack)
         .navigationBarHidden(true)
+        .disabled(isDeleting)
+        .allowSwipeBack(!isDeleting)
         .task {
             if let cached = contactsManager.contacts.first(where: { $0.publicKey == publicKey }) {
                 profile = cached.profile
@@ -151,7 +154,8 @@ struct ContactDetailView: View {
 
             GradientCircleButton(
                 icon: showsDeleteAction ? "trash-regular" : "pencil-regular",
-                accessibilityLabel: t(showsDeleteAction ? "common__delete" : "common__edit")
+                accessibilityLabel: t(showsDeleteAction ? "common__delete" : "common__edit"),
+                isLoading: isDeleting
             ) {
                 if showsDeleteAction {
                     showDeleteConfirmation = true
@@ -168,7 +172,7 @@ struct ContactDetailView: View {
     }
 
     private func onPayTapped() async {
-        guard !isPayLoading else { return }
+        guard !isPayLoading, !isDeleting else { return }
         isPayLoading = true
         defer { isPayLoading = false }
 
@@ -259,6 +263,10 @@ struct ContactDetailView: View {
     }
 
     private func deleteContact() async {
+        guard !isDeleting else { return }
+        payTask?.cancel()
+        isDeleting = true
+        defer { isDeleting = false }
         do {
             try await contactsManager.removeContact(publicKey: publicKey)
             app.toast(
