@@ -1446,7 +1446,7 @@ extension AppViewModel {
     }
 
     private func handleLnurlWithdraw(_ data: LnurlWithdrawData) {
-        let isRailReady = SparkManager.shared.isReceiving
+        let isRailReady = lightningService.channelFreeRail?.isReady == true && !SparkManager.shared.isExiting
         guard lightningService.status?.isRunning == true || Self.isWithdrawReceivedOnRail(data, isRailReady: isRailReady) else {
             toast(type: .error, title: "Lightning not running", description: "Please try again later.")
             return

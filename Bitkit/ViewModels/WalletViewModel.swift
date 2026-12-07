@@ -1522,9 +1522,10 @@ class WalletViewModel: ObservableObject {
         hasUsableChannels || SparkManager.shared.isReady
     }
 
-    /// Whether Spark can make an invoice now, which it does without the node.
+    /// Whether Spark can make an invoice now, which it does without the node: connected, attached as the rail and not
+    /// exiting.
     var canReceiveWithSpark: Bool {
-        SparkManager.shared.isReceiving
+        SparkManager.shared.isReceiving && LightningService.shared.channelFreeRail != nil
     }
 
     var canCreateReceiveLightningInvoice: Bool {
@@ -1545,9 +1546,13 @@ class WalletViewModel: ObservableObject {
         let addressType = LDKNode.AddressType.fromStorage(UserDefaults.standard.string(forKey: "selectedAddressType"))
         let address = onchainAddress
         // The reservation check resolves addresses through the node, so while it starts an unused cached address is
-        // kept, as Spark's invoice needs no node; the refresh once the node runs checks it again.
-        if nodeLifecycleState != .running, !address.isEmpty, try await !coreService.utility.isAddressUsed(address: address) {
-            return address
+        // kept, as Spark's invoice needs no node; the refresh once the node runs checks it again. A new address comes
+        // from the node, so it is waited for.
+        if nodeLifecycleState != .running {
+            if !address.isEmpty, try await !coreService.utility.isAddressUsed(address: address) {
+                return address
+            }
+            _ = await waitForNodeToRun()
         }
         let isUnavailable = await PrivatePaykitAddressReservationStore.shared.isUnavailableForReusableReceive(address: address)
         if address.isEmpty || isUnavailable {

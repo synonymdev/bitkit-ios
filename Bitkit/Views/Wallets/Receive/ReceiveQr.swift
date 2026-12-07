@@ -374,6 +374,14 @@ struct ReceiveQr: View {
                 }
             }
         }
+        .onChange(of: wallet.canReceiveWithSpark) { _, canReceive in
+            // Or before Spark connected, which makes the invoice without the node
+            if canReceive, wallet.nodeLifecycleState != .running {
+                Task {
+                    await refreshBip21()
+                }
+            }
+        }
         .onChange(of: wallet.bolt11) { _, bolt11 in
             // Without a Lightning invoice the Auto and Spending tabs hide, so their selection goes to Savings.
             if bolt11.isEmpty && !wallet.canCreateReceiveLightningInvoice && (selectedTab == .unified || selectedTab == .spending) {
