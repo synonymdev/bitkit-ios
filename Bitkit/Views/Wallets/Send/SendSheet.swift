@@ -709,8 +709,10 @@ struct SendSheet: View {
         }
         .onChange(of: wallet.hasSyncedOnchainSinceStart) { _, hasSynced in
             // A Savings refusal deferred until the on-chain sync is decided now
+            // A target the payer went Back from is no longer being reviewed, so it can neither open nor close anything.
             guard hasSynced, !isPreparingRequest, app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running,
-                  !flow.hasValidatedAfterSync, !hasSubmittedPayment else { return }
+                  !flow.hasValidatedAfterSync, !hasSubmittedPayment,
+                  !Self.isRecipientStep(flow.navigationPath.last ?? currentRoot) else { return }
             validatePaymentAfterSync()
         }
         .onChange(of: wallet.hasUsableChannels) { _, hasUsable in
