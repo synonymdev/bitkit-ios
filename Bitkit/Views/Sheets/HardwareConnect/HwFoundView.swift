@@ -43,6 +43,8 @@ struct HwFoundView: View {
                 .resizable()
                 .scaledToFit()
                 .rotationEffect(vendor.imageRotation)
+                // Figma's 256pt illustration box; it shrinks when the sheet has less room.
+                .frame(maxWidth: 256, maxHeight: 256)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.vertical, 24)
 
