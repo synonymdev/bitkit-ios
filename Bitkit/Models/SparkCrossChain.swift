@@ -24,13 +24,15 @@ enum SparkCrossChain {
     /// The Orchestra route that takes Spark bitcoin to USDT on `destination`, matched by chain id and contract, never by
     /// chain name.
     nonisolated static func route(in routes: [CrossChainRoutePair], for destination: UsdtDestination) -> CrossChainRoutePair? {
-        guard let token = usdtToken(for: destination) else { return nil }
-        return routes.first { route in
-            route.provider == .orchestra
-                && route.acceptedAssets.contains { $0.asset == .bitcoin }
-                && route.chainId == String(token.chainId)
-                && route.contractAddress?.caseInsensitiveCompare(token.contract) == .orderedSame
-        }
+        routes.first { isRoute($0, to: destination) }
+    }
+
+    nonisolated static func isRoute(_ route: CrossChainRoutePair, to destination: UsdtDestination) -> Bool {
+        guard let token = usdtToken(for: destination) else { return false }
+        return route.provider == .orchestra
+            && route.acceptedAssets.contains { $0.asset == .bitcoin }
+            && route.chainId == String(token.chainId)
+            && route.contractAddress?.caseInsensitiveCompare(token.contract) == .orderedSame
     }
 
     /// The sats a USDT amount (6 decimals) is worth at the BTC/USD rate, rounded up to whole sats; nil without a fresh rate.
@@ -86,6 +88,8 @@ enum SparkCrossChain {
             return refused.reason
         case SparkCrossChainError.quoteExpired:
             return t("usdt__error_quote_refreshed")
+        case SparkCrossChainError.alreadySending:
+            return t("usdt__error_pending")
         case UsdtError.InvalidAmount:
             return t("usdt__error_amount")
         case PaykitAmountError.rateUnavailable:
@@ -121,6 +125,20 @@ enum SparkCrossChain {
         }
     }
 
+    /// What a journaled attempt does with Spark's payments: record its payment once listed; with `allowClear` (a sync
+    /// completed after it started) and none listed, close it as never sent once past the expiry; else wait.
+    nonisolated static func settlement(
+        of attempt: SparkCrossChainAttempt,
+        in payments: [BreezSdkSpark.Payment],
+        allowClear: Bool,
+        now: UInt64
+    ) -> SparkCrossChainSettlement {
+        if let payment = matchingSend(attempt, in: payments) {
+            return .record(payment)
+        }
+        return allowClear && now >= attempt.startedAt + SparkCrossChainAttempt.expirySecs ? .closeUnsent : .wait
+    }
+
     /// The record of a cross-chain send kept with its activity; nil for any other payment.
     nonisolated static func record(of payment: BreezSdkSpark.Payment, sourcePubkey: String?) -> SparkCrossChainRecord? {
         guard let order = payment.orchestraOrder else { return nil }
@@ -146,6 +164,12 @@ enum SparkCrossChain {
     nonisolated static func paymentURI(recipient: String, chainId: String?) -> String {
         chainId.map { "ethereum:\(recipient)@\($0)" } ?? "ethereum:\(recipient)"
     }
+}
+
+enum SparkCrossChainSettlement {
+    case record(BreezSdkSpark.Payment)
+    case closeUnsent
+    case wait
 }
 
 enum SparkCrossChainError: Error, Equatable {
@@ -176,6 +200,8 @@ struct SparkCrossChainQuote {
 
     init(prepared: PrepareSendPaymentResponse, destination: UsdtDestination, usdtAmount: UInt64?, isMaximum: Bool) throws {
         guard let terms = prepared.paymentMethod.crossChainTerms else { throw SparkCrossChainError.unexpectedQuote }
+        // A quote over another network's route never stands for this destination.
+        guard SparkCrossChain.isRoute(terms.route, to: destination) else { throw SparkCrossChainError.routeUnavailable }
         let decimals = UInt32(terms.route.decimals)
         self.prepared = prepared
         self.destination = destination

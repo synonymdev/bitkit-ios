@@ -447,6 +447,7 @@ final class SparkManager: ChannelFreeLightningRail {
                 syncActivities: { try await syncActivities() }
             )
             await settleContactWithdrawal(allowClear: false)
+            await settleCrossChainSend(allowClear: false)
         } catch {
             hasStartFailed = true
             Logger.error("Failed to start Spark wallet: \(error)", context: "SparkManager")
@@ -642,6 +643,7 @@ final class SparkManager: ChannelFreeLightningRail {
         Self.pendingContactWithdrawal = nil
         Self.contactWithdrawalTxIds = []
         Self.pendingCrossChainSend = nil
+        crossChainSends = SparkCrossChainSendGuard()
         onStateChanged?()
         try Self.removeIfPresent(Env.sparkStorage(walletIndex: walletIndex))
         try Self.removeIfPresent(Env.sparkExitRestore(walletIndex: walletIndex))
@@ -1723,11 +1725,12 @@ final class SparkManager: ChannelFreeLightningRail {
         usdtAmount: UInt64?,
         amountSats: UInt64?
     ) async throws -> SparkCrossChainQuote {
+        guard SparkCrossChain.isRoute(route, to: destination) else { throw SparkCrossChainError.routeUnavailable }
         let sats = amountSats ?? sendableSats
         guard sats > 0 else { throw SdkError.InsufficientFunds(tokenIdentifier: nil) }
         let prepared = try await requireSdk().prepareSendPayment(request: PrepareSendPaymentRequest(
             paymentRequest: .crossChain(address: recipient, route: route, maxSlippageBps: nil, targetOverpayBps: nil),
-            amount: BInt(Int(sats)),
+            amount: BInt(sats.description),
             tokenIdentifier: nil,
             conversionOptions: nil,
             feePolicy: amountSats == nil ? .feesIncluded : nil
@@ -1738,13 +1741,22 @@ final class SparkManager: ChannelFreeLightningRail {
     /// Sends a cross-chain quote once. Cross-chain sends take no idempotency key, so the attempt is journaled before
     /// `sendPayment`, and a send that throws is looked up in Spark's payments before it counts as failed.
     func sendCrossChain(_ quote: SparkCrossChainQuote) async throws -> BreezSdkSpark.Payment {
-        guard !isExiting else { throw ChannelFreeRailSendRefused(reason: t("wallet__payment_failed_description")) }
+        guard !isExiting, !isWiping else { throw ChannelFreeRailSendRefused(reason: t("wallet__payment_failed_description")) }
+        // A journaled send whose outcome is still unknown, as after a relaunch, settles before another one starts.
+        if Self.pendingCrossChainSend != nil {
+            await settleCrossChainSend(allowClear: false)
+        }
+        guard Self.pendingCrossChainSend == nil else { throw SparkCrossChainError.alreadySending }
         guard quote.isFresh() else { throw SparkCrossChainError.quoteExpired }
         guard crossChainSends.claim(quoteId: quote.quoteId) else { throw SparkCrossChainError.alreadySending }
         var mayHaveSent = false
         defer { crossChainSends.release(quoteId: quote.quoteId, mayHaveSent: mayHaveSent) }
+        let generation = connectGeneration
         let sdk = try await requireSdk()
         let earlier = try await sdk.listPayments(request: Self.recentSendsRequest).payments
+        guard generation == connectGeneration, !isWiping, Self.pendingCrossChainSend == nil else {
+            throw SparkCrossChainError.alreadySending
+        }
         let attempt = SparkCrossChainAttempt(
             quoteId: quote.quoteId,
             recipient: quote.recipient,
@@ -1760,10 +1772,24 @@ final class SparkManager: ChannelFreeLightningRail {
                     try await sdk.sendPayment(request: SendPaymentRequest(prepareResponse: quote.prepared, options: nil, idempotencyKey: nil))
                 }.payment
             },
-            lookup: { await self.findCrossChainSend(attempt) },
+            lookup: { await self.listCrossChainSends().flatMap { SparkCrossChain.matchingSend(attempt, in: $0) } },
             closeUnsent: {
                 Self.pendingCrossChainSend = nil
                 mayHaveSent = false
+            },
+            settleLater: {
+                let failedAt = UInt64(Date().timeIntervalSince1970)
+                Task {
+                    await Self.settleAfterFailedWithdrawal(
+                        failedAt: failedAt,
+                        syncWallet: {
+                            _ = try await self.requireSdk().syncWallet(request: SyncWalletRequest())
+                            self.syncedThisRun = true
+                        },
+                        hasSynced: { await self.hasSynced(after: $0) },
+                        settle: { await self.settleCrossChainSend(allowClear: $0) }
+                    )
+                }
             }
         )
         Logger.info("Sent cross-chain payment '\(payment.id)' with status '\(payment.status)'", context: "SparkManager")
@@ -1774,11 +1800,13 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     /// Sends, and when the send throws, closes the attempt if Spark refused it before sending, or else looks for its
-    /// payment before failing: a send whose outcome is unknown may have gone out.
+    /// payment before failing: a send whose outcome is unknown may have gone out, so it stays journaled and settles
+    /// from the sync after it.
     static func sendLookingUpOnFailure(
         send: () async throws -> BreezSdkSpark.Payment,
         lookup: () async -> BreezSdkSpark.Payment?,
-        closeUnsent: () -> Void
+        closeUnsent: () -> Void,
+        settleLater: () -> Void
     ) async throws -> BreezSdkSpark.Payment {
         do {
             return try await send()
@@ -1789,6 +1817,7 @@ final class SparkManager: ChannelFreeLightningRail {
             }
             guard let payment = await lookup() else {
                 Logger.warn("Cross-chain send failed and Spark lists no payment for it: \(error)", context: "SparkManager")
+                settleLater()
                 throw error
             }
             Logger.warn("Cross-chain send threw, but Spark lists its payment '\(payment.id)': \(error)", context: "SparkManager")
@@ -1820,22 +1849,29 @@ final class SparkManager: ChannelFreeLightningRail {
         )
     }
 
-    /// Settles a journaled cross-chain send from Spark's payments after a sync: its payment once listed, or, past the
-    /// expiry with none listed, the attempt is dropped as never sent.
-    private func settleCrossChainSend(now: UInt64 = UInt64(Date().timeIntervalSince1970)) async {
+    /// Settles a journaled cross-chain send from Spark's payments: its payment once listed. With `allowClear` (after a
+    /// sync that completed after the attempt started), a list without it closes the attempt as never sent, once past the
+    /// expiry.
+    private func settleCrossChainSend(allowClear: Bool, now: UInt64 = UInt64(Date().timeIntervalSince1970)) async {
         guard let attempt = Self.pendingCrossChainSend, !crossChainSends.isSending else { return }
-        if let payment = await findCrossChainSend(attempt) {
+        let generation = connectGeneration
+        guard let payments = await listCrossChainSends(),
+              generation == connectGeneration, !isWiping, Self.pendingCrossChainSend == attempt
+        else { return }
+        switch SparkCrossChain.settlement(of: attempt, in: payments, allowClear: allowClear, now: now) {
+        case let .record(payment):
             Self.pendingCrossChainSend = nil
             await recordActivity(payment)
-        } else if now >= attempt.startedAt + SparkCrossChainAttempt.expirySecs {
+        case .closeUnsent:
             Logger.info("Closed a cross-chain send Spark never listed", context: "SparkManager")
             Self.pendingCrossChainSend = nil
+        case .wait:
+            break
         }
     }
 
-    private func findCrossChainSend(_ attempt: SparkCrossChainAttempt) async -> BreezSdkSpark.Payment? {
-        guard let payments = try? await requireSdk().listPayments(request: Self.recentSendsRequest).payments else { return nil }
-        return SparkCrossChain.matchingSend(attempt, in: payments)
+    private func listCrossChainSends() async -> [BreezSdkSpark.Payment]? {
+        try? await requireSdk().listPayments(request: Self.recentSendsRequest).payments
     }
 
     private nonisolated static var recentSendsRequest: ListPaymentsRequest {
@@ -1846,7 +1882,10 @@ final class SparkManager: ChannelFreeLightningRail {
         if let identityPubkey {
             return identityPubkey
         }
-        guard let info = try? await requireSdk().getInfo(request: GetInfoRequest(ensureSynced: false)) else { return nil }
+        let generation = connectGeneration
+        guard let info = try? await requireSdk().getInfo(request: GetInfoRequest(ensureSynced: false)),
+              generation == connectGeneration, !isWiping
+        else { return nil }
         identityPubkey = info.identityPubkey
         return info.identityPubkey
     }
@@ -2353,7 +2392,11 @@ final class SparkManager: ChannelFreeLightningRail {
                 hasSynced: { await self.hasSynced(after: $0) },
                 settle: { await self.settleContactWithdrawal(allowClear: $0) }
             )
-            await settleCrossChainSend()
+            await Self.settleAfterSync(
+                since: Self.pendingCrossChainSend?.startedAt ?? 0,
+                hasSynced: { await self.hasSynced(after: $0) },
+                settle: { await self.settleCrossChainSend(allowClear: $0) }
+            )
         case .newDeposits, .claimedDeposits:
             await refreshState()
         case let .unclaimedDeposits(deposits):

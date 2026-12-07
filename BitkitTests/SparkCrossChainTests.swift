@@ -105,6 +105,17 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertTrue(quote.matches(recipient: Self.recipient, usdtAmount: nil, destination: .arbitrum, now: Date(timeIntervalSince1970: 0)))
     }
 
+    func testRefusesAQuoteOverAnotherNetworksRoute() {
+        XCTAssertThrowsError(try SparkCrossChainQuote(
+            prepared: Self.prepared(amountIn: 10000, estimatedOut: 9_950_000, fee: 50000, transferFeeSats: 0),
+            destination: .base,
+            usdtAmount: 10_000_000,
+            isMaximum: false
+        )) { error in
+            XCTAssertEqual(error as? SparkCrossChainError, .routeUnavailable)
+        }
+    }
+
     func testReadsFractionalSecondExpiries() throws {
         let expiry = try XCTUnwrap(SparkCrossChain.expiry("2027-01-15T08:00:00.250Z"))
         XCTAssertEqual(expiry.timeIntervalSince1970, 1_800_000_000.25, accuracy: 0.001)
@@ -138,6 +149,7 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertEqual(SparkCrossChain.message(for: SdkError.InsufficientFunds(tokenIdentifier: nil)), t("usdt__error_balance_spending"))
         XCTAssertEqual(SparkCrossChain.message(for: SdkError.NetworkError("offline")), t("usdt__error_network"))
         XCTAssertEqual(SparkCrossChain.message(for: SparkCrossChainError.quoteExpired), t("usdt__error_quote_refreshed"))
+        XCTAssertEqual(SparkCrossChain.message(for: SparkCrossChainError.alreadySending), t("usdt__error_pending"))
     }
 
     // MARK: - Send safety
@@ -158,29 +170,35 @@ final class SparkCrossChainTests: XCTestCase {
     func testASendThatThrowsContinuesWithThePaymentSparkLists() async throws {
         let listed = Self.payment(status: .pending)
         var closed = false
+        var settlesLater = false
 
         let payment = try await SparkManager.sendLookingUpOnFailure(
             send: { throw SdkError.NetworkError("timeout") },
             lookup: { listed },
-            closeUnsent: { closed = true }
+            closeUnsent: { closed = true },
+            settleLater: { settlesLater = true }
         )
 
         XCTAssertEqual(payment.id, listed.id)
         XCTAssertFalse(closed)
+        XCTAssertFalse(settlesLater)
     }
 
     @MainActor
-    func testASendThatThrowsWithNoListedPaymentFailsAndKeepsItsJournal() async {
+    func testASendThatThrowsWithNoListedPaymentFailsKeepsItsJournalAndSettlesLater() async {
         var closed = false
+        var settlesLater = false
         do {
             _ = try await SparkManager.sendLookingUpOnFailure(
                 send: { throw SdkError.NetworkError("timeout") },
                 lookup: { nil },
-                closeUnsent: { closed = true }
+                closeUnsent: { closed = true },
+                settleLater: { settlesLater = true }
             )
             XCTFail("Expected the send to fail")
         } catch {
             XCTAssertFalse(closed)
+            XCTAssertTrue(settlesLater)
         }
     }
 
@@ -192,12 +210,31 @@ final class SparkCrossChainTests: XCTestCase {
             _ = try await SparkManager.sendLookingUpOnFailure(
                 send: { throw SdkError.InsufficientFunds(tokenIdentifier: nil) },
                 lookup: { lookedUp = true; return nil },
-                closeUnsent: { closed = true }
+                closeUnsent: { closed = true },
+                settleLater: { XCTFail("A refused send has nothing to settle") }
             )
             XCTFail("Expected the send to fail")
         } catch {
             XCTAssertTrue(closed)
             XCTAssertFalse(lookedUp)
+        }
+    }
+
+    func testClosesAnUnlistedAttemptOnlyAfterACompletedSyncPastTheExpiry() {
+        let attempt = SparkCrossChainAttempt(quoteId: "quote-1", recipient: Self.recipient, amountSats: 10000, startedAt: 100, earlierPaymentIds: [])
+        let expired = 100 + SparkCrossChainAttempt.expirySecs
+
+        guard case .record = SparkCrossChain.settlement(of: attempt, in: [Self.payment(status: .pending)], allowClear: false, now: 0) else {
+            return XCTFail("A listed send is recorded")
+        }
+        guard case .wait = SparkCrossChain.settlement(of: attempt, in: [], allowClear: false, now: expired) else {
+            return XCTFail("A sync that may not have reached Spark never closes it")
+        }
+        guard case .wait = SparkCrossChain.settlement(of: attempt, in: [], allowClear: true, now: expired - 1) else {
+            return XCTFail("Spark may not list it yet before the expiry")
+        }
+        guard case .closeUnsent = SparkCrossChain.settlement(of: attempt, in: [], allowClear: true, now: expired) else {
+            return XCTFail("Expected the attempt to close as never sent")
         }
     }
 
