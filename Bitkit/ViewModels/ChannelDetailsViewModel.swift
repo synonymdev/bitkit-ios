@@ -91,19 +91,12 @@ class ChannelDetailsViewModel: ObservableObject {
             return
         }
 
-        // First check if channel is already in open channels
+        // First check the wallet channels, ready or not
         if let channels = wallet.channels,
            let openChannel = channels.first(where: { $0.channelId.description == channelId })
         {
             foundChannel = openChannel
             linkedOrder = await findLinkedOrder(for: openChannel)
-            isLoading = false
-            return
-        }
-
-        if let pendingChannel = pendingConnections(wallet: wallet).first(where: { $0.channelId.description == channelId }) {
-            foundChannel = pendingChannel
-            linkedOrder = await findLinkedOrder(for: pendingChannel)
             isLoading = false
             return
         }

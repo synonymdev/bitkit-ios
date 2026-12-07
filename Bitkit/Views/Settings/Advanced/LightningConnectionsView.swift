@@ -12,7 +12,6 @@ struct LightningConnectionsView: View {
     @State private var showClosedConnections = false
     @State private var isRefreshing = false
     @State private var closedChannels: [ClosedChannelDetails] = []
-    @State private var pendingConnections: [ChannelDetails] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -249,6 +248,10 @@ struct LightningConnectionsView: View {
         wallet.totalInboundLightningSats ?? 0
     }
 
+    private var pendingConnections: [ChannelDetails] {
+        channelDetails.pendingConnections(wallet: wallet)
+    }
+
     private var openChannels: [ChannelDetails] {
         guard let channels = wallet.channels else { return [] }
         return channels.filter(\.isChannelReady)
@@ -265,8 +268,6 @@ struct LightningConnectionsView: View {
     // MARK: - Helper Methods
 
     private func loadData() async {
-        pendingConnections = channelDetails.pendingConnections(wallet: wallet)
-
         do {
             closedChannels = try await CoreService.shared.activity.closedChannels()
         } catch {

@@ -143,7 +143,6 @@ class RNBackupClient {
             "bitkit_widgets",
             "bitkit_lightning_activity",
             "bitkit_wallet",
-            "bitkit_blocktank_orders",
         ]
         var latestTimestamp: UInt64?
 
