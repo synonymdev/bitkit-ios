@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import VssRustClientFfi
 
@@ -124,25 +125,43 @@ actor VssClientCoordinator {
     }
 }
 
+struct VssMergeConflict: LocalizedError {
+    let key: String
+
+    var errorDescription: String? {
+        "VSS '\(key)' kept changing while merging"
+    }
+}
+
 class VssBackupClient {
+    struct SetupTimeout: Error {}
+
+    private static let mergeAttempts = 5
+    /// The version an unconditional write resets a key to. An app version from before conditional writes stores that way,
+    /// so a copy at this version may hold another device's data even when this device last saw it.
+    static let legacyVersion: Int64 = 1
+
     static let shared = VssBackupClient()
 
     private let coordinator = VssClientCoordinator()
+    private let seenLock = NSLock()
+    private var seenDigests: [String: Set<Data>] = [:]
 
     private init() {}
 
     func reset() async {
-        await coordinator.reset {
-            vssShutdownClient()
-            vssShutdownLdkClient()
-        }
+        await coordinator.reset { shutdownClients() }
     }
 
     func withSuspendedClients<T>(_ operation: () async throws -> T) async throws -> T {
-        try await coordinator.withSuspendedClients(shutdown: {
-            vssShutdownClient()
-            vssShutdownLdkClient()
-        }, operation: operation)
+        try await coordinator.withSuspendedClients(shutdown: { shutdownClients() }, operation: operation)
+    }
+
+    /// Runs while admission is closed, so no admitted call can record a copy as seen after the old wallet's are forgotten.
+    private func shutdownClients() {
+        vssShutdownClient()
+        vssShutdownLdkClient()
+        seenLock.withLock { seenDigests.removeAll() }
     }
 
     /// Returns LNURL-auth params when configured. Callers fail closed if this returns nil.
@@ -166,7 +185,7 @@ class VssBackupClient {
 
     private func setup(walletIndex: Int = 0) async throws {
         do {
-            try await withTimeout(seconds: 30) { [self] in
+            try await withSetupTimeout { [self] in
                 Logger.debug("VSS client setting up…", context: "VssBackupClient")
                 let vssUrl = Env.vssServerUrl
                 Logger.debug("Building VSS client with vssUrl: '\(vssUrl)'", context: "VssBackupClient")
@@ -179,7 +198,8 @@ class VssBackupClient {
                     storeId: params.storeId,
                     mnemonic: params.mnemonic,
                     passphrase: params.passphrase,
-                    lnurlAuthServerUrl: params.lnurlAuthServerUrl
+                    lnurlAuthServerUrl: params.lnurlAuthServerUrl,
+                    keyDomain: Env.lnurlAuthKeyDomain
                 )
                 Logger.info("VSS client setup with server: '\(vssUrl)'", context: "VssBackupClient")
             }
@@ -195,14 +215,15 @@ class VssBackupClient {
             throw CustomServiceError.vssAuthRequired
         }
         do {
-            try await withTimeout(seconds: 30) {
+            try await withSetupTimeout {
                 Logger.debug("VSS LDK client setting up…", context: "VssBackupClient")
                 try await vssNewLdkClientWithLnurlAuth(
                     baseUrl: params.vssUrl,
                     storeId: params.storeId,
                     mnemonic: params.mnemonic,
                     passphrase: params.passphrase,
-                    lnurlAuthServerUrl: params.lnurlAuthServerUrl
+                    lnurlAuthServerUrl: params.lnurlAuthServerUrl,
+                    keyDomain: Env.lnurlAuthKeyDomain
                 )
                 Logger.info("VSS LDK client setup with server: '\(params.vssUrl)'", context: "VssBackupClient")
             }
@@ -224,6 +245,65 @@ class VssBackupClient {
                 Logger.debug("VSS 'putObject' error for '\(key)': \(error)", context: "VssBackupClient")
                 throw error
             }
+        }
+    }
+
+    /// Uploads `key` only over the stored copy it has just read, so a copy another device on the same wallet stored in
+    /// the meantime is never replaced unseen. Each try reads the stored copy and, unless it is still at `seenVersion`
+    /// (the version this device last wrote or merged), hands it to `merge` to fold into local state first; then it stores
+    /// what `build` returns over that copy's version. A copy stored in between starts the next try. A copy this build
+    /// cannot read or decode is written over, so it never blocks the upload. Returns the version stored.
+    func putMerged(
+        key: String,
+        seenVersion: Int64,
+        merge: (Data) async throws -> Void,
+        build: () async throws -> Data
+    ) async throws -> Int64 {
+        try await coordinator.withClient(domain: .app, setup: { [self] in try await setup() }) {
+            for attempt in 1 ... Self.mergeAttempts {
+                try Task.checkCancellation()
+                let stored = try await readStored(key: key)
+                let isOwnCopy = stored?.value.map { isSeen(key: key, value: $0) } ?? false
+                if let stored, let value = stored.value, !isOwnCopy, stored.version != seenVersion || stored.version == Self.legacyVersion {
+                    do {
+                        try await merge(value)
+                        markSeen(key: key, value: value)
+                    } catch is DecodingError {
+                        Logger.warn("Replacing stored '\(key)' that this build cannot decode", context: "VssBackupClient")
+                    }
+                }
+                let item = try await ConditionalKeyValue(key: key, value: build(), expectedVersion: stored?.version ?? 0)
+                markSeen(key: key, value: item.value)
+                do {
+                    let version = try await vssPutConditional(items: [item]).first?.version ?? item.expectedVersion + 1
+                    Logger.debug("VSS 'putMerged' success for '\(key)' at version: \(version)", context: "VssBackupClient")
+                    return version
+                } catch ConditionalWriteError.Conflict {
+                    Logger.debug("Retrying VSS 'putMerged' for '\(key)' after a concurrent write (\(attempt))", context: "VssBackupClient")
+                }
+            }
+            throw VssMergeConflict(key: key)
+        }
+    }
+
+    /// Whether `value` is a copy of `key` this device wrote, merged or restored since setup, so merging it again would
+    /// only undo what changed here since.
+    func isSeen(key: String, value: Data) -> Bool {
+        let digest = Data(SHA256.hash(data: value))
+        return seenLock.withLock { seenDigests[key]?.contains(digest) ?? false }
+    }
+
+    func markSeen(key: String, value: Data) {
+        let digest = Data(SHA256.hash(data: value))
+        _ = seenLock.withLock { seenDigests[key, default: []].insert(digest) }
+    }
+
+    private func readStored(key: String) async throws -> (version: Int64, value: Data?)? {
+        do {
+            return try await vssGet(key: key).map { (version: $0.version, value: $0.value) }
+        } catch VssError.GetError {
+            Logger.warn("Replacing stored '\(key)' that this build cannot read", context: "VssBackupClient")
+            return try await vssListKeys(prefix: key).first { $0.key == key }.map { (version: $0.version, value: nil) }
         }
     }
 
@@ -354,7 +434,7 @@ class VssBackupClient {
         }
     }
 
-    private func withTimeout<T>(seconds: TimeInterval, operation: @escaping () async throws -> T) async throws -> T {
+    func withSetupTimeout<T>(seconds: TimeInterval = 30, operation: @escaping () async throws -> T) async throws -> T {
         try await withThrowingTaskGroup(of: T.self) { group in
             group.addTask {
                 try await operation()
@@ -362,7 +442,7 @@ class VssBackupClient {
 
             group.addTask {
                 try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                throw AppError(message: "Operation timed out", debugMessage: "Timeout after \(seconds) seconds")
+                throw AppError(message: "Operation timed out", debugMessage: "Timeout after \(seconds) seconds", underlyingError: SetupTimeout())
             }
 
             let result = try await group.next()!

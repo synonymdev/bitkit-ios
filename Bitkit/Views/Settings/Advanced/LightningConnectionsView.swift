@@ -7,6 +7,7 @@ struct LightningConnectionsView: View {
     @EnvironmentObject var blocktank: BlocktankViewModel
     @EnvironmentObject var channelDetails: ChannelDetailsViewModel
     @EnvironmentObject var navigation: NavigationViewModel
+    @EnvironmentObject var network: NetworkMonitor
     @EnvironmentObject var wallet: WalletViewModel
 
     @State private var showClosedConnections = false
@@ -54,7 +55,13 @@ struct LightningConnectionsView: View {
                                         .resizable()
                                         .frame(width: 22, height: 22)
                                         .foregroundColor(.white)
-                                    TitleText(formatNumber(receivingCapacity), textColor: .white)
+                                    // Spark receives without inbound liquidity, so no channel caps receiving.
+                                    TitleText(
+                                        AppStatusHelper
+                                            .isSparkReceiving(network: network) ? t("lightning__spark_receiving_unlimited") :
+                                            formatNumber(receivingCapacity),
+                                        textColor: .white
+                                    )
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -107,8 +114,8 @@ struct LightningConnectionsView: View {
                                 .padding(.bottom, 16)
                             }
 
-                            // Open Connections section
-                            if !openChannels.isEmpty {
+                            // Open Connections section, with Spark after the channels
+                            if !openChannels.isEmpty || SparkConnectionRow.isVisible {
                                 SettingsSectionHeader(t("lightning__conn_open"))
 
                                 VStack(alignment: .leading, spacing: 16) {
@@ -141,6 +148,10 @@ struct LightningConnectionsView: View {
                                             .opacity((!channel.isChannelReady || !channel.isUsable) ? 0.64 : 1.0)
                                         }
                                         .accessibilityIdentifier("Channel")
+                                    }
+
+                                    if SparkConnectionRow.isVisible {
+                                        SparkConnectionRow()
                                     }
                                 }
                             }
@@ -230,8 +241,9 @@ struct LightningConnectionsView: View {
     // MARK: - Computed Properties
 
     private var spendingBalance: UInt64 {
-        guard let balanceDetails = wallet.balanceDetails else { return 0 }
-        return balanceDetails.totalLightningBalanceSats
+        let sparkSats = SparkManager.shared.shownSpendingSats
+        guard let balanceDetails = wallet.balanceDetails else { return sparkSats }
+        return balanceDetails.totalLightningBalanceSats + sparkSats
     }
 
     private var receivingCapacity: UInt64 {
@@ -244,7 +256,7 @@ struct LightningConnectionsView: View {
     }
 
     private var shouldShowEmptyState: Bool {
-        openChannels.isEmpty && pendingConnections.isEmpty && closedChannels.isEmpty
+        !SparkConnectionRow.isVisible && openChannels.isEmpty && pendingConnections.isEmpty && closedChannels.isEmpty
     }
 
     private var buttonText: String {
@@ -289,6 +301,10 @@ struct LightningConnectionsView: View {
                 } catch {
                     Logger.error("Failed to refresh Blocktank orders: \(error)")
                 }
+            }
+
+            group.addTask {
+                await SparkManager.shared.refreshState()
             }
 
             // Sync wallet channels

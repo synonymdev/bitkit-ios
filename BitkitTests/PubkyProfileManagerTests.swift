@@ -435,6 +435,47 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testProfileSignInStaysPendingAfterRestoreFailsOrIsDeferred() async throws {
+        try await withEmptyIdentityStorage {
+            for result: PubkyProfileManager.SessionInitializationResult in [.restorationFailed, .restorationDeferred] {
+                let manager = PubkyProfileManager()
+                await manager.initialize { result }
+                XCTAssertNil(manager.publicKey)
+                XCTAssertTrue(manager.isProfileSignInPending, "\(result)")
+            }
+            let manager = PubkyProfileManager()
+            await manager.initialize { .noSession }
+            XCTAssertFalse(manager.isProfileSignInPending)
+        }
+    }
+
+    @MainActor
+    func testDroppingALostAdoptedIdentityEndsPendingSignIn() async throws {
+        try await withEmptyIdentityStorage {
+            AdoptedPubkyReference.current = (sourceApp: "missing.test.app", pubky: "pubky\(String(repeating: "m", count: 52))")
+            let manager = PubkyProfileManager()
+
+            await manager.initialize { .restorationFailed }
+
+            XCTAssertTrue(manager.adoptedSourceLost)
+            XCTAssertFalse(manager.isProfileSignInPending)
+        }
+    }
+
+    @MainActor
+    func testDisconnectingAnUnrestoredProfileEndsPendingSignIn() async throws {
+        try await withEmptyIdentityStorage {
+            let manager = PubkyProfileManager()
+            await manager.initialize { .restorationFailed }
+            XCTAssertTrue(manager.isProfileSignInPending)
+
+            try await manager.signOut(performSessionCleanup: {})
+
+            XCTAssertFalse(manager.isProfileSignInPending)
+        }
+    }
+
+    @MainActor
     func testFailedRestorationPreservesCachedProfile() async {
         let keys = ["pubky_profile_name", "pubky_profile_image_uri"]
         let defaults = UserDefaults.standard
@@ -1222,6 +1263,32 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testRecoveryAsksForAnUpdateOnceAndStopsRetryingWhenPaykitStateIsNewer() async {
+        let manager = RecoveryProfileManager()
+        manager.isInitialized = true
+
+        await manager.restoreSessionIfNeeded(hasStoredIdentity: { true }) { .restorationNeedsUpdate }
+        XCTAssertTrue(manager.sessionRestorationNeedsUpdate)
+        XCTAssertFalse(manager.sessionRestorationFailed)
+
+        manager.sessionRestorationNeedsUpdate = false
+        let attempts = SessionRecoveryAttempts()
+        await manager.retrySessionRestoration(sleep: { _ in XCTFail("Retried after newer Paykit state") }, hasStoredIdentity: { true }) {
+            _ = await attempts.next()
+            return .restorationNeedsUpdate
+        }
+        let attemptCount = await attempts.next() - 1
+        XCTAssertEqual(attemptCount, 1)
+        XCTAssertFalse(manager.sessionRestorationNeedsUpdate)
+        XCTAssertTrue(manager.restorationNeedsUpdate)
+
+        manager.sessionRestorationNeedsUpdate = true
+        manager.clearAuthenticatedStateForTesting()
+        XCTAssertFalse(manager.restorationNeedsUpdate)
+        XCTAssertFalse(manager.sessionRestorationNeedsUpdate)
+    }
+
+    @MainActor
     func testAutomaticRecoveryDoesNotRepeatFailureNotificationAndClearsStaleErrorOnSuccess() async {
         let manager = RecoveryProfileManager()
         manager.isInitialized = true
@@ -1397,6 +1464,50 @@ final class PubkyProfileManagerTests: XCTestCase {
         } catch {
             XCTAssertTrue(manager.didDeriveKeys)
             XCTAssertFalse(manager.isProfileSetupPending)
+        }
+    }
+
+    @MainActor
+    func testCreateIdentityPreservesUnreadTagsFromTheRestoreFormAfterRefresh() async throws {
+        try await withRestoredProfileDefaults {
+            UserDefaults.standard.set(true, forKey: "pubky_profile_setup_pending")
+            var unread = makeProfile(publicKey: ringKeyA, name: "Alice")
+            unread.revision = "restored-revision"
+            unread.tagsUnread = true
+            let stub = RemoteProfileStub(profiles: [ringKeyA: unread])
+            let publications = ProfilePublications()
+            let manager = PubkyProfileManager(
+                remoteProfileResolver: { try await stub.resolve($0) },
+                profilePublisher: { try await publications.publish($0, expectedIdentity: $1) }
+            )
+            manager.publicKey = ringKeyA
+            await manager.loadProfile()
+            let restored = try XCTUnwrap(manager.profile)
+            XCTAssertTrue(restored.tagsUnread)
+            XCTAssertTrue(restored.tags.isEmpty)
+
+            let refreshed = unread.withTags(["friend", "work"])
+            var readable = refreshed
+            readable.tagsUnread = false
+            await stub.setProfile(readable, for: ringKeyA)
+            await manager.loadProfile()
+            XCTAssertEqual(manager.profile?.tags, ["friend", "work"])
+            XCTAssertEqual(manager.profile?.tagsUnread, false)
+
+            try await manager.createIdentity(
+                name: "Renamed",
+                bio: restored.bio,
+                links: restored.links,
+                tags: restored.tags,
+                baseRevision: restored.revision,
+                baseTagsUnread: restored.tagsUnread
+            )
+
+            let published = await publications.published
+            let profile = try XCTUnwrap(published.first)
+            XCTAssertEqual(published.count, 1)
+            XCTAssertEqual(profile.baseRevision, "restored-revision")
+            XCTAssertTrue(profile.baseTagsUnread, "The store must preserve the tags the restore form could not show")
         }
     }
 
@@ -4472,5 +4583,18 @@ private final class ObservedProfileReadManager: PubkyProfileManager {
     override func loadProfile() async {
         await super.loadProfile()
         completedReads += 1
+    }
+}
+
+private final class LockedCalls: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls: [String] = []
+
+    var values: [String] {
+        lock.withLock { calls }
+    }
+
+    func append(_ call: String) {
+        lock.withLock { calls.append(call) }
     }
 }

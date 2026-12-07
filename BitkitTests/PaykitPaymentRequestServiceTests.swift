@@ -12,6 +12,11 @@ import XCTest
 
 @MainActor
 final class PaykitPaymentRequestServiceTests: XCTestCase {
+    override func setUp() async throws {
+        try await super.setUp()
+        try Keychain.deleteAllRetainedHwSends()
+    }
+
     func testPreparationUsesAcceptedMethodsBeforeWalletSelection() throws {
         let usdt = PublicPaykitService.MethodId.usdtArbitrum.rawValue
         let bitcoin = PublicPaykitService.MethodId.bitcoinLightningBolt11.rawValue
@@ -30,7 +35,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                                                   endpoints: endpoints)
             let request = try PaykitPaymentRequest.parseIncoming(record: record, now: Date(), network: .regtest).get()
             let view = SendConfirmationView(
-                navigationPath: .constant([]), isSubmittingPayment: .constant(false), hwSend: HwSendCoordinator(),
+                navigationPath: .constant([]), isSubmittingPayment: .constant(false), hwSend: HwSendCoordinator(retainedSends: .inMemory()),
                 requestPinCheck: { false }, prepareIncomingPaymentRequest: {}, routingCacheResetAttempted: false,
                 preparingRequest: request, isAmountReviewRequired: .constant(false)
             )
@@ -1971,6 +1976,319 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         XCTAssertTrue(app.claimContactPaymentContext(second))
     }
 
+    private func contactSelectionApp(decodeInvoice: @escaping (String) async throws -> BitkitCore.Scanner) -> AppViewModel {
+        AppViewModel(
+            sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 100_000,
+                                          totalLightningBalanceSats: 0, hasChannels: false, hasUsableChannels: false) },
+                canSendLightning: { _ in false },
+                decodeInvoice: decodeInvoice
+            )
+        )
+    }
+
+    func testReturningToContactPickerReleasesOnlyTheAbandonedSelection() async throws {
+        let address = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
+        let app = contactSelectionApp { _ in
+            .onChain(invoice: OnChainInvoice(address: address, amountSatoshis: 0, label: nil, message: nil, params: nil))
+        }
+        let presentationID = UUID()
+
+        for publicKey in ["pubkycontact", "pubkycontact", "pubkyother"] {
+            let context = ContactPaymentContext(publicKey: publicKey)
+            XCTAssertTrue(app.claimContactPaymentContext(context))
+            try await app.handleScannedData("bitcoin:\(address)", claimedContactPaymentContext: context, sendPresentationID: presentationID)
+            XCTAssertNotNil(app.scannedOnchainInvoice)
+            XCTAssertFalse(app.claimContactPaymentContext(ContactPaymentContext(publicKey: "pubkyother")))
+
+            // Another send, or a context that replaced the selection, is not released.
+            XCTAssertFalse(app.releaseAbandonedContactSelection(contextID: UUID(), ownerID: presentationID))
+            XCTAssertFalse(app.releaseAbandonedContactSelection(contextID: context.id, ownerID: UUID()))
+            XCTAssertFalse(app.releaseAbandonedContactSelection(contextID: context.id, ownerID: nil))
+            XCTAssertTrue(app.ownsContactPaymentContext(context))
+            XCTAssertNotNil(app.scannedOnchainInvoice)
+
+            let generation = app.sendStateGeneration
+            XCTAssertTrue(app.releaseAbandonedContactSelection(contextID: context.id, ownerID: presentationID))
+            XCTAssertNil(app.contactPaymentContext)
+            XCTAssertNil(app.scannedOnchainInvoice)
+            XCTAssertFalse(app.hasSendPaymentTarget)
+            XCTAssertNotEqual(app.sendStateGeneration, generation)
+            XCTAssertEqual(app.sendStateOwnerID, presentationID)
+            XCTAssertFalse(app.releaseAbandonedContactSelection(contextID: context.id, ownerID: presentationID))
+        }
+    }
+
+    func testReturningToContactPickerKeepsScanInFlight() async throws {
+        let address = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
+        let (decodeStarted, decodeStartedContinuation) = AsyncStream.makeStream(of: Void.self)
+        let (decodeResult, decodeResultContinuation) = AsyncStream.makeStream(of: Void.self)
+        let app = contactSelectionApp { _ in
+            decodeStartedContinuation.yield()
+            for await _ in decodeResult {
+                break
+            }
+            return .onChain(invoice: OnChainInvoice(address: address, amountSatoshis: 0, label: nil, message: nil, params: nil))
+        }
+        let presentationID = UUID()
+        app.resetSendState(ownerID: presentationID)
+
+        let context = ContactPaymentContext(publicKey: "pubkycontact")
+        XCTAssertTrue(app.claimContactPaymentContext(context))
+        let scan = Task { @MainActor in
+            try await app.handleScannedData("bitcoin:\(address)", claimedContactPaymentContext: context, sendPresentationID: presentationID)
+        }
+        for await _ in decodeStarted {
+            break
+        }
+        XCTAssertTrue(app.isHandlingScannedData)
+        XCTAssertFalse(app.releaseAbandonedContactSelection(contextID: context.id, ownerID: presentationID))
+        XCTAssertTrue(app.ownsContactPaymentContext(context))
+        // A second selection cannot start while the first is still resolving.
+        XCTAssertFalse(app.claimContactPaymentContext(ContactPaymentContext(publicKey: "pubkyother")))
+        decodeResultContinuation.yield()
+        try await scan.value
+        XCTAssertTrue(app.ownsContactPaymentContext(context))
+        XCTAssertNotNil(app.scannedOnchainInvoice)
+        XCTAssertTrue(app.releaseAbandonedContactSelection(contextID: context.id, ownerID: presentationID))
+    }
+
+    func testReturningToContactPickerKeepsPaymentRequest() async throws {
+        let app = contactSelectionApp { _ in throw CancellationError() }
+        let presentationID = UUID()
+        app.resetSendState(ownerID: presentationID)
+
+        let sdk = try PaymentRequestSdkMock(records: [paymentRequestRecord()])
+        let manager = paymentRequestManager(sdk: sdk)
+        await manager.refresh()
+        let request = try XCTUnwrap(manager.requestsForPresentation().first)
+        let requestContext = ContactPaymentContext(publicKey: request.counterparty, incomingPaymentRequest: request)
+        XCTAssertTrue(app.claimContactPaymentContext(requestContext))
+        XCTAssertFalse(app.releaseAbandonedContactSelection(contextID: requestContext.id, ownerID: presentationID))
+        XCTAssertTrue(app.ownsContactPaymentContext(requestContext))
+    }
+
+    func testFailedContactResolutionLetsTheNextPickClaim() async throws {
+        struct DecodeFailure: Error {}
+        let app = contactSelectionApp { _ in throw DecodeFailure() }
+        let presentationID = UUID()
+        app.resetSendState(ownerID: presentationID)
+
+        let failed = ContactPaymentContext(publicKey: "pubkycontact")
+        XCTAssertTrue(app.claimContactPaymentContext(failed))
+        do {
+            try await app.handleScannedData("bitcoin:invalid", claimedContactPaymentContext: failed, sendPresentationID: presentationID)
+            XCTFail("Expected the decode to fail")
+        } catch {}
+        XCTAssertFalse(app.isHandlingScannedData)
+        XCTAssertFalse(app.hasSendPaymentTarget)
+
+        // A failed decode leaves the claim in place; the release before the next pick drops it.
+        XCTAssertTrue(app.ownsContactPaymentContext(failed))
+        XCTAssertFalse(app.claimContactPaymentContext(ContactPaymentContext(publicKey: "pubkyother")))
+        let flow = SendPresentationState(initialRoute: .options)
+        flow.navigationPath = [.contact]
+        flow.contactSelectionContextID = failed.id
+        XCTAssertTrue(flow.releaseContactSelection(app: app, presentationID: presentationID, canRelease: true))
+        XCTAssertNil(flow.contactSelectionContextID)
+        XCTAssertTrue(app.claimContactPaymentContext(ContactPaymentContext(publicKey: "pubkyother")))
+    }
+
+    func testCancelledContactResolutionLetsTheNextPickClaim() async throws {
+        let (decodeStarted, decodeStartedContinuation) = AsyncStream.makeStream(of: Void.self)
+        let app = contactSelectionApp { _ in
+            decodeStartedContinuation.yield()
+            try await Task.sleep(for: .seconds(60))
+            throw CancellationError()
+        }
+        let presentationID = UUID()
+        app.resetSendState(ownerID: presentationID)
+
+        let cancelled = ContactPaymentContext(publicKey: "pubkycontact")
+        XCTAssertTrue(app.claimContactPaymentContext(cancelled))
+        let scan = Task { @MainActor in
+            try await app.handleScannedData("bitcoin:any", claimedContactPaymentContext: cancelled, sendPresentationID: presentationID)
+        }
+        for await _ in decodeStarted {
+            break
+        }
+        XCTAssertFalse(app.releaseAbandonedContactSelection(contextID: cancelled.id, ownerID: presentationID))
+        scan.cancel()
+        do {
+            try await scan.value
+            XCTFail("Expected the scan to be cancelled")
+        } catch {}
+        XCTAssertFalse(app.isHandlingScannedData)
+        XCTAssertFalse(app.hasSendPaymentTarget)
+
+        XCTAssertTrue(app.ownsContactPaymentContext(cancelled))
+        let flow = SendPresentationState(initialRoute: .options)
+        flow.navigationPath = [.contact]
+        flow.contactSelectionContextID = cancelled.id
+        XCTAssertTrue(flow.releaseContactSelection(app: app, presentationID: presentationID, canRelease: true))
+        XCTAssertTrue(app.claimContactPaymentContext(ContactPaymentContext(publicKey: "pubkyother")))
+    }
+
+    func testContactPickerVisitEndsWhenThePickerLeavesTheTop() {
+        XCTAssertTrue(SendSheet.didLeaveContactPicker(root: .options, oldPath: [.contact], newPath: []))
+        XCTAssertTrue(SendSheet.didLeaveContactPicker(root: .options, oldPath: [.contact], newPath: [.contact, .amount]))
+        XCTAssertTrue(SendSheet.didLeaveContactPicker(root: .options, oldPath: [.contact], newPath: [.amount]))
+        XCTAssertFalse(SendSheet.didLeaveContactPicker(root: .options, oldPath: [], newPath: [.contact]))
+        XCTAssertFalse(SendSheet.didLeaveContactPicker(root: .options, oldPath: [.contact, .amount], newPath: [.contact]))
+        XCTAssertFalse(SendSheet.didLeaveContactPicker(root: .options, oldPath: [.contact, .amount], newPath: []))
+    }
+
+    func testLateContactPickFromAnEarlierPickerVisitDoesNotMatch() {
+        let flow = SendPresentationState(initialRoute: .options)
+        func navigate(to path: [SendRoute]) -> Bool {
+            let old = flow.navigationPath
+            flow.navigationPath = path
+            return flow.noteContactPickerNavigation(oldPath: old, newPath: path)
+        }
+        XCTAssertNil(flow.currentContactPickerVisit)
+        XCTAssertFalse(navigate(to: [.contact]))
+        let picked = flow.currentContactPickerVisit
+        XCTAssertNotNil(picked)
+
+        // Back to options while the contact resolves, then Contact again: the picker is on top, the earlier pick is stale.
+        XCTAssertFalse(navigate(to: []))
+        XCTAssertNil(flow.currentContactPickerVisit)
+        XCTAssertFalse(navigate(to: [.contact]))
+        XCTAssertNotNil(flow.currentContactPickerVisit)
+        XCTAssertNotEqual(flow.currentContactPickerVisit, picked)
+
+        // A pick that opened Amount ends its visit too; popping back is reported so the selection is released.
+        let second = flow.currentContactPickerVisit
+        XCTAssertFalse(navigate(to: [.contact, .amount]))
+        XCTAssertNil(flow.currentContactPickerVisit)
+        XCTAssertTrue(navigate(to: [.contact]))
+        XCTAssertNotEqual(flow.currentContactPickerVisit, second)
+    }
+
+    func testSendFlowReleasesTheRecordedContactSelection() async throws {
+        let address = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
+        let app = contactSelectionApp { _ in
+            .onChain(invoice: OnChainInvoice(address: address, amountSatoshis: 0, label: nil, message: nil, params: nil))
+        }
+        let presentationID = UUID()
+        let flow = SendPresentationState(initialRoute: .options)
+        flow.navigationPath = [.contact]
+        XCTAssertFalse(flow.releaseContactSelection(app: app, presentationID: presentationID, canRelease: true))
+
+        let context = ContactPaymentContext(publicKey: "pubkycontact")
+        XCTAssertTrue(app.claimContactPaymentContext(context))
+        flow.contactSelectionContextID = context.id
+        try await app.handleScannedData("bitcoin:\(address)", claimedContactPaymentContext: context, sendPresentationID: presentationID)
+        flow.isAmountReviewRequired = true
+        flow.hasValidatedAfterSync = true
+        flow.syncTimedOut = true
+        let reload = Task<Void, Never> { try? await Task.sleep(for: .seconds(60)) }
+        flow.feeRateReloadTask = reload
+
+        // A refused release keeps everything, including the recorded context, so it is tried again before the next pick.
+        XCTAssertFalse(flow.releaseContactSelection(app: app, presentationID: presentationID, canRelease: false))
+        XCTAssertFalse(flow.releaseContactSelection(app: app, presentationID: UUID(), canRelease: true))
+        XCTAssertEqual(flow.contactSelectionContextID, context.id)
+        XCTAssertTrue(app.ownsContactPaymentContext(context))
+        XCTAssertNotNil(app.scannedOnchainInvoice)
+        XCTAssertTrue(flow.isAmountReviewRequired)
+        XCTAssertFalse(reload.isCancelled)
+
+        XCTAssertTrue(flow.releaseContactSelection(app: app, presentationID: presentationID, canRelease: true))
+        XCTAssertNil(flow.contactSelectionContextID)
+        XCTAssertNil(app.contactPaymentContext)
+        XCTAssertNil(app.scannedOnchainInvoice)
+        XCTAssertEqual(flow.ownedSendStateGeneration, app.sendStateGeneration)
+        XCTAssertFalse(flow.isAmountReviewRequired)
+        XCTAssertFalse(flow.hasValidatedAfterSync)
+        XCTAssertFalse(flow.syncTimedOut)
+        XCTAssertTrue(reload.isCancelled)
+        XCTAssertNil(flow.feeRateReloadTask)
+        XCTAssertFalse(flow.releaseContactSelection(app: app, presentationID: presentationID, canRelease: true))
+    }
+
+    func testSendFlowForgetsAReplacedContactSelectionWithoutTouchingIt() {
+        let app = contactSelectionApp { _ in throw CancellationError() }
+        let presentationID = UUID()
+        app.resetSendState(ownerID: presentationID)
+        let flow = SendPresentationState(initialRoute: .options)
+
+        // Another context replaced the selection: nothing is released or reset.
+        let replacement = ContactPaymentContext(publicKey: "pubkyother")
+        XCTAssertTrue(app.claimContactPaymentContext(replacement))
+        flow.contactSelectionContextID = UUID()
+        flow.isAmountReviewRequired = true
+        XCTAssertFalse(flow.releaseContactSelection(app: app, presentationID: presentationID, canRelease: true))
+        XCTAssertNil(flow.contactSelectionContextID)
+        XCTAssertTrue(app.ownsContactPaymentContext(replacement))
+        XCTAssertTrue(flow.isAmountReviewRequired)
+
+        // The context is already gone: this send's leftovers are cleared, another send's are not.
+        app.resetSendState(ownerID: presentationID)
+        flow.contactSelectionContextID = UUID()
+        XCTAssertTrue(flow.releaseContactSelection(app: app, presentationID: presentationID, canRelease: true))
+        XCTAssertFalse(flow.isAmountReviewRequired)
+        flow.contactSelectionContextID = UUID()
+        flow.isAmountReviewRequired = true
+        XCTAssertFalse(flow.releaseContactSelection(app: app, presentationID: UUID(), canRelease: true))
+        XCTAssertNil(flow.contactSelectionContextID)
+        XCTAssertTrue(flow.isAmountReviewRequired)
+    }
+
+    func testReloadedFeeRateIsAppliedOnlyWhileTheSendStillWaitsForIt() {
+        func canApply(owns: Bool = true, speed: TransactionSpeed = .normal, rate: UInt32? = nil, submitting: Bool = false) -> Bool {
+            SendSheet.canApplyReloadedFeeRate(
+                ownsSend: owns, selectedSpeed: speed, defaultSpeed: .normal, feeRate: rate, isSubmittingPayment: submitting
+            )
+        }
+        XCTAssertTrue(canApply())
+        XCTAssertFalse(canApply(owns: false))
+        // A speed picked on Confirm since the reload started keeps its own rate.
+        XCTAssertFalse(canApply(speed: .fast))
+        XCTAssertFalse(canApply(speed: .custom(satsPerVByte: 9)))
+        XCTAssertFalse(canApply(rate: 4))
+        XCTAssertFalse(canApply(submitting: true))
+    }
+
+    func testContactSelectionIsNotReleasedDuringOrAfterAPayment() {
+        func canRelease(current: Bool = true, finished: Bool = false, submitting: Bool = false, active: Bool = false) -> Bool {
+            SendSheet.canReleaseContactSelection(
+                isCurrentPresentation: current, didFinish: finished, isSubmittingPayment: submitting, isPaymentActive: active
+            )
+        }
+        XCTAssertTrue(canRelease())
+        XCTAssertFalse(canRelease(current: false))
+        XCTAssertFalse(canRelease(finished: true))
+        XCTAssertFalse(canRelease(submitting: true))
+        XCTAssertFalse(canRelease(active: true))
+    }
+
+    func testFeeRateSurvivesContactReleaseOnlyForTheDefaultSpeed() {
+        func keeps(_ selected: TransactionSpeed, rate: UInt32? = 2, failed: Bool = false) -> Bool {
+            SendSheet.keepsFeeRateAfterContactRelease(
+                selectedSpeed: selected, defaultSpeed: .normal, feeRate: rate, feeRateLoadFailed: failed
+            )
+        }
+        XCTAssertTrue(keeps(.normal))
+        // Without a kept rate the sheet reloads it, so Confirm is not left waiting.
+        XCTAssertFalse(keeps(.normal, rate: nil))
+        XCTAssertFalse(keeps(.normal, failed: true))
+        XCTAssertFalse(keeps(.fast))
+        XCTAssertFalse(keeps(.custom(satsPerVByte: 9)))
+    }
+
+    func testContactPickerReturnIsDetectedOnlyWhenPoppingBackToIt() {
+        XCTAssertTrue(SendSheet.didReturnToContactPicker(root: .options, oldPath: [.contact, .amount], newPath: [.contact]))
+        XCTAssertTrue(SendSheet.didReturnToContactPicker(root: .options, oldPath: [.contact, .amount, .confirm], newPath: [.contact]))
+        XCTAssertTrue(SendSheet.didReturnToContactPicker(root: .contact, oldPath: [.amount], newPath: []))
+        XCTAssertFalse(SendSheet.didReturnToContactPicker(root: .options, oldPath: [], newPath: [.contact]))
+        XCTAssertFalse(SendSheet.didReturnToContactPicker(root: .options, oldPath: [.contact], newPath: [.contact, .amount]))
+        XCTAssertFalse(SendSheet.didReturnToContactPicker(root: .options, oldPath: [.contact, .amount], newPath: []))
+        XCTAssertFalse(SendSheet.didReturnToContactPicker(root: .options, oldPath: [.manual, .amount], newPath: [.contact]))
+        XCTAssertFalse(SendSheet.didReturnToContactPicker(root: .options, oldPath: [.contact, .amount, .confirm], newPath: [.contact, .amount]))
+    }
+
     func testBlockingPeerHidesRequestsFromAnEarlierSnapshot() async throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let record = try paymentRequestRecord(
@@ -2053,6 +2371,106 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         XCTAssertFalse(manager.isApprovedForPayment(request))
     }
 
+    @MainActor
+    func testFeeRefusalOnConfirmConsumesThePaymentListAgainBeforeTheReapprovedSend() async throws {
+        for swipesAgain in [true, false] {
+            let record = try paymentRequestRecord(counterparty: "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy")
+            let sdk = PaymentRequestSdkMock(records: [record])
+            let manager = paymentRequestManager(sdk: sdk)
+            await manager.refresh()
+            let request = try XCTUnwrap(manager.pendingRequests.first)
+            let app = AppViewModel()
+            let context = ContactPaymentContext(publicKey: request.counterparty, incomingPaymentRequest: request, endpoints: [])
+            app.contactPaymentContext = context
+            let attempts = OnchainSendAttemptService(store: MemoryAttemptStore())
+            let sender = PreparedAttemptNodeMock()
+            sender.amount = 1000
+            sender.miningFee = 212
+            sender.result = .accepted(txid: sender.txid)
+            var isListConsumed = false
+            var consumptions = 0
+            let consume = {
+                XCTAssertFalse(isListConsumed)
+                isListConsumed = true
+                consumptions += 1
+            }
+            func swipe(reviewedFee: UInt64, reapproved: String?) async throws -> OnchainSendResult {
+                let current = try XCTUnwrap(app.contactPaymentContext?.incomingPaymentRequest)
+                try await manager.prepareForPayment(current, consumePrivatePaymentList: consume)
+                return try await attempts.send(
+                    using: sender, address: "bcrt1qexample", amountSats: 1000, satsPerVbyte: 1, utxosToSpend: nil,
+                    isMaxAmount: false, requestId: current.id, paymentIdentity: "payer",
+                    reviewedMiningFeeSats: reviewedFee, reapprovedCandidateTxid: reapproved,
+                    beforeBroadcastAttempt: {
+                        XCTAssertTrue(isListConsumed, "The payment list must be consumed before the transaction is sent")
+                        XCTAssertEqual(sender.broadcasts, 0)
+                    },
+                    onPreDispatchFailure: { _ in }
+                )
+            }
+
+            var candidateTxid: String?
+            do {
+                _ = try await swipe(reviewedFee: 203, reapproved: nil)
+                XCTFail("A 212 sat transaction went out under a 203 sat approval")
+            } catch let OnchainSendAttemptError.preDispatch(error) {
+                candidateTxid = (error as? OnchainSendFeeIncreased)?.candidateTxid
+            }
+            XCTAssertEqual(consumptions, 1)
+            // The refusal is a definite pre-broadcast failure, which releases the list.
+            isListConsumed = false
+            try await sdk.setRecords([paymentRequestRecord(counterparty: record.counterparty, state: .accepted)])
+            let isCurrent = await SendConfirmationView.restoreRequestForAnotherSwipe(context, app: app, manager: manager) { true }
+            XCTAssertTrue(isCurrent)
+            XCTAssertEqual(app.contactPaymentContext?.id, context.id)
+
+            guard swipesAgain else {
+                XCTAssertFalse(isListConsumed, "A cancelled review must leave the list released")
+                XCTAssertEqual(sender.broadcasts, 0)
+                continue
+            }
+            let result = try await swipe(reviewedFee: 212, reapproved: XCTUnwrap(candidateTxid))
+            XCTAssertEqual(result, .accepted(txid: sender.txid))
+            XCTAssertEqual(consumptions, 2, "The second swipe must consume the released list again, once")
+            XCTAssertTrue(isListConsumed)
+            XCTAssertEqual(sender.preparations, 1)
+            XCTAssertEqual(sender.broadcasts, 1)
+            let accepted = await sdk.snapshot().acceptedRequests
+            XCTAssertEqual(accepted.count, 1, "The request must not be accepted a second time")
+        }
+    }
+
+    @MainActor
+    func testFeeRefusalIsDroppedWhenAnotherSendStartsWhileItsRequestIsRestored() async throws {
+        let record = try paymentRequestRecord(counterparty: "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy")
+        let sdk = PaymentRequestSdkMock(records: [record])
+        let manager = paymentRequestManager(sdk: sdk)
+        await manager.refresh()
+        let request = try XCTUnwrap(manager.pendingRequests.first)
+        let app = AppViewModel()
+        let context = ContactPaymentContext(publicKey: request.counterparty, incomingPaymentRequest: request, endpoints: [])
+        app.contactPaymentContext = context
+        try await manager.prepareForPayment(request)
+        try await sdk.setRecords([paymentRequestRecord(counterparty: record.counterparty, state: .accepted)])
+        await sdk.pauseNextPaymentRequestList()
+
+        var ownsFlow = true
+        let restore = Task { @MainActor in
+            await SendConfirmationView.restoreRequestForAnotherSwipe(context, app: app, manager: manager) { ownsFlow }
+        }
+        try await waitUntil { await sdk.paymentRequestListIsPaused() }
+        // The sheet is replaced by another payment while the refused one waits on the SDK.
+        let replacement = ContactPaymentContext(publicKey: "pubkyother")
+        app.contactPaymentContext = replacement
+        ownsFlow = false
+        await sdk.resumePaymentRequestList()
+
+        let isCurrent = await restore.value
+        XCTAssertFalse(isCurrent, "A refusal must not write its fee and amount into another payment")
+        XCTAssertEqual(app.contactPaymentContext?.id, replacement.id, "The restored request must not replace the new payment's context")
+        XCTAssertFalse(manager.isApprovedForPayment(request))
+    }
+
     func testApprovedPaymentRechecksBlockingInEachSoftwareSendRouteWithoutRepeatingAcceptance() async throws {
         let record = try paymentRequestRecord(counterparty: "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy")
         let sdk = PaymentRequestSdkMock(records: [record])
@@ -2082,7 +2500,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                 request: request,
                 authorize: { try await manager.ensurePaymentAllowed($0) },
                 onAuthorizationFailure: { _ in authorizationFailureCalls += 1 }
-            ) {
+            ) { _ in
                 lightningSendCalls += 1
             }
             XCTFail("Expected the Lightning send to be rejected")
@@ -2094,7 +2512,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                 request: request,
                 authorize: { try await manager.ensurePaymentAllowed($0) },
                 onAuthorizationFailure: { _ in authorizationFailureCalls += 1 }
-            ) {
+            ) { _ in
                 lnurlSendCalls += 1
             }
             XCTFail("Expected the LNURL send to be rejected")
@@ -2124,6 +2542,129 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         XCTAssertEqual(onchainAuthorizationCalls, 0)
         XCTAssertEqual(onchainSendCalls, 0)
         XCTAssertEqual(authorizationFailureCalls, 3)
+        XCTAssertFalse(manager.isApprovedForPayment(request))
+    }
+
+    func testLightningSendRechecksAuthorizationBeforeSubmissionAfterItsAwaits() async throws {
+        for route in ["lightning", "lnurl"] {
+            let record = try paymentRequestRecord(counterparty: "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy")
+            let sdk = PaymentRequestSdkMock(records: [record])
+            let manager = paymentRequestManager(sdk: sdk)
+            await manager.refresh()
+            let request = try XCTUnwrap(manager.pendingRequests.first)
+            try await manager.prepareForPayment(request)
+            var sent = false
+            var authorizationFailureCalls = 0
+            let authorize: (PaykitPaymentRequest) async throws -> Void = { try await manager.ensurePaymentAllowed($0) }
+            let onFailure: (Error) async -> Void = { _ in authorizationFailureCalls += 1 }
+            // Allowed up front, then the contact is blocked while the send awaits.
+            let send: (@escaping () async throws -> Void) async throws -> Void = { recheckBeforeSubmission in
+                await sdk.configureRecipients(
+                    peers: [self.linkedPeer(counterparty: record.counterparty, state: .blocked)],
+                    requestCapabilitiesByPublicKey: [:]
+                )
+                try await recheckBeforeSubmission()
+                sent = true
+            }
+            do {
+                if route == "lightning" {
+                    try await SendConfirmationView.sendLightningPayment(
+                        invoiceAmountSats: 1000, reviewedAmountSats: 1000,
+                        request: request, authorize: authorize, onAuthorizationFailure: onFailure, send: send
+                    )
+                } else {
+                    try await LnurlPayConfirm.sendLightningPayment(
+                        request: request, authorize: authorize, onAuthorizationFailure: onFailure, send: send
+                    )
+                }
+                XCTFail("Expected the \(route) send to be refused before submission")
+            } catch {
+                XCTAssertEqual(error as? PaykitPaymentRequestError, .requestUnavailable, route)
+            }
+            XCTAssertFalse(sent, route)
+            XCTAssertEqual(authorizationFailureCalls, 1, route)
+            XCTAssertFalse(manager.isApprovedForPayment(request), route)
+        }
+    }
+
+    func testLightningRecheckRefusalOfARetryInDoubtStaysPending() async throws {
+        for route in ["lightning", "lnurl"] {
+            let record = try paymentRequestRecord(counterparty: "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy")
+            let sdk = PaymentRequestSdkMock(records: [record])
+            let manager = paymentRequestManager(sdk: sdk)
+            await manager.refresh()
+            let request = try XCTUnwrap(manager.pendingRequests.first)
+            try await manager.prepareForPayment(request)
+            var authorizationFailureCalls = 0
+            let authorize: (PaykitPaymentRequest) async throws -> Void = { try await manager.ensurePaymentAllowed($0) }
+            let onFailure: (Error) async -> Void = { _ in authorizationFailureCalls += 1 }
+            // Refused at the recheck, but an earlier attempt of the invoice is in doubt, so the send reports it pending.
+            let pending = NodeError.DuplicatePayment(message: "An earlier attempt is still pending")
+            let send: (@escaping () async throws -> Void) async throws -> Void = { recheckBeforeSubmission in
+                await sdk.configureRecipients(
+                    peers: [self.linkedPeer(counterparty: record.counterparty, state: .blocked)],
+                    requestCapabilitiesByPublicKey: [:]
+                )
+                do {
+                    try await recheckBeforeSubmission()
+                } catch {
+                    throw pending
+                }
+            }
+            do {
+                if route == "lightning" {
+                    try await SendConfirmationView.sendLightningPayment(
+                        invoiceAmountSats: 1000, reviewedAmountSats: 1000,
+                        request: request, authorize: authorize, onAuthorizationFailure: onFailure, send: send
+                    )
+                } else {
+                    try await LnurlPayConfirm.sendLightningPayment(
+                        request: request, authorize: authorize, onAuthorizationFailure: onFailure, send: send
+                    )
+                }
+                XCTFail("Expected the \(route) send to come back pending")
+            } catch {
+                guard case .DuplicatePayment = error as? NodeError else {
+                    return XCTFail("Expected the pending error for \(route), got \(error)")
+                }
+            }
+            XCTAssertEqual(authorizationFailureCalls, 0, route)
+        }
+    }
+
+    func testOnchainSendRechecksAuthorizationAfterItsAttemptIsMarkedSending() async throws {
+        let record = try paymentRequestRecord(counterparty: "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy")
+        let sdk = PaymentRequestSdkMock(records: [record])
+        let manager = paymentRequestManager(sdk: sdk)
+        await manager.refresh()
+        let request = try XCTUnwrap(manager.pendingRequests.first)
+        try await manager.prepareForPayment(request)
+        var sent = false
+        var authorizationFailureCalls = 0
+        do {
+            try await SendConfirmationView.sendOnchainPayment(
+                request: request,
+                prepareBroadcast: { _ in },
+                authorize: { try await manager.ensurePaymentAllowed($0) },
+                onAuthorizationFailure: { _ in authorizationFailureCalls += 1 },
+                onAuthorized: { _ in
+                    // Allowed up front, then the contact is blocked while the allowance attempt is marked sending.
+                    await sdk.configureRecipients(
+                        peers: [self.linkedPeer(counterparty: record.counterparty, state: .blocked)],
+                        requestCapabilitiesByPublicKey: [:]
+                    )
+                },
+                send: { beforeBroadcastAttempt in
+                    try await beforeBroadcastAttempt()
+                    sent = true
+                }
+            )
+            XCTFail("Expected the on-chain send to be refused before its broadcast")
+        } catch {
+            XCTAssertEqual(error as? PaykitPaymentRequestError, .requestUnavailable)
+        }
+        XCTAssertFalse(sent)
+        XCTAssertEqual(authorizationFailureCalls, 1, "The started proof fails before the send's guard is cleared")
         XCTAssertFalse(manager.isApprovedForPayment(request))
     }
 
@@ -2390,11 +2931,11 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                         try await SendConfirmationView.sendLightningPayment(
                             invoiceAmountSats: 1000, reviewedAmountSats: 1000,
                             request: request, authorize: authorize, onAuthorizationFailure: onFailure
-                        ) { sent = true }
+                        ) { _ in sent = true }
                     case "lnurl":
                         try await LnurlPayConfirm.sendLightningPayment(
                             request: request, authorize: authorize, onAuthorizationFailure: onFailure
-                        ) { sent = true }
+                        ) { _ in sent = true }
                     default:
                         try await SendConfirmationView.sendOnchainPayment(
                             request: request, prepareBroadcast: { _ in }, authorize: authorize,
@@ -3108,7 +3649,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                     to: target
                 )
             }
-            try await waitUntil { await sdk.uploadIsPaused() }
+            try await waitUntil(before: proposal) { await sdk.uploadIsPaused() }
             switch change {
             case "expired": clock.advance(by: 60)
             case "removed": await manager.refreshEligibleTargets(savedPublicKeys: [])
@@ -3172,6 +3713,76 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         XCTAssertTrue(snapshot.proposedRequests.isEmpty)
         XCTAssertTrue(manager.subscriptions.isEmpty)
         XCTAssertFalse(manager.isCreatingRequest)
+    }
+
+    func testProposalTooLargeForOneMessageAsksToShortenWhatTheUserWrote() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let publicKey = "pubky\(String(repeating: "y", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: publicKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [publicKey: true]
+        )
+        let tooLarge: PaykitError = .Protocol(
+            code: "message_too_large",
+            context: "Private Application Message (1024 bytes) exceeds pubky-noise message size (1000 bytes)"
+        )
+        await sdk.setProposalError(tooLarge)
+        let manager = paymentRequestManager(sdk: sdk, clock: PaymentRequestTestClock(now))
+        await manager.refreshEligibleTargets(savedPublicKeys: [publicKey])
+        let target = try XCTUnwrap(manager.eligibleTargets.first)
+
+        do {
+            _ = try await manager.propose(
+                PaykitPaymentRequestDraft(amount: PaykitAmount(asset: .btc, atomic: 1), note: String(repeating: "💜", count: 256),
+                                          expiresAt: now.addingTimeInterval(60)),
+                to: target
+            )
+            XCTFail("A proposal that does not fit one message must not be created")
+        } catch {
+            XCTAssertEqual(error as? PaykitPaymentRequestError, .noteTooLong)
+        }
+        do {
+            _ = try await manager.proposeSubscription(
+                PaykitSubscriptionDraft(amount: PaykitAmount(asset: .btc, atomic: 1000), name: "Support", description: "Monthly",
+                                        frequency: .month, expiresAt: now.addingTimeInterval(60), iconData: nil),
+                to: target
+            )
+            XCTFail("A subscription that does not fit one message must not be created")
+        } catch {
+            XCTAssertEqual(error as? PaykitPaymentRequestError, .subscriptionTooLong)
+        }
+
+        let snapshot = await sdk.snapshot()
+        XCTAssertTrue(snapshot.proposedRequests.isEmpty)
+        XCTAssertTrue(manager.historyRequests.isEmpty)
+        XCTAssertTrue(manager.subscriptions.isEmpty)
+        XCTAssertFalse(manager.isCreatingRequest)
+    }
+
+    func testOtherProposalProtocolErrorsAreNotReportedAsTooLong() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let publicKey = "pubky\(String(repeating: "y", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: publicKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [publicKey: true]
+        )
+        let refusal: PaykitError = .Protocol(code: "protocol_error", context: "Invalid terms")
+        await sdk.setProposalError(refusal)
+        let manager = paymentRequestManager(sdk: sdk, clock: PaymentRequestTestClock(now))
+        await manager.refreshEligibleTargets(savedPublicKeys: [publicKey])
+        let target = try XCTUnwrap(manager.eligibleTargets.first)
+
+        do {
+            _ = try await manager.propose(
+                PaykitPaymentRequestDraft(amount: PaykitAmount(asset: .btc, atomic: 1), note: "Coffee", expiresAt: now.addingTimeInterval(60)),
+                to: target
+            )
+            XCTFail("The SDK refusal must reach the caller")
+        } catch {
+            XCTAssertEqual(error as? PaykitError, refusal)
+        }
     }
 
     func testCreatorPendingProposalCanBeDeletedButFixedEndProposalCannot() throws {
@@ -5063,6 +5674,40 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         XCTAssertTrue(manager.requestPresentation(request))
     }
 
+    func testResolutionFailureEndsARequestedPresentationWithAToast() async throws {
+        let sdk = try PaymentRequestSdkMock(records: [paymentRequestRecord()])
+        let manager = paymentRequestManager(sdk: sdk)
+        await manager.refresh()
+        let request = try XCTUnwrap(manager.pendingRequests.first)
+        XCTAssertTrue(manager.requestPresentation(request))
+
+        let feedback = try XCTUnwrap(
+            IncomingPaykitPaymentRequestPresentationDispatcher.finishRequestedPresentationAfterResolutionFailure(
+                for: request,
+                with: manager
+            )
+        )
+
+        XCTAssertNil(manager.requestedPresentationId)
+        XCTAssertFalse(manager.isWaitingForPresentationRetry(request))
+        XCTAssertEqual(manager.pendingRequests, [request])
+        XCTAssertNotNil(feedback.toast)
+    }
+
+    func testResolutionFailureLeavesAutomaticPresentationToRetry() async throws {
+        let sdk = try PaymentRequestSdkMock(records: [paymentRequestRecord()])
+        let manager = paymentRequestManager(sdk: sdk)
+        await manager.refresh()
+        let request = try XCTUnwrap(manager.requestsForPresentation().first)
+
+        XCTAssertNil(
+            IncomingPaykitPaymentRequestPresentationDispatcher.finishRequestedPresentationAfterResolutionFailure(
+                for: request,
+                with: manager
+            )
+        )
+    }
+
     func testPendingPrivateLinkRecoveryStopsAutomaticPresentationWithoutToast() async throws {
         let sdk = try PaymentRequestSdkMock(records: [paymentRequestRecord()])
         let manager = paymentRequestManager(sdk: sdk)
@@ -5181,7 +5826,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         let unknownCanceled = await unknownSdk.canceledPaymentRequestIds()
         XCTAssertTrue(unknownCanceled.isEmpty, "An alternate/stale dismissal must not cancel a durable unresolved payment")
         XCTAssertEqual(unknownDismissError as? PaykitPaymentRequestError, .operationInProgress)
-        let preview = HwSendCoordinator(walletId: proof.onchainWalletId)
+        let preview = HwSendCoordinator(walletId: proof.onchainWalletId, retainedSends: .inMemory())
         preview.seedAvailable(walletId: "jade:wallet", availableSats: 0, retainedFeeSats: 120)
         XCTAssertEqual(preview.walletId, proof.onchainWalletId)
         XCTAssertEqual(preview.availableSats, 0, "Spent balance stays zero; this is an original transaction route")
@@ -7076,6 +7721,24 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         XCTAssertFalse(manager.isApprovedForPayment(request))
     }
 
+    func testDismissedRequestIsNotPresentedAgainWhenTheSdkListsItAsProposedAgain() async throws {
+        let sdk = try PaymentRequestSdkMock(records: [paymentRequestRecord()])
+        let manager = paymentRequestManager(sdk: sdk)
+        await manager.refresh()
+        let request = try XCTUnwrap(manager.requestsForPresentation().first)
+        XCTAssertTrue(manager.markPresentedIfPending(request))
+
+        try await manager.dismiss(request)
+        try await sdk.setRecords([paymentRequestRecord(state: .rejected)])
+        await manager.refresh()
+        XCTAssertTrue(manager.pendingRequests.isEmpty)
+
+        try await sdk.setRecords([paymentRequestRecord()])
+        await manager.refresh()
+        XCTAssertEqual(manager.pendingRequests.map(\.id), [request.id])
+        XCTAssertTrue(manager.requestsForPresentation().isEmpty)
+    }
+
     func testFailedRejectionDropsRequestRemovedFromAuthoritativeQueue() async throws {
         let sdk = try PaymentRequestSdkMock(records: [paymentRequestRecord()])
         let manager = paymentRequestManager(sdk: sdk)
@@ -8958,6 +9621,532 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         XCTAssertTrue(manager.eligibleTargets.isEmpty)
     }
 
+    func testEligibleTargetsStatusLoadsUntilDiscoveryFindsNoEligibleContact() async throws {
+        let savedKey = "pubky\(String(repeating: "y", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: savedKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [savedKey: false]
+        )
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        await sdk.setCapabilityLookupGate { _ in for await _ in gate {} }
+        let manager = paymentRequestManager(sdk: sdk)
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loading)
+
+        let refresh = Task { await manager.refreshEligibleTargets(savedPublicKeys: [savedKey]) }
+        try await waitUntil { await sdk.activeCapabilityLookups == 1 }
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loading)
+
+        release.finish()
+        await refresh.value
+
+        XCTAssertTrue(manager.eligibleTargets.isEmpty)
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loaded)
+    }
+
+    func testEligibleTargetsStatusFailsWhenLinkedPeersCannotBeRead() async {
+        let savedKey = "pubky\(String(repeating: "y", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: savedKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [savedKey: true]
+        )
+        await sdk.setLinkedPeersError(.linkedPeers)
+        let manager = paymentRequestManager(sdk: sdk)
+
+        await manager.refreshEligibleTargets(savedPublicKeys: [savedKey])
+
+        XCTAssertTrue(manager.eligibleTargets.isEmpty)
+        XCTAssertEqual(manager.eligibleTargetsStatus, .failed)
+    }
+
+    func testEligibleTargetsStatusFailsWhenCapabilityLookupFails() async {
+        let savedKey = "pubky\(String(repeating: "y", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: savedKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [savedKey: true]
+        )
+        await sdk.setCapabilityLookupFailing(true, for: savedKey)
+        let manager = paymentRequestManager(sdk: sdk)
+
+        await manager.refreshEligibleTargets(savedPublicKeys: [savedKey])
+
+        XCTAssertTrue(manager.eligibleTargets.isEmpty)
+        XCTAssertEqual(manager.eligibleTargetsStatus, .failed)
+    }
+
+    func testEligibleTargetsStatusLoadsAgainWhileRetryingFailedDiscovery() async throws {
+        let savedKey = "pubky\(String(repeating: "y", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: savedKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [savedKey: true]
+        )
+        await sdk.setCapabilityLookupFailing(true, for: savedKey)
+        let manager = paymentRequestManager(sdk: sdk)
+        await manager.refreshEligibleTargets(savedPublicKeys: [savedKey])
+        XCTAssertEqual(manager.eligibleTargetsStatus, .failed)
+        await sdk.setCapabilityLookupFailing(false, for: savedKey)
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        await sdk.setCapabilityLookupGate { _ in for await _ in gate {} }
+
+        let retry = Task { await manager.refreshEligibleTargets(savedPublicKeys: [savedKey]) }
+        try await waitUntil { await sdk.activeCapabilityLookups == 1 }
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loading)
+
+        release.finish()
+        await retry.value
+
+        XCTAssertEqual(manager.eligibleTargets, [PaykitPaymentRequestTarget(publicKey: savedKey)])
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loaded)
+    }
+
+    func testEligibleTargetsStatusStaysLoadedWhileLaterDiscoveryRuns() async throws {
+        let savedKey = "pubky\(String(repeating: "y", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: savedKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [savedKey: true]
+        )
+        let manager = paymentRequestManager(sdk: sdk)
+        await manager.refreshEligibleTargets(savedPublicKeys: [savedKey])
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        await sdk.setCapabilityLookupGate { _ in for await _ in gate {} }
+
+        let refresh = Task { await manager.refreshEligibleTargets(savedPublicKeys: [savedKey]) }
+        try await waitUntil { await sdk.activeCapabilityLookups == 1 }
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loaded)
+
+        release.finish()
+        await refresh.value
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loaded)
+    }
+
+    func testEligibleTargetsStatusResetsToLoadingWhenCleared() async {
+        let savedKey = "pubky\(String(repeating: "y", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: savedKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [savedKey: true]
+        )
+        let manager = paymentRequestManager(sdk: sdk)
+        await manager.refreshEligibleTargets(savedPublicKeys: [savedKey])
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loaded)
+
+        manager.clearEligibleTargets()
+
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loading)
+    }
+
+    func testEligibleTargetsStatusFailsWhenAnotherOperationBlocksFirstDiscovery() async {
+        let savedKey = "pubky\(String(repeating: "y", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: savedKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [savedKey: true]
+        )
+        await sdk.setLinkedPeersBlocked(true)
+        let manager = paymentRequestManager(sdk: sdk)
+
+        await manager.refreshEligibleTargets(savedPublicKeys: [savedKey])
+
+        XCTAssertEqual(manager.eligibleTargetsStatus, .failed)
+    }
+
+    func testEligibleTargetsStatusStaysLoadedWhenAnotherOperationBlocksLaterDiscovery() async {
+        let savedKey = "pubky\(String(repeating: "y", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: savedKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [savedKey: true]
+        )
+        let manager = paymentRequestManager(sdk: sdk)
+        await manager.refreshEligibleTargets(savedPublicKeys: [savedKey])
+        await sdk.setLinkedPeersBlocked(true)
+
+        await manager.refreshEligibleTargets(savedPublicKeys: [savedKey])
+
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loaded)
+        XCTAssertEqual(manager.eligibleTargets, [PaykitPaymentRequestTarget(publicKey: savedKey)])
+    }
+
+    func testEligibleTargetsStatusRestoresWhenDiscoveryIsCancelled() async throws {
+        let savedKey = "pubky\(String(repeating: "y", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: savedKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [savedKey: true]
+        )
+        await sdk.setCapabilityLookupFailing(true, for: savedKey)
+        let manager = paymentRequestManager(sdk: sdk)
+        await manager.refreshEligibleTargets(savedPublicKeys: [savedKey])
+        XCTAssertEqual(manager.eligibleTargetsStatus, .failed)
+        await sdk.setCapabilityLookupGate { _ in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+
+        let refresh = Task { await manager.refreshEligibleTargets(savedPublicKeys: [savedKey]) }
+        try await waitUntil { await sdk.activeCapabilityLookups == 1 }
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loading)
+        refresh.cancel()
+        await refresh.value
+
+        XCTAssertEqual(manager.eligibleTargetsStatus, .failed)
+    }
+
+    func testEligibleTargetsRefreshAgainWhenSavedContactsChangeMidDiscovery() async throws {
+        let savedKey = "pubky\(String(repeating: "y", count: 52))"
+        let addedKey = "pubky\(String(repeating: "b", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: savedKey, state: .linked), linkedPeer(counterparty: addedKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [savedKey: true, addedKey: true]
+        )
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        await sdk.setCapabilityLookupGate { _ in for await _ in gate {} }
+        let manager = paymentRequestManager(sdk: sdk)
+
+        let refresh = Task { await manager.refreshEligibleTargets(savedPublicKeys: [savedKey]) }
+        try await waitUntil { await sdk.activeCapabilityLookups == 1 }
+        manager.updateSavedPublicKeys([savedKey, addedKey])
+        release.finish()
+        await refresh.value
+
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loaded)
+        XCTAssertEqual(
+            Set(manager.eligibleTargets),
+            [PaykitPaymentRequestTarget(publicKey: savedKey), PaykitPaymentRequestTarget(publicKey: addedKey)]
+        )
+    }
+
+    func testEligibleTargetsStatusFailsWhenIdentityCannotBeActivated() async {
+        let savedKey = "pubky\(String(repeating: "y", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: savedKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [savedKey: true]
+        )
+        let acceptanceStore = PaymentRequestPresentationMemoryStore()
+        acceptanceStore.shouldFailLoad = true
+        let manager = paymentRequestManager(sdk: sdk, acceptanceStore: acceptanceStore)
+
+        await manager.refreshEligibleTargets(savedPublicKeys: [savedKey])
+
+        XCTAssertEqual(manager.eligibleTargetsStatus, .failed)
+    }
+
+    func testOpeningPickerAfterSavingContactChecksTheNewContact() async {
+        let savedKey = "pubky\(String(repeating: "y", count: 52))"
+        let addedKey = "pubky\(String(repeating: "b", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: savedKey, state: .linked), linkedPeer(counterparty: addedKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [savedKey: true, addedKey: true]
+        )
+        let manager = paymentRequestManager(sdk: sdk)
+        await manager.refreshEligibleTargets(savedPublicKeys: [savedKey])
+        XCTAssertEqual(manager.eligibleTargets, [PaykitPaymentRequestTarget(publicKey: savedKey)])
+
+        await manager.refreshEligibleTargets(savedPublicKeys: [savedKey, addedKey])
+
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loaded)
+        XCTAssertEqual(
+            Set(manager.eligibleTargets),
+            [PaykitPaymentRequestTarget(publicKey: savedKey), PaykitPaymentRequestTarget(publicKey: addedKey)]
+        )
+    }
+
+    func testReopeningPickerAfterCancelledRefreshLoads() async throws {
+        let savedKey = "pubky\(String(repeating: "y", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: savedKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [savedKey: true]
+        )
+        let isGated = PaymentRequestTestFlag(true)
+        await sdk.setCapabilityLookupGate { _ in
+            while isGated.value, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        let manager = paymentRequestManager(sdk: sdk)
+        let dismissedPicker = Task { await manager.refreshEligibleTargets(savedPublicKeys: [savedKey]) }
+        try await waitUntil { await sdk.activeCapabilityLookups == 1 }
+        dismissedPicker.cancel()
+        await dismissedPicker.value
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loading)
+
+        isGated.value = false
+        await manager.refreshEligibleTargets(savedPublicKeys: [savedKey])
+
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loaded)
+        XCTAssertEqual(manager.eligibleTargets, [PaykitPaymentRequestTarget(publicKey: savedKey)])
+    }
+
+    func testOpeningPickerDuringRunningRefreshStartsItsOwnCheck() async throws {
+        let savedKey = "pubky\(String(repeating: "y", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: savedKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [savedKey: true]
+        )
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        await sdk.setCapabilityLookupGate { _ in for await _ in gate {} }
+        let manager = paymentRequestManager(sdk: sdk)
+        let backgroundRefresh = Task { await manager.refreshEligibleTargets(savedPublicKeys: [savedKey]) }
+        try await waitUntil { await sdk.activeCapabilityLookups == 1 }
+
+        let pickerRefresh = Task { await manager.refreshEligibleTargets(savedPublicKeys: [savedKey]) }
+        try await waitUntil { await sdk.activeCapabilityLookups == 2 }
+        release.finish()
+        await backgroundRefresh.value
+        await pickerRefresh.value
+
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loaded)
+        XCTAssertEqual(manager.eligibleTargets, [PaykitPaymentRequestTarget(publicKey: savedKey)])
+    }
+
+    func testClearedEligibleTargetsDoNotRetryInFlightRefresh() async throws {
+        let savedKey = "pubky\(String(repeating: "y", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: savedKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [savedKey: true]
+        )
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        await sdk.setCapabilityLookupGate { _ in for await _ in gate {} }
+        let manager = paymentRequestManager(sdk: sdk)
+        let refresh = Task { await manager.refreshEligibleTargets(savedPublicKeys: [savedKey]) }
+        try await waitUntil { await sdk.activeCapabilityLookups == 1 }
+
+        manager.clearEligibleTargets()
+        release.finish()
+        await refresh.value
+
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loading)
+        XCTAssertTrue(manager.eligibleTargets.isEmpty)
+        let peerReads = await sdk.linkedPeersCalls()
+        XCTAssertEqual(peerReads, 1)
+    }
+
+    func testEligibleTargetsStatusFailsWhenPaykitIsUnavailableBeforeFirstLoad() async {
+        let savedKey = "pubky\(String(repeating: "y", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        let manager = paymentRequestManager(sdk: sdk)
+        manager.clear()
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loading)
+
+        await manager.refreshEligibleTargets(savedPublicKeys: [savedKey])
+
+        XCTAssertEqual(manager.eligibleTargetsStatus, .failed)
+        let peerReads = await sdk.linkedPeersCalls()
+        XCTAssertEqual(peerReads, 0)
+    }
+
+    private static let pickerProfileKey = "pubky\(String(repeating: "z", count: 52))"
+
+    private func pickerContactRecord(_ publicKey: String) -> ContactRecord {
+        ContactRecord(
+            publicKey: publicKey, label: "Saved",
+            profile: PaykitProfile(displayName: "Saved", imageUri: nil, extraJson: nil),
+            profileFetchedAt: nil, createdAt: "2026-09-29T00:00:00Z", updatedAt: "2026-09-29T00:00:00Z",
+            publicContactMarkerStatus: .notPublished,
+            publicContactPublishedAt: nil, publicContactRemovedAt: nil, publicContactLastError: nil
+        )
+    }
+
+    func testPickerRefreshWaitsForRunningContactsLoad() async throws {
+        let savedKey = "pubky\(String(repeating: "y", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: savedKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [savedKey: true]
+        )
+        let manager = paymentRequestManager(sdk: sdk)
+        let contactsManager = ContactsManager()
+        contactsManager.isLoading = true
+
+        let pickerRefresh = Task {
+            await manager.refreshEligibleTargets(contactsManager: contactsManager, profilePublicKey: Self.pickerProfileKey)
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loading)
+        var peerReads = await sdk.linkedPeersCalls()
+        XCTAssertEqual(peerReads, 0)
+
+        contactsManager.contacts = [PubkyContact(publicKey: savedKey, profile: PubkyProfile.placeholder(publicKey: savedKey))]
+        contactsManager.hasLoaded = true
+        contactsManager.isLoading = false
+        await pickerRefresh.value
+
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loaded)
+        XCTAssertEqual(manager.eligibleTargets, [PaykitPaymentRequestTarget(publicKey: savedKey)])
+        peerReads = await sdk.linkedPeersCalls()
+        XCTAssertEqual(peerReads, 1)
+    }
+
+    func testPickerRefreshFailsAsSoonAsRunningContactsLoadEndsWithoutContacts() async throws {
+        let sdk = PaymentRequestSdkMock(records: [])
+        let manager = paymentRequestManager(sdk: sdk)
+        let contactsManager = ContactsManager()
+        contactsManager.isLoading = true
+        let pickerRefresh = Task {
+            await manager.refreshEligibleTargets(
+                contactsManager: contactsManager, profilePublicKey: Self.pickerProfileKey, waitingAtMost: .seconds(60)
+            )
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loading)
+
+        contactsManager.isLoading = false
+        let start = ContinuousClock.now
+        await pickerRefresh.value
+
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(5))
+        XCTAssertEqual(manager.eligibleTargetsStatus, .failed)
+    }
+
+    func testReopeningPickerRetriesFailedContactsLoadAndShowsLoading() async throws {
+        let savedKey = "pubky\(String(repeating: "y", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: savedKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [savedKey: true]
+        )
+        let manager = paymentRequestManager(sdk: sdk)
+        manager.markEligibleTargetsUnknown()
+        XCTAssertEqual(manager.eligibleTargetsStatus, .failed)
+        let record = pickerContactRecord(savedKey)
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let hostKeys = [PublicPaykitService.cleanupPendingKey, PrivatePaykitService.cleanupPendingKey]
+        let hostValues = hostKeys.map { UserDefaults.standard.object(forKey: $0) as? Bool }
+        var prunedKeys: [[String]] = []
+        let contactsManager = ContactsManager(
+            contactRecords: {
+                for await _ in gate {}
+                return [record]
+            },
+            fetchRemoteProfile: { _, _ in nil },
+            pruneUnsavedContactState: { keys, _ in prunedKeys.append(keys) }
+        )
+        contactsManager.loadErrorMessage = "offline"
+
+        let reopenedPicker = Task {
+            await manager.refreshEligibleTargets(contactsManager: contactsManager, profilePublicKey: Self.pickerProfileKey)
+        }
+        try await waitUntil { contactsManager.isLoading }
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loading)
+        release.finish()
+        await reopenedPicker.value
+
+        XCTAssertTrue(contactsManager.hasLoaded)
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loaded)
+        XCTAssertEqual(manager.eligibleTargets, [PaykitPaymentRequestTarget(publicKey: savedKey)])
+        XCTAssertEqual(prunedKeys, [[savedKey]])
+        XCTAssertEqual(hostKeys.map { UserDefaults.standard.object(forKey: $0) as? Bool }, hostValues)
+    }
+
+    func testReopenedPickerKeepsContactsLoadStartedByCancelledPicker() async throws {
+        let savedKey = "pubky\(String(repeating: "y", count: 52))"
+        let sdk = PaymentRequestSdkMock(records: [])
+        await sdk.configureRecipients(
+            peers: [linkedPeer(counterparty: savedKey, state: .linked)],
+            requestCapabilitiesByPublicKey: [savedKey: true]
+        )
+        let manager = paymentRequestManager(sdk: sdk)
+        let record = pickerContactRecord(savedKey)
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let contactsManager = ContactsManager(
+            contactRecords: {
+                for await _ in gate {}
+                return [record]
+            },
+            fetchRemoteProfile: { _, _ in nil },
+            pruneUnsavedContactState: { _, _ in }
+        )
+
+        let closedPicker = Task {
+            await manager.refreshEligibleTargets(contactsManager: contactsManager, profilePublicKey: Self.pickerProfileKey)
+        }
+        try await waitUntil { contactsManager.isLoading }
+        closedPicker.cancel()
+        let reopenedPicker = Task {
+            await manager.refreshEligibleTargets(contactsManager: contactsManager, profilePublicKey: Self.pickerProfileKey)
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        release.finish()
+        await closedPicker.value
+        await reopenedPicker.value
+
+        XCTAssertTrue(contactsManager.hasLoaded)
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loaded)
+        XCTAssertEqual(manager.eligibleTargets, [PaykitPaymentRequestTarget(publicKey: savedKey)])
+    }
+
+    func testActivatingAnIdentityAfterTheNoProfileAnswerShowsLoading() {
+        let sdk = PaymentRequestSdkMock(records: [])
+        let manager = paymentRequestManager(sdk: sdk)
+        manager.clear()
+        manager.markNoEligibleTargets()
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loaded)
+
+        manager.activate(identity: "pubky\(String(repeating: "x", count: 52))")
+
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loading)
+    }
+
+    func testPickerWithoutProfileShowsNoEligibleTargetsAtOnce() async {
+        let sdk = PaymentRequestSdkMock(records: [])
+        let manager = paymentRequestManager(sdk: sdk)
+        manager.clear()
+
+        await manager.refreshEligibleTargets(contactsManager: ContactsManager(), profilePublicKey: nil, waitingAtMost: .seconds(60))
+
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loaded)
+        XCTAssertTrue(manager.eligibleTargets.isEmpty)
+    }
+
+    func testPickerWhileProfileSignInIsPendingFailsAtOnce() async {
+        let sdk = PaymentRequestSdkMock(records: [])
+        let manager = paymentRequestManager(sdk: sdk)
+        manager.clear()
+        let start = ContinuousClock.now
+
+        await manager.refreshEligibleTargets(
+            contactsManager: ContactsManager(), profilePublicKey: nil, isProfileSignInPending: true, waitingAtMost: .seconds(60)
+        )
+
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(5))
+        XCTAssertEqual(manager.eligibleTargetsStatus, .failed)
+    }
+
+    func testRecipientEmptyStateWaitsForFinishedDiscovery() {
+        func state(_ query: String, _ status: PaykitPaymentRequestTargetsStatus, hasTargets: Bool = false) -> PaykitRecipientEmptyState? {
+            PaykitRecipientEmptyState(hasRecipients: false, hasEligibleTargets: hasTargets, query: query, status: status)
+        }
+        XCTAssertNil(PaykitRecipientEmptyState(hasRecipients: true, hasEligibleTargets: true, query: "", status: .loading))
+        XCTAssertNil(PaykitRecipientEmptyState(hasRecipients: true, hasEligibleTargets: true, query: "", status: .failed))
+        XCTAssertEqual(state("", .loading), .loading)
+        XCTAssertEqual(state("bob", .loading), .loading)
+        XCTAssertEqual(state("", .failed), .failed)
+        XCTAssertEqual(state("bob", .failed), .failed)
+        XCTAssertEqual(state("bob", .failed, hasTargets: true), .noMatch)
+        XCTAssertEqual(state("", .failed, hasTargets: true), .failed)
+        XCTAssertEqual(state(" ", .loaded), .unavailable)
+        XCTAssertEqual(state("bob", .loaded), .noMatch)
+    }
+
     func testEligibleTargetsKeepPreviousTargetWhenCapabilityLookupFails() async {
         let savedKey = "pubky\(String(repeating: "y", count: 52))"
         let target = PaykitPaymentRequestTarget(publicKey: savedKey)
@@ -9224,8 +10413,10 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         XCTAssertEqual(manager.eligibleTargets, [PaykitPaymentRequestTarget(publicKey: addedKey)])
         let immediateTarget = await manager.eligibleTarget(publicKey: addedKey, waitingAtMost: .seconds(2))
         XCTAssertEqual(immediateTarget, target)
+        // The superseded full refresh runs again so the picker's first load can finish.
         let lookups = await sdk.capabilityLookupPublicKeys
-        XCTAssertEqual(lookups, [addedKey])
+        XCTAssertEqual(lookups, [addedKey, addedKey])
+        XCTAssertEqual(manager.eligibleTargetsStatus, .loaded)
     }
 
     func testReorderedSavedKeysAllowPendingEligibilityRefreshToComplete() async throws {
@@ -10456,6 +11647,78 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         }
     }
 
+    func testUsdtTransferMadeBeforeTheRequestWasRecordedDoesNotPayIt() async throws {
+        defer { try? Keychain.delete(key: .paykitUsdtPayments) }
+        let identity = "pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        let contact = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        let endpoint = PublicPaykitService.MethodId.usdtArbitrum.rawValue
+        let proof = UsdtPaymentProof(chainId: "42161", transactionHash: "transaction", receiptLogIndex: "0", signature: "signature")
+        let receivedProof = try PaymentProofRecord(
+            eventId: "750e8400-e29b-41d4-a716-446655440000", outboundMessageId: nil, outboundStatus: nil, streamItemId: 2,
+            paymentReference: PaymentReference(text: "invoice-123"), billingPeriod: nil, paymentAppId: "bitkit",
+            paymentEndpointIdentifier: endpoint, allowanceId: nil, conversionQuoteId: nil,
+            proof: PrivateJsonObject(text: String(decoding: JSONEncoder().encode(PaykitUsdtPaymentService.Proof(proof)), as: UTF8.self)),
+            recordedAt: "2027-01-15T08:01:00Z"
+        )
+        let transferredAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let tolerance = PaykitUsdtPaymentService.transferTimeTolerance
+        // The SDK writes RFC 3339 with an offset and up to nine fraction digits.
+        func sdkTimestamp(_ date: Date) -> String {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime]
+            return formatter.string(from: date).replacingOccurrences(of: "Z", with: ".123456789+00:00")
+        }
+        let cases: [(proposalRecordedAt: String?, isBeforeRequest: Bool)] = [
+            (timestamp(transferredAt.addingTimeInterval(tolerance + 60)), true),
+            (sdkTimestamp(transferredAt.addingTimeInterval(tolerance + 60)), true),
+            (timestamp(transferredAt.addingTimeInterval(tolerance - 60)), false),
+            (sdkTimestamp(transferredAt.addingTimeInterval(tolerance - 60)), false),
+            (timestamp(transferredAt.addingTimeInterval(-60)), false),
+            (nil, false),
+            ("not a time", false),
+        ]
+        for testCase in cases {
+            try Keychain.delete(key: .paykitUsdtPayments)
+            var received = try paymentRequestRecord(id: "550e8400-e29b-41d4-a716-446655440002", counterparty: contact,
+                                                    state: .proofSubmitted, role: .payee, amount: "0.05", asset: "usdt",
+                                                    endpoints: [endpoint], paymentProofs: [receivedProof])
+            received.proposalRecordedAt = testCase.proposalRecordedAt
+            let service = PaykitUsdtPaymentService()
+            await service.reconcile(
+                context: { ("wallet", identity) },
+                storedTransfer: { id in self.usdtTransfer(id, status: .confirmed) },
+                paymentProof: { _, _ in nil },
+                submitProof: { _ in false },
+                paymentRequests: { [received] },
+                verifyPayment: { _, _ in
+                    UsdtVerifiedPayment(paymentId: "42161:transaction:0", transferId: "transaction:0", sender: contact,
+                                        recipient: "wallet", amount: 50000, timestamp: UInt64(transferredAt.timeIntervalSince1970))
+                }
+            )
+
+            let receipt = try XCTUnwrap(service.receipts.first, "\(testCase)")
+            XCTAssertEqual(receipt.beforeRequest, testCase.isBeforeRequest, "\(testCase)")
+            XCTAssertEqual(receipt.satisfied, !testCase.isBeforeRequest, "\(testCase)")
+            XCTAssertEqual(try service.satisfiedProofs(identity: identity).isEmpty, testCase.isBeforeRequest, "\(testCase)")
+            let request = try XCTUnwrap(PaykitPaymentRequest(historyRecord: received, now: transferredAt))
+            let status = PaymentRequestDisplay.status(for: request, isActionable: false, receipt: receipt)
+            XCTAssertEqual(
+                status.hasPrefix(t(testCase.isBeforeRequest ? "wallet__payment_request_before_request" : "wallet__payment_request_payment_verified")),
+                true,
+                "\(testCase): \(status)"
+            )
+            if testCase.isBeforeRequest {
+                let alsoLate = PaykitUsdtPaymentService.Receipt(
+                    wallet: receipt.wallet, identity: receipt.identity, requestId: receipt.requestId, paymentId: receipt.paymentId,
+                    proofEventId: receipt.proofEventId, verified: true, transferId: receipt.transferId, amount: receipt.amount,
+                    receivedAt: receipt.receivedAt, underpaid: true, afterExpiry: true, beforeRequest: true
+                )
+                XCTAssertTrue(PaymentRequestDisplay.status(for: request, isActionable: false, receipt: alsoLate)
+                    .hasPrefix(t("wallet__payment_request_before_request")))
+            }
+        }
+    }
+
     func testUsdtProofCancellationStopsLaterAttemptsAndReceiptVerification() async throws {
         defer { try? Keychain.delete(key: .paykitUsdtPayments) }
         let identity = "pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
@@ -10520,7 +11783,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
             proposalOutboundMessageId: proposalOutboundMessageId,
             proposalOutboundStatus: proposalOutboundStatus,
             proposalEventId: "650e8400-e29b-41d4-a716-446655440000",
-            proposalAppId: proposalAppId, proposalRecordedAt: nil,
+            proposalAppId: proposalAppId,
+            proposalRecordedAt: nil,
             payerAppId: nil,
             executionClaimAppId: nil,
             terms: PaymentRequestTerms(
@@ -10536,7 +11800,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                 metadata: PrivateJsonObject(text: metadata)
             ),
             acceptedEventId: acceptedEventId,
-            acceptedOutboundStatus: nil, acceptanceRecordedAt: nil,
+            acceptedOutboundStatus: nil,
+            acceptanceRecordedAt: nil,
             rejectedEventId: rejectedEventId,
             rejectedOutboundStatus: nil,
             canceledEventId: canceledEventId,
@@ -10665,6 +11930,7 @@ private actor PaymentRequestSdkMock: PaykitPaymentRequestSdkHandling, PaykitPaym
     private var requestCapabilitiesByPublicKey: [String: Bool] = [:]
     private var liveSessionAvailable = true
     private var linkedPeersError: PaymentRequestSdkMockError?
+    private var isLinkedPeersBlocked = false
     private var linkedPeersCallCount = 0
     private(set) var capabilityLookupPublicKeys: [String] = []
     private(set) var activeCapabilityLookups = 0
@@ -10673,6 +11939,7 @@ private actor PaymentRequestSdkMock: PaykitPaymentRequestSdkHandling, PaykitPaym
     private var failingCapabilityKeys: Set<String> = []
     private var capabilityLookupPriorities: [PaykitPublicReadPriority] = []
     private var proposalResult: PaymentRequestRecord?
+    private var proposalError: Error?
     private var uploadCount = 0
     private var shouldPauseNextUpload = false
     private var isUploadPaused = false
@@ -10886,6 +12153,9 @@ private actor PaymentRequestSdkMock: PaykitPaymentRequestSdkHandling, PaykitPaym
         if let error {
             throw error
         }
+        if isLinkedPeersBlocked {
+            throw PaykitPaymentRequestError.operationInProgress
+        }
         return snapshot
     }
 
@@ -10947,6 +12217,9 @@ private actor PaymentRequestSdkMock: PaykitPaymentRequestSdkHandling, PaykitPaym
         }
         guard PubkyPublicKeyFormat.matches(activeIdentity, expectedIdentity) else {
             throw PaykitPaymentRequestError.requestUnavailable
+        }
+        if let proposalError {
+            throw proposalError
         }
         guard var result = proposalResult else {
             throw PaymentRequestSdkMockError.requestMissing
@@ -11174,6 +12447,10 @@ private actor PaymentRequestSdkMock: PaykitPaymentRequestSdkHandling, PaykitPaym
         linkedPeersError = error
     }
 
+    func setLinkedPeersBlocked(_ isBlocked: Bool) {
+        isLinkedPeersBlocked = isBlocked
+    }
+
     func setCapabilityLookupFailing(_ isFailing: Bool, for publicKey: String) {
         if isFailing {
             failingCapabilityKeys.insert(publicKey)
@@ -11188,6 +12465,10 @@ private actor PaymentRequestSdkMock: PaykitPaymentRequestSdkHandling, PaykitPaym
 
     func setProposalResult(_ record: PaymentRequestRecord) {
         proposalResult = record
+    }
+
+    func setProposalError(_ error: Error?) {
+        proposalError = error
     }
 
     func setProcessReports(_ reports: [OutboundPrivateCounterpartySendReport]) {
@@ -11336,6 +12617,7 @@ private final class PaymentRequestTestClock: @unchecked Sendable {
 
 private enum PaymentRequestTestError: Error {
     case timedOut
+    case endedFirst
 }
 
 private actor PaymentProofProtectionGate {
@@ -11426,6 +12708,29 @@ private final class PaymentRequestIntakeError: PrivateOperationError, @unchecked
     }
 }
 
+/// Polls with no time limit, as on a slow runner `condition` can take seconds to hold, and fails at once when `operation`
+/// ends without it holding.
+@MainActor
+private func waitUntil(before operation: Task<some Sendable, Error>, condition: @MainActor () async -> Bool) async throws {
+    let ended = OperationEndFlag()
+    Task { @MainActor in
+        _ = await operation.result
+        ended.isSet = true
+    }
+    while await !condition() {
+        guard !ended.isSet else {
+            guard await condition() else { throw PaymentRequestTestError.endedFirst }
+            return
+        }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+}
+
+@MainActor
+private final class OperationEndFlag {
+    var isSet = false
+}
+
 @MainActor
 private func waitUntil(
     timeout: Duration = .seconds(2),
@@ -11475,4 +12780,18 @@ private final class PaymentRequestSendWallet: WalletViewModel {
 private final class InitialUsdtPaymentTestNavigation {
     var path: [Int] = []
     var authorizationVisible = false
+}
+
+private final class PaymentRequestTestFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Bool
+
+    init(_ value: Bool) {
+        storage = value
+    }
+
+    var value: Bool {
+        get { lock.withLock { storage } }
+        set { lock.withLock { storage = newValue } }
+    }
 }

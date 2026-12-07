@@ -151,8 +151,13 @@ private struct HardwareConnectFlow: View {
             SheetHeader(title: t("hardware__intro_title"))
                 .padding(.horizontal, 16)
 
-            HwDeviceIllustrations()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Image(decorative: "hw-intro-devices")
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: 256, maxHeight: 256)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .padding(.bottom, 32)
+                .layoutPriority(-1)
 
             VStack(alignment: .leading, spacing: 0) {
                 DisplayText(t("hardware__intro_header"), accentColor: .blueAccent)
@@ -174,7 +179,7 @@ private struct HardwareConnectFlow: View {
                 .padding(.top, 32)
                 .padding(.bottom, 16)
             }
-            .padding(.horizontal, 32)
+            .padding(.horizontal, 16)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("HardwareWalletIntroScreen")
@@ -213,6 +218,10 @@ private struct HardwareConnectFlow: View {
     }
 
     private var isBluetoothUsable: Bool {
+        // The Jade emulator is reached over TCP, so a simulator without Bluetooth can still connect.
+        if Env.jadeEmulatorEnabled {
+            return true
+        }
         switch trezorManager.bluetoothState {
         case .poweredOn, .unknown, .resetting:
             return true

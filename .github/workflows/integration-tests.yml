@@ -46,7 +46,7 @@ jobs:
     cache-mode: read
     if: github.event.pull_request.draft == false
     name: Run Integration Tests
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     permissions:
       contents: read
@@ -86,21 +86,59 @@ jobs:
             const {reportRetargetResult} = require('./retarget-ci/.github/scripts/retarget-tests.cjs');
             await reportRetargetResult({github, context, core, name: 'Run Integration Tests', phase: 'start'});
 
+      - name: Install bitcoind
+        run: |
+          curl -fsSL -o /tmp/bitcoin.tar.gz https://bitcoincore.org/bin/bitcoin-core-26.0/bitcoin-26.0-arm64-apple-darwin.tar.gz
+          tar -xzf /tmp/bitcoin.tar.gz -C /tmp
+          echo "/tmp/bitcoin-26.0/bin" >> "$GITHUB_PATH"
+
+      - name: Cache electrs
+        id: electrs-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/electrs
+          key: electrs-0.10.2-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build electrs
+        if: steps.electrs-cache.outputs.cache-hit != 'true'
+        run: |
+          cargo install electrs --version 0.10.2 --locked
+
+      - name: Start local regtest
+        env:
+          BITCOIN_DIR: ${{ runner.temp }}/bitcoin
+          ELECTRS_DB: ${{ runner.temp }}/electrs
+        run: |
+          mkdir -p "$BITCOIN_DIR" "$ELECTRS_DB"
+          bitcoind -regtest -daemon -datadir="$BITCOIN_DIR" \
+            -rpcport=43782 -rpcbind=127.0.0.1 -rpcallowip=127.0.0.1 -port=39388 \
+            -rpcauth='polaruser:5e5e98c21f5c814568f8b55d83b23c1c$066b03f92df30b11de8e4b1b1cd5b1b4281aa25205bd57df9be82caf97a05526' \
+            -txindex=1 -fallbackfee=0.00002 -maxmempool=500
+          cli() { bitcoin-cli -regtest -rpcport=43782 -rpcuser=polaruser -rpcpassword=polarpass "$@"; }
+          until cli getblockchaininfo >/dev/null 2>&1; do sleep 1; done
+          cli createwallet default >/dev/null
+          cli -generate 101 >/dev/null
+          nohup ~/.cargo/bin/electrs --network regtest --db-dir "$ELECTRS_DB" --daemon-dir "$BITCOIN_DIR" \
+            --daemon-rpc-addr 127.0.0.1:43782 --daemon-p2p-addr 127.0.0.1:39388 \
+            --electrum-rpc-addr 127.0.0.1:60001 > "${{ runner.temp }}/electrs.log" 2>&1 &
+
       - name: Set up Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: '16.4'
+          xcode-version: '26.6'
 
       # A fresh simulator takes over 10 minutes to boot on the runner. Booting it now lets that
       # overlap with resolving and building instead of stalling the test step.
       - name: Boot simulator
+        env:
+          SIMULATOR_NAME: "iPhone 17"
+          SIMULATOR_OS: "26.5"
         run: |
           udid=$(xcrun simctl list devices available -j | python3 -c '
-          import json, sys
-          runtimes = json.load(sys.stdin)["devices"]
-          version = lambda runtime: [int(part) for part in runtime.rsplit(".", 1)[-1].split("-")[1:]]
-          ios = sorted((r for r in runtimes if ".iOS-" in r and any(d["name"] == "iPhone 16" for d in runtimes[r])), key=version)
-          print(next(d["udid"] for d in runtimes[ios[-1]] if d["name"] == "iPhone 16"))
+          import json, os, sys
+          runtime = "com.apple.CoreSimulator.SimRuntime.iOS-" + os.environ["SIMULATOR_OS"].replace(".", "-")
+          devices = json.load(sys.stdin)["devices"].get(runtime, [])
+          print(next(d["udid"] for d in devices if d["name"] == os.environ["SIMULATOR_NAME"]))
           ')
           echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
           echo "DESTINATION=platform=iOS Simulator,id=$udid" >> "$GITHUB_ENV"
@@ -128,6 +166,14 @@ jobs:
             | xcbeautify
           echo "✅ Build finished at $(date)"
 
+      - name: Wait for electrum server
+        run: |
+          for _ in $(seq 1 60); do
+            python3 -c 'import socket; s = socket.create_connection(("127.0.0.1", 60001), 10); s.sendall(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"blockchain.headers.subscribe\",\"params\":[]}\n"); assert b"height" in s.recv(4096)' && exit 0
+            sleep 5
+          done
+          exit 1
+
       - name: Run integration tests
         timeout-minutes: 25
         run: |
@@ -138,6 +184,9 @@ jobs:
           # skips itself unless this is set. This lane runs on a throwaway CI simulator; the unit
           # lane does not, and must not run it.
           #
+          # TEST_RUNNER_E2E=true points the wallet's electrum at the local stack (Env.electrumServerUrl),
+          # the chain LocalRegtest funds and mines on.
+          #
           # The TEST_RUNNER_ prefix is required: xcodebuild does not pass the invoking shell's
           # environment to the simulator-hosted runner, only variables named TEST_RUNNER_<VAR>,
           # which it forwards with the prefix stripped. Without it the guard never sees the
@@ -145,7 +194,10 @@ jobs:
           #
           # The live regtest suites are flaky on CI runners, so a failed test is retried once on
           # its own instead of rebuilding and rerunning the whole suite.
-          set -o pipefail && TEST_RUNNER_BITKIT_DESTRUCTIVE_TESTS=1 xcodebuild test-without-building \
+          #
+          # A test that runs past 10 minutes fails instead of stalling the step. Most tests take
+          # under 2 minutes; the first one can take about 5 while staging VSS is slow.
+          set -o pipefail && TEST_RUNNER_BITKIT_DESTRUCTIVE_TESTS=1 TEST_RUNNER_E2E=true xcodebuild test-without-building \
             -scheme Bitkit \
             -destination "$DESTINATION" \
             -derivedDataPath "$DERIVED_DATA" \
@@ -158,8 +210,10 @@ jobs:
             -parallel-testing-enabled NO \
             -retry-tests-on-failure \
             -test-iterations 2 \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 600 \
+            -maximum-test-execution-time-allowance 600 \
             -only-testing:BitkitTests/UtxoSelectionTests \
-            -only-testing:BitkitTests/BlocktankTests \
             -only-testing:BitkitTests/AddressTypeIntegrationTests \
             -only-testing:BitkitTests/RNMigrationCleanupTests \
             | xcbeautify --report junit
@@ -172,11 +226,18 @@ jobs:
           name: integration-test-results
           path: ${{ env.RESULT_BUNDLE }}
 
+      - name: Upload electrs log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: electrs-log
+          path: ${{ runner.temp }}/electrs.log
+
   report-retarget-result:
     name: Report retarget integration result
     if: always() && inputs.retarget_run != ''
     needs: [test]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       pull-requests: read

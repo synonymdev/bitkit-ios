@@ -5,6 +5,8 @@ struct CreateProfileView: View {
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
+    @EnvironmentObject var contactsManager: ContactsManager
+    @EnvironmentObject var wallet: WalletViewModel
 
     @State private var screenOwner: PubkyProfileManager.RemovalPresentationOwner?
     @State private var screenGeneration: ProfileOperationAdmission.Generation?
@@ -50,6 +52,11 @@ struct CreateProfileView: View {
                 loadGeneration += 1
             }
         }
+        .onChange(of: username) { _, value in
+            if let capped = PubkyAppProfileLimits.capped(value, to: PubkyAppProfileLimits.nameLength.upperBound) {
+                username = capped
+            }
+        }
     }
 
     // MARK: - Form Content
@@ -77,7 +84,7 @@ struct CreateProfileView: View {
         ) {
             await saveProfile()
         }
-        .disabled(username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .disabled(!PubkyAppProfileLimits.isValidName(username))
         .accessibilityIdentifier("CreateProfileSave")
         .padding(.top, 16)
         .padding(.horizontal, 16)
@@ -204,7 +211,7 @@ struct CreateProfileView: View {
                   (try? admission.validate(screenGeneration)) != nil else { return }
             remoteLookupFailed = true
             Logger.error("Failed to load the profile: \(error)", context: "CreateProfileView")
-            app.toast(type: .error, title: t("profile__create_error_title"), description: error.localizedDescription)
+            app.toast(type: .error, title: t("profile__create_error_title"), description: error.profileErrorDescription)
         }
     }
 
@@ -213,7 +220,7 @@ struct CreateProfileView: View {
         guard pubkyProfile.publicKey != nil || PubkyProfileManager.hasLocalSecretKey(for: publicKey) else {
             return await pubkyProfile.fetchRemoteProfile(publicKey: publicKey)
         }
-        do { return try await PubkyProfileManager.resolveRemoteProfile(publicKey: publicKey) }
+        do { return try await PubkyAppProfileStore.shared.load(publicKey: publicKey) }
         catch PubkyServiceError.profileNotFound { return nil }
     }
 
@@ -226,13 +233,14 @@ struct CreateProfileView: View {
         }
 
         let trimmedName = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty, let screenOwner, let screenGeneration,
+        guard PubkyAppProfileLimits.isValidName(trimmedName), let screenOwner, let screenGeneration,
               pubkyProfile.ownsRemovalPresentation(screenOwner) else { return }
         let admission = ProfileOperationAdmission.shared
 
         isSaving = true
         defer { isSaving = false }
 
+        var reloadsChangedProfile = false
         do {
             try await admission.withSessionTransition(expected: screenGeneration) {
                 guard pubkyProfile.ownsRemovalPresentation(screenOwner) else { throw PubkyServiceError.identityChanged }
@@ -243,9 +251,16 @@ struct CreateProfileView: View {
                         links: existingProfile?.links ?? [],
                         tags: existingProfile?.tags ?? [],
                         existingImageUrl: existingProfile?.imageUrl,
+                        baseRevision: existingProfile?.revision,
+                        baseTagsUnread: existingProfile?.tagsUnread ?? false,
                         avatarImage: avatarImage
                     )
                     try admission.checkCurrent()
+                    ContactPaymentsService.startEnablingForNewProfile(
+                        pubkyProfile: pubkyProfile,
+                        contactsManager: contactsManager,
+                        wallet: wallet
+                    )
                     navigation.navigate(.payContacts)
                 } catch {
                     guard !Task.isCancelled, (try? admission.checkCurrent()) != nil else { throw error }
@@ -253,12 +268,20 @@ struct CreateProfileView: View {
                         self.screenOwner = owner
                         self.screenGeneration = generation
                     }
+                    if let profileError = error as? PubkyAppProfileError, case .changedElsewhere = profileError {
+                        app.toast(type: .error, title: t("profile__create_error_title"), description: profileError.localizedDescription)
+                        reloadsChangedProfile = true
+                        return
+                    }
                     Logger.error("Failed to save profile: \(error)", context: "CreateProfileView")
-                    app.toast(type: .error, title: t("profile__create_error_title"), description: error.localizedDescription)
+                    app.toast(type: .error, title: t("profile__create_error_title"), description: error.profileErrorDescription)
                 }
             }
         } catch {
             // A retired screen cannot present results for its replacement identity.
+        }
+        if reloadsChangedProfile {
+            await loadInitialData()
         }
     }
 }
@@ -277,6 +300,8 @@ struct ProfileLinkInput: Identifiable {
             .environmentObject(AppViewModel())
             .environmentObject(NavigationViewModel())
             .environmentObject(PubkyProfileManager())
+            .environmentObject(ContactsManager())
+            .environmentObject(WalletViewModel())
     }
     .preferredColorScheme(.dark)
 }

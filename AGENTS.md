@@ -9,6 +9,8 @@ This file is symlinked for cross-agents compatibility to the following paths:
 
 Durable shared agent command specs live in `.agents/commands/`. For PR creation, follow `.agents/commands/pr.md`; `.claude/commands` is a compatibility symlink and Cursor command entries under `.cursor/commands/` resolve to the same files.
 
+Agent skills live in `.agents/skills/`, with `.claude/skills` as a compatibility symlink. For running a dev build on Spark's regtest, follow `.agents/skills/spark-regtest/SKILL.md`.
+
 ## Agent workflow
 
 ### Verification
@@ -161,6 +163,25 @@ Use optional `Twin:`, `Companion:`, and `Dependency:` lines for confirmed relate
 is related coordinated work such as E2E coverage; a dependency is a prerequisite. Omit absent
 relationships and use repository-qualified PR references so cross-repository numbers are unambiguous.
 
+### Source line
+
+Record where each issue and PR came from, so the team can count how work is found. Every issue,
+and every PR that closes no issue, ends its reference block at the top of the body with one line:
+`Source: <kind>, <origin>`. It comes after any `Twin:`, `Companion:` and `Dependency:` lines. A PR that closes an issue inherits that issue's source and adds no line.
+
+- `<kind>` is one of:
+  - `review`: a finding in a PR review
+  - `qa`: a QA run or report
+  - `user`: a user report (Telegram, support, a store review)
+  - `team`: a Slack thread or a teammate's request
+  - `self`: found while working on something else
+- `<origin>` is exactly one item: the URL of the review comment, QA report, user message, Slack
+  thread, or the PR or issue it was found in. Use `@handle` only for a teammate's request with no
+  thread to link. Who wrote the linked comment shows whether a person or an AI reviewer found it,
+  so add no separate flag.
+- Example: `Source: review, https://github.com/synonymdev/bitkit-ios/pull/1438#discussion_r4706928853`
+- Keep it neutral: no private tool, machine or session names.
+
 ### Models used
 
 Include `### Models used` in the PR body with `Planning/scoping`, `Implementation`, and a single
@@ -181,6 +202,10 @@ Use `Not used` when a phase had no AI involvement and `Unknown` when the model w
 never infer a model from a tool name. If no review occurred, write `Review: Not performed`.
 `Not used` and `Not performed` need no reasoning value. See `.agents/commands/pr.md` for formatting.
 
+### Release topics
+
+A planned release's topic (for example `Spark`) is its GitHub milestone's description; read it before triaging, planning or cutting a release.
+
 ### Review Findings
 
 When addressing review feedback on any PR, release PRs included, PR babysitters and the author's agent keep the PR in scope:
@@ -195,7 +220,7 @@ This app integrates with:
 - **LDK Node** (Lightning Development Kit) for Lightning Network functionality
 - **BitkitCore** (Rust-based core library) for Bitcoin operations
 - **Electrum/Esplora** for blockchain data
-- **Blocktank** for Lightning channel services
+- **Spark** (Breez SDK) for the Spending balance. Blocktank no longer opens channels; the app only reads existing Blocktank orders and CJIT entries
 
 ## Prerequisites
 
@@ -311,7 +336,7 @@ Bumping `bitkit-core`, `ldk-node`, `paykit` or `vss-rust-client-ffi` changes the
 
 ### Code Formatting
 ```bash
-# Install SwiftFormat (CI pins 0.64.0; `.swiftformat` sets it as the minimum version)
+# Install SwiftFormat (CI pins 0.64.6; `.swiftformat` sets it as the minimum version)
 brew install swiftformat
 
 # Format all Swift code
@@ -429,7 +454,10 @@ This project follows **modern SwiftUI patterns** and explicitly **AVOIDS traditi
 
 **Managers:**
 - `SessionManager`: User session state
-- `PushNotificationManager`: Push notification handling for incoming payments
+- `PushNotificationManager`: Notification permission and the APNs device token
+- `WakeManager`: Registers with the wake gateway, keeps presence while the app is open, and handles background wakes.
+  The notification extension decrypts and acknowledges alert wakes through the shared `Services/Wake/` files.
+  Wakes stay off unless `Env.wakeGatewayUrl` names a gateway (debug builds: `WAKE_GATEWAY_URL`)
 - `ScannerManager`: QR code scanning for payments
 - `ToastWindowManager`: App-wide toast notifications
 - `TransferTrackingManager`: Tracks pending transfers (new feature)
@@ -469,6 +497,10 @@ try await ServiceQueue.background(.ldk) {
     // Lightning operations here
 }
 ```
+
+### Background Work
+
+Work that uses the network and must not stop when the user closes the app (loading the Paykit Server accounts after node start) runs in a detached `Task` wrapped in `BackgroundTime.during(_:_:)`, which asks iOS for background running time (`beginBackgroundTask`), never in a view's or view model's task that ends with the screen. Work that must run again later while the app stays closed is scheduled with `BGTaskScheduler`, as `SparkExitManager` does.
 
 ### State Management Patterns
 

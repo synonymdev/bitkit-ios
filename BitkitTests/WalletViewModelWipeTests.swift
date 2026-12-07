@@ -9,6 +9,7 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
     private var _events: [String] = []
     var hasNode = false
     var isRunning = false
+    var isStoppedByApp = false
     var startError: Error?
     var stopError: Error?
     var stopReleasesNode = true
@@ -29,7 +30,7 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
         hasNode = true
     }
 
-    func start(onEvent _: ((Event) -> Void)?) async throws {
+    func start(onEvent _: (@MainActor (Event) -> Void)?) async throws {
         record("start")
         if let startError {
             throw startError
@@ -52,6 +53,16 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
         isRunning
     }
 
+    func hasStoppedNode() async -> Bool {
+        hasNode && !isRunning && !isStoppedByApp
+    }
+
+    func discardStoppedNode() async {
+        guard hasNode, !isRunning, !isStoppedByApp else { return }
+        record("discard")
+        hasNode = false
+    }
+
     func wipeStorage(walletIndex _: Int) async throws {
         guard !hasNode else { throw Bitkit.AppError(serviceError: .nodeStillRunning) }
         record("wipeStorage")
@@ -66,8 +77,6 @@ final class WalletViewModelWipeTests: XCTestCase {
 
     private func makeWallet(
         _ node: FakeNodeLifecycle,
-        swapUpdatesStream: SwapUpdatesStreaming = BoltzService.shared,
-        swapUpdatesWipeStopTimeout: Duration = WalletViewModel.swapUpdatesWipeStopTimeout,
         nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout
     ) -> WalletViewModel {
         // A start would otherwise run the one-time network graph cleanup against VSS.
@@ -78,8 +87,6 @@ final class WalletViewModelWipeTests: XCTestCase {
             transferService: Bitkit.TransferService(lightningService: .shared),
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
-            swapUpdatesStream: swapUpdatesStream,
-            swapUpdatesWipeStopTimeout: swapUpdatesWipeStopTimeout,
             nodeLifecycleWipeTimeout: nodeLifecycleWipeTimeout
         )
     }
@@ -98,75 +105,6 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertEqual(node.events, ["stop", "wipeStorage"])
         XCTAssertFalse(node.hasNode)
         XCTAssertEqual(wallet.nodeLifecycleState, .stopped)
-    }
-
-    func testWipeStopsTheSwapUpdatesStreamOfAWalletWithoutANode() async throws {
-        snapshotAppDefaults("devOverrideFeeEstimates")
-        UserDefaults.standard.set(true, forKey: "devOverrideFeeEstimates")
-        let node = FakeNodeLifecycle()
-        let stream = FakeSwapUpdatesStream()
-        let wallet = makeWallet(node, swapUpdatesStream: stream)
-        wallet.ensureSwapUpdatesRunning()
-        await eventually("the stream starts") { stream.calls == ["start"] }
-
-        try await wallet.stopForWipe()
-
-        XCTAssertEqual(stream.calls, ["start", "stop"])
-        XCTAssertTrue(node.events.isEmpty)
-    }
-
-    func testAWipeRefusesToOpenTheSwapUpdatesStreamAgain() async throws {
-        let node = FakeNodeLifecycle()
-        let stream = FakeSwapUpdatesStream()
-        let wallet = makeWallet(node, swapUpdatesStream: stream)
-
-        try await wallet.stopForWipe()
-        wallet.ensureSwapUpdatesRunning()
-        try await Task.sleep(for: .milliseconds(50))
-
-        XCTAssertEqual(stream.startArrivals, 0)
-        XCTAssertEqual(stream.calls, ["stop"])
-    }
-
-    func testWipeWhoseSwapUpdatesStopTimesOutFailsBeforeTheNodeStopsAndARetrySucceeds() async throws {
-        snapshotAppDefaultsDomain()
-        UserDefaults.standard.set(true, forKey: "devOverrideFeeEstimates")
-        let node = FakeNodeLifecycle()
-        node.hasNode = true
-        node.isRunning = true
-        let stream = FakeSwapUpdatesStream()
-        stream.holdsStarts = true
-        let wallet = makeWallet(node, swapUpdatesStream: stream, swapUpdatesWipeStopTimeout: .milliseconds(200))
-        wallet.nodeLifecycleState = .running
-        wallet.ensureSwapUpdatesRunning()
-        await eventually("the start is in flight") { stream.startArrivals == 1 }
-
-        let firstAttempt = await withDeadline(.seconds(5)) { () async -> Error? in
-            do {
-                try await wallet.stopForWipe()
-                return nil
-            } catch {
-                return error
-            }
-        }
-
-        guard let firstAttempt else {
-            stream.startGate.open()
-            return XCTFail("The wipe kept waiting for the swap updates stream")
-        }
-        XCTAssertTrue(firstAttempt is SwapUpdatesStopTimeoutError, "Unexpected outcome: \(String(describing: firstAttempt))")
-        XCTAssertTrue(node.events.isEmpty, "A wipe that stopped waiting must leave the node and its storage alone")
-        XCTAssertTrue(node.isRunning)
-        XCTAssertEqual(wallet.nodeLifecycleState, .running)
-        XCTAssertTrue(stream.calls.isEmpty)
-
-        stream.startGate.open()
-        try await wallet.stopForWipe()
-        try await wallet.wipe()
-
-        XCTAssertEqual(node.events, ["stop", "wipeStorage"])
-        XCTAssertEqual(stream.calls.filter { $0 == "start" }, ["start"])
-        XCTAssertEqual(stream.calls.last, "stop")
     }
 
     func testWipeGivesUpOnAStartThatHangsAndTouchesNothing() async throws {
@@ -291,5 +229,55 @@ final class WalletViewModelWipeTests: XCTestCase {
         await assertThrowsAsync { try await wallet.stopLightningNode() }
 
         XCTAssertEqual(wallet.nodeLifecycleState, .stopped)
+    }
+
+    func testAStartReplacesANodeThatStoppedItself() async throws {
+        // A started wallet goes on to refresh its cached state in the host app's preferences.
+        snapshotAppDefaultsDomain()
+        let node = FakeNodeLifecycle()
+        node.hasNode = true
+        let wallet = makeWallet(node)
+        wallet.nodeLifecycleState = .running
+
+        try await wallet.start()
+
+        XCTAssertEqual(node.events, ["discard", "setup", "start"])
+        XCTAssertEqual(wallet.nodeLifecycleState, .running)
+    }
+
+    func testOnlyANodeThatStoppedItselfIsMarkedStopped() async {
+        let node = FakeNodeLifecycle()
+        node.hasNode = true
+        node.isRunning = true
+        let wallet = makeWallet(node)
+        wallet.nodeLifecycleState = .running
+
+        let markedWhileRunning = await wallet.markNodeStoppedIfItStoppedItself()
+        node.isRunning = false
+        node.isStoppedByApp = true
+        let markedWhileTheAppStopsIt = await wallet.markNodeStoppedIfItStoppedItself()
+        node.isStoppedByApp = false
+        let markedAfterStopping = await wallet.markNodeStoppedIfItStoppedItself()
+
+        XCTAssertFalse(markedWhileRunning)
+        XCTAssertFalse(markedWhileTheAppStopsIt)
+        XCTAssertTrue(markedAfterStopping)
+        XCTAssertEqual(wallet.nodeLifecycleState, .stopped)
+
+        node.hasNode = false
+        let markedWithoutANode = await wallet.markNodeStoppedIfItStoppedItself()
+        node.hasNode = true
+        wallet.nodeLifecycleState = .starting
+        let markedWhileStarting = await wallet.markNodeStoppedIfItStoppedItself()
+
+        wallet.nodeLifecycleState = .errorStarting(cause: NodeFailure())
+        let markedAfterFailedStart = await wallet.markNodeStoppedIfItStoppedItself()
+        wallet.nodeLifecycleState = .stopped
+        let markedWhenAlreadyStopped = await wallet.markNodeStoppedIfItStoppedItself()
+
+        XCTAssertFalse(markedWithoutANode)
+        XCTAssertFalse(markedWhileStarting)
+        XCTAssertFalse(markedAfterFailedStart)
+        XCTAssertTrue(markedWhenAlreadyStopped)
     }
 }

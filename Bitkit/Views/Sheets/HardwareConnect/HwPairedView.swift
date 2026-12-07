@@ -64,7 +64,7 @@ struct HwPairedView: View {
                         testIdentifier: "HardwareWalletLabelInput"
                     )
                 }
-                .padding(.horizontal, 32)
+                .padding(.horizontal, 16)
 
                 Spacer(minLength: 0)
 
@@ -81,7 +81,7 @@ struct HwPairedView: View {
                     }
                     .accessibilityIdentifier("HardwareWalletPairedFinish")
                 }
-                .padding(.horizontal, 32)
+                .padding(.horizontal, 16)
                 .padding(.bottom, 16)
             }
         }

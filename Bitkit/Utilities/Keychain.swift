@@ -4,13 +4,15 @@ import Security
 enum KeychainEntryType {
     case bip39Mnemonic(index: Int)
     case bip39Passphrase(index: Int)
-    case pushNotificationPrivateKey // For secp256k1 shared secret when decrypting push payload
+    case wakeCredentials
+    case wakeRegistration
     case securityPin
     case pinFailedAttempts
     case wipePending
     case paykitSession
     case paykitPendingPaymentProofs
     case onchainSendAttempts
+    case hwRetainedSend(walletId: String)
     case paykitUsdtPayments
     case paykitPresentedPaymentRequests
     case paykitAcceptedPaymentRequests
@@ -20,19 +22,23 @@ enum KeychainEntryType {
     case paykitPendingBackupRestore
     case usdtPendingBackupRestore
     case paykitAllowanceState
+    case paykitAllowancesPausedAfterRestore
     case pubkySecretKey
+    case connectionRecovery
 
     var storageKey: String {
         switch self {
         case let .bip39Mnemonic(index): "bip39_mnemonic_\(index)"
         case let .bip39Passphrase(index): "bip39_passphrase_\(index)"
-        case .pushNotificationPrivateKey: "push_notification_private_key"
+        case .wakeCredentials: "wake_credentials"
+        case .wakeRegistration: "wake_registration"
         case .securityPin: "security_pin"
         case .pinFailedAttempts: "pin_failed_attempts"
         case .wipePending: "wipe_pending"
         case .paykitSession: "paykit_session"
         case .paykitPendingPaymentProofs: "paykit_pending_payment_proofs"
         case .onchainSendAttempts: "onchain_send_attempts"
+        case let .hwRetainedSend(walletId): "hw_retained_send_\(walletId)"
         case .paykitUsdtPayments: "paykit_usdt_payments"
         case .paykitPresentedPaymentRequests: "paykit_presented_payment_requests"
         case .paykitAcceptedPaymentRequests: "paykit_accepted_payment_requests"
@@ -42,13 +48,18 @@ enum KeychainEntryType {
         case .paykitPendingBackupRestore: "paykit_pending_backup_restore"
         case .usdtPendingBackupRestore: "usdt_pending_backup_restore"
         case .paykitAllowanceState: "paykit_allowance_state"
+        case .paykitAllowancesPausedAfterRestore: "paykit_allowances_paused_after_restore"
         case .pubkySecretKey: "pubky_secret_key"
+        case .connectionRecovery: "connection_recovery"
         }
     }
 }
 
 class Keychain {
     private static let unitTestAccountPrefix = "unit-tests."
+    /// Accounts older builds wrote and nothing reads any more. The push key decrypted Blocktank's notifications, which
+    /// ended with its sunset; wakes have their own key.
+    private static let legacyStorageKeys = ["push_notification_private_key"]
 
     /// Under test, entries live under a prefixed account name so a suite cannot read, overwrite or
     /// delete the wallet belonging to whoever is running it. `BitkitTests` is hosted in the app and
@@ -62,6 +73,10 @@ class Keychain {
     }
 
     class func save(key: KeychainEntryType, data: Data) throws {
+        #if DEBUG
+            try ConnectionRecoveryTestFault.checkKeychain(key: key, operation: "write")
+        #endif
+
         Logger.debug("Saving \(key.storageKey)", context: "Keychain")
 
         let query = addQuery(key: key, data: data)
@@ -116,6 +131,10 @@ class Keychain {
     }
 
     class func update(key: KeychainEntryType, data: Data) throws {
+        #if DEBUG
+            try ConnectionRecoveryTestFault.checkKeychain(key: key, operation: "write")
+        #endif
+
         Logger.debug("Updating \(key.storageKey)", context: "Keychain")
 
         let query = [
@@ -164,6 +183,10 @@ class Keychain {
         #if DEBUG
             try ProfileRemovalTestFault.check("\(key.storageKey):delete")
         #endif
+        #if DEBUG
+            try ConnectionRecoveryTestFault.checkKeychain(key: key, operation: "delete")
+        #endif
+
         let query = [
             kSecClass as String: kSecClassGenericPassword as String,
             kSecAttrAccount as String: account(for: key),
@@ -187,6 +210,10 @@ class Keychain {
 
     /// Inserts or updates a keychain entry in one keychain call each, with no delete in between, so the entry never goes missing.
     class func upsert(key: KeychainEntryType, data: Data) throws {
+        #if DEBUG
+            try ConnectionRecoveryTestFault.checkKeychain(key: key, operation: "write")
+        #endif
+
         Logger.debug("Upserting \(key.storageKey)", context: "Keychain")
 
         let addStatus = SecItemAdd(addQuery(key: key, data: data) as CFDictionary, nil)
@@ -216,6 +243,16 @@ class Keychain {
         Logger.info("Updated \(key.storageKey)", context: "Keychain")
     }
 
+    class func deleteLegacyEntries() throws {
+        for storageKey in legacyStorageKeys {
+            let status = deleteItem(account: Env.isUnitTest ? unitTestAccountPrefix + storageKey : storageKey)
+            guard status == noErr || status == errSecItemNotFound else {
+                Logger.error("Failed to delete legacy \(storageKey) from keychain. \(status.description)", context: "Keychain")
+                throw KeychainError.failedToDelete
+            }
+        }
+    }
+
     class func exists(key: KeychainEntryType) throws -> Bool {
         var value = try load(key: key)
         let exists = value != nil
@@ -225,6 +262,10 @@ class Keychain {
 
     /// NOTE: throws if fails but return nil if not found
     class func load(key: KeychainEntryType) throws -> Data? {
+        #if DEBUG
+            try ConnectionRecoveryTestFault.checkKeychain(key: key, operation: "read")
+        #endif
+
         let query = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: account(for: key),
@@ -341,6 +382,10 @@ class Keychain {
         return key.hasPrefix("bip39_mnemonic_") || key.hasPrefix("bip39_passphrase_")
     }
 
+    private class func deleteItem(account: String) -> OSStatus {
+        SecItemDelete(itemQuery(account: account))
+    }
+
     private class func itemQuery(account: String) -> CFDictionary {
         let query = [
             kSecClass as String: kSecClassGenericPassword as String,
@@ -388,6 +433,51 @@ class Keychain {
                 domain: "ProfileRemovalTestFault",
                 code: 1,
                 userInfo: [NSLocalizedDescriptionKey: "Local profile cleanup storage unavailable (\(point))"]
+            )
+        }
+    }
+#endif
+
+#if DEBUG
+    /// Disposable simulator acceptance only. The control never changes a stored value or reports success.
+    enum ConnectionRecoveryTestFault {
+        static let allowed = Set([
+            "connection_recovery:read", "connection_recovery:write", "connection_recovery:delete",
+            "paykit_pending_backup_restore:read", "paykit_pending_backup_restore:write", "paykit_pending_backup_restore:delete",
+            "usdt_pending_backup_restore:read", "usdt_pending_backup_restore:write", "usdt_pending_backup_restore:delete",
+            "preferences:readback", "preferences:flush", "profile:load",
+        ])
+
+        private static func selected() -> String? {
+            #if targetEnvironment(simulator)
+                guard Env.isE2E, Env.network == .regtest, !Env.isUnitTest,
+                      ProcessInfo.processInfo.arguments.contains("-E2E_CONNECTION_RECOVERY_FAULTS") else { return nil }
+                let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("connection-recovery-test-fault")
+                guard let data = try? Data(contentsOf: url), data.count <= 128,
+                      let value = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      allowed.contains(value) else { return nil }
+                return value
+            #else
+                return nil
+            #endif
+        }
+
+        static func checkKeychain(key: KeychainEntryType, operation: String) throws {
+            try check("\(key.storageKey):\(operation)")
+        }
+
+        static func check(_ point: String) throws {
+            try check(point, selected: selected())
+        }
+
+        static func check(_ point: String, selected: String?) throws {
+            guard allowed.contains(point), selected == point else { return }
+            Logger.warn("Injected local recovery storage failure: \(point)", context: "ConnectionRecoveryTestFault")
+            throw NSError(
+                domain: "ConnectionRecoveryTestFault",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Local recovery storage unavailable (\(point))"]
             )
         }
     }

@@ -1,7 +1,9 @@
 # Hardware wallet journeys
 
 Cover pairing a Trezor, the home tile and detail screen, the Hardware Wallets settings surface,
-passphrase (hidden) wallets, wallet-scoped activity, and the Transfer To Spending button, which opens the Transfer Unavailable sheet.
+passphrase (hidden) wallets, wallet-scoped activity, and the watch-only Transfer To Spending flow,
+which pays the Spark deposit address from the device. It needs Spark connected on a regtest build launched with
+`SPARK_CHAIN_SERVICE_URL` set to the regtest's Esplora URL; otherwise it shows the Transfer Unavailable sheet.
 
 ## Transport: Bridge, not USB
 
@@ -51,8 +53,10 @@ Several journeys mutate pairing state. Run them in this order, or re-pair betwee
 1. `connect-home-tile.xml` — pairs the emulator; every other journey assumes it ran.
 2. `settings-hardware-wallets.xml`, `connect-flow.xml`, `suggestion-intro-sheet.xml` — each forgets
    and re-pairs the device, ending paired.
-3. `activity-blue-icons.xml`, `activity-detail-hw-tags.xml`, `reconnect.xml`, `send-onchain.xml`.
-4. `passphrase-pairing.xml` → `passphrase-duplicate.xml` → `passphrase-settings-remove.xml`.
+3. `activity-blue-icons.xml`, `activity-detail-hw-tags.xml`, `transfer-to-spending*.xml`, `reconnect.xml`,
+   `send-onchain.xml`, `scan-onchain-amount-over-spendable.xml`, `send-rejects-lightning.xml`.
+4. `passphrase-pairing.xml` → `passphrase-duplicate.xml` → `passphrase-transfer-to-spending.xml` →
+   `receive-passphrase-verification.xml` → `passphrase-settings-remove.xml`.
 5. `detail-overview.xml` **last** — its final step forgets the device.
 
 ## Approving prompts on the emulator
@@ -107,8 +111,9 @@ Walked as far as a simulator allows, against a wallet with two Trezor identities
   `HardwareWalletRowName<id>` has **no** separator, while `HardwareWalletRowDelete_<id>` and
   `HardwareWalletRow_<id>` use an underscore. The `<id>` is the full `trezor:<hex>` device id.
 - Confirmed resolving without the emulator: `HardwareWalletsSettings`, `HardwareWalletsScreen`,
-  `AddHardwareWallet`, `HardwareWalletIntroScreen`/`Continue`/`Cancel`, `HardwareWalletScreen` and
-  `HardwareTransferToSpending`.
+  `AddHardwareWallet`, `HardwareWalletIntroScreen`/`Continue`/`Cancel`, `HardwareWalletScreen`,
+  `HardwareTransferToSpending`, `HardwareTransferAmount` and its Available/25%/MAX/Continue controls,
+  and the number pad keys.
 
 ## Identifiers used
 - Dev Trezor screen: `TrezorScanButton`, `TrezorDevice-bridge`, `TrezorKnownDeviceConnect-bridge`,
@@ -126,7 +131,12 @@ Walked as far as a simulator allows, against a wallet with two Trezor identities
   `RenameHardwareWalletInput`, `RenameHardwareWalletSave`.
 - Home and detail: tile `ActivityHardware`, screen `HardwareWalletScreen`, `RemoveHardwareWallet`,
   `RemoveHwWalletDialog`, `HwRemoveKeepBackupToggle`.
-- Transfer: `HardwareTransferToSpending` (opens the Transfer Unavailable sheet).
+- Transfer: `HardwareTransferToSpending`, `HardwareTransferAmount`,
+  `HardwareTransferAmountAvailable`/`Quarter`/`Max`/`Continue`/`Retry`,
+  over-max toast `HardwareTransferAmountExceededToast`, `HardwareTransferSign`,
+  Spark deposit address `SpendingConfirmAddress`, speed rows `SpendingConfirmInstant`/`SpendingConfirmLater`,
+  `HardwareTransferOpenTrezorConnect`, `HardwareTransferSigned`,
+  `HwTransferPassphraseSheet`/`Input`/`Continue`/`Cancel`.
 - Activity: `ActivityShowAll` (home only). Rows use **two different schemes** — `ActivityShort-<index>`
   in the home recent list, `Activity-<index>` in All Activity and on the hardware wallet screen.
   Tabs `Tab-all`/`Tab-sent`/`Tab-received`/`Tab-other`,
@@ -140,14 +150,38 @@ The iOS `shop-onchain-proof.xml` recovery contract permits local Success after e
 proof, and activity persistence without waiting for remote proof delivery. Unit fixtures cover
 held delivery, acknowledgement failure, and restart; the live journey does not inject these faults.
 
+Broadcast faults on an ordinary send are not a journey capability; the manual recipe is [broadcast-unknown-retry.md](broadcast-unknown-retry.md).
+
 ## Blockstream Jade
 
-There is no Jade emulator in `bitkit-docker`, and iOS reaches a Jade over Bluetooth only, which the
-simulator does not have. The Jade flows (Connect Hardware, receive-address verification and on-device
-signing) are therefore covered by unit tests (`JadeManagerTests.swift`, `JadeTransportTests.swift`,
-`JadeBLELinkStateTests.swift`, `HwWalletManagerVendorTests.swift`, `HwConnectViewModelTests.swift`,
-`HwFundingSignerTests.swift`, `HwEngagedSessionTests.swift`) and by manual runs against a physical Jade
-paired with a physical iPhone. The journeys in this folder stay Trezor-only.
+`jade-connect-sign.xml` drives the Jade flows (Found with the PIN hint, Paired, receive-address
+verification, Sign With Jade) against the Jade emulator from `bitkit-docker`: official 1.0.41
+firmware under QEMU, seeded with `all all ... all`, locked behind a PIN, serial over TCP on port
+30121. The firmware enters its PIN and confirms every prompt itself, so nothing is pressed on the
+device. A simulator has no Bluetooth LE, so this is the only way to run the Jade flows there.
+
+```bash
+../bitkit-docker/scripts/jade-emulator start
+```
+
+Launch the debug app with `-JADE_EMULATOR true` (and `-JADE_EMULATOR_URL host:port` when the
+simulator does not reach it at `127.0.0.1:30121`). The scan then lists only the emulator, and the
+home tile reads "Connected via Bluetooth", the only transport badge iOS has.
+
+The seed is the Trezor emulator's, so the Jade sees the same regtest history and funds. Each
+`start` wipes the device back to that seed and PIN. Bluetooth still needs a physical Jade; unit tests
+(`JadeManagerTests.swift`, `JadeTransportTests.swift`, `JadeBLELinkStateTests.swift`,
+`HwWalletManagerVendorTests.swift`, `HwConnectViewModelTests.swift`, `HwFundingSignerTests.swift`,
+`HwEngagedSessionTests.swift`) cover the rest.
+
+The error journeys start the emulator in another state first: `jade-uninitialized.xml`
+(`JADE_MNEMONIC=`), `jade-wrong-pin.xml` (`JADE_MODE=interactive`, where the device shows its
+own PIN pad and `./scripts/jade-emulator pin` types on it) and `jade-network-mismatch.xml`
+(`JADE_NETWORK=mainnet`), and `jade-device-locked.xml` logs the interactive device out after
+pairing: Sign With Jade shows the Jade busy message until synonymdev/bitkit-ios#1517, then Verify on Device
+asks for the PIN on the device again and retries; `jade-psbt-too-large.xml` needs the app on the bitkit-docker Electrum and about 200 small
+inputs on the Jade. `jade-sign-on-device.xml` declines and then approves a payment on the interactive
+device's own screens. `jade-wallet-mismatch.xml` restarts the emulator with another seed after pairing. `jade-passphrase.xml` starts it with `JADE_PASSPHRASE=always` and pairs the wallet a passphrase typed on the device opens (`./scripts/jade-emulator passphrase`). The bitkit-docker `docs/jade-emulator.md` lists the modes and recipes.
 
 While a Jade waits for its PIN, the Found step shows `HwFoundUnlockHint`. The receive tab of a hardware
 wallet is labelled with its vendor: a Trezor wallet keeps `Tab-trezor` and a Jade reads `Tab-jade`.

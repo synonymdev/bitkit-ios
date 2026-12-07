@@ -1,11 +1,22 @@
 import LDKNode
 import SwiftUI
 
+/// Another invoice with the same payment hash was already paid, so paying this one would send nothing to its payee.
+struct InvoiceAlreadyPaidError: Error {}
+
 func sendFailureMessage(for error: Error) -> String {
     let fallbackMessage = t("wallet__payment_failed_description")
 
+    if isRestoredInvoiceRefusal(error) {
+        return t("wallet__payment_restored_invoice")
+    }
+
     if error is QuickPayConversionError {
         return t("wallet__send_quickpay__currency_conversion")
+    }
+
+    if error is InvoiceAlreadyPaidError {
+        return t("wallet__send_quickpay__already_paid")
     }
 
     if let reason = (error as? AppError)?.paymentFailureReason {
@@ -17,6 +28,23 @@ func sendFailureMessage(for error: Error) -> String {
     }
 
     return fallbackMessage
+}
+
+/// Also when the refusal is wrapped in another error.
+func isRestoredInvoiceRefusal(_ error: Error) -> Bool {
+    var current: Error? = error
+    for _ in 0 ..< 8 {
+        guard let error = current else { return false }
+        if let refusal = error as? ChannelFreeRailSendRefused {
+            if refusal.isRestoredInvoiceUnverified {
+                return true
+            }
+            current = refusal.underlying
+        } else {
+            current = (error as? AppError)?.underlyingError
+        }
+    }
+    return false
 }
 
 func shouldResetRoutingCachesOnRetry(for error: Error) -> Bool {
@@ -78,7 +106,7 @@ struct SendFailure: View {
         switch context.retryRoute {
         case .confirm:
             return app.selectedWalletToPayFrom == .lightning ? t("wallet__send_instant_failed") : t("wallet__send_error_tx_failed")
-        case .quickpay, .lnurlPayConfirm:
+        case .amount, .quickpay, .lnurlPayConfirm:
             return t("wallet__send_instant_failed")
         }
     }

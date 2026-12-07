@@ -297,6 +297,16 @@ enum IncomingPaykitPaymentRequestPresentationDispatcher {
         return IncomingPaykitPaymentRequestPresentationFeedback(paymentDetailsPendingWasRequested: wasRequested)
     }
 
+    /// Ends a presentation the user asked for once its payment details fail to resolve, so the send sheet stops loading
+    /// and the user sees why; the request stays in Payment Requests to try again. Automatic presentations keep retrying.
+    static func finishRequestedPresentationAfterResolutionFailure(
+        for request: PaykitPaymentRequest,
+        with manager: PaykitPaymentRequestManager
+    ) -> IncomingPaykitPaymentRequestPresentationFeedback? {
+        guard manager.requestedPresentationId == request.id else { return nil }
+        return finishPendingPrivateLink(for: request, with: manager)
+    }
+
     static func handleStateChange(
         from previous: IncomingPaykitPaymentRequestPresentationState,
         to current: IncomingPaykitPaymentRequestPresentationState,
@@ -458,6 +468,8 @@ struct AppScene: View {
     @State private var walletIsInitializing: Bool? = nil
     @State private var isWalletBackupRestoreRunning = false
     @State private var didWalletBackupRestoreFail = false
+    @ObservedObject private var connectionRecovery = ConnectionRecoveryService.shared
+    @State private var connectionEditor: ConnectionRecoveryService.Editor?
     @State private var isPinVerified: Bool = false
     @State private var showRecoveryScreen = false
     /// Lets only a return from the background retry a failed node start, not a brief inactive phase.
@@ -468,6 +480,8 @@ struct AppScene: View {
     @State private var isContactRefreshForeground = false
     @State private var shopContactImport: (id: UUID, task: Task<Void, Never>)?
     @State private var foregroundWalletSync: Task<Void, Never>?
+    /// What waits for the app to be active, after a background push launched it or a start came while in the background.
+    @State private var deferredWalletStart: DeferredWalletStart?
 
     private var nodeRestarter: NodeRestarter {
         NodeRestarter(
@@ -550,15 +564,19 @@ struct AppScene: View {
             },
             onchainAddresses: { @MainActor address, outputAddresses in
                 guard (try? ProfileOperationAdmission.shared.checkReceiptAttribution()) != nil else { return nil }
+                let identity = pubkyProfile.publicKey
                 let reservations = PrivatePaykitAddressReservationStore.shared
                 let revision = await reservations.attributionRevision
                 let contacts = pubkyProfile.authState == .authenticated
                     ? paykitPaymentRequestManager.receivedPaymentContacts : PaykitReceivedPaymentContacts()
                 guard let combined = try? await reservations.contactsForReceipt(
-                    contacts,
-                    outputAddresses: outputAddresses,
-                    expectedRevision: revision
-                )
+                          contacts,
+                          outputAddresses: outputAddresses,
+                          expectedRevision: revision
+                      ),
+                      identity == pubkyProfile.publicKey,
+                      contacts == (pubkyProfile.authState == .authenticated
+                          ? paykitPaymentRequestManager.receivedPaymentContacts : PaykitReceivedPaymentContacts())
                 else { return nil }
                 return combined.contact(receivingAddress: address, outputAddresses: outputAddresses)
             },
@@ -607,6 +625,36 @@ struct AppScene: View {
                 await pubkyProfile.retrySessionRestoration()
             }
             .task(id: [scenePhase == .active, network.isConnected, wipeCoordinator.isGateUp]) { await pollIncomingPaykitPaymentRequests() }
+            .task(id: [scenePhase == .active, SparkExitManager.shared.needsDriving]) {
+                guard scenePhase == .active else { return }
+                await SparkExitManager.shared.runWhileActive()
+            }
+            .task(id: [
+                SparkExitManager.shared.opensProgress,
+                SparkExitManager.shared.showsResult,
+                SparkExitManager.shared.hasLoadedRecord,
+                isLockedForDeepLinks,
+                wallet.walletExists == true,
+            ]) {
+                // A tapped exit notification opens the exit once the wallet is unlocked and its record is loaded.
+                let exit = SparkExitManager.shared
+                guard exit.opensProgress, wallet.walletExists == true, !isLockedForDeepLinks else { return }
+                switch SparkExitManager.notificationOpen(
+                    opensProgress: exit.opensProgress,
+                    showsResult: exit.showsResult,
+                    hasLoadedRecord: exit.hasLoadedRecord
+                ) {
+                case .wait:
+                    return
+                case .drop:
+                    exit.opensProgress = false
+                case .open:
+                    exit.opensProgress = false
+                    navigation.reset()
+                    navigation.navigate(.sparkExitProgress)
+                }
+            }
+            .task(id: wakeRegistrationInputs) { await WakeManager.shared.registerIfAllowed(wakeRegistrationInputs) }
             .task(id: foregroundContactSession) {
                 shopContactImport?.task.cancel()
                 shopContactImport = nil
@@ -614,6 +662,7 @@ struct AppScene: View {
             }
             .task(id: publicPaykitForegroundSession) {
                 await refreshForegroundPublicPaykitEndpoints()
+                await ensureContactPaymentsEnabled()
             }
             .onChange(of: pubkyProfile.isDeletingProfile) { _, isDeleting in
                 guard !isDeleting, isPaykitSceneActive else { return }
@@ -639,6 +688,7 @@ struct AppScene: View {
             .onChange(of: isPinVerified) { _, verified in
                 if verified {
                     showPendingExpiryToast()
+                    showPendingPaykitUpdateToast()
                     Task { await hwWalletManager.reconnectOnForeground() }
                     Task { await presentNextIncomingPaykitItem() }
                 }
@@ -831,7 +881,10 @@ struct AppScene: View {
             .onChange(of: paykitPaymentRequestManager.silentExpirationTrigger) {
                 queueSilentExpiryToast()
             }
-            .onChange(of: scenePhase) { showPendingExpiryToast() }
+            .onChange(of: scenePhase) {
+                showPendingExpiryToast()
+                showPendingPaykitUpdateToast()
+            }
             .onChange(of: navigation.currentRoute) { oldRoute, newRoute in
                 guard shouldDiscardPendingImport(currentRoute: oldRoute, destination: newRoute) else {
                     return
@@ -845,6 +898,7 @@ struct AppScene: View {
                     app.toast(type: .error, title: t("profile__session_expired_title"), description: t("profile__session_expired_description"))
                 }
             }
+            .onChange(of: pubkyProfile.sessionRestorationNeedsUpdate) { showPendingPaykitUpdateToast() }
             .onChange(of: pubkyProfile.adoptedSourceLost) { _, lost in
                 if lost {
                     pubkyProfile.adoptedSourceLost = false
@@ -1014,7 +1068,14 @@ struct AppScene: View {
 
     @ViewBuilder
     private var existingWalletContent: some View {
-        if walletIsInitializing == true {
+        if let connectionEditor, connectionRecovery.isCurrent(connectionEditor) {
+            WalletConnectionRecoveryView(
+                editor: connectionEditor,
+                onBack: { self.connectionEditor = nil },
+                onRetry: retryWalletStart,
+                recovery: connectionRecovery
+            )
+        } else if walletIsInitializing == true {
             // New wallet is being created or restored
             initializingContent
         } else if wallet.isRestoringWallet {
@@ -1037,20 +1098,24 @@ struct AppScene: View {
     @ViewBuilder
     private var initializingContent: some View {
         if didWalletBackupRestoreFail {
-            WalletRestoreError {
-                didWalletBackupRestoreFail = false
-                await restoreWalletBackupAndStart()
-            }
+            WalletRestoreError(onRetry: retryWalletStart, onConnectionSettings: connectionRecovery.isBusy ? nil : openConnectionRecovery)
         } else if case .errorStarting = wallet.nodeLifecycleState {
-            WalletRestoreError(onRetry: retryWalletStart)
+            WalletRestoreError(onRetry: retryWalletStart, onConnectionSettings: connectionRecovery.isBusy ? nil : openConnectionRecovery)
         } else {
+            let initializationLifecycle = connectionRecovery.lifecycleID
             InitializingWalletView(nodeLifecycleState: $wallet.nodeLifecycleState) {
                 Logger.debug("Wallet finished initializing but node state is \(wallet.nodeLifecycleState)")
 
-                if wallet.nodeLifecycleState == .running {
+                if connectionRecovery.canFinishInitialization(
+                    lifecycle: initializationLifecycle,
+                    isRunning: wallet.nodeLifecycleState == .running,
+                    hasPendingRestore: BackupService.shared.hasPendingWalletRestore(),
+                    didFail: didWalletBackupRestoreFail
+                ) {
                     walletIsInitializing = false
                 }
             }
+            .id(connectionRecovery.isBusy)
         }
     }
 
@@ -1080,6 +1145,15 @@ struct AppScene: View {
         }
     }
 
+    private func openConnectionRecovery() {
+        guard !connectionRecovery.isBusy else { return }
+        do {
+            connectionEditor = try connectionRecovery.editor()
+        } catch {
+            app.toast(error)
+        }
+    }
+
     private func handleWalletExistsChange(_: Bool?) {
         Logger.info("Wallet exists state changed: \(wallet.walletExists?.description ?? "nil")")
 
@@ -1094,17 +1168,27 @@ struct AppScene: View {
             }
         }
 
-        guard wallet.walletExists == true, !wipeCoordinator.isGateUp, !pubkyProfile.removalRecovery.blocksWalletStartup else { return }
+        guard wallet.walletExists == true, !wipeCoordinator.isGateUp else {
+            connectionEditor = nil
+            return
+        }
+        guard !pubkyProfile.removalRecovery.blocksWalletStartup else { return }
 
         // Don't start wallet if we're in recovery mode
         guard !showRecoveryScreen else { return }
+
+        guard !WalletLaunchPolicy.defersStart(applicationState: UIApplication.shared.applicationState) else {
+            Logger.info("Launched in the background, starting the wallet once the app is active", context: "AppScene")
+            deferredWalletStart = .launch
+            return
+        }
 
         wallet.addOnEvent(id: "toasts-and-sheets") { [weak app] lightningEvent in
             app?.handleLdkNodeEvent(lightningEvent)
         }
 
         let shouldRestoreWalletBackup = wallet.isRestoringWallet || BackupService.shared.hasPendingWalletRestore()
-        if shouldRestoreWalletBackup {
+        if connectionRecovery.requiresRestrictedStartup(hasPendingRestore: shouldRestoreWalletBackup) {
             walletIsInitializing = true
         }
 
@@ -1125,7 +1209,35 @@ struct AppScene: View {
 
     private func startWallet(completingBackupRestore: Bool = false, playsErrorHaptic: Bool = true) async {
         guard !pubkyProfile.removalRecovery.blocksWalletStartup else { return }
+        // Every automatic start, such as a network recovery, waits too. A restore that finishes is left to complete.
+        guard completingBackupRestore || !WalletLaunchPolicy.defersStart(applicationState: UIApplication.shared.applicationState) else {
+            Logger.info("In the background, starting the wallet once the app is active", context: "AppScene")
+            if deferredWalletStart == nil {
+                deferredWalletStart = .start
+            }
+            return
+        }
+        let lifecycle = connectionRecovery.lifecycleID
+        do {
+            try await connectionRecovery.perform(cancelsWithCaller: false) {
+                await startAdmittedWallet(completingBackupRestore: completingBackupRestore, playsErrorHaptic: playsErrorHaptic)
+            }
+        } catch ConnectionRecoveryService.AdmissionError.busy {
+            return
+        } catch {
+            guard !Task.isCancelled, connectionRecovery.isCurrentLifecycle(lifecycle) else { return }
+            Logger.error(error, context: "Wallet connection recovery")
+            didWalletBackupRestoreFail = true
+            walletIsInitializing = true
+        }
+    }
+
+    private func startAdmittedWallet(completingBackupRestore: Bool, playsErrorHaptic: Bool) async {
+        guard !pubkyProfile.removalRecovery.blocksWalletStartup else { return }
         let hasPendingRestore = BackupService.shared.hasPendingWalletRestore()
+        if connectionRecovery.requiresRestrictedStartup(hasPendingRestore: hasPendingRestore) {
+            walletIsInitializing = true
+        }
         guard !WalletBackupRestoreGate.blocksWalletStart(
             isRestoreRunning: isWalletBackupRestoreRunning,
             hasPendingRestore: hasPendingRestore,
@@ -1148,18 +1260,30 @@ struct AppScene: View {
         }
 
         do {
+            let revision = try connectionRecovery.replay()
+            if revision != nil, wallet.nodeLifecycleState != .stopped, wallet.nodeLifecycleState != .initializing {
+                try await wallet.stopLightningNode()
+                try connectionRecovery.checkCurrentOperation()
+            }
             try await wallet.start()
             guard !wipeCoordinator.isGateUp else { return }
+            try connectionRecovery.checkCurrentOperation()
+            try connectionRecovery.complete(revision: revision, hasPendingRestore: BackupService.shared.hasPendingWalletRestore(),
+                                            isRunning: wallet.nodeLifecycleState == .running)
+            {
+                didWalletBackupRestoreFail = false
+                connectionEditor = nil
+            }
             try await activity.syncLdkNodePayments()
-
-            // Open the swap updates stream so any pending LN -> onchain swaps resume
-            // and auto-claim once their lockup confirms. Retries until the stream starts.
-            wallet.ensureSwapUpdatesRunning()
 
             // Schedule full backup after wallet create/restore to prevent epoch dates in backup status
             await BackupService.shared.scheduleFullBackup()
         } catch {
+            guard connectionRecovery.canReportOperationFailure() else { return }
             Logger.error(error, context: "Failed to start wallet")
+            if walletIsInitializing == true, connectionRecovery.canReportStartupFailure() {
+                didWalletBackupRestoreFail = true
+            }
             if playsErrorHaptic {
                 Haptics.notify(.error)
             }
@@ -1268,18 +1392,41 @@ struct AppScene: View {
     }
 
     private func restoreWalletBackupAndStart() async {
+        let lifecycle = connectionRecovery.lifecycleID
+        do {
+            try await connectionRecovery.perform(cancelsWithCaller: false) {
+                await restoreAdmittedWalletBackupAndStart()
+            }
+        } catch ConnectionRecoveryService.AdmissionError.busy {
+            return
+        } catch {
+            guard !Task.isCancelled, connectionRecovery.isCurrentLifecycle(lifecycle) else { return }
+            Logger.error(error, context: "Restore connection recovery")
+            didWalletBackupRestoreFail = true
+            walletIsInitializing = true
+        }
+    }
+
+    private func restoreAdmittedWalletBackupAndStart() async {
         guard !isWalletBackupRestoreRunning, !wipeCoordinator.isGateUp, !pubkyProfile.removalRecovery.blocksWalletStartup else { return }
         isWalletBackupRestoreRunning = true
         walletIsInitializing = true
         didWalletBackupRestoreFail = false
         defer { isWalletBackupRestoreRunning = false }
 
+        var operationError: Error?
         do {
             let didRestore = try await ProfileOperationAdmission.shared.withWalletRestore {
                 let restored: Bool = if BackupService.shared.hasPendingWalletRestore() {
                     await restoreVssBackup()
                 } else {
                     await restoreFromMostRecentBackup()
+                }
+                do {
+                    try connectionRecovery.checkCurrentOperation()
+                } catch {
+                    operationError = error
+                    return false
                 }
                 guard restored else { return false }
 
@@ -1289,37 +1436,126 @@ struct AppScene: View {
                 await startWallet(completingBackupRestore: true)
                 return true
             }
+            if let operationError {
+                guard connectionRecovery.canReportOperationFailure() else { return }
+                didWalletBackupRestoreFail = true
+                app.toast(operationError)
+                return
+            }
             didWalletBackupRestoreFail = !didRestore
+            if didRestore {
+                restorePubkySwaps()
+            }
         } catch {
             Logger.warn("Wallet backup restore could not complete: \(error)", context: "AppScene")
             didWalletBackupRestoreFail = true
         }
     }
 
+    /// Finishes swap routes a restored wallet left in flight. A swap rebuilt from its provider's listing is claimed to
+    /// Savings, since the contact's address did not survive the restore, so the user learns the payment came back; a
+    /// swap still on record keeps its destination and is finished silently.
+    private func restorePubkySwaps() {
+        guard PubkySwapsRouteService.isEnabled else { return }
+        Task {
+            // Contacts load in the Paykit session's own task, and a saved provider among them recovers its swaps.
+            await contactsManager.waitUntilLoaded(timeout: .seconds(15))
+            let contacts = contactsManager.contacts.map(\.publicKey)
+            let swaps: (restored: [String], known: [String])
+            do {
+                swaps = try await PubkySwapsRouteService.restoreSwaps(contacts: contacts)
+            } catch {
+                Logger.warn("Failed to restore Pubky Swaps routes: \(error)", context: "AppScene")
+                return
+            }
+            Logger.info("Restored \(swaps.restored.count) Pubky Swaps routes, \(swaps.known.count) known", context: "AppScene")
+            // A known swap keeps the destination it was committed with, such as the contact, so it is driven silently.
+            for swapId in swaps.known {
+                Task { _ = try? await PubkySwapsRouteService.awaitClaim(swapId: swapId) }
+            }
+            for swapId in swaps.restored {
+                Task {
+                    guard await (try? PubkySwapsRouteService.awaitClaim(swapId: swapId)) != nil else { return }
+                    app.toast(type: .info, title: t("wallet__swap_route_restored_title"), description: t("wallet__swap_route_restored_text"))
+                }
+            }
+        }
+    }
+
     private func retryWalletStart() async {
+        let lifecycle = connectionRecovery.lifecycleID
         do {
-            wallet.nodeLifecycleState = .initializing
-            try await wallet.start()
-            try wallet.setWalletExistsState()
+            try await connectionRecovery.perform(cancelsWithCaller: false) {
+                do {
+                    walletIsInitializing = true
+                    didWalletBackupRestoreFail = false
+                    let needsRestore = wallet.isRestoringWallet || BackupService.shared.hasPendingWalletRestore()
+                    if !needsRestore {
+                        _ = try connectionRecovery.replay()
+                    }
+                    try await wallet.stopLightningNode()
+                    try connectionRecovery.checkCurrentOperation()
+                    if needsRestore || BackupService.shared.hasPendingWalletRestore() {
+                        await restoreAdmittedWalletBackupAndStart()
+                    } else {
+                        await startAdmittedWallet(completingBackupRestore: false, playsErrorHaptic: true)
+                    }
+                    try connectionRecovery.checkCurrentOperation()
+                    if connectionRecovery.canReportStartupFailure() {
+                        didWalletBackupRestoreFail = true
+                    }
+                    if wallet.nodeLifecycleState == .running, !BackupService.shared.hasPendingWalletRestore(), !didWalletBackupRestoreFail {
+                        connectionEditor = nil
+                    }
+                } catch {
+                    guard connectionRecovery.canReportOperationFailure() else { return }
+                    walletIsInitializing = true
+                    didWalletBackupRestoreFail = true
+                    app.toast(error)
+                }
+            }
+        } catch ConnectionRecoveryService.AdmissionError.busy {
+            return
         } catch {
+            guard !Task.isCancelled, connectionRecovery.isCurrentLifecycle(lifecycle) else { return }
+            walletIsInitializing = true
+            didWalletBackupRestoreFail = true
             Logger.error("Failed to start wallet on retry", context: "AppScene")
+            app.toast(error)
             Haptics.notify(.error)
         }
     }
 
     private func retryPendingWalletRestoreIfNeeded() -> Bool {
-        if pubkyProfile.removalRecovery.blocksWalletStartup || ProfileOperationAdmission.shared.isWalletWiping || isWalletBackupRestoreRunning {
+        if pubkyProfile.removalRecovery.blocksWalletStartup || ProfileOperationAdmission.shared.isWalletWiping {
             return true
         }
-        guard BackupService.shared.hasPendingWalletRestore() else { return false }
-
-        Task { await restoreWalletBackupAndStart() }
-        return true
+        let retry = WalletLaunchPolicy.pendingRestoreRetry(
+            isRestoreRunning: isWalletBackupRestoreRunning,
+            hasPendingRestore: { BackupService.shared.hasPendingWalletRestore() },
+            applicationState: UIApplication.shared.applicationState
+        )
+        switch retry {
+        case .none:
+            return false
+        case .running:
+            return true
+        case .deferred:
+            Logger.info("In the background, restoring the wallet once the app is active", context: "AppScene")
+            return true
+        case .start:
+            Task { await restoreWalletBackupAndStart() }
+            return true
+        }
     }
 
     private func restoreFromMostRecentBackup() async -> Bool {
         BackupService.shared.setRestoring(true)
-        defer { BackupService.shared.setRestoring(false) }
+        wallet.usdtWallet.startRestoreReceiptWindow()
+        defer {
+            BackupService.shared.setRestoring(false)
+            wallet.usdtWallet.endRestoreReceiptWindow()
+        }
 
         guard let mnemonicData = try? Keychain.load(key: .bip39Mnemonic(index: 0)),
               let mnemonic = String(data: mnemonicData, encoding: .utf8)
@@ -1359,6 +1595,7 @@ struct AppScene: View {
                 try await BackupService.shared.restoreUsdtRecoveryAfterLegacyMigration()
                 return true
             } catch {
+                guard connectionRecovery.canReportOperationFailure() else { return false }
                 app.toast(error)
                 return false
             }
@@ -1372,6 +1609,7 @@ struct AppScene: View {
             try await BackupService.shared.performFullRestoreFromLatestBackup()
             return true
         } catch {
+            guard connectionRecovery.canReportOperationFailure() else { return false }
             app.toast(error)
             return false
         }
@@ -1419,10 +1657,18 @@ struct AppScene: View {
             }
         }
 
+        if newPhase == .active {
+            WakeManager.shared.sceneBecameActive()
+        } else if newPhase == .background {
+            WakeManager.shared.sceneEnteredBackground()
+        }
+
         if newPhase == .background {
             if settings.pinEnabled {
                 // If PIN is enabled, lock the app when the app goes to the background
                 incomingPaymentRequestPreparation?.suspendForAppLock(sheets: sheets)
+                scannerManager.invalidateScansForAppLock()
+                app.noteAppLocked()
                 isPinVerified = false
             }
             hwWalletManager.onAppBackgrounded()
@@ -1435,6 +1681,11 @@ struct AppScene: View {
                 guard !wipeCoordinator.isGateUp else { return }
             }
 
+            if deferredWalletStart == .launch {
+                deferredWalletStart = nil
+                handleWalletExistsChange(wallet.walletExists)
+            }
+
             // Called even behind the PIN screen, so a background release still pending is called off.
             hwWalletManager.onAppBecameActive()
             // Reconnect a known hardware device so its connection indicator turns green again;
@@ -1445,7 +1696,22 @@ struct AppScene: View {
                 if retryPendingWalletRestoreIfNeeded() {
                     return
                 }
-                nodeRestarter.retryOnForeground(returnedFromBackground: returnedFromBackground)
+                let foregroundRestart = nodeRestarter.retryOnForeground(returnedFromBackground: returnedFromBackground)
+                Task {
+                    if await wallet.markNodeStoppedIfItStoppedItself(), network.isConnected {
+                        nodeRestarter.restart(reason: "Node stopped itself")
+                    }
+                }
+                if deferredWalletStart == .start {
+                    deferredWalletStart = nil
+                    let isNodeDown = switch wallet.nodeLifecycleState {
+                    case .stopped, .initializing, .errorStarting: true
+                    default: false
+                    }
+                    if isNodeDown, foregroundRestart == nil {
+                        nodeRestarter.restart(reason: "App opened")
+                    }
+                }
                 let foregroundSync = Task {
                     if pubkyProfile.isInitialized {
                         await pubkyProfile.checkAdoptedSource()
@@ -1454,6 +1720,7 @@ struct AppScene: View {
                     await clearDeliveredNotifications()
                     await LightningService.shared.reconnectPeers()
                     try? await wallet.sync()
+                    await wallet.waitForPaykitPostSync()
                     await sessionRecovery
                     await retryPendingPaykitEndpointRemoval()
                 }
@@ -1469,6 +1736,16 @@ struct AppScene: View {
                 }
             }
         }
+    }
+
+    private var wakeRegistrationInputs: WakeRegistrationInputs {
+        WakeRegistrationInputs(
+            isNodeReady: wallet.nodeLifecycleState == .running && !wipeCoordinator.isGateUp,
+            pushToken: pushManager.deviceToken,
+            authorizationStatus: pushManager.authorizationStatus,
+            notificationsEnabled: settings.enableNotifications,
+            pubkyPublicKey: pubkyProfile.publicKey
+        )
     }
 
     private var foregroundContactSession: PubkyProfileManager.SignedInSession? {
@@ -1508,6 +1785,18 @@ struct AppScene: View {
         await wallet.refreshPublicPaykitEndpointsOnForeground {
             !Task.isCancelled && isPaykitSceneActive && pubkyProfile.automaticPaykitSession == session
         }
+    }
+
+    /// Contact payments have no setting, so each foreground turns on whichever sharing mode is off.
+    private func ensureContactPaymentsEnabled() async {
+        guard PaykitFeatureFlags.isUIEnabled, !wipeCoordinator.isGateUp,
+              let session = publicPaykitForegroundSession, pubkyProfile.automaticPaykitSession == session
+        else { return }
+        await ContactPaymentsService.ensureEnabled(
+            pubkyProfile: pubkyProfile,
+            contactsManager: contactsManager,
+            operations: .live(wallet: wallet)
+        )
     }
 
     private func refreshPrivateOnlyPaykitApp() async {
@@ -1579,6 +1868,9 @@ struct AppScene: View {
             refreshPriority: refreshPriority, canRefresh: canRefresh
         )
         guard refreshed else { return false }
+        if mode == .full {
+            await PaykitReceiptService.shared.reconcile()
+        }
         // Deleting the profile withdraws the payment lists an automatic payment would consume.
         if canRefresh(), pubkyProfile.automaticPaykitSession == session, !pubkyProfile.isDeletingProfile {
             await paykitAllowanceManager.refresh()
@@ -1616,7 +1908,7 @@ struct AppScene: View {
         if presentItems, canRefresh(), pubkyProfile.automaticPaykitSession == session {
             await presentNextIncomingPaykitItem()
         }
-        if mode == .full, canRefresh() {
+        if mode == .full, canRefresh(), contactsManager.hasLoaded {
             await paykitPaymentRequestManager.refreshEligibleTargets(savedPublicKeys: contactsManager.contacts.map(\.publicKey))
         }
         return refreshed
@@ -1758,6 +2050,17 @@ struct AppScene: View {
             else { return }
             for request in requests {
                 guard paykitPaymentRequestManager.isCurrentPresentation(request) else { return }
+                // A request this wallet already paid never opens, and holds back no other request.
+                if paykitAllowanceManager.hasSentPayment(request) {
+                    if paykitPaymentRequestManager.requestedPresentationId == request.id {
+                        // An automatic payment the node may still fail reads as in progress; any other payment is "already paid".
+                        let title = paykitAllowanceManager.isPayingAutomatically(request)
+                            ? "subscriptions__allowance_payment_in_progress" : "subscriptions__allowance_request_already_paid"
+                        app.toast(type: .info, title: t(title))
+                        paykitPaymentRequestManager.releaseRequestedPresentation(request)
+                    }
+                    continue
+                }
                 if await paykitAllowanceManager.isAutomaticallyHandling(request) {
                     // The next refresh presents it if the allowance flow hands it back; presenting again now would spin on it.
                     if paykitPaymentRequestManager.requestedPresentationId == request.id {
@@ -1827,6 +2130,20 @@ struct AppScene: View {
                         return
                     }
                     guard case let .opened(paymentTarget, privatePaymentContext, endpoints) = result else {
+                        let isWaitingForUpdatedList = if case .waitingForUpdatedPaymentList = result {
+                            true
+                        } else {
+                            false
+                        }
+                        if !isWaitingForUpdatedList,
+                           let feedback = IncomingPaykitPaymentRequestPresentationDispatcher.finishRequestedPresentationAfterResolutionFailure(
+                               for: request,
+                               with: paykitPaymentRequestManager
+                           )
+                        {
+                            presentIncomingPaykitPaymentRequestFeedback(feedback, for: request)
+                            return
+                        }
                         deferIncomingPaykitPaymentRequestPresentation(
                             request,
                             reason: result.incomingPaymentRequestFailureReason ?? .resolutionFailed
@@ -1954,16 +2271,24 @@ struct AppScene: View {
                     return
                 } catch {
                     guard isCurrentIncomingPaymentRequestPreparation(preparation) else { return }
+                    if let feedback = IncomingPaykitPaymentRequestPresentationDispatcher.finishRequestedPresentationAfterResolutionFailure(
+                        for: request,
+                        with: paykitPaymentRequestManager
+                    ) {
+                        presentIncomingPaykitPaymentRequestFeedback(feedback, for: request)
+                        return
+                    }
                     deferIncomingPaykitPaymentRequestPresentation(request, reason: .resolutionFailed)
                     return
                 }
             }
         }
 
+        // A request this wallet already paid never opens, so it alone schedules no further pass.
         guard attemptedPresentation,
               shouldPresentNextRequest,
               paykitPaymentRequestManager.requestedPresentationId != nil ||
-              !paykitPaymentRequestManager.requestsForPresentation().isEmpty,
+              !paykitAllowanceManager.payable(paykitPaymentRequestManager.requestsForPresentation()).isEmpty,
               sheets.activeSheetConfiguration == nil,
               !sheets.isReplacingSheet,
               app.contactPaymentContext == nil
@@ -2043,6 +2368,15 @@ struct AppScene: View {
         showPendingExpiryToast()
     }
 
+    /// Waits until the app is in front and unlocked, as the expiry toast does, since the profile asks for the update once.
+    private func showPendingPaykitUpdateToast() {
+        guard pubkyProfile.sessionRestorationNeedsUpdate,
+              scenePhase == .active, isPinVerified || !settings.pinEnabled
+        else { return }
+        pubkyProfile.sessionRestorationNeedsUpdate = false
+        app.toast(type: .error, title: t("common__error"), description: t("profile__update_required"), interruptible: false)
+    }
+
     /// Waits until the app is in front and unlocked, so the toast isn't shown, and lost, behind the PIN screen.
     private func showPendingExpiryToast() {
         guard hasPendingExpiryToast else { return }
@@ -2105,14 +2439,14 @@ struct AppScene: View {
             return
         }
         guard IncomingPaykitPaymentRequestPresentationDispatcher.canHandleSubscriptionNotification(
-            manager: paykitPaymentRequestManager, app: app, sheets: sheets
-        ), await refreshIncomingPaykitPaymentRequests(presentItems: false, mode: .stored),
-        !Task.isCancelled,
-        pubkyProfile.automaticPaykitSession == session,
-        PaykitSubscriptionNotificationTargetStore.load() == target,
-        IncomingPaykitPaymentRequestPresentationDispatcher.canHandleSubscriptionNotification(
-            manager: paykitPaymentRequestManager, app: app, sheets: sheets
-        )
+                  manager: paykitPaymentRequestManager, app: app, sheets: sheets
+              ), await refreshIncomingPaykitPaymentRequests(presentItems: false, mode: .stored),
+              !Task.isCancelled,
+              pubkyProfile.automaticPaykitSession == session,
+              PaykitSubscriptionNotificationTargetStore.load() == target,
+              IncomingPaykitPaymentRequestPresentationDispatcher.canHandleSubscriptionNotification(
+                  manager: paykitPaymentRequestManager, app: app, sheets: sheets
+              )
         else { return }
         guard let request = paykitPaymentRequestManager.pendingRequests.first(where: target.matches) else {
             if paykitPaymentRequestManager.historyRequests.contains(where: target.matches) {
@@ -2166,6 +2500,16 @@ struct AppScene: View {
             })
         case .ledgerChanged:
             Task { await paykitAllowanceManager.refresh() }
+        case .paymentLeaving:
+            Task {
+                // The journal now shows the payment, so the pending views drop the request before the backup runs.
+                await paykitAllowanceManager.reloadLocalState()
+                do {
+                    try await BackupService.shared.persistWalletBackup()
+                } catch {
+                    Logger.warn("Failed to back up an automatic allowance payment: \(error)", context: "AppScene")
+                }
+            }
         }
     }
 
@@ -2314,6 +2658,8 @@ struct AppScene: View {
 
         if isConnected {
             guard wallet.walletExists == true, !wipeCoordinator.isGateUp else { return }
+            // A background launch restores and starts nothing until the app is opened.
+            guard deferredWalletStart != .launch else { return }
 
             if retryPendingWalletRestoreIfNeeded() {
                 return
@@ -2336,11 +2682,14 @@ struct AppScene: View {
             }
 
             // Restart node if necessary (e.g. create/restore was skipped due to offline)
-            switch wallet.nodeLifecycleState {
-            case .stopped, .initializing, .errorStarting:
-                nodeRestarter.restart(reason: "Network restored")
-            default:
-                break
+            Task {
+                await wallet.markNodeStoppedIfItStoppedItself()
+                switch wallet.nodeLifecycleState {
+                case .stopped, .initializing, .errorStarting:
+                    nodeRestarter.restart(reason: "Network restored")
+                default:
+                    break
+                }
             }
         }
     }
@@ -2378,4 +2727,44 @@ struct AppScene: View {
             description: tPlural("settings__backup__failed_message", arguments: ["interval": intervalMinutes])
         )
     }
+}
+
+/// A background push (`remote-notification`) can launch the app on a locked phone, where the node would start for nothing
+/// and be suspended mid-start. The wallet starts once the app is opened instead.
+enum WalletLaunchPolicy {
+    static func defersStart(applicationState: UIApplication.State) -> Bool {
+        applicationState == .background
+    }
+
+    /// A pending restore ends by starting the node, so in the background a new one waits for the app to be opened, where
+    /// the `.active` path retries it. A restore already running is left to finish.
+    static func pendingRestoreRetry(
+        isRestoreRunning: Bool,
+        hasPendingRestore: () -> Bool,
+        applicationState: UIApplication.State
+    ) -> PendingRestoreRetry {
+        if isRestoreRunning {
+            return .running
+        }
+        guard hasPendingRestore() else { return .none }
+        return defersStart(applicationState: applicationState) ? .deferred : .start
+    }
+}
+
+enum PendingRestoreRetry: Equatable {
+    /// No restore is pending.
+    case none
+    /// A restore is already running and finishes on its own.
+    case running
+    /// In the background: the restore starts once the app is active.
+    case deferred
+    /// Start the pending restore now.
+    case start
+}
+
+enum DeferredWalletStart: Equatable {
+    /// A background push launched the app: the whole launch, restore included, runs once it is active.
+    case launch
+    /// An automatic start came while in the background: the node starts once the app is active.
+    case start
 }

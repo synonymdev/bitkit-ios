@@ -604,9 +604,13 @@ extension PrivatePaykitService {
                     continue
                 }
 
-                guard PublicPaykitService.hasLightningRouteHints(bolt11: endpoint.value),
-                      await !hasAttemptedOutboundBolt11Payment(paymentHash: paymentHash)
-                else {
+                // Unknown while Spark can't list its payments: the invoice may be paid already, so it isn't offered.
+                guard let hasAttempted = await hasAttemptedOutboundBolt11Payment(paymentHash: paymentHash) else {
+                    continue
+                }
+                // An invoice without route hints is offered too, unlike the ones this wallet publishes. A payee on the
+                // public graph, such as a merchant's node, leaves them out, and the send screen pays its invoice.
+                guard !hasAttempted else {
                     staleLightningPaymentHashes.insert(paymentHash)
                     continue
                 }

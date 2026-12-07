@@ -114,6 +114,33 @@ struct PaykitAllowanceLocalState: Codable, Equatable {
         let admittedAt: Date
     }
 
+    /// Whether this wallet's journal shows a payment of the request that may have left the wallet.
+    func hasSentPayment(_ requestId: PaykitPaymentRequest.ID) -> Bool {
+        journal.contains {
+            [.sending, .sent, .unknown, .succeeded].contains($0.stage) && $0.requestId.paymentRequestId == requestId.paymentRequestId &&
+                PubkyPublicKeyFormat.matches($0.requestId.counterparty, requestId.counterparty)
+        }
+    }
+
+    /// Whether the automatic payment of the request failed and nothing else was sent for it, so it is the user's to pay.
+    func hasFailedAutomaticPayment(_ requestId: PaykitPaymentRequest.ID) -> Bool {
+        let entries = journal.filter {
+            $0.requestId.paymentRequestId == requestId.paymentRequestId && PubkyPublicKeyFormat.matches(
+                $0.requestId.counterparty,
+                requestId.counterparty
+            )
+        }
+        return entries.contains { $0.isAutomatic && $0.stage == .failed } && entries.allSatisfy { $0.stage == .failed }
+    }
+
+    /// Whether an automatic payment of the request has left the wallet and not settled yet.
+    func isPayingAutomatically(_ requestId: PaykitPaymentRequest.ID) -> Bool {
+        journal.contains {
+            $0.isAutomatic && [.sending, .sent, .unknown].contains($0.stage) && $0.requestId.paymentRequestId == requestId.paymentRequestId &&
+                PubkyPublicKeyFormat.matches($0.requestId.counterparty, requestId.counterparty)
+        }
+    }
+
     /// Keeps the higher floor, every spend and every ended allowance of both states, so a restore never lowers them.
     func withChecks(from other: PaykitAllowanceLocalState) -> PaykitAllowanceLocalState {
         var merged = self
@@ -149,6 +176,9 @@ extension PaykitAllowanceLocalState {
 protocol PaykitAllowanceStoring: Sendable {
     func load(identity: String) throws -> PaykitAllowanceLocalState
     func save(_ state: PaykitAllowanceLocalState, identity: String) throws
+    /// Whether automatic payments are paused since the wallet was restored from a backup, until the user resumes them.
+    func isPausedAfterRestore() throws -> Bool
+    func setPausedAfterRestore(_ isPaused: Bool) throws
 }
 
 struct PaykitAllowanceKeychainStore: PaykitAllowanceStoring {
@@ -173,6 +203,19 @@ struct PaykitAllowanceKeychainStore: PaykitAllowanceStoring {
         unchanged.lastTrustedTime = previous?.lastTrustedTime
         if unchanged != previous {
             Self.backupChanged.send()
+        }
+    }
+
+    /// Kept on this device only and never in a backup, so every restore pauses automatic payments again.
+    func isPausedAfterRestore() throws -> Bool {
+        try Keychain.load(key: .paykitAllowancesPausedAfterRestore) != nil
+    }
+
+    func setPausedAfterRestore(_ isPaused: Bool) throws {
+        if isPaused {
+            try Keychain.upsert(key: .paykitAllowancesPausedAfterRestore, data: Data([1]))
+        } else {
+            try Keychain.delete(key: .paykitAllowancesPausedAfterRestore)
         }
     }
 
@@ -256,6 +299,11 @@ protocol PaykitAllowancePaying: Sendable {
     func payLightning(_ request: PaykitPaymentRequest, bolt11: String, sats: UInt64?) async throws
     /// Removes the proof only when the submission error proves nothing reached the node; returns whether it did.
     func failLightningPayment(paymentHash: String, submissionError: Error) async -> Bool
+    /// Whether the submission error proves nothing reached the node.
+    func submissionSentNothing(_ submissionError: Error) async -> Bool
+    /// Removes `requestId`'s Lightning proof for `paymentHash`, for an attempt recovery ends as failed; false when it could
+    /// not be saved.
+    func removeLightningProof(paymentHash: String, requestId: PaykitPaymentRequest.ID, identity: String) async -> Bool
     func cancelProofPreparation(_ request: PaykitPaymentRequest) async
 }
 
@@ -375,12 +423,34 @@ struct PaykitAllowanceLivePayer: PaykitAllowancePaying {
             bolt11: bolt11,
             sats: sats,
             params: Self.routeParameters(amountSats: request.allowanceAmountSats),
+            // Checked again after the send's last await, so a contact blocked since the executor's check isn't paid.
+            // Any failure here sent nothing, so it ends as a refusal the proof service treats as unsent.
+            recheckBeforeSubmission: { try await Self.recheckBeforeSubmission { try await ensurePaymentAllowed(request) } },
             beforeSubmission: { try PaykitPaymentRequest.checkPaymentDeadline(request.paymentDeadline) }
         )
     }
 
+    /// Runs `check` as a refusal: an expired request stays expired and any other failure becomes `requestUnavailable`.
+    static func recheckBeforeSubmission(_ check: () async throws -> Void) async throws {
+        do {
+            try await check()
+        } catch PaykitPaymentRequestError.requestExpired {
+            throw PaykitPaymentRequestError.requestExpired
+        } catch {
+            throw PaykitPaymentRequestError.requestUnavailable
+        }
+    }
+
     func failLightningPayment(paymentHash: String, submissionError: Error) async -> Bool {
         await PaykitPaymentProofService.shared.failLightningPayment(paymentHash: paymentHash, submissionError: submissionError)
+    }
+
+    func submissionSentNothing(_ submissionError: Error) -> Bool {
+        PaykitPaymentProofService.submissionSentNothing(submissionError)
+    }
+
+    func removeLightningProof(paymentHash: String, requestId: PaykitPaymentRequest.ID, identity: String) async -> Bool {
+        await PaykitPaymentProofService.shared.failLightningPayment(paymentHash: paymentHash, requestId: requestId, identity: identity)
     }
 
     func cancelProofPreparation(_ request: PaykitPaymentRequest) async {
@@ -392,6 +462,8 @@ enum PaykitAllowanceEvent: Equatable {
     case paidAutomatically(counterparty: String, amountSats: UInt64, paymentId: String)
     case limitReached(counterparty: String, amountSats: UInt64)
     case ledgerChanged
+    /// An automatic payment is about to leave the wallet; its spend is backed up at once.
+    case paymentLeaving
 }
 
 enum PaykitAllowanceAutoPayResult: Equatable {
@@ -437,6 +509,8 @@ actor PaykitAllowanceExecutor {
     /// Held from an automatic payment's ended check to its handoff, and from saving an End to the SDK's End.
     private let handoffLock = PaykitAllowanceHandoffLock()
     private var inFlightRequestIds = Set<PaykitPaymentRequest.ID>()
+    /// Requests whose payment in progress already sent its acceptance on failure, so autoPay does not send it again.
+    private var acceptanceSentRequestIds = Set<PaykitPaymentRequest.ID>()
     private(set) var activeIdentity: String?
 
     init(
@@ -530,13 +604,14 @@ actor PaykitAllowanceExecutor {
 
     /// True while the ledger read is older than one this wallet has read, which keeps automatic payments paused.
     func isLedgerBehind(identity: String) async -> Bool {
+        await (try? checkedIsLedgerBehind(identity: identity)) ?? false
+    }
+
+    /// Like `isLedgerBehind(identity:)`, but throws when the ledger can't be read.
+    func checkedIsLedgerBehind(identity: String) async throws -> Bool {
         guard let floor = localState(identity: identity).ledgerRevisionFloor else { return false }
-        do {
-            guard let ledger = try await sdk.allowanceAccountingState() else { return true }
-            return ledger.revision < floor
-        } catch {
-            return false
-        }
+        guard let ledger = try await sdk.allowanceAccountingState() else { return true }
+        return ledger.revision < floor
     }
 
     /// Takes the ledger read now as current, so automatic payments resume from it. This wallet's own spends, paid requests and
@@ -544,6 +619,17 @@ actor PaykitAllowanceExecutor {
     func acceptCurrentLedger(identity: String) async throws {
         let ledger = try await sdk.allowanceAccountingState()
         try checkedUpdateLocalState(identity: identity) { $0.ledgerRevisionFloor = ledger?.revision }
+    }
+
+    /// True from a wallet restore until the user resumes automatic payments, also when no allowance this wallet pays through
+    /// existed at the restore: the pause is kept per device, not per allowance. A pause that can't be read counts as paused.
+    func isPausedAfterRestore() -> Bool {
+        (try? store.isPausedAfterRestore()) ?? true
+    }
+
+    /// Ends the pause a wallet restore started; the restored spends, paid requests and ended allowances still apply.
+    func resumeAfterRestore() throws {
+        try store.setPausedAfterRestore(false)
     }
 
     func isHandling(_ requestId: PaykitPaymentRequest.ID) -> Bool {
@@ -644,6 +730,10 @@ actor PaykitAllowanceExecutor {
                             }
                             continue
                         }
+                        // Left open when the proof could not be removed, so the next recovery tries again.
+                        if outcome == .failed, await !removeUnsentLightningProof(attemptId: attempt.attemptId, identity: identity) {
+                            continue
+                        }
                         try await record(attemptId: attempt.attemptId, outcome: outcome, identity: identity)
                     case .succeeded, .failed:
                         // Reconciliation can settle an attempt the journal still shows as open.
@@ -654,6 +744,7 @@ actor PaykitAllowanceExecutor {
                            let entry = applyJournalOutcome(attemptId: attempt.attemptId, outcome: outcome, identity: identity, onlyIfOpen: true),
                            outcome == .failed
                         {
+                            sendQueuedAcceptance(of: entry)
                             await releaseConsumedPaymentList(of: entry, identity: identity)
                         }
                     }
@@ -674,12 +765,16 @@ actor PaykitAllowanceExecutor {
         return false
     }
 
-    /// Whether a covered request is over every limit of the contact's accepted allowances, decided without the node.
+    /// Whether a covered request goes back to the manual flow without waiting for the node, decided like an automatic payment:
+    /// it waits only while an allowance with just the limits this wallet checks fits it. Limit Reached is raised only when no
+    /// matching allowance fits at all. Allowances that all ended here hand the request back without it.
     func exceedsLimits(_ request: PaykitPaymentRequest, allowances: [PaykitAllowance], identity: String) async -> Bool {
-        let covering = allowances.filter {
-            $0.isAllower && $0.status(at: now()) == .active && PubkyPublicKeyFormat.matches($0.counterparty, request.counterparty)
-        }
+        let covering = coveringAllowances(for: request, allowances: allowances)
         guard !covering.isEmpty else { return false }
+        // Paused automatic payments keep the request manual, without waiting for the node.
+        guard !isPausedAfterRestore() else { return true }
+        let matching = unendedAllowances(covering, identity: identity)
+        guard !matching.isEmpty else { return true }
         var attempts: [PaykitAllowanceCapacity.Attempt] = []
         do {
             let ledger = try await sdk.allowanceAccountingState()
@@ -690,17 +785,33 @@ actor PaykitAllowanceExecutor {
             Logger.warn("Failed to read allowance accounting for the limit check: \(error)", context: "PaykitAllowance")
         }
         let localAttempts = PaykitAllowanceCapacity.attempts(from: localState(identity: identity).automaticSpends)
-        guard !covering.contains(where: {
-            PaykitAllowanceCapacity.fits(
-                amountSats: request.allowanceAmountSats,
-                allowance: $0,
-                attempts: attempts,
-                now: now(),
-                localAttempts: localAttempts
-            )
-        }) else { return false }
-        notifyLimitReached(request, identity: identity)
-        return true
+        switch PaykitAllowanceCapacity.fit(
+            amountSats: request.allowanceAmountSats,
+            allowances: matching,
+            attempts: attempts,
+            now: now(),
+            localAttempts: localAttempts
+        ) {
+        case .automatic:
+            return false
+        case .uncheckedOnly:
+            return true
+        case .none:
+            notifyLimitReached(request, identity: identity)
+            return true
+        }
+    }
+
+    private func coveringAllowances(for request: PaykitPaymentRequest, allowances: [PaykitAllowance]) -> [PaykitAllowance] {
+        allowances.filter {
+            $0.isAllower && $0.status(at: now()) == .active && PubkyPublicKeyFormat.matches($0.counterparty, request.counterparty)
+        }
+    }
+
+    /// An End saved here stops an allowance even while the SDK still lists it as accepted.
+    private func unendedAllowances(_ allowances: [PaykitAllowance], identity: String) -> [PaykitAllowance] {
+        let ended = localState(identity: identity).endedAllowanceIds
+        return allowances.filter { !ended.contains($0.scopedId) }
     }
 
     private struct NodeHistoryUnavailable: Error {}
@@ -757,12 +868,36 @@ actor PaykitAllowanceExecutor {
         return entry.transactionId == nil ? nil : .succeeded
     }
 
+    /// A failed payment has no proof to deliver, and a started proof left in place hides its request from the pending list.
+    /// Removed before the outcome is saved, so a kill in between leaves the attempt open and recovery removes it again.
+    private func removeUnsentLightningProof(attemptId: String, identity: String) async -> Bool {
+        guard let entry = localState(identity: identity).journal.first(where: { $0.attemptId == attemptId }),
+              !entry.stage.isTerminal, let paymentHash = entry.paymentHash
+        else { return true }
+        return await payer.removeLightningProof(paymentHash: paymentHash, requestId: entry.requestId, identity: identity)
+    }
+
     private func record(attemptId: String, outcome: Paykit.PaymentOutcome, identity: String) async throws {
         try await sdk.recordPaymentOutcome(Paykit.PaymentOutcomeReport(attemptId: attemptId, outcome: outcome))
         // A settlement and recovery can both record one failure; only the call that ends the attempt releases its list.
         let entry = applyJournalOutcome(attemptId: attemptId, outcome: outcome, identity: identity, onlyIfOpen: outcome == .failed)
         if outcome == .failed {
+            sendQueuedAcceptance(of: entry)
             await releaseConsumedPaymentList(of: entry, identity: identity)
+        }
+    }
+
+    /// No proof follows a failed automatic payment, so the acceptance queued for it is sent now, whichever path recorded
+    /// the failure. Sent on its own task, so a slow send never holds up settling other payments.
+    private func sendQueuedAcceptance(of entry: PaykitAllowanceLocalState.JournalEntry?) {
+        guard let entry, entry.isAutomatic else { return }
+        if inFlightRequestIds.contains(entry.requestId) {
+            acceptanceSentRequestIds.insert(entry.requestId)
+        }
+        let sdk = sdk
+        let counterparty = entry.requestId.counterparty
+        Task.detached {
+            _ = try? await sdk.processOutboundPrivateMessages(counterparty: counterparty)
         }
     }
 
@@ -891,6 +1026,10 @@ actor PaykitAllowanceExecutor {
                       PubkyPublicKeyFormat.matches($0.counterparty, request.counterparty)
               })
         else { return .notCovered }
+        guard !isPausedAfterRestore() else {
+            Logger.info("Kept an incoming request manual: automatic payments are paused since the wallet was restored", context: "PaykitAllowance")
+            return .manual
+        }
 
         inFlightRequestIds.insert(request.id)
         defer { inFlightRequestIds.remove(request.id) }
@@ -927,28 +1066,15 @@ actor PaykitAllowanceExecutor {
         let selectionTime = trustedTime(identity: identity)
         let candidates = try await sdk.evaluateAllowanceCandidates(scope: scope, trustedTime: selectionTime)
         let local = localState(identity: identity)
-        let unblocked = candidates.filter { $0.blocked == nil }
-        let unended = unblocked.filter {
-            !local.endedAllowanceIds.contains(PaykitAllowance.scopedId(counterparty: request.counterparty, allowanceId: $0.allowanceId))
-        }
-        if unended.isEmpty, !unblocked.isEmpty {
-            Logger.info("Kept an incoming request manual: its allowance has ended", context: "PaykitAllowance")
-            return .manual
-        }
-        guard let candidate = unended.first,
-              let allowance = allowances.first(where: {
-                  $0.allowanceId == candidate.allowanceId && PubkyPublicKeyFormat.matches($0.counterparty, request.counterparty)
-              })
-        else {
-            let reasons = candidates.compactMap { $0.blocked.map { String(describing: $0) } }
-            Logger.info("No eligible allowance for an incoming request: \(reasons)", context: "PaykitAllowance")
-            // The SDK blocks a request above the per-payment limit before the capacity check below can notify.
-            if allowances.contains(where: {
-                $0.isAllower && $0.lifecycleState == .accepted && PubkyPublicKeyFormat.matches($0.counterparty, request.counterparty) &&
-                    $0.perPaymentMaxSats.map { request.allowanceAmountSats > $0 } == true
-            }) {
-                notifyLimitReached(request, identity: identity)
-            }
+        let covering = coveringAllowances(for: request, allowances: allowances)
+        let matching = unendedAllowances(covering, identity: identity)
+        guard !matching.isEmpty else {
+            Logger.info(
+                covering.isEmpty
+                    ? "Kept an incoming request manual: no active allowance covers it"
+                    : "Kept an incoming request manual: its allowance has ended",
+                context: "PaykitAllowance"
+            )
             return .manual
         }
 
@@ -957,15 +1083,33 @@ actor PaykitAllowanceExecutor {
             Logger.info("Kept an incoming request manual: the ledger is behind this wallet", context: "PaykitAllowance")
             return .manual
         }
-        guard PaykitAllowanceCapacity.fits(
+        // Bitkit checks the per-payment cap and one monthly amount itself, so only an allowance without other limits pays,
+        // through the first candidate the SDK leaves unblocked.
+        let fit = PaykitAllowanceCapacity.fit(
             amountSats: request.allowanceAmountSats,
-            allowance: allowance,
+            allowances: matching,
             attempts: ledger.map { PaykitAllowanceCapacity.attempts(from: $0.history) } ?? [],
             now: now(),
             localAttempts: PaykitAllowanceCapacity.attempts(from: local.automaticSpends)
-        ) else {
-            Logger.info("Allowance monthly limit reached; the request stays on the manual flow", context: "PaykitAllowance")
-            notifyLimitReached(request, identity: identity)
+        )
+        let payable = if case let .automatic(allowances) = fit {
+            allowances
+        } else {
+            [PaykitAllowance]()
+        }
+        guard let candidate = candidates.first(where: { candidate in
+            candidate.blocked == nil && payable.contains { $0.allowanceId == candidate.allowanceId }
+        }) else {
+            let reasons = candidates.compactMap { $0.blocked.map { String(describing: $0) } }
+            if fit == .none {
+                Logger.info("No allowance fits an incoming request; it stays on the manual flow: \(reasons)", context: "PaykitAllowance")
+                notifyLimitReached(request, identity: identity)
+            } else {
+                Logger.info(
+                    "No allowance can pay an incoming request automatically; it stays on the manual flow: \(reasons)",
+                    context: "PaykitAllowance"
+                )
+            }
             return .manual
         }
 
@@ -993,6 +1137,20 @@ actor PaykitAllowanceExecutor {
 
         let endpointIdentifier = payment.endpoint.methodId.rawValue
         let paymentAppId = try payment.context.paymentAppId(for: endpointIdentifier)
+        do {
+            try PaykitPaymentProofSize.validate(
+                paymentReference: request.paymentReference,
+                paymentAppId: paymentAppId,
+                paymentEndpointIdentifier: endpointIdentifier,
+                billingPeriod: request.billingPeriod?.sdkValue,
+                allowanceId: candidate.allowanceId,
+                conversionQuoteId: try? request.payment(using: payment.endpoint.methodId, at: now()).quoteId,
+                kind: .lightning
+            )
+        } catch {
+            Logger.info("An incoming request's payment proof cannot be sent in one message; it stays on the manual flow", context: "PaykitAllowance")
+            return .manual
+        }
         // The SDK requires this app to hold the shared execution claim before it queues an automatic Acceptance.
         try await payer.claimForExecution(request)
         let recordedAcceptanceIntent = try await payer.recordAcceptanceIntent(request, identity: identity)
@@ -1019,8 +1177,42 @@ actor PaykitAllowanceExecutor {
             }
             throw error
         }
-        _ = try? await sdk.processOutboundPrivateMessages(counterparty: request.counterparty)
+        // A paid request's proof delivery sends the queued acceptance with it, so only a request left unpaid sends now.
+        let result: PaykitAllowanceAutoPayResult
+        do {
+            result = try await reserveAndPay(
+                request,
+                scope: scope,
+                candidate: candidate,
+                association: association,
+                payment: payment,
+                paymentHash: paymentHash,
+                paymentAppId: paymentAppId,
+                identity: identity
+            )
+        } catch {
+            if acceptanceSentRequestIds.remove(request.id) == nil {
+                _ = try? await sdk.processOutboundPrivateMessages(counterparty: request.counterparty)
+            }
+            throw error
+        }
+        if acceptanceSentRequestIds.remove(request.id) == nil, result != .started {
+            _ = try? await sdk.processOutboundPrivateMessages(counterparty: request.counterparty)
+        }
+        return result
+    }
 
+    private func reserveAndPay(
+        _ request: PaykitPaymentRequest,
+        scope: Paykit.PaymentRequestScope,
+        candidate: Paykit.AllowanceCandidate,
+        association: Paykit.AllowanceAssociationRecord,
+        payment: PrivatePaykitAllowancePayment,
+        paymentHash: String,
+        paymentAppId: String,
+        identity: String
+    ) async throws -> PaykitAllowanceAutoPayResult {
+        let endpointIdentifier = payment.endpoint.methodId.rawValue
         let occurrence = Paykit.PaymentOccurrence(request: scope, billingPeriod: nil)
         let reservation = try await sdk.reserveAutomaticPayment(
             occurrence: occurrence,
@@ -1170,6 +1362,9 @@ actor PaykitAllowanceExecutor {
         do {
             try setStageDurably(.sending, attemptId: attemptId, identity: identity)
             try await payer.associateLightningPayment(request, paymentHash: paymentHash)
+            // Back up the spend now, with its proof already holding the hash, so a wallet restored later still counts the
+            // spend and delivers the proof.
+            Self.eventSubject.send(.paymentLeaving)
         } catch {
             await payer.cancelProofPreparation(request)
             await releasePaymentList(request, payment: payment, attemptId: listAttemptId, outcome: .definitePreBroadcastFailure)
@@ -1184,6 +1379,10 @@ actor PaykitAllowanceExecutor {
                 sats: payment.lightningInvoiceHasAmount ? nil : request.allowanceAmountSats
             )
         } catch {
+            if await payer.submissionSentNothing(error) {
+                // Saved before the cleanup, so recovery after a kill in between ends the attempt as unsent.
+                setStage(.submitted, attemptId: attemptId, identity: identity)
+            }
             guard await payer.failLightningPayment(paymentHash: paymentHash, submissionError: error) else {
                 // The node may have started the payment; its settlement event records the outcome.
                 Logger.warn("Automatic Lightning allowance payment outcome is uncertain: \(error)", context: "PaykitAllowance")
@@ -1212,6 +1411,7 @@ actor PaykitAllowanceExecutor {
         }
         for entry in entries {
             do {
+                // A failure sends the queued acceptance from `record`.
                 try await record(attemptId: entry.attemptId, outcome: succeeded ? .succeeded : .failed, identity: identity)
             } catch {
                 Logger.warn("Failed to record an allowance payment outcome: \(error)", context: "PaykitAllowance")
@@ -1222,7 +1422,8 @@ actor PaykitAllowanceExecutor {
     // MARK: Manual payments
 
     /// Reports a user-approved payment of an incoming request to the shared ledger before it leaves the wallet.
-    /// Throws `alreadyRecorded` when another live attempt exists for the request, so the same request is never paid twice.
+    /// Throws `alreadyRecorded` when another live attempt exists for the request, or this wallet's records show it already
+    /// paid the request, so the same request is never paid twice.
     /// A Lightning payment passes its `paymentHash`, so a backup taken before the send still lets the node settle it.
     func beginManualPayment(
         _ request: PaykitPaymentRequest,
@@ -1233,6 +1434,11 @@ actor PaykitAllowanceExecutor {
         guard let identity = activeIdentity, request.billingPeriod == nil, request.direction == .incoming,
               request.isAllowancePayable, PublicPaykitService.MethodId(rawValue: paymentEndpointIdentifier).map({ $0 != .usdtArbitrum }) == true
         else { return nil }
+        // A ledger read back older than this wallet's records may offer the request again; it is never paid twice.
+        if localState(identity: identity).hasSentPayment(request.id) {
+            Logger.info("Stopped a manual payment: this wallet already paid the request", context: "PaykitAllowance")
+            throw PaykitAllowanceManualPaymentError.alreadyRecorded
+        }
         do {
             try await ensureReconciled(identity: identity)
             let scope = Paykit.PaymentRequestScope(
@@ -1295,14 +1501,23 @@ actor PaykitAllowanceExecutor {
         }
     }
 
+    /// Called when the recheck before submission refuses a manual Lightning payment, before its proof is cleared, so
+    /// recovery after a kill reads the attempt as unsent once the node has no payment for it.
+    func manualLightningPaymentRefused(attemptId: String) {
+        guard let identity = activeIdentity else { return }
+        setStage(.submitted, attemptId: attemptId, identity: identity)
+    }
+
     /// Called right before a manual on-chain broadcast, so recovery after a kill reads the attempt as unknown, not failed.
     func manualOnchainPaymentSending(attemptId: String) {
         guard let identity = activeIdentity else { return }
         setStage(.sending, attemptId: attemptId, identity: identity)
     }
 
-    func finishManualPayment(attemptId: String, outcome: Paykit.PaymentOutcome, transactionId: String? = nil) async {
-        guard let identity = activeIdentity else { return }
+    /// Returns whether the outcome was recorded.
+    @discardableResult
+    func finishManualPayment(attemptId: String, outcome: Paykit.PaymentOutcome, transactionId: String? = nil) async -> Bool {
+        guard let identity = activeIdentity else { return false }
         if let transactionId {
             updateLocalState(identity: identity) { state in
                 guard let index = state.journal.firstIndex(where: { $0.attemptId == attemptId }) else { return }
@@ -1311,9 +1526,24 @@ actor PaykitAllowanceExecutor {
         }
         do {
             try await record(attemptId: attemptId, outcome: outcome, identity: identity)
+            return true
         } catch {
             Logger.warn("Failed to record a manual payment outcome: \(error)", context: "PaykitAllowance")
+            return false
         }
+    }
+
+    /// Settles the manual attempt still open for a request once its outcome is learned later, as a Spark withdrawal's
+    /// journal learns it, so an unsent send no longer blocks the request on the ledger.
+    /// Returns whether no attempt is left open for the request.
+    @discardableResult
+    func settleManualPayment(requestId: PaykitPaymentRequest.ID, outcome: Paykit.PaymentOutcome, transactionId: String? = nil) async -> Bool {
+        guard let identity = activeIdentity else { return false }
+        guard let entry = localState(identity: identity).journal.last(where: {
+            !$0.isAutomatic && $0.requestId == requestId && !$0.stage.isTerminal
+        })
+        else { return true }
+        return await finishManualPayment(attemptId: entry.attemptId, outcome: outcome, transactionId: transactionId)
     }
 
     // MARK: Helpers

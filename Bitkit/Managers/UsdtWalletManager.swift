@@ -41,6 +41,15 @@ final class UsdtWalletManager {
 
     private var pendingDepositIds: Set<String> = []
     private(set) var historyComplete = false
+    /// Before the first complete history sync, a confirmed receipt counts as new only if its block time is after this
+    /// point (first refresh after launch or wipe, or the start of a restore). Older entries are history the sync is still
+    /// discovering.
+    private var receiptsSince: UInt64?
+    /// Starts with the receipts saved before launch or restored from a backup, which were already celebrated.
+    private var announcedReceiptIds: Set<String> = []
+    private var receiptEpoch = 0
+    /// Open from the start of a restore until it ends, so later restore steps keep the window's start time.
+    private var restoreReceiptWindowOpen = false
     private(set) var refreshing = false
     private(set) var recoveryGeneration = 0
     var errorMessage: String?
@@ -93,7 +102,7 @@ final class UsdtWalletManager {
         guard !isSendPresented else { throw UsdtWalletError.cannotDisable }
         let wallet = try await wallet()
         balance = try await wallet.balance()
-        transfers = try await wallet.refreshTransfers()
+        transfers = try await BackgroundTime.during("usdt refreshTransfers") { try await wallet.refreshTransfers() }
         guard !UsdtPreference.protectsFunds(balance: balance, transfers: transfers) else { throw UsdtWalletError.cannotDisable }
         if depositsConfigured {
             var offset: UInt32 = 0
@@ -166,21 +175,26 @@ final class UsdtWalletManager {
         guard isConfigured, !wiping else { return }
         historyRefreshRequested = historyRefreshRequested || includeHistory
         guard !refreshing, now() >= rateLimitedUntil else { return }
-        let historyDue = historyRefreshRequested && !isSendPresented && Date() >= nextHistoryRefresh
-        guard historyDue || Date() >= nextRefresh else { return }
+        let historyDue = historyRefreshRequested && !isSendPresented && now() >= nextHistoryRefresh
+        guard historyDue || now() >= nextRefresh else { return }
         var refreshDelay: TimeInterval = 10
         activeOperations += 1
         refreshing = true
         balanceIsStale = true
-        defer { refreshing = false; nextRefresh = max(rateLimitedUntil, Date().addingTimeInterval(refreshDelay)); finishOperation() }
+        defer { refreshing = false; nextRefresh = max(rateLimitedUntil, now().addingTimeInterval(refreshDelay)); finishOperation() }
         do {
             let wallet = try await wallet()
             let previousTransfers = historyComplete ? transfers : nil
+            let epoch = receiptEpoch
             transfers = try await ServiceQueue.background(.core, wrapErrors: false) { try wallet.history() }
+            if receiptsSince == nil {
+                receiptsSince = Self.receiptBaseline(now())
+                announcedReceiptIds.formUnion(Self.receiptIds(transfers))
+            }
             var settlementError: Error?
             do {
                 balance = try await wallet.balance()
-                transfers = try await wallet.refreshTransfers()
+                transfers = try await BackgroundTime.during("usdt refreshTransfers") { try await wallet.refreshTransfers() }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -190,13 +204,20 @@ final class UsdtWalletManager {
                 settlementError = error
             }
             try Task.checkCancellation()
-            if historyRefreshRequested, !isSendPresented, Date() >= nextHistoryRefresh {
+            if historyRefreshRequested, !isSendPresented, now() >= nextHistoryRefresh {
                 historyRefreshRequested = false
-                nextHistoryRefresh = Date().addingTimeInterval(10)
-                let complete = try await wallet.syncHistory()
+                nextHistoryRefresh = now().addingTimeInterval(10)
+                let complete = try await BackgroundTime.during("usdt syncHistory") { try await wallet.syncHistory() }
                 historyComplete = historyComplete || complete
                 transfers = try await ServiceQueue.background(.core, wrapErrors: false) { try wallet.history() }
-                for transfer in Self.newIncomingTransfers(previous: previousTransfers, current: transfers) {
+                let received = Self.newIncomingTransfers(
+                    previous: epoch == receiptEpoch ? previousTransfers : nil,
+                    current: transfers,
+                    since: receiptsSince ?? 0,
+                    announced: announcedReceiptIds
+                )
+                announcedReceiptIds.formUnion(received.map(\.id))
+                for transfer in received {
                     receivedTxPublisher.send(transfer)
                 }
             }
@@ -214,10 +235,41 @@ final class UsdtWalletManager {
         }
     }
 
-    static func newIncomingTransfers(previous: [UsdtTransfer]?, current: [UsdtTransfer]) -> [UsdtTransfer] {
-        guard let previous else { return [] }
-        let knownIds = Set(previous.filter { $0.isIncoming && $0.status == .confirmed }.map(\.id))
-        return current.filter { $0.isIncoming && $0.status == .confirmed && $0.amount > 0 && !knownIds.contains($0.id) }
+    /// Without `previous` (history not yet complete), only receipts with a block time at or after `since` are new.
+    static func newIncomingTransfers(
+        previous: [UsdtTransfer]?,
+        current: [UsdtTransfer],
+        since: UInt64,
+        announced: Set<String>
+    ) -> [UsdtTransfer] {
+        let knownIds = receiptIds(previous ?? []).union(announced)
+        return current.filter {
+            $0.isIncoming && $0.status == .confirmed && $0.amount > 0 && !knownIds.contains($0.id) &&
+                (previous != nil || $0.timestamp >= since)
+        }
+    }
+
+    private static func receiptIds(_ transfers: [UsdtTransfer]) -> Set<String> {
+        Set(transfers.filter { $0.isIncoming && $0.status == .confirmed }.map(\.id))
+    }
+
+    /// Allows for block timestamps that trail the device clock.
+    private static func receiptBaseline(_ date: Date) -> UInt64 {
+        UInt64(max(0, date.timeIntervalSince1970 - 60))
+    }
+
+    /// Starts the receipt window when a restore begins, before backup discovery, so a receipt that confirms while
+    /// backups are found and downloaded still celebrates. Keeps the announced IDs, so a receipt celebrated just
+    /// before a restore is not celebrated again.
+    func startRestoreReceiptWindow() {
+        receiptEpoch &+= 1
+        guard !restoreReceiptWindowOpen else { return }
+        restoreReceiptWindowOpen = true
+        receiptsSince = Self.receiptBaseline(now())
+    }
+
+    func endRestoreReceiptWindow() {
+        restoreReceiptWindowOpen = false
     }
 
     func quote(recipient: String, amount: String, destination: UsdtDestination) async throws -> UsdtQuote {
@@ -229,7 +281,9 @@ final class UsdtWalletManager {
             if recipient.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(wallet.receiveAddress()) == .orderedSame {
                 throw UsdtWalletError.selfSend
             }
-            return try await wallet.quoteTransfer(recipient: recipient, amount: value, destination: destination)
+            return try await BackgroundTime.during("usdt quoteTransfer") {
+                try await wallet.quoteTransfer(recipient: recipient, amount: value, destination: destination)
+            }
         }
     }
 
@@ -241,7 +295,9 @@ final class UsdtWalletManager {
             if recipient.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(wallet.receiveAddress()) == .orderedSame {
                 throw UsdtWalletError.selfSend
             }
-            return try await wallet.quoteMaxTransfer(recipient: recipient, destination: destination)
+            return try await BackgroundTime.during("usdt quoteMaxTransfer") {
+                try await wallet.quoteMaxTransfer(recipient: recipient, destination: destination)
+            }
         }
     }
 
@@ -257,13 +313,18 @@ final class UsdtWalletManager {
         try beginOperation(requiresNetwork: false)
         defer { finishOperation() }
         let wallet = try await wallet(requiresNetwork: false)
-        try await wallet.restoreBackup(snapshot: snapshot)
+        try await BackgroundTime.during("usdt restoreBackup") { try await wallet.restoreBackup(snapshot: snapshot) }
         displayBalanceCache.clear()
         cachedBalance = nil
         balance = nil
         pendingDepositIds.removeAll()
-        transfers = try wallet.history()
+        transfers = try BackgroundTime.during("usdt history") { try wallet.history() }
         historyComplete = false
+        if receiptsSince == nil {
+            receiptsSince = Self.receiptBaseline(now())
+        }
+        receiptEpoch &+= 1
+        announcedReceiptIds.formUnion(Self.receiptIds(transfers))
     }
 
     func paymentEndpoint() async throws -> PublicPaykitService.Endpoint {
@@ -316,7 +377,9 @@ final class UsdtWalletManager {
         defer { finishOperation() }
         let core = try await wallet()
         let credentials = try await loadCredentials()
-        return try await core.createPaymentProof(transferId: quoteId, binding: binding, mnemonic: credentials.0, passphrase: credentials.1)
+        return try await BackgroundTime.during("usdt createPaymentProof") {
+            try await core.createPaymentProof(transferId: quoteId, binding: binding, mnemonic: credentials.0, passphrase: credentials.1)
+        }
     }
 
     func storedTransfer(_ id: String) async throws -> UsdtTransfer? {
@@ -334,9 +397,10 @@ final class UsdtWalletManager {
         defer { refreshing = false }
         try await withRateLimit {
             let wallet = try await wallet()
-            guard let transfer = try wallet.history().first(where: { $0.id == id }) else { throw UsdtError.InvalidBackup }
+            let history = try BackgroundTime.during("usdt history") { try wallet.history() }
+            guard let transfer = history.first(where: { $0.id == id }) else { throw UsdtError.InvalidBackup }
             guard transfer.status == .pending else { return }
-            transfers = try await wallet.refreshTransfers()
+            transfers = try await BackgroundTime.during("usdt refreshTransfers") { try await wallet.refreshTransfers() }
         }
     }
 
@@ -358,7 +422,8 @@ final class UsdtWalletManager {
             let deadline = clock.now.advanced(by: .seconds(5))
             while clock.now < deadline {
                 try Task.checkCancellation()
-                let transfer = try await Task.detached { try await wallet.checkRecentExecution(id: id) }.value
+                let transfer = try await Task
+                    .detached { try await BackgroundTime.during("usdt checkRecentExecution") { try await wallet.checkRecentExecution(id: id) } }.value
                 try Task.checkCancellation()
                 guard let transfer else { return }
                 transfers.removeAll { $0.id == transfer.id }
@@ -459,6 +524,7 @@ final class UsdtWalletManager {
 
     func pauseForRecoveryRestore() async {
         recoveryPaused = true
+        startRestoreReceiptWindow()
         PaykitUsdtPaymentService.shared.pauseForRecoveryRestore()
         if activeOperations > 0 {
             await withCheckedContinuation { idleWaiters.append($0) }
@@ -467,6 +533,7 @@ final class UsdtWalletManager {
 
     func resumeAfterRecoveryRestore() {
         recoveryPaused = false
+        restoreReceiptWindowOpen = false
     }
 
     private func performWipe() async throws {
@@ -484,6 +551,10 @@ final class UsdtWalletManager {
         transfers = []
         pendingDepositIds.removeAll()
         historyComplete = false
+        receiptsSince = nil
+        restoreReceiptWindowOpen = false
+        announcedReceiptIds.removeAll()
+        receiptEpoch &+= 1
         errorMessage = nil
         let directory = storageDirectory
         try await ServiceQueue.background(.core, wrapErrors: false) {

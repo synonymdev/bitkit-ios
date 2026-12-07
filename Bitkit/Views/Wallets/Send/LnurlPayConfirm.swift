@@ -15,6 +15,8 @@ struct LnurlPayConfirm: View {
     let requestPinCheck: () async -> Bool
     let prepareIncomingPaymentRequest: () async throws -> Void
     let routingCacheResetAttempted: Bool
+    /// Tells the sheet when a running swipe holds this screen, so its drag waits too.
+    var onLockChange: (Bool) -> Void = { _ in }
 
     @State private var showWarningAlert = false
     @State private var alertContinuation: CheckedContinuation<Bool, Error>?
@@ -22,13 +24,14 @@ struct LnurlPayConfirm: View {
     @State private var biometricErrorMessage = ""
     @State private var comment = ""
     @State private var hasStartedAutomaticPayment = false
+    @State private var swipeLock = ConfirmSwipeLock()
     @FocusState private var isCommentFocused: Bool
 
     static func sendLightningPayment<Result>(
         request: PaykitPaymentRequest?,
-        authorize: (PaykitPaymentRequest) async throws -> Void,
-        onAuthorizationFailure: (Error) async -> Void,
-        send: () async throws -> Result
+        authorize: @escaping (PaykitPaymentRequest) async throws -> Void,
+        onAuthorizationFailure: @escaping (Error) async -> Void,
+        send: (_ recheckBeforeSubmission: @escaping () async throws -> Void) async throws -> Result
     ) async throws -> Result {
         if let request {
             do {
@@ -38,7 +41,22 @@ struct LnurlPayConfirm: View {
                 throw error
             }
         }
-        return try await send()
+        // The send runs it again after its last await before submission, so a contact blocked meanwhile isn't paid.
+        do {
+            return try await send {
+                guard let request else { return }
+                do {
+                    try await authorize(request)
+                } catch {
+                    throw SubmissionRecheckRefusal(error: error)
+                }
+            }
+        } catch let refusal as SubmissionRecheckRefusal {
+            // Ended as a refusal only when the refusal comes back: a retry of a send still in doubt comes back pending,
+            // and keeps its proof.
+            await onAuthorizationFailure(refusal.error)
+            throw refusal.error
+        }
     }
 
     private var shouldAutomaticallyPay: Bool {
@@ -82,13 +100,14 @@ struct LnurlPayConfirm: View {
             // PIN navigation can cancel the view task while authorization is awaiting its result.
             Task { @MainActor in await startAutomaticPaymentIfNeeded() }
         }
+        .confirmSwipeLock(swipeLock, isSubmittingPayment: isSubmittingPayment, onLockChange: onLockChange)
     }
 
     private func confirmationContent(lnurlPayData: LnurlPayData) -> some View {
         VStack {
             SheetHeader(
                 title: reviewTitle,
-                showBackButton: true,
+                showBackButton: !swipeLock.isLocked,
                 action: AnyView(SendContactHeaderAvatar())
             )
 
@@ -146,6 +165,8 @@ struct LnurlPayConfirm: View {
                             .focused($isCommentFocused)
                             .dismissKeyboardOnReturn(text: $comment, isFocused: $isCommentFocused)
                             .lineLimit(3 ... 3)
+                            // The comment stays as swiped while the swipe runs
+                            .disabled(swipeLock.isLocked)
                             .onChange(of: comment) { _, newValue in
                                 let maxLength = Int(commentAllowed)
                                 if newValue.count > maxLength {
@@ -167,8 +188,11 @@ struct LnurlPayConfirm: View {
                     : t("wallet__send_swipe"),
                 accentColor: .greenAccent,
                 isLoading: hasStartedAutomaticPayment || isSubmittingPayment,
-                isSubmitted: hasStartedAutomaticPayment
+                isSubmitted: hasStartedAutomaticPayment,
+                resetCount: swipeLock.idleReturns
             ) {
+                swipeLock.begin()
+                defer { swipeLock.end() }
                 try await submitPayment()
             }
         }
@@ -189,6 +213,8 @@ struct LnurlPayConfirm: View {
         else { return }
         hasStartedAutomaticPayment = true
         do {
+            swipeLock.begin()
+            defer { swipeLock.end() }
             try await submitPayment()
         } catch is CancellationError {
             navigationPath.append(.failure(SendFailureContext(
@@ -339,15 +365,19 @@ struct LnurlPayConfirm: View {
                 request: incomingPaymentRequest,
                 authorize: { try await paykitPaymentRequestManager.ensurePaymentAllowed($0) },
                 onAuthorizationFailure: { _ in
+                    // A refusal at the recheck before submission sent nothing, so it ends as a refusal up front does.
+                    lightningPaymentHash = nil
+                    privatePaymentListOutcome = .definitePreBroadcastFailure
                     await PaykitPaymentProofService.shared.failLightningPayment(paymentHash: paymentHash)
                 }
-            ) {
+            ) { recheckBeforeSubmission in
                 lightningPaymentHash = paymentHash
                 privatePaymentListOutcome = .uncertain
                 try await wallet.sendWithTimeout(
                     bolt11: bolt11,
                     sats: nil,
                     paymentDeadline: incomingPaymentRequest?.submissionDeadline(quoteId: app.paykitPaymentTerms?.quoteId),
+                    recheckBeforeSubmission: recheckBeforeSubmission,
                     afterListening: { _ in lightningPaymentSubmitted = true },
                     onTimeout: { timedOutHash in
                         app.addPendingPaymentHash(timedOutHash, contactPaymentContext: contactPaymentContext)

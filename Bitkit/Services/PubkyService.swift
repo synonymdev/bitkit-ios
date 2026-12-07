@@ -96,6 +96,7 @@ enum PubkyService {
         secretKeyHex: String,
         sdkService: PaykitSdkService = .shared
     ) async throws {
+        try PubkyAuthRequest.requireExpectedSigner(authUrl: authUrl) { try pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex) }
         return try await sdkService.profileAdmission.withOperation {
             try await sdkService.republishIdentityBeforeApproval(publicKey: pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex))
             try Task.checkCancellation()
@@ -130,6 +131,7 @@ enum PubkyService {
         secretKeyHex: String,
         sdkService: PaykitSdkService = .shared
     ) async throws {
+        try PubkyAuthRequest.requireExpectedSigner(authUrl: authUrl) { try pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex) }
         return try await sdkService.profileAdmission.withOperation {
             try await sdkService.republishIdentityBeforeApproval(publicKey: pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex))
             try Task.checkCancellation()
@@ -191,11 +193,13 @@ enum PubkyService {
         request: PubkyAuthRequest,
         authUrl: String,
         accountName: String,
+        reusedAccountId: UUID? = nil,
         secretKeyHex: String,
         accountManager: WatchOnlyAccountManager? = nil,
         approvedUsdtAddress: String? = nil,
         usdtEndpoint: (() async throws -> PublicPaykitService.Endpoint)? = nil,
         isUsdtEnabled: () -> Bool = { Env.isUsdtEnabled && UsdtPreference.isEnabled() },
+        signerPublicKey: (String) throws -> String = { try pubkyPublicKeyFromSecret(secretKeyHex: $0) },
         ordinaryApproval: @escaping OrdinaryAuthApproval = { authUrl, capabilities, clientID, secretKeyHex in
             try await approveAuth(
                 authUrl: authUrl,
@@ -215,6 +219,7 @@ enum PubkyService {
         }
     ) async throws {
         guard authUrl == request.rawUrl else { throw PubkyServiceError.invalidAuthUrl }
+        try PubkyAuthRequest.requireExpectedSigner(authUrl: authUrl) { try signerPublicKey(secretKeyHex) }
         if request.bitkitClaim?.requiresUsdtAddress == true, !isUsdtEnabled() {
             throw PubkyAuthRequestError.invalidPaymentDetails
         }
@@ -235,6 +240,18 @@ enum PubkyService {
         }
         if let claim = request.bitkitClaim, claim.includesWatchOnlyAccount {
             let accountManager = accountManager ?? .shared
+            // An unfinished setup for this request is resumed; otherwise a chosen active account only needs tracking on.
+            if let reusedAccountId, !accountManager.hasIncompleteSetup(authUrl: authUrl) {
+                let authorizationAttempt = try accountManager.acquireSetupAuthorizationAttempt(id: reusedAccountId)
+                defer { accountManager.finishSetupAuthorizationAttempt(authorizationAttempt) }
+                let account = try await accountManager.reusableAccount(id: reusedAccountId)
+                let payload = try claim.unsignedPayload(account: account, usdtEndpoint: approvedEndpoint())
+                // The server can hold the claim as soon as it is sent, so the account is tracked before delivery and
+                // stays tracked whatever the outcome.
+                try await accountManager.trackReusedAccount(id: account.id)
+                try await companionApproval(authUrl, request.clientID, claim, payload, secretKeyHex)
+                return
+            }
             let preparedClaim = try await accountManager.prepareUnsignedClaim(
                 authUrl: authUrl, name: accountName
             )
@@ -332,6 +349,12 @@ enum PubkyService {
         return result.sessionAccess.exportSessionSecret()
     }
 
+    /// Signs in again with the stored key, to gain a scope an older session lacks, only while `expectedIdentity` is signed in
+    /// and the key is its own. See `PaykitSdkService.reauthenticate(expectedIdentity:)`.
+    static func reauthenticate(expectedIdentity: String) async throws {
+        _ = try await PaykitSdkService.shared.reauthenticate(expectedIdentity: expectedIdentity)
+    }
+
     // MARK: - File Fetching
 
     /// Fetch raw bytes from a `pubky://` URI via PKDNS resolution.
@@ -373,6 +396,38 @@ enum PubkyService {
 
     static func deletePaykitProfile(expectedIdentity: String? = nil) async throws {
         try await PaykitSdkService.shared.deletePaykitProfile(expectedIdentity: expectedIdentity)
+    }
+
+    static func fetchPubkyProfileWithRevision(publicKey: String) async throws -> Paykit.PubkyProfileSnapshot? {
+        try await PaykitSdkService.shared.fetchPubkyProfileWithRevision(publicKey: publicKey)
+    }
+
+    static func fetchPaykitProfile(publicKey: String) async throws -> Paykit.PaykitProfileRecord? {
+        try await PaykitSdkService.shared.fetchPaykitProfile(publicKey: publicKey)
+    }
+
+    static func publishPubkyProfile(
+        _ update: Paykit.PubkyProfileUpdate,
+        expectedRevision: String?,
+        expectedIdentity: String
+    ) async throws -> Paykit.PubkyProfileSnapshot {
+        try await PaykitSdkService.shared.publishPubkyProfile(
+            update,
+            expectedRevision: expectedRevision,
+            expectedIdentity: expectedIdentity
+        )
+    }
+
+    static func deletePubkyProfile(expectedRevision: String, expectedIdentity: String) async throws {
+        try await PaykitSdkService.shared.deletePubkyProfile(expectedRevision: expectedRevision, expectedIdentity: expectedIdentity)
+    }
+
+    static func uploadPubkyAppAvatar(bytes: Data, contentType: String, expectedIdentity: String) async throws -> String {
+        try await PaykitSdkService.shared.uploadPubkyAppAvatar(
+            bytes: bytes,
+            contentType: contentType,
+            expectedIdentity: expectedIdentity
+        )
     }
 
     // MARK: - Contacts
@@ -467,6 +522,8 @@ actor PaykitSdkService {
     static let shared = PaykitSdkService()
     /// Maximum plaintext size accepted by Paykit's pubky-noise transport.
     static let maximumMessageBytes = 1000
+    /// The Paykit App ID this SDK sends from.
+    static let appId = "bitkit"
     private static let walletBackupDataChangedSubject = PassthroughSubject<Void, Never>()
 
     nonisolated static var walletBackupDataChangedPublisher: AnyPublisher<Void, Never> {
@@ -670,12 +727,13 @@ actor PaykitSdkService {
     init(
         sessionProvider: PaykitSdkSessionProvider = PaykitSdkSessionProvider(),
         profileAdmission: ProfileOperationAdmission = .shared,
+        operationLock: PaykitSdkOperationLock? = nil,
         sdkFactory: (() throws -> PaykitSdk)? = nil,
         bootstrapFactory: @escaping BootstrapFactory = PubkySessionBootstrap.withPubkyClientConfig(clientId:pubkyClient:)
     ) {
         self.sessionProvider = sessionProvider
         self.profileAdmission = profileAdmission
-        operationLock = PaykitSdkOperationLock(profileAdmission: profileAdmission)
+        self.operationLock = operationLock ?? PaykitSdkOperationLock(profileAdmission: profileAdmission)
         self.sdkFactory = sdkFactory
         self.bootstrapFactory = bootstrapFactory
     }
@@ -947,7 +1005,7 @@ actor PaykitSdkService {
                         localSecretKey: Self.localSecretKey(fromHex: secretKeyHex),
                         homeserverPublicKey: homeserverPublicKey,
                         signupCode: signupCode,
-                        requiredCapabilities: Self.requiredCapabilities()
+                        requiredCapabilities: Self.sessionCapabilities()
                     )
                     try await activateBootstrapResult(result, previousPublicKey: previousPublicKey)
                     markWalletBackupDataChanged()
@@ -968,7 +1026,7 @@ actor PaykitSdkService {
                 localSecretKey: Self.localSecretKey(fromHex: secretKeyHex),
                 homeserverPublicKey: homeserverPublicKey,
                 signupCode: signupCode,
-                requiredCapabilities: Self.requiredCapabilities()
+                requiredCapabilities: Self.sessionCapabilities()
             )
             return try PubkyRegisteredIdentity(
                 result: result,
@@ -1020,12 +1078,28 @@ actor PaykitSdkService {
         }
     }
 
+    /// Signs in again with the stored key only while `expectedIdentity` is signed in and the key is its own, both checked in
+    /// the same locked operation as the sign-in, so a sign-out or another identity's sign-in that lands first is never
+    /// undone and throws `identityChanged`.
+    func reauthenticate(
+        expectedIdentity: String,
+        secretKeyHex: () -> String? = { PubkyProfileManager.activeSecretKeyHex() }
+    ) async throws -> PubkySessionBootstrapResult {
+        try await operationLock.withLock {
+            try await Self.requireSignedInIdentity(expectedIdentity, in: handle())
+            guard let secretKeyHex = secretKeyHex(),
+                  PubkyPublicKeyFormat.matches(try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex), expectedIdentity)
+            else { throw PubkyServiceError.identityChanged }
+            return try await signInLocked(secretKeyHex: secretKeyHex)
+        }
+    }
+
     private func signInLocked(secretKeyHex: String) async throws -> PubkySessionBootstrapResult {
         let previousPublicKey = try await cachedIdentityPublicKey()
         try profileAdmission.checkCurrent()
         let result = try await bootstrap().signIn(
             localSecretKey: Self.localSecretKey(fromHex: secretKeyHex),
-            requiredCapabilities: Self.requiredCapabilities()
+            requiredCapabilities: Self.sessionCapabilities()
         )
         try await activateBootstrapResult(result, previousPublicKey: previousPublicKey)
         markWalletBackupDataChanged()
@@ -1166,6 +1240,42 @@ actor PaykitSdkService {
             guard let publicKey = try await sdk.identityStatus()?.publicKey else { throw PubkyServiceError.sessionNotActive }
             guard let current = try await sdk.fetchPaykitProfile(publicKey: publicKey) else { return }
             try await sdk.deletePaykitProfile(expectedRevision: current.revision)
+        }
+    }
+
+    func fetchPubkyProfileWithRevision(publicKey: String) async throws -> Paykit.PubkyProfileSnapshot? {
+        try await withPublicRead { try await $0.fetchPubkyProfileWithRevision(publicKey: publicKey) }
+    }
+
+    func fetchPaykitProfile(publicKey: String) async throws -> Paykit.PaykitProfileRecord? {
+        try await withPublicRead { try await $0.fetchPaykitProfile(publicKey: publicKey) }
+    }
+
+    /// Writes only while `expectedIdentity` is signed in, checked in the same locked operation as the write.
+    func publishPubkyProfile(
+        _ update: Paykit.PubkyProfileUpdate,
+        expectedRevision: String?,
+        expectedIdentity: String
+    ) async throws -> Paykit.PubkyProfileSnapshot {
+        try await withStateRevisionTracking { sdk in
+            try await Self.requireSignedInIdentity(expectedIdentity, in: sdk)
+            return try await sdk.publishPubkyProfile(update: update, expectedRevision: expectedRevision)
+        }
+    }
+
+    /// Deletes the pubky.app profile only while `expectedIdentity` is signed in.
+    func deletePubkyProfile(expectedRevision: String, expectedIdentity: String) async throws {
+        try await withStateRevisionTracking { sdk in
+            try await Self.requireSignedInIdentity(expectedIdentity, in: sdk)
+            try await sdk.deletePubkyProfile(expectedRevision: expectedRevision)
+        }
+    }
+
+    /// Uploads a pubky.app avatar blob and file only while `expectedIdentity` is signed in, and returns the file URI.
+    func uploadPubkyAppAvatar(bytes: Data, contentType: String, expectedIdentity: String) async throws -> String {
+        try await withStateRevisionTracking { sdk in
+            try await Self.requireSignedInIdentity(expectedIdentity, in: sdk)
+            return try await sdk.uploadPubkyAppAvatar(bytes: bytes, contentType: contentType)
         }
     }
 
@@ -1382,7 +1492,7 @@ actor PaykitSdkService {
                 }
             }
         ) { sdk in
-            try await sdk.syncPrivatePaymentListsWithReservationsAndProcessOutbound(
+            return try await sdk.syncPrivatePaymentListsWithReservationsAndProcessOutbound(
                 updates: updates,
                 clearUnlistedLinkedPeers: clearUnlistedLinkedPeers
             )
@@ -1544,6 +1654,28 @@ actor PaykitSdkService {
     func processPendingPrivateMessages(priority: PaykitSdkOperationLock.Priority) async throws -> [OutboundPrivateCounterpartySendReport] {
         try await withStateRevisionTracking(priority: priority, beforeOperation: { try await self.checkRefreshAdmission(priority) }) { sdk in
             try await sdk.processPendingPrivateMessages()
+        }
+    }
+
+    /// Prepares, stores and queues a receipt; repeating it with the same Receipt ID resumes the same issuance. Fails when
+    /// the SDK no longer holds `expectedIdentity`, the identity whose requests and payments produced the draft.
+    func issueReceipt(
+        counterparty: String,
+        draft: Paykit.ReceiptDraft,
+        expectedIdentity: String,
+        priority: PaykitSdkOperationLock.Priority
+    ) async throws -> Paykit.ReceiptIssuanceView {
+        try await withStateRevisionTracking(priority: priority) { sdk in
+            guard try await PubkyPublicKeyFormat.matches(sdk.identityStatus()?.publicKey, expectedIdentity) else {
+                throw PubkyServiceError.identityChanged
+            }
+            return try await sdk.issueReceipt(counterparty: counterparty, draft: draft)
+        }
+    }
+
+    func issuedReceipts(priority: PaykitSdkOperationLock.Priority) async throws -> [Paykit.ReceiptIssuanceView] {
+        try await withSdk(priority: priority) { sdk in
+            try await sdk.issuedReceipts()
         }
     }
 
@@ -2055,8 +2187,14 @@ actor PaykitSdkService {
         secretKey.exportBytes().hex
     }
 
+    /// Scope a restored session must hold. Sessions from builds before pubky.app profile writes have only this.
     nonisolated static func requiredCapabilities() throws -> String {
         Paykit.paykitAuthorizerSessionCapabilities()
+    }
+
+    /// Scope for sessions Bitkit creates: Paykit plus the shared pubky.app profile and its avatar.
+    nonisolated static func sessionCapabilities() throws -> String {
+        try "\(requiredCapabilities()),\(Paykit.pubkyAppProfileSessionCapabilities())"
     }
 
     private func handle() throws -> PaykitSdk {
@@ -2511,7 +2649,7 @@ actor PaykitSdkService {
         Paykit.PaykitAppCapabilities(
             privatePayments: status?.capability == .privateLinkCapable,
             paymentRequests: status?.capability == .privateLinkCapable,
-            receipts: false,
+            receipts: status?.capability == .privateLinkCapable,
             outgoingPayments: true
         )
     }
@@ -2576,7 +2714,7 @@ actor PaykitSdkService {
     }
 
     private nonisolated static func config() throws -> PaykitSdkConfig {
-        var config = try Paykit.defaultConfig(appId: "bitkit")
+        var config = try Paykit.defaultConfig(appId: appId)
         config.publicContactSharing = .privateOnly
         return config
     }

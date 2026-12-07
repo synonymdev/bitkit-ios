@@ -119,16 +119,28 @@ final class AppReset: WipeStepExecutor {
             TrezorUiHandler.shared.allowPinRequests()
             TrezorTransport.shared.allowPairingCodeRequests()
         }
-        try await Self.withWipeAdmission(
-            permitsRemoteCleanup: permitsRemoteCleanup,
-            acquireTimeout: Self.waitTimeout,
-            commit: { try Keychain.delete(key: .wipePending) }
-        ) { _ in
-            // A server switch restarts the node, so one under way finishes first, and no new one starts until the wipe ends.
-            defer { SettingsViewModel.shared.endServerSettingsWipe() }
-            try await Self.bounded("server settings") { await SettingsViewModel.shared.beginServerSettingsWipe() }
-            try await steps()
+        try await Self.withConnectionRecoveryPaused(recovery: .shared) {
+            try await Self.withWipeAdmission(
+                permitsRemoteCleanup: permitsRemoteCleanup,
+                acquireTimeout: Self.waitTimeout,
+                commit: { try Keychain.delete(key: .wipePending) }
+            ) { _ in
+                try await steps()
+            }
         }
+    }
+
+    static func withConnectionRecoveryPaused(
+        recovery: ConnectionRecoveryService,
+        timeout: Duration = waitTimeout,
+        operation: () async throws -> Void
+    ) async throws {
+        let connectionWipe = try await recovery.beginWipe(timeout: timeout)
+        defer { recovery.endWipe(connectionWipe) }
+        // A server switch restarts the node, so drain it before acquiring the wipe's SDK scope.
+        defer { SettingsViewModel.shared.endServerSettingsWipe() }
+        try await bounded("server settings") { await SettingsViewModel.shared.beginServerSettingsWipe() }
+        try await operation()
     }
 
     func withLocalStateWipeScope(_ steps: () async throws -> Void) async throws {
@@ -140,7 +152,7 @@ final class AppReset: WipeStepExecutor {
     func run(_ step: WipeStep) async throws {
         switch step {
         case .quiesce:
-            await BackupService.shared.stopObservingBackups()
+            try await Self.bounded("backup uploads") { await BackupService.shared.stopObservingBackups() }
             try await Self.bounded("migration sync") { [app] in await app.cancelMigrationSyncForWipe() }
         case .stopNode:
             try await wallet.stopForWipe()
@@ -152,6 +164,10 @@ final class AppReset: WipeStepExecutor {
             }
             await Self.runRemoteCleanup {
                 await PubkyProfileManager.removePrivatePaykitEndpointsForWipe(context: "AppReset.wipe")
+            }
+            // Before the keychain wipe, which deletes the device secret it needs.
+            await Self.runRemoteCleanup {
+                await WakeManager.shared.unregister()
             }
         case .resetLocalServices:
             VssStoreIdProvider.shared.clearCache()
@@ -169,7 +185,7 @@ final class AppReset: WipeStepExecutor {
         case .wipeDatabases:
             // bitkit-core wipes only databases it has opened, which `CoreService` does when it is created.
             _ = CoreService.shared
-            let coreWipeResult = try await wipeAllDatabases()
+            let coreWipeResult = try await BackgroundTime.during("wipeAllDatabases") { try await wipeAllDatabases() }
             Logger.info("Core DB wipe: \(coreWipeResult)")
         case .clearPubkyState:
             // Clear any live Pubky runtime state and cached profile images.
@@ -178,6 +194,7 @@ final class AppReset: WipeStepExecutor {
             try Self.wipeKeychain()
             try SharedPubkyKeychain.removeAllOwnOrThrow()
             PaykitUsdtPaymentService.shared.resetForWipe()
+            PaykitReceiptService.shared.resetForWipe()
         case .resetSettings:
             if let bundleID = Bundle.main.bundleIdentifier {
                 UserDefaults.standard.removePersistentDomain(forName: bundleID)
@@ -240,7 +257,11 @@ final class AppReset: WipeStepExecutor {
 
     /// A hung remote cleanup must not hold the wipe; what it leaves behind is recoverable from the seed.
     static func runRemoteCleanup(timeout: Duration = .seconds(15), _ cleanup: @escaping () async -> Void) async {
-        guard await withDeadline(timeout, cleanup) == nil else { return }
+        await runRemoteCleanup(until: { try await Task.sleep(for: timeout) }, cleanup)
+    }
+
+    static func runRemoteCleanup(until deadline: @escaping () async throws -> Void, _ cleanup: @escaping () async -> Void) async {
+        guard await withDeadline(until: deadline, cleanup) == nil else { return }
         Logger.warn("Remote cleanup timed out, continuing the wipe", context: "AppReset")
     }
 
@@ -256,7 +277,7 @@ final class AppReset: WipeStepExecutor {
         let path = Env.logDirectory
         if FileManager.default.fileExists(atPath: path) {
             Logger.warn("Wiping entire logs directory...")
-            try FileManager.default.removeItem(at: URL(fileURLWithPath: path))
+            try Logger.removeLogDirectory(atPath: path)
         } else {
             Logger.warn("No logs directory found to wipe: \(path)")
         }

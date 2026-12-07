@@ -1,12 +1,11 @@
 import SwiftUI
 
-enum SavingsProgressState {
+enum SavingsProgressState: Equatable {
     case inProgress
-    /// Swap hold invoice is paid but the on-chain claim has not landed within the wait window.
-    /// The claim auto-broadcasts once the lockup appears, so the transfer is committed and settling.
-    case settling
     case success
     case failed
+    /// Spark's balance didn't move; `channelsMoved` when the selected channels still did.
+    case sparkFailed(channelsMoved: Bool)
 }
 
 struct SavingsProgressContentView: View {
@@ -21,27 +20,37 @@ struct SavingsProgressContentView: View {
 
     var navTitle: String {
         switch progressState {
-        case .inProgress, .settling: return t("lightning__transfer__nav_title")
+        case .inProgress: return t("lightning__transfer__nav_title")
         case .failed: return t("lightning__savings_interrupted__nav_title")
-        case .success: return t("lightning__transfer__nav_title")
+        case .success: return t("lightning__transfer_success__nav_title")
+        case .sparkFailed: return t("lightning__transfer__nav_title")
         }
     }
 
     var title: String {
         switch progressState {
         case .inProgress: return t("lightning__savings_progress__title")
-        case .settling: return t("lightning__savings_settling__title")
         case .failed: return t("lightning__savings_interrupted__title")
         case .success: return t("lightning__transfer_success__title_savings")
+        case .sparkFailed: return t("lightning__savings_spark_failed__title")
         }
     }
 
     var text: String {
         switch progressState {
         case .inProgress: return t("lightning__savings_progress__text")
-        case .settling: return t("lightning__savings_settling__text")
         case .failed: return t("lightning__savings_interrupted__text")
         case .success: return t("lightning__transfer_success__text_savings")
+        case let .sparkFailed(channelsMoved):
+            return t(channelsMoved ? "lightning__savings_spark_failed__text_partial" : "lightning__savings_spark_failed__text")
+        }
+    }
+
+    private var imageIdentifier: String? {
+        switch progressState {
+        case .success: "TransferSuccess"
+        case .sparkFailed: "SavingsSparkFailed"
+        default: nil
         }
     }
 
@@ -51,13 +60,13 @@ struct SavingsProgressContentView: View {
                 .padding(.bottom, 16)
 
             DisplayText(title, accentColor: .brandAccent)
-                .padding(.bottom, 16)
+                .padding(.bottom, 8)
 
             BodyMText(text, accentFont: Fonts.bold)
 
             Spacer()
 
-            if progressState == .inProgress || progressState == .settling {
+            if progressState == .inProgress {
                 ZStack(alignment: .center) {
                     // Outer ellipse
                     Image("ellipse-outer-brand")
@@ -98,24 +107,23 @@ struct SavingsProgressContentView: View {
                 }
 
             } else {
-                Image(progressState == .failed ? "exclamation-mark" : "check")
+                Image(progressState == .success ? "check" : "exclamation-mark")
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 256, height: 256)
                     .padding()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityIdentifierIfPresent(progressState == .success ? "TransferSuccess" : nil)
+                    .accessibilityIdentifierIfPresent(imageIdentifier)
             }
 
             Spacer()
 
-            CustomButton(
-                title: t("common__ok"),
-                isLoading: progressState == .inProgress
-            ) {
-                navigation.reset()
+            if progressState != .inProgress {
+                CustomButton(title: t(progressState == .success ? "common__continue" : "common__ok")) {
+                    navigation.reset()
+                }
+                .accessibilityIdentifierIfPresent(imageIdentifier.map { "\($0)-button" })
             }
-            .accessibilityIdentifierIfPresent(progressState == .success ? "TransferSuccess-button" : nil)
         }
         .navigationBarHidden(true)
         .allowSwipeBack(false)
@@ -128,7 +136,6 @@ struct SavingsProgressView: View {
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var transfer: TransferViewModel
     @EnvironmentObject var navigation: NavigationViewModel
-    @EnvironmentObject var wallet: WalletViewModel
     @State private var progressState: SavingsProgressState = .inProgress
 
     var body: some View {
@@ -137,12 +144,7 @@ struct SavingsProgressView: View {
                 // Disable screen timeout while this view is active
                 UIApplication.shared.isIdleTimerDisabled = true
 
-                switch transfer.savingsTransferMode {
-                case .swap:
-                    await runSavingsSwap()
-                case .close:
-                    await runChannelClose()
-                }
+                await runChannelClose()
             }
             .onDisappear {
                 // Ensure we re-enable screen timeout when view disappears
@@ -150,56 +152,48 @@ struct SavingsProgressView: View {
             }
     }
 
-    /// Swaps spending funds out to on-chain savings. A pending claim is shown as "settling"
-    /// rather than success: the hold invoice is paid and the updates stream auto-claims it in
-    /// the background, so the transfer is committed but not yet landed on-chain.
-    private func runSavingsSwap() async {
-        // Ensure the updates stream is running so the new swap is tracked and auto-claimed
-        // once its lockup appears, even if the launch-time start had not yet succeeded.
-        wallet.ensureSwapUpdatesRunning()
-
-        let result = await transfer.executeSavingsSwap(
-            onEvent: { id, handler in wallet.addOnEvent(id: id, handler: handler) },
-            removeEvent: { id in wallet.removeOnEvent(id: id) }
-        )
-        UIApplication.shared.isIdleTimerDisabled = false
-
-        switch result {
-        case .success:
-            await wallet.syncStateAsync()
-            withAnimation {
-                progressState = .success
-            }
-        case .pending:
-            await wallet.syncStateAsync()
-            withAnimation {
-                progressState = .settling
-            }
-        case let .failure(message):
-            app.toast(
-                type: .error,
-                title: t("common__error"),
-                description: message
-            )
-            navigation.reset()
-        }
+    /// The Spark failure state, with its error as a toast, when the transfer's Spark withdrawal failed.
+    private func sparkFailedState(channelsMoved: Bool) -> SavingsProgressState? {
+        guard transfer.sparkWithdrawError != nil else { return nil }
+        toastSparkError()
+        return .sparkFailed(channelsMoved: channelsMoved)
     }
 
-    /// Legacy path: cooperatively close the selected channel(s), retrying on failure.
+    private func toastSparkError() {
+        guard let message = transfer.sparkWithdrawError else { return }
+        app.toast(type: .error, title: t("lightning__savings_spark_failed__toast"), description: message)
+    }
+
+    /// Cooperatively close the selected channel(s), retrying on failure.
     private func runChannelClose() async {
         do {
-            try await Task.sleep(nanoseconds: 2_000_000_000)
+            if transfer.hasChannelsToClose {
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+            }
 
+            let hadChannels = transfer.hasChannelsToClose
             let channelsFailedToCoopClose = try await transfer.closeSelectedChannels()
+            let outcome = SavingsTransferOutcome.resolve(
+                sparkFailed: transfer.sparkWithdrawError != nil,
+                movedChannels: hadChannels,
+                channelsFailedToClose: !channelsFailedToCoopClose.isEmpty
+            )
 
-            if channelsFailedToCoopClose.isEmpty {
+            switch outcome {
+            case .success:
                 // Re-enable screen timeout when we're done
                 UIApplication.shared.isIdleTimerDisabled = false
 
                 withAnimation {
                     progressState = .success
                 }
-            } else {
+            case let .sparkFailed(channelsMoved):
+                UIApplication.shared.isIdleTimerDisabled = false
+                withAnimation {
+                    progressState = sparkFailedState(channelsMoved: channelsMoved) ?? .success
+                }
+            case .channelsInterrupted:
+                toastSparkError()
                 withAnimation {
                     progressState = .failed
                 }
@@ -221,18 +215,18 @@ struct SavingsProgressView: View {
     .preferredColorScheme(.dark)
 }
 
-#Preview("Settling") {
+#Preview("Success") {
     NavigationStack {
-        SavingsProgressContentView(progressState: .settling)
+        SavingsProgressContentView(progressState: .success)
             .environmentObject(AppViewModel())
             .environmentObject(TransferViewModel())
     }
     .preferredColorScheme(.dark)
 }
 
-#Preview("Success") {
+#Preview("Spark Failed") {
     NavigationStack {
-        SavingsProgressContentView(progressState: .success)
+        SavingsProgressContentView(progressState: .sparkFailed(channelsMoved: true))
             .environmentObject(AppViewModel())
             .environmentObject(TransferViewModel())
     }

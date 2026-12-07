@@ -60,8 +60,8 @@ final class PaykitAllowanceManager {
     private(set) var allowances: [PaykitAllowance] = []
     private(set) var localState = PaykitAllowanceLocalState()
     private(set) var isWorking = false
-    /// True while the allowance ledger is behind one this wallet has read, until `resumeAutomaticPayments()`.
-    private(set) var isAutomaticPaymentPaused = false
+    /// Why automatic payments are paused until `resumeAutomaticPayments()`, or nil while they run.
+    private(set) var automaticPaymentPause: AutomaticPaymentPause?
     private(set) var autoPaidRequestIds: Set<PaykitPaymentRequest.ID> = []
     /// Keyed by `PaykitAllowance.scopedId`, since another contact can reuse an allowance id.
     private(set) var autoPaidSatsByScopedId: [String: UInt64] = [:]
@@ -70,8 +70,10 @@ final class PaykitAllowanceManager {
     @ObservationIgnored private let executor: PaykitAllowanceExecutor
     @ObservationIgnored private let profileAdmission: ProfileOperationAdmission
     @ObservationIgnored private let now: () -> Date
-    @ObservationIgnored private let canPayNow: @MainActor () -> Bool
+    @ObservationIgnored private let payableNow: @MainActor ([PaykitPaymentRequest]) -> [PaykitPaymentRequest]
     @ObservationIgnored private var identity: String?
+    /// The identity whose records stay loaded while allowances are off, so a payment settling then still updates them.
+    @ObservationIgnored private var pausedIdentity: String?
     /// Changes on every activation and deactivation, so work started under an earlier one drops its results.
     @ObservationIgnored private var activation = 0
     @ObservationIgnored private var isProcessingRequests = false
@@ -87,26 +89,60 @@ final class PaykitAllowanceManager {
 
     @ObservationIgnored private var manualRequestIds: [PaykitPaymentRequest.ID: Int] = [:]
 
+    /// Requests an automatic payment pass is paying now, kept until the journal shows the payment, so the pending views
+    /// never show a request while an allowance pays it.
+    private var payingRequestIds: Set<PaykitPaymentRequest.ID> = []
+
+    /// Covered requests the last pass deferred, kept hidden between passes so they don't blink on every poll.
+    private var deferredRequestIds: Set<PaykitPaymentRequest.ID> = []
+
+    enum AutomaticPaymentPause: Equatable {
+        /// The allowance ledger is behind one this wallet has read.
+        case ledgerBehind
+        /// The wallet was restored from a backup and this wallet pays through an allowance.
+        case walletRestored
+    }
+
+    var isAutomaticPaymentPaused: Bool {
+        automaticPaymentPause != nil
+    }
+
     init(
         sdk: any PaykitAllowanceSdkHandling = PaykitSdkService.shared,
         executor: PaykitAllowanceExecutor = .shared,
         profileAdmission: ProfileOperationAdmission = .shared,
         now: @escaping () -> Date = { Date() },
-        canPayNow: @escaping @MainActor () -> Bool = PaykitAllowanceManager.lightningReady
+        payableNow: @escaping @MainActor ([PaykitPaymentRequest]) -> [PaykitPaymentRequest] = PaykitAllowanceManager.payableNow
     ) {
         self.sdk = sdk
         self.executor = executor
         self.profileAdmission = profileAdmission
         self.now = now
-        self.canPayNow = canPayNow
+        self.payableNow = payableNow
+    }
+
+    /// The covered requests that can be paid right now.
+    static func payableNow(_ covered: [PaykitPaymentRequest]) -> [PaykitPaymentRequest] {
+        let rail = LightningService.shared.channelFreeRail
+        return payable(covered, nodeCanPay: nodeCanPay(), sparkSendableSats: rail?.isReady == true ? rail?.sendableSats : nil)
     }
 
     /// A node that just started lists its channels before they reconnect, and a payment sent then finds no route.
-    static func lightningReady() -> Bool {
+    static func nodeCanPay() -> Bool {
         guard LightningService.shared.status?.isRunning == true,
               let channels = LightningService.shared.channels
         else { return false }
         return channels.isEmpty || channels.contains(where: \.isUsable)
+    }
+
+    /// Everything covered pays while the node can; otherwise Spark pays what it can cover, without the node, and the
+    /// rest waits for the next refresh.
+    static func payable(_ covered: [PaykitPaymentRequest], nodeCanPay: Bool, sparkSendableSats: UInt64?) -> [PaykitPaymentRequest] {
+        if nodeCanPay {
+            return covered
+        }
+        guard let sparkSendableSats else { return [] }
+        return covered.filter { $0.allowanceAmountSats <= sparkSendableSats }
     }
 
     var entries: [PaykitAllowanceEntry] {
@@ -139,6 +175,7 @@ final class PaykitAllowanceManager {
         let identityChanged = self.identity != identity
         self.identity = identity
         activation += 1
+        deferredRequestIds = []
         await executor.activate(identity: identity)
         if identityChanged {
             manualRequestIds = [:]
@@ -167,10 +204,13 @@ final class PaykitAllowanceManager {
     }
 
     /// Hides allowances and stops new automatic payments, while payments already sent still settle. `identity` lets the
-    /// executor settle attempts left open before allowances were turned off; nil keeps its current one.
+    /// executor settle attempts left open before allowances were turned off; nil keeps its current one. This wallet's
+    /// records stay loaded, so a request it already paid stays off the pending views.
     func pause(identity: String?) {
         executor.stopAdmitting()
+        let recordsIdentity = identity ?? self.identity
         clear()
+        let pauseActivation = activation
 
         // Recovery can suspend outside SDK calls, so removal must drain the whole task.
         let admission = profileAdmission
@@ -185,6 +225,12 @@ final class PaykitAllowanceManager {
             do {
                 try await admission.withScope(scope, revokeOnCancellation: false) {
                     await executor.pause(identity: identity)
+                    let fallbackIdentity = await executor.activeIdentity
+                    guard let recordsIdentity = recordsIdentity ?? fallbackIdentity else { return }
+                    let state = await executor.localState(identity: recordsIdentity)
+                    guard activation == pauseActivation else { return }
+                    pausedIdentity = recordsIdentity
+                    localState = state
                 }
             } catch {
                 Logger.debug("Allowance recovery stopped: \(error)", context: "PaykitAllowance")
@@ -194,18 +240,25 @@ final class PaykitAllowanceManager {
 
     private func clear() {
         identity = nil
+        pausedIdentity = nil
         activation += 1
         allowances = []
         localState = PaykitAllowanceLocalState()
         autoPaidRequestIds = []
         autoPaidSatsByScopedId = [:]
-        isAutomaticPaymentPaused = false
+        automaticPaymentPause = nil
         manualRequestIds = [:]
+        payingRequestIds = []
+        deferredRequestIds = []
         announcedOfferIds = []
     }
 
     func refresh() async {
-        guard let identity else { return }
+        guard let identity else {
+            // While allowances are off only this wallet's records are shown; a payment settling then still updates them.
+            await reloadLocalState()
+            return
+        }
         let refreshActivation = activation
         updateDepth += 1
         defer { updateDepth -= 1 }
@@ -222,16 +275,32 @@ final class PaykitAllowanceManager {
             Logger.warn("Failed to list Paykit allowances: \(error)", context: "PaykitAllowance")
         }
         let state = await executor.localState(identity: identity)
-        let isPaused = await executor.isLedgerBehind(identity: identity)
+        let isLedgerBehind = await executor.isLedgerBehind(identity: identity)
+        let isPausedAfterRestore = await executor.isPausedAfterRestore()
         guard activation == refreshActivation else { return }
         localState = state
-        isAutomaticPaymentPaused = isPaused
+        automaticPaymentPause = if isLedgerBehind {
+            .ledgerBehind
+        } else if isPausedAfterRestore, allowances.contains(where: { $0.isAllower && [.proposed, .accepted].contains($0.lifecycleState) }) {
+            .walletRestored
+        } else {
+            nil
+        }
         guard let paid = await executor.succeededAutomaticPayments(identity: identity), activation == refreshActivation else { return }
         autoPaidRequestIds = Set(paid.map(\.requestId))
         autoPaidSatsByScopedId = paid.reduce(into: [:]) { totals, payment in
             totals[PaykitAllowance.scopedId(counterparty: payment.requestId.counterparty, allowanceId: payment.allowanceId), default: 0] +=
                 payment.amountSats
         }
+    }
+
+    /// Reads this wallet's own allowance records again, without the SDK, so the views follow a payment as it leaves.
+    func reloadLocalState() async {
+        guard let identity = identity ?? pausedIdentity else { return }
+        let reloadActivation = activation
+        let state = await executor.localState(identity: identity)
+        guard activation == reloadActivation else { return }
+        localState = state
     }
 
     func autoPaidSats(for entry: PaykitAllowanceEntry) -> UInt64 {
@@ -321,12 +390,19 @@ final class PaykitAllowanceManager {
         }
     }
 
-    /// Resumes automatic payments from the ledger read now; see `PaykitAllowanceExecutor.acceptCurrentLedger(identity:)`.
+    /// Resumes automatic payments from the ledger read now, also after a wallet restore; see
+    /// `PaykitAllowanceExecutor.acceptCurrentLedger(identity:)`. A Resume of the restore pause first reads the ledger again:
+    /// one that has fallen behind since is not accepted, and the refresh shows its own notice instead.
     func resumeAutomaticPayments() async throws {
         isWorking = true
         defer { isWorking = false }
         guard let identity else { throw PaykitAllowanceError.unavailable }
+        if automaticPaymentPause == .walletRestored, try await executor.checkedIsLedgerBehind(identity: identity) {
+            await refresh()
+            return
+        }
         try await executor.acceptCurrentLedger(identity: identity)
+        try await executor.resumeAfterRestore()
         await executor.recover(identity: identity)
         await refresh()
     }
@@ -461,38 +537,59 @@ final class PaykitAllowanceManager {
         defer { updateDepth -= 1 }
         let signature = allowancesSignature
         let covered = requests.filter(isAwaitingAutomaticPayment)
+        let payable = covered.isEmpty ? [] : payableNow(covered)
+        let payableIds = Set(payable.map(\.id))
+        // A deferral stays hidden only while the request is payable now; one waiting for the node or handed back shows.
+        deferredRequestIds.formIntersection(payableIds)
         guard !covered.isEmpty else { return false }
-        guard canPayNow() else {
-            // A request over the limits needs the user anyway, so it is handed back before waiting for a channel.
-            var handedBack = false
-            for request in covered where await executor.exceedsLimits(request, allowances: allowances, identity: identity) {
-                manualRequestIds[request.id] = signature
-                handedBack = true
-            }
-            Logger.info("Holding covered requests until the node has a usable channel", context: "PaykitAllowance")
+        let waiting = covered.filter { !payableIds.contains($0.id) }
+        // A request over the limits needs the user anyway, so it is handed back before waiting for a channel.
+        var handedBack = false
+        for request in waiting where await executor.exceedsLimits(request, allowances: allowances, identity: identity) {
+            manualRequestIds[request.id] = signature
+            handedBack = true
+        }
+        if !waiting.isEmpty {
+            Logger.info("Holding '\(waiting.count)' covered requests until the node or Spark can pay them", context: "PaykitAllowance")
+        }
+        guard !payable.isEmpty else {
             return handedBack
         }
 
         isProcessingRequests = true
-        defer { isProcessingRequests = false }
-        var handledAny = false
-        for request in covered {
+        var started: Set<PaykitPaymentRequest.ID> = []
+        // The whole pass is hidden from its start, so a request waiting its turn never shows while an earlier one is paid.
+        payingRequestIds.formUnion(payableIds)
+        defer {
+            isProcessingRequests = false
+            payingRequestIds.subtract(payableIds)
+        }
+        for request in payable {
             guard activation == passActivation else { break }
             let result = await executor.autoPay(request, allowances: allowances, identity: identity)
             Logger.info("Automatic payment pass for a covered request ended as \(result)", context: "PaykitAllowance")
             switch result {
             case .started:
-                handledAny = true
+                started.insert(request.id)
+                // Released only once the journal it left is loaded, which then keeps it hidden.
+                await reloadLocalState()
             case .manual, .notCovered:
                 manualRequestIds[request.id] = signature
             case .deferred:
                 break
             }
+            // A pass that outlived its activation, as when allowances were turned off, keeps no deferral.
+            if result == .deferred, activation == passActivation {
+                deferredRequestIds.insert(request.id)
+            } else {
+                deferredRequestIds.remove(request.id)
+            }
+            payingRequestIds.remove(request.id)
         }
-        if handledAny {
+        if !started.isEmpty {
             await refresh()
         }
-        return handledAny
+        return !started.isEmpty || handedBack
     }
 
     /// Whether the allowance flow owns the request, so no sheet may open for it. A covered request belongs to the flow
@@ -504,6 +601,36 @@ final class PaykitAllowanceManager {
         return await executor.isHandling(request.id)
     }
 
+    /// Pending requests, without those an allowance is paying now or waiting to pay and those this wallet already paid.
+    func payable(_ requests: [PaykitPaymentRequest]) -> [PaykitPaymentRequest] {
+        requests.filter { !isKeptOffPending($0) }
+    }
+
+    /// Whether the pending views hide the request: an allowance is paying it, waits to pay it, or this wallet paid it.
+    func isKeptOffPending(_ request: PaykitPaymentRequest) -> Bool {
+        isPaying(request) || isDeferred(request) || hasSentPayment(request)
+    }
+
+    /// Whether the last pass deferred the request and an allowance still covers it.
+    private func isDeferred(_ request: PaykitPaymentRequest) -> Bool {
+        deferredRequestIds.contains(request.id) && isAwaitingAutomaticPayment(request)
+    }
+
+    /// Whether an automatic payment pass is paying the request now, before the journal shows the payment.
+    func isPaying(_ request: PaykitPaymentRequest) -> Bool {
+        payingRequestIds.contains(request.id)
+    }
+
+    /// Whether this wallet's records show it already paid the request, even while the ledger read back has no record of it.
+    func hasSentPayment(_ request: PaykitPaymentRequest) -> Bool {
+        request.direction == .incoming && request.billingPeriod == nil && localState.hasSentPayment(request.id)
+    }
+
+    /// Whether an automatic payment of the request has left the wallet and not settled yet.
+    func isPayingAutomatically(_ request: PaykitPaymentRequest) -> Bool {
+        localState.isPayingAutomatically(request.id)
+    }
+
     /// Whether an allowance this wallet grants, or was asked to grant, could start covering the request's contact.
     func mayCover(_ request: PaykitPaymentRequest) -> Bool {
         allowances.contains {
@@ -513,7 +640,9 @@ final class PaykitAllowanceManager {
     }
 
     private func isAwaitingAutomaticPayment(_ request: PaykitPaymentRequest) -> Bool {
+        // A failed automatic payment hands the request to the user, as its acceptance did before it was deferred.
         request.requiresAcceptance && request.billingPeriod == nil && coversRequest(request) && manualRequestIds[request.id] != allowancesSignature
+            && !localState.hasFailedAutomaticPayment(request.id)
     }
 
     static let acceptanceClockTolerance: TimeInterval = 30

@@ -1182,12 +1182,15 @@ final class PaykitSdkIdentityCheckTests: XCTestCase {
         try Keychain.upsert(key: .pubkySecretKey, data: Data(oldSecret.utf8))
 
         let readEntered = expectation(description: "the old cleanup is reading SDK state")
-        let cleanupEnded = expectation(description: "the abandoned cleanup returns")
+        // The wipe stops waiting once the cleanup is held in its read, however long the cleanup takes to get there
+        let readEnteredGate = AsyncGate()
+        let cleanupEnded = AsyncGate()
         let readGate = AsyncGate()
         defer { readGate.open() }
         let oldSdk = AbandonedCleanupSdk(noPointer: .init())
         let suspendRead = {
             readEntered.fulfill()
+            readEnteredGate.open()
             // Like the UniFFI call, it ignores Swift cancellation
             await readGate.wait()
         }
@@ -1214,7 +1217,7 @@ final class PaykitSdkIdentityCheckTests: XCTestCase {
         let wipe = Task {
             try await AppReset.withWipeAdmission(admission: admission, sdkService: service, pause: { _ in }, resume: { _ in }) { permitsRemote in
                 XCTAssertTrue(permitsRemote)
-                await AppReset.runRemoteCleanup(timeout: .milliseconds(100)) {
+                await AppReset.runRemoteCleanup(until: { await readEnteredGate.wait() }) {
                     switch heldRead {
                     case .registry, .revision:
                         _ = try? await service.syncPublicEndpoints([])
@@ -1223,15 +1226,15 @@ final class PaykitSdkIdentityCheckTests: XCTestCase {
                     case .peers, .linkRecovery:
                         _ = try? await service.clearPrivatePaymentLists(to: oldSdk.recoveringPeers, isSessionCurrent: { !Task.isCancelled })
                     }
-                    cleanupEnded.fulfill()
+                    cleanupEnded.open()
                 }
                 // The wipe clears these once it has stopped waiting for the cleanup
                 try Keychain.delete(key: .pubkySecretKey)
                 try Keychain.delete(key: oldGenerationKey)
             }
         }
-        await fulfillment(of: [readEntered], timeout: 2)
         try await wipe.value
+        await fulfillment(of: [readEntered], timeout: 0)
         XCTAssertNil(try Keychain.load(key: oldGenerationKey))
 
         XCTAssertNil(try store.pending())
@@ -1239,7 +1242,7 @@ final class PaykitSdkIdentityCheckTests: XCTestCase {
         XCTAssertEqual(creations, 1, "A replacement must wait for the old native tail")
 
         readGate.open()
-        await fulfillment(of: [cleanupEnded], timeout: 2)
+        await cleanupEnded.wait()
 
         try Keychain.upsert(key: .pubkySecretKey, data: Data(newSecret.utf8))
         _ = try await service.contactRecords()
@@ -1249,6 +1252,39 @@ final class PaykitSdkIdentityCheckTests: XCTestCase {
         let alreadyStartedMutations = heldRead == .linkRecovery ? ["recoverLink"] : []
         XCTAssertEqual(oldSdk.mutations, alreadyStartedMutations, "Abandoned cleanup must not start another mutation")
         XCTAssertTrue(replacementSdk.mutations.isEmpty, "An old wallet cleanup must not mutate the replacement SDK")
+    }
+
+    func testReauthenticationSignsInOnlyWhileTheExpectedIdentityIsSignedInWithItsOwnKey() async throws {
+        let ownKey = String(repeating: "1", count: 64)
+        let ownIdentity = try PubkyProfileManager.publicKeyFromSecretKey(ownKey)
+        let otherKey = String(repeating: "2", count: 64)
+        let signInReached = PubkyServiceError.authFailed("sign-in reached")
+        let cases: [(signedIn: String?, key: String?, signsIn: Bool)] = [
+            (nil, ownKey, false),
+            (identityB, ownKey, false),
+            (ownIdentity, otherKey, false),
+            (ownIdentity, nil, false),
+            (ownIdentity, ownKey, true),
+        ]
+        for testCase in cases {
+            let sdk = IdentitySwitchingSdk(noPointer: .init())
+            sdk.identity = testCase.signedIn
+            var bootstraps = 0
+            let service = PaykitSdkService(sdkFactory: { sdk }, bootstrapFactory: { _, _ in
+                bootstraps += 1
+                throw signInReached
+            })
+
+            do {
+                _ = try await service.reauthenticate(expectedIdentity: ownIdentity, secretKeyHex: { testCase.key })
+                XCTFail("Expected reauthentication to stop")
+            } catch PubkyServiceError.identityChanged {
+                XCTAssertFalse(testCase.signsIn, "\(testCase)")
+            } catch {
+                XCTAssertTrue(testCase.signsIn, "\(testCase): \(error)")
+            }
+            XCTAssertEqual(bootstraps, testCase.signsIn ? 1 : 0, "\(testCase)")
+        }
     }
 }
 

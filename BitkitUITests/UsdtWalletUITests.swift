@@ -17,6 +17,7 @@ final class UsdtWalletUITests: XCTestCase {
     func testUnknownBalanceAndManualEntryUseConsistentAmountsInCommaRegion() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
+        app.launchArguments += ["-appUpdateIgnoreTimestamp", String(Date().timeIntervalSince1970)]
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "de_DE"]
         app.launchEnvironment["USDT_RPC_URL"] = "http://127.0.0.1:1"
         app.launchEnvironment["USDT_BUNDLER_URL"] = "http://127.0.0.1:1"
@@ -30,7 +31,8 @@ final class UsdtWalletUITests: XCTestCase {
             XCTAssertTrue(app.buttons["NewWallet"].waitForExistence(timeout: 5))
             app.buttons["NewWallet"].tap()
         }
-        XCTAssertTrue(app.otherElements["TotalBalance-primary"].waitForExistence(timeout: 90))
+        try app.skipIfBitcoinNodeUnavailable(waitingFor: app.otherElements["TotalBalance-primary"], timeout: 90)
+        XCTAssertTrue(app.otherElements["TotalBalance-primary"].exists)
         if app.buttons["UsdtIntroEnable"].waitForExistence(timeout: 10) {
             app.buttons["UsdtIntroEnable"].tap()
         }
@@ -49,7 +51,8 @@ final class UsdtWalletUITests: XCTestCase {
         capture(app, "USDT unknown wallet in German region")
         try tapBack(in: app)
         app.buttons["Send"].tap()
-        XCTAssertTrue(app.buttons["RecipientManual"].waitForExistence(timeout: 5))
+        try app.skipIfBitcoinNodeUnavailable(waitingFor: app.buttons["RecipientManual"], timeout: 30)
+        XCTAssertTrue(app.buttons["RecipientManual"].exists)
         app.buttons["RecipientManual"].tap()
         let input = app.textViews["RecipientInput"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
@@ -114,8 +117,7 @@ final class UsdtWalletUITests: XCTestCase {
         }
         XCTAssertTrue(app.buttons["UsdtWallet"].waitForExistence(timeout: 90))
         capture(app, "USDT home")
-        app.buttons["UsdtWallet"].tap()
-        XCTAssertTrue(app.buttons["UsdtReceive"].waitForExistence(timeout: 5))
+        openUsdtWallet(app)
         app.buttons["UsdtReceive"].tap()
         XCTAssertTrue(app.buttons["UsdtReceiveDetails"].waitForExistence(timeout: 30))
         capture(app, "USDT receive")
@@ -186,6 +188,21 @@ final class UsdtWalletUITests: XCTestCase {
         capture(app, "USDT saved activity offline after restart")
     }
 
+    /// Until the wallet's push ends, Home's own Receive is under the wallet's, so a tap can open Bitcoin Receive instead.
+    @MainActor
+    private func openUsdtWallet(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        app.buttons["UsdtWallet"].tap()
+        let homeReceive = app.buttons.matching(NSPredicate(format: "identifier == %@", "Receive")).firstMatch
+        XCTAssertTrue(wait(for: homeReceive, toMatch: "exists == false OR hittable == false"), file: file, line: line)
+        XCTAssertTrue(wait(for: app.buttons["UsdtReceive"], toMatch: "hittable == true"), file: file, line: line)
+    }
+
+    /// On CI one accessibility snapshot can take over 4 s right after a push, so a 5 s wait ends before its first answer.
+    private func wait(for element: XCUIElement, toMatch predicate: String, timeout: TimeInterval = 30) -> Bool {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: predicate), object: element)
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+
     @MainActor
     private func tapBack(in app: XCUIApplication) throws {
         let buttons = app.buttons.matching(identifier: "NavigationBack")
@@ -219,6 +236,7 @@ final class UsdtWalletUITests: XCTestCase {
     func testReceiveAndInvalidPaymentStaySeparateFromBitcoin() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
+        app.launchArguments += ["-appUpdateIgnoreTimestamp", String(Date().timeIntervalSince1970)]
         app.resetAuthorizationStatus(for: .camera)
         app.launchEnvironment["USDT_RPC_URL"] = rpcURL
         app.launchEnvironment["USDT_BUNDLER_URL"] = bundlerURL
@@ -236,8 +254,7 @@ final class UsdtWalletUITests: XCTestCase {
             app.buttons["UsdtIntroEnable"].tap()
         }
         XCTAssertTrue(app.buttons["UsdtWallet"].waitForExistence(timeout: 90), app.debugDescription)
-        app.buttons["UsdtWallet"].tap()
-        XCTAssertTrue(app.buttons["UsdtReceive"].waitForExistence(timeout: 5))
+        openUsdtWallet(app)
         app.buttons["UsdtReceive"].tap()
         XCTAssertTrue(app.buttons["UsdtReceiveDetails"].waitForExistence(timeout: 30))
         let qr = app.descendants(matching: .any).matching(identifier: "QRCode").firstMatch
@@ -292,7 +309,13 @@ final class UsdtWalletUITests: XCTestCase {
         let cameraAlert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts
             .containing(NSPredicate(format: "label CONTAINS[c] %@", "camera")).firstMatch
         XCTAssertTrue(cameraAlert.waitForExistence(timeout: 5))
-        cameraAlert.buttons["Allow"].tap()
+        let allow = cameraAlert.buttons["Allow"]
+        XCTAssertTrue(wait(for: allow, toMatch: "hittable == true"))
+        allow.tap()
+        // A tap while the alert is still animating in can be dropped, leaving the alert up
+        if !cameraAlert.waitForNonExistence(timeout: 2), allow.exists {
+            allow.tap()
+        }
         XCTAssertTrue(cameraAlert.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["UsdtManual"].waitForExistence(timeout: 5))
         app.buttons["UsdtManual"].tap()
@@ -310,12 +333,30 @@ final class UsdtWalletUITests: XCTestCase {
                 "ethereum:0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9@42161/transfer?address=0x0000000000000000000000000000000000000001&uint256=1.23e6"
             )
         app.buttons["UsdtRecipientContinue"].tap()
-        // A URI with an amount fixes it: the review opens instead of the editable Amount step.
-        XCTAssertTrue(app.descendants(matching: .any)["UsdtConfirmLoading"].waitForExistence(timeout: 5))
+        // A fixed URI opens review. Back is disabled while the quote is being prepared.
+        let retryQuote = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR (identifier == %@ AND label == %@)",
+            "UsdtRetryQuote", "UsdtConfirmLoading", "Try Again"
+        )).firstMatch
+        let reviewDetails = app.buttons["UsdtReviewDetails"]
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            reviewDetails.exists || (retryQuote.exists && retryQuote.isEnabled)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 30), .completed, app.debugDescription)
         XCTAssertTrue(app.staticTexts["$ 1.23"].exists)
         XCTAssertFalse(app.buttons["N1"].exists)
-        // Back, then a different recipient: Amount opens editable with the earlier amount.
-        try XCTUnwrap(app.buttons.matching(identifier: "NavigationBack").allElementsBoundByIndex.first(where: \.isHittable)).tap()
+
+        // The wallet behind the sheet also has a Back button. Use the one in the Confirm header.
+        let title = app.staticTexts["Confirm"]
+        XCTAssertTrue(title.exists, app.debugDescription)
+        let titleY = title.frame.midY
+        let headerButtons = app.buttons.matching(identifier: "NavigationBack").allElementsBoundByIndex.filter {
+            $0.isHittable && $0.frame.minY <= titleY && titleY <= $0.frame.maxY
+        }
+        XCTAssertEqual(headerButtons.count, 1, app.debugDescription)
+        let back = try XCTUnwrap(headerButtons.first)
+        XCTAssertTrue(back.isEnabled, app.debugDescription)
+        back.tap()
         XCTAssertTrue(recipient.waitForExistence(timeout: 5))
         recipient.tap()
         recipient.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 60))

@@ -153,6 +153,29 @@ final class ContactsManagerTests: XCTestCase {
         }
     }
 
+    func testDiscoveryLeavesOutPubkyAppModerationAccounts() async {
+        let ownKey = "3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        let moderationKeys = [
+            "pubkyeuarj183st16psbzusb44usk8i1k5foubnw7zt3n3j8h9zxg6hro",
+            "nto4u7kkagk5hfjk4wgueemzy61nssic811hid1ty9u81uatmqzy",
+        ]
+        let friend = makeContact(publicKey: "pubky5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo")
+        let cases: [([String], [Bitkit.PubkyContact])] = [
+            (moderationKeys + [friend.publicKey], [friend]),
+            (moderationKeys, []),
+        ]
+
+        for (followKeys, expected) in cases {
+            let manager = ContactsManager()
+            await manager.discoverRemoteContacts(publicKey: ownKey, fetchContactKeys: { _ in followKeys }, resolveProfile: { publicKey in
+                XCTAssertFalse(moderationKeys.contains { PubkyPublicKeyFormat.matches(publicKey, $0) })
+                return friend.profile
+            })
+
+            XCTAssertEqual(manager.pendingImportContacts, expected)
+        }
+    }
+
     func testImportPreservesExistingContactsOnBatchFailureAndRetriesSelectedContacts() async throws {
         let manager = ContactsManager()
         let existing = makeContact(publicKey: "pubky-existing")
@@ -298,6 +321,29 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertTrue(manager.contacts.isEmpty)
         XCTAssertFalse(manager.hasLoaded)
         XCTAssertFalse(manager.isLoading)
+    }
+
+    /// Swap restore snapshots the saved contacts, so it waits for a load another task started, and for no longer than the
+    /// timeout when no load comes.
+    func testWaitUntilLoadedWaitsForARunningLoadOrTheTimeout() async throws {
+        let record = contactRecord(key: "pubky" + String(repeating: "y", count: 52), name: "Provider")
+        let source = SuspendedContactRecords(records: [record])
+        let manager = ContactsManager(observedContactRecords: { _ in await source.load() })
+        let load = Task { try await manager.loadObservedContacts(for: "owner") }
+        while await !(source.isPaused) {
+            await Task.yield()
+        }
+        let wait = Task { await manager.waitUntilLoaded(timeout: .seconds(30)) }
+        await source.resume(with: [record])
+        await wait.value
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [record.publicKey])
+        try await load.value
+
+        let idle = ContactsManager()
+        let start = ContinuousClock.now
+        await idle.waitUntilLoaded(timeout: .milliseconds(50))
+        XCTAssertFalse(idle.hasLoaded)
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(5))
     }
 
     /// General Settings used to await `loadContactsIfNeeded` in its `.task`, so leaving mid-load surfaced the cancellation

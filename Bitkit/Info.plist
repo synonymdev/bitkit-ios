@@ -2,6 +2,17 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>to.bitkit.spark-exit</string>
+		<string>to.bitkit.spark-exit.processing</string>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+		<string>processing</string>
+		<string>remote-notification</string>
+	</array>
 	<key>UIDesignRequiresCompatibility</key>
 	<true/>
 	<key>USDT_BRIDGE_NETWORKS</key>
@@ -32,6 +43,8 @@
 			</array>
 		</dict>
 	</array>
+	<key>BREEZ_API_KEY</key>
+	<string>$(BREEZ_API_KEY)</string>
 	<key>E2E_BACKEND</key>
 	<string>$(E2E_BACKEND)</string>
 	<key>E2E_HOMEGATE_URL</key>
@@ -42,6 +55,10 @@
 	<string>$(E2E_LOCAL_HOST)</string>
 	<key>E2E_NETWORK</key>
 	<string>$(E2E_NETWORK)</string>
+	<key>SPARK_LOCAL_CONFIG_B64</key>
+	<string>$(SPARK_LOCAL_CONFIG_B64)</string>
+	<key>SPARK_LOCAL_CHAIN_URL</key>
+	<string>$(SPARK_LOCAL_CHAIN_URL)</string>
 	<key>TREZOR_BRIDGE</key>
 	<string>$(TREZOR_BRIDGE)</string>
 	<key>TREZOR_BRIDGE_URL</key>
@@ -56,9 +73,15 @@
 		<true/>
 	</dict>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Bitkit uses Bluetooth to connect to your hardware wallet for signing transactions.</string>
+	<string>Bitkit uses Bluetooth to connect to your hardware wallet and to exchange payment requests with phones nearby.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
-	<string>Bitkit uses Bluetooth to connect to your hardware wallet for signing transactions.</string>
+	<string>Bitkit uses Bluetooth to connect to your hardware wallet and to exchange payment requests with phones nearby.</string>
+	<key>NFCReaderUsageDescription</key>
+	<string>Bitkit uses NFC to read payment requests from payment terminals and other phones.</string>
+	<key>com.apple.developer.nfc.readersession.iso7816.select-identifiers</key>
+	<array>
+		<string>D2760000850101</string>
+	</array>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Bitkit uses Face ID to securely authenticate access to your wallet and protect your Bitcoin.</string>
 	<key>UIAppFonts</key>

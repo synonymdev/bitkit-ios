@@ -85,7 +85,7 @@ final class SendSheetLifecycleTests: XCTestCase {
         let (app, sheets, mount, window, wallet) = makeHost(scanPaymentOperations: operations, tags: tags)
         tags.addTagToSelection("previous payment")
         defer { sheets.hideSheet(reason: "Test cleanup"); window.isHidden = true; window.rootViewController = nil }
-        SettingsViewModel.shared.enableQuickpay = false
+        SettingsViewModel.shared.storeQuickpaySettings(enabled: false)
         mount.isSendMounted = !duringStartup
         if originalRoute == .lnurlPayConfirm {
             app.lnurlPayData = makeLnurlData()

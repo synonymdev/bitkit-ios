@@ -161,6 +161,14 @@ check uses a supported 375-point-wide device with enlarged Dynamic Type, while A
 `contact-request-or-pay.xml` also needs a third linked contact that publishes no payment endpoints,
 so the failure and retry steps are reproducible.
 
+`request-note-too-long.xml` checks that a request whose note does not fit one Paykit message is
+refused with "Shorten the note and try again." before anything is sent, and sends after the note is
+shortened. It uses the same two-instance setup.
+
+`paid-request-receipt.xml` uses the same two-instance setup as `request-summary.xml`. Its failure step installs a bitkit-docker
+`homeserver-proxy` rule that answers the requester's `PUT` requests with 503 while the payer pays, then releases it
+before Retry (bitkit-docker README, "Homeserver proxy").
+
 `success-dismissal.xml` matches Android's journey: after paying a Lightning request, closing success
 must leave no error toast or duplicate payment; closing a later unpaid request must not send it.
 Use two linked disposable regtest wallets and observe or record dismissal to catch short-lived toasts.
@@ -192,6 +200,8 @@ the consumed details and started proof until the payment is reconciled.
 
 `contact-request-or-pay.xml` is ported alongside Android's matching journey.
 
+`contact-request-or-pay-compact.xml` uses the same setup on an iPhone SE (3rd generation) simulator at the default and accessibility-extra-extra-extra-large Dynamic Type sizes (`xcrun simctl ui booted content_size`); it restores `large` at the end. Android runs it on a 320 x 640 dp display at font scale 2.0.
+
 ### Setup
 
 Use the same two-instance setup as the request summary, and start from the payer's Contact Detail
@@ -217,7 +227,7 @@ the SDK and can push the Pay step well past the budget.
 - Confirmation details: `SendConfirmToggleDetails`.
 - Saved-contact recipient: `ReviewContactRecipient`.
 - Contact Detail pay action: `ContactPay`.
-- Request or Pay sheet: `RequestOrPaySheet` (its Pay and Request buttons carry no identifier; find them by label).
+- Request or Pay sheet: `RequestOrPaySheet`, with its Pay button `RequestOrPayPay` and Request button `RequestOrPayRequest`.
 - Payment Request amount screen: `PaymentRequestAmount`.
 - Terminal feedback: `PaymentRequestUnavailableToast`.
 - Minimum-amount feedback: `PaymentRequestAmountTooLowToast`.

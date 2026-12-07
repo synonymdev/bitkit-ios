@@ -11,6 +11,13 @@ final class RNMigrationSyncLifecycleTests: XCTestCase {
         snapshotAppDefaults("pendingRestoreActivitySeenSince", "pendingRestoreAddressTypePrune")
         SettingsViewModel.shared.pendingRestoreActivitySeenSince = 0
         SettingsViewModel.shared.pendingRestoreAddressTypePrune = false
+        // Post-migration sync waits for every on-chain wallet; the test target compiles its own `LightningService`.
+        Bitkit.LightningService.shared.recordOnchainSync(.onchainWallet, height: 1, hasAdditionalWallets: false)
+    }
+
+    override func tearDown() {
+        Bitkit.LightningService.shared.resetOnchainSyncs()
+        super.tearDown()
     }
 
     private final class Gate {
@@ -103,6 +110,31 @@ final class RNMigrationSyncLifecycleTests: XCTestCase {
         let reloaded = Bitkit.MigrationsService(userDefaults: defaults)
         XCTAssertEqual(reloaded.pendingRemoteTransfers, ["new-transfer": "new-channel"])
         XCTAssertEqual(reloaded.pendingRemoteBoosts, ["new-parent": "new-child"])
+    }
+
+    func testPostMigrationSyncWaitsForTheExtraWalletsPass() throws {
+        let suite = "RNMigrationExtraWallets.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let migrations = Bitkit.MigrationsService(userDefaults: defaults)
+        migrations.needsPostMigrationSync = true
+        let app = AppViewModel(
+            sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
+            migrations: migrations,
+            postMigrationSyncOperations: PostMigrationSyncOperations(syncPayments: {}, markActivitiesSeen: {}, reapplyMetadata: { _ in })
+        )
+        let lightning = Bitkit.LightningService.shared
+        lightning.resetOnchainSyncs()
+
+        lightning.recordOnchainSync(.onchainWallet, height: 100, hasAdditionalWallets: true)
+        app.handleLdkNodeEvent(.syncCompleted(syncType: .onchainWallet, syncedBlockHeight: 100))
+        XCTAssertNil(app.postMigrationSyncTask)
+
+        lightning.recordOnchainSync(.additionalOnchainWallets, height: 98, hasAdditionalWallets: true)
+        app.handleLdkNodeEvent(.syncCompleted(syncType: .additionalOnchainWallets, syncedBlockHeight: 98))
+        XCTAssertNotNil(app.postMigrationSyncTask)
+        // Stops the task before its cleanup, which would touch the host's RN files.
+        migrations.invalidatePendingRetries()
     }
 
     func testOverlappingSyncEventsCompleteOnceAndBackgroundRetryLeavesNewReceiveUnseen() async throws {

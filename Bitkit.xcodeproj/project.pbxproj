@@ -19,12 +19,16 @@
 		4AAB08CA2E1FE77600BA63DF /* Lottie in Frameworks */ = {isa = PBXBuildFile; productRef = 4AAB08C92E1FE77600BA63DF /* Lottie */; };
 		961058E32C355B5500E1F1D8 /* BitkitNotification.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 961058DC2C355B5500E1F1D8 /* BitkitNotification.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		968FDF162DFAFE230053CD7F /* LDKNode in Frameworks */ = {isa = PBXBuildFile; productRef = 9613018B2C5022D700878183 /* LDKNode */; };
+		72B5EE0000000000000000A3 /* BreezSdkSpark in Frameworks */ = {isa = PBXBuildFile; productRef = 72B5EE0000000000000000A2 /* BreezSdkSpark */; };
 		968FE1402DFB016B0053CD7F /* LDKNode in Frameworks */ = {isa = PBXBuildFile; productRef = 968FE13F2DFB016B0053CD7F /* LDKNode */; };
 		96DEA03A2DE8BBA1009932BF /* BitkitCore in Frameworks */ = {isa = PBXBuildFile; productRef = 96DEA0392DE8BBA1009932BF /* BitkitCore */; };
 		96DEA03C2DE8BBAB009932BF /* BitkitCore in Frameworks */ = {isa = PBXBuildFile; productRef = 96DEA03B2DE8BBAB009932BF /* BitkitCore */; };
-		96E493A42C942FD1000E8BC2 /* secp256k1 in Frameworks */ = {isa = PBXBuildFile; productRef = 96E493A32C942FD1000E8BC2 /* secp256k1 */; };
-		96E493A62C94317D000E8BC2 /* secp256k1 in Frameworks */ = {isa = PBXBuildFile; productRef = 96E493A52C94317D000E8BC2 /* secp256k1 */; };
-		96E493A82C943184000E8BC2 /* secp256k1 in Frameworks */ = {isa = PBXBuildFile; productRef = 96E493A72C943184000E8BC2 /* secp256k1 */; };
+		96E493A42C942FD1000E8BC2 /* P256K in Frameworks */ = {isa = PBXBuildFile; productRef = 96E493A32C942FD1000E8BC2 /* P256K */; };
+		96E493B22C942FD1000E8BC2 /* libsecp256k1 in Frameworks */ = {isa = PBXBuildFile; productRef = 96E493B12C942FD1000E8BC2 /* libsecp256k1 */; };
+		96E493A62C94317D000E8BC2 /* P256K in Frameworks */ = {isa = PBXBuildFile; productRef = 96E493A52C94317D000E8BC2 /* P256K */; };
+		96E493B42C94317D000E8BC2 /* libsecp256k1 in Frameworks */ = {isa = PBXBuildFile; productRef = 96E493B32C94317D000E8BC2 /* libsecp256k1 */; };
+		96E493A82C943184000E8BC2 /* P256K in Frameworks */ = {isa = PBXBuildFile; productRef = 96E493A72C943184000E8BC2 /* P256K */; };
+		96E493B62C943184000E8BC2 /* libsecp256k1 in Frameworks */ = {isa = PBXBuildFile; productRef = 96E493B52C943184000E8BC2 /* libsecp256k1 */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -74,6 +78,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		B17C0F1A2EAE000000000001 /* Bitkit.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Bitkit.xcconfig; sourceTree = "<group>"; };
 		3D76260E4C9C4A53B1E4A001 /* CoreBluetooth.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreBluetooth.framework; path = System/Library/Frameworks/CoreBluetooth.framework; sourceTree = SDKROOT; };
 		4A319B4F2E8F24F2002B9AC9 /* BitkitWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BitkitWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		4A319B502E8F24F2002B9AC9 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
@@ -174,6 +179,7 @@
 				Services/HwSnapshotMerge.swift,
 				Services/LightningService.swift,
 				Services/MigrationsService.swift,
+				Services/OnchainSyncTracker.swift,
 				Services/RNBackupClient.swift,
 				Services/ServiceQueue.swift,
 				Services/TransferStorage.swift,
@@ -205,8 +211,12 @@
 				Services/HwActivityTagBackup.swift,
 				Services/HwSnapshotMerge.swift,
 				Services/LightningService.swift,
+				Services/OnchainSyncTracker.swift,
 				Services/ServiceQueue.swift,
 				Services/VssStoreIdProvider.swift,
+				Services/Wake/WakeReceiver.swift,
+				Services/Wake/WakeSeenStore.swift,
+				Services/Wake/WakeStorage.swift,
 				Services/WatchOnlyAccountService.swift,
 				Utilities/Crypto.swift,
 				Utilities/Errors.swift,
@@ -252,7 +262,8 @@
 				3D7626104C9C4A53B1E4A001 /* CoreBluetooth.framework in Frameworks */,
 				968FE1402DFB016B0053CD7F /* LDKNode in Frameworks */,
 				96DEA03C2DE8BBAB009932BF /* BitkitCore in Frameworks */,
-				96E493A82C943184000E8BC2 /* secp256k1 in Frameworks */,
+				96E493A82C943184000E8BC2 /* P256K in Frameworks */,
+				96E493B62C943184000E8BC2 /* libsecp256k1 in Frameworks */,
 				18D65E022EB964BD00252335 /* VssRustClientFfi in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -262,10 +273,12 @@
 			buildActionMask = 2147483647;
 			files = (
 				182817C12F59A7F10055A441 /* Paykit in Frameworks */,
+				72B5EE0000000000000000A3 /* BreezSdkSpark in Frameworks */,
 				3D76260F4C9C4A53B1E4A001 /* CoreBluetooth.framework in Frameworks */,
 				968FDF162DFAFE230053CD7F /* LDKNode in Frameworks */,
 				18D65E002EB964B500252335 /* VssRustClientFfi in Frameworks */,
-				96E493A42C942FD1000E8BC2 /* secp256k1 in Frameworks */,
+				96E493A42C942FD1000E8BC2 /* P256K in Frameworks */,
+				96E493B22C942FD1000E8BC2 /* libsecp256k1 in Frameworks */,
 				96DEA03A2DE8BBA1009932BF /* BitkitCore in Frameworks */,
 				4AAB08CA2E1FE77600BA63DF /* Lottie in Frameworks */,
 			);
@@ -275,7 +288,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				96E493A62C94317D000E8BC2 /* secp256k1 in Frameworks */,
+				96E493A62C94317D000E8BC2 /* P256K in Frameworks */,
+				96E493B42C94317D000E8BC2 /* libsecp256k1 in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -302,6 +316,7 @@
 		96FE1F582C2DE6AA006D0C8B = {
 			isa = PBXGroup;
 			children = (
+				B17C0F1A2EAE000000000001 /* Bitkit.xcconfig */,
 				4A319B6E2E8F25F6002B9AC9 /* BitkitWidgetExtension.entitlements */,
 				96A44E912CEF5EA700FBACFF /* Bitkit */,
 				96A44F4A2CEF5F4B00FBACFF /* BitkitTests */,
@@ -365,7 +380,8 @@
 			);
 			name = BitkitNotification;
 			packageProductDependencies = (
-				96E493A72C943184000E8BC2 /* secp256k1 */,
+				96E493A72C943184000E8BC2 /* P256K */,
+				96E493B52C943184000E8BC2 /* libsecp256k1 */,
 				96DEA03B2DE8BBAB009932BF /* BitkitCore */,
 				968FE13F2DFB016B0053CD7F /* LDKNode */,
 				18D65E012EB964BD00252335 /* VssRustClientFfi */,
@@ -378,12 +394,15 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 96FE1F862C2DE6AC006D0C8B /* Build configuration list for PBXNativeTarget "Bitkit" */;
 			buildPhases = (
+				B17C0F1A2EAE000000000002 /* Check Breez API Key */,
 				96FE1F5D2C2DE6AA006D0C8B /* Sources */,
 				96FE1F5E2C2DE6AA006D0C8B /* Frameworks */,
 				96FE1F5F2C2DE6AA006D0C8B /* Resources */,
 				751000000000000000000001 /* Generate Plural Localizations */,
 				961058E72C355B5500E1F1D8 /* Embed Foundation Extensions */,
 				96EMBED0012026012000FRAME /* Remove Static Framework Stubs */,
+				96DSYM0012026112700SPMDSYM /* Copy Swift Package dSYMs */,
+				B17C0F1A2EAE000000000003 /* Breez API Key From Keychain */,
 			);
 			buildRules = (
 			);
@@ -397,11 +416,13 @@
 			name = Bitkit;
 			packageProductDependencies = (
 				9613018B2C5022D700878183 /* LDKNode */,
-				96E493A32C942FD1000E8BC2 /* secp256k1 */,
+				96E493A32C942FD1000E8BC2 /* P256K */,
+				96E493B12C942FD1000E8BC2 /* libsecp256k1 */,
 				96DEA0392DE8BBA1009932BF /* BitkitCore */,
 				4AAB08C92E1FE77600BA63DF /* Lottie */,
 				18D65DFF2EB964B500252335 /* VssRustClientFfi */,
 				182817C02F59A7F10055A441 /* Paykit */,
+				72B5EE0000000000000000A2 /* BreezSdkSpark */,
 			);
 			productName = Bitkit;
 			productReference = 96FE1F612C2DE6AA006D0C8B /* Bitkit.app */;
@@ -425,7 +446,8 @@
 			);
 			name = BitkitTests;
 			packageProductDependencies = (
-				96E493A52C94317D000E8BC2 /* secp256k1 */,
+				96E493A52C94317D000E8BC2 /* P256K */,
+				96E493B32C94317D000E8BC2 /* libsecp256k1 */,
 			);
 			productName = BitkitTests;
 			productReference = 96FE1F722C2DE6AC006D0C8B /* BitkitTests.xctest */;
@@ -511,6 +533,7 @@
 				4AAB08C82E1FE77600BA63DF /* XCRemoteSwiftPackageReference "lottie-ios" */,
 				18D65DFE2EB9649F00252335 /* XCRemoteSwiftPackageReference "vss-rust-client-ffi" */,
 				182817BF2F59A7F10055A441 /* XCRemoteSwiftPackageReference "paykit-rs" */,
+				72B5EE0000000000000000A1 /* XCRemoteSwiftPackageReference "breez-sdk-spark-swift" */,
 			);
 			productRefGroup = 96FE1F622C2DE6AA006D0C8B /* Products */;
 			projectDirPath = "";
@@ -565,6 +588,47 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		B17C0F1A2EAE000000000002 /* Check Breez API Key */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Check Breez API Key";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# Reads the keychain value only to test it for blank, so a missing, blank or unreadable (locked) item fails here,\n# before the target compiles. The value is never printed.\nif [ \"$CONFIGURATION\" = \"Release\" ] && [ -z \"$(echo \"${BREEZ_API_KEY}\" | tr -d ' ')\" ] \\\n  && [ -z \"$(/usr/bin/security find-generic-password -a \"$USER\" -s BREEZ_API_KEY -w 2>/dev/null | tr -d '[:space:]')\" ]; then\n  echo \"error: BREEZ_API_KEY is empty. Store it in the keychain item BREEZ_API_KEY (unlocked, not blank) or set it in Secrets.xcconfig before a Release build or archive (Docs/RELEASE.md).\"\n  exit 1\nfi\n";
+			showEnvVarsInLog = 0;
+		};
+		B17C0F1A2EAE000000000003 /* Breez API Key From Keychain */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)",
+			);
+			name = "Breez API Key From Keychain";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# Breez's API key is a base64 DER certificate. It comes from the build setting BREEZ_API_KEY\n# (Secrets.xcconfig, xcodebuild NAME=value), else from the macOS keychain item BREEZ_API_KEY, which is written into\n# the built Info.plist before signing. A set key that is not strict base64, or whose decoded size differs from the\n# size its own DER header declares, stops the build, since a cut-short key turns Spark off at start. Release builds\n# also fail when no key is set; other builds keep Spark off on mainnet. Never printed.\nfail() {\n  if [ -n \"$from_keychain\" ]; then\n    printf '%s\\n' \"error: $1. Copy the key, then run: printf 'add-generic-password -U -a %s -s BREEZ_API_KEY -w %s\\\\n' \\\"\\$USER\\\" \\\"\\$(pbpaste)\\\" | security -i && pbcopy </dev/null (Docs/RELEASE.md).\"\n  else\n    printf '%s\\n' \"error: $1. Fix or clear BREEZ_API_KEY in Secrets.xcconfig or the xcodebuild arguments; a set build setting wins over the keychain item (Docs/RELEASE.md).\"\n  fi\n  exit 1\n}\nrelease_fail() {\n  [ \"$CONFIGURATION\" = \"Release\" ] || exit 0\n  fail \"$1\"\n}\nkey=$(printf '%s' \"${BREEZ_API_KEY}\" | tr -d ' ')\nsrc=\"build setting BREEZ_API_KEY\"\nif [ -z \"$key\" ]; then\n  src=\"keychain item BREEZ_API_KEY\"\n  from_keychain=1\n  [ -x /usr/bin/security ] || release_fail \"BREEZ_API_KEY is empty and /usr/bin/security is missing\"\n  key=$(/usr/bin/security find-generic-password -a \"$USER\" -s BREEZ_API_KEY -w 2>/dev/null) || release_fail \"Could not read the keychain item BREEZ_API_KEY\"\n  key=$(printf '%s' \"$key\" | tr -d ' ')\n  [ -n \"$key\" ] || release_fail \"The keychain item BREEZ_API_KEY is empty\"\nfi\ncase \"$key\" in *[!A-Za-z0-9+/=]* | *=*[!=]* | *===) fail \"The $src has ${#key} characters and is not valid base64\" ;; esac\n[ $((${#key} % 4)) -eq 0 ] || fail \"The $src has ${#key} characters and is not valid base64\"\nbytes=$(printf '%s' \"$key\" | /usr/bin/base64 -D 2>/dev/null | wc -c | tr -d ' ')\nset -- $(printf '%s' \"$key\" | /usr/bin/base64 -D 2>/dev/null | od -An -tu1 -N5)\nwant=\nif [ \"$1\" = 48 ] && [ -n \"$2\" ]; then\n  if [ \"$2\" -lt 128 ]; then\n    want=$((2 + $2))\n  else\n    case $(($2 - 128)) in\n      1) want=$((3 + ${3:-0})) ;;\n      2) want=$((4 + ${3:-0} * 256 + ${4:-0})) ;;\n      3) want=$((5 + ${3:-0} * 65536 + ${4:-0} * 256 + ${5:-0})) ;;\n    esac\n  fi\nfi\n[ -n \"$want\" ] || fail \"The $src has ${#key} characters and decodes to $bytes bytes that are not a certificate\"\n[ \"$bytes\" = \"$want\" ] || fail \"The $src has ${#key} characters and decodes to $bytes bytes, but its certificate header declares $want, so it was cut short\"\n[ -n \"$from_keychain\" ] || exit 0\n/usr/libexec/PlistBuddy -c \"Set :BREEZ_API_KEY $key\" \"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}\"\n";
+			showEnvVarsInLog = 0;
+		};
 		751000000000000000000001 /* Generate Plural Localizations */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
@@ -601,6 +665,26 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "# Remove static UniFFI framework stubs from the app bundle.\n# Code is linked into the main executable; empty frameworks break install and App Store validation.\nFRAMEWORKS_DIR=\"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Frameworks\"\nOUTPUT_SENTINEL=\"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/.static-ffi-stubs-removed\"\n\nfor FRAMEWORK_NAME in LDKNodeFFI.framework vss_rust_client_ffiFFI.framework; do\n    FRAMEWORK_PATH=\"${FRAMEWORKS_DIR}/${FRAMEWORK_NAME}\"\n    if [ ! -d \"$FRAMEWORK_PATH\" ]; then\n        continue\n    fi\n    echo \"Removing ${FRAMEWORK_NAME} static framework stub...\"\n    rm -rf \"$FRAMEWORK_PATH\"\n    if [ -d \"$FRAMEWORK_PATH\" ]; then\n        echo \"error: Failed to remove ${FRAMEWORK_NAME} static framework stub\" >&2\n        exit 1\n    fi\n    echo \"Removed ${FRAMEWORK_NAME}.\"\ndone\n\ntouch \"$OUTPUT_SENTINEL\"\n";
+		};
+		96DSYM0012026112700SPMDSYM /* Copy Swift Package dSYMs */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/breez_sdk_sparkFFI.framework/_CodeSignature",
+			);
+			name = "Copy Swift Package dSYMs";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# Xcode does not copy the dSYMs that Swift-package binary frameworks ship, so App Store Connect warns that the\n# archive lacks them. Copy each embedded framework's dSYM whose UUIDs match its binary next to the app's own dSYM.\n# Never fails the build: a framework whose package ships no matching dSYM is skipped.\n[ \"$DEBUG_INFORMATION_FORMAT\" = \"dwarf-with-dsym\" ] || exit 0\nARTIFACTS_DIR=\"${BUILD_DIR%/Build/*}/SourcePackages/artifacts\"\nmkdir -p \"${DWARF_DSYM_FOLDER_PATH}\"\nfor FRAMEWORK_PATH in \"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}\"/*.framework; do\n    [ -d \"$FRAMEWORK_PATH\" ] || continue\n    NAME=$(basename \"$FRAMEWORK_PATH\" .framework)\n    WANT=$(xcrun dwarfdump --uuid \"$FRAMEWORK_PATH/$NAME\" 2>/dev/null | awk '{print $2}' | sort)\n    [ -n \"$WANT\" ] || continue\n    for DSYM_PATH in \"$ARTIFACTS_DIR\"/*/*/*.xcframework/*/dSYMs/\"$NAME.framework.dSYM\"; do\n        [ -d \"$DSYM_PATH\" ] || continue\n        rm -rf \"${DWARF_DSYM_FOLDER_PATH}/$NAME.framework.dSYM\"\n        [ \"$(xcrun dwarfdump --uuid \"$DSYM_PATH\" 2>/dev/null | awk '{print $2}' | sort)\" = \"$WANT\" ] || continue\n        if cp -R \"$DSYM_PATH\" \"${DWARF_DSYM_FOLDER_PATH}/\"; then\n            echo \"Copied $NAME.framework.dSYM ($WANT)\"\n        else\n            echo \"warning: Could not copy $NAME.framework.dSYM\"\n        fi\n        break\n    done\ndone\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -698,7 +782,7 @@
 				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
 				CODE_SIGN_ENTITLEMENTS = BitkitWidgetExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 202;
+				CURRENT_PROJECT_VERSION = 204;
 				DEVELOPMENT_TEAM = KYH47R284B;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = BitkitWidget/Info.plist;
@@ -710,7 +794,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 3.0.1;
+				MARKETING_VERSION = 3.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = to.bitkit.widget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -731,7 +815,7 @@
 				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
 				CODE_SIGN_ENTITLEMENTS = BitkitWidgetExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 202;
+				CURRENT_PROJECT_VERSION = 204;
 				DEVELOPMENT_TEAM = KYH47R284B;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = BitkitWidget/Info.plist;
@@ -743,7 +827,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 3.0.1;
+				MARKETING_VERSION = 3.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = to.bitkit.widget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -763,7 +847,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = BitkitNotification/BitkitNotification.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 202;
+				CURRENT_PROJECT_VERSION = 204;
 				DEVELOPMENT_TEAM = KYH47R284B;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = BitkitNotification/Info.plist;
@@ -775,7 +859,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 3.0.1;
+				MARKETING_VERSION = 3.1.1;
 				OTHER_LDFLAGS = (
 					"-framework",
 					CoreBluetooth,
@@ -796,7 +880,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = BitkitNotification/BitkitNotification.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 202;
+				CURRENT_PROJECT_VERSION = 204;
 				DEVELOPMENT_TEAM = KYH47R284B;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = BitkitNotification/Info.plist;
@@ -808,7 +892,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 3.0.1;
+				MARKETING_VERSION = 3.1.1;
 				OTHER_LDFLAGS = (
 					"-framework",
 					CoreBluetooth,
@@ -944,12 +1028,13 @@
 		};
 		96FE1F872C2DE6AC006D0C8B /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = B17C0F1A2EAE000000000001 /* Bitkit.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Bitkit/Bitkit.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 202;
+				CURRENT_PROJECT_VERSION = 204;
 				DEVELOPMENT_ASSET_PATHS = "\"Bitkit/Preview Content\"";
 				DEVELOPMENT_TEAM = KYH47R284B;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -959,7 +1044,7 @@
 				INFOPLIST_FILE = Bitkit/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Bitkit;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Bitkit uses Bluetooth to connect to your hardware wallet for signing transactions.";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Bitkit uses Bluetooth to connect to your hardware wallet and to exchange payment requests with phones nearby.";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Bitkit needs access to the camera to scan QR codes";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
@@ -976,7 +1061,7 @@
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 3.0.1;
+				MARKETING_VERSION = 3.1.1;
 				OTHER_LDFLAGS = (
 					"-framework",
 					CoreBluetooth,
@@ -988,21 +1073,22 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
-				USDT_BRIDGES_URL = "https://bitkit.to/v1/usdt/bridges";
-				USDT_BUNDLER_URL = "https://bitkit.to/v1/usdt/rpc";
-				USDT_DEPOSITS_URL = "https://bitkit.to/v1/usdt/deposits";
-				USDT_RPC_URL = "https://bitkit.to/v1/usdt/chain-rpc";
+				USDT_BRIDGES_URL = "https://api.bitkit.to/v1/usdt/bridges";
+				USDT_BUNDLER_URL = "https://api.bitkit.to/v1/usdt/rpc";
+				USDT_DEPOSITS_URL = "https://api.bitkit.to/v1/usdt/deposits";
+				USDT_RPC_URL = "https://api.bitkit.to/v1/usdt/chain-rpc";
 			};
 			name = Debug;
 		};
 		96FE1F882C2DE6AC006D0C8B /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = B17C0F1A2EAE000000000001 /* Bitkit.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Bitkit/Bitkit.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 202;
+				CURRENT_PROJECT_VERSION = 204;
 				DEVELOPMENT_ASSET_PATHS = "\"Bitkit/Preview Content\"";
 				DEVELOPMENT_TEAM = KYH47R284B;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -1012,7 +1098,7 @@
 				INFOPLIST_FILE = Bitkit/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Bitkit;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Bitkit uses Bluetooth to connect to your hardware wallet for signing transactions.";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Bitkit uses Bluetooth to connect to your hardware wallet and to exchange payment requests with phones nearby.";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Bitkit needs access to the camera to scan QR codes";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
@@ -1029,7 +1115,7 @@
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 3.0.1;
+				MARKETING_VERSION = 3.1.1;
 				OTHER_LDFLAGS = (
 					"-framework",
 					CoreBluetooth,
@@ -1041,10 +1127,10 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
-				USDT_BRIDGES_URL = "https://bitkit.to/v1/usdt/bridges";
-				USDT_BUNDLER_URL = "https://bitkit.to/v1/usdt/rpc";
-				USDT_DEPOSITS_URL = "https://bitkit.to/v1/usdt/deposits";
-				USDT_RPC_URL = "https://bitkit.to/v1/usdt/chain-rpc";
+				USDT_BRIDGES_URL = "https://api.bitkit.to/v1/usdt/bridges";
+				USDT_BUNDLER_URL = "https://api.bitkit.to/v1/usdt/rpc";
+				USDT_DEPOSITS_URL = "https://api.bitkit.to/v1/usdt/deposits";
+				USDT_RPC_URL = "https://api.bitkit.to/v1/usdt/chain-rpc";
 			};
 			name = Release;
 		};
@@ -1200,7 +1286,7 @@
 			repositoryURL = "https://github.com/pubky/paykit-rs";
 			requirement = {
 				kind = exactVersion;
-				version = "0.1.1-rc4";
+				version = "0.1.1-rc9";
 			};
 		};
 		18D65DFE2EB9649F00252335 /* XCRemoteSwiftPackageReference "vss-rust-client-ffi" */ = {
@@ -1208,7 +1294,7 @@
 			repositoryURL = "https://github.com/synonymdev/vss-rust-client-ffi";
 			requirement = {
 				kind = exactVersion;
-				version = "0.5.26-rc1";
+				version = "0.5.26-rc3";
 			};
 		};
 		4AAB08C82E1FE77600BA63DF /* XCRemoteSwiftPackageReference "lottie-ios" */ = {
@@ -1219,12 +1305,20 @@
 				version = 4.6.1;
 			};
 		};
+		72B5EE0000000000000000A1 /* XCRemoteSwiftPackageReference "breez-sdk-spark-swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/breez/breez-sdk-spark-swift";
+			requirement = {
+				kind = exactVersion;
+				version = 0.28.3;
+			};
+		};
 		968FE13E2DFB016B0053CD7F /* XCRemoteSwiftPackageReference "ldk-node" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/synonymdev/ldk-node";
 			requirement = {
 				kind = exactVersion;
-				version = "0.7.0-rc.78";
+				version = "0.7.0-rc.91";
 			};
 		};
 		96DEA0382DE8BBA1009932BF /* XCRemoteSwiftPackageReference "bitkit-core" */ = {
@@ -1232,7 +1326,7 @@
 			repositoryURL = "https://github.com/synonymdev/bitkit-core";
 			requirement = {
 				kind = exactVersion;
-				version = "0.8.0-rc11";
+				version = "0.8.0-rc15";
 			};
 		};
 		96E493A22C942FD1000E8BC2 /* XCRemoteSwiftPackageReference "swift-secp256k1" */ = {
@@ -1240,7 +1334,7 @@
 			repositoryURL = "https://github.com/21-DOT-DEV/swift-secp256k1";
 			requirement = {
 				kind = exactVersion;
-				version = 0.17.0;
+				version = 0.25.1;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
@@ -1266,6 +1360,11 @@
 			package = 4AAB08C82E1FE77600BA63DF /* XCRemoteSwiftPackageReference "lottie-ios" */;
 			productName = Lottie;
 		};
+		72B5EE0000000000000000A2 /* BreezSdkSpark */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 72B5EE0000000000000000A1 /* XCRemoteSwiftPackageReference "breez-sdk-spark-swift" */;
+			productName = BreezSdkSpark;
+		};
 		9613018B2C5022D700878183 /* LDKNode */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 968FE13E2DFB016B0053CD7F /* XCRemoteSwiftPackageReference "ldk-node" */;
@@ -1286,20 +1385,35 @@
 			package = 96DEA0382DE8BBA1009932BF /* XCRemoteSwiftPackageReference "bitkit-core" */;
 			productName = BitkitCore;
 		};
-		96E493A32C942FD1000E8BC2 /* secp256k1 */ = {
+		96E493A32C942FD1000E8BC2 /* P256K */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 96E493A22C942FD1000E8BC2 /* XCRemoteSwiftPackageReference "swift-secp256k1" */;
-			productName = secp256k1;
+			productName = P256K;
 		};
-		96E493A52C94317D000E8BC2 /* secp256k1 */ = {
+		96E493B12C942FD1000E8BC2 /* libsecp256k1 */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 96E493A22C942FD1000E8BC2 /* XCRemoteSwiftPackageReference "swift-secp256k1" */;
-			productName = secp256k1;
+			productName = libsecp256k1;
 		};
-		96E493A72C943184000E8BC2 /* secp256k1 */ = {
+		96E493A52C94317D000E8BC2 /* P256K */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 96E493A22C942FD1000E8BC2 /* XCRemoteSwiftPackageReference "swift-secp256k1" */;
-			productName = secp256k1;
+			productName = P256K;
+		};
+		96E493B32C94317D000E8BC2 /* libsecp256k1 */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 96E493A22C942FD1000E8BC2 /* XCRemoteSwiftPackageReference "swift-secp256k1" */;
+			productName = libsecp256k1;
+		};
+		96E493A72C943184000E8BC2 /* P256K */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 96E493A22C942FD1000E8BC2 /* XCRemoteSwiftPackageReference "swift-secp256k1" */;
+			productName = P256K;
+		};
+		96E493B52C943184000E8BC2 /* libsecp256k1 */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 96E493A22C942FD1000E8BC2 /* XCRemoteSwiftPackageReference "swift-secp256k1" */;
+			productName = libsecp256k1;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

@@ -12,6 +12,12 @@ enum CoinSelectionMethod: String, CaseIterable {
     case autopilot
 }
 
+enum QuickpaySettingChange: Equatable {
+    case enabled(Bool)
+    case amount(Double)
+    case dailyLimitMultiplier(Double)
+}
+
 extension CoinSelectionAlgorithm {
     var stringValue: String {
         switch self {
@@ -104,9 +110,12 @@ class SettingsViewModel: NSObject, ObservableObject {
     @AppStorage("hideBalanceOnOpen") var hideBalanceOnOpen: Bool = false
     @AppStorage("readClipboard") var readClipboard: Bool = false
     @AppStorage("warnWhenSendingOver100") var warnWhenSendingOver100: Bool = false
-    @AppStorage("enableQuickpay") var enableQuickpay: Bool = false
-    @AppStorage("quickpayAmount") var quickpayAmount: Double = 5
-    @AppStorage("quickpayDailyLimitMultiplier") var quickpayDailyLimitMultiplier: Double = 5
+    // QuickPay: change only through `changeQuickpaySetting`, which asks for the payment PIN before QuickPay may spend more.
+    @AppStorage("enableQuickpay") private(set) var enableQuickpay: Bool = false
+    @AppStorage("enableNearbyPayments") var enableNearbyPayments: Bool = true
+    @AppStorage("quickpayAmount") private(set) var quickpayAmount: Double = 5
+    @AppStorage("quickpayDailyLimitMultiplier") private(set) var quickpayDailyLimitMultiplier: Double = 5
+    private var pendingQuickpayChangeID: UUID?
     @AppStorage("enableNotifications") var enableNotifications: Bool = false
     @AppStorage("ignoresSwitchUnitToast") var ignoresSwitchUnitToast: Bool = false
     @AppStorage("ignoresHideBalanceToast") var ignoresHideBalanceToast: Bool = false
@@ -115,6 +124,10 @@ class SettingsViewModel: NSObject, ObservableObject {
     @Published var pinEnabled: Bool = false
     @AppStorage("requirePinForPayments") var requirePinForPayments: Bool = false
     @AppStorage("useBiometrics") var useBiometrics: Bool = false
+
+    var requiresPaymentAuthorization: Bool {
+        requirePinForPayments && pinEnabled
+    }
 
     // Electrum Server Settings
     @Published var electrumHost: String = ""
@@ -222,6 +235,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         readClipboard = false
         warnWhenSendingOver100 = false
         enableQuickpay = false
+        enableNearbyPayments = true
         quickpayAmount = 5
         quickpayDailyLimitMultiplier = 5
         enableNotifications = false
@@ -255,6 +269,72 @@ class SettingsViewModel: NSObject, ObservableObject {
         rgsIsLoading = false
         rgsUrlIsValid = false
         setupRgsValidationDebounce()
+    }
+
+    // MARK: - QuickPay
+
+    /// Saves a QuickPay change. While payments require a PIN, turning QuickPay on or raising a limit saves only once
+    /// `authorize` approves; any other change saves at once and drops a change still waiting for approval.
+    /// Only one change waits at a time: further raises are ignored until it is approved or rejected.
+    /// - Returns: The approval task of a change that now waits, or nil when nothing waits.
+    @discardableResult
+    func changeQuickpaySetting(
+        _ change: QuickpaySettingChange,
+        authorize: @escaping @MainActor () async -> Bool
+    ) -> Task<Void, Never>? {
+        guard !isStoredQuickpaySetting(change) else { return nil }
+        guard requiresPaymentAuthorization, raisesQuickpaySpending(change) else {
+            pendingQuickpayChangeID = nil
+            applyQuickpayChange(change)
+            return nil
+        }
+        guard pendingQuickpayChangeID == nil else { return nil }
+
+        let changeID = UUID()
+        pendingQuickpayChangeID = changeID
+        return Task {
+            let isApproved = await authorize()
+            guard pendingQuickpayChangeID == changeID else { return }
+            pendingQuickpayChangeID = nil
+            if isApproved {
+                applyQuickpayChange(change)
+            }
+        }
+    }
+
+    private func isStoredQuickpaySetting(_ change: QuickpaySettingChange) -> Bool {
+        switch change {
+        case let .enabled(isEnabled): isEnabled == enableQuickpay
+        case let .amount(amount): amount == quickpayAmount
+        case let .dailyLimitMultiplier(multiplier): multiplier == quickpayDailyLimitMultiplier
+        }
+    }
+
+    private func raisesQuickpaySpending(_ change: QuickpaySettingChange) -> Bool {
+        switch change {
+        case let .enabled(isEnabled):
+            isEnabled && !enableQuickpay
+        case let .amount(amount):
+            amount > quickpayAmount
+        case let .dailyLimitMultiplier(multiplier):
+            // Spending uses the sanitized multiplier, so an unsupported stored value counts as the default.
+            QuickPayLimits.sanitizedMultiplier(multiplier) > QuickPayLimits.sanitizedMultiplier(quickpayDailyLimitMultiplier)
+        }
+    }
+
+    /// Re-reads the QuickPay settings after their UserDefaults keys were written directly, as a restore does.
+    func reloadQuickpaySettingsFromDefaults() {
+        enableQuickpay = defaults.bool(forKey: "enableQuickpay")
+        quickpayAmount = defaults.double(forKey: "quickpayAmount")
+        quickpayDailyLimitMultiplier = QuickPayLimits.sanitizedMultiplier(defaults.double(forKey: "quickpayDailyLimitMultiplier"))
+    }
+
+    private func applyQuickpayChange(_ change: QuickpaySettingChange) {
+        switch change {
+        case let .enabled(isEnabled): enableQuickpay = isEnabled
+        case let .amount(amount): quickpayAmount = amount
+        case let .dailyLimitMultiplier(multiplier): quickpayDailyLimitMultiplier = multiplier
+        }
     }
 
     func isCurrentServerConnection(_ generation: UUID) -> Bool {
@@ -801,9 +881,8 @@ class SettingsViewModel: NSObject, ObservableObject {
             }
         }
 
-        let electrumServerUrl = electrumConfigService.getCurrentServer().fullUrl
-        if !electrumServerUrl.isEmpty {
-            dict["electrumServer"] = electrumServerUrl
+        if let customServer = electrumConfigService.getCustomServerForBackup() {
+            dict["electrumServer"] = customServer.fullUrl
         }
 
         let rgsServerUrl = rgsConfigService.getCurrentServerUrl()
@@ -933,11 +1012,17 @@ class SettingsViewModel: NSObject, ObservableObject {
     func restoreSettingsDictionary(_ dict: [String: Any]) {
         Self.writeRestoredSettings(dict, to: defaults)
 
+        // Older backups carry the default of their time; a retired or current default restores as no custom server.
         if let electrumServerUrl = dict["electrumServer"] as? String, !electrumServerUrl.isEmpty,
-           let server = parseElectrumServerUrlForRestore(electrumServerUrl)
+           let server = parseElectrumServerUrlForRestore(electrumServerUrl),
+           !electrumConfigService.isRetiredDefault(server),
+           !electrumConfigService.isDefault(server)
         {
             electrumConfigService.saveServerConfig(server)
+        } else {
+            electrumConfigService.clearStoredServer()
         }
+        electrumCurrentServer = electrumConfigService.getCurrentServer()
 
         if let rgsServerUrl = dict["rgsServerUrl"] as? String, !rgsServerUrl.isEmpty {
             rgsConfigService.saveServerUrl(rgsServerUrl)
@@ -966,9 +1051,8 @@ class SettingsViewModel: NSObject, ObservableObject {
         hideBalanceOnOpen = defaults.bool(forKey: "hideBalanceOnOpen")
         readClipboard = defaults.bool(forKey: "readClipboard")
         warnWhenSendingOver100 = defaults.bool(forKey: "warnWhenSendingOver100")
-        enableQuickpay = defaults.bool(forKey: "enableQuickpay")
-        quickpayAmount = defaults.double(forKey: "quickpayAmount")
-        quickpayDailyLimitMultiplier = QuickPayLimits.sanitizedMultiplier(defaults.double(forKey: "quickpayDailyLimitMultiplier"))
+        reloadQuickpaySettingsFromDefaults()
+        enableNearbyPayments = defaults.object(forKey: "enableNearbyPayments") as? Bool ?? true
         enableNotifications = defaults.bool(forKey: "enableNotifications")
         requirePinForPayments = defaults.bool(forKey: "requirePinForPayments")
         useBiometrics = defaults.bool(forKey: "useBiometrics")
@@ -988,6 +1072,8 @@ class SettingsViewModel: NSObject, ObservableObject {
             hasSeenNotificationsIntro: defaults.bool(forKey: "hasSeenNotificationsIntro"),
             hasSeenQuickpayIntro: defaults.bool(forKey: "hasSeenQuickpayIntro"),
             hasSeenShopIntro: defaults.bool(forKey: "hasSeenShopIntro"),
+            hasSeenTransferIntro: defaults.bool(forKey: "hasSeenTransferIntro"),
+            hasSeenTransferToSpendingIntro: defaults.bool(forKey: "hasSeenTransferToSpendingIntro"),
             hasSeenTransferToSavingsIntro: defaults.bool(forKey: "hasSeenTransferToSavingsIntro"),
             hasSeenWidgetsIntro: defaults.bool(forKey: "hasSeenWidgetsIntro"),
             hasDismissedWidgetsOnboardingHint: defaults.bool(forKey: "hasDismissedWidgetsOnboardingHint"),
@@ -998,7 +1084,8 @@ class SettingsViewModel: NSObject, ObservableObject {
             dismissedSuggestions: defaults.stringArray(forKey: "dismissedSuggestions") ?? [],
             lastUsedTags: defaults.stringArray(forKey: "lastUsedTags") ?? [],
             quickPayLedger: spend,
-            detachedActivityContacts: CoreService.shared.activity.detachedContactsBackupSnapshot()
+            detachedActivityContacts: CoreService.shared.activity.detachedContactsBackupSnapshot(),
+            sparkExitNextFundingIndexes: SparkExitFundingIndexes.backup(defaults)
         )
     }
 
@@ -1015,6 +1102,8 @@ class SettingsViewModel: NSObject, ObservableObject {
         defaults.set(cache.hasSeenNotificationsIntro, forKey: "hasSeenNotificationsIntro")
         defaults.set(cache.hasSeenQuickpayIntro, forKey: "hasSeenQuickpayIntro")
         defaults.set(cache.hasSeenShopIntro, forKey: "hasSeenShopIntro")
+        defaults.set(cache.hasSeenTransferIntro, forKey: "hasSeenTransferIntro")
+        defaults.set(cache.hasSeenTransferToSpendingIntro, forKey: "hasSeenTransferToSpendingIntro")
         defaults.set(cache.hasSeenTransferToSavingsIntro, forKey: "hasSeenTransferToSavingsIntro")
         defaults.set(cache.hasSeenWidgetsIntro, forKey: "hasSeenWidgetsIntro")
         defaults.set(cache.hasDismissedWidgetsOnboardingHint, forKey: "hasDismissedWidgetsOnboardingHint")
@@ -1026,5 +1115,6 @@ class SettingsViewModel: NSObject, ObservableObject {
         defaults.set(cache.lastUsedTags, forKey: "lastUsedTags")
         QuickPaySpendStore.shared.restoreFromBackup(ledger: cache.quickPayLedger)
         CoreService.shared.activity.restoreDetachedContacts(cache.detachedActivityContacts)
+        SparkExitFundingIndexes.restore(cache.sparkExitNextFundingIndexes, into: defaults)
     }
 }

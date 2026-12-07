@@ -10,6 +10,8 @@ struct PaykitPaymentStateBackup: Codable {
     var acceptedOneTimeRequests: [String: [RequestID]]? = nil
     /// Local allowance state by identity, so a restored wallet keeps its USD labels and can still verify open attempts.
     var allowances: PaykitAllowanceStateBackups? = nil
+    /// Paykit receipt ids seen sent, by identity, so a restored wallet does not show them as still sending.
+    var sentReceipts: [String: [String]]? = nil
 
     struct RequestID: Codable {
         let paymentRequestId: String
@@ -225,6 +227,8 @@ struct PaykitPaymentStateBackup: Codable {
         let candidateMiningFees: [String: String]?
         let followup: Followup?
         let transfer: Transfer?
+        /// A transfer to Spark's deposit address pays no order, so only this keeps it a transfer through a restore.
+        let sparkFunding: Bool?
 
         init(_ attempt: OnchainSendAttempt, wallet: Wallet, billingPeriod: PaykitBillingPeriod? = nil) throws {
             guard attempt.walletId == wallet.originalWalletId else { throw invalidBackup("On-chain attempt belongs to another backup wallet") }
@@ -277,6 +281,7 @@ struct PaykitPaymentStateBackup: Codable {
                 return Transfer(txTotalSats: String($0.txTotalSats), preTransferOnchainSats: String($0.preTransferOnchainSats),
                                 originalOrderClientBalanceSats: String($0.clientBalanceSats), originalOrderFeeSats: String(fee))
             }
+            sparkFunding = attempt.isSparkFunding ? true : nil
         }
 
         func restored(wallet destination: Wallet, proofs: [PendingPaykitPaymentProof]) throws -> (OnchainSendAttempt, [PendingPaykitPaymentProof]) {
@@ -369,7 +374,8 @@ struct PaykitPaymentStateBackup: Codable {
                                              recoveryContext: OnchainSendRecoveryContext(inputs: inputs ?? [], satsPerVbyte: rate,
                                                                                          paymentIdentity: payerIdentity,
                                                                                          candidateTxids: candidateTxids, candidateFeeRates: rates,
-                                                                                         candidateFeeSats: miningFees))
+                                                                                         candidateFeeSats: miningFees),
+                                             sparkFunding: sparkFunding)
             return (attempt, restoredProofs)
         }
 

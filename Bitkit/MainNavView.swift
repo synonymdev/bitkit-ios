@@ -25,6 +25,7 @@ struct MainNavView: View {
     @Environment(\.scenePhase) var scenePhase
 
     @State private var usdtReceipts = UsdtReceiptQueue()
+    @State private var sparkTransfer = SparkTransferFlow()
     @State private var showClipboardAlert = false
     @State private var clipboardUri: String?
     @State private var didResumePendingPubkyProfileSetup = false
@@ -79,6 +80,18 @@ struct MainNavView: View {
     private var navigationWithGeneralSheets: some View {
         NavigationStack(path: $navigation.path) {
             navigationContent
+        }
+        .environment(sparkTransfer)
+        .onChange(of: SparkManager.shared.isReady, initial: true) { _, isReady in
+            // A relaunch cut short the claims it took back; they go on once Spark can quote them.
+            if isReady {
+                sparkTransfer.resumeSentDeposits()
+            }
+        }
+        .onReceive(OnchainSendAttemptService.localResolutionPublisher.receive(on: DispatchQueue.main)) { resolution in
+            // The swipe's funding can resolve while another screen of the transfer shows.
+            guard resolution.isSparkFunding else { return }
+            _ = sparkTransfer.followIfOwned(txid: resolution.txid, attemptId: resolution.attemptId)
         }
         .onChange(of: pendingProfileSetupResumeState, initial: true) { _, resumeState in
             guard resumeState.shouldResume(didResume: &didResumePendingPubkyProfileSetup) else { return }
@@ -245,6 +258,15 @@ struct MainNavView: View {
                 config in QuickpaySheet(config: config)
             }
             .sheet(
+                item: $sheets.nfcIntroSheetItem,
+                onDismiss: {
+                    sheets.hideSheetIfActive(.nfcIntro, reason: "NFC intro sheet dismissed")
+                    app.hasSeenNfcIntro = true
+                }
+            ) {
+                config in NfcIntroSheet(config: config)
+            }
+            .sheet(
                 item: $sheets.sendSheetItem,
                 onDismiss: {
                     sheets.hideSheetIfActive(.send, reason: "Send sheet dismissed")
@@ -381,6 +403,7 @@ struct MainNavView: View {
                 } else {
                     settings.enableNotifications = false
                     notificationManager.unregister()
+                    Task { await WakeManager.shared.unregister() }
                 }
             }
             .onChange(of: settings.enableNotifications) { _, newValue in
@@ -394,6 +417,7 @@ struct MainNavView: View {
                 } else {
                     // Disable notifications (unregister)
                     notificationManager.unregister()
+                    Task { await WakeManager.shared.unregister() }
                 }
             }
             .task(id: canHandleDeepLinks) {
@@ -509,7 +533,17 @@ struct MainNavView: View {
                 case .scanner: ScannerScreen()
 
                 // Transfer
+                case .transferIntro: TransferIntroView()
                 case .fundingOptions: FundingOptions()
+                case .spendingIntro: SpendingIntroView()
+                case let .spendingIntroHw(walletId): SpendingIntroView(walletId: walletId)
+                case .spendingAmount: SpendingAmount()
+                case let .spendingAmountHw(walletId): SpendingAmountHw(walletId: walletId)
+                case let .spendingHwSign(walletId): SpendingHwSign(walletId: walletId)
+                case .spendingHwSigned: SpendingHwSigned()
+                case .spendingConfirm: SpendingConfirm()
+                case .transferLearnMore: TransferLearnMoreView()
+                case .settingUp: SettingUpView()
                 case let .fundManual(nodeUri): FundManualSetupView(initialNodeUri: nodeUri)
                 case let .fundManualAmount(lnPeer): FundManualAmountView(lnPeer: lnPeer)
                 case let .fundManualConfirm(lnPeer, amountSats): FundManualConfirmView(lnPeer: lnPeer, amountSats: amountSats)
@@ -708,6 +742,14 @@ struct MainNavView: View {
                 case .addressTypePreference: AddressTypePreferenceView()
                 case .connections: LightningConnectionsView()
                 case let .connectionDetail(channelId): LightningConnectionDetailView(channelId: channelId)
+                case .sparkConnectionDetail: SparkConnectionDetailView()
+                case .sparkExitIntro: SparkExitIntroView()
+                case .sparkExitQuote: SparkExitQuoteView()
+                case .sparkExitFunding: SparkExitFundingView()
+                case .sparkExitPay: SparkExitPayView()
+                case .sparkExitConfirm: SparkExitConfirmView()
+                case .sparkExitProgress: SparkExitProgressView()
+                case .sparkExitFeeBump: SparkExitFeeBumpView()
                 case let .closeConnection(channel: channel): CloseConnectionConfirmation(channel: channel)
                 case .node: NodeStateView()
                 case .electrumSettings: ElectrumSettingsScreen()
@@ -723,8 +765,6 @@ struct MainNavView: View {
                 case .probingTool: ProbingToolScreen()
                 case .legacyRnRecovery: LegacyRnRecoveryScreen()
                 case .orders: ChannelOrders()
-                case .swaps: SwapsListView()
-                case let .swapDetail(id): SwapDetailView(swapId: id)
                 case .logs: LogView()
                 case .trezor: TrezorRootView()
                 }
@@ -944,7 +984,7 @@ struct MainNavView: View {
                 await scannerManager.handleScan(publicKey, context: .main)
                 return
             }
-            try await app.handleScannedData(
+            try await app.handleDeepLinkData(
                 url.absoluteString,
                 alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats
             )
@@ -960,7 +1000,12 @@ struct MainNavView: View {
             return
         } catch {
             Logger.error(error, context: "Failed to handle deeplink")
-            showScanError()
+            app.toast(
+                type: .error,
+                title: t("other__scan_err_decoding"),
+                description: t("other__scan__error__generic"),
+                accessibilityIdentifier: "InvalidAddressToast"
+            )
         }
     }
 

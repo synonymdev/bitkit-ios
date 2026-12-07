@@ -1,0 +1,18 @@
+<journey name="overflowing funding source dropdown">
+  <description>
+    iOS regression for #1579. On an iPhone 13-sized simulator, use an onboarded regtest wallet with
+    USDT enabled and three separately named, funded hardware-wallet identities. The send destination
+    is a fresh on-chain-only regtest address from another wallet. Savings and the three hardware
+    wallets are eligible; Spending and USDT are visible but disabled. Close the send without paying.
+  </description>
+  <actions>
+    <action>Open the on-chain address with a bitcoin: deep link</action>
+    <action>Tap the funding source button and verify the dropdown (id "SendFundingSources") shows the full Savings row with its check and the bottom USDT row is not fully visible</action>
+    <action>Swipe up inside the dropdown until the full bottom USDT row is visible</action>
+    <action>Tap the dimmed USDT row and verify the dropdown stays open and Savings remains selected</action>
+    <action>Verify the last hardware-wallet row is fully visible, then tap it and verify the dropdown closes and the funding source button shows that wallet's name</action>
+    <action>Once the funding source button is enabled, reopen the dropdown and swipe down inside it to the top</action>
+    <action>Verify the full Savings row is visible, then tap it and verify the dropdown closes and the funding source button shows Savings</action>
+    <action>Reopen the dropdown and verify Savings is checked; close the send sheet without paying</action>
+  </actions>
+</journey>

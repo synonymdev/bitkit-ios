@@ -48,7 +48,6 @@ final class ReceiveSheetSessionTests: XCTestCase {
             .edit(tab: .spending, onchainOnly: false),
             .edit(tab: .hardware, onchainOnly: true),
             .tag,
-            .transferUnavailable,
         ]
 
         for route in routes {
@@ -66,12 +65,14 @@ final class ReceiveSheetSessionTests: XCTestCase {
             proposalOutboundMessageId: nil,
             proposalOutboundStatus: nil,
             proposalEventId: nil,
-            proposalAppId: "bitkit", proposalRecordedAt: nil,
+            proposalAppId: "bitkit",
+            proposalRecordedAt: nil,
             payerAppId: nil,
             executionClaimAppId: nil,
             terms: nil,
             acceptedEventId: nil,
-            acceptedOutboundStatus: nil, acceptanceRecordedAt: nil,
+            acceptedOutboundStatus: nil,
+            acceptanceRecordedAt: nil,
             rejectedEventId: nil,
             rejectedOutboundStatus: nil,
             canceledEventId: nil,

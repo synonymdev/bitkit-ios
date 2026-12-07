@@ -3,7 +3,7 @@ import Combine
 import CryptoKit
 import Foundation
 import LDKNode
-import secp256k1
+import P256K
 
 enum WatchOnlyAccountSetupState: String, Codable {
     case pendingDelivery
@@ -620,6 +620,65 @@ final class WatchOnlyAccountManager {
         }
     }
 
+    /// Whether this request already has an account whose setup has not finished; approving it resumes that account.
+    func hasIncompleteSetup(authUrl: String) -> Bool {
+        let fingerprint = Self.requestFingerprint(authUrl)
+        let walletIndex = node.currentWalletIndex
+        return accounts.contains {
+            $0.walletIndex == walletIndex && $0.requestFingerprint == fingerprint && $0.setupState != .active
+        }
+    }
+
+    /// The active account of the current wallet that the user chose to share again when re-approving a server.
+    func reusableAccount(id: UUID) async throws -> WatchOnlyAccountRecord {
+        try await lifecycleCoordinator.withLock {
+            let walletIndex = node.currentWalletIndex
+            guard let record = accounts.first(where: {
+                $0.id == id && $0.walletIndex == walletIndex && $0.setupState == .active
+            }) else {
+                throw WatchOnlyAccountError.authorizationAccountMissing
+            }
+            return record
+        }
+    }
+
+    /// Tracks a reused account before its claim is sent, failing when it is no longer active on this wallet.
+    /// The store can say tracked while the node lost the account, so the node is always asked to track it.
+    func trackReusedAccount(id: UUID) async throws {
+        try await lifecycleCoordinator.withLock {
+            let walletIndex = node.currentWalletIndex
+            guard let index = accounts.firstIndex(where: {
+                $0.id == id && $0.walletIndex == walletIndex && $0.setupState == .active
+            }) else {
+                throw WatchOnlyAccountError.authorizationAccountMissing
+            }
+            let record = accounts[index]
+            guard let addressType = LDKNode.AddressType.from(string: record.addressType) else {
+                throw WatchOnlyAccountError.invalidExtendedPublicKey
+            }
+            try await node.setWatchOnlyAccountTracking(
+                accountIndex: record.accountIndex,
+                addressType: addressType,
+                xpub: record.xpub,
+                enabled: true
+            )
+            guard !record.isTrackingEnabled else { return }
+            accounts[index].isTrackingEnabled = true
+            do {
+                try persist()
+            } catch {
+                accounts[index].isTrackingEnabled = false
+                try? await node.setWatchOnlyAccountTracking(
+                    accountIndex: record.accountIndex,
+                    addressType: addressType,
+                    xpub: record.xpub,
+                    enabled: false
+                )
+                throw error
+            }
+        }
+    }
+
     func acquireSetupAuthorizationAttempt(id: UUID) throws -> WatchOnlyAccountAuthorizationAttempt {
         guard activeAuthorizationAttempt == nil else {
             throw WatchOnlyAccountError.authorizationInProgress
@@ -826,6 +885,12 @@ final class WatchOnlyAccountManager {
     }
 
     #if !BITKIT_NOTIFICATION_EXTENSION
+        func reconciliationSnapshot() async throws -> WatchOnlyAccountReconciliationSnapshot {
+            try await lifecycleCoordinator.withLock {
+                try WatchOnlyAccountStore.reconciliationSnapshot(defaults: defaults)
+            }
+        }
+
         func reconcileTracking() async throws {
             try await lifecycleCoordinator.withLock {
                 let snapshot = try WatchOnlyAccountStore.reconciliationSnapshot(defaults: defaults)
@@ -914,7 +979,7 @@ enum WatchOnlyAccountClaimCodec {
     ///
     /// TODO: revert to `BitkitCore.serializedExtendedPubkey` once bitkit-core lands
     /// `dd99b46d "feat: expose serialized extended public keys"` on `master` and cuts a release
-    /// carrying both it and the Boltz module. Delete this decoder and its helpers at that point;
+    /// that carries `serializedExtendedPubkey`. Delete this decoder and its helpers at that point;
     /// the `testSerializedXpub*` cases pin the behaviour either way.
     static func serializedXpub(_ xpub: String) throws -> Data {
         guard xpub.count > 4 else {
@@ -949,6 +1014,54 @@ enum WatchOnlyAccountClaimCodec {
         [0x04, 0x88, 0xB2, 0x1E],
         [0x04, 0x35, 0x87, 0xCF],
     ]
+
+    private static let testnetXpubVersion: [UInt8] = [0x04, 0x35, 0x87, 0xCF]
+
+    /// The account xpub in a bitkit-core `deriveOnchainDescriptor` result, with the version bytes ldk-node uses for
+    /// `network`. bitkit-core always serializes with mainnet `xpub` bytes; ldk-node's
+    /// `exportOnchainWalletAccountXpub` uses `tpub` on every test network, and `addOnchainWalletAccount` compares
+    /// the strings exactly.
+    static func accountXpub(fromDescriptor descriptor: String, network: LDKNode.Network) throws -> String {
+        guard let start = descriptor.firstIndex(of: "]") else {
+            throw WatchOnlyAccountError.invalidExtendedPublicKey
+        }
+        let key = descriptor[descriptor.index(after: start)...].prefix { $0 != "/" }
+        guard key.hasPrefix("xpub") else {
+            throw WatchOnlyAccountError.invalidExtendedPublicKey
+        }
+        let xpub = String(key)
+        guard network != .bitcoin else {
+            return xpub
+        }
+
+        let payload = try base58CheckDecode(xpub)
+        guard payload.count == serializedXpubLength else {
+            throw WatchOnlyAccountError.invalidExtendedPublicKey
+        }
+        return base58CheckEncode(Data(testnetXpubVersion) + payload.dropFirst(4))
+    }
+
+    private static func base58CheckEncode(_ payload: Data) -> String {
+        let checksum = Data(SHA256.hash(data: Data(SHA256.hash(data: payload)))).prefix(4)
+        let bytes = [UInt8](payload + checksum)
+        var digits: [UInt8] = [0]
+        for byte in bytes {
+            var carry = Int(byte)
+            for index in digits.indices.reversed() {
+                carry += Int(digits[index]) << 8
+                digits[index] = UInt8(carry % 58)
+                carry /= 58
+            }
+            while carry > 0 {
+                digits.insert(UInt8(carry % 58), at: 0)
+                carry /= 58
+            }
+        }
+        let leadingZeros = bytes.prefix { $0 == 0 }.count
+        let significant = digits.drop { $0 == 0 }
+        let encoded = [UInt8](repeating: base58Alphabet[0], count: leadingZeros) + significant.map { base58Alphabet[Int($0)] }
+        return String(decoding: encoded, as: UTF8.self)
+    }
 
     private static let base58Alphabet = Array("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".utf8)
 
@@ -994,6 +1107,6 @@ enum WatchOnlyAccountClaimCodec {
     }
 
     private static func isValidCompressedPublicKey(_ key: Data) -> Bool {
-        (try? secp256k1.KeyAgreement.PublicKey(dataRepresentation: key, format: .compressed)) != nil
+        (try? P256K.KeyAgreement.PublicKey(dataRepresentation: key, format: .compressed)) != nil
     }
 }

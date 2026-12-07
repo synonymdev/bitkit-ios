@@ -16,6 +16,8 @@ struct OnboardingView: View {
     let accentColor: Color
     let imagePosition: ImagePosition
     let titleDescriptionSpacing: CGFloat
+    let contentHorizontalPadding: CGFloat
+    let maxImageSize: CGFloat?
     let testID: String?
 
     enum ImagePosition {
@@ -36,6 +38,8 @@ struct OnboardingView: View {
         accentColor: Color = .brandAccent,
         imagePosition: ImagePosition = .bottom,
         titleDescriptionSpacing: CGFloat = 14,
+        contentHorizontalPadding: CGFloat = 16,
+        maxImageSize: CGFloat? = nil,
         testID: String? = nil
     ) {
         self.navTitle = navTitle ?? ""
@@ -50,6 +54,8 @@ struct OnboardingView: View {
         self.accentColor = accentColor
         self.imagePosition = imagePosition
         self.titleDescriptionSpacing = titleDescriptionSpacing
+        self.contentHorizontalPadding = contentHorizontalPadding
+        self.maxImageSize = maxImageSize
         self.testID = testID
     }
 
@@ -66,7 +72,7 @@ struct OnboardingView: View {
                     Image(imageName)
                         .resizable()
                         .scaledToFit()
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: maxImageSize ?? .infinity, maxHeight: maxImageSize)
                         .aspectRatio(1, contentMode: .fit)
                         .padding(.bottom, imagePosition == .center ? 0 : 48)
 
@@ -77,6 +83,7 @@ struct OnboardingView: View {
                 .frame(maxWidth: .infinity)
                 .frame(maxHeight: .infinity)
                 .layoutPriority(1)
+                .padding(.horizontal, contentHorizontalPadding)
 
                 VStack(alignment: .leading, spacing: titleDescriptionSpacing) {
                     DisplayText(title, textColor: titleColor, accentColor: accentColor)
@@ -86,14 +93,15 @@ struct OnboardingView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                .padding(.horizontal, contentHorizontalPadding)
 
                 CustomButton(title: buttonText) {
                     onButtonPress()
                 }
                 .padding(.top, 32)
+                .padding(.horizontal, contentHorizontalPadding)
                 .accessibilityIdentifierIfPresent(testID.map { "\($0)-button" })
             }
-            .padding(.horizontal, 16)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 16)

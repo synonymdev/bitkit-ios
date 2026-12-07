@@ -144,6 +144,17 @@ struct QuickPayReconcileRow {
         }
     }
 
+    init(railPayment: ChannelFreeRailPayment) {
+        paymentId = railPayment.paymentHash
+        invoicePaymentHash = railPayment.paymentHash
+        isOutboundBolt11 = railPayment.direction == .outbound
+        status = switch railPayment.status {
+        case .succeeded: .succeeded
+        case .failed: .failed
+        case .pending: .pending
+        }
+    }
+
     init(paymentId: String, invoicePaymentHash: String, isOutboundBolt11: Bool, status: Status) {
         self.paymentId = paymentId
         self.invoicePaymentHash = invoicePaymentHash
@@ -186,11 +197,8 @@ final class QuickPaySpendStore: @unchecked Sendable {
         multiplier: Double,
         rates: QuickPaySpendRates
     ) -> Bool {
-        guard enabled, amountSats > 0, let thresholdSats = rates.usdToSats(thresholdUsd), thresholdSats > 0 else { return false }
-        if amountSats > thresholdSats {
-            return false
-        }
-        guard let convertedCents = rates.satsToUsdCents(amountSats) else { return false }
+        guard Self.isEligible(amountSats: amountSats, enabled: enabled, thresholdUsd: thresholdUsd, rates: rates),
+              let convertedCents = rates.satsToUsdCents(amountSats) else { return false }
 
         let reserveCents = QuickPayLimits.reserveCents(convertedCents: convertedCents, thresholdUsd: thresholdUsd, amountSats: amountSats)
         let capCents = QuickPayLimits.capCents(thresholdUsd: thresholdUsd, multiplier: multiplier)
@@ -218,12 +226,13 @@ final class QuickPaySpendStore: @unchecked Sendable {
     func reserveBound(
         paymentHash: String,
         amountSats: UInt64,
+        enabled: Bool,
         thresholdUsd: Double,
         multiplier: Double,
         rates: QuickPaySpendRates,
         keepHashes: Set<String> = []
     ) throws -> QuickPayLedgerRecord? {
-        guard !paymentHash.isEmpty, let thresholdSats = rates.usdToSats(thresholdUsd), thresholdSats > 0, amountSats <= thresholdSats else {
+        guard !paymentHash.isEmpty, Self.isEligible(amountSats: amountSats, enabled: enabled, thresholdUsd: thresholdUsd, rates: rates) else {
             return nil
         }
         guard let convertedCents = rates.satsToUsdCents(amountSats) else {
@@ -373,6 +382,11 @@ final class QuickPaySpendStore: @unchecked Sendable {
         lockedWriteLedger(ledger ?? QuickPayLedger(dayKey: "", spentCents: 0, records: []))
     }
 
+    private static func isEligible(amountSats: UInt64, enabled: Bool, thresholdUsd: Double, rates: QuickPaySpendRates) -> Bool {
+        guard enabled, amountSats > 0, let thresholdSats = rates.usdToSats(thresholdUsd), thresholdSats > 0 else { return false }
+        return amountSats <= thresholdSats
+    }
+
     private func lockedSpend(forDayKey dayKey: String) -> (dayKey: String, spentCents: Int64) {
         var ledger = lockedLedger()
         if ledger.dayKey.isEmpty || dayKey > ledger.dayKey {
@@ -428,7 +442,9 @@ final class QuickPaySpendStore: @unchecked Sendable {
         if matches.isEmpty {
             return nil
         }
-        if let paymentId = record.paymentId, let exact = matches.first(where: { $0.paymentId == paymentId }) {
+        // LDK and Spark each list an attempt under the same payment id when an invoice was retried on the other rail,
+        // so a settled or pending attempt wins over an earlier failed one.
+        if let paymentId = record.paymentId, let exact = matches.filter({ $0.paymentId == paymentId }).max(by: { $0.status.rank < $1.status.rank }) {
             return exact
         }
         return matches.max { lhs, rhs in

@@ -6,13 +6,33 @@ import LDKNode
 protocol OnchainSending {
     var currentWalletIndex: Int { get }
     var onchainDispatchNode: AnyObject? { get }
+    /// The coins the wallet can spend now, nil when the sender cannot tell.
+    func spendableOnchainInputs() async throws -> Set<OnchainSendInput>?
+    /// Runs `action` before the node stops, while its wallet is still the live one.
+    func beforeOnchainNodeStops(_ action: @escaping () async -> Void)
     func prepareOnchainSend(address: String, sats: UInt64, satsPerVbyte: UInt32,
                             utxosToSpend: [SpendableUtxo]?, isMaxAmount: Bool,
                             expectedWalletIndex: Int, expectedNode: AnyObject?, paymentDeadline: PaykitPreciseInstant?) async throws
         -> PreparedOnchainSendDispatch
 }
 
+extension OnchainSending {
+    func spendableOnchainInputs() async throws -> Set<OnchainSendInput>? {
+        nil
+    }
+
+    func beforeOnchainNodeStops(_: @escaping () async -> Void) {}
+}
+
 extension LightningService: OnchainSending {
+    func spendableOnchainInputs() async throws -> Set<OnchainSendInput>? {
+        try await Set(listSpendableOutputs().map { OnchainSendInput(txid: $0.outpoint.txid, vout: $0.outpoint.vout) })
+    }
+
+    func beforeOnchainNodeStops(_ action: @escaping () async -> Void) {
+        beforeNodeStop = action
+    }
+
     func prepareOnchainSend(
         address: String, sats: UInt64, satsPerVbyte: UInt32,
         utxosToSpend: [SpendableUtxo]?, isMaxAmount: Bool,
@@ -292,6 +312,12 @@ struct OnchainSendAttempt: Codable, Equatable {
     var releaseApproved: Bool? = nil
     /// The transaction spending the original's coins back to the wallet, saved before it is broadcast.
     var releaseTxid: String? = nil
+    /// Set on a transfer from savings to the Spark deposit address, which pays no order.
+    var sparkFunding: Bool? = nil
+
+    var isSparkFunding: Bool {
+        sparkFunding == true && requestId == nil && orderId == nil
+    }
 
     var blocksNewSend: Bool {
         status.blocksNewSend || !localFollowupComplete
@@ -321,8 +347,14 @@ struct OnchainSendAttempt: Codable, Equatable {
         requestId == nil && orderId != nil
     }
 
+    /// An ordinary savings send, which may pay a Spark exit's fee funding. It is released only once that exit no longer
+    /// needs it (`SparkExitFundingRelease`).
+    var mayFundSparkExit: Bool {
+        requestId == nil && orderId == nil && sparkFunding != true
+    }
+
     var canBeAbandoned: Bool {
-        (requestId != nil && orderId == nil || isBlocktankFunding) && status != .accepted && txid != nil &&
+        (requestId != nil && orderId == nil || isBlocktankFunding || mayFundSparkExit) && status != .accepted && txid != nil &&
             walletId.hasPrefix("node:") && recoveryContext?.inputs.isEmpty == false
     }
 
@@ -344,6 +376,29 @@ struct OnchainSendFollowupContext: Codable, Equatable {
     var channelId: String? = nil
 }
 
+/// A Spark funding refused before broadcast because it would send another amount, or pay a higher mining fee, than the
+/// user approved, as after the balance grew. A fixed amount's fee is bound too, as its coin selection can vary.
+struct SparkFundingChanged: Error {
+    /// The mining fee of the refused prepared send, nil when it was unknown.
+    var preparedFeeSats: UInt64?
+}
+
+/// An initial send refused before broadcast because its prepared transaction pays a higher mining fee than the user
+/// reviewed. The service keeps that transaction, so the approval of this fee sends it and not another one.
+struct OnchainSendFeeIncreased: Error, Equatable {
+    let candidateTxid: String
+    let miningFeeSats: UInt64
+    let recipientAmountSats: UInt64
+}
+
+/// The transaction kept for a renewed approval is gone, belongs to another payment, or spends coins the wallet no
+/// longer has. Nothing was sent, and nothing is prepared in its place.
+struct OnchainSendCandidateUnavailable: LocalizedError {
+    var errorDescription: String? {
+        t("wallet__send_fee_candidate_unavailable")
+    }
+}
+
 struct OnchainSendTransferContext: Codable, Equatable {
     let clientBalanceSats: UInt64
     let txTotalSats: UInt64
@@ -358,6 +413,8 @@ struct OnchainSendLocalResolution {
     let amountSats: UInt64
     let contact: String?
     let activity: OnchainActivity
+    /// A recovered transfer to the Spark deposit address, which Spark must be told about and the funding flow left.
+    var isSparkFunding = false
 }
 
 protocol OnchainSendLocalFollowupHandling {
@@ -522,6 +579,8 @@ actor OnchainSendAttemptService {
     private let winningFee: (OnchainSendAttempt) async throws -> UInt64?
     private let store: any OnchainSendAttemptStoring
     private var knownAttempt: OnchainSendAttempt?
+    private var heldCandidate: HeldCandidate?
+    private weak var stoppingNode: AnyObject?
     private var nativeDispatchInProgress: UUID?
     private var requestFollowupInProgress: UUID?
     private var ordinaryFollowupInProgress: UUID?
@@ -579,6 +638,45 @@ actor OnchainSendAttemptService {
         knownAttempt = restored
     }
 
+    /// A prepared transaction refused for its higher fee, with the payment it was prepared for.
+    private struct HeldCandidate {
+        let prepared: PreparedOnchainSendDispatch
+        let payment: Payment
+        /// The node that prepared it, the only one that can send it.
+        let node: AnyObject?
+
+        struct Payment: Equatable {
+            let walletIndex: Int
+            let address: String
+            let amountSats: UInt64
+            let satsPerVbyte: UInt32
+            let inputs: Set<OnchainSendInput>?
+            let isMaxAmount: Bool
+            let requestId: PaykitPaymentRequest.ID?
+            let paymentIdentity: String?
+            let paymentDeadline: PaykitPreciseInstant?
+        }
+    }
+
+    /// Drops the transaction kept for a renewed approval, as when its send flow is left or its node stops. With a
+    /// `txid`, only that transaction is dropped.
+    func discardHeldCandidate(txid: String? = nil) {
+        guard txid == nil || heldCandidate?.prepared.txid == txid else { return }
+        heldCandidate = nil
+    }
+
+    /// Dropping a kept transaction persists through the wallet that prepared it, so it is dropped before that wallet's
+    /// node stops, and a send still preparing on that node keeps nothing afterwards.
+    private func nodeStopping(_ node: AnyObject?) {
+        heldCandidate = nil
+        stoppingNode = node
+    }
+
+    /// - Parameters:
+    ///   - reviewedMiningFeeSats: The mining fee the user approved. A prepared transaction paying more is kept and
+    ///     refused with `OnchainSendFeeIncreased` before any broadcast side effect.
+    ///   - reapprovedCandidateTxid: The kept transaction the user approved at its actual fee. Only that transaction is
+    ///     sent; when it cannot be, the send fails with `OnchainSendCandidateUnavailable`.
     func send(
         using lightningService: any OnchainSending,
         address: String,
@@ -591,6 +689,10 @@ actor OnchainSendAttemptService {
         paymentIdentity: String? = nil,
         followupContext: OnchainSendFollowupContext? = nil,
         transferContext: OnchainSendTransferContext? = nil,
+        isSparkFunding: Bool = false,
+        approvedMiningFeeSats: UInt64? = nil,
+        reviewedMiningFeeSats: UInt64? = nil,
+        reapprovedCandidateTxid: String? = nil,
         paymentDeadline: PaykitPreciseInstant? = nil,
         beforeBroadcastAttempt: () async throws -> Void = {},
         onPreDispatchFailure: (Error) async throws -> Void = { _ in throw OnchainSendAttemptError.preDispatchCleanupFailed }
@@ -598,6 +700,9 @@ actor OnchainSendAttemptService {
         guard nativeDispatchInProgress == nil else { throw OnchainSendAttemptError.blocked(try? currentAttempt()) }
         let walletIndex = lightningService.currentWalletIndex
         let dispatchNode = lightningService.onchainDispatchNode
+        // Every send either sends the kept transaction or drops it, so it never outlives a later spend of its coins.
+        let held = heldCandidate
+        heldCandidate = nil
         if let prior = try currentAdmissionAttempt(), prior.status == .accepted, let txid = prior.txid,
            prior.walletId == Self.walletId(index: walletIndex),
            prior.recoveryContext?.paymentIdentity == nil || prior.recoveryContext?.paymentIdentity == paymentIdentity,
@@ -605,25 +710,57 @@ actor OnchainSendAttemptService {
         {
             return .accepted(txid: txid)
         }
-        let attemptId = try admit(
-            walletId: Self.walletId(index: walletIndex),
-            requestId: requestId,
-            orderId: orderId,
-            address: address,
-            amountSats: amountSats,
-            isMaxAmount: isMaxAmount,
-            followupContext: followupContext,
-            transferContext: transferContext
+        let payment = HeldCandidate.Payment(
+            walletIndex: walletIndex, address: address, amountSats: amountSats, satsPerVbyte: satsPerVbyte,
+            inputs: utxosToSpend.map { Set($0.map { OnchainSendInput(txid: $0.outpoint.txid, vout: $0.outpoint.vout) }) },
+            isMaxAmount: isMaxAmount, requestId: requestId, paymentIdentity: paymentIdentity, paymentDeadline: paymentDeadline
         )
+        var reapproved: PreparedOnchainSendDispatch?
+        if let reapprovedCandidateTxid {
+            // Checked before admission, so a transaction that cannot be sent leaves no attempt and starts no request payment.
+            guard let held, held.prepared.txid == reapprovedCandidateTxid, held.payment == payment, held.node === dispatchNode,
+                  (try? PaykitPaymentRequest.checkPaymentDeadline(paymentDeadline)) != nil
+            else {
+                throw OnchainSendAttemptError.preDispatch(OnchainSendCandidateUnavailable())
+            }
+            reapproved = held.prepared
+        }
+        if reviewedMiningFeeSats != nil {
+            lightningService.beforeOnchainNodeStops { [weak self, weak dispatchNode] in await self?.nodeStopping(dispatchNode) }
+        }
+        let attemptId = try beforeAdmission {
+            try admit(
+                walletId: Self.walletId(index: walletIndex),
+                requestId: requestId,
+                orderId: orderId,
+                address: address,
+                amountSats: amountSats,
+                isMaxAmount: isMaxAmount,
+                followupContext: followupContext,
+                transferContext: transferContext,
+                isSparkFunding: isSparkFunding
+            )
+        }
         nativeDispatchInProgress = attemptId
         defer { nativeDispatchInProgress = nil }
         let prepared: PreparedOnchainSendDispatch
         do {
-            prepared = try await lightningService.prepareOnchainSend(
-                address: address, sats: amountSats, satsPerVbyte: satsPerVbyte,
-                utxosToSpend: utxosToSpend, isMaxAmount: isMaxAmount,
-                expectedWalletIndex: walletIndex, expectedNode: dispatchNode, paymentDeadline: paymentDeadline
-            )
+            if let reapproved {
+                // The approved transaction is sent as it is, or not at all.
+                try checkWallet(lightningService, index: walletIndex, node: dispatchNode)
+                if let spendable = try await lightningService.spendableOnchainInputs(),
+                   !Set(reapproved.inputs).isSubset(of: spendable)
+                {
+                    throw OnchainSendCandidateUnavailable()
+                }
+                prepared = reapproved
+            } else {
+                prepared = try await lightningService.prepareOnchainSend(
+                    address: address, sats: amountSats, satsPerVbyte: satsPerVbyte,
+                    utxosToSpend: utxosToSpend, isMaxAmount: isMaxAmount,
+                    expectedWalletIndex: walletIndex, expectedNode: dispatchNode, paymentDeadline: paymentDeadline
+                )
+            }
             do {
                 try validateReceipt(prepared, amount: isMaxAmount && requestId == nil ? nil : amountSats,
                                     inputs: isMaxAmount ? nil : utxosToSpend?
@@ -637,6 +774,25 @@ actor OnchainSendAttemptService {
                           prepared.recipientAmountSats >= originalFee,
                           prepared.recipientAmountSats <= context.txTotalSats - miningFee
                     else { throw OnchainSendAttemptError.unresolved }
+                }
+                // Savings never pay more than the Total the user confirmed, so a higher fee asks for another swipe.
+                if isSparkFunding || approvedMiningFeeSats != nil {
+                    guard prepared.recipientAmountSats == amountSats, let miningFee = prepared.miningFeeSats,
+                          let approvedFee = approvedMiningFeeSats ?? followupContext?.feeSats, miningFee <= approvedFee
+                    else { throw SparkFundingChanged(preparedFeeSats: prepared.miningFeeSats) }
+                }
+                if let reviewedMiningFeeSats {
+                    guard let miningFee = prepared.miningFeeSats else { throw OnchainSendAttemptError.unresolved }
+                    if miningFee > reviewedMiningFeeSats {
+                        // A node that began stopping while this was prepared can no longer send it.
+                        guard lightningService.onchainDispatchNode === dispatchNode, stoppingNode !== dispatchNode else {
+                            throw OnchainSendCandidateUnavailable()
+                        }
+                        heldCandidate = HeldCandidate(prepared: prepared, payment: payment, node: dispatchNode)
+                        throw OnchainSendFeeIncreased(
+                            candidateTxid: prepared.txid, miningFeeSats: miningFee, recipientAmountSats: prepared.recipientAmountSats
+                        )
+                    }
                 }
                 attempt.amountSats = prepared.recipientAmountSats
                 attempt.txid = prepared.txid
@@ -861,6 +1017,18 @@ actor OnchainSendAttemptService {
         return .accepted(txid: txid)
     }
 
+    /// A send journal write that failed before the attempt was admitted: nothing went out, so it is a pre-dispatch
+    /// failure, which callers may offer again. The journal's own refusals, and an unreadable journal, keep their meaning.
+    private func beforeAdmission<T>(_ body: () throws -> T) throws -> T {
+        do {
+            return try body()
+        } catch let error as OnchainSendAttemptError {
+            throw error
+        } catch {
+            throw OnchainSendAttemptError.preDispatch(error)
+        }
+    }
+
     func admit(
         walletId: String,
         requestId: PaykitPaymentRequest.ID?,
@@ -869,7 +1037,8 @@ actor OnchainSendAttemptService {
         amountSats: UInt64,
         isMaxAmount: Bool,
         followupContext: OnchainSendFollowupContext? = nil,
-        transferContext: OnchainSendTransferContext? = nil
+        transferContext: OnchainSendTransferContext? = nil,
+        isSparkFunding: Bool = false
     ) throws -> UUID {
         guard nativeDispatchInProgress == nil else { throw OnchainSendAttemptError.blocked(try? currentAttempt()) }
         if let previous = try currentAdmissionAttempt() {
@@ -890,7 +1059,8 @@ actor OnchainSendAttemptService {
             isMaxAmount: isMaxAmount,
             status: .pending,
             followupContext: followupContext,
-            transferContext: transferContext
+            transferContext: transferContext,
+            sparkFunding: isSparkFunding ? true : nil
         )
         try store.save([attempt])
         knownAttempt = attempt
@@ -929,13 +1099,38 @@ actor OnchainSendAttemptService {
         try store.save([attempt])
     }
 
+    /// The Spark funding still waiting on its outcome, so the confirm screen can keep the approval its swipe gave.
+    func unresolvedSparkFundingAttemptId() -> UUID? {
+        guard let attempt = try? currentAttempt(), attempt.isSparkFunding, attempt.status != .accepted else { return nil }
+        return attempt.id
+    }
+
+    /// The journal's attempt before a new send. One that can't be read stays unresolved: it may hold an earlier send. Once
+    /// read, only clearing an unsigned attempt left from before a restart can fail, a write before anything went out.
     private func currentAdmissionAttempt() throws -> OnchainSendAttempt? {
-        do { return try currentAttempt() }
-        catch { throw OnchainSendAttemptError.unresolved }
+        let attempts: [OnchainSendAttempt]
+        do { attempts = try store.load() } catch { throw OnchainSendAttemptError.unresolved }
+        do { return try currentAttempt(in: attempts) }
+        catch let error as OnchainSendAttemptError { throw error }
+        catch { throw OnchainSendAttemptError.preDispatch(error) }
+    }
+
+    /// One read of the journal: the address of the send still unresolved (pending, unknown or refused, so retryable or
+    /// blocking a new send; a retry always pays this same address with the same inputs), and the send a node accepted,
+    /// kept after its local follow-up.
+    func sendAddresses() -> (unresolved: String?, accepted: (address: String, txid: String?)?) {
+        guard let attempt = try? currentAttempt() else { return (nil, nil) }
+        if attempt.status.blocksNewSend {
+            return (attempt.address, nil)
+        }
+        return (nil, attempt.status == .accepted ? (attempt.address, attempt.txid) : nil)
     }
 
     private func currentAttempt() throws -> OnchainSendAttempt? {
-        let attempts = try store.load()
+        try currentAttempt(in: store.load())
+    }
+
+    private func currentAttempt(in attempts: [OnchainSendAttempt]) throws -> OnchainSendAttempt? {
         guard attempts.count <= 1 else { throw OnchainSendAttemptError.unresolved }
         guard let saved = attempts.first else { return nil }
         if knownAttempt?.id != saved.id, nativeDispatchInProgress == nil,
@@ -987,7 +1182,8 @@ actor OnchainSendAttemptService {
                   saved.txId.caseInsensitiveCompare(txid) == .orderedSame, saved.txType == .sent
             else { throw OnchainSendAttemptError.localFollowupNotSaved }
             return OnchainSendLocalResolution(
-                attemptId: attempt.id, walletId: walletId, txid: txid, amountSats: saved.value, contact: saved.contact, activity: saved
+                attemptId: attempt.id, walletId: walletId, txid: txid, amountSats: saved.value, contact: saved.contact, activity: saved,
+                isSparkFunding: attempt.isSparkFunding
             )
         }
         ordinaryFollowupInProgress = attempt.id
@@ -996,7 +1192,8 @@ actor OnchainSendAttemptService {
         let activity = try await localFollowup.save(attempt)
         try acknowledgeLocalFollowup(txid: txid)
         let resolution = OnchainSendLocalResolution(
-            attemptId: attempt.id, walletId: walletId, txid: txid, amountSats: activity.value, contact: activity.contact, activity: activity
+            attemptId: attempt.id, walletId: walletId, txid: txid, amountSats: activity.value, contact: activity.contact, activity: activity,
+            isSparkFunding: attempt.isSparkFunding
         )
         Self.localResolutionSubject.send(resolution)
         return resolution
@@ -1079,11 +1276,11 @@ actor OnchainSendAttemptService {
             isTransfer: true, channelId: nil, createdAt: context.createdAt
         )])
         guard await CoreService.shared.activity.createSentOnchainActivityFromSendResult(
-            txid: txid, address: attempt.address, amount: attempt.amountSats, fee: context.feeSats,
-            feeRate: context.feeRate, isTransfer: true,
-            feeIsExact: attempt.recoveryContext.map { $0.candidateTxids.first?.caseInsensitiveCompare(txid) != .orderedSame } ?? false
-        ), let activity = try await CoreService.shared.activity.getOnchainActivityByTxId(txid: txid),
-        activity.txType == .sent, activity.isTransfer
+                  txid: txid, address: attempt.address, amount: attempt.amountSats, fee: context.feeSats,
+                  feeRate: context.feeRate, isTransfer: true,
+                  feeIsExact: attempt.recoveryContext.map { $0.candidateTxids.first?.caseInsensitiveCompare(txid) != .orderedSame } ?? false
+              ), let activity = try await CoreService.shared.activity.getOnchainActivityByTxId(txid: txid),
+              activity.txType == .sent, activity.isTransfer
         else { throw OnchainSendAttemptError.localFollowupNotSaved }
         try acknowledgeLocalFollowup(txid: txid)
         Self.localResolutionSubject.send(OnchainSendLocalResolution(
@@ -1200,6 +1397,11 @@ actor OnchainSendAttemptService {
             $0.id == context.attemptId && $0.walletId == context.walletId && $0.containsCandidate(context.txid) &&
                 $0.requestId == nil && $0.orderId == nil ? $0 : nil
         }
+    }
+
+    /// The journal's attempt, to any address and in any state.
+    func journalAttempt() throws -> OnchainSendAttempt? {
+        try currentAttempt()
     }
 
     func blockingAttempt() throws -> OnchainSendAttempt? {
