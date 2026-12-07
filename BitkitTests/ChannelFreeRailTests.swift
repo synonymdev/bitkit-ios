@@ -2492,6 +2492,12 @@ extension ChannelFreeRailTests {
         XCTAssertNil(SendAmountView.draftToKeep(amountSats: 12345, usesUsdt: true))
     }
 
+    func testSparkAdmitsAFixedInvoiceOnItsOwnAmount() {
+        XCTAssertEqual(SendSheet.sparkAdmissionAmount(invoiceSats: 5000, enteredSats: 1000), 5000)
+        XCTAssertEqual(SendSheet.sparkAdmissionAmount(invoiceSats: 0, enteredSats: 1000), 1000)
+        XCTAssertEqual(SendSheet.sparkAdmissionAmount(invoiceSats: 0, enteredSats: nil), 0)
+    }
+
     func testASavedDraftBelongsToTheSendThatSavedIt() {
         let send = UUID()
         XCTAssertTrue(SendAmountView.keepsDraft(draftGeneration: send, sendGeneration: send))
