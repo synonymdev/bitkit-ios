@@ -78,7 +78,7 @@ enum SparkCrossChain {
             return amount.map { t("usdt__deposit_maximum", variables: ["amount": $0]) } ?? t("usdt__error_bridge_maximum")
         case let SdkError.CrossChainRouteUnavailable(reason: _, temporary: temporary, docsUrl: _):
             return t(temporary ? "usdt__error_bridge_liquidity" : "usdt__error_route")
-        case SdkError.CrossChainDisabled:
+        case SdkError.CrossChainDisabled, SparkCrossChainError.routeUnavailable:
             return t("usdt__error_route")
         case SdkError.InsufficientFunds:
             return t("usdt__error_balance_spending")
@@ -86,6 +86,10 @@ enum SparkCrossChain {
             return refused.reason
         case SparkCrossChainError.quoteExpired:
             return t("usdt__error_quote_refreshed")
+        case UsdtError.InvalidAmount:
+            return t("usdt__error_amount")
+        case PaykitAmountError.rateUnavailable:
+            return t("wallet__payment_request_rate_unavailable")
         default:
             return t("usdt__error_network")
         }
@@ -151,6 +155,8 @@ enum SparkCrossChainError: Error, Equatable {
     case alreadySending
     /// Spark returned something other than a cross-chain quote.
     case unexpectedQuote
+    /// Spending has no route to the recipient on the selected network.
+    case routeUnavailable
 }
 
 /// A cross-chain quote as the review shows it. USDT amounts are in 6 decimals.

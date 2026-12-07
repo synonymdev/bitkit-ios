@@ -215,6 +215,33 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertEqual(SparkCrossChain.matchingSend(known, in: [earlier, own])?.id, "old")
     }
 
+    // MARK: - Send sheet
+
+    func testShowsASpendingPaymentInTheUsdtSendSheetsStates() {
+        XCTAssertEqual(UsdtSendView.transferStatus(of: Self.payment(status: .pending)), .bridging)
+        XCTAssertEqual(UsdtSendView.transferStatus(of: Self.payment(status: .completed)), .bridging, "Delivery is still pending")
+        XCTAssertEqual(UsdtSendView.transferStatus(of: Self.payment(status: .completed, conversion: .completed)), .confirmed)
+        XCTAssertEqual(UsdtSendView.transferStatus(of: Self.payment(status: .completed, conversion: .refundNeeded)), .bridgeNeedsAttention)
+        XCTAssertEqual(UsdtSendView.transferStatus(of: Self.payment(status: .completed, conversion: .refunded)), .bridgeRefunded)
+        XCTAssertEqual(UsdtSendView.transferStatus(of: Self.payment(status: .completed, conversion: .failed)), .failed)
+        XCTAssertEqual(UsdtSendView.transferStatus(of: Self.payment(status: .failed)), .failed)
+    }
+
+    func testWarnsAboutASpendingPaymentAsTheRegularSpendingSendDoes() {
+        XCTAssertEqual(
+            UsdtSendView.spendingWarnings(
+                amountSats: 10000, feeSats: 100, spendingBalanceSats: 100_000, isAmountOverUsdLimit: false, isFeeOverUsdLimit: false
+            ),
+            []
+        )
+        XCTAssertEqual(
+            UsdtSendView.spendingWarnings(
+                amountSats: 60000, feeSats: 40000, spendingBalanceSats: 100_000, isAmountOverUsdLimit: true, isFeeOverUsdLimit: true
+            ),
+            ["wallet__send_dialog2", "wallet__send_dialog1", "wallet__send_dialog4", "wallet__send_dialog3"]
+        )
+    }
+
     // MARK: - Activity
 
     func testRecordsTheOrderAndUpdatesItOnceDelivered() throws {
