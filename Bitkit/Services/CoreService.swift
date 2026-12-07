@@ -1405,6 +1405,21 @@ class ActivityService {
         }
     }
 
+    /// Stores `note`, a payment note another device on the same wallet backed up, on the Lightning activity `id` unless it
+    /// already holds a note. The row is read and written in one core-queue step, so a payment sync never has its status
+    /// written over from an older read. Returns whether the note was stored.
+    func setStoredNoteIfEmpty(id: String, walletId: String, note: String) async throws -> Bool {
+        try await ServiceQueue.background(.core) {
+            guard case var .lightning(current) = try getActivityById(walletId: walletId, activityId: id),
+                  current.message.isEmpty
+            else { return false }
+            current.message = note
+            try updateActivity(activityId: id, activity: .lightning(current))
+            self.activitiesChangedSubject.send()
+            return true
+        }
+    }
+
     func upsert(_ activity: Activity) async throws {
         try await ServiceQueue.background(.core) {
             try upsertActivity(activity: activity)
@@ -1873,6 +1888,20 @@ class ActivityService {
     func getAllPreActivityMetadata() async throws -> [BitkitCore.PreActivityMetadata] {
         try await ServiceQueue.background(.core) {
             try BitkitCore.getAllPreActivityMetadata()
+        }
+    }
+
+    /// Reads every pre-activity metadata row, writes the rows `merge` builds from them, and returns whether it wrote any,
+    /// all in one core-queue step, so a tag added here meanwhile is never written over from an older read.
+    func mergePreActivityMetadata(
+        _ merge: @escaping ([BitkitCore.PreActivityMetadata]) -> [BitkitCore.PreActivityMetadata]
+    ) async throws -> Bool {
+        try await ServiceQueue.background(.core) {
+            let changed = try merge(BitkitCore.getAllPreActivityMetadata())
+            guard !changed.isEmpty else { return false }
+            try BitkitCore.upsertPreActivityMetadata(preActivityMetadata: changed)
+            self.metadataChangedSubject.send()
+            return true
         }
     }
 

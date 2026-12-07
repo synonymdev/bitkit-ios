@@ -23,11 +23,8 @@ enum BackupMerge {
             try await activity.appendTags(toActivity: activityId, added, walletId: remote.walletId)
             changed = true
         }
-        let local = try await activity.getAllPreActivityMetadata()
-        let merged = mergedTagMetadata(stored: rows, local: local)
-        guard !merged.isEmpty else { return changed }
-        try await activity.upsertPreActivityMetadata(merged)
-        return true
+        let merged = try await activity.mergePreActivityMetadata { mergedTagMetadata(stored: rows, local: $0) }
+        return changed || merged
     }
 
     /// Adds the stored activities missing here, gives a Lightning activity without a note the stored note, and adds the
@@ -70,13 +67,10 @@ enum BackupMerge {
         }
         var noted = false
         for note in notes {
-            guard case let .lightning(storedNote) = note,
-                  case var .lightning(current) = try await activity.getActivity(id: storedNote.id, walletId: storedNote.walletId),
-                  current.message.isEmpty
-            else { continue }
-            current.message = storedNote.message
-            try await activity.update(id: current.id, activity: .lightning(current))
-            noted = true
+            guard case let .lightning(storedNote) = note else { continue }
+            if try await activity.setStoredNoteIfEmpty(id: storedNote.id, walletId: storedNote.walletId, note: storedNote.message) {
+                noted = true
+            }
         }
         return !missing.isEmpty || !tags.isEmpty || !channels.isEmpty || noted
     }

@@ -102,6 +102,10 @@ class BackupService {
     /// The categories two devices on one wallet both write and merge: tags, notes and activities.
     static let mergedCategories: Set<BackupCategory> = [.metadata, .activity]
     private static let mergedVersionKeyPrefix = "backupMergedVersion."
+    /// How many times observing tries to merge the other device's stored copies before waiting for the next start.
+    private static let startupMergeAttempts = 4
+    /// The first wait before a failed startup merge is retried, in nanoseconds; each later wait doubles it.
+    private static let startupMergeRetryDelay: UInt64 = 5_000_000_000
 
     private enum MetadataBackupError: Error {
         case deferred
@@ -129,6 +133,7 @@ class BackupService {
     @MainActor weak var usdtWallet: UsdtWalletManager?
     private var backupJobs: [BackupCategory: Task<Void, Never>] = [:]
     private var runningBackupTasks: [BackupCategory: Task<BackupOutcome, Never>] = [:]
+    private var startupMergeTask: Task<Void, Never>?
     private let cancellables = BackupObservationSubscriptions()
     private var observationGeneration: UInt64 = 0
     private var observationRequestGeneration: UInt64 = 0
@@ -358,7 +363,14 @@ class BackupService {
 
             Logger.debug("Start observing backup statuses and data store changes", context: "BackupService")
             await installBackupObservers(generation: observation.generation, foregroundGeneration: observation.foregroundGeneration)
-            await mergeStoredCopies(generation: observation.generation)
+            // Registered in the step that checks the generation, so a stop either runs first or finds the merge to wait for.
+            let merge = try? await ServiceQueue.background(.backup) { () -> Task<Void, Never>? in
+                guard self.stateQueue.sync(execute: { self.observationGeneration == observation.generation }) else { return nil }
+                let task = Task { await self.mergeStoredCopiesWithRetry(generation: observation.generation) }
+                self.startupMergeTask = task
+                return task
+            }
+            await merge?.value
 
             // Spark's exit data signals are missed while observing is stopped, as it is while the node stops and Spark
             // stays connected: mark it when the exit data changed since it was last marked, not on every restart.
@@ -390,6 +402,7 @@ class BackupService {
                 self.backupJobs.values.forEach { $0.cancel() }
                 self.backupJobs.removeAll()
                 self.runningBackupTasks.values.forEach { $0.cancel() }
+                self.startupMergeTask?.cancel()
                 self.periodicCheckTask?.cancel()
                 self.periodicCheckTask = nil
                 return (wasObserving: wasObserving, generation: generation)
@@ -397,6 +410,9 @@ class BackupService {
 
             let metadataTask = try? await ServiceQueue.background(.backup) { self.runningBackupTasks[.metadata] }
             _ = await metadataTask?.value
+            // A merge still writing would put the old wallet's rows back after a wipe, so the stop waits for it.
+            let mergeTask = try? await ServiceQueue.background(.backup) { self.startupMergeTask }
+            await mergeTask?.value
             await walletBackupWriter.waitUntilIdle()
             await usdtBackupWriter.waitUntilIdle()
             guard let stopped else { return }
@@ -1541,18 +1557,35 @@ class BackupService {
 
     /// Merges the tags, notes and activities another device on the same wallet stored since this device last wrote or
     /// merged them, and marks each category it changed for backup.
-    private func mergeStoredCopies(generation: UInt64) async {
-        guard putMerged != nil else { return }
-        let isCurrent = { [self] in stateQueue.sync { observationGeneration == generation } }
+    private func mergeStoredCopiesWithRetry(generation: UInt64) async {
+        for attempt in 0 ..< Self.startupMergeAttempts {
+            if attempt > 0 {
+                do {
+                    try await Task.sleep(nanoseconds: Self.startupMergeRetryDelay << UInt64(attempt))
+                } catch {
+                    return
+                }
+            }
+            if await mergeStoredCopies(generation: generation) {
+                return
+            }
+        }
+    }
+
+    /// Returns false when a category failed to merge, so the caller can try again.
+    private func mergeStoredCopies(generation: UInt64) async -> Bool {
+        guard putMerged != nil else { return true }
+        let isCurrent = { [self] in !Task.isCancelled && stateQueue.sync { observationGeneration == generation } }
+        var merged = true
         for category in [BackupCategory.metadata, .activity] {
-            guard isCurrent(), !shouldSkipBackup(category: category) else { return }
+            guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
             do {
                 guard let stored = try await VssBackupClient.shared.getObject(key: category.rawValue),
                       stored.version != mergedVersion(category)
                 else { continue }
-                guard isCurrent(), !shouldSkipBackup(category: category) else { return }
+                guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
                 let changed = try await mergeStored(category: category, data: stored.value)
-                guard isCurrent(), !shouldSkipBackup(category: category) else { return }
+                guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
                 if changed {
                     markBackupRequired(category: category)
                 }
@@ -1560,8 +1593,10 @@ class BackupService {
                 Logger.info("Merged stored '\(category.rawValue)' at version \(stored.version)", context: "BackupService")
             } catch {
                 Logger.warn("Failed to merge stored '\(category.rawValue)': \(error)", context: "BackupService")
+                merged = false
             }
         }
+        return merged
     }
 
     /// Merges a stored copy of `category` into local state without replacing anything here. Returns whether anything
