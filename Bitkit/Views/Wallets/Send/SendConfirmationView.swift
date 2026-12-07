@@ -2744,7 +2744,7 @@ struct SendConfirmationView: View {
             savingsBalanceSats: AppViewModel.manualEntrySavingsSats(
                 storedSats: wallet.spendableOnchainBalanceSats,
                 hardwareSats: 0,
-                isNodeRunning: wallet.nodeLifecycleState == .running,
+                hasSyncedSavings: wallet.hasSyncedOnchainSinceStart,
                 isHardwareSend: hwSend.isActive
             ),
             spendingBalanceSats: wallet.maxSendLightningSats,
