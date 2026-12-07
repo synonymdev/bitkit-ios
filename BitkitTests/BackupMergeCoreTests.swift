@@ -57,6 +57,22 @@ final class BackupMergeCoreTests: XCTestCase {
         XCTAssertEqual(rows.map(\.tags), [["food", "rent"]])
     }
 
+    func testInsertMissingKeepsARowStoredMeanwhile() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.insert(lightning(id: "ln1", message: "", status: .succeeded))
+
+        try await activity.insertMissing([
+            lightning(id: "ln1", message: "", status: .pending),
+            lightning(id: "ln2", message: "", status: .pending),
+        ])
+
+        guard case let .lightning(kept) = try await activity.getActivity(id: "ln1"),
+              case let .lightning(added) = try await activity.getActivity(id: "ln2")
+        else { return XCTFail("missing activities") }
+        XCTAssertEqual(kept.status, .succeeded)
+        XCTAssertEqual(added.status, .pending)
+    }
+
     private func metadata(paymentId: String, tags: [String]) -> PreActivityMetadata {
         PreActivityMetadata(
             walletId: WalletScope.default,

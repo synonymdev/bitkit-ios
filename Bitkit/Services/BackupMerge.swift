@@ -66,7 +66,8 @@ enum BackupMerge {
             try await activity.upsertClosedChannelList(channels)
         }
         var noted = false
-        for note in notes {
+        // A payment sync can store a missing activity first, so its stored note is offered too.
+        for note in notes + missing {
             guard case let .lightning(storedNote) = note else { continue }
             if try await activity.setStoredNoteIfEmpty(id: storedNote.id, walletId: storedNote.walletId, note: storedNote.message) {
                 noted = true

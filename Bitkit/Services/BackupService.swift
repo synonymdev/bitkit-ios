@@ -395,12 +395,7 @@ class BackupService {
     func requestStopObservingBackups() -> Task<Void, Never> {
         let request = nextObservationRequest()
         return Task {
-            let stopped = try? await ServiceQueue.background(.backup) { () -> (
-                wasObserving: Bool,
-                generation: UInt64,
-                mergeTask: Task<Void, Never>?,
-                activityTask: Task<BackupOutcome, Never>?
-            )? in
+            let stopped = try? await ServiceQueue.background(.backup) { () -> (wasObserving: Bool, generation: UInt64)? in
                 guard self.stateQueue.sync(execute: { self.observationRequestGeneration == request }) else { return nil }
                 let wasObserving = self.isObserving
                 self.isObserving = false
@@ -416,20 +411,21 @@ class BackupService {
                 self.startupMergeTask?.cancel()
                 self.periodicCheckTask?.cancel()
                 self.periodicCheckTask = nil
-                return (
-                    wasObserving: wasObserving,
-                    generation: generation,
-                    mergeTask: self.startupMergeTask,
-                    activityTask: self.runningBackupTasks[.activity]
-                )
+                return (wasObserving: wasObserving, generation: generation)
             }
 
             let metadataTask = try? await ServiceQueue.background(.backup) { self.runningBackupTasks[.metadata] }
             _ = await metadataTask?.value
-            // A merge still writing would put the old wallet's rows back after a wipe, so the stop waits for the startup
-            // merge and for an activity backup, which merges the stored copy before it writes.
-            _ = await stopped?.activityTask?.value
-            await stopped?.mergeTask?.value
+            // A merge still writing would put the old wallet's rows back after a wipe, so the stop, superseded or not,
+            // waits for the startup merge and for an activity backup, which merges the stored copy before it writes.
+            let merges = try? await ServiceQueue.background(.backup) { () -> (Task<BackupOutcome, Never>?, Task<Void, Never>?) in
+                if self.stateQueue.sync(execute: { self.isWiping }) {
+                    self.startupMergeTask?.cancel()
+                }
+                return (self.runningBackupTasks[.activity], self.startupMergeTask)
+            }
+            _ = await merges?.0?.value
+            await merges?.1?.value
             await walletBackupWriter.waitUntilIdle()
             await usdtBackupWriter.waitUntilIdle()
             guard let stopped else { return }
