@@ -61,7 +61,7 @@ struct SendFundingSourceMenu: View {
                                 BodyMSBText(settings.hideBalance ? "•••••" : balance.map { usdtOverviewAmount($0) } ?? "—",
                                             kerning: 0, lineHeight: 22)
                             case let .sats(sats):
-                                MoneyText(sats: Int(sats), forceUnit: .bitcoin, size: .bodyMSB,
+                                MoneyText(sats: Int(clamping: sats), forceUnit: .bitcoin, size: .bodyMSB,
                                           symbol: false, enableHide: true, fillsWidth: false, kerning: 0, lineHeight: 22)
                             }
                             Spacer(minLength: 0)

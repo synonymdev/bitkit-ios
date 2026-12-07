@@ -377,6 +377,7 @@ struct UsdtSendView: View {
                     isMaximumAmount = false
                     maximumQuote = nil
                     quote = nil
+                    spendingRoute = nil
                     spendingMaximumQuote = nil
                     spendingQuote = nil
                     error = nil
@@ -566,7 +567,7 @@ struct UsdtSendView: View {
         VStack(alignment: .leading, spacing: 4) {
             CaptionMText(t("wallet__send_available"), kerning: 1, lineHeight: 18)
             if paysFromSpending {
-                MoneyText(sats: Int(SparkManager.shared.sendableSats), forceUnit: .bitcoin, size: .bodySSB, symbol: true,
+                MoneyText(sats: Int(clamping: SparkManager.shared.sendableSats), forceUnit: .bitcoin, size: .bodySSB, symbol: true,
                           enableHide: true, fillsWidth: false, kerning: 0, lineHeight: 20)
             } else {
                 BodySSBText(settings.hideBalance ? " • • • • •" : "<accent>$</accent> " + (usdt.balance.map { usdtOverviewAmount($0) } ?? "—"),
@@ -752,7 +753,7 @@ struct UsdtSendView: View {
                         BodySSBText(usdtExactAmount(quote.fee), kerning: 0.4, lineHeight: 20)
                         if quote.sourceTransferFeeSats > 0 {
                             BodySSBText("+", kerning: 0.4, lineHeight: 20)
-                            MoneyText(sats: Int(quote.sourceTransferFeeSats), forceUnit: .bitcoin, size: .bodySSB, symbol: true,
+                            MoneyText(sats: Int(clamping: quote.sourceTransferFeeSats), forceUnit: .bitcoin, size: .bodySSB, symbol: true,
                                       fillsWidth: false, kerning: 0.4, lineHeight: 20)
                         }
                     }
@@ -768,7 +769,7 @@ struct UsdtSendView: View {
                 SendSectionView(t("usdt__spending_debit"), dividerSpacing: 15, labelKerning: 1, labelLineHeight: 18) {
                     HStack(spacing: 4) {
                         Image("arrow-up-right").resizable().scaledToFit().frame(width: 16, height: 16).foregroundColor(.usdtAccent)
-                        MoneyText(sats: Int(quote.totalDebitSats), forceUnit: .bitcoin, size: .bodySSB, symbol: true,
+                        MoneyText(sats: Int(clamping: quote.totalDebitSats), forceUnit: .bitcoin, size: .bodySSB, symbol: true,
                                   fillsWidth: false, kerning: 0.4, lineHeight: 20)
                     }
                     .frame(minHeight: 20, alignment: .leading)
@@ -1226,9 +1227,12 @@ struct UsdtSendView: View {
             selectFundingSource(.usdt)
             return
         }
+        spendingRoute = nil
         let route: CrossChainRoutePair?
         do {
             route = try await SparkManager.shared.crossChainRoute(recipient: recipient, destination: destination)
+        } catch is CancellationError {
+            return
         } catch {
             Logger.warn("Could not load the Spending route for a USDT address: \(error)", context: "UsdtSendView")
             route = nil
@@ -1331,8 +1335,14 @@ struct UsdtSendView: View {
             requotedOnExpiry = true
             confirmedWarnings = []
             do {
-                self.spendingQuote = try await prepareSpendingQuote(maximum: spendingQuote.isMaximum)
+                let requoted = try await prepareSpendingQuote(maximum: spendingQuote.isMaximum)
+                self.spendingQuote = requoted
+                if requoted.isMaximum {
+                    amount = usdtFormatAmount(amount: requoted.usdtAmount)
+                }
                 error = t("usdt__error_quote_refreshed")
+            } catch is CancellationError {
+                self.spendingQuote = nil
             } catch {
                 self.spendingQuote = nil
                 self.error = SparkCrossChain.message(for: error)

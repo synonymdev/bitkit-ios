@@ -172,6 +172,29 @@ struct ActivityItemView: View {
         }
     }
 
+    /// Changes with the activity, so its USDT delivery is read again when it does.
+    private var crossChainReloadKey: String? {
+        guard case let .lightning(activity) = viewModel.activity, activity.txType == .sent, activity.invoice.hasPrefix("ethereum:") else {
+            return nil
+        }
+        return "\(activity.id)-\(activity.status)-\(activity.updatedAt ?? 0)"
+    }
+
+    /// Reads the USDT delivery of a Spending payment to a USDT address, and again while it is delivering, so the
+    /// delivered amount and transaction show once they land.
+    private func followCrossChain() async {
+        // TODO(bitkit-core cross_chain): read `activity.crossChain` once the bitkit-core pin has it.
+        guard crossChainReloadKey != nil else { return }
+        let paymentId = viewModel.activityId
+        while !Task.isCancelled {
+            if let record = await SparkManager.shared.crossChainRecord(paymentId: paymentId) {
+                crossChain = record
+            }
+            guard crossChain?.status == .pending else { return }
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+        }
+    }
+
     private func loadBoostTxDoesExist() async {
         guard case let .onchain(activity) = viewModel.activity else { return }
 
@@ -259,6 +282,9 @@ struct ActivityItemView: View {
                 }
             }
         }
+        .task(id: crossChainReloadKey) {
+            await followCrossChain()
+        }
         .task {
             // Check if this is a CPFP child transaction
             if case let .onchain(activity) = viewModel.activity {
@@ -271,10 +297,6 @@ struct ActivityItemView: View {
                !activity.boostTxIds.isEmpty
             {
                 await loadBoostTxDoesExist()
-            }
-            // TODO(bitkit-core cross_chain): read `activity.crossChain` once the bitkit-core pin has it.
-            if case let .lightning(activity) = viewModel.activity, activity.txType == .sent, activity.invoice.hasPrefix("ethereum:") {
-                crossChain = await SparkManager.shared.crossChainRecord(paymentId: activity.id)
             }
             // Load channel if this is a transfer
             if isTransfer, let channelId = transferChannelId {
