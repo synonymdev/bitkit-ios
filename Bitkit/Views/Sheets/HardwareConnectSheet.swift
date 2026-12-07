@@ -157,6 +157,7 @@ private struct HardwareConnectFlow: View {
                 .frame(maxWidth: 256, maxHeight: 256)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .padding(.bottom, 32)
+                .layoutPriority(-1)
 
             VStack(alignment: .leading, spacing: 0) {
                 DisplayText(t("hardware__intro_header"), accentColor: .blueAccent)
