@@ -92,7 +92,20 @@ struct WalletBackupRestoreGate {
 }
 
 class BackupService {
-    static let shared = BackupService()
+    static let shared = BackupService(putMerged: { key, seenVersion, merge, build in
+        try await VssBackupClient.shared.putMerged(key: key, seenVersion: seenVersion, merge: merge, build: build)
+    })
+
+    /// Writes a category over the stored copy it merged first, see `VssBackupClient.putMerged`.
+    typealias PutMerged = (String, Int64, (Data) async throws -> Void, () async throws -> Data) async throws -> Int64
+
+    /// The categories two devices on one wallet both write and merge: tags, notes and activities.
+    static let mergedCategories: Set<BackupCategory> = [.metadata, .activity]
+    private static let mergedVersionKeyPrefix = "backupMergedVersion."
+    /// How many times observing tries to merge the other device's stored copies before waiting for the next start.
+    private static let startupMergeAttempts = 4
+    /// The first wait before a failed startup merge is retried, in nanoseconds; each later wait doubles it.
+    private static let startupMergeRetryDelay: UInt64 = 10_000_000_000
 
     private enum MetadataBackupError: Error {
         case deferred
@@ -120,6 +133,7 @@ class BackupService {
     @MainActor weak var usdtWallet: UsdtWalletManager?
     private var backupJobs: [BackupCategory: Task<Void, Never>] = [:]
     private var runningBackupTasks: [BackupCategory: Task<BackupOutcome, Never>] = [:]
+    private var startupMergeTask: Task<Void, Never>?
     private let cancellables = BackupObservationSubscriptions()
     private var observationGeneration: UInt64 = 0
     private var observationRequestGeneration: UInt64 = 0
@@ -145,6 +159,7 @@ class BackupService {
     private let restoreExitBackup: (SparkExitBackupV1) async throws -> Void
     private let isSparkExitActive: () async -> Bool
     private let uploadBackup: (String, Data) async throws -> Void
+    private let putMerged: PutMerged?
     private let waitForBackupDelay: () async throws -> Void
     private let waitForTemporaryFailureDelay: (UInt64) async throws -> Void
     private let waitForForegroundRecoveryTimeout: () async throws -> Void
@@ -179,6 +194,7 @@ class BackupService {
         uploadBackup: @escaping (String, Data) async throws -> Void = { key, data in
             _ = try await VssBackupClient.shared.putObject(key: key, data: data)
         },
+        putMerged: PutMerged? = nil,
         waitForBackupDelay: @escaping () async throws -> Void = {
             try await Task.sleep(nanoseconds: 5_000_000_000)
         },
@@ -210,6 +226,7 @@ class BackupService {
         self.stagedSparkExitState = stagedSparkExitState
         self.restoreExitBackup = restoreExitBackup
         self.isSparkExitActive = isSparkExitActive
+        self.putMerged = putMerged
         self.fetchBackup = fetchBackup
         self.backupData = backupData
         self.usdtRecoveryBackup = usdtRecoveryBackup
@@ -353,6 +370,20 @@ class BackupService {
             if stateQueue.sync(execute: { sparkExitMark.claim(version: version) }) {
                 markBackupRequired(category: .sparkExit)
             }
+
+            // Registered in the step that checks the generation, so a stop either runs first or finds the merge to wait
+            // for. A new merge waits for one an earlier stop cancelled, so waiting for the latest waits for both.
+            let merge = try? await ServiceQueue.background(.backup) { () -> Task<Void, Never>? in
+                guard self.stateQueue.sync(execute: { self.observationGeneration == observation.generation }) else { return nil }
+                let previous = self.startupMergeTask
+                let task = Task {
+                    await previous?.value
+                    await self.mergeStoredCopiesWithRetry(generation: observation.generation)
+                }
+                self.startupMergeTask = task
+                return task
+            }
+            await merge?.value
         }
     }
 
@@ -377,6 +408,7 @@ class BackupService {
                 self.backupJobs.values.forEach { $0.cancel() }
                 self.backupJobs.removeAll()
                 self.runningBackupTasks.values.forEach { $0.cancel() }
+                self.startupMergeTask?.cancel()
                 self.periodicCheckTask?.cancel()
                 self.periodicCheckTask = nil
                 return (wasObserving: wasObserving, generation: generation)
@@ -384,6 +416,16 @@ class BackupService {
 
             let metadataTask = try? await ServiceQueue.background(.backup) { self.runningBackupTasks[.metadata] }
             _ = await metadataTask?.value
+            // A merge still writing would put the old wallet's rows back after a wipe, so the stop, superseded or not,
+            // waits for the startup merge and for an activity backup, which merges the stored copy before it writes.
+            let merges = try? await ServiceQueue.background(.backup) { () -> (Task<BackupOutcome, Never>?, Task<Void, Never>?) in
+                if self.stateQueue.sync(execute: { self.isWiping }) {
+                    self.startupMergeTask?.cancel()
+                }
+                return (self.runningBackupTasks[.activity], self.startupMergeTask)
+            }
+            _ = await merges?.0?.value
+            await merges?.1?.value
             await walletBackupWriter.waitUntilIdle()
             await usdtBackupWriter.waitUntilIdle()
             guard let stopped else { return }
@@ -494,15 +536,29 @@ class BackupService {
                 if category == .metadata {
                     try await prepareMetadataBackup()
                 }
-                let data = try await getBackupDataBytes(category: category)
-                if category == .metadata {
-                    try requireMetadataBackupReady()
+                let build = { [self] () async throws -> Data in
+                    let data = try await getBackupDataBytes(category: category)
+                    if category == .metadata {
+                        try requireMetadataBackupReady()
+                    }
+                    try Task.checkCancellation()
+                    if isScheduled, shouldSkipBackup(category: category) {
+                        throw CancellationError()
+                    }
+                    return data
                 }
-                try Task.checkCancellation()
-                if isScheduled, shouldSkipBackup(category: category) {
-                    throw CancellationError()
+                if let putMerged, Self.mergedCategories.contains(category) {
+                    let version = try await putMerged(category.rawValue, mergedVersion(category), { [self] in
+                        try Task.checkCancellation()
+                        if isScheduled, shouldSkipBackup(category: category) {
+                            throw CancellationError()
+                        }
+                        _ = try await mergeStored(category: category, data: $0)
+                    }, build)
+                    setMergedVersion(version, category: category)
+                } else {
+                    try await uploadBackup(category.rawValue, build())
                 }
-                try await uploadBackup(category.rawValue, data)
             }
             updateBackupStatus(category: category) { status in
                 let changed = self.backupVersions[category, default: 0] != versionAtStart
@@ -576,9 +632,11 @@ class BackupService {
 
     static func isTemporaryBackupFailure(_ error: Error) -> Bool {
         switch error {
+        case is VssMergeConflict, ConditionalWriteError.OutcomeUnknown:
+            true
         case MetadataBackupError.walletTemporarilyUnavailable,
              PaykitError.ConcurrentUpdate, PaykitError.SharedStateBusy, PaykitError.Transport,
-             VssError.ConnectionError, VssError.NetworkError, VssError.StoreError, VssError.PutError:
+             VssError.ConnectionError, VssError.NetworkError, VssError.StoreError, VssError.PutError, VssError.UnknownError:
             true
         default:
             false
@@ -1510,6 +1568,83 @@ class BackupService {
         }
     }
 
+    /// Merges the tags, notes and activities another device on the same wallet stored since this device last wrote or
+    /// merged them, and marks each category it changed for backup.
+    private func mergeStoredCopiesWithRetry(generation: UInt64) async {
+        for attempt in 0 ..< Self.startupMergeAttempts {
+            if attempt > 0 {
+                do {
+                    try await Task.sleep(nanoseconds: Self.startupMergeRetryDelay << UInt64(attempt - 1))
+                } catch {
+                    return
+                }
+            }
+            if await mergeStoredCopies(generation: generation) {
+                return
+            }
+        }
+    }
+
+    /// Returns false when a category failed to merge, so the caller can try again.
+    private func mergeStoredCopies(generation: UInt64) async -> Bool {
+        guard putMerged != nil else { return true }
+        let isCurrent = { [self] in !Task.isCancelled && stateQueue.sync { observationGeneration == generation } }
+        var merged = true
+        for category in [BackupCategory.metadata, .activity] {
+            guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
+            do {
+                guard let stored = try await VssBackupClient.shared.getObject(key: category.rawValue),
+                      stored.version != mergedVersion(category) || stored.version == VssBackupClient.legacyVersion
+                else { continue }
+                guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
+                if !VssBackupClient.shared.isSeen(key: category.rawValue, value: stored.value) {
+                    let changed = try await mergeStored(category: category, data: stored.value)
+                    guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
+                    if changed {
+                        markBackupRequired(category: category)
+                    }
+                }
+                setMergedVersion(stored.version, category: category)
+                VssBackupClient.shared.markSeen(key: category.rawValue, value: stored.value)
+                Logger.info("Merged stored '\(category.rawValue)' at version \(stored.version)", context: "BackupService")
+            } catch {
+                Logger.warn("Failed to merge stored '\(category.rawValue)': \(error)", context: "BackupService")
+                merged = false
+            }
+        }
+        return merged
+    }
+
+    /// Merges a stored copy of `category` into local state without replacing anything here. Returns whether anything
+    /// changed.
+    private func mergeStored(category: BackupCategory, data: Data) async throws -> Bool {
+        switch category {
+        case .metadata:
+            let migration = BackupFieldMigration.apply(data, fieldMigrations: [
+                "tagMetadata": migrateBackupPreActivityMetadataJson,
+            ])
+            let payload = try JSONDecoder().decode(MetadataBackupV1.self, from: migration.data)
+            return try await BackupMerge.mergeTagMetadata(payload.tagMetadata, activity: CoreService.shared.activity)
+        case .activity:
+            let migration = BackupFieldMigration.apply(data, fieldMigrations: [
+                "activities": migrateBackupActivitiesJson,
+                "activityTags": migrateBackupActivityTagsJson,
+            ])
+            let payload = try JSONDecoder().decode(ActivityBackupV1.self, from: AndroidBackupJson.normalized(migration.data))
+            return try await BackupMerge.mergeActivities(payload, activity: CoreService.shared.activity)
+        default:
+            return false
+        }
+    }
+
+    private func mergedVersion(_ category: BackupCategory) -> Int64 {
+        (defaults.object(forKey: Self.mergedVersionKeyPrefix + category.rawValue) as? NSNumber)?.int64Value ?? 0
+    }
+
+    private func setMergedVersion(_ version: Int64, category: BackupCategory) {
+        defaults.set(NSNumber(value: version), forKey: Self.mergedVersionKeyPrefix + category.rawValue)
+    }
+
     /// Restores the Spark exit data backup. Until that succeeds, or the backup is found absent (not just unreadable), the
     /// restore stays pending and the next backup attempt tries it again before uploading.
     func restoreSparkExit() async {
@@ -1607,14 +1742,15 @@ class BackupService {
         restoreAction: (Data) async throws -> Void
     ) async throws {
         do {
-            let dataBytes = if let retainedData {
-                retainedData
-            } else {
-                try await vssBackupClient.getObject(key: category.rawValue)?.value
-            }
+            let item = retainedData == nil ? try await vssBackupClient.getObject(key: category.rawValue) : nil
+            let dataBytes = retainedData ?? item?.value
 
             if let dataBytes {
                 try await restoreAction(dataBytes)
+                if let item, Self.mergedCategories.contains(category) {
+                    setMergedVersion(item.version, category: category)
+                    vssBackupClient.markSeen(key: category.rawValue, value: item.value)
+                }
                 Logger.info("Restore success for: '\(category.rawValue)'", context: "BackupService")
             } else {
                 Logger.warn("Restore null for: '\(category.rawValue)'", context: "BackupService")

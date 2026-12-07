@@ -468,6 +468,28 @@ class ActivityService {
         }
     }
 
+    /// Inserts the `activities` this database does not hold yet, reading and writing in one core-queue step, so a row a
+    /// payment sync stores meanwhile is never written over with an older copy.
+    func insertMissing(_ activities: [Activity]) async throws {
+        let inserted = try await ServiceQueue.background(.core) { () -> Bool in
+            let missing = try activities.filter { activity in
+                let (walletId, id) = switch activity {
+                case let .lightning(lightning): (lightning.walletId, lightning.id)
+                case let .onchain(onchain): (onchain.walletId, onchain.id)
+                }
+                return try getActivityById(walletId: walletId, activityId: id) == nil
+            }
+            guard !missing.isEmpty else { return false }
+            try upsertActivities(activities: missing)
+            return true
+        }
+        guard inserted else { return }
+        try await ServiceQueue.background(.core) {
+            await self.refreshBoostTxIdsCache()
+            self.activitiesChangedSubject.send()
+        }
+    }
+
     func upsertList(_ activities: [Activity]) async throws {
         try await ServiceQueue.background(.core) {
             try upsertActivities(activities: activities)
@@ -1405,6 +1427,31 @@ class ActivityService {
         }
     }
 
+    /// A stored note replaces only an empty message or the description hash LDK reports as a description-hash invoice's
+    /// message, so an invoice's own description is kept, and a stored note that is itself such a hash is no note.
+    static func takesStoredNote(_ note: String, over message: String) -> Bool {
+        !note.isEmpty && !isDescriptionHash(note) && (message.isEmpty || isDescriptionHash(message))
+    }
+
+    private static func isDescriptionHash(_ text: String) -> Bool {
+        text.count == 64 && text.allSatisfy { $0.isHexDigit && !$0.isUppercase }
+    }
+
+    /// Stores `note`, a payment note another device on the same wallet backed up, on the Lightning activity `id` as
+    /// `takesStoredNote` allows. The row is read and written in one core-queue step, so a payment sync never
+    /// has its status written over from an older read. Returns whether the note was stored.
+    func setStoredNoteIfEmpty(id: String, walletId: String, note: String) async throws -> Bool {
+        try await ServiceQueue.background(.core) {
+            guard case var .lightning(current) = try getActivityById(walletId: walletId, activityId: id),
+                  Self.takesStoredNote(note, over: current.message)
+            else { return false }
+            current.message = note
+            try updateActivity(activityId: id, activity: .lightning(current))
+            self.activitiesChangedSubject.send()
+            return true
+        }
+    }
+
     func upsert(_ activity: Activity) async throws {
         try await ServiceQueue.background(.core) {
             try upsertActivity(activity: activity)
@@ -1873,6 +1920,47 @@ class ActivityService {
     func getAllPreActivityMetadata() async throws -> [BitkitCore.PreActivityMetadata] {
         try await ServiceQueue.background(.core) {
             try BitkitCore.getAllPreActivityMetadata()
+        }
+    }
+
+    /// Reads every pre-activity metadata row, writes the rows `merge` builds from them, and returns whether it wrote any,
+    /// all in one core-queue step, so a tag added here meanwhile is never written over from an older read.
+    func mergePreActivityMetadata(
+        _ merge: @escaping (
+            [BitkitCore.PreActivityMetadata],
+            (BitkitCore.PreActivityMetadata) -> Bool
+        ) -> [BitkitCore.PreActivityMetadata]
+    ) async throws -> Bool {
+        try await ServiceQueue.background(.core) {
+            var receivedAddresses: Set<String>?
+            // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
+            let isUsed = { (row: BitkitCore.PreActivityMetadata) -> Bool in
+                guard row.walletId == WalletScope.default else { return false }
+                let ids = [row.paymentId, row.paymentHash].compactMap { $0 }
+                if ids.contains(where: { (try? getActivityById(walletId: row.walletId, activityId: $0)) != nil }) {
+                    return true
+                }
+                if let txId = row.txId, (try? BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId)) != nil {
+                    return true
+                }
+                guard row.isReceive, let address = row.address, !address.isEmpty else { return false }
+                if receivedAddresses == nil {
+                    let received = (try? getActivities(
+                        walletId: nil, filter: .onchain, txType: .received, tags: nil, search: nil,
+                        minDate: nil, maxDate: nil, limit: nil, sortDirection: nil
+                    )) ?? []
+                    receivedAddresses = Set(received.compactMap { activity -> String? in
+                        guard case let .onchain(onchain) = activity else { return nil }
+                        return "\(onchain.walletId):\(onchain.address)"
+                    })
+                }
+                return receivedAddresses?.contains("\(row.walletId):\(address)") ?? false
+            }
+            let changed = try merge(BitkitCore.getAllPreActivityMetadata(), isUsed)
+            guard !changed.isEmpty else { return false }
+            try BitkitCore.upsertPreActivityMetadata(preActivityMetadata: changed)
+            self.metadataChangedSubject.send()
+            return true
         }
     }
 
