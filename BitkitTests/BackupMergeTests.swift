@@ -54,7 +54,7 @@ final class BackupMergeTests: XCTestCase {
         XCTAssertEqual(merged, [second])
     }
 
-    func testTagMetadataDoesNotAddBackARowThisDeviceAlreadyMovedOntoItsActivity() throws {
+    func testTagMetadataDoesNotAddBackARowThisDeviceAlreadyMovedOntoItsActivity() {
         let used = metadata(paymentId: "bcrt1qpaid", tags: ["rent"], address: "bcrt1qpaid")
 
         let merged = BackupMerge.mergedTagMetadata(stored: [used], local: [], applyToActivity: { $0 == used })
@@ -62,7 +62,7 @@ final class BackupMergeTests: XCTestCase {
         XCTAssertTrue(merged.isEmpty)
     }
 
-    func testTagMetadataPutsARowWhosePaymentArrivedOntoItEvenWhenALocalRowHoldsItsAddress() throws {
+    func testTagMetadataPutsARowWhosePaymentArrivedOntoItEvenWhenALocalRowHoldsItsAddress() {
         let paid = metadata(paymentId: "their-invoice", tags: ["rent"], address: "bcrt1qsame")
 
         let merged = BackupMerge.mergedTagMetadata(
