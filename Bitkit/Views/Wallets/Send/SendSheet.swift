@@ -110,6 +110,9 @@ final class SendPresentationState {
     var pendingEmbeddedRetryRoute: SendRoute?
     var routingCacheResetAttempted = false
     var syncTimedOut = false
+    /// The channel wait timed out for the current target, so a later validation (the first on-chain sync) falls back
+    /// without waiting for the channel again.
+    var channelWaitExpired = false
     var isResumingAcceptedOrdinarySend = false
     var pinCheckContinuations: [CheckedContinuation<Bool, Never>] = []
     var setupTask: Task<Void, Never>?
@@ -209,6 +212,7 @@ final class SendPresentationState {
         isAmountReviewRequired = false
         hasValidatedAfterSync = false
         syncTimedOut = false
+        channelWaitExpired = false
         return true
     }
 }
@@ -620,12 +624,15 @@ struct SendSheet: View {
     private struct SyncTimeoutPhase: Equatable {
         let isActive: Bool
         let isNodeRunning: Bool
+        /// A new target restarts the window
+        let sendGeneration: UUID
     }
 
     private var syncTimeoutPhase: SyncTimeoutPhase {
         SyncTimeoutPhase(
             isActive: shouldShowSyncOverlay && network.isConnected,
-            isNodeRunning: wallet.nodeLifecycleState == .running
+            isNodeRunning: wallet.nodeLifecycleState == .running,
+            sendGeneration: app.sendStateGeneration
         )
     }
 
@@ -685,6 +692,9 @@ struct SendSheet: View {
             // External links can decode while this sheet is still open; only adopt our own scans.
             if isCurrentPresentation, let ownerID = app.sendStateOwnerID, ownerID == config.presentationID {
                 flow.ownedSendStateGeneration = app.sendStateGeneration
+                // A new target gets its own deferred validation and channel timeout, not the previous target's
+                flow.hasValidatedAfterSync = false
+                flow.channelWaitExpired = false
             }
         }
         .task(id: config.preparation?.resolvedRoute) {
@@ -712,7 +722,8 @@ struct SendSheet: View {
             // Spark can pay before the node runs, so a send may already be paying or settled when it starts
             guard !hasSubmittedPayment else { return }
 
-            if state == .running, !flow.hasValidatedAfterSync {
+            // A target the payer went Back from is no longer being reviewed, so it can neither open nor close anything.
+            if state == .running, !flow.hasValidatedAfterSync, !Self.isRecipientStep(flow.navigationPath.last ?? currentRoot) {
                 validatePaymentAfterSync()
             }
         }
@@ -722,7 +733,7 @@ struct SendSheet: View {
             guard hasSynced, !isPreparingRequest, app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running,
                   !flow.hasValidatedAfterSync, !hasSubmittedPayment,
                   !Self.isRecipientStep(flow.navigationPath.last ?? currentRoot) else { return }
-            validatePaymentAfterSync()
+            validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
         }
         .onChange(of: wallet.hasUsableChannels) { _, hasUsable in
             guard !isPreparingRequest else { return }
@@ -876,6 +887,7 @@ struct SendSheet: View {
         // This runs after the overlay's first change, so a QuickPay opened while the node syncs is caught here
         flow.quickPayAwaitsValidation = (flow.navigationPath.last ?? currentRoot) == .quickpay && shouldShowSyncOverlay
         flow.syncTimedOut = false
+        flow.channelWaitExpired = false
         if currentRoot == .options {
             app.resetSendState(ownerID: config.presentationID)
         }
@@ -941,6 +953,7 @@ struct SendSheet: View {
             && app.scannedOnchainInvoice != nil
 
         if canFallBackToOnchain {
+            flow.channelWaitExpired = true
             validatePaymentAfterSync(ignoreChannelWait: true)
         } else {
             flow.syncTimedOut = true
