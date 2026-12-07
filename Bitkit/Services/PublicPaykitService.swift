@@ -722,7 +722,9 @@ enum PublicPaykitService {
         if refreshIfNeeded, includeOnchain || includeLightning && !wallet.canReceiveWithSpark {
             let isNodeReady = await wallet.waitForNodeToRun()
             let lifecycleState = wallet.nodeLifecycleState
-            guard isNodeReady || lifecycleState == .running else {
+            // Spark may have connected during the wait
+            let isSparkEnough = !includeOnchain && wallet.canReceiveWithSpark
+            guard isNodeReady || lifecycleState == .running || isSparkEnough else {
                 throw PublicPaykitError.walletNotReady
             }
         }

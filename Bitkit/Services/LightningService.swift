@@ -185,7 +185,16 @@ class LightningService: NodeLifecycleService {
     /// Releases `node` after its native stop failed, once its event loop ended.
     private func releaseAfterFailedStop(of node: Node) async {
         await endEventLoop(of: node)
+        await clearStatus(of: node)
         releaseAndUnlock(node)
+    }
+
+    /// A stopped node's last status would still read as running until a next node refreshes it.
+    @MainActor
+    private func clearStatus(of node: Node) {
+        if isConfigured(node) {
+            cachedStatus = nil
+        }
     }
 
     private let restartLock = NSLock()
@@ -750,10 +759,9 @@ class LightningService: NodeLifecycleService {
         await MainActor.run {
             if isConfigured(node) {
                 channelCache.removeAll()
-                // A stopped node's last status would still read as running until a next node refreshes it.
-                cachedStatus = nil
             }
         }
+        await clearStatus(of: node)
         releaseAndUnlock(node)
 
         Logger.info("Node stopped")

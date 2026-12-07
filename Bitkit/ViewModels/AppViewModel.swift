@@ -1439,10 +1439,11 @@ extension AppViewModel {
         lnurlPayData = data
     }
 
-    /// Whether the channel-free rail takes an LNURL withdrawal without the node: it receives any whole-sat amount, so
-    /// only a fixed amount with a part of a sat waits for the node's channels.
+    /// Whether the channel-free rail takes an LNURL withdrawal without the node: it receives any whole-sat amount of at
+    /// least a sat, so a withdrawal under a sat, or a fixed amount with a part of a sat, waits for the node's channels.
     static func isWithdrawReceivedOnRail(_ data: LnurlWithdrawData, isRailReady: Bool) -> Bool {
-        isRailReady && (!data.isFixedAmount || data.maxWithdrawable % Env.msatsPerSat == 0)
+        isRailReady && data.maxWithdrawable >= Env.msatsPerSat
+            && (!data.isFixedAmount || data.maxWithdrawable % Env.msatsPerSat == 0)
     }
 
     private func handleLnurlWithdraw(_ data: LnurlWithdrawData) {

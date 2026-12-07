@@ -1363,6 +1363,8 @@ extension ChannelFreeRailTests {
         XCTAssertTrue(AppViewModel.isWithdrawReceivedOnRail(withdraw(min: 222_000, max: 222_000), isRailReady: true))
         XCTAssertFalse(AppViewModel.isWithdrawReceivedOnRail(withdraw(min: 222_538, max: 222_538), isRailReady: true))
         XCTAssertFalse(AppViewModel.isWithdrawReceivedOnRail(variable, isRailReady: false))
+        XCTAssertFalse(AppViewModel.isWithdrawReceivedOnRail(withdraw(min: 0, max: 500), isRailReady: true))
+        XCTAssertFalse(AppViewModel.isWithdrawReceivedOnRail(withdraw(min: 0, max: 0), isRailReady: true))
     }
 
     func testAnAmountUnderASatIsNeverInvoicedAsAmountless() {

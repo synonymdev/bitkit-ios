@@ -604,6 +604,18 @@ class WalletViewModel: ObservableObject {
         return invoice.lowercased()
     }
 
+    /// Waits while the node starts, until it runs or Spark can make an invoice without it.
+    func waitForNodeOrSpark(timeoutSeconds: Double = 10.0) async -> Bool {
+        let startTime = Date()
+        while nodeLifecycleState == .starting, !canReceiveWithSpark {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if Task.isCancelled || Date().timeIntervalSince(startTime) > timeoutSeconds {
+                break
+            }
+        }
+        return nodeLifecycleState == .running || canReceiveWithSpark
+    }
+
     @discardableResult
     func waitForNodeToRun(timeoutSeconds: Double = 10.0) async -> Bool {
         guard nodeLifecycleState != .running else { return true }
