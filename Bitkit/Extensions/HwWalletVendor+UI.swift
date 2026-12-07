@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 /// How each vendor's devices are shown and named across the hardware wallet screens.
 extension HwWalletVendor {
@@ -23,6 +23,14 @@ extension HwWalletVendor {
         switch self {
         case .trezor: "trezor-angled"
         case .blockstream: "jade-card"
+        }
+    }
+
+    /// Tilt of the device on the Found step, as each vendor's Found frame draws it (the Jade lies at -45°).
+    var foundImageRotation: Angle {
+        switch self {
+        case .trezor: .zero
+        case .blockstream: .degrees(-45)
         }
     }
 
