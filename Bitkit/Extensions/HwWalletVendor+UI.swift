@@ -26,8 +26,8 @@ extension HwWalletVendor {
         }
     }
 
-    /// Tilt of the device on the Found step, as each vendor's Found frame draws it (the Jade lies at -45°).
-    var foundImageRotation: Angle {
+    /// Tilt of the device illustration; Figma's Jade illustration lies at -45° on every screen.
+    var imageRotation: Angle {
         switch self {
         case .trezor: .zero
         case .blockstream: .degrees(-45)

@@ -205,11 +205,10 @@ private struct DeviceIllustrationPlacement {
             offset = CGSize(width: 9, height: 13)
             trailingOverhang = 105
         case .blockstream:
-            // The Jade asset already stands upright at a three-quarter angle, so it needs only a slight
-            // lean. The smaller overhang keeps its screen and wordmark on screen above the activity list.
-            rotation = .degrees(-5)
-            offset = CGSize(width: 0, height: 5)
-            trailingOverhang = 70
+            // Figma's Jade illustration lies at -45°, in the same 256pt box the frame places at x 236.
+            rotation = vendor.imageRotation
+            offset = .zero
+            trailingOverhang = 117
         }
     }
 }
