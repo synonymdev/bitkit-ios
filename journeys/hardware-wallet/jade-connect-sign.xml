@@ -30,6 +30,9 @@
       Tap "Finish" (testTag "HardwareWalletPairedFinish") and verify the home screen shows the Jade tile (testTag "ActivityHardware") with a green connection indicator
     </action>
     <action>
+      Tap the Jade tile and verify by screenshot that the Jade wallet screen shows the Jade artwork upright as a plain black device with a blank screen, then go back to the home screen
+    </action>
+    <action>
       Tap Receive (testTag "Receive"), select the "Jade" tab (testTag "Tab-jade"), tap "Show Details" if the address is hidden behind it, then tap "Verify on Device" (testTag "HardwareVerifyAddress") and verify no error appears and the shown address starts with "bcrt1"
     </action>
     <action>
@@ -39,7 +42,7 @@
       Enter an amount below the Jade's available balance, tap Continue (testTag "ContinueAmount"), tap Show details (testTag "SendConfirmToggleDetails"), verify the FROM field (testTag "SendConfirmAssetButton") shows the Jade, and swipe to confirm
     </action>
     <action>
-      Verify the hardware sign screen shows the amount (testTag "HardwareSendSignAmount"), the destination address under "To address (confirm on device)" and a "Sign With Jade" button (testTag "HardwareSendOpenTrezorConnect"), then tap it
+      Verify the hardware sign screen shows the amount (testTag "HardwareSendSignAmount"), the destination address under "To address (confirm on device)" and a "Sign With Jade" button (testTag "HardwareSendOpenTrezorConnect"), and verify by screenshot that the Jade artwork above the button is upright, a plain black device with a blank screen, then tap the button
     </action>
     <action>
       Verify the payment broadcasts and the success screen (testTag "SendSuccess") appears within 30 seconds, then close it and verify the payment appears once in recent activity with the blue hardware-wallet icon
