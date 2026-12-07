@@ -98,8 +98,8 @@ struct HardwareWalletScreen: View {
     }
 
     /// The vendor's shared device, transformed to match the Figma "Wallet Overview" visual:
-    /// cover-filled into a square, turned per vendor (the Trezor leans slightly, the Jade lies at
-    /// -45° as in Figma), and clipped to a 256pt box that bleeds off the screen's trailing edge.
+    /// cover-filled into a square, turned per vendor (the angled Trezor render as is, the Jade at
+    /// -45°, both as in Figma), and clipped to a 256pt box that bleeds off the screen's trailing edge.
     /// Reuses the generic device asset (no screen-specific crop is baked in), so the same image can
     /// be adapted elsewhere with SwiftUI.
     private func deviceIllustration(for vendor: HwWalletVendor) -> some View {
