@@ -318,6 +318,12 @@ struct SendAmountView: View {
                 selectFundingSource(firstSource)
             }
 
+            if let draftGeneration = wallet.sendAmountDraftGeneration, draftGeneration != app.sendStateGeneration {
+                // A draft another send saved is not this send's amount
+                wallet.sendAmountDraftGeneration = nil
+                wallet.sendAmountSats = nil
+            }
+
             if app.contactPaymentContext?.incomingPaymentRequest == nil {
                 if Self.keepsDraft(draftGeneration: wallet.sendAmountDraftGeneration, sendGeneration: app.sendStateGeneration) {
                     // A draft saved by a funding switch outlives the view, a cleared one too; a scanned amount was only
