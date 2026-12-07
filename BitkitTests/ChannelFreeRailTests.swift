@@ -2488,8 +2488,22 @@ extension ChannelFreeRailTests {
 
     func testAFundingSwitchKeepsTheTypedBitcoinAmount() {
         XCTAssertEqual(SendAmountView.draftToKeep(amountSats: 12345, usesUsdt: false), 12345)
-        XCTAssertNil(SendAmountView.draftToKeep(amountSats: 0, usesUsdt: false))
+        XCTAssertEqual(SendAmountView.draftToKeep(amountSats: 0, usesUsdt: false), 0)
         XCTAssertNil(SendAmountView.draftToKeep(amountSats: 12345, usesUsdt: true))
+    }
+
+    func testASavedDraftBelongsToTheSendThatSavedIt() {
+        let send = UUID()
+        XCTAssertTrue(SendAmountView.keepsDraft(draftGeneration: send, sendGeneration: send))
+        XCTAssertFalse(SendAmountView.keepsDraft(draftGeneration: send, sendGeneration: UUID()))
+        XCTAssertFalse(SendAmountView.keepsDraft(draftGeneration: nil, sendGeneration: send))
+    }
+
+    func testResettingTheSendDropsItsSavedDraft() {
+        let wallet = WalletViewModel()
+        wallet.sendAmountDraftGeneration = UUID()
+        wallet.resetSendState(speed: .normal)
+        XCTAssertNil(wallet.sendAmountDraftGeneration)
     }
 
     func testARetryRunsTheNodeStartValidationItSkipped() {

@@ -319,9 +319,12 @@ struct SendAmountView: View {
             }
 
             if app.contactPaymentContext?.incomingPaymentRequest == nil {
-                if let draft = wallet.sendAmountSats, draft > 0, wallet.keepsSendAmountDraft {
-                    // A draft saved by a funding switch outlives the view; the scanned amount was only its prefill
-                    amountViewModel.updateFromSats(draft, currency: currency)
+                if Self.keepsDraft(draftGeneration: wallet.sendAmountDraftGeneration, sendGeneration: app.sendStateGeneration) {
+                    // A draft saved by a funding switch outlives the view, a cleared one too; a scanned amount was only
+                    // its prefill
+                    if let draft = wallet.sendAmountSats, draft > 0 {
+                        amountViewModel.updateFromSats(draft, currency: currency)
+                    }
                 } else if let invoice = app.scannedOnchainInvoice, invoice.amountSatoshis > 0 {
                     // Set the amount to the scanned onchain invoice amount if it exists
                     amountViewModel.updateFromSats(invoice.amountSatoshis, currency: currency)
@@ -773,8 +776,8 @@ struct SendAmountView: View {
         }
         // Switching to Savings before the node runs swaps Amount for the sync screen, which drops this view's draft
         if let draft = Self.draftToKeep(amountSats: amountSats, usesUsdt: app.paykitUsesUsdt) {
-            wallet.sendAmountSats = draft
-            wallet.keepsSendAmountDraft = true
+            wallet.sendAmountSats = draft > 0 ? draft : nil
+            wallet.sendAmountDraftGeneration = app.sendStateGeneration
         }
         Self.selectWallet(of: source, app: app)
         updateFixedLightningAmount()
@@ -782,7 +785,13 @@ struct SendAmountView: View {
 
     /// The typed bitcoin amount to keep across a funding-source switch, which can replace this view before Continue.
     static func draftToKeep(amountSats: UInt64, usesUsdt: Bool) -> UInt64? {
-        usesUsdt || amountSats == 0 ? nil : amountSats
+        usesUsdt ? nil : amountSats
+    }
+
+    /// Whether Amount restores the draft a funding switch saved: only within the send that saved it, so another
+    /// recipient scanned after Back gets its own amount.
+    static func keepsDraft(draftGeneration: UUID?, sendGeneration: UUID) -> Bool {
+        draftGeneration == sendGeneration
     }
 
     /// Points the send at the wallet `source` pays from. A hardware wallet skips the router on Continue, so a Spark leg
