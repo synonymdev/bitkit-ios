@@ -78,6 +78,7 @@
 "hardware__passphrase_header" = "Introduzca la <accent>frase de acceso</accent>";
 "hardware__passphrase_text" = "Si tiene fondos protegidos por una frase de acceso, introdúzcala abajo para añadir también esos fondos al saldo de su billetera.";
 "hardware__passphrase_paired_header" = "Frase de acceso: <accent>fondos encontrados</accent>";
+"hardware__passphrase_paired_header_empty" = "Frase de acceso: <accent>billetera vinculada</accent>";
 "hardware__passphrase_paired_text" = "Bitkit encontró fondos protegidos por una frase de acceso y los añadió al saldo de su billetera.";
 "hardware__passphrase_paired_text_empty" = "Aún no se encontraron fondos protegidos por esta frase de acceso. Los fondos que reciba en ella aparecerán en el saldo de su billetera.";
 "hardware__passphrase_sign_text" = "Introduzca la frase de acceso de esta billetera para que su dispositivo de hardware pueda firmar la transacción.";

@@ -77,6 +77,7 @@
 "hardware__passphrase_header" = "<accent>Passphrase</accent> eingeben";
 "hardware__passphrase_text" = "Wenn du durch eine Passphrase geschütztes Guthaben hast, gib sie unten ein, um auch dieses Guthaben zu deinem Wallet-Kontostand hinzuzufügen.";
 "hardware__passphrase_paired_header" = "Passphrase-<accent>Guthaben gefunden</accent>";
+"hardware__passphrase_paired_header_empty" = "Passphrase-<accent>Wallet gekoppelt</accent>";
 "hardware__passphrase_paired_text" = "Bitkit hat Guthaben hinter einer Passphrase gefunden und zu deinem Wallet-Kontostand hinzugefügt.";
 "hardware__passphrase_paired_text_empty" = "Hinter dieser Passphrase wurde noch kein Guthaben gefunden. Guthaben, das du darauf empfängst, erscheint in deinem Wallet-Kontostand.";
 "hardware__passphrase_sign_text" = "Gib die Passphrase dieses Wallets ein, damit dein Hardware-Gerät die Transaktion signieren kann.";

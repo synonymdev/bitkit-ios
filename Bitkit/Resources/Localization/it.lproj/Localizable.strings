@@ -76,6 +76,7 @@
 "hardware__passphrase_header" = "Inserisci la <accent>passphrase</accent>";
 "hardware__passphrase_text" = "Se hai fondi protetti da una passphrase, inseriscila qui sotto per aggiungere anche questi fondi al saldo del tuo wallet.";
 "hardware__passphrase_paired_header" = "Passphrase: <accent>fondi trovati</accent>";
+"hardware__passphrase_paired_header_empty" = "Passphrase: <accent>wallet associato</accent>";
 "hardware__passphrase_paired_text" = "Bitkit ha trovato fondi protetti da passphrase e li ha aggiunti al saldo del tuo wallet.";
 "hardware__passphrase_paired_text_empty" = "Nessun fondo trovato per ora con questa passphrase. I fondi che ricevi appariranno nel saldo del tuo wallet.";
 "hardware__passphrase_sign_text" = "Inserisci la passphrase di questo wallet affinché il tuo dispositivo hardware possa firmare la transazione.";

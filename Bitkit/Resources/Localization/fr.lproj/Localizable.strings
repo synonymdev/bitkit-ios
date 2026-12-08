@@ -78,6 +78,7 @@
 "hardware__passphrase_header" = "Saisissez la <accent>phrase secrète</accent>";
 "hardware__passphrase_text" = "Si vous avez des fonds protégés par une phrase secrète, saisissez-la ci-dessous pour ajouter également ces fonds au solde de votre portefeuille.";
 "hardware__passphrase_paired_header" = "Phrase secrète : <accent>fonds trouvés</accent>";
+"hardware__passphrase_paired_header_empty" = "Phrase secrète : <accent>portefeuille associé</accent>";
 "hardware__passphrase_paired_text" = "Bitkit a trouvé des fonds protégés par une phrase secrète et les a ajoutés au solde de votre portefeuille.";
 "hardware__passphrase_paired_text_empty" = "Aucun fonds n'a encore été trouvé derrière cette phrase secrète. Les fonds que vous y recevez s'afficheront dans le solde de votre portefeuille.";
 "hardware__passphrase_sign_text" = "Saisissez la phrase secrète de ce portefeuille pour que votre appareil matériel puisse signer la transaction.";

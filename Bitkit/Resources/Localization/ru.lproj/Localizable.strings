@@ -76,6 +76,7 @@
 "hardware__passphrase_header" = "Введите <accent>кодовую фразу</accent>";
 "hardware__passphrase_text" = "Если у вас есть средства, защищённые кодовой фразой, введите её ниже, чтобы также добавить эти средства к балансу кошелька.";
 "hardware__passphrase_paired_header" = "Кодовая фраза: <accent>средства найдены</accent>";
+"hardware__passphrase_paired_header_empty" = "Кодовая фраза: <accent>кошелёк сопряжён</accent>";
 "hardware__passphrase_paired_text" = "Bitkit нашёл средства, защищённые кодовой фразой, и добавил их к балансу вашего кошелька.";
 "hardware__passphrase_paired_text_empty" = "Средства, защищённые этой кодовой фразой, пока не найдены. Полученные средства появятся в балансе вашего кошелька.";
 "hardware__passphrase_sign_text" = "Введите кодовую фразу этого кошелька, чтобы аппаратное устройство могло подписать транзакцию.";

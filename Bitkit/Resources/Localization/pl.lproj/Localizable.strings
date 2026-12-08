@@ -77,6 +77,7 @@
 "hardware__passphrase_header" = "Wprowadź <accent>hasło</accent>";
 "hardware__passphrase_text" = "Jeśli masz środki chronione hasłem, wprowadź je poniżej, aby również dodać te środki do salda portfela.";
 "hardware__passphrase_paired_header" = "Hasło: <accent>znaleziono środki</accent>";
+"hardware__passphrase_paired_header_empty" = "Hasło: <accent>portfel sparowany</accent>";
 "hardware__passphrase_paired_text" = "Bitkit znalazł środki chronione hasłem i dodał je do salda Twojego portfela.";
 "hardware__passphrase_paired_text_empty" = "Nie znaleziono jeszcze środków chronionych tym hasłem. Środki, które otrzymasz, pojawią się w saldzie Twojego portfela.";
 "hardware__passphrase_sign_text" = "Wprowadź hasło tego portfela, aby urządzenie sprzętowe mogło podpisać transakcję.";

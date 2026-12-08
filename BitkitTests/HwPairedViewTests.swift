@@ -13,12 +13,19 @@ final class HwPairedViewTests: XCTestCase {
         XCTAssertEqual(HwPairedView.textKey(isPassphraseWallet: true, balanceSats: 0), "hardware__passphrase_paired_text_empty")
     }
 
+    func testPassphraseHeadingClaimsFundsOnlyWithABalance() {
+        XCTAssertEqual(HwPairedView.passphraseHeaderKey(balanceSats: 1), "hardware__passphrase_paired_header")
+        XCTAssertEqual(HwPairedView.passphraseHeaderKey(balanceSats: 0), "hardware__passphrase_paired_header_empty")
+    }
+
     func testEveryPairedKeyIsTranslated() {
         for key in [
             "hardware__paired_text",
             "hardware__paired_text_empty",
             "hardware__passphrase_paired_text",
             "hardware__passphrase_paired_text_empty",
+            "hardware__passphrase_paired_header",
+            "hardware__passphrase_paired_header_empty",
         ] {
             XCTAssertNotEqual(t(key), key, key)
         }

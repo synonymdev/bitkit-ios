@@ -18,7 +18,12 @@ struct HwPairedView: View {
     private let coinsWidthRatio: CGFloat = 256.0 / 375.0
 
     private var header: String {
-        isPassphraseWallet ? t("hardware__passphrase_paired_header") : vendor.pairedHeader
+        isPassphraseWallet ? t(Self.passphraseHeaderKey(balanceSats: balanceSats)) : vendor.pairedHeader
+    }
+
+    /// "Funds found" only when there are funds: an empty passphrase wallet is just paired.
+    static func passphraseHeaderKey(balanceSats: UInt64) -> String {
+        balanceSats == 0 ? "hardware__passphrase_paired_header_empty" : "hardware__passphrase_paired_header"
     }
 
     private var text: String {

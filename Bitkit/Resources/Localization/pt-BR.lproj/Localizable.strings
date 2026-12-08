@@ -77,6 +77,7 @@
 "hardware__passphrase_header" = "Digite a <accent>frase secreta</accent>";
 "hardware__passphrase_text" = "Se você tem fundos protegidos por uma frase secreta, digite-a abaixo para adicionar esses fundos ao saldo da sua carteira também.";
 "hardware__passphrase_paired_header" = "Fundos da frase secreta <accent>encontrados</accent>";
+"hardware__passphrase_paired_header_empty" = "Carteira da frase secreta <accent>pareada</accent>";
 "hardware__passphrase_paired_text" = "A Bitkit encontrou fundos protegidos por uma frase secreta e os adicionou ao saldo da sua carteira.";
 "hardware__passphrase_paired_text_empty" = "Nenhum fundo foi encontrado com esta frase secreta ainda. Os fundos que você receber aparecerão no saldo da sua carteira.";
 "hardware__passphrase_sign_text" = "Digite a frase secreta desta carteira para que seu dispositivo de hardware possa assinar a transação.";

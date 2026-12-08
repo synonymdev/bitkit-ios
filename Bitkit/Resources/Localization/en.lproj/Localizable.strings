@@ -78,6 +78,7 @@
 "hardware__passphrase_header" = "Enter <accent>passphrase</accent>";
 "hardware__passphrase_text" = "If you have funds protected by a passphrase, enter it below to add these funds to your wallet balance as well.";
 "hardware__passphrase_paired_header" = "Passphrase <accent>funds found</accent>";
+"hardware__passphrase_paired_header_empty" = "Passphrase <accent>wallet paired</accent>";
 "hardware__passphrase_paired_text" = "Bitkit found funds behind a passphrase, and added these to your wallet balance.";
 "hardware__passphrase_paired_text_empty" = "No funds were found behind this passphrase yet. Funds you receive on it will show in your wallet balance.";
 "hardware__passphrase_sign_text" = "Enter the passphrase of this wallet so your hardware device can sign the transaction.";

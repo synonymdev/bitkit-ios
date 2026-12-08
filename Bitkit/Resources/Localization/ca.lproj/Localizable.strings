@@ -77,6 +77,7 @@
 "hardware__passphrase_header" = "Introdueix la <accent>frase de pas</accent>";
 "hardware__passphrase_text" = "Si tens fons protegits amb una frase de pas, introdueix-la a continuació per afegir també aquests fons al saldo de la teva cartera.";
 "hardware__passphrase_paired_header" = "Fons amb frase de pas <accent>trobats</accent>";
+"hardware__passphrase_paired_header_empty" = "Cartera amb frase de pas <accent>vinculada</accent>";
 "hardware__passphrase_paired_text" = "Bitkit ha trobat fons protegits amb una frase de pas i els ha afegit al saldo de la teva cartera.";
 "hardware__passphrase_paired_text_empty" = "Encara no s'han trobat fons protegits amb aquesta frase de pas. Els fons que hi rebis es mostraran al saldo de la teva cartera.";
 "hardware__passphrase_sign_text" = "Introdueix la frase de pas d'aquesta cartera perquè el teu dispositiu de maquinari pugui signar la transacció.";

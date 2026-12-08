@@ -129,6 +129,7 @@
 "hardware__passphrase_header" = "Introduza a <accent>frase de acesso</accent>";
 "hardware__passphrase_text" = "Se tiver fundos protegidos por uma frase de acesso, introduza-a abaixo para adicionar também esses fundos ao saldo da sua carteira.";
 "hardware__passphrase_paired_header" = "Frase de acesso: <accent>fundos encontrados</accent>";
+"hardware__passphrase_paired_header_empty" = "Frase de acesso: <accent>carteira emparelhada</accent>";
 "hardware__passphrase_paired_text" = "A Bitkit encontrou fundos protegidos por uma frase de acesso e adicionou-os ao saldo da sua carteira.";
 "hardware__passphrase_paired_text_empty" = "Ainda não foram encontrados fundos protegidos por esta frase de acesso. Os fundos que receber aparecerão no saldo da sua carteira.";
 "hardware__passphrase_sign_text" = "Introduza a frase de acesso desta carteira para que o dispositivo de hardware possa assinar a transação.";
