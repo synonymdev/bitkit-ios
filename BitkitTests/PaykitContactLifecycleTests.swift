@@ -56,18 +56,21 @@ final class PaykitContactLifecycleTests: XCTestCase {
                 peer.state = peerState
                 return peer
             }
-            sdk.linkResult = .linked
-            sdk.failRecovery = true
             let service = PaykitSdkService(sdkFactory: { sdk })
-            do {
-                _ = try await service.removeContact(publicKey: sdk.publicKey, hasQueuedPrivateList: true)
-                XCTFail("A queued list must be withdrawn before blocking a peer that is still linking")
-            } catch PubkyServiceError.withdrawalFailed {}
-            XCTAssertNotNil(sdk.record)
-            XCTAssertEqual(sdk.events, ["link", "clear"], "A peer that cannot link gives no acknowledgement")
-            XCTAssertEqual(sdk.peers[0].state, peerState)
+            for (linkResult, failsLink) in [(LinkedPeerState.linked, true), (.linking, false)] {
+                sdk.linkResult = linkResult
+                sdk.failRecovery = failsLink
+                do {
+                    _ = try await service.removeContact(publicKey: sdk.publicKey, hasQueuedPrivateList: true)
+                    XCTFail("A queued list must be withdrawn before blocking a peer that is still linking")
+                } catch PubkyServiceError.withdrawalFailed {}
+                XCTAssertNotNil(sdk.record)
+                XCTAssertEqual(sdk.events, ["link"], "A peer that does not link keeps its list: no empty one is queued")
+                sdk.events = []
+                sdk.peers[0].state = peerState
+            }
 
-            sdk.events = []
+            sdk.linkResult = .linked
             sdk.failRecovery = false
             _ = try await service.removeContact(publicKey: sdk.publicKey, hasQueuedPrivateList: true)
             XCTAssertNil(sdk.record)

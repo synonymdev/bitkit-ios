@@ -1384,8 +1384,9 @@ actor PaykitSdkService {
             if peers.contains(where: { $0.state == .linked }) || (hasQueuedPrivateList && isLinking) {
                 if isLinking {
                     // Paykit acknowledges a withdrawal only from a Linked peer, so advance or recover the link first.
+                    var state: LinkedPeerState?
                     do {
-                        _ = try await sdk.ensureLinkWithPeer(counterparty: publicKey, maxAdvanceSteps: 1)
+                        state = try await sdk.ensureLinkWithPeer(counterparty: publicKey, maxAdvanceSteps: 1).state
                     } catch {
                         try Task.checkCancellation()
                         Logger.warn(
@@ -1393,6 +1394,9 @@ actor PaykitSdkService {
                             context: "PaykitSdkService"
                         )
                     }
+                    try checkMutationAdmission()
+                    // An unlinked peer cannot acknowledge, so keep its list instead of queueing an empty one.
+                    guard state == .linked else { throw PubkyServiceError.withdrawalFailed }
                 }
                 let report = try await sdk.clearPrivatePaymentListAndProcessOutbound(counterparty: publicKey)
                 guard Self.hasAcknowledgedClear(report, publicKey: publicKey) else { throw PubkyServiceError.withdrawalFailed }
