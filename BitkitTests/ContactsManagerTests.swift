@@ -14,10 +14,14 @@ final class ContactsManagerTests: XCTestCase {
 
     func testFailedDeletionKeepsTheContactAndRepublishesItsList() async {
         let profile = PubkyProfile(publicKey: contactProfileKey, name: "Alice", bio: "", imageUrl: nil, links: [], tags: [], status: nil)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let gate = ProfileOperationAdmission(store: ProfileRemovalStore(url: directory.appendingPathComponent("pending.json")))
         for (error, republishes) in [(PubkyServiceError.withdrawalFailed, true), (.activeSubscription(endsAt: nil), false)] {
             let manager = ContactsManager(
                 removeContactRecord: { _ in throw error },
-                forgetRemovedContacts: { _ in XCTFail("A failed deletion keeps the contact's private state") }
+                forgetRemovedContacts: { _ in XCTFail("A failed deletion keeps the contact's private state") },
+                profileAdmission: gate
             )
             manager.contacts = [PubkyContact(publicKey: contactProfileKey, profile: profile)]
             var restored: [String] = []

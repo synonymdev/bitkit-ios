@@ -284,7 +284,7 @@ struct ContactDetailView: View {
         do {
             try await admission.withScope(scope) {
                 try await contactsManager.removeContact(publicKey: publicKey) { key in
-                    await PrivatePaykitService.shared.refreshSavedContactEndpoints(for: [key], wallet: wallet)
+                    await PrivatePaykitService.shared.refreshSavedContactEndpoints(for: [key], savedPublicKeys: [key], wallet: wallet)
                 }
             }
             guard screenSession?.owns(session, in: pubkyProfile) == true, (try? admission.validate(scope)) != nil, !Task.isCancelled else { return }
