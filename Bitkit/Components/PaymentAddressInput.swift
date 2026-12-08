@@ -17,7 +17,7 @@ struct PaymentAddressInput: View {
                 .padding(20)
                 .frame(maxHeight: .infinity)
                 .scrollContentBackground(.hidden)
-                .font(.custom(Fonts.bold, size: 22))
+                .font(Fonts.withoutContextualAlternates(Fonts.bold, size: 22))
                 .foregroundColor(.textPrimary)
                 .accentColor(.brandAccent)
                 .submitLabel(.done)
