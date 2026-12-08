@@ -120,6 +120,8 @@ class WalletViewModel: ObservableObject {
 
     /// How long a start may take before App Status stops showing what the last start reached.
     var nodeStartSlowAfter: Duration = .seconds(15)
+    /// Waits out `nodeStartSlowAfter`; tests pass their own.
+    var nodeStartSlowSleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     /// Set while a start has been in flight for longer than `nodeStartSlowAfter`.
     @Published private(set) var isNodeStartSlow = false
     private var nodeStartSlowTimer: Task<Void, Never>?
@@ -132,12 +134,14 @@ class WalletViewModel: ObservableObject {
 
     private func beginNodeStartSlowTimer() {
         endNodeStartSlowTimer()
-        nodeStartSlowTimer = Task { [weak self, nodeStartSlowAfter] in
+        nodeStartSlowTimer = Task { [weak self, nodeStartSlowAfter, nodeStartSlowSleep] in
             do {
-                try await Task.sleep(for: nodeStartSlowAfter)
+                try await nodeStartSlowSleep(nodeStartSlowAfter)
             } catch {
                 return
             }
+            // A start that ended meanwhile cancelled this timer.
+            guard !Task.isCancelled else { return }
             self?.isNodeStartSlow = true
         }
     }
