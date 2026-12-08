@@ -2843,21 +2843,23 @@ extension LightningService {
     /// Fetches from LDK on background queue, updates cache on main actor
     func refreshCache() async {
         // Skip if node isn't set up yet - don't block on the LDK queue
-        guard node != nil else { return }
+        guard let node else { return }
 
         do {
             // Fetch all values in a single background queue call
-            let (newStatus, newBalances, newPeers, newChannels) = try await ServiceQueue.background(.ldk) { [self] in
+            let (newStatus, newBalances, newPeers, newChannels) = try await ServiceQueue.background(.ldk) {
                 (
-                    node?.status(),
-                    node?.listBalances(),
-                    node?.listPeers(),
-                    node?.listChannels()
+                    node.status(),
+                    node.listBalances(),
+                    node.listPeers(),
+                    node.listChannels()
                 )
             }
 
             // Update cache on main actor
             await MainActor.run {
+                // A node released meanwhile would put back the status its stop cleared
+                guard isConfigured(node) else { return }
                 cachedStatus = newStatus
                 cachedBalances = newBalances
                 cachedPeers = newPeers

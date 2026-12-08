@@ -1924,6 +1924,10 @@ class WalletViewModel: ObservableObject {
                     throw error
                 }
             }
+            // A cancelled refresh, such as one Receive dropped on leaving, is no invoice error
+            if error is CancellationError {
+                throw error
+            }
             receiveInvoiceError = error.localizedDescription
             throw error
         }

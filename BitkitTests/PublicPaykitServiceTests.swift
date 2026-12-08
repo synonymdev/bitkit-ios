@@ -589,6 +589,33 @@ final class PublicPaykitServiceTests: XCTestCase {
         XCTAssertEqual(wallet.nodeWaits, 1)
     }
 
+    @MainActor
+    func testRefreshPublishesOnceSparkConnectsDuringTheNodeWait() async throws {
+        setLightningOnlyPublication()
+        let wallet = NodeStartingWallet()
+        wallet.sparkConnectsDuringWait = true
+        var publications = [[PublicPaykitService.Endpoint]]()
+
+        try await PublicPaykitService.syncPublishedEndpoints(
+            wallet: wallet, publish: true, isSessionCurrent: { true }, syncApp: {},
+            applyEndpoints: { publications.append($0) }
+        )
+
+        XCTAssertEqual(wallet.nodeWaits, 1)
+        XCTAssertEqual(publications.last?.map(\.methodId), [.bitcoinLightningBolt11])
+    }
+
+    @MainActor
+    func testTheNodeWaitEndsOnceSparkCanReceive() async {
+        let wallet = SparkReceivingWallet()
+        wallet.nodeLifecycleState = .starting
+        wallet.isSparkReady = true
+
+        let isReady = await wallet.waitForNodeOrSpark(timeoutSeconds: 0)
+
+        XCTAssertTrue(isReady)
+    }
+
     private func setLightningOnlyPublication() {
         UserDefaults.standard.set(true, forKey: PaykitFeatureFlags.uiEnabledKey)
         UserDefaults.standard.set(true, forKey: ContactPaymentsService.confirmedPreferenceKey)
@@ -659,9 +686,17 @@ private final class NodeStartingWallet: WalletViewModel {
         isSparkReady
     }
 
+    var sparkConnectsDuringWait = false
+
     override func waitForNodeToRun(timeoutSeconds: Double = 10.0) async -> Bool {
         nodeWaits += 1
         return false
+    }
+
+    override func waitForNodeOrSpark(timeoutSeconds: Double = 10.0) async -> Bool {
+        nodeWaits += 1
+        isSparkReady = sparkConnectsDuringWait
+        return isSparkReady
     }
 
     override func createInvoice(
@@ -671,6 +706,15 @@ private final class NodeStartingWallet: WalletViewModel {
         isPaykitEndpoint: Bool = false
     ) async throws -> String {
         EndpointPublicationWallet.invoice
+    }
+}
+
+@MainActor
+private final class SparkReceivingWallet: WalletViewModel {
+    var isSparkReady = false
+
+    override var canReceiveWithSpark: Bool {
+        isSparkReady
     }
 }
 
