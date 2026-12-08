@@ -284,12 +284,10 @@ final class ProfileOriginalAccessTests: XCTestCase {
                         } else {
                             storage.session = "replacement"
                         }
+                    } else if unreadable {
+                        storage.failCredentialLoad = true
                     } else {
-                        if unreadable {
-                            storage.failCredentialLoad = true
-                        } else {
-                            storage.credential = Data([9])
-                        }
+                        storage.credential = Data([9])
                     }
                     throw KeychainError.failedToDelete
                 }
