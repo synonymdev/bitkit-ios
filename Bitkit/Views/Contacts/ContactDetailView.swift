@@ -275,7 +275,8 @@ struct ContactDetailView: View {
     }
 
     private func prepareDelete() {
-        guard let generation = try? ProfileOperationAdmission.shared.snapshot(),
+        guard !isDeleting,
+              let generation = try? ProfileOperationAdmission.shared.snapshot(),
               let session = screenSession?.current(in: pubkyProfile, onSignedOut: app.showContactSignInRequired) else { return }
         deleteSession = session
         deleteGeneration = generation
@@ -283,14 +284,13 @@ struct ContactDetailView: View {
     }
 
     private func deleteContact(session: PubkyProfileManager.SignedInSession, generation: ProfileOperationAdmission.Generation) async {
-        guard !isDeleting else { return }
-        payTask?.cancel()
-        isDeleting = true
-        defer { isDeleting = false }
         let admission = ProfileOperationAdmission.shared
         guard let scope = try? admission.capture() else { return }
         defer { admission.release(scope) }
-        guard screenSession?.owns(session, in: pubkyProfile) == true, (try? admission.validate(generation)) != nil else { return }
+        guard screenSession?.owns(session, in: pubkyProfile) == true, (try? admission.validate(generation)) != nil, !isDeleting else { return }
+        payTask?.cancel()
+        isDeleting = true
+        defer { isDeleting = false }
         do {
             try await admission.withScope(scope) {
                 try await contactsManager.removeContact(publicKey: publicKey) { key in

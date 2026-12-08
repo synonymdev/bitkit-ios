@@ -1057,14 +1057,13 @@ class ContactsManager: ObservableObject {
             }
             try profileAdmission.checkCurrent()
             stopProfileLookups(for: [prefixedKey])
-            // The contact leaves the list, and its screens close, only once its private endpoints are gone too, so the
-            // delete's progress and toast cover all of it.
+            // Keep the contact's screens open until private endpoint cleanup finishes.
             await forgetRemovedContacts([prefixedKey])
-            try profileAdmission.checkCurrent()
             guard session == removalSession else {
                 Logger.info("Kept the contacts a reset loaded during a contact removal", context: "ContactsManager")
                 return
             }
+            try profileAdmission.checkCurrent()
             Self.removeContactProfileOverride(publicKey: prefixedKey)
             contacts.removeAll { $0.publicKey == prefixedKey }
 

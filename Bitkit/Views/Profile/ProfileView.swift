@@ -4,6 +4,7 @@ struct ProfileDestinationView: View {
     @EnvironmentObject private var pubkyProfile: PubkyProfileManager
 
     let hasSeenIntro: Bool
+    var automaticallyDismissCopyPopup = true
 
     /// Adopting a Pubky Ring key counts as an existing identity before sign-in finishes, so the choice screen stays up
     /// until adoption settles instead of swapping to an empty profile mid-sign-in.
@@ -23,7 +24,7 @@ struct ProfileDestinationView: View {
         } else {
             switch Self.destination(for: pubkyProfile, hasSeenIntro: hasSeenIntro) {
             case .profile:
-                ProfileView()
+                ProfileView(automaticallyDismissCopyPopup: automaticallyDismissCopyPopup)
             case .pubkyChoice:
                 PubkyChoiceView()
             default:
@@ -34,6 +35,8 @@ struct ProfileDestinationView: View {
 }
 
 struct ProfileView: View {
+    var automaticallyDismissCopyPopup = true
+
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
@@ -204,6 +207,7 @@ struct ProfileView: View {
         copiedPublicKey = publicKey
 
         hideCopiedPopupTask?.cancel()
+        guard automaticallyDismissCopyPopup else { return }
         hideCopiedPopupTask = Task {
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled else { return }
