@@ -24,6 +24,17 @@ final class ConnectionNavigationTests: XCTestCase {
         }
     }
 
+    func testCloseFromAnOrderTransferReturnsToConnections() {
+        let channel = ChannelDetails.mock()
+        let navigation = NavigationViewModel()
+        let expectedPath: [Route] = [.activityList, .connectionDetail(channelId: channel.userChannelId), .closeConnection(channel: channel)]
+        navigation.path = expectedPath
+
+        navigation.returnToConnectionsAfterClosing(channelId: channel.channelIdString, from: expectedPath)
+
+        XCTAssertEqual(navigation.path, [.activityList, .connections])
+    }
+
     func testCloseCompletionPreservesChangedOrUnrelatedNavigation() {
         let channel = ChannelDetails.mock()
         let original: [Route] = [.connections, .connectionDetail(channelId: channel.channelIdString), .closeConnection(channel: channel)]

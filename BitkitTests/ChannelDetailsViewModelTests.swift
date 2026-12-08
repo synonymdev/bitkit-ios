@@ -103,6 +103,18 @@ final class ChannelDetailsViewModelTests: XCTestCase {
         XCTAssertNil(ChannelDetailsViewModel.orderChannel(for: order, open: [], closed: [otherOutput]))
     }
 
+    func testOrderChannelPrefersTheOpenChannel() {
+        let open = ChannelDetails.mock()
+        var channel = IBtChannel.mock()
+        channel.fundingTx = FundingTx(id: open.displayedFundingTxoTxid ?? "", vout: 0)
+        let order = IBtOrder.mock(channel: channel)
+        let closed = makeClosedChannel(fundingTxoTxid: open.displayedFundingTxoTxid ?? "", fundingTxoIndex: 0)
+
+        let found = ChannelDetailsViewModel.orderChannel(for: order, open: [open], closed: [closed])
+
+        XCTAssertFalse(found?.isClosed ?? true)
+    }
+
     private func makeClosedChannel(fundingTxoTxid: String, fundingTxoIndex: UInt32 = 0) -> ClosedChannelDetails {
         ClosedChannelDetails(
             channelId: "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",

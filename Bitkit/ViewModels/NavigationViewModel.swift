@@ -243,8 +243,10 @@ class NavigationViewModel: ObservableObject {
 
     func returnToConnectionsAfterClosing(channelId: String, from expectedPath: [Route]) {
         guard path == expectedPath, path.count >= 2,
-              case let .connectionDetail(detailChannelId) = path[path.count - 2], detailChannelId == channelId,
-              case let .closeConnection(channel) = path[path.count - 1], channel.channelIdString == channelId
+              case let .connectionDetail(detailChannelId) = path[path.count - 2],
+              case let .closeConnection(channel) = path[path.count - 1], channel.channelIdString == channelId,
+              // A transfer from a Blocktank order opens its channel by the order id, which is the channel's user channel id
+              detailChannelId == channelId || detailChannelId == channel.userChannelId
         else { return }
 
         var remainingPath = Array(path.dropLast(2))

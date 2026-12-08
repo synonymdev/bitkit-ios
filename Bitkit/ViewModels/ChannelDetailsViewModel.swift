@@ -129,7 +129,7 @@ class ChannelDetailsViewModel: ObservableObject {
 
     /// The channel funded at a Blocktank order's funding output, open channels first
     nonisolated static func orderChannel(for order: IBtOrder, open: [ChannelDisplayable], closed: [ChannelDisplayable]) -> ChannelDisplayable? {
-        guard let fundingTx = order.channel?.fundingTx else { return nil }
+        guard let fundingTx = order.channel?.fundingTx, !fundingTx.id.isEmpty else { return nil }
         let isOrderOutput = { (channel: ChannelDisplayable) in
             channel.displayedFundingTxoTxid == fundingTx.id && channel.fundingTxoVout.map(UInt64.init) == fundingTx.vout
         }
