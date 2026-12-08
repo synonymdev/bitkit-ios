@@ -463,7 +463,9 @@ enum PubkyService {
     }
 
     static func removeContact(publicKey: String) async throws -> Paykit.ContactRecord? {
-        try await PaykitSdkService.shared.removeContact(publicKey: publicKey)
+        try await PrivatePaykitService.shared.withQueuedPrivatePaymentList(publicKey: publicKey) {
+            try await PaykitSdkService.shared.removeContact(publicKey: publicKey, hasQueuedPrivateList: $0)
+        }
     }
 
     static func removeContactsForProfile(publicKeys: [String]) async throws -> [Paykit.ContactRecord] {
@@ -1360,7 +1362,7 @@ actor PaykitSdkService {
         }
     }
 
-    func removeContact(publicKey: String) async throws -> Paykit.ContactRecord? {
+    func removeContact(publicKey: String, hasQueuedPrivateList: Bool = false) async throws -> Paykit.ContactRecord? {
         try await withStateRevisionTracking { sdk in
             let peers = try await sdk.linkedPeers().filter { PubkyPublicKeyFormat.matches($0.counterparty, publicKey) }
             let now = Date()
@@ -1376,8 +1378,10 @@ actor PaykitSdkService {
                 let latestEndDate = endDates.count == activeSubscriptions.count ? endDates.max() : nil
                 throw PubkyServiceError.activeSubscription(endsAt: latestEndDate)
             }
-            // A blocked peer gets no later withdrawal, so a list it still holds would refuse the profile's cleanup.
-            if peers.contains(where: { $0.state == .linked }) {
+            // A blocked peer gets no later withdrawal, so a list it still holds, or one queued while it links, would refuse the
+            // profile's cleanup.
+            let isLinking = peers.contains { $0.state == .linking || $0.state == .recoveryRequired }
+            if peers.contains(where: { $0.state == .linked }) || (hasQueuedPrivateList && isLinking) {
                 let report = try await sdk.clearPrivatePaymentListAndProcessOutbound(counterparty: publicKey)
                 guard Self.hasAcknowledgedClear(report, publicKey: publicKey) else { throw PubkyServiceError.withdrawalFailed }
             }

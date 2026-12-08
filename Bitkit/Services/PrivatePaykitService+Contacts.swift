@@ -1641,6 +1641,11 @@ extension PrivatePaykitService {
         return didChangeState
     }
 
+    func hasQueuedPrivatePaymentList(publicKey: String) -> Bool {
+        guard let normalizedKey = PubkyPublicKeyFormat.normalized(publicKey) else { return false }
+        return state.contacts[normalizedKey]?.hasPublishedPrivatePaymentList == true
+    }
+
     private func recordPublishedPrivatePaymentList(publicKey: String) -> Bool {
         var contactState = state.contacts[publicKey, default: ContactState()]
         guard !contactState.hasPublishedPrivatePaymentList else { return false }

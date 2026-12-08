@@ -151,6 +151,17 @@ actor PrivatePaykitService {
         }
     }
 
+    /// Runs `operation` with whether a private payment list was queued for `publicKey`, even one still waiting for its link,
+    /// while holding the publication lock, so no list is queued for that peer meanwhile.
+    func withQueuedPrivatePaymentList<T: Sendable>(
+        publicKey: String,
+        _ operation: @Sendable (_ hasQueuedList: Bool) async throws -> T
+    ) async throws -> T {
+        try await publicationLock.withLock {
+            try await operation(hasQueuedPrivatePaymentList(publicKey: publicKey))
+        }
+    }
+
     func markWalletBackupDataChanged() {
         Self.walletBackupDataChangedSubject.send()
     }

@@ -48,6 +48,46 @@ final class PaykitContactLifecycleTests: XCTestCase {
         }
     }
 
+    func testLinkingPeerWithQueuedListNeedsAcknowledgedWithdrawal() async throws {
+        for peerState in [LinkedPeerState.linking, .recoveryRequired] {
+            let sdk = ContactLifecycleSdk(noPointer: .init())
+            sdk.peers = sdk.peers.map {
+                var peer = $0
+                peer.state = peerState
+                return peer
+            }
+            sdk.withdrawalOutcome = .unacknowledged
+            let service = PaykitSdkService(sdkFactory: { sdk })
+            do {
+                _ = try await service.removeContact(publicKey: sdk.publicKey, hasQueuedPrivateList: true)
+                XCTFail("A queued list must be withdrawn before blocking a peer that is still linking")
+            } catch PubkyServiceError.withdrawalFailed {}
+            XCTAssertNotNil(sdk.record)
+            XCTAssertEqual(sdk.events, ["clear"])
+
+            sdk.events = []
+            sdk.withdrawalOutcome = .acknowledged
+            _ = try await service.removeContact(publicKey: sdk.publicKey, hasQueuedPrivateList: true)
+            XCTAssertNil(sdk.record)
+            XCTAssertEqual(sdk.events, ["clear", "block", "remove"])
+        }
+    }
+
+    func testPeerWithoutQueuedListIsBlockedWithoutWithdrawal() async throws {
+        for (peerState, hasQueuedList) in [(LinkedPeerState.linking, false), (.notLinked, true)] {
+            let sdk = ContactLifecycleSdk(noPointer: .init())
+            sdk.peers = sdk.peers.map {
+                var peer = $0
+                peer.state = peerState
+                return peer
+            }
+            let service = PaykitSdkService(sdkFactory: { sdk })
+            _ = try await service.removeContact(publicKey: sdk.publicKey, hasQueuedPrivateList: hasQueuedList)
+            XCTAssertNil(sdk.record)
+            XCTAssertEqual(sdk.events, ["block", "remove"])
+        }
+    }
+
     func testShopImportUsesAtomicSdkOperationAndRejectsAnEndedSession() async throws {
         let sdk = ContactLifecycleSdk(noPointer: .init())
         let owner = "pubky" + String(repeating: "y", count: 52)
