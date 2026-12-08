@@ -1,0 +1,26 @@
+@testable import Bitkit
+import XCTest
+
+/// The paired step says funds were found only when the wallet has a balance.
+final class HwPairedViewTests: XCTestCase {
+    func testPairedCopyClaimsFundsOnlyWithABalance() {
+        XCTAssertEqual(HwPairedView.textKey(isPassphraseWallet: false, balanceSats: 1), "hardware__paired_text")
+        XCTAssertEqual(HwPairedView.textKey(isPassphraseWallet: false, balanceSats: 0), "hardware__paired_text_empty")
+    }
+
+    func testPassphrasePairedCopyClaimsFundsOnlyWithABalance() {
+        XCTAssertEqual(HwPairedView.textKey(isPassphraseWallet: true, balanceSats: 1), "hardware__passphrase_paired_text")
+        XCTAssertEqual(HwPairedView.textKey(isPassphraseWallet: true, balanceSats: 0), "hardware__passphrase_paired_text_empty")
+    }
+
+    func testEveryPairedKeyIsTranslated() {
+        for key in [
+            "hardware__paired_text",
+            "hardware__paired_text_empty",
+            "hardware__passphrase_paired_text",
+            "hardware__passphrase_paired_text_empty",
+        ] {
+            XCTAssertNotEqual(t(key), key, key)
+        }
+    }
+}

@@ -22,7 +22,13 @@ struct HwPairedView: View {
     }
 
     private var text: String {
-        isPassphraseWallet ? t("hardware__passphrase_paired_text") : t("hardware__paired_text")
+        t(Self.textKey(isPassphraseWallet: isPassphraseWallet, balanceSats: balanceSats))
+    }
+
+    /// The found-funds copy only when there are funds: an empty wallet gets copy that does not claim any were found.
+    static func textKey(isPassphraseWallet: Bool, balanceSats: UInt64) -> String {
+        let key = isPassphraseWallet ? "hardware__passphrase_paired_text" : "hardware__paired_text"
+        return balanceSats == 0 ? "\(key)_empty" : key
     }
 
     private var screenIdentifier: String {

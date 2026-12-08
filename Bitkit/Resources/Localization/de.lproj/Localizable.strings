@@ -69,6 +69,7 @@
 "hardware__paired_header" = "<accent>Trezor</accent>\ngekoppelt";
 "hardware__paired_header_jade" = "<accent>Jade</accent>\ngekoppelt";
 "hardware__paired_text" = "Bitkit hat Guthaben auf deinem Gerät gefunden und zu deinem Kontostand hinzugefügt.";
+"hardware__paired_text_empty" = "Dein Gerät ist gekoppelt. Guthaben, das du darauf empfängst, erscheint in deinem Kontostand.";
 "hardware__paired_label" = "Guthaben benennen";
 "hardware__paired_finish" = "Fertigstellen";
 "hardware__passphrase_title" = "Passwort";
@@ -77,6 +78,7 @@
 "hardware__passphrase_text" = "Wenn du durch eine Passphrase geschütztes Guthaben hast, gib sie unten ein, um auch dieses Guthaben zu deinem Wallet-Kontostand hinzuzufügen.";
 "hardware__passphrase_paired_header" = "Passphrase-<accent>Guthaben gefunden</accent>";
 "hardware__passphrase_paired_text" = "Bitkit hat Guthaben hinter einer Passphrase gefunden und zu deinem Wallet-Kontostand hinzugefügt.";
+"hardware__passphrase_paired_text_empty" = "Hinter dieser Passphrase wurde noch kein Guthaben gefunden. Guthaben, das du darauf empfängst, erscheint in deinem Wallet-Kontostand.";
 "hardware__passphrase_sign_text" = "Gib die Passphrase dieses Wallets ein, damit dein Hardware-Gerät die Transaktion signieren kann.";
 "hardware__passphrase_disabled" = "Der Passphrase-Schutz ist auf diesem Hardware-Gerät deaktiviert. Aktiviere ihn in Trezor Suite und versuche es dann erneut.";
 "hardware__passphrase_duplicate" = "Du beobachtest dieses Passphrase-Wallet bereits.";
