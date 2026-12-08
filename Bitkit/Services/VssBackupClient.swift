@@ -196,6 +196,8 @@ class VssBackupClient {
     /// merge queue is concurrent: a handler may start another merge (the metadata merge backs up activities).
     private func runBlocking<T>(key: String, handler: VssMergeBridge, _ call: @escaping () throws -> T) async throws -> T {
         try await awaitSetup()
+        // A task cancelled already starts no network call.
+        try Task.checkCancellation()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 Self.mergeQueue.async {

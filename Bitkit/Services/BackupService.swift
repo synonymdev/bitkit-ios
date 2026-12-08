@@ -1647,6 +1647,9 @@ class BackupService {
                 Logger.info("Merged stored '\(category.rawValue)' at version \(version)", context: "BackupService")
             } catch is StartupMergeStopped {
                 return true
+            } catch is CancellationError {
+                // Observing stopped, which cancels this merge: nothing failed.
+                return true
             } catch {
                 Logger.warn("Failed to merge stored '\(category.rawValue)': \(error)", context: "BackupService")
                 // Metadata waits for its activities, so its tag rows find them.
