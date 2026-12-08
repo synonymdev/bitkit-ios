@@ -609,11 +609,26 @@ final class PublicPaykitServiceTests: XCTestCase {
     func testTheNodeWaitEndsOnceSparkCanReceive() async {
         let wallet = SparkReceivingWallet()
         wallet.nodeLifecycleState = .starting
-        wallet.isSparkReady = true
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            wallet.isSparkReady = true
+        }
+        let start = Date()
+
+        let isReady = await wallet.waitForNodeOrSpark(timeoutSeconds: 10)
+
+        XCTAssertTrue(isReady)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+    }
+
+    @MainActor
+    func testTheNodeWaitTimesOutWhileSparkCannotReceive() async {
+        let wallet = SparkReceivingWallet()
+        wallet.nodeLifecycleState = .starting
 
         let isReady = await wallet.waitForNodeOrSpark(timeoutSeconds: 0)
 
-        XCTAssertTrue(isReady)
+        XCTAssertFalse(isReady)
     }
 
     private func setLightningOnlyPublication() {
