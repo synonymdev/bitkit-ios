@@ -2543,12 +2543,6 @@ class BlocktankService {
             try await upsertCjitEntries(entries: cjitEntries)
         }
     }
-
-    func setInfo(_ info: IBtInfo) async throws {
-        try await ServiceQueue.background(.core) {
-            try await upsertInfo(info: info)
-        }
-    }
 }
 
 // MARK: - Utility Service

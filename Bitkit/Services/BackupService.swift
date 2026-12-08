@@ -1761,10 +1761,7 @@ class BackupService {
 
             try await CoreService.shared.blocktank.upsertOrdersList(payload.orders)
             try await CoreService.shared.blocktank.upsertCjitEntriesList(payload.cjitEntries)
-
-            if let info = payload.info {
-                try await CoreService.shared.blocktank.setInfo(info)
-            }
+            // The backup's info is frozen at its last upload; keep the info fetched at start.
 
             Logger.info("Restored \(payload.orders.count) orders, \(payload.cjitEntries.count) CJITs", context: "BackupService")
         } catch {
