@@ -116,6 +116,15 @@ class WalletViewModel: ObservableObject {
     /// How long a wipe waits for a start or stop in flight, which a hung node start could otherwise hold forever.
     nonisolated static let nodeLifecycleWipeTimeout: Duration = .seconds(30)
     private var isStartAdmissionClosedForWipe = false
+    nonisolated static let nodeStartBackgroundTaskName = "node start"
+    nonisolated static let electrumLastReachedServerKey = "electrumLastReachedServer"
+    /// The Electrum server the node last started against; empty once a start could not connect.
+    @AppStorage(WalletViewModel.electrumLastReachedServerKey) private var electrumLastReachedServer = ""
+
+    /// App Status shows this for Electrum while the node is being built, before the node has tried to connect.
+    var hasReachedCurrentElectrumServer: Bool {
+        electrumLastReachedServer == electrumConfigService.getCurrentServer().fullUrl
+    }
 
     init(
         lightningService: LightningService = .shared,
@@ -230,7 +239,13 @@ class WalletViewModel: ObservableObject {
     }
 
     func start(walletIndex: Int = 0) async throws {
-        guard try await withNodeLifecycleLock({ try await startNode(walletIndex: walletIndex) }) else { return }
+        // A start in flight when the app leaves the foreground gets background time to finish, so it is not suspended
+        // mid-build while it holds the lifecycle lock. Past that time the app is suspended as before and the start goes on
+        // under the same lock when the app returns.
+        let didStart = try await withNodeLifecycleLock {
+            try await BackgroundTime.during(Self.nodeStartBackgroundTaskName) { try await startNode(walletIndex: walletIndex) }
+        }
+        guard didStart else { return }
         // A start that finished late does nothing more once a wipe is under way
         guard !isStartAdmissionClosedForWipe, !WipeCoordinator.shared.isGateUp else { return }
 
@@ -313,8 +328,8 @@ class WalletViewModel: ObservableObject {
         syncState()
         // Spark needs no node, so it starts alongside it and keeps running while the node stops.
         Task { await SparkManager.shared.start(walletIndex: walletIndex) }
+        let electrumServerUrl = electrumConfigService.getCurrentServer().fullUrl
         do {
-            let electrumServerUrl = electrumConfigService.getCurrentServer().fullUrl
             let rgsServerUrl = rgsConfigService.getCurrentServerUrl()
 
             try await MigrationsService.shared.withPendingChannelMigration { migration in
@@ -447,10 +462,14 @@ class WalletViewModel: ObservableObject {
                 }
             })
         } catch {
+            if NodeStartFailure.isConnectionFailure(error) {
+                electrumLastReachedServer = ""
+            }
             nodeLifecycleState = .errorStarting(cause: error)
             throw error
         }
 
+        electrumLastReachedServer = electrumServerUrl
         nodeLifecycleState = .running
 
         syncState()

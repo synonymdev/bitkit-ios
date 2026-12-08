@@ -1,5 +1,6 @@
 @testable import Bitkit
 import LDKNode
+import UIKit
 import XCTest
 
 private struct NodeFailure: Error {}
@@ -243,6 +244,124 @@ final class WalletViewModelWipeTests: XCTestCase {
 
         XCTAssertEqual(node.events, ["discard", "setup", "start"])
         XCTAssertEqual(wallet.nodeLifecycleState, .running)
+    }
+
+    // MARK: Start
+
+    /// Stands in for the system's background tasks, which the app sets on `BackgroundTime` at launch.
+    private final class FakeBackgroundTasks: @unchecked Sendable {
+        private let lock = NSLock()
+        private var nextIdentifier = 1
+        private var identifiers: [String: UIBackgroundTaskIdentifier] = [:]
+        private var endedIdentifiers: Set<UIBackgroundTaskIdentifier> = []
+
+        func begin(name: String) -> UIBackgroundTaskIdentifier {
+            lock.withLock {
+                let identifier = UIBackgroundTaskIdentifier(rawValue: nextIdentifier)
+                nextIdentifier += 1
+                identifiers[name] = identifier
+                return identifier
+            }
+        }
+
+        func end(_ identifier: UIBackgroundTaskIdentifier) {
+            lock.withLock { _ = endedIdentifiers.insert(identifier) }
+        }
+
+        /// Nil before a task with this name began.
+        func isRunning(_ name: String) -> Bool? {
+            lock.withLock { identifiers[name].map { !endedIdentifiers.contains($0) } }
+        }
+    }
+
+    private func installFakeBackgroundTasks() -> FakeBackgroundTasks {
+        let tasks = FakeBackgroundTasks()
+        let (begin, end) = (Bitkit.BackgroundTime.beginTask, Bitkit.BackgroundTime.endTask)
+        addTeardownBlock {
+            Bitkit.BackgroundTime.beginTask = begin
+            Bitkit.BackgroundTime.endTask = end
+        }
+        Bitkit.BackgroundTime.beginTask = { name, _ in tasks.begin(name: name) }
+        Bitkit.BackgroundTime.endTask = { tasks.end($0) }
+        return tasks
+    }
+
+    func testAStartInFlightHoldsBackgroundTimeUntilItSettles() async throws {
+        // A started wallet goes on to refresh its cached state in the host app's preferences.
+        snapshotAppDefaultsDomain()
+        let tasks = installFakeBackgroundTasks()
+        let node = FakeNodeLifecycle()
+        let (setupEntered, enterSetup) = AsyncStream<Void>.makeStream()
+        let (setupReleased, releaseSetup) = AsyncStream<Void>.makeStream()
+        node.duringSetup = {
+            enterSetup.yield()
+            for await _ in setupReleased {
+                break
+            }
+        }
+        let wallet = makeWallet(node)
+        XCTAssertNil(tasks.isRunning(WalletViewModel.nodeStartBackgroundTaskName))
+
+        let start = Task { try await wallet.start() }
+        for await _ in setupEntered {
+            break
+        }
+        XCTAssertEqual(tasks.isRunning(WalletViewModel.nodeStartBackgroundTaskName), true)
+
+        releaseSetup.yield()
+        try await start.value
+        XCTAssertEqual(tasks.isRunning(WalletViewModel.nodeStartBackgroundTaskName), false)
+        XCTAssertEqual(wallet.nodeLifecycleState, .running)
+    }
+
+    func testAFailedStartEndsItsBackgroundTime() async {
+        let tasks = installFakeBackgroundTasks()
+        let node = FakeNodeLifecycle()
+        node.startError = NodeFailure()
+        let wallet = makeWallet(node)
+
+        await assertThrowsAsync { try await wallet.start() }
+
+        XCTAssertEqual(tasks.isRunning(WalletViewModel.nodeStartBackgroundTaskName), false)
+        XCTAssertEqual(wallet.nodeLifecycleState, .errorStarting(cause: NodeFailure()))
+    }
+
+    func testAStartRemembersTheElectrumServerItReached() async throws {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.removeObject(forKey: WalletViewModel.electrumLastReachedServerKey)
+        let wallet = makeWallet(FakeNodeLifecycle())
+        XCTAssertFalse(wallet.hasReachedCurrentElectrumServer)
+
+        try await wallet.start()
+
+        XCTAssertTrue(wallet.hasReachedCurrentElectrumServer)
+    }
+
+    func testAStartThatCouldNotConnectForgetsTheElectrumServer() async throws {
+        snapshotAppDefaultsDomain()
+        let node = FakeNodeLifecycle()
+        let wallet = makeWallet(node)
+        try await wallet.start()
+        try await wallet.stopLightningNode()
+        XCTAssertTrue(wallet.hasReachedCurrentElectrumServer)
+
+        node.startError = NodeError.ConnectionFailed(message: "Failed to connect to Electrum server")
+        await assertThrowsAsync { try await wallet.start() }
+
+        XCTAssertFalse(wallet.hasReachedCurrentElectrumServer)
+    }
+
+    func testAStartThatFailedBeforeConnectingKeepsTheElectrumServer() async throws {
+        snapshotAppDefaultsDomain()
+        let node = FakeNodeLifecycle()
+        let wallet = makeWallet(node)
+        try await wallet.start()
+        try await wallet.stopLightningNode()
+
+        node.startError = NodeFailure()
+        await assertThrowsAsync { try await wallet.start() }
+
+        XCTAssertTrue(wallet.hasReachedCurrentElectrumServer)
     }
 
     func testOnlyANodeThatStoppedItselfIsMarkedStopped() async {
