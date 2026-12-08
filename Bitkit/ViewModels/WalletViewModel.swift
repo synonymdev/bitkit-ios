@@ -1286,10 +1286,45 @@ class WalletViewModel: ObservableObject {
         if !settled, nodeLifecycleState == .starting {
             throw AppError(message: "Node still starting", debugMessage: "resetNetworkGraph aborted: startup in flight")
         }
-        if lightningService.hasNode {
+        if nodeLifecycle.hasNode {
             try await stopLightningNode()
         }
         try await clearNetworkGraph()
+    }
+
+    /// Replaces the VSS scorer delete in tests, which have no VSS store.
+    var scorerCacheDeleteForTesting: (() async throws -> Void)?
+
+    /// No node is built and no start is building one.
+    private var isNodeReleased: Bool {
+        guard !nodeLifecycle.hasNode else { return false }
+        switch nodeLifecycleState {
+        case .stopped, .errorStarting: return true
+        case .starting, .initializing, .running, .stopping: return false
+        }
+    }
+
+    /// Deletes the scorer (`scorer`, and the external scores cache the pinned ldk-node still reads) from VSS, only while
+    /// the node is stopped and released: a node that is still built persists its scorer again, over the delete. The
+    /// lifecycle lock keeps a start from building a node until the deletes are done. A key that is already missing is not
+    /// an error.
+    func deleteScorerCacheWhileNodeIsReleased() async throws {
+        // Checked before the lock too, so a reset does not wait out a start in flight only to skip.
+        try requireNodeReleasedForScorerReset()
+        try await withNodeLifecycleLock {
+            try requireNodeReleasedForScorerReset()
+            if let scorerCacheDeleteForTesting {
+                try await scorerCacheDeleteForTesting()
+            } else {
+                try await VssBackupClient.shared.deleteLdkScorerCache()
+            }
+        }
+    }
+
+    private func requireNodeReleasedForScorerReset() throws {
+        guard isNodeReleased else {
+            throw AppError(message: "Node still running", debugMessage: "Scorer cache reset skipped: the node is not released")
+        }
     }
 
     func resetPaymentRoutingCaches() async throws {
@@ -1303,7 +1338,7 @@ class WalletViewModel: ObservableObject {
         }
 
         do {
-            try await VssBackupClient.shared.deleteLdkScorerCache()
+            try await deleteScorerCacheWhileNodeIsReleased()
         } catch {
             resetErrors.append(error)
         }

@@ -245,6 +245,112 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertEqual(wallet.nodeLifecycleState, .running)
     }
 
+    // MARK: Scorer reset
+
+    /// Counts the scorer deletes a wallet runs in place of the VSS ones.
+    private func countScorerDeletes(_ wallet: WalletViewModel) -> () -> Int {
+        var deletes = 0
+        wallet.scorerCacheDeleteForTesting = { deletes += 1 }
+        return { deletes }
+    }
+
+    func testScorerIsDeletedOnceTheNodeIsStoppedAndReleased() async throws {
+        let node = FakeNodeLifecycle()
+        node.hasNode = true
+        node.isRunning = true
+        let wallet = makeWallet(node)
+        wallet.nodeLifecycleState = .running
+        let deletes = countScorerDeletes(wallet)
+
+        try await wallet.stopLightningNode()
+        try await wallet.deleteScorerCacheWhileNodeIsReleased()
+
+        XCTAssertEqual(deletes(), 1)
+        XCTAssertEqual(node.events, ["stop"])
+    }
+
+    func testScorerIsDeletedAfterAFailedStartThatLeftNoNode() async throws {
+        let wallet = makeWallet(FakeNodeLifecycle())
+        wallet.nodeLifecycleState = .errorStarting(cause: NodeFailure())
+        let deletes = countScorerDeletes(wallet)
+
+        try await wallet.deleteScorerCacheWhileNodeIsReleased()
+
+        XCTAssertEqual(deletes(), 1)
+    }
+
+    func testScorerIsKeptWhileANodeIsBuilt() async {
+        for state in [NodeLifecycleState.running, .stopped, .stopping, .errorStarting(cause: NodeFailure())] {
+            let node = FakeNodeLifecycle()
+            node.hasNode = true
+            let wallet = makeWallet(node)
+            wallet.nodeLifecycleState = state
+            let deletes = countScorerDeletes(wallet)
+
+            await assertThrowsAsync { try await wallet.deleteScorerCacheWhileNodeIsReleased() }
+
+            XCTAssertEqual(deletes(), 0, "\(state)")
+        }
+    }
+
+    func testScorerIsKeptWhileAStartIsBuildingANode() async {
+        for state in [NodeLifecycleState.starting, .initializing, .running, .stopping] {
+            let wallet = makeWallet(FakeNodeLifecycle())
+            wallet.nodeLifecycleState = state
+            let deletes = countScorerDeletes(wallet)
+
+            await assertThrowsAsync { try await wallet.deleteScorerCacheWhileNodeIsReleased() }
+
+            XCTAssertEqual(deletes(), 0, "\(state)")
+        }
+    }
+
+    func testRoutingCacheResetKeepsTheScorerWhenTheNodeCouldNotBeStopped() async {
+        let node = FakeNodeLifecycle()
+        node.hasNode = true
+        node.isRunning = true
+        node.stopError = NodeFailure()
+        let wallet = makeWallet(node)
+        wallet.nodeLifecycleState = .running
+        let deletes = countScorerDeletes(wallet)
+
+        await assertThrowsAsync { try await wallet.resetPaymentRoutingCaches() } _: { error in
+            XCTAssertTrue(error is NodeFailure, "The stop's own failure is the one reported")
+        }
+
+        XCTAssertEqual(deletes(), 0)
+        XCTAssertEqual(node.events, ["stop"])
+        XCTAssertEqual(wallet.nodeLifecycleState, .running)
+    }
+
+    func testAStartWaitsForTheScorerDeleteToFinish() async throws {
+        // A started wallet goes on to refresh its cached state in the host app's preferences.
+        snapshotAppDefaultsDomain()
+        let node = FakeNodeLifecycle()
+        let wallet = makeWallet(node)
+        let (deleteEntered, enterDelete) = AsyncStream<Void>.makeStream()
+        let (deleteReleased, releaseDelete) = AsyncStream<Void>.makeStream()
+        wallet.scorerCacheDeleteForTesting = {
+            enterDelete.yield()
+            for await _ in deleteReleased {
+                break
+            }
+        }
+
+        let reset = Task { try await wallet.deleteScorerCacheWhileNodeIsReleased() }
+        for await _ in deleteEntered {
+            break
+        }
+        let start = Task { try await wallet.start() }
+        await Task.yield()
+        XCTAssertEqual(node.events, [], "No node is built while the scorer is being deleted")
+
+        releaseDelete.yield()
+        try await reset.value
+        try await start.value
+        XCTAssertEqual(node.events, ["setup", "start"])
+    }
+
     func testOnlyANodeThatStoppedItselfIsMarkedStopped() async {
         let node = FakeNodeLifecycle()
         node.hasNode = true
