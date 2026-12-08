@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import VssRustClientFfi
 
@@ -156,31 +157,33 @@ class VssBackupClient {
     }
 
     /// Uploads `key` only over the stored copy it has just read, so a copy another device on the same wallet stored in
-    /// the meantime is never replaced unseen. The client lists the stored version and, unless it is `seenVersion` (the
-    /// version this device last wrote or merged), hands a copy this device has not seen to `merge` to fold into local
-    /// state first; then it stores what `build` returns over that copy's version, retrying on a concurrent write. A copy
-    /// this build cannot read or decode is written over, so it never blocks the upload. Returns the version stored.
+    /// the meantime is never replaced unseen. The client reads the stored copy and, unless this device holds it (`seen`
+    /// is the copy it last wrote or merged, whose digest tells it from another device's copy at the same version),
+    /// hands it to `merge` to fold into local state first; then it stores what `build` returns over that copy's version,
+    /// retrying on a concurrent write. A copy this build cannot read or decode is written over, so it never blocks the
+    /// upload. Returns the copy stored, to save as the next `seen`.
     func putMerged(
         key: String,
-        seenVersion: Int64,
+        seen: MergedCopy,
         merge: @escaping (Data) async throws -> Void,
         build: @escaping () async throws -> Data
-    ) async throws -> Int64 {
+    ) async throws -> MergedCopy {
         let handler = VssMergeBridge(key: key, merge: merge, build: build)
-        let version = try await runBlocking(key: key, handler: handler) {
-            try vssPutMerged(key: key, seenVersion: seenVersion, handler: handler)
+        let stored = try await runBlocking(key: key, handler: handler) {
+            try vssPutMerged(key: key, seenVersion: seen.version, seenDigest: seen.digest, handler: handler)
         }
-        Logger.debug("VSS 'putMerged' success for '\(key)' at version: \(version)", context: "VssBackupClient")
-        return version
+        Logger.debug("VSS 'putMerged' success for '\(key)' at version: \(stored.version)", context: "VssBackupClient")
+        return MergedCopy(version: stored.version, digest: stored.digest)
     }
 
-    /// Hands a stored copy of `key` this device has not seen to `merge`, without writing. Returns the stored version to
-    /// save as the next `seenVersion`, or nil when nothing new is stored.
-    func mergeStored(key: String, seenVersion: Int64, merge: @escaping (Data) async throws -> Void) async throws -> Int64? {
+    /// Hands a stored copy of `key` this device does not hold to `merge`, without writing. Returns the stored copy to
+    /// save as the next `seen`, or nil when nothing new is stored.
+    func mergeStored(key: String, seen: MergedCopy, merge: @escaping (Data) async throws -> Void) async throws -> MergedCopy? {
         let handler = VssMergeBridge(key: key, merge: merge, build: nil)
-        return try await runBlocking(key: key, handler: handler) {
-            try vssMergeStored(key: key, seenVersion: seenVersion, handler: handler)
+        let stored = try await runBlocking(key: key, handler: handler) {
+            try vssMergeStored(key: key, seenVersion: seen.version, seenDigest: seen.digest, handler: handler)
         }
+        return stored.map { MergedCopy(version: $0.version, digest: $0.digest) }
     }
 
     /// Records `value` as a copy of `key` this device holds, such as one it restored, so later merges skip it.
@@ -487,5 +490,16 @@ private final class ResultBox<T>: @unchecked Sendable {
 
     func set(_ result: Result<T, Error>) {
         lock.withLock { stored = result }
+    }
+}
+
+/// A stored copy of a key this device holds: its VSS version and the SHA-256 digest of its bytes, nil when unknown, as
+/// before the first write that saves it.
+struct MergedCopy: Equatable {
+    let version: Int64
+    let digest: Data?
+
+    static func of(_ value: Data, version: Int64) -> MergedCopy {
+        MergedCopy(version: version, digest: Data(SHA256.hash(data: value)))
     }
 }
