@@ -18,17 +18,19 @@ final class BackupServiceTests: XCTestCase {
             let written = try await build()
             return await seen.add(copy, written: written)
         }
-        let service = BackupService(defaults: defaults, backupData: { _ in Data("activities".utf8) }, putMerged: putMerged)
+        // Each write carries different bytes, so a stale digest can't pass for the latest one.
+        let backupData: (BackupCategory) async throws -> Data = { _ in await seen.nextBytes() }
+        let service = BackupService(defaults: defaults, backupData: backupData, putMerged: putMerged)
         _ = await service.triggerBackup(category: .activity)
         _ = await service.triggerBackup(category: .activity)
-        let restarted = BackupService(defaults: defaults, backupData: { _ in Data("activities".utf8) }, putMerged: putMerged)
+        let restarted = BackupService(defaults: defaults, backupData: backupData, putMerged: putMerged)
         _ = await restarted.triggerBackup(category: .activity)
 
         let copies = await seen.copies
         XCTAssertEqual(copies.count, 3)
         XCTAssertEqual(copies[0], Bitkit.MergedCopy(version: 0, digest: nil))
-        XCTAssertEqual(copies[1], Bitkit.MergedCopy.of(Data("activities".utf8), version: 1))
-        XCTAssertEqual(copies[2], Bitkit.MergedCopy.of(Data("activities".utf8), version: 2))
+        XCTAssertEqual(copies[1], Bitkit.MergedCopy.of(Data("activities-1".utf8), version: 1))
+        XCTAssertEqual(copies[2], Bitkit.MergedCopy.of(Data("activities-2".utf8), version: 2))
     }
 
     func testPublicAddressMigrationSchedulesWalletBackupOnStartup() async throws {
@@ -1045,6 +1047,12 @@ private final class WalletBackupSdk: PaykitSdk, @unchecked Sendable {
 /// The copies a merged write was handed, each answered with the next version of what it wrote.
 private actor SeenCopies {
     var copies: [Bitkit.MergedCopy] = []
+    private var built = 0
+
+    func nextBytes() -> Data {
+        built += 1
+        return Data("activities-\(built)".utf8)
+    }
 
     func add(_ copy: Bitkit.MergedCopy, written: Data) -> Bitkit.MergedCopy {
         copies.append(copy)
