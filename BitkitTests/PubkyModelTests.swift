@@ -27,13 +27,13 @@ final class PubkyModelTests: XCTestCase {
             status: nil
         )
 
-        // Keys <= 8 chars are returned as-is
+        // Keys <= 10 chars are returned as-is
         XCTAssertEqual(profile.truncatedPublicKey, "abc")
     }
 
     func testTruncatedPublicKeyExactBoundary() {
         let profile = PubkyProfile(
-            publicKey: "12345678",
+            publicKey: "1234567890",
             name: "Test",
             bio: "",
             imageUrl: nil,
@@ -41,13 +41,13 @@ final class PubkyModelTests: XCTestCase {
             status: nil
         )
 
-        // Exactly 8 chars should NOT be truncated
-        XCTAssertEqual(profile.truncatedPublicKey, "12345678")
+        // Exactly 10 chars should NOT be truncated
+        XCTAssertEqual(profile.truncatedPublicKey, "1234567890")
     }
 
-    func testTruncatedPublicKeyNineChars() {
+    func testTruncatedPublicKeyElevenChars() {
         let profile = PubkyProfile(
-            publicKey: "123456789",
+            publicKey: "12345678901",
             name: "Test",
             bio: "",
             imageUrl: nil,
@@ -55,8 +55,8 @@ final class PubkyModelTests: XCTestCase {
             status: nil
         )
 
-        // 9 chars should be truncated
-        XCTAssertEqual(profile.truncatedPublicKey, "1234...6789")
+        // 11 chars should be truncated
+        XCTAssertEqual(profile.truncatedPublicKey, "1234...8901")
     }
 
     // MARK: - PubkyProfile Placeholder
