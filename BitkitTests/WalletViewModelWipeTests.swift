@@ -363,6 +363,18 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertEqual(node.events, ["setup", "start"])
     }
 
+    func testScorerIsKeptOnceAWipeHasBegun() async {
+        let wallet = makeWallet(FakeNodeLifecycle())
+        let deletes = countScorerDeletes(wallet)
+        wallet.closeStartAdmissionForWipe()
+
+        await assertThrowsAsync { try await wallet.deleteScorerCacheWhileNodeIsReleased() } _: { error in
+            XCTAssertEqual(self.serviceError(error), .wipeInProgress)
+        }
+
+        XCTAssertEqual(deletes(), 0)
+    }
+
     func testScorerIsKeptWhileAServiceRestartIsPending() async {
         let node = FakeNodeLifecycle()
         node.hasPendingRestart = true

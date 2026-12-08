@@ -1368,6 +1368,9 @@ class WalletViewModel: ObservableObject {
     }
 
     private func requireNodeReleasedForScorerReset() throws {
+        guard !isStartAdmissionClosedForWipe, !WipeCoordinator.shared.isGateUp else {
+            throw AppError(serviceError: .wipeInProgress)
+        }
         guard isNodeReleased else {
             throw AppError(message: "Node still running", debugMessage: "Scorer cache reset skipped: the node is not released")
         }
