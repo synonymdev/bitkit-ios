@@ -11,6 +11,12 @@ enum BackupMerge {
     static func mergeTagMetadata(_ stored: [BitkitCore.PreActivityMetadata], activity: ActivityService) async throws -> Bool {
         var changed = false
         var rows: [BitkitCore.PreActivityMetadata] = []
+        // Core puts a pending row's tags onto its payment as is, so blank tags go before a row is kept or applied.
+        let stored = stored.map { row in
+            var row = row
+            row.tags = row.tags.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            return row
+        }
         for remote in stored {
             guard remote.walletId != WalletScope.default,
                   let activityId = try await hardwareActivityId(for: remote, activity: activity)
@@ -19,7 +25,7 @@ enum BackupMerge {
                 continue
             }
             let own = try await activity.tags(forActivity: activityId, walletId: remote.walletId)
-            let added = remote.tags.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !own.contains($0) }
+            let added = remote.tags.filter { !own.contains($0) }
             guard !added.isEmpty else { continue }
             try await activity.appendTags(toActivity: activityId, added, walletId: remote.walletId)
             changed = true

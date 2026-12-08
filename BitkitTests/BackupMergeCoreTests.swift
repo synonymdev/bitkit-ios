@@ -123,6 +123,15 @@ final class BackupMergeCoreTests: XCTestCase {
         XCTAssertEqual(blank, [])
     }
 
+    func testMetadataMergeDropsBlankTagsFromARowKeptForAPaymentStillToCome() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+
+        _ = try await BackupMerge.mergeTagMetadata([metadata(paymentId: "p1", tags: ["", "rent", " "])], activity: activity)
+
+        let rows = try await activity.getAllPreActivityMetadata()
+        XCTAssertEqual(rows.map(\.tags), [["rent"]])
+    }
+
     func testAMetadataWriteUploadsTheActivityBackupBeforeItDropsAMovedTagRow() async throws {
         let activity = Bitkit.CoreService.shared.activity
         try await activity.insert(lightning(id: "ln1", message: "", status: .succeeded))
