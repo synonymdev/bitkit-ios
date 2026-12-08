@@ -118,9 +118,34 @@ class WalletViewModel: ObservableObject {
     private var isStartAdmissionClosedForWipe = false
     nonisolated static let nodeStartBackgroundTaskName = "node start"
 
-    /// App Status shows this for Electrum while the node is being built, before the node has tried to connect.
+    /// How long a start may take before App Status stops showing what the last start reached.
+    var nodeStartSlowAfter: Duration = .seconds(15)
+    /// Set while a start has been in flight for longer than `nodeStartSlowAfter`.
+    @Published private(set) var isNodeStartSlow = false
+    private var nodeStartSlowTimer: Task<Void, Never>?
+
+    /// App Status shows this for Electrum while the node is being built, before the node has tried to connect. A build
+    /// that takes long, as a hung one does, no longer counts on the last start's result.
     var hasReachedCurrentElectrumServer: Bool {
-        electrumConfigService.hasReachedCurrentServer
+        !isNodeStartSlow && electrumConfigService.hasReachedCurrentServer
+    }
+
+    private func beginNodeStartSlowTimer() {
+        endNodeStartSlowTimer()
+        nodeStartSlowTimer = Task { [weak self, nodeStartSlowAfter] in
+            do {
+                try await Task.sleep(for: nodeStartSlowAfter)
+            } catch {
+                return
+            }
+            self?.isNodeStartSlow = true
+        }
+    }
+
+    private func endNodeStartSlowTimer() {
+        nodeStartSlowTimer?.cancel()
+        nodeStartSlowTimer = nil
+        isNodeStartSlow = false
     }
 
     init(
@@ -326,6 +351,8 @@ class WalletViewModel: ObservableObject {
         // Spark needs no node, so it starts alongside it and keeps running while the node stops.
         Task { await SparkManager.shared.start(walletIndex: walletIndex) }
         let electrumServerUrl = electrumConfigService.getCurrentServer().fullUrl
+        beginNodeStartSlowTimer()
+        defer { endNodeStartSlowTimer() }
         do {
             let rgsServerUrl = rgsConfigService.getCurrentServerUrl()
 
@@ -459,7 +486,8 @@ class WalletViewModel: ObservableObject {
                 }
             })
         } catch {
-            if NodeStartFailure.isElectrumFailure(error) {
+            // Only a build failure happens before the node connects to Electrum; any other may be Electrum's.
+            if !NodeStartFailure.isBuildFailure(error) {
                 electrumConfigService.clearReachedServer()
             }
             nodeLifecycleState = .errorStarting(cause: error)

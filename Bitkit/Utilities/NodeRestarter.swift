@@ -35,17 +35,25 @@ enum NodeStartFailure {
                 return false
             }
         }
-        return underlying is URLError
+        return false
     }
 
-    /// True for an Electrum failure and for a build that could not set up or read its store. The store is VSS, so a
-    /// build resumed on dead sockets after the app was suspended fails this way; ldk-node reports unreadable data the
-    /// same way, which one more attempt leaves as it is.
+    /// True when ldk-node could not build the node, which happens before it connects to Electrum.
+    static func isBuildFailure(_ error: Error) -> Bool {
+        ((error as? AppError)?.underlyingError ?? error) is BuildError
+    }
+
+    /// True for an Electrum failure, a request that failed on the network, and a build that could not set up or read
+    /// its store. The store is VSS, so a build resumed on dead sockets after the app was suspended fails this way;
+    /// ldk-node reports unreadable data the same way, which one more attempt leaves as it is.
     static func isWorthOneRetry(_ error: Error) -> Bool {
         if isElectrumFailure(error) {
             return true
         }
         let underlying = (error as? AppError)?.underlyingError ?? error
+        if underlying is URLError {
+            return true
+        }
         if let buildError = underlying as? BuildError {
             switch buildError {
             case .KvStoreSetupFailed, .ReadFailed:
@@ -63,33 +71,35 @@ enum NodeStartFailure {
 /// foreground retries instead.
 @MainActor
 final class FailedStartRetry {
-    private let delay: Duration
-    private let inactivePollInterval: Duration
+    static let delay: Duration = .seconds(5)
+    static let inactivePollInterval: Duration = .milliseconds(500)
+
+    private let sleep: (Duration) async throws -> Void
     private var isSpent = false
     /// The retry waiting for its delay or running its start.
     private(set) var pending: Task<Void, Never>?
 
-    init(delay: Duration = .seconds(5), inactivePollInterval: Duration = .milliseconds(500)) {
-        self.delay = delay
-        self.inactivePollInterval = inactivePollInterval
+    /// `sleep` waits out the delay and the polls of an inactive app; tests pass their own.
+    init(sleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+        self.sleep = sleep
     }
 
-    /// Schedules the retry when the node entered the error-starting state on a failure worth one, and starts a new run
-    /// of failures once the node runs.
-    func nodeStateChanged(to state: NodeLifecycleState, isWipeGateUp: Bool, restarter: NodeRestarter) {
+    /// Schedules the retry when the node entered the error-starting state on a failure worth one. A node that runs, or
+    /// a wallet being created or restored, starts a new run of failures.
+    func nodeStateChanged(to state: NodeLifecycleState, isWipeGateUp: @escaping () -> Bool, restarter: NodeRestarter) {
         switch state {
-        case .running:
+        case .running, .initializing:
             reset()
         case let .errorStarting(cause):
-            guard !isWipeGateUp, !isSpent, NodeStartFailure.isWorthOneRetry(cause),
+            guard !isWipeGateUp(), !isSpent, NodeStartFailure.isWorthOneRetry(cause),
                   restarter.appState() != .background, restarter.hasRetryableFailedStart
             else {
                 return
             }
-            Logger.info("Start failed, retrying once in \(delay)", context: "FailedStartRetry")
+            Logger.info("Start failed, retrying once in \(Self.delay)", context: "FailedStartRetry")
             pending?.cancel()
             pending = Task { [weak self] in
-                await self?.retry(with: restarter)
+                await self?.retry(with: restarter, isWipeGateUp: isWipeGateUp)
             }
         default:
             break
@@ -107,17 +117,17 @@ final class FailedStartRetry {
         isSpent = false
     }
 
-    private func retry(with restarter: NodeRestarter) async {
+    private func retry(with restarter: NodeRestarter, isWipeGateUp: () -> Bool) async {
         do {
-            try await Task.sleep(for: delay)
+            try await sleep(Self.delay)
             // Control Center, a Face ID prompt or an alert: wait for the app to be active again or to leave.
             while restarter.appState() == .inactive {
-                try await Task.sleep(for: inactivePollInterval)
+                try await sleep(Self.inactivePollInterval)
             }
         } catch {
             return
         }
-        guard !Task.isCancelled, !isSpent, restarter.appState() == .active, restarter.hasRetryableFailedStart else {
+        guard !Task.isCancelled, !isSpent, !isWipeGateUp(), restarter.appState() == .active, restarter.hasRetryableFailedStart else {
             Logger.info("Skipping the retry of the failed start", context: "FailedStartRetry")
             return
         }

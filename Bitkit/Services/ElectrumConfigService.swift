@@ -87,7 +87,6 @@ class ElectrumConfigService {
         return ElectrumServer(host: host, portString: port, protocolType: protocolType)
     }
 
-    /// Saves Electrum server configuration
     /// Whether the node's last start reached the current server. App Status shows this while the node is being built,
     /// before it has tried to connect.
     var hasReachedCurrentServer: Bool {
@@ -99,11 +98,12 @@ class ElectrumConfigService {
         defaults.set(serverUrl, forKey: Self.reachedServerKey)
     }
 
-    /// Forgets the reached server, after a start that could not connect to Electrum and on a wallet wipe.
+    /// Forgets the reached server, after a start that failed once the node was built and on a wallet wipe.
     func clearReachedServer() {
         defaults.removeObject(forKey: Self.reachedServerKey)
     }
 
+    /// Saves Electrum server configuration
     func saveServerConfig(_ server: ElectrumServer) {
         do {
             let data = try JSONEncoder().encode(server)

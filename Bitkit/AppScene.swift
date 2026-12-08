@@ -1452,7 +1452,7 @@ struct AppScene: View {
     }
 
     private func handleNodeLifecycleChange(_ state: NodeLifecycleState) {
-        failedStartRetry.nodeStateChanged(to: state, isWipeGateUp: wipeCoordinator.isGateUp, restarter: nodeRestarter)
+        failedStartRetry.nodeStateChanged(to: state, isWipeGateUp: { wipeCoordinator.isGateUp }, restarter: nodeRestarter)
         if state == .initializing {
             walletIsInitializing = true
         } else if state == .running {

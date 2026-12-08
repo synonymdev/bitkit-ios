@@ -375,30 +375,65 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertTrue(wallet.hasReachedCurrentElectrumServer)
     }
 
-    func testAStartThatCouldNotConnectForgetsTheElectrumServer() async throws {
-        snapshotAppDefaultsDomain()
-        let node = FakeNodeLifecycle()
-        let wallet = makeWallet(node)
-        try await wallet.start()
-        try await wallet.stopLightningNode()
-        XCTAssertTrue(wallet.hasReachedCurrentElectrumServer)
+    func testAStartThatFailedOnceTheNodeWasBuiltForgetsTheElectrumServer() async throws {
+        let failures: [Error] = [NodeError.ConnectionFailed(message: "Failed to connect to Electrum server"), NodeFailure()]
+        for failure in failures {
+            snapshotAppDefaultsDomain()
+            let node = FakeNodeLifecycle()
+            let wallet = makeWallet(node)
+            try await wallet.start()
+            try await wallet.stopLightningNode()
+            XCTAssertTrue(wallet.hasReachedCurrentElectrumServer)
 
-        node.startError = NodeError.ConnectionFailed(message: "Failed to connect to Electrum server")
-        await assertThrowsAsync { try await wallet.start() }
+            node.startError = failure
+            await assertThrowsAsync { try await wallet.start() }
 
-        XCTAssertFalse(wallet.hasReachedCurrentElectrumServer)
+            XCTAssertFalse(wallet.hasReachedCurrentElectrumServer, "\(failure)")
+        }
     }
 
-    func testAStartThatFailedBeforeConnectingKeepsTheElectrumServer() async throws {
+    func testABuildThatFailedBeforeConnectingKeepsTheElectrumServer() async throws {
         snapshotAppDefaultsDomain()
         let node = FakeNodeLifecycle()
         let wallet = makeWallet(node)
         try await wallet.start()
         try await wallet.stopLightningNode()
 
-        node.startError = NodeFailure()
+        node.startError = BuildError.ReadFailed(message: "")
         await assertThrowsAsync { try await wallet.start() }
 
+        XCTAssertTrue(wallet.hasReachedCurrentElectrumServer)
+    }
+
+    func testAStartThatTakesLongStopsCountingOnTheLastStartsElectrumResult() async throws {
+        snapshotAppDefaultsDomain()
+        let node = FakeNodeLifecycle()
+        let wallet = makeWallet(node)
+        try await wallet.start()
+        try await wallet.stopLightningNode()
+        let (setupEntered, enterSetup) = AsyncStream<Void>.makeStream()
+        let (setupReleased, releaseSetup) = AsyncStream<Void>.makeStream()
+        node.duringSetup = {
+            enterSetup.yield()
+            for await _ in setupReleased {
+                break
+            }
+        }
+        wallet.nodeStartSlowAfter = .milliseconds(20)
+
+        let start = Task { try await wallet.start() }
+        for await _ in setupEntered {
+            break
+        }
+        XCTAssertTrue(wallet.hasReachedCurrentElectrumServer, "A start that just began shows the last result")
+        while !wallet.isNodeStartSlow {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(wallet.hasReachedCurrentElectrumServer)
+
+        releaseSetup.yield()
+        try await start.value
+        XCTAssertFalse(wallet.isNodeStartSlow)
         XCTAssertTrue(wallet.hasReachedCurrentElectrumServer)
     }
 
