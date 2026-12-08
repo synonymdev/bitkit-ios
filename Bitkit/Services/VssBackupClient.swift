@@ -332,7 +332,8 @@ class VssBackupClient {
     }
 
     /// A caller that gave up cancels this, so each delete is preceded by a cancellation check: a reset that timed out
-    /// does not go on to delete under the node started after it.
+    /// does not go on to delete under the node started after it. A delete already sent when the reset timed out can
+    /// still land after the caller released its lock; the reset reports a failure either way.
     func deleteLdkScorerCache() async throws {
         try await awaitLdkSetup()
         try Task.checkCancellation()

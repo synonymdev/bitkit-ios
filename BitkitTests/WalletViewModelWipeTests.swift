@@ -375,6 +375,38 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertEqual(deletes(), 0)
     }
 
+    func testScorerIsKeptWhenAWipeBeginsWhileTheResetWaitsForTheLock() async throws {
+        let wallet = makeWallet(FakeNodeLifecycle())
+        var deletes = 0
+        let (deleteEntered, enterDelete) = AsyncStream<Void>.makeStream()
+        let (deleteReleased, releaseDelete) = AsyncStream<Void>.makeStream()
+        wallet.scorerCacheDeleteForTesting = {
+            deletes += 1
+            enterDelete.yield()
+            for await _ in deleteReleased {
+                break
+            }
+        }
+        // A first reset holds the lock, so the second passes its early check and waits.
+        let first = Task { try await wallet.deleteScorerCacheWhileNodeIsReleased() }
+        for await _ in deleteEntered {
+            break
+        }
+        let second = Task { try await wallet.deleteScorerCacheWhileNodeIsReleased() }
+        while !wallet.isNodeLifecycleOperationWaiting {
+            await Task.yield()
+        }
+
+        wallet.closeStartAdmissionForWipe()
+        releaseDelete.yield()
+
+        try await first.value
+        await assertThrowsAsync { try await second.value } _: { error in
+            XCTAssertEqual(self.serviceError(error), .wipeInProgress)
+        }
+        XCTAssertEqual(deletes, 1)
+    }
+
     func testScorerIsKeptWhileAServiceRestartIsPending() async {
         let node = FakeNodeLifecycle()
         node.hasPendingRestart = true
