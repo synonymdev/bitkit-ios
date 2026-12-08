@@ -1681,6 +1681,10 @@ class BackupService {
         case .temporarilyUnavailable, .busy, .snapshotChanged:
             throw MetadataBackupError.activityTemporarilyUnavailable
         case .failed:
+            // A wipe or restore stops the activity upload; the metadata write stops with it rather than report a failure.
+            if shouldSkipBackup() {
+                throw CancellationError()
+            }
             throw MetadataBackupError.activityBackupFailed
         }
     }
