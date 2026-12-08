@@ -1742,8 +1742,10 @@ class BackupService {
         for category in [BackupCategory.metadata, .activity] {
             guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
             do {
-                guard let stored = try await VssBackupClient.shared.getObject(key: category.rawValue),
-                      stored.version != mergedVersion(category) || stored.version == VssBackupClient.legacyVersion
+                // Listing the version first skips downloading a copy this device already holds.
+                guard let listed = try await VssBackupClient.shared.storedVersion(key: category.rawValue),
+                      VssBackupClient.isNewVersion(listed, seen: mergedVersion(category)),
+                      let stored = try await VssBackupClient.shared.getObject(key: category.rawValue)
                 else { continue }
                 guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
                 if !VssBackupClient.shared.isSeen(key: category.rawValue, value: stored.value) {

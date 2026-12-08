@@ -5,8 +5,9 @@ import Foundation
 /// anything here, so two devices writing one wallet's backup keep each other's tags, notes and activities.
 enum BackupMerge {
     /// Adds the stored entries missing here, and adds the stored tags to an entry both hold. Returns whether anything
-    /// changed. Tags for a hardware activity this device holds go onto the activity itself, since the backup takes an
-    /// activity's tags over its stored row.
+    /// changed. Tags for an activity this device already holds go onto the activity itself: a hardware activity's because
+    /// the backup takes an activity's tags over its stored row, a main-wallet one's because Core drops a row once its
+    /// payment arrives.
     static func mergeTagMetadata(_ stored: [BitkitCore.PreActivityMetadata], activity: ActivityService) async throws -> Bool {
         var changed = false
         var rows: [BitkitCore.PreActivityMetadata] = []
@@ -23,7 +24,7 @@ enum BackupMerge {
             try await activity.appendTags(toActivity: activityId, added, walletId: remote.walletId)
             changed = true
         }
-        let merged = try await activity.mergePreActivityMetadata { mergedTagMetadata(stored: rows, local: $0, isUsed: $1) }
+        let merged = try await activity.mergePreActivityMetadata { try mergedTagMetadata(stored: rows, local: $0, applyToActivity: $1) }
         return changed || merged
     }
 
@@ -79,17 +80,21 @@ enum BackupMerge {
     static func mergedTagMetadata(
         stored: [BitkitCore.PreActivityMetadata],
         local: [BitkitCore.PreActivityMetadata],
-        isUsed: (BitkitCore.PreActivityMetadata) -> Bool = { _ in false }
-    ) -> [BitkitCore.PreActivityMetadata] {
+        applyToActivity: (BitkitCore.PreActivityMetadata) throws -> Bool = { _ in false }
+    ) rethrows -> [BitkitCore.PreActivityMetadata] {
         let own = Dictionary(local.map { (metadataKey($0), $0) }, uniquingKeysWith: { first, _ in first })
         // Core keeps one receive row per address and replaces it on upsert, and both devices hand out the same next
         // address, so a stored row for an address this device also holds adds its tags to the local row.
         let ownByAddress = Dictionary(local.compactMap { row in receiveAddressKey(row).map { ($0, row) } },
                                       uniquingKeysWith: { first, _ in first })
-        let rows = stored.compactMap { remote -> BitkitCore.PreActivityMetadata? in
-            guard var entry = own[metadataKey(remote)] ?? receiveAddressKey(remote).flatMap({ ownByAddress[$0] })
-            // Core deletes a row once its tags move onto the activity, so a used row is not added back.
-            else { return isUsed(remote) ? nil : remote }
+        let rows = try stored.compactMap { remote -> BitkitCore.PreActivityMetadata? in
+            let byId = own[metadataKey(remote)]
+            // Core deletes a row once its tags move onto the activity, so a row whose activity is here goes onto it
+            // instead of coming back as a row, even when this device holds a row for the same address.
+            if byId == nil, try applyToActivity(remote) {
+                return nil
+            }
+            guard var entry = byId ?? receiveAddressKey(remote).flatMap({ ownByAddress[$0] }) else { return remote }
             let added = remote.tags.filter { !entry.tags.contains($0) }
             guard !added.isEmpty else { return nil }
             entry.tags += added
@@ -133,8 +138,12 @@ enum BackupMerge {
         "\(metadata.walletId):\(metadata.paymentId)"
     }
 
+    /// Only main-wallet receive rows share a key by address: the device holding a hardware wallet's activities sends a
+    /// row for each of them, so joining two hardware rows would only put one payment's tags on another.
     private static func receiveAddressKey(_ metadata: BitkitCore.PreActivityMetadata) -> String? {
-        guard metadata.isReceive, let address = metadata.address, !address.isEmpty else { return nil }
+        guard metadata.walletId == WalletScope.default, metadata.isReceive, let address = metadata.address,
+              !address.isEmpty
+        else { return nil }
         return "\(metadata.walletId):\(address)"
     }
 
