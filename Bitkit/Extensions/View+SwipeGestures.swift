@@ -68,6 +68,7 @@ private struct AllowSwipeBackModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onAppear { SwipeBackState.allowSwipeBack = allowed }
+            .onChange(of: allowed) { _, allowed in SwipeBackState.allowSwipeBack = allowed }
             .onDisappear { SwipeBackState.allowSwipeBack = true }
     }
 }

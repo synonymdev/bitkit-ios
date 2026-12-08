@@ -58,7 +58,8 @@
                             CaptionText("Waiting for profile navigation")
                                 .accessibilityIdentifier("ProfileFixtureAwaitingCompletion")
                         } else {
-                            ProfileDestinationView(hasSeenIntro: true)
+                            // The UI test dismisses the popup after inspecting it, independent of accessibility query latency.
+                            ProfileDestinationView(hasSeenIntro: true, automaticallyDismissCopyPopup: false)
                         }
                     }
                     .navigationDestination(for: Route.self) { route in

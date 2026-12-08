@@ -21,7 +21,9 @@ final class ProfileRecoveryUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["ProfileViewName"].waitForExistence(timeout: 10))
         assertReadOnlyControls()
 
+        let popup = app.descendants(matching: .any)["ProfilePubkyCopiedToast"].firstMatch
         for id in ["ProfileCopy", "ProfileQRCode"] {
+            XCTAssertTrue(popup.waitForNonExistence(timeout: 5))
             scrollToTop()
             app.buttons["ProfileFixtureResetClipboard"].tap()
             app.buttons["ProfileFixtureClipboard"].tap()
@@ -29,7 +31,6 @@ final class ProfileRecoveryUITests: XCTestCase {
             let copy = app.buttons[id]
             XCTAssertTrue(copy.isEnabled)
             copy.tap()
-            let popup = app.descendants(matching: .any)["ProfilePubkyCopiedToast"].firstMatch
             XCTAssertTrue(popup.waitForExistence(timeout: 5))
             popup.tap()
             XCTAssertTrue(popup.waitForNonExistence(timeout: 5))
@@ -114,16 +115,18 @@ final class ProfileRecoveryUITests: XCTestCase {
     }
 
     private func assertReadOnlyControls() {
-        scrollToTop()
+        scrollToBottom()
         let edit = app.buttons["ProfileEdit"]
         XCTAssertTrue(edit.waitForExistence(timeout: 5))
         XCTAssertFalse(edit.isEnabled)
+        XCTAssertTrue(app.scrollViews.firstMatch.frame.contains(edit.frame))
         edit.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertFalse(app.staticTexts["ProfileFixtureEditing"].exists)
         scrollToBottom()
         let addTag = app.buttons["ProfileAddTag"]
         XCTAssertTrue(addTag.exists)
         XCTAssertFalse(addTag.isEnabled)
+        XCTAssertTrue(app.scrollViews.firstMatch.frame.contains(addTag.frame))
         addTag.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertFalse(app.textFields["AddTagInput"].exists)
         XCTAssertFalse(app.buttons["Tag-public-tag-delete"].exists)

@@ -89,12 +89,7 @@ struct EditProfileView: View {
             }
 
             if isDeleting {
-                Color.customBlack.opacity(0.72)
-                    .ignoresSafeArea()
-
-                ProgressView()
-                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                    .scaleEffect(1.2)
+                BlockingProgressOverlay()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
