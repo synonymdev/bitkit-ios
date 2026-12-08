@@ -1924,10 +1924,6 @@ class WalletViewModel: ObservableObject {
                     throw error
                 }
             }
-            // A cancelled refresh, such as one Receive dropped on leaving, is no invoice error, whichever error the cancelled call threw
-            if error is CancellationError || Task.isCancelled {
-                throw CancellationError()
-            }
             receiveInvoiceError = error.localizedDescription
             throw error
         }

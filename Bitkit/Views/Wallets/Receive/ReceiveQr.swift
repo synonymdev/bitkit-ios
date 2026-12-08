@@ -736,6 +736,8 @@ struct ReceiveQr: View {
         } catch is CancellationError {
             // Left Receive
         } catch {
+            // Left Receive, with the cancelled call throwing its own error
+            guard !Task.isCancelled else { return }
             invoiceRefreshFailed = true
             app.toast(error)
         }
