@@ -21,14 +21,30 @@ final class PaykitContactLifecycleTests: XCTestCase {
     }
 
     func testDeletionBlocksPeerBeforeRemovingContact() async throws {
-        for failWithdrawal in [false, true] {
+        let sdk = ContactLifecycleSdk(noPointer: .init())
+        let service = PaykitSdkService(sdkFactory: { sdk })
+        _ = try await service.removeContact(publicKey: sdk.publicKey)
+        XCTAssertNil(sdk.record)
+        XCTAssertEqual(sdk.events, ["clear", "block", "remove"])
+        XCTAssertTrue(sdk.peers.allSatisfy { $0.state == .blocked })
+    }
+
+    func testFailedWithdrawalKeepsContactUnblocked() async throws {
+        for outcome in [WithdrawalOutcome.thrown, .unacknowledged, .unqueued, .undelivered] {
             let sdk = ContactLifecycleSdk(noPointer: .init())
-            sdk.failWithdrawal = failWithdrawal
+            sdk.withdrawalOutcome = outcome
             let service = PaykitSdkService(sdkFactory: { sdk })
-            _ = try await service.removeContact(publicKey: sdk.publicKey)
-            XCTAssertNil(sdk.record)
-            XCTAssertEqual(sdk.events, ["clear", "block", "remove"])
-            XCTAssertTrue(sdk.peers.allSatisfy { $0.state == .blocked })
+            do {
+                _ = try await service.removeContact(publicKey: sdk.publicKey)
+                XCTFail("A failed withdrawal must stop the deletion")
+            } catch PubkyServiceError.sessionNotActive {
+                XCTAssertEqual(outcome, .thrown)
+            } catch PubkyServiceError.withdrawalFailed {
+                XCTAssertNotEqual(outcome, .thrown)
+            }
+            XCTAssertNotNil(sdk.record)
+            XCTAssertEqual(sdk.events, ["clear"])
+            XCTAssertFalse(sdk.peers.contains { $0.state == .blocked })
         }
     }
 
@@ -637,7 +653,7 @@ private final class ContactLifecycleSdk: PaykitSdk, @unchecked Sendable {
     var shopImports: [(identity: String, keys: [String])] = []
     var shopImportResult: [ContactRecord] = []
     var requests: [PaymentRequestRecord] = []
-    var failWithdrawal = false
+    var withdrawalOutcome = WithdrawalOutcome.acknowledged
     var failBlock = false
     var failRecovery = false
     var restoreError: Error?
@@ -761,10 +777,32 @@ private final class ContactLifecycleSdk: PaykitSdk, @unchecked Sendable {
     ) async throws -> PrivatePaymentListDeliveryReport {
         XCTAssertEqual(counterparty, publicKey)
         events.append("clear")
-        if failWithdrawal {
+        let clear = PrivatePaymentListSyncChange(counterparty: counterparty, outboundMessageId: 7, error: nil)
+        let acknowledgement = PrivatePaymentListAcknowledgement(counterparty: counterparty, outboundMessageId: 7)
+        let failure = PrivatePaymentListDeliveryFailure(
+            counterparty: counterparty,
+            outboundMessageId: 7,
+            reservationId: nil,
+            error: PrivateOperationError(noPointer: .init())
+        )
+        switch withdrawalOutcome {
+        case .thrown:
             throw PubkyServiceError.sessionNotActive
+        case .acknowledged:
+            return PrivatePaymentListDeliveryReport(
+                queued: [], cleared: [clear], acknowledged: [acknowledgement], failedToQueue: [], failedToDeliver: []
+            )
+        case .unacknowledged:
+            return PrivatePaymentListDeliveryReport(queued: [], cleared: [clear], acknowledged: [], failedToQueue: [], failedToDeliver: [])
+        case .unqueued:
+            return PrivatePaymentListDeliveryReport(
+                queued: [], cleared: [clear], acknowledged: [acknowledgement], failedToQueue: [clear], failedToDeliver: []
+            )
+        case .undelivered:
+            return PrivatePaymentListDeliveryReport(
+                queued: [], cleared: [clear], acknowledged: [acknowledgement], failedToQueue: [], failedToDeliver: [failure]
+            )
         }
-        return PrivatePaymentListDeliveryReport(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
     }
 
     override func blockPeer(counterparty: String) async throws -> LinkedPeerRecord {
@@ -837,4 +875,8 @@ private final class ContactLifecycleSdk: PaykitSdk, @unchecked Sendable {
         XCTFail("Explicit re-add must save and unblock atomically")
         return updates.map(Self.contactRecord)
     }
+}
+
+enum WithdrawalOutcome {
+    case acknowledged, thrown, unacknowledged, unqueued, undelivered
 }

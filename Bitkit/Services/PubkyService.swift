@@ -9,6 +9,7 @@ enum PubkyServiceError: LocalizedError {
     case authFailed(String)
     case profileNotFound
     case activeSubscription(endsAt: Date?)
+    case withdrawalFailed
     /// A write was for an identity that is no longer the signed-in one, so it wrote nothing.
     case identityChanged
 
@@ -24,6 +25,8 @@ enum PubkyServiceError: LocalizedError {
             return "Profile not found"
         case .activeSubscription:
             return "Contact has an active subscription"
+        case .withdrawalFailed:
+            return "Failed to withdraw the private payment list from the contact"
         case .identityChanged:
             return "The Pubky identity changed"
         }
@@ -1373,23 +1376,23 @@ actor PaykitSdkService {
                 let latestEndDate = endDates.count == activeSubscriptions.count ? endDates.max() : nil
                 throw PubkyServiceError.activeSubscription(endsAt: latestEndDate)
             }
+            // A blocked peer gets no later withdrawal, so a list it still holds would refuse the profile's cleanup.
             if peers.contains(where: { $0.state == .linked }) {
-                do {
-                    let report = try await sdk.clearPrivatePaymentListAndProcessOutbound(
-                        counterparty: publicKey
-                    )
-                    if !report.failedToQueue.isEmpty || !report.failedToDeliver.isEmpty {
-                        Logger.warn("Failed to withdraw private endpoints before contact deletion", context: "PaykitSdkService")
-                    }
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    invalidatePaykitKeyIfNeeded(after: error)
-                    Logger.warn("Failed to withdraw private endpoints before contact deletion: \(error)", context: "PaykitSdkService")
-                }
+                let report = try await sdk.clearPrivatePaymentListAndProcessOutbound(counterparty: publicKey)
+                guard Self.hasAcknowledgedClear(report, publicKey: publicKey) else { throw PubkyServiceError.withdrawalFailed }
             }
             _ = try await sdk.blockPeer(counterparty: publicKey)
             return try await sdk.removeContact(publicKey: publicKey)
+        }
+    }
+
+    private static func hasAcknowledgedClear(_ report: PrivatePaymentListDeliveryReport, publicKey: String) -> Bool {
+        guard report.failedToQueue.isEmpty, report.failedToDeliver.isEmpty,
+              let clear = report.cleared.first(where: { PubkyPublicKeyFormat.matches($0.counterparty, publicKey) }),
+              clear.error == nil, let messageId = clear.outboundMessageId
+        else { return false }
+        return report.acknowledged.contains {
+            PubkyPublicKeyFormat.matches($0.counterparty, publicKey) && $0.outboundMessageId == messageId
         }
     }
 
