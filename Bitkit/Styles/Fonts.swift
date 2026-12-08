@@ -33,14 +33,21 @@ enum Fonts {
     }
 
     /// Inter Tight draws an x between digits as ×. Addresses turn its contextual alternates off so they show the
-    /// characters they hold.
-    static func withoutContextualAlternates(_ name: String, size: CGFloat) -> Font {
-        let descriptor = UIFontDescriptor(name: name, size: size).addingAttributes([
+    /// characters they hold. A UIFont-backed Font has a fixed size, so it is scaled here as `Font.custom` would be.
+    static func withoutContextualAlternates(_ name: String, size: CGFloat, dynamicTypeSize: DynamicTypeSize) -> Font {
+        let scaled = scaledSize(size, for: dynamicTypeSize)
+        let descriptor = UIFontDescriptor(name: name, size: scaled).addingAttributes([
             .featureSettings: [[
                 UIFontDescriptor.FeatureKey.type: kContextualAlternatesType,
                 UIFontDescriptor.FeatureKey.selector: kContextualAlternatesOffSelector,
             ]],
         ])
-        return Font(UIFont(descriptor: descriptor, size: size))
+        return Font(UIFont(descriptor: descriptor, size: scaled))
+    }
+
+    /// The size `Font.custom(_:size:)` renders at: relative to the body text style.
+    static func scaledSize(_ size: CGFloat, for dynamicTypeSize: DynamicTypeSize) -> CGFloat {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+        return UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: size), compatibleWith: traits).pointSize
     }
 }

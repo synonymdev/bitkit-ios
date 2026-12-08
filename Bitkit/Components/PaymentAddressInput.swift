@@ -5,6 +5,7 @@ struct PaymentAddressInput: View {
     var isFocused: FocusState<Bool>.Binding
     let placeholder: String
     let testIdentifier: String
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -17,7 +18,7 @@ struct PaymentAddressInput: View {
                 .padding(20)
                 .frame(maxHeight: .infinity)
                 .scrollContentBackground(.hidden)
-                .font(Fonts.withoutContextualAlternates(Fonts.bold, size: 22))
+                .font(Fonts.withoutContextualAlternates(Fonts.bold, size: 22, dynamicTypeSize: dynamicTypeSize))
                 .foregroundColor(.textPrimary)
                 .accentColor(.brandAccent)
                 .submitLabel(.done)

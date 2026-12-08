@@ -332,6 +332,7 @@ struct BodySText: View {
     var lineHeight: CGFloat?
     /// Off for addresses, whose x between digits would otherwise draw as ×.
     var contextualAlternates = true
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private let fontSize: CGFloat = 15
 
@@ -360,7 +361,7 @@ struct BodySText: View {
             text,
             font: contextualAlternates
                 ? Fonts.regular(size: fontSize)
-                : Fonts.withoutContextualAlternates(Fonts.regular, size: fontSize),
+                : Fonts.withoutContextualAlternates(Fonts.regular, size: fontSize, dynamicTypeSize: dynamicTypeSize),
             fontColor: textColor,
             accentColor: accentColor,
             accentFont: accentFont?(fontSize),
@@ -384,6 +385,7 @@ struct BodySSBText: View {
     var lineHeight: CGFloat?
     /// Off for addresses, whose x between digits would otherwise draw as ×.
     var contextualAlternates = true
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private let fontSize: CGFloat = 15
 
@@ -412,7 +414,7 @@ struct BodySSBText: View {
             text,
             font: contextualAlternates
                 ? Fonts.semiBold(size: fontSize)
-                : Fonts.withoutContextualAlternates(Fonts.semiBold, size: fontSize),
+                : Fonts.withoutContextualAlternates(Fonts.semiBold, size: fontSize, dynamicTypeSize: dynamicTypeSize),
             fontColor: textColor,
             accentColor: accentColor,
             accentFont: accentFont?(fontSize),
