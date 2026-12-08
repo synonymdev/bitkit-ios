@@ -917,7 +917,7 @@ class BackupService {
                 let payload = try JSONDecoder().decode(MetadataBackupV1.self, from: migration.data)
 
                 try await restoreAppCacheData(payload.cache)
-                try await CoreService.shared.activity.upsertPreActivityMetadata(payload.tagMetadata)
+                try await CoreService.shared.activity.upsertPreActivityMetadata(BackupMerge.withoutBlankTags(payload.tagMetadata))
                 stateQueue.sync { setStoredTagRows(Self.tagRowIds(payload.tagMetadata)) }
 
                 if migration.changed {
