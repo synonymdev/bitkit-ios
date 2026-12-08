@@ -91,6 +91,23 @@ final class PrivatePaykitServiceTests: XCTestCase {
         XCTAssertNil(empty.state)
     }
 
+    func testUnusableIdentityWaitsWhileRestorationIsPending() async throws {
+        let sdk = BackupIdentitySdk(noPointer: .init())
+        sdk.identityError = PaykitError.Identity(code: "invalid_session", context: "")
+        let sdkService = PaykitSdkService(sdkFactory: { sdk })
+        let service = PrivatePaykitService()
+        do {
+            _ = try await service.backupSnapshot(
+                sdkService: sdkService, hasStoredIdentity: { true }, isRestorationSettled: { false },
+                storedState: { XCTFail("A pending identity must not carry stored state"); return nil }
+            )
+            XCTFail("A pending identity must wait")
+        } catch {
+            XCTAssertTrue(error is WalletBackupIdentityPending)
+            XCTAssertTrue(BackupService.isTemporaryBackupFailure(error))
+        }
+    }
+
     @MainActor
     func testIdentityThatCannotSignInKeepsStoredPaykitStateAndBacksUpTheRest() async throws {
         let sdk = BackupIdentitySdk(noPointer: .init())

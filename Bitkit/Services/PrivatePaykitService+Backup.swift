@@ -19,8 +19,8 @@ extension PrivatePaykitService {
             publicKey = try await sdkService.currentPublicKey()
         } catch {
             // A saved session that cannot be restored, or state saved by a newer Paykit, throws here instead of returning nil.
-            guard Self.isUnusableIdentity(error) else { throw error }
-            guard isRestorationSettled(), try hasStoredIdentity() else { throw PubkyServiceError.sessionNotActive }
+            guard Self.isUnusableIdentity(error), try hasStoredIdentity() else { throw error }
+            guard isRestorationSettled() else { throw WalletBackupIdentityPending() }
             return try await (storedState(), initialSdkVersion)
         }
         guard publicKey != nil else {
