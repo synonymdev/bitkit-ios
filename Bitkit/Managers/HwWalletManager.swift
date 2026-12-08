@@ -1188,7 +1188,8 @@ final class HwWalletManager: Sendable {
                 fundingBalanceSats: fundingBalance(group: group, addressType: hwFundingDefaultAddressType),
                 deviceIds: group.ids,
                 passphraseProtected: group.devices.contains { $0.passphraseProtected },
-                vendor: device.vendor
+                vendor: device.vendor,
+                isBalanceLoaded: !walletWatchers.isEmpty
             )
         }
 

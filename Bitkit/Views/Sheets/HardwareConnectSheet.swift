@@ -105,6 +105,7 @@ private struct HardwareConnectFlow: View {
             HwPairedView(
                 deviceName: viewModel.deviceName,
                 balanceSats: viewModel.balanceSats,
+                isBalanceLoaded: viewModel.isBalanceLoaded,
                 labelText: labelBinding,
                 onPassphrase: viewModel.onPassphraseClick,
                 onFinish: viewModel.onFinish,
@@ -122,6 +123,7 @@ private struct HardwareConnectFlow: View {
             HwPairedView(
                 deviceName: viewModel.deviceName,
                 balanceSats: viewModel.balanceSats,
+                isBalanceLoaded: viewModel.isBalanceLoaded,
                 labelText: labelBinding,
                 onPassphrase: viewModel.onPassphraseClick,
                 onFinish: viewModel.onFinish,

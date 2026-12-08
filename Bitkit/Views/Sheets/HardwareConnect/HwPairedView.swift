@@ -7,6 +7,7 @@ import SwiftUI
 struct HwPairedView: View {
     let deviceName: String
     let balanceSats: UInt64
+    var isBalanceLoaded = true
     @Binding var labelText: String
     let onPassphrase: () -> Void
     let onFinish: () -> Void
@@ -27,13 +28,17 @@ struct HwPairedView: View {
     }
 
     private var text: String {
-        t(Self.textKey(isPassphraseWallet: isPassphraseWallet, balanceSats: balanceSats))
+        t(Self.textKey(isPassphraseWallet: isPassphraseWallet, balanceSats: balanceSats, isBalanceLoaded: isBalanceLoaded))
     }
 
-    /// The found-funds copy only when there are funds: an empty wallet gets copy that does not claim any were found.
-    static func textKey(isPassphraseWallet: Bool, balanceSats: UInt64) -> String {
+    /// The found-funds copy only when there are funds, and the no-funds copy only once the balance is known: a wallet
+    /// whose watcher has not reported yet reads 0 whatever it holds, so it gets copy that it is being checked.
+    static func textKey(isPassphraseWallet: Bool, balanceSats: UInt64, isBalanceLoaded: Bool = true) -> String {
         let key = isPassphraseWallet ? "hardware__passphrase_paired_text" : "hardware__paired_text"
-        return balanceSats == 0 ? "\(key)_empty" : key
+        if balanceSats > 0 {
+            return key
+        }
+        return isBalanceLoaded ? "\(key)_empty" : "\(key)_loading"
     }
 
     private var screenIdentifier: String {

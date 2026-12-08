@@ -71,6 +71,7 @@
 "hardware__paired_header_jade" = "Jade\n<accent>vinculado</accent>";
 "hardware__paired_text" = "Bitkit encontró fondos en su dispositivo y los añadió a su saldo.";
 "hardware__paired_text_empty" = "Su dispositivo está vinculado. Los fondos que reciba en él aparecerán en su saldo.";
+"hardware__paired_text_loading" = "Bitkit está buscando fondos en esta billetera.";
 "hardware__paired_label" = "Etiquetar fondos";
 "hardware__paired_finish" = "Finalizar";
 "hardware__passphrase_title" = "Frase de acceso";
@@ -81,6 +82,7 @@
 "hardware__passphrase_paired_header_empty" = "Frase de acceso: <accent>billetera vinculada</accent>";
 "hardware__passphrase_paired_text" = "Bitkit encontró fondos protegidos por una frase de acceso y los añadió al saldo de su billetera.";
 "hardware__passphrase_paired_text_empty" = "Aún no se encontraron fondos protegidos por esta frase de acceso. Los fondos que reciba en ella aparecerán en el saldo de su billetera.";
+"hardware__passphrase_paired_text_loading" = "Bitkit está buscando fondos detrás de esta frase de acceso.";
 "hardware__passphrase_sign_text" = "Introduzca la frase de acceso de esta billetera para que su dispositivo de hardware pueda firmar la transacción.";
 "hardware__passphrase_disabled" = "La protección con frase de acceso está desactivada en este dispositivo de hardware. Actívela en Trezor Suite y vuelva a intentarlo.";
 "hardware__passphrase_duplicate" = "Ya está supervisando esta billetera con frase de acceso.";
