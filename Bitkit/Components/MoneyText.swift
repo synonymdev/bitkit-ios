@@ -166,7 +166,8 @@ extension MoneyText {
             DisplayText(
                 // Cap symbol font weight to ExtraBold
                 text, textColor: color, accentColor: symbolColor ?? .textSecondary,
-                accentFont: Fonts.extraBold, fillsWidth: fillsWidth ?? self.fillsWidth, kerning: kerning ?? -1, lineHeight: lineHeight
+                accentFont: Fonts.extraBold, fillsWidth: fillsWidth ?? self.fillsWidth,
+                kerning: kerning ?? -1, lineHeight: lineHeight, autoSize: false
             )
         case .title:
             TitleText(text, textColor: color, accentColor: symbolColor ?? .textSecondary,
