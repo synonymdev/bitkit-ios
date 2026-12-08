@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import os
 import enum Paykit.PaykitError
 import struct Paykit.PubkySessionBootstrapResult
 import SwiftUI
@@ -158,6 +159,7 @@ class PubkyProfileManager: ObservableObject {
     private static func beginSessionMutation(allowDuringProfileDeletion: Bool = false) throws {
         guard !isProfileDeletionInFlight || allowDuringProfileDeletion else { throw PubkyServiceError.identityChanged }
         sessionRevision = UUID()
+        setSessionRestorationSettled(false)
         sessionMutationCount += 1
     }
 
@@ -406,6 +408,7 @@ class PubkyProfileManager: ObservableObject {
                 sessionRestorationDeferred = false
                 hasUnrestoredSession = true
                 readOnlyProfile = nil
+                Self.setSessionRestorationSettled(true)
                 if case .userVisible = mode {
                     initializationErrorMessage = error.profileErrorDescription
                 }
@@ -427,9 +430,11 @@ class PubkyProfileManager: ObservableObject {
             clearAuthenticatedState()
             sessionRestorationFailed = false
             Logger.debug("No saved paykit session found", context: "PubkyProfileManager")
+            Self.setSessionRestorationSettled(true)
         case let .restored(pk):
             sessionRestorationDeferred = false
             hasUnrestoredSession = false
+            Self.setSessionRestorationSettled(false)
             invalidateProfileLoads()
             if !hasReadOnlyProfileIdentity || !PubkyPublicKeyFormat.matches(readOnlyProfile?.publicKey, pk) {
                 readOnlyProfile = nil
@@ -445,6 +450,7 @@ class PubkyProfileManager: ObservableObject {
         case .restorationFailed, .restorationNeedsUpdate:
             sessionRestorationDeferred = false
             hasUnrestoredSession = true
+            Self.setSessionRestorationSettled(true)
             clearAuthenticatedState(clearCachedProfile: false)
             restorationNeedsUpdate = result == .restorationNeedsUpdate
             if restorationNeedsUpdate {
@@ -460,6 +466,7 @@ class PubkyProfileManager: ObservableObject {
             clearAuthenticatedState(clearCachedProfile: false, clearReadOnlyProfile: false)
             sessionRestorationFailed = false
             sessionRestorationDeferred = true
+            Self.setSessionRestorationSettled(false)
         }
 
         await checkAdoptedSource()
@@ -1983,6 +1990,18 @@ class PubkyProfileManager: ObservableObject {
             return false
         }
         return PubkyPublicKeyFormat.matches(adopted.pubky, publicKey)
+    }
+
+    /// True once restoring the stored identity has ended without signing in and without a retry of a temporary error pending.
+    /// Wallet backups then keep the stored Paykit state instead of waiting for the identity.
+    nonisolated static var isSessionRestorationSettled: Bool {
+        sessionRestorationSettled.withLock { $0 }
+    }
+
+    private nonisolated static let sessionRestorationSettled = OSAllocatedUnfairLock(initialState: false)
+
+    private static func setSessionRestorationSettled(_ settled: Bool) {
+        sessionRestorationSettled.withLock { $0 = settled }
     }
 
     nonisolated static func hasStoredIdentityForBackup() throws -> Bool {

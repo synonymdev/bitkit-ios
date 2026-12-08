@@ -15,7 +15,10 @@ final class PrivatePaykitServiceTests: XCTestCase {
         var remote = Data("complete-wallet".utf8)
         var uploads = 0
         let backup = BackupService(defaults: defaults, backupData: { _ in
-            let snapshot = try await privateService.backupSnapshot(sdkService: sdkService, hasStoredIdentity: { true })
+            let snapshot = try await privateService.backupSnapshot(
+                sdkService: sdkService, hasStoredIdentity: { true }, isRestorationSettled: { false },
+                storedState: { XCTFail("A pending identity must not carry stored state"); return nil }
+            )
             return Data((snapshot.state ?? "null").utf8)
         }, uploadBackup: { _, data in
             uploads += 1
@@ -40,12 +43,14 @@ final class PrivatePaykitServiceTests: XCTestCase {
         let sdk = BackupIdentitySdk(noPointer: .init())
         let sdkService = PaykitSdkService(sdkFactory: { sdk })
         let service = PrivatePaykitService()
-        let empty = try await service.backupSnapshot(sdkService: sdkService, hasStoredIdentity: { false })
+        let empty = try await service.backupSnapshot(
+            sdkService: sdkService, hasStoredIdentity: { false }, storedState: { XCTFail("No identity carries nothing"); return nil }
+        )
         XCTAssertNil(empty.state)
         do {
             _ = try await service.backupSnapshot(sdkService: sdkService, hasStoredIdentity: {
                 throw PubkyServiceError.sessionNotActive
-            })
+            }, isRestorationSettled: { true }, storedState: { nil })
             XCTFail("Unreadable identity must not become an empty backup")
         } catch PubkyServiceError.sessionNotActive {}
         XCTAssertEqual(sdk.exportCount, 0)
@@ -76,14 +81,52 @@ final class PrivatePaykitServiceTests: XCTestCase {
         for key in keys {
             try Keychain.upsert(key: key, data: Data([0xFF]))
             do {
-                _ = try await service.backupSnapshot(sdkService: sdkService)
+                _ = try await service.backupSnapshot(sdkService: sdkService, isRestorationSettled: { false }, storedState: { nil })
                 XCTFail("Malformed stored credential must prevent an identity-free backup: \(key)")
-            } catch PubkyServiceError.sessionNotActive {}
+            } catch is WalletBackupIdentityPending {}
             try Keychain.delete(key: key)
         }
         XCTAssertEqual(sdk.exportCount, 0)
-        let empty = try await service.backupSnapshot(sdkService: sdkService)
+        let empty = try await service.backupSnapshot(sdkService: sdkService, storedState: { "stored" })
         XCTAssertNil(empty.state)
+    }
+
+    @MainActor
+    func testIdentityThatCannotSignInKeepsStoredPaykitStateAndBacksUpTheRest() async throws {
+        let sdk = BackupIdentitySdk(noPointer: .init())
+        let sdkService = PaykitSdkService(sdkFactory: { sdk })
+        let privateService = PrivatePaykitService()
+        let suite = "SettledIdentityBackup.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var reads = 0
+        var uploads: [String] = []
+        let backup = BackupService(defaults: defaults, backupData: { _ in
+            let snapshot = try await privateService.backupSnapshot(
+                sdkService: sdkService, hasStoredIdentity: { true }, isRestorationSettled: { true },
+                storedState: { reads += 1; return "stored-paykit-state" }
+            )
+            return Data((snapshot.state ?? "null").utf8)
+        }, uploadBackup: { _, data in uploads.append(String(decoding: data, as: UTF8.self)) })
+
+        await backup.triggerBackup(category: .wallet)
+        XCTAssertEqual(uploads, ["stored-paykit-state"])
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(sdk.exportCount, 0)
+        XCTAssertFalse(backup.getBackupStatus(category: .wallet).isRequired)
+
+        sdk.identityError = PaykitError.Identity(code: "invalid_session", context: "")
+        await backup.triggerBackup(category: .wallet)
+        XCTAssertEqual(uploads.last, "stored-paykit-state")
+        XCTAssertEqual(reads, 2)
+
+        sdk.identityError = nil
+        sdk.publicKey = "restored-identity"
+        await backup.triggerBackup(category: .wallet)
+        XCTAssertTrue(uploads.last?.contains("fresh-sdk-backup") == true)
+        XCTAssertEqual(reads, 2)
+        backup.setWiping(true)
+        await backup.stopObservingBackups()
     }
 
     override func setUp() {
@@ -4658,10 +4701,14 @@ private extension PrivatePaykitService {
 
 private final class BackupIdentitySdk: PaykitSdk, @unchecked Sendable {
     var publicKey: String?
+    var identityError: Error?
     var exportCount = 0
 
     override func identityStatus() async throws -> IdentityStatus? {
-        IdentityStatus(publicKey: publicKey, capability: .privateLinkCapable)
+        if let identityError {
+            throw identityError
+        }
+        return IdentityStatus(publicKey: publicKey, capability: .privateLinkCapable)
     }
 
     override func initialize() async throws -> IdentityStatus {

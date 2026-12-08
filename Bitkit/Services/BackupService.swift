@@ -702,11 +702,19 @@ class BackupService {
         }
     }
 
+    /// The Paykit state of the stored wallet backup, kept in new ones while the stored identity cannot sign in.
+    private func storedPaykitBackupState() async throws -> String? {
+        guard let data = try await vssBackupClient.getObject(key: BackupCategory.wallet.rawValue)?.value else { return nil }
+        return try JSONDecoder().decode(WalletBackupV1.self, from: data).paykitSdkBackupState
+    }
+
     static func isTemporaryBackupFailure(_ error: Error) -> Bool {
         switch error {
         case let error as AppError:
             return error.underlyingError is VssBackupClient.SetupTimeout
         case is VssMergeConflict, ConditionalWriteError.OutcomeUnknown:
+            return true
+        case is WalletBackupIdentityPending:
             return true
         case MetadataBackupError.walletTemporarilyUnavailable,
              PaykitError.ConcurrentUpdate, PaykitError.SharedStateBusy, PaykitError.Transport,
@@ -1587,7 +1595,7 @@ class BackupService {
             let identity = try await PaykitSdkService.shared.backupIdentity()
             return try await changes.capture {
                 try walletRestoreGate.requireReplacementBackupAllowed()
-                let paykitBackup = try await PrivatePaykitService.shared.backupSnapshot()
+                let paykitBackup = try await PrivatePaykitService.shared.backupSnapshot(storedState: storedPaykitBackupState)
                 let transfers = try TransferStorage.shared.getAll()
                 let privatePaykitHighestReservedReceiveIndexByAddressType = await PrivatePaykitAddressReservationStore.shared.backupSnapshot()
                 let watchOnlyAccountSnapshot = try WatchOnlyAccountStore.backupSnapshot()
