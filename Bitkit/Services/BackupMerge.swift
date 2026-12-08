@@ -1,23 +1,15 @@
 import BitkitCore
 import Foundation
 
-/// What merging stored tag rows did: whether anything here changed, and whether a stored main-wallet row with tags went
-/// onto an activity here, whose tags then only the activity backup carries.
-struct TagMetadataMerge {
-    let changed: Bool
-    let movedToActivity: Bool
-}
-
 /// Merges a backup copy that another device on the same wallet stored into this device's own data, without replacing
 /// anything here, so two devices writing one wallet's backup keep each other's tags, notes and activities.
 enum BackupMerge {
-    /// Adds the stored entries missing here, and adds the stored tags to an entry both hold. Returns what changed. Tags
-    /// for an activity this device already holds go onto the activity itself: a hardware activity's because the backup
-    /// takes an activity's tags over its stored row, a main-wallet one's because Core drops a row once its payment
-    /// arrives.
-    static func mergeTagMetadata(_ stored: [BitkitCore.PreActivityMetadata], activity: ActivityService) async throws -> TagMetadataMerge {
+    /// Adds the stored entries missing here, and adds the stored tags to an entry both hold. Returns whether anything
+    /// changed. Tags for an activity this device already holds go onto the activity itself: a hardware activity's because
+    /// the backup takes an activity's tags over its stored row, a main-wallet one's because Core drops a row once its
+    /// payment arrives.
+    static func mergeTagMetadata(_ stored: [BitkitCore.PreActivityMetadata], activity: ActivityService) async throws -> Bool {
         var changed = false
-        var movedToActivity = false
         var rows: [BitkitCore.PreActivityMetadata] = []
         for remote in stored {
             guard remote.walletId != WalletScope.default,
@@ -32,15 +24,8 @@ enum BackupMerge {
             try await activity.appendTags(toActivity: activityId, added, walletId: remote.walletId)
             changed = true
         }
-        let merged = try await activity.mergePreActivityMetadata { local, applyToActivity in
-            try mergedTagMetadata(stored: rows, local: local, applyToActivity: { row in
-                let used = try applyToActivity(row)
-                movedToActivity = movedToActivity
-                    || (used && row.tags.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
-                return used
-            })
-        }
-        return TagMetadataMerge(changed: changed || merged, movedToActivity: movedToActivity)
+        let merged = try await activity.mergePreActivityMetadata { try mergedTagMetadata(stored: rows, local: $0, applyToActivity: $1) }
+        return changed || merged
     }
 
     /// Adds the stored activities missing here, gives a Lightning activity without a note the stored note, and adds the

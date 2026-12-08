@@ -1791,6 +1791,26 @@ class ActivityService {
         }
     }
 
+    /// The main wallet's activities, their tags and the closed channels in one core-queue step, so a payment stored in
+    /// between can't leave the backup a tag for an activity it lacks, which would fail restoring every tag.
+    func activityBackupSnapshot() async throws -> (activities: [Activity], tags: [ActivityTags], closedChannels: [ClosedChannelDetails]) {
+        try await ServiceQueue.background(.core) {
+            let activities = try getActivities(
+                walletId: WalletScope.default,
+                filter: nil,
+                txType: nil,
+                tags: nil,
+                search: nil,
+                minDate: nil,
+                maxDate: nil,
+                limit: nil,
+                sortDirection: nil
+            )
+            let tags = try BitkitCore.getAllActivitiesTags().filter { $0.walletId == WalletScope.default }
+            return try (activities, tags, getAllClosedChannels(sortDirection: .asc))
+        }
+    }
+
     /// Tags on watch-only hardware activities, shaped as `PreActivityMetadata` for the metadata
     /// backup — see `HwActivityTagBackup` for why they cannot ride the activity backup.
     func getHardwareTagsAsPreActivityMetadata() async throws -> [BitkitCore.PreActivityMetadata] {
