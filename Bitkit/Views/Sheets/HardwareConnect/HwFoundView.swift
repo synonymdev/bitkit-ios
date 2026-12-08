@@ -39,10 +39,17 @@ struct HwFoundView: View {
             .padding(.horizontal, 16)
             .animation(.easeInOut(duration: 0.2), value: isUnlocking)
 
-            Image(vendor.deviceImageName)
-                .resizable()
-                .scaledToFit()
-                .rotationEffect(vendor.imageRotation)
+            // Figma's 256pt square illustration box, which shrinks when the sheet has less room. The
+            // device art fills the square, so a portrait asset (the Jade) keeps the device's size.
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .frame(maxWidth: 256, maxHeight: 256)
+                .overlay {
+                    Image(vendor.deviceImageName)
+                        .resizable()
+                        .scaledToFill()
+                        .rotationEffect(vendor.imageRotation)
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.vertical, 24)
 
