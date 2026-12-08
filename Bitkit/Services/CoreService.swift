@@ -1923,44 +1923,67 @@ class ActivityService {
         }
     }
 
-    /// Reads every pre-activity metadata row, writes the rows `merge` builds from them, and returns whether it wrote any,
-    /// all in one core-queue step, so a tag added here meanwhile is never written over from an older read.
+    /// Reads every pre-activity metadata row, writes the rows `merge` builds from them, and returns whether it changed a
+    /// row, all in one core-queue step, so a tag added here meanwhile is never written over from an older read.
+    /// `merge` gets `applyToActivity`, which puts a row's tags onto the activity that already holds its payment, as Core
+    /// does when the payment arrives, and returns whether there was one.
     func mergePreActivityMetadata(
         _ merge: @escaping (
             [BitkitCore.PreActivityMetadata],
-            (BitkitCore.PreActivityMetadata) -> Bool
-        ) -> [BitkitCore.PreActivityMetadata]
+            (BitkitCore.PreActivityMetadata) throws -> Bool
+        ) throws -> [BitkitCore.PreActivityMetadata]
     ) async throws -> Bool {
         try await ServiceQueue.background(.core) {
-            var receivedAddresses: Set<String>?
-            // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
-            let isUsed = { (row: BitkitCore.PreActivityMetadata) -> Bool in
-                guard row.walletId == WalletScope.default else { return false }
-                let ids = [row.paymentId, row.paymentHash].compactMap { $0 }
-                if ids.contains(where: { (try? getActivityById(walletId: row.walletId, activityId: $0)) != nil }) {
-                    return true
+            var receivedIds: [String: String]?
+            var applied = false
+            // Tags already put onto activities are announced even when a later write fails.
+            defer {
+                if applied {
+                    self.activitiesChangedSubject.send()
                 }
-                if let txId = row.txId, (try? BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId)) != nil {
-                    return true
-                }
-                guard row.isReceive, let address = row.address, !address.isEmpty else { return false }
-                if receivedAddresses == nil {
-                    let received = (try? getActivities(
-                        walletId: nil, filter: .onchain, txType: .received, tags: nil, search: nil,
-                        minDate: nil, maxDate: nil, limit: nil, sortDirection: nil
-                    )) ?? []
-                    receivedAddresses = Set(received.compactMap { activity -> String? in
-                        guard case let .onchain(onchain) = activity else { return nil }
-                        return "\(onchain.walletId):\(onchain.address)"
-                    })
-                }
-                return receivedAddresses?.contains("\(row.walletId):\(address)") ?? false
             }
-            let changed = try merge(BitkitCore.getAllPreActivityMetadata(), isUsed)
-            guard !changed.isEmpty else { return false }
-            try BitkitCore.upsertPreActivityMetadata(preActivityMetadata: changed)
-            self.metadataChangedSubject.send()
-            return true
+            // Lookup errors throw like a failed write, so the merge fails and runs again instead of re-adding the row.
+            let activityId = { (row: BitkitCore.PreActivityMetadata) throws -> String? in
+                if let id = try [row.paymentId, row.paymentHash].compactMap({ $0 })
+                    .first(where: { try getActivityById(walletId: row.walletId, activityId: $0) != nil })
+                {
+                    return id
+                }
+                if let txId = row.txId, let onchain = try BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId) {
+                    return onchain.id
+                }
+                guard row.isReceive, let address = row.address, !address.isEmpty else { return nil }
+                if receivedIds == nil {
+                    let received = try getActivities(
+                        walletId: WalletScope.default, filter: .onchain, txType: .received, tags: nil, search: nil,
+                        minDate: nil, maxDate: nil, limit: nil, sortDirection: nil
+                    )
+                    // Newest first, and the first kept, so a reused address maps to its latest payment that still exists.
+                    receivedIds = Dictionary(received.compactMap { activity -> (String, String)? in
+                        guard case let .onchain(onchain) = activity, onchain.doesExist else { return nil }
+                        return ("\(onchain.walletId):\(onchain.address)", onchain.id)
+                    }, uniquingKeysWith: { first, _ in first })
+                }
+                return receivedIds?["\(row.walletId):\(address)"]
+            }
+            // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
+            let applyToActivity = { (row: BitkitCore.PreActivityMetadata) throws -> Bool in
+                guard row.walletId == WalletScope.default, let id = try activityId(row) else { return false }
+                let own = try getTags(walletId: row.walletId, activityId: id)
+                let added = row.tags.filter { !own.contains($0) }
+                guard !added.isEmpty else { return true }
+                // A failed write throws and fails the whole merge, so the stored copy is merged again later.
+                try addTags(walletId: row.walletId, activityId: id, tags: added)
+                applied = true
+                return true
+            }
+            let changed = try merge(BitkitCore.getAllPreActivityMetadata(), applyToActivity)
+            if !changed.isEmpty {
+                try BitkitCore.upsertPreActivityMetadata(preActivityMetadata: changed)
+                self.metadataChangedSubject.send()
+            }
+            // Main-wallet tags put onto an activity travel in the activity backup, so only changed rows count here.
+            return !changed.isEmpty
         }
     }
 
