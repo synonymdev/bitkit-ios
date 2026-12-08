@@ -475,9 +475,7 @@ struct AppScene: View {
     @State private var foregroundWalletSync: Task<Void, Never>?
     /// What waits for the app to be active, after a background push launched it or a start came while in the background.
     @State private var deferredWalletStart: DeferredWalletStart?
-    @State private var startRetryBudget = StartRetryBudget()
-    /// The one retry scheduled after a start failed on a connection error while the app was active.
-    @State private var failedStartRetry: Task<Void, Never>?
+    @State private var failedStartRetry = FailedStartRetry()
 
     private var nodeRestarter: NodeRestarter {
         NodeRestarter(
@@ -485,7 +483,7 @@ struct AppScene: View {
             isConnected: { network.isConnected },
             walletExists: { wallet.walletExists },
             isRecoveryShown: { showRecoveryScreen },
-            isAppActive: { UIApplication.shared.applicationState == .active },
+            appState: { UIApplication.shared.applicationState },
             start: { playsErrorHaptic in await startWallet(playsErrorHaptic: playsErrorHaptic) },
             stop: { try await wallet.stopLightningNode() }
         )
@@ -1454,10 +1452,10 @@ struct AppScene: View {
     }
 
     private func handleNodeLifecycleChange(_ state: NodeLifecycleState) {
+        failedStartRetry.nodeStateChanged(to: state, isWipeGateUp: wipeCoordinator.isGateUp, restarter: nodeRestarter)
         if state == .initializing {
             walletIsInitializing = true
         } else if state == .running {
-            startRetryBudget.reset()
             app.markAppStatusInit()
             BackupService.shared.startObservingBackups()
             QuickPayPaymentCoordinator.shared.reconcileAgainstLdk()
@@ -1475,11 +1473,6 @@ struct AppScene: View {
             }
         } else {
             BackupService.shared.requestStopObservingBackups()
-            if case let .errorStarting(cause) = state, !wipeCoordinator.isGateUp,
-               let retry = nodeRestarter.retryAfterFailedStart(cause: cause, budget: &startRetryBudget)
-            {
-                failedStartRetry = retry
-            }
         }
     }
 
@@ -1509,9 +1502,7 @@ struct AppScene: View {
 
         if newPhase == .background {
             // A failed start is never retried in the background; the return to the foreground retries it.
-            failedStartRetry?.cancel()
-            failedStartRetry = nil
-            startRetryBudget.reset()
+            failedStartRetry.appEnteredBackground()
             if settings.pinEnabled {
                 // If PIN is enabled, lock the app when the app goes to the background
                 incomingPaymentRequestPreparation?.suspendForAppLock(sheets: sheets)

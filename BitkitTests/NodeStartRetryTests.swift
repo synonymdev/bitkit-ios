@@ -13,7 +13,7 @@ final class NodeStartRetryTests: XCTestCase {
         var isConnected = true
         var walletExists: Bool? = true
         var isRecoveryShown = false
-        var isAppActive = true
+        var appState = UIApplication.State.active
         var startHaptics: [Bool] = []
         var stopCalls = 0
         var stopError: Error?
@@ -26,7 +26,7 @@ final class NodeStartRetryTests: XCTestCase {
                 isConnected: { self.isConnected },
                 walletExists: { self.walletExists },
                 isRecoveryShown: { self.isRecoveryShown },
-                isAppActive: { self.isAppActive },
+                appState: { self.appState },
                 start: { playsErrorHaptic in
                     self.startHaptics.append(playsErrorHaptic)
                     self.duringStart?()
@@ -89,136 +89,240 @@ final class NodeStartRetryTests: XCTestCase {
         }
     }
 
-    // MARK: Retry after a start failed while active
+    // MARK: Retry after a start failed in the foreground
 
     private let connectionFailure = NodeError.ConnectionFailed(message: "Failed to connect to Electrum server")
+    private var failedStart: NodeLifecycleState {
+        .errorStarting(cause: connectionFailure)
+    }
 
-    func testRetriesOnceAfterAStartFailedOnAConnectionErrorWhileActive() async {
+    private func makeRetry(delay: Duration = .zero) -> FailedStartRetry {
+        FailedStartRetry(delay: delay, inactivePollInterval: .milliseconds(10))
+    }
+
+    /// Reports the state to the retry as `AppScene` does on every change.
+    private func report(_ state: NodeLifecycleState, to retry: FailedStartRetry, _ harness: Harness, isWipeGateUp: Bool = false) {
+        harness.state = state
+        retry.nodeStateChanged(to: state, isWipeGateUp: isWipeGateUp, restarter: harness.makeRestarter())
+    }
+
+    func testRetriesOnceAfterAStartFailedOnAConnectionError() async {
         let harness = Harness()
-        var budget = StartRetryBudget()
-        let restarter = harness.makeRestarter()
+        let retry = makeRetry()
 
-        await restarter.retryAfterFailedStart(cause: connectionFailure, budget: &budget, delay: .zero)?.value
+        report(failedStart, to: retry, harness)
+        await retry.pending?.value
         XCTAssertEqual(harness.startHaptics, [false])
 
         // The retry failed too: the same run of failures gets no second one.
-        let second = restarter.retryAfterFailedStart(cause: connectionFailure, budget: &budget, delay: .zero)
-        await second?.value
-        XCTAssertNil(second)
+        report(.starting, to: retry, harness)
+        report(failedStart, to: retry, harness)
+        await retry.pending?.value
         XCTAssertEqual(harness.startHaptics.count, 1)
     }
 
-    func testRetriesAgainOnceTheBudgetIsReset() async {
+    func testARunningNodeStartsANewRunOfFailures() async {
         let harness = Harness()
-        var budget = StartRetryBudget()
-        let restarter = harness.makeRestarter()
-        await restarter.retryAfterFailedStart(cause: connectionFailure, budget: &budget, delay: .zero)?.value
+        let retry = makeRetry()
+        report(failedStart, to: retry, harness)
+        await retry.pending?.value
 
-        budget.reset()
-        await restarter.retryAfterFailedStart(cause: connectionFailure, budget: &budget, delay: .zero)?.value
+        report(.running, to: retry, harness)
+        XCTAssertNil(retry.pending)
+        report(failedStart, to: retry, harness)
+        await retry.pending?.value
 
         XCTAssertEqual(harness.startHaptics.count, 2)
     }
 
-    func testRetriesAFailureWrappedByTheServiceQueue() async {
+    func testEnteringTheBackgroundCallsOffAPendingRetryAndAllowsOneOnTheNextForeground() async throws {
         let harness = Harness()
-        var budget = StartRetryBudget()
-        let wrapped = Bitkit.AppError(error: connectionFailure)
-        await harness.makeRestarter().retryAfterFailedStart(cause: wrapped, budget: &budget, delay: .zero)?.value
+        let retry = makeRetry(delay: .milliseconds(50))
+        report(failedStart, to: retry, harness)
+        let calledOff = retry.pending
+        XCTAssertNotNil(calledOff)
+
+        retry.appEnteredBackground()
+        XCTAssertNil(retry.pending)
+        await calledOff?.value
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(harness.startHaptics.isEmpty)
+
+        report(failedStart, to: retry, harness)
+        await retry.pending?.value
         XCTAssertEqual(harness.startHaptics.count, 1)
     }
 
-    func testDoesNotRetryAFailureThatIsNotAConnectionError() async {
+    func testARunningNodeCallsOffAPendingRetry() async throws {
         let harness = Harness()
-        var budget = StartRetryBudget()
+        let retry = makeRetry(delay: .milliseconds(50))
+        report(failedStart, to: retry, harness)
+
+        report(.running, to: retry, harness)
+        harness.state = failedStart
+        try await Task.sleep(for: .milliseconds(100))
+
+        XCTAssertNil(retry.pending)
+        XCTAssertTrue(harness.startHaptics.isEmpty)
+    }
+
+    func testANewFailureReplacesThePendingRetry() async {
+        let harness = Harness()
+        let retry = makeRetry(delay: .milliseconds(30))
+        report(failedStart, to: retry, harness)
+        let first = retry.pending
+
+        report(failedStart, to: retry, harness)
+        await first?.value
+        await retry.pending?.value
+
+        XCTAssertEqual(harness.startHaptics.count, 1)
+    }
+
+    func testDoesNotRetryWhileTheWipeGateIsUp() async {
+        let harness = Harness()
+        let retry = makeRetry()
+        report(failedStart, to: retry, harness, isWipeGateUp: true)
+        await retry.pending?.value
+        XCTAssertNil(retry.pending)
+        XCTAssertTrue(harness.startHaptics.isEmpty)
+    }
+
+    func testRetriesAFailureWrappedByTheServiceQueue() async {
+        let harness = Harness()
+        let retry = makeRetry()
+        report(.errorStarting(cause: Bitkit.AppError(error: connectionFailure)), to: retry, harness)
+        await retry.pending?.value
+        XCTAssertEqual(harness.startHaptics.count, 1)
+    }
+
+    func testRetriesABuildThatCouldNotReachItsStore() async {
+        let causes: [Error] = [BuildError.ReadFailed(message: ""), BuildError.KvStoreSetupFailed(message: "")]
+        for cause in causes {
+            let harness = Harness()
+            let retry = makeRetry()
+            report(.errorStarting(cause: cause), to: retry, harness)
+            await retry.pending?.value
+            XCTAssertEqual(harness.startHaptics.count, 1, "\(cause)")
+        }
+    }
+
+    func testDoesNotRetryAFailureAnotherAttemptWouldNotFix() async {
+        let harness = Harness()
+        let retry = makeRetry()
         let causes: [Error] = [
             StartFailure(),
             NodeError.PersistenceFailed(message: ""),
-            BuildError.ReadFailed(message: ""),
+            BuildError.DangerousValue(message: ""),
+            BuildError.InvalidSeedBytes(message: ""),
             Bitkit.AppError(serviceError: .wipeInProgress),
         ]
         for cause in causes {
-            let task = harness.makeRestarter().retryAfterFailedStart(cause: cause, budget: &budget, delay: .zero)
-            await task?.value
-            XCTAssertNil(task, "\(cause)")
+            report(.errorStarting(cause: cause), to: retry, harness)
+            XCTAssertNil(retry.pending, "\(cause)")
         }
         XCTAssertTrue(harness.startHaptics.isEmpty)
-        XCTAssertTrue(budget.take(), "A failure that is not retried leaves the budget unspent")
+
+        // A failure that is not retried leaves the run its one retry.
+        report(failedStart, to: retry, harness)
+        await retry.pending?.value
+        XCTAssertEqual(harness.startHaptics.count, 1)
     }
 
-    func testDoesNotScheduleARetryWhileTheAppIsNotActive() async {
+    func testDoesNotScheduleARetryInTheBackground() {
         let harness = Harness()
-        harness.isAppActive = false
-        var budget = StartRetryBudget()
-        let task = harness.makeRestarter().retryAfterFailedStart(cause: connectionFailure, budget: &budget, delay: .zero)
-        await task?.value
-        XCTAssertNil(task)
+        harness.appState = .background
+        let retry = makeRetry()
+        report(failedStart, to: retry, harness)
+        XCTAssertNil(retry.pending)
         XCTAssertTrue(harness.startHaptics.isEmpty)
-        XCTAssertTrue(budget.take(), "The return to the foreground still has its retry")
     }
 
-    func testDoesNotScheduleARetryOfflineWithoutAWalletOrUnderRecovery() async {
+    func testDoesNotScheduleARetryOfflineWithoutAWalletOrUnderRecovery() {
         let changes: [(Harness) -> Void] = [
             { $0.isConnected = false },
             { $0.walletExists = false },
             { $0.walletExists = nil },
             { $0.isRecoveryShown = true },
-            { $0.state = .starting },
         ]
         for change in changes {
             let harness = Harness()
             change(harness)
-            var budget = StartRetryBudget()
-            let task = harness.makeRestarter().retryAfterFailedStart(cause: connectionFailure, budget: &budget, delay: .zero)
-            await task?.value
-            XCTAssertNil(task)
+            let retry = makeRetry()
+            report(failedStart, to: retry, harness)
+            XCTAssertNil(retry.pending)
             XCTAssertTrue(harness.startHaptics.isEmpty)
         }
     }
 
-    func testAScheduledRetryDoesNotRunOnceTheAppLeftTheForeground() async {
+    func testAFailureWhileInactiveIsRetriedOnceTheAppIsActiveAgain() async throws {
         let harness = Harness()
-        var budget = StartRetryBudget()
-        let task = harness.makeRestarter().retryAfterFailedStart(cause: connectionFailure, budget: &budget, delay: .milliseconds(50))
-        harness.isAppActive = false
-        await task?.value
-        XCTAssertNotNil(task)
+        harness.appState = .inactive
+        let retry = makeRetry()
+        report(failedStart, to: retry, harness)
+        XCTAssertNotNil(retry.pending)
+
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertTrue(harness.startHaptics.isEmpty, "The retry waits while the app is inactive")
+
+        harness.appState = .active
+        await retry.pending?.value
+        XCTAssertEqual(harness.startHaptics.count, 1)
+    }
+
+    func testARetryThatFindsTheAppInTheBackgroundDoesNotRunAndKeepsTheRunItsRetry() async {
+        let harness = Harness()
+        let retry = makeRetry(delay: .milliseconds(30))
+        report(failedStart, to: retry, harness)
+        // The scene phase has not reported the background yet.
+        harness.appState = .background
+        await retry.pending?.value
         XCTAssertTrue(harness.startHaptics.isEmpty)
+
+        harness.appState = .active
+        report(failedStart, to: retry, harness)
+        await retry.pending?.value
+        XCTAssertEqual(harness.startHaptics.count, 1)
     }
 
     func testAScheduledRetryDoesNotRunOnceAnotherStartTookOver() async {
-        for state in [NodeLifecycleState.starting, .running, .stopped] {
+        for state in [NodeLifecycleState.starting, .stopped, .stopping] {
             let harness = Harness()
-            var budget = StartRetryBudget()
-            let task = harness.makeRestarter().retryAfterFailedStart(cause: connectionFailure, budget: &budget, delay: .milliseconds(50))
+            let retry = makeRetry(delay: .milliseconds(30))
+            report(failedStart, to: retry, harness)
             harness.state = state
-            await task?.value
+            await retry.pending?.value
             XCTAssertTrue(harness.startHaptics.isEmpty, "\(state)")
         }
     }
 
-    func testACancelledRetryDoesNotRun() async {
-        let harness = Harness()
-        var budget = StartRetryBudget()
-        let task = harness.makeRestarter().retryAfterFailedStart(cause: connectionFailure, budget: &budget, delay: .seconds(30))
-        task?.cancel()
-        await task?.value
-        XCTAssertTrue(harness.startHaptics.isEmpty)
+    func testOnlyErrorsFromReachingElectrumAreElectrumFailures() {
+        XCTAssertTrue(NodeStartFailure.isElectrumFailure(NodeError.ConnectionFailed(message: "")))
+        XCTAssertTrue(NodeStartFailure.isElectrumFailure(NodeError.FeerateEstimationUpdateFailed(message: "")))
+        XCTAssertTrue(NodeStartFailure.isElectrumFailure(NodeError.FeerateEstimationUpdateTimeout(message: "")))
+        XCTAssertTrue(NodeStartFailure.isElectrumFailure(Bitkit.AppError(error: NodeError.ConnectionFailed(message: ""))))
+        XCTAssertTrue(NodeStartFailure.isElectrumFailure(URLError(.timedOut)))
+
+        XCTAssertFalse(NodeStartFailure.isElectrumFailure(NodeError.AlreadyRunning(message: "")))
+        XCTAssertFalse(NodeStartFailure.isElectrumFailure(NodeError.PersistenceFailed(message: "")))
+        XCTAssertFalse(NodeStartFailure.isElectrumFailure(BuildError.KvStoreSetupFailed(message: "")))
+        XCTAssertFalse(NodeStartFailure.isElectrumFailure(BuildError.ReadFailed(message: "")))
+        XCTAssertFalse(NodeStartFailure.isElectrumFailure(Bitkit.AppError(serviceError: .nodeNotSetup)))
+        XCTAssertFalse(NodeStartFailure.isElectrumFailure(StartFailure()))
     }
 
-    func testOnlyErrorsFromReachingTheNodesServersAreConnectionFailures() {
-        XCTAssertTrue(NodeStartFailure.isConnectionFailure(NodeError.ConnectionFailed(message: "")))
-        XCTAssertTrue(NodeStartFailure.isConnectionFailure(NodeError.FeerateEstimationUpdateFailed(message: "")))
-        XCTAssertTrue(NodeStartFailure.isConnectionFailure(NodeError.FeerateEstimationUpdateTimeout(message: "")))
-        XCTAssertTrue(NodeStartFailure.isConnectionFailure(Bitkit.AppError(error: NodeError.ConnectionFailed(message: ""))))
-        XCTAssertTrue(NodeStartFailure.isConnectionFailure(URLError(.timedOut)))
+    func testStoreFailuresAreWorthOneRetryBesideElectrumFailures() {
+        XCTAssertTrue(NodeStartFailure.isWorthOneRetry(NodeError.ConnectionFailed(message: "")))
+        XCTAssertTrue(NodeStartFailure.isWorthOneRetry(BuildError.ReadFailed(message: "")))
+        XCTAssertTrue(NodeStartFailure.isWorthOneRetry(BuildError.KvStoreSetupFailed(message: "")))
+        XCTAssertTrue(NodeStartFailure.isWorthOneRetry(Bitkit.AppError(error: BuildError.ReadFailed(message: ""))))
 
-        XCTAssertFalse(NodeStartFailure.isConnectionFailure(NodeError.AlreadyRunning(message: "")))
-        XCTAssertFalse(NodeStartFailure.isConnectionFailure(NodeError.PersistenceFailed(message: "")))
-        XCTAssertFalse(NodeStartFailure.isConnectionFailure(BuildError.KvStoreSetupFailed(message: "")))
-        XCTAssertFalse(NodeStartFailure.isConnectionFailure(BuildError.DangerousValue(message: "")))
-        XCTAssertFalse(NodeStartFailure.isConnectionFailure(Bitkit.AppError(serviceError: .nodeNotSetup)))
-        XCTAssertFalse(NodeStartFailure.isConnectionFailure(StartFailure()))
+        XCTAssertFalse(NodeStartFailure.isWorthOneRetry(BuildError.DangerousValue(message: "")))
+        XCTAssertFalse(NodeStartFailure.isWorthOneRetry(BuildError.InvalidChannelMonitor(message: "")))
+        XCTAssertFalse(NodeStartFailure.isWorthOneRetry(BuildError.NetworkMismatch(message: "")))
+        XCTAssertFalse(NodeStartFailure.isWorthOneRetry(NodeError.PersistenceFailed(message: "")))
+        XCTAssertFalse(NodeStartFailure.isWorthOneRetry(Bitkit.AppError(serviceError: .wipeInProgress)))
+        XCTAssertFalse(NodeStartFailure.isWorthOneRetry(StartFailure()))
     }
 
     // MARK: Error haptic

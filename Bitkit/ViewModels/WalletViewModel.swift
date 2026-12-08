@@ -117,13 +117,10 @@ class WalletViewModel: ObservableObject {
     nonisolated static let nodeLifecycleWipeTimeout: Duration = .seconds(30)
     private var isStartAdmissionClosedForWipe = false
     nonisolated static let nodeStartBackgroundTaskName = "node start"
-    nonisolated static let electrumLastReachedServerKey = "electrumLastReachedServer"
-    /// The Electrum server the node last started against; empty once a start could not connect.
-    @AppStorage(WalletViewModel.electrumLastReachedServerKey) private var electrumLastReachedServer = ""
 
     /// App Status shows this for Electrum while the node is being built, before the node has tried to connect.
     var hasReachedCurrentElectrumServer: Bool {
-        electrumLastReachedServer == electrumConfigService.getCurrentServer().fullUrl
+        electrumConfigService.hasReachedCurrentServer
     }
 
     init(
@@ -462,14 +459,14 @@ class WalletViewModel: ObservableObject {
                 }
             })
         } catch {
-            if NodeStartFailure.isConnectionFailure(error) {
-                electrumLastReachedServer = ""
+            if NodeStartFailure.isElectrumFailure(error) {
+                electrumConfigService.clearReachedServer()
             }
             nodeLifecycleState = .errorStarting(cause: error)
             throw error
         }
 
-        electrumLastReachedServer = electrumServerUrl
+        electrumConfigService.markServerReached(electrumServerUrl)
         nodeLifecycleState = .running
 
         syncState()

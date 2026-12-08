@@ -253,6 +253,7 @@ final class WalletViewModelWipeTests: XCTestCase {
         private let lock = NSLock()
         private var nextIdentifier = 1
         private var identifiers: [String: UIBackgroundTaskIdentifier] = [:]
+        private var beginCounts: [String: Int] = [:]
         private var endedIdentifiers: Set<UIBackgroundTaskIdentifier> = []
 
         func begin(name: String) -> UIBackgroundTaskIdentifier {
@@ -260,12 +261,17 @@ final class WalletViewModelWipeTests: XCTestCase {
                 let identifier = UIBackgroundTaskIdentifier(rawValue: nextIdentifier)
                 nextIdentifier += 1
                 identifiers[name] = identifier
+                beginCounts[name, default: 0] += 1
                 return identifier
             }
         }
 
         func end(_ identifier: UIBackgroundTaskIdentifier) {
             lock.withLock { _ = endedIdentifiers.insert(identifier) }
+        }
+
+        func beginCount(_ name: String) -> Int {
+            lock.withLock { beginCounts[name, default: 0] }
         }
 
         /// Nil before a task with this name began.
@@ -314,6 +320,38 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertEqual(wallet.nodeLifecycleState, .running)
     }
 
+    func testBackgroundTimeBeginsOnlyOnceAStartHoldsTheLifecycleLock() async throws {
+        // A started wallet goes on to refresh its cached state in the host app's preferences.
+        snapshotAppDefaultsDomain()
+        let tasks = installFakeBackgroundTasks()
+        let node = FakeNodeLifecycle()
+        let (setupEntered, enterSetup) = AsyncStream<Void>.makeStream()
+        let (setupReleased, releaseSetup) = AsyncStream<Void>.makeStream()
+        node.duringSetup = {
+            enterSetup.yield()
+            for await _ in setupReleased {
+                break
+            }
+        }
+        let wallet = makeWallet(node)
+        let first = Task { try await wallet.start() }
+        for await _ in setupEntered {
+            break
+        }
+
+        // Waits for the lock the first start holds.
+        let second = Task { try await wallet.start() }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(tasks.beginCount(WalletViewModel.nodeStartBackgroundTaskName), 1)
+
+        releaseSetup.yield()
+        try await first.value
+        try await second.value
+        XCTAssertEqual(tasks.beginCount(WalletViewModel.nodeStartBackgroundTaskName), 2)
+        XCTAssertEqual(tasks.isRunning(WalletViewModel.nodeStartBackgroundTaskName), false)
+        XCTAssertEqual(node.events, ["setup", "start"])
+    }
+
     func testAFailedStartEndsItsBackgroundTime() async {
         let tasks = installFakeBackgroundTasks()
         let node = FakeNodeLifecycle()
@@ -328,7 +366,7 @@ final class WalletViewModelWipeTests: XCTestCase {
 
     func testAStartRemembersTheElectrumServerItReached() async throws {
         snapshotAppDefaultsDomain()
-        UserDefaults.standard.removeObject(forKey: WalletViewModel.electrumLastReachedServerKey)
+        UserDefaults.standard.removeObject(forKey: ElectrumConfigService.reachedServerKey)
         let wallet = makeWallet(FakeNodeLifecycle())
         XCTAssertFalse(wallet.hasReachedCurrentElectrumServer)
 

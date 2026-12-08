@@ -32,6 +32,24 @@ final class AppStatusHelperTests: XCTestCase {
         }
     }
 
+    func testTheReachedElectrumServerIsForgottenWhenTheServerChangesOrIsCleared() throws {
+        let suiteName = "AppStatusHelperTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suiteName) }
+        let service = ElectrumConfigService(defaults: defaults)
+        XCTAssertFalse(service.hasReachedCurrentServer)
+
+        service.markServerReached(service.getCurrentServer().fullUrl)
+        XCTAssertTrue(service.hasReachedCurrentServer)
+
+        service.saveServerConfig(ElectrumServer(host: "electrum.example.com", port: 50002, protocolType: .ssl))
+        XCTAssertFalse(service.hasReachedCurrentServer, "Another server has not been reached yet")
+
+        service.markServerReached(service.getCurrentServer().fullUrl)
+        service.clearReachedServer()
+        XCTAssertFalse(service.hasReachedCurrentServer)
+    }
+
     func testBitcoinNodeIsAnErrorOfflineInEveryState() {
         let states: [NodeLifecycleState] = [.running, .starting, .initializing, .stopping, .stopped, .errorStarting(cause: StartFailure())]
         for state in states {
