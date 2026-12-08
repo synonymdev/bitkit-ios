@@ -325,6 +325,8 @@ final class BackupMergeCoreTests: XCTestCase {
                 return VssItem(key: key, value: value, version: version)
             }
             return try VssItem(key: key, value: self.metadataCopy([tag], createdAt: 3), version: 1)
+        }, getStoredVersion: { key in
+            key == BackupCategory.activity.rawValue ? await reads.nextVersion() : 1
         })
 
         let merged = await service.mergeStoredCopies(generation: 0)
@@ -344,7 +346,8 @@ final class BackupMergeCoreTests: XCTestCase {
         stored: [PreActivityMetadata],
         writes: WriteLog,
         store: FakeStore = FakeStore(),
-        getStoredBackup: @escaping (String) async throws -> VssItem? = { _ in nil }
+        getStoredBackup: @escaping (String) async throws -> VssItem? = { _ in nil },
+        getStoredVersion: ((String) async throws -> Int64?)? = nil
     ) throws -> BackupService {
         let copy = try metadataCopy(stored, createdAt: 1)
         return try BackupService(
@@ -374,7 +377,7 @@ final class BackupMergeCoreTests: XCTestCase {
                 return 2
             },
             getStoredBackup: getStoredBackup,
-            getStoredVersion: { try await getStoredBackup($0)?.version }
+            getStoredVersion: getStoredVersion ?? { try await getStoredBackup($0)?.version }
         )
     }
 
@@ -473,6 +476,10 @@ private actor ActivityReads {
 
     init(copies: [Data]) {
         self.copies = copies
+    }
+
+    func nextVersion() -> Int64 {
+        version + 1
     }
 
     func next() -> (Data, Int64) {
