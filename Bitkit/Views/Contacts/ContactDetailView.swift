@@ -25,6 +25,7 @@ struct ContactDetailView: View {
     @State private var showDeleteConfirmation = false
     @State private var deleteSession: PubkyProfileManager.SignedInSession?
     @State private var deleteGeneration: ProfileOperationAdmission.Generation?
+    @State private var isDeleting = false
     @State private var isPayLoading = false
     @State private var payTask: Task<Void, Never>?
 
@@ -45,6 +46,8 @@ struct ContactDetailView: View {
         .background(Color.customBlack)
         .navigationBarHidden(true)
         .contactScreenSession($screenSession, profile: pubkyProfile)
+        .disabled(isDeleting)
+        .allowSwipeBack(!isDeleting)
         .task {
             if let cached = contactsManager.contacts.first(where: { $0.publicKey == publicKey }) {
                 profile = cached.profile
@@ -66,7 +69,9 @@ struct ContactDetailView: View {
             if let cached = updatedContacts.first(where: { $0.publicKey == publicKey }) {
                 profile = cached.profile
                 hasResolvedContactFromContacts = true
-            } else if hasResolvedContactFromContacts {
+            } else if hasResolvedContactFromContacts,
+                      !contactsManager.isRemoving(publicKey: publicKey)
+            {
                 hasResolvedContactFromContacts = false
                 profile = nil
                 navigation.returnToContactsAfterRemoving(publicKey: publicKey)
@@ -156,7 +161,8 @@ struct ContactDetailView: View {
 
             GradientCircleButton(
                 icon: showsDeleteAction ? "trash-regular" : "pencil-regular",
-                accessibilityLabel: t(showsDeleteAction ? "common__delete" : "common__edit")
+                accessibilityLabel: t(showsDeleteAction ? "common__delete" : "common__edit"),
+                isLoading: isDeleting
             ) {
                 if showsDeleteAction {
                     prepareDelete()
@@ -174,7 +180,7 @@ struct ContactDetailView: View {
     }
 
     private func onPayTapped() async {
-        guard !isPayLoading else { return }
+        guard !isPayLoading, !isDeleting else { return }
         isPayLoading = true
         defer { isPayLoading = false }
 
@@ -277,6 +283,10 @@ struct ContactDetailView: View {
     }
 
     private func deleteContact(session: PubkyProfileManager.SignedInSession, generation: ProfileOperationAdmission.Generation) async {
+        guard !isDeleting else { return }
+        payTask?.cancel()
+        isDeleting = true
+        defer { isDeleting = false }
         let admission = ProfileOperationAdmission.shared
         guard let scope = try? admission.capture() else { return }
         defer { admission.release(scope) }
@@ -293,9 +303,6 @@ struct ContactDetailView: View {
                 title: t("contacts__delete_success"),
                 accessibilityIdentifier: "ContactDeletedToast"
             )
-            if !contactsManager.contacts.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) }) {
-                navigation.returnToContactsAfterRemoving(publicKey: publicKey)
-            }
         } catch let PubkyServiceError.activeSubscription(endsAt) {
             guard screenSession?.owns(session, in: pubkyProfile) == true, (try? admission.validate(scope)) != nil, !Task.isCancelled else { return }
             let description = endsAt.map {
@@ -306,6 +313,10 @@ struct ContactDetailView: View {
             guard screenSession?.owns(session, in: pubkyProfile) == true, (try? admission.validate(scope)) != nil, !Task.isCancelled else { return }
             Logger.error("Failed to delete contact: \(error)", context: "ContactDetailView")
             app.toast(type: .error, title: t("contacts__delete_error"))
+        }
+        // A refresh during a failed delete can also have dropped the contact; its screens wait for the delete, so leave here.
+        if !contactsManager.contacts.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) }) {
+            navigation.returnToContactsAfterRemoving(publicKey: publicKey)
         }
     }
 

@@ -68,7 +68,15 @@ final class PubkyContactLinkTests: XCTestCase {
             navigation.path = [route]
             navigation.returnToContactsAfterRemoving(publicKey: key)
             XCTAssertEqual(navigation.path, [.contacts])
+
+            navigation.path = [.activityList, route]
+            navigation.returnToContactsAfterRemoving(publicKey: key)
+            XCTAssertEqual(navigation.path, [.contacts])
         }
+
+        navigation.path = [.activityList, .contactDetail(publicKey: key), .editContact(publicKey: key)]
+        navigation.returnToContactsAfterRemoving(publicKey: key)
+        XCTAssertEqual(navigation.path, [.contacts])
         let otherKey = "pubky" + String(repeating: "y", count: 52)
         for route: Route in [.contactDetail(publicKey: otherKey), .contactSaved(publicKey: otherKey), .settings] {
             navigation.path = [.contacts, route]

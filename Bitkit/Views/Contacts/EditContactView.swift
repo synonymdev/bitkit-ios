@@ -13,6 +13,7 @@ struct EditContactView: View {
     @State private var screenSession: ContactScreenSession?
     @State private var form = ContactEditForm()
     @State private var isSaving = false
+    @State private var isDeleting = false
     @State private var showDeleteConfirmation = false
     @State private var deleteSession: PubkyProfileManager.SignedInSession?
     @State private var deleteGeneration: ProfileOperationAdmission.Generation?
@@ -20,31 +21,39 @@ struct EditContactView: View {
     @State private var avatarImage: UIImage?
 
     var body: some View {
-        ProfileEditFormView(
-            navigationTitle: t("contacts__edit_title"),
-            name: $form.name,
-            bio: $form.bio,
-            links: $form.links,
-            tags: $form.tags,
-            publicKey: publicKey,
-            publicKeyLabel: t("profile__create_pubky_label"),
-            bioLabel: t("contacts__edit_notes_label"),
-            bioPlaceholder: t("contacts__edit_bio_placeholder"),
-            isSaving: isSaving,
-            footerNote: t("contacts__edit_public_note"),
-            deleteLabel: t("contacts__delete_label"),
-            deleteActionStyle: .buttonWithIcon(),
-            onSave: { await saveContact() },
-            onCancel: { navigation.navigateBack() },
-            onDelete: { prepareDelete() }
-        ) {
-            avatarSection
+        ZStack {
+            ProfileEditFormView(
+                navigationTitle: t("contacts__edit_title"),
+                name: $form.name,
+                bio: $form.bio,
+                links: $form.links,
+                tags: $form.tags,
+                publicKey: publicKey,
+                publicKeyLabel: t("profile__create_pubky_label"),
+                bioLabel: t("contacts__edit_notes_label"),
+                bioPlaceholder: t("contacts__edit_bio_placeholder"),
+                isSaving: isSaving,
+                footerNote: t("contacts__edit_public_note"),
+                deleteLabel: t("contacts__delete_label"),
+                deleteActionStyle: .buttonWithIcon(),
+                onSave: { await saveContact() },
+                onCancel: { navigation.navigateBack() },
+                onDelete: { prepareDelete() }
+            ) {
+                avatarSection
+            }
+
+            if isDeleting {
+                BlockingProgressOverlay()
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .bottomSafeAreaPadding()
         .background(Color.customBlack)
         .navigationBarHidden(true)
         .contactScreenSession($screenSession, profile: pubkyProfile)
+        .disabled(isDeleting)
+        .allowSwipeBack(!isDeleting)
         .task {
             await loadContactData()
         }
@@ -125,7 +134,7 @@ struct EditContactView: View {
     // MARK: - Delete
 
     private func prepareDelete() {
-        guard let generation = try? ProfileOperationAdmission.shared.snapshot(),
+        guard !isSaving, let generation = try? ProfileOperationAdmission.shared.snapshot(),
               let session = screenSession?.current(in: pubkyProfile, onSignedOut: app.showContactSignInRequired) else { return }
         deleteSession = session
         deleteGeneration = generation
@@ -133,6 +142,9 @@ struct EditContactView: View {
     }
 
     private func deleteContact(session: PubkyProfileManager.SignedInSession, generation: ProfileOperationAdmission.Generation) async {
+        guard !isDeleting, !isSaving else { return }
+        isDeleting = true
+        defer { isDeleting = false }
         let admission = ProfileOperationAdmission.shared
         guard let scope = try? admission.capture() else { return }
         defer { admission.release(scope) }
@@ -149,9 +161,6 @@ struct EditContactView: View {
                 title: t("contacts__delete_success"),
                 accessibilityIdentifier: "ContactDeletedToast"
             )
-            if !contactsManager.contacts.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) }) {
-                navigation.returnToContactsAfterRemoving(publicKey: publicKey)
-            }
         } catch let PubkyServiceError.activeSubscription(endsAt) {
             guard screenSession?.owns(session, in: pubkyProfile) == true, (try? admission.validate(scope)) != nil, !Task.isCancelled else { return }
             let description = endsAt.map {
@@ -163,6 +172,10 @@ struct EditContactView: View {
             Logger.error("Failed to delete contact: \(error)", context: "EditContactView")
             app.toast(type: .error, title: t("contacts__delete_error"))
         }
+        // A refresh during a failed delete can also have dropped the contact; its screens wait for the delete, so leave here.
+        if !contactsManager.contacts.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) }) {
+            navigation.returnToContactsAfterRemoving(publicKey: publicKey)
+        }
     }
 
     // MARK: - Save
@@ -172,7 +185,7 @@ struct EditContactView: View {
     /// and the contact save each write nothing once another identity is signed in.
     private func saveContact() async {
         let pubkyProfile = pubkyProfile
-        guard !form.trimmedName.isEmpty else { return }
+        guard !isDeleting, !form.trimmedName.isEmpty else { return }
 
         let admission = ProfileOperationAdmission.shared
         guard let scope = try? admission.capture() else { return }
