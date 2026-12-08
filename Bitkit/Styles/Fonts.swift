@@ -31,4 +31,16 @@ enum Fonts {
     static func black(size: CGFloat) -> Font {
         Font.custom(black, size: size)
     }
+
+    /// Inter Tight draws an x between digits as ×. Addresses turn its contextual alternates off so they show the
+    /// characters they hold.
+    static func withoutContextualAlternates(_ name: String, size: CGFloat) -> Font {
+        let descriptor = UIFontDescriptor(name: name, size: size).addingAttributes([
+            .featureSettings: [[
+                UIFontDescriptor.FeatureKey.type: kContextualAlternatesType,
+                UIFontDescriptor.FeatureKey.selector: kContextualAlternatesOffSelector,
+            ]],
+        ])
+        return Font(UIFont(descriptor: descriptor, size: size))
+    }
 }

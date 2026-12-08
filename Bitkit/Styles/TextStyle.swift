@@ -330,6 +330,8 @@ struct BodySText: View {
     var accentAction: (() -> Void)?
     var kerning: CGFloat
     var lineHeight: CGFloat?
+    /// Off for addresses, whose x between digits would otherwise draw as ×.
+    var contextualAlternates = true
 
     private let fontSize: CGFloat = 15
 
@@ -340,7 +342,8 @@ struct BodySText: View {
         accentFont: ((CGFloat) -> Font)? = nil,
         accentAction: (() -> Void)? = nil,
         kerning: CGFloat = 0.4,
-        lineHeight: CGFloat? = nil
+        lineHeight: CGFloat? = nil,
+        contextualAlternates: Bool = true
     ) {
         self.text = text
         self.textColor = textColor
@@ -349,12 +352,15 @@ struct BodySText: View {
         self.accentAction = accentAction
         self.kerning = kerning
         self.lineHeight = lineHeight
+        self.contextualAlternates = contextualAlternates
     }
 
     var body: some View {
         AccentedText(
             text,
-            font: Fonts.regular(size: fontSize),
+            font: contextualAlternates
+                ? Fonts.regular(size: fontSize)
+                : Fonts.withoutContextualAlternates(Fonts.regular, size: fontSize),
             fontColor: textColor,
             accentColor: accentColor,
             accentFont: accentFont?(fontSize),
@@ -376,6 +382,8 @@ struct BodySSBText: View {
     var kerning: CGFloat
 
     var lineHeight: CGFloat?
+    /// Off for addresses, whose x between digits would otherwise draw as ×.
+    var contextualAlternates = true
 
     private let fontSize: CGFloat = 15
 
@@ -386,9 +394,11 @@ struct BodySSBText: View {
         accentFont: ((CGFloat) -> Font)? = nil,
         accentAction: (() -> Void)? = nil,
         kerning: CGFloat = 0.4,
-        lineHeight: CGFloat? = nil
+        lineHeight: CGFloat? = nil,
+        contextualAlternates: Bool = true
     ) {
         self.lineHeight = lineHeight
+        self.contextualAlternates = contextualAlternates
         self.text = text
         self.kerning = kerning
         self.textColor = textColor
@@ -400,7 +410,9 @@ struct BodySSBText: View {
     var body: some View {
         AccentedText(
             text,
-            font: Fonts.semiBold(size: fontSize),
+            font: contextualAlternates
+                ? Fonts.semiBold(size: fontSize)
+                : Fonts.withoutContextualAlternates(Fonts.semiBold, size: fontSize),
             fontColor: textColor,
             accentColor: accentColor,
             accentFont: accentFont?(fontSize),
