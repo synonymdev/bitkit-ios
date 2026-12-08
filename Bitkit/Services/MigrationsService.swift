@@ -856,7 +856,7 @@ extension MigrationsService {
     }
 
     /// Clears all persisted pending migration data from UserDefaults
-    private func clearPendingMigrationData() {
+    func clearPendingMigrationData() {
         retrySchedule = nil
         pendingChannelMigration = nil
         pendingRemoteActivityData = nil

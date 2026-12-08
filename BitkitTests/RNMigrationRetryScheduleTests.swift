@@ -67,6 +67,11 @@ final class RNMigrationRetryScheduleTests: XCTestCase {
 
         XCTAssertTrue(service.hasPendingMigrationRetries, "an old build's saved order ids get one more pass, which runs cleanup")
         XCTAssertTrue(service.canCleanupAfterMigration)
+
+        service.clearPendingMigrationData()
+
+        XCTAssertNil(defaults.object(forKey: "rnPendingBlocktankOrderIds"))
+        XCTAssertFalse(service.hasPendingMigrationRetries)
     }
 
     func testClockRollbackDoesNotStarveRetries() throws {
