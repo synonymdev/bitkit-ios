@@ -376,8 +376,8 @@ struct ReceiveQr: View {
             }
         }
         .onChange(of: wallet.canReceiveWithSpark) { _, canReceive in
-            // Or before Spark connected, which makes the invoice without the node
-            if canReceive, wallet.nodeLifecycleState != .running {
+            // Or before Spark connected, which makes the invoice without the node. While editing, Receive Edit makes its own.
+            if canReceive, isShown, wallet.nodeLifecycleState != .running {
                 sparkRefreshTask?.cancel()
                 sparkRefreshTask = Task {
                     await refreshBip21()
