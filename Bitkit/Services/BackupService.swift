@@ -171,6 +171,7 @@ class BackupService {
     private let uploadBackup: (String, Data) async throws -> Void
     private let putMerged: PutMerged?
     private let getStoredBackup: (String) async throws -> VssItem?
+    private let getStoredVersion: (String) async throws -> Int64?
     private let waitForBackupDelay: () async throws -> Void
     private let waitForTemporaryFailureDelay: (UInt64) async throws -> Void
     private let waitForForegroundRecoveryTimeout: () async throws -> Void
@@ -210,6 +211,7 @@ class BackupService {
         },
         putMerged: PutMerged? = nil,
         getStoredBackup: @escaping (String) async throws -> VssItem? = { try await VssBackupClient.shared.getObject(key: $0) },
+        getStoredVersion: @escaping (String) async throws -> Int64? = { try await VssBackupClient.shared.storedVersion(key: $0) },
         waitForBackupDelay: @escaping () async throws -> Void = {
             try await Task.sleep(nanoseconds: 5_000_000_000)
         },
@@ -243,6 +245,7 @@ class BackupService {
         self.isSparkExitActive = isSparkExitActive
         self.putMerged = putMerged
         self.getStoredBackup = getStoredBackup
+        self.getStoredVersion = getStoredVersion
         self.fetchBackup = fetchBackup
         self.backupData = backupData
         self.usdtRecoveryBackup = usdtRecoveryBackup
@@ -1624,8 +1627,10 @@ class BackupService {
         for category in [BackupCategory.activity, .metadata, .activity] {
             guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
             do {
-                guard let stored = try await getStoredBackup(category.rawValue),
-                      stored.version != mergedVersion(category) || stored.version == VssBackupClient.legacyVersion
+                // Listing the version first skips downloading a copy this device already holds.
+                guard let listed = try await getStoredVersion(category.rawValue),
+                      VssBackupClient.isNewVersion(listed, seen: mergedVersion(category)),
+                      let stored = try await getStoredBackup(category.rawValue)
                 else { continue }
                 guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
                 if !VssBackupClient.shared.isSeen(key: category.rawValue, value: stored.value) {

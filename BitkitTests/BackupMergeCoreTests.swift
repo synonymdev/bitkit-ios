@@ -373,7 +373,8 @@ final class BackupMergeCoreTests: XCTestCase {
                 }
                 return 2
             },
-            getStoredBackup: getStoredBackup
+            getStoredBackup: getStoredBackup,
+            getStoredVersion: { try await getStoredBackup($0)?.version }
         )
     }
 
@@ -382,6 +383,12 @@ final class BackupMergeCoreTests: XCTestCase {
         return try JSONEncoder().encode(MetadataBackupV1(
             version: 1, createdAt: createdAt, tagMetadata: rows, cache: cache, pubkySession: nil, pubkyContactProfileOverrides: nil
         ))
+    }
+
+    func testAStoredVersionIsNewUnlessThisDeviceSawItOrItIsVersionOne() {
+        XCTAssertFalse(VssBackupClient.isNewVersion(5, seen: 5))
+        XCTAssertTrue(VssBackupClient.isNewVersion(6, seen: 5))
+        XCTAssertTrue(VssBackupClient.isNewVersion(1, seen: 1))
     }
 
     func testASeenCopyIsKnownUntilReset() async {
