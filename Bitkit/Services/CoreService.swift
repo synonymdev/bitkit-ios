@@ -1815,17 +1815,29 @@ class ActivityService {
     /// backup — see `HwActivityTagBackup` for why they cannot ride the activity backup.
     func getHardwareTagsAsPreActivityMetadata() async throws -> [BitkitCore.PreActivityMetadata] {
         try await ServiceQueue.background(.core) { () throws -> [BitkitCore.PreActivityMetadata] in
-            // The wrapper above is filtered to the default wallet; this needs its inverse, and
-            // calling the wrapper from here would re-enter the core queue.
-            let hardwareTags = try BitkitCore.getAllActivitiesTags().filter { $0.walletId != WalletScope.default }
-            guard !hardwareTags.isEmpty else { return [] }
-
-            let activities = try Set(hardwareTags.map(\.walletId)).sorted().flatMap { walletId in
-                try Self.storedOnchainActivities(walletId: walletId)
-            }
-
-            return HwActivityTagBackup.preActivityMetadata(activities: activities, tags: hardwareTags)
+            try Self.hardwareTagsAsPreActivityMetadata()
         }
+    }
+
+    /// The hardware tags and the stored tag rows read in one core-queue block, so a hardware snapshot that moves a row
+    /// onto its activity lands before or after both reads, never between them.
+    func tagMetadataSnapshot() async throws -> (hardware: [BitkitCore.PreActivityMetadata], stored: [BitkitCore.PreActivityMetadata]) {
+        try await ServiceQueue.background(.core) {
+            try (Self.hardwareTagsAsPreActivityMetadata(), BitkitCore.getAllPreActivityMetadata())
+        }
+    }
+
+    private static func hardwareTagsAsPreActivityMetadata() throws -> [BitkitCore.PreActivityMetadata] {
+        // The wrapper above is filtered to the default wallet; this needs its inverse, and
+        // calling the wrapper from here would re-enter the core queue.
+        let hardwareTags = try BitkitCore.getAllActivitiesTags().filter { $0.walletId != WalletScope.default }
+        guard !hardwareTags.isEmpty else { return [] }
+
+        let activities = try Set(hardwareTags.map(\.walletId)).sorted().flatMap { walletId in
+            try storedOnchainActivities(walletId: walletId)
+        }
+
+        return HwActivityTagBackup.preActivityMetadata(activities: activities, tags: hardwareTags)
     }
 
     /// The slice of the metadata backup's tag data that belongs to `walletId`, built the same way the

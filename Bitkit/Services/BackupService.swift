@@ -575,6 +575,11 @@ class BackupService {
                         let data = try await build()
                         if category == .metadata {
                             try await keepDroppedTagRowsBackedUp(snapshot: data, mergedSince: mergedSince)
+                            // The activity upload can outlast a wipe, restore or pending wallet backup starting.
+                            try requireMetadataBackupReady()
+                            if isScheduled, shouldSkipBackup(category: category) {
+                                throw CancellationError()
+                            }
                         }
                         return data
                     })
@@ -1512,8 +1517,7 @@ class BackupService {
             // Neither read may fall back to an empty list: this envelope is the only copy of the
             // tags, so uploading a partial payload would replace the stored ones. Throwing here
             // leaves the previous upload intact until a retry succeeds.
-            let hardwareTagMetadata = try await CoreService.shared.activity.getHardwareTagsAsPreActivityMetadata()
-            let storedPreActivityMetadata = try await CoreService.shared.activity.getAllPreActivityMetadata()
+            let (hardwareTagMetadata, storedPreActivityMetadata) = try await CoreService.shared.activity.tagMetadataSnapshot()
 
             // Hardware-derived records first: Core swallows attach failures, so a stored row can
             // outlive the activity it was meant for and hold tags the user has since edited. Live
@@ -1637,7 +1641,7 @@ class BackupService {
                 Logger.info("Merged stored '\(category.rawValue)' at version \(stored.version)", context: "BackupService")
             } catch {
                 Logger.warn("Failed to merge stored '\(category.rawValue)': \(error)", context: "BackupService")
-                // Metadata waits for its activities: a tag row merged without them would miss the upload before it goes.
+                // Metadata waits for its activities, so its tag rows find them.
                 return false
             }
         }
