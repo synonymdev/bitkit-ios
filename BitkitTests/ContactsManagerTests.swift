@@ -39,15 +39,16 @@ final class ContactsManagerTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let gate = ProfileOperationAdmission(store: ProfileRemovalStore(url: directory.appendingPathComponent("pending.json")))
-        var manager: ContactsManager!
-        manager = ContactsManager(
+        let box = ListedDuringCleanup()
+        let manager = ContactsManager(
             removeContactRecord: { _ in
-                await MainActor.run { manager.contacts = [] }
+                await MainActor.run { box.manager?.contacts = [] }
                 throw PubkyServiceError.withdrawalFailed
             },
             forgetRemovedContacts: { _ in XCTFail("A failed deletion keeps the contact's private state") },
             profileAdmission: gate
         )
+        box.manager = manager
         manager.contacts = [PubkyContact(publicKey: contactProfileKey, profile: profile)]
         var restored: [String] = []
         do {
@@ -55,6 +56,33 @@ final class ContactsManagerTests: XCTestCase {
             XCTFail("The deletion error reaches the caller")
         } catch {}
         XCTAssertEqual(restored, [])
+    }
+
+    func testAdmissionEndingDuringEndpointCleanupKeepsTheLocalContact() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let gate = ProfileOperationAdmission(store: ProfileRemovalStore(url: directory.appendingPathComponent("pending.json")))
+        let entered = expectation(description: "Endpoint cleanup entered")
+        let (cleanupWait, releaseCleanup) = AsyncStream<Void>.makeStream()
+        let cleanup = Task.detached { for await _ in cleanupWait {} }
+        defer { releaseCleanup.finish() }
+        let manager = ContactsManager(removeContactRecord: { _ in }, forgetRemovedContacts: { _ in
+            entered.fulfill()
+            await cleanup.value
+        }, profileAdmission: gate)
+        let profile = PubkyProfile(publicKey: contactProfileKey, name: "Original", bio: "", imageUrl: nil, links: [], tags: [], status: nil)
+        manager.contacts = [PubkyContact(publicKey: contactProfileKey, profile: profile)]
+        let removal = Task { try await manager.removeContact(publicKey: contactProfileKey) }
+        await fulfillment(of: [entered], timeout: 2)
+        let wipe = try gate.reserve(kind: .walletWipe, id: UUID())
+        defer { gate.release(wipe) }
+        let drain = Task { try await gate.drain(before: wipe) }
+        await Task.yield()
+        releaseCleanup.finish()
+        do { try await removal.value; XCTFail("An ended admission must not finish the local removal") }
+        catch is CancellationError {} catch ProfileRemovalStore.StoreError.changed {}
+        try await drain.value
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [contactProfileKey])
     }
 
     func testRemovalDrainsOriginalContactMutationBeforeLocalCleanup() async throws {
