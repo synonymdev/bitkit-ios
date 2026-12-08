@@ -554,12 +554,13 @@ class BackupService {
                 }
                 let build = { [self] () async throws -> Data in
                     let data = try await getBackupDataBytes(category: category)
-                    if category == .metadata {
-                        try requireMetadataBackupReady()
-                    }
                     try Task.checkCancellation()
+                    // A scheduled write stops for a wipe or restore before the metadata check would defer and retry it.
                     if isScheduled, shouldSkipBackup(category: category) {
                         throw CancellationError()
+                    }
+                    if category == .metadata {
+                        try requireMetadataBackupReady()
                     }
                     return data
                 }
@@ -576,10 +577,10 @@ class BackupService {
                         if category == .metadata {
                             try await keepDroppedTagRowsBackedUp(snapshot: data, mergedSince: mergedSince)
                             // The activity upload can outlast a wipe, restore or pending wallet backup starting.
-                            try requireMetadataBackupReady()
                             if isScheduled, shouldSkipBackup(category: category) {
                                 throw CancellationError()
                             }
+                            try requireMetadataBackupReady()
                         }
                         return data
                     })

@@ -1784,7 +1784,7 @@ class ActivityService {
     /// Tags for the normal Bitkit wallet only. Watch-only hardware wallets are re-derived from the
     /// device on pairing, so their activities are left out of the backup payload — and a tag whose
     /// activity is missing would fail core's foreign key on restore. Their tags travel in the
-    /// metadata backup instead, see `getHardwareTagsAsPreActivityMetadata`.
+    /// metadata backup instead, see `tagMetadataSnapshot`.
     func getAllActivitiesTags() async throws -> [ActivityTags] {
         try await ServiceQueue.background(.core) {
             try BitkitCore.getAllActivitiesTags().filter { $0.walletId == WalletScope.default }
@@ -1811,16 +1811,9 @@ class ActivityService {
         }
     }
 
-    /// Tags on watch-only hardware activities, shaped as `PreActivityMetadata` for the metadata
-    /// backup — see `HwActivityTagBackup` for why they cannot ride the activity backup.
-    func getHardwareTagsAsPreActivityMetadata() async throws -> [BitkitCore.PreActivityMetadata] {
-        try await ServiceQueue.background(.core) { () throws -> [BitkitCore.PreActivityMetadata] in
-            try Self.hardwareTagsAsPreActivityMetadata()
-        }
-    }
-
-    /// The hardware tags and the stored tag rows read in one core-queue block, so a hardware snapshot that moves a row
-    /// onto its activity lands before or after both reads, never between them.
+    /// The hardware tags, shaped as `PreActivityMetadata` for the metadata backup (see `HwActivityTagBackup` for why they
+    /// cannot ride the activity backup), and the stored tag rows, read in one core-queue block so a hardware snapshot
+    /// that moves a row onto its activity lands before or after both reads, never between them.
     func tagMetadataSnapshot() async throws -> (hardware: [BitkitCore.PreActivityMetadata], stored: [BitkitCore.PreActivityMetadata]) {
         try await ServiceQueue.background(.core) {
             try (Self.hardwareTagsAsPreActivityMetadata(), BitkitCore.getAllPreActivityMetadata())

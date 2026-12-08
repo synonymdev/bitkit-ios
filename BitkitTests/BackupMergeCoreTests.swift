@@ -256,6 +256,39 @@ final class BackupMergeCoreTests: XCTestCase {
         await service.stopObservingBackups()
     }
 
+    func testAMetadataWriteStopsForAWipeThatStartsDuringItsActivityUpload() async throws {
+        let writes = WriteLog()
+        let store = FakeStore(mergesCopy: false)
+        let service = try mergingService(stored: [], writes: writes, store: store)
+        store.afterActivityUpload = { service.setWiping(true) }
+
+        let outcome = await service.triggerBackup(category: .metadata)
+
+        XCTAssertTrue(outcome == .busy)
+        let written = await writes.keys
+        XCTAssertEqual(written, [BackupCategory.activity.rawValue])
+        await service.stopObservingBackups()
+    }
+
+    func testTheTagMetadataSnapshotHoldsHardwareTagsAndStoredRows() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        let hardware = "jade:wallet"
+        try await activity.insert(.onchain(OnchainActivity(
+            walletId: hardware, id: "hw1", txType: .received, txId: "hwtx1", value: 1000, fee: 1, feeRate: 1,
+            address: "bc1qhw", confirmed: true, timestamp: 1, isBoosted: false, boostTxIds: [], isTransfer: false,
+            doesExist: true, confirmTimestamp: nil, channelId: nil, transferTxId: nil, contact: nil, createdAt: nil,
+            updatedAt: nil, seenAt: nil
+        )))
+        try await activity.appendTags(toActivity: "hw1", ["food"], walletId: hardware)
+        try await activity.upsertPreActivityMetadata([metadata(paymentId: "ln1", tags: ["rent"])])
+
+        let snapshot = try await activity.tagMetadataSnapshot()
+
+        XCTAssertEqual(snapshot.hardware.map(\.paymentId), ["hw1"])
+        XCTAssertEqual(snapshot.hardware.map(\.tags), [["food"]])
+        XCTAssertEqual(snapshot.stored.map(\.paymentId), ["ln1"])
+    }
+
     func testTheActivityBackupSnapshotHoldsOnlyTheMainWallet() async throws {
         let activity = Bitkit.CoreService.shared.activity
         let hardware = "jade:wallet"
@@ -335,6 +368,9 @@ final class BackupMergeCoreTests: XCTestCase {
                 }
                 _ = try await build()
                 await writes.add(key)
+                if key == BackupCategory.activity.rawValue {
+                    await store.afterActivityUpload()
+                }
                 return 2
             },
             getStoredBackup: getStoredBackup
@@ -409,11 +445,12 @@ private actor WriteLog {
 }
 
 /// What the fake merged write does: whether it merges the stored metadata copy, what runs between that merge and the
-/// metadata snapshot, and whether the activity upload fails.
+/// metadata snapshot, what runs once the activity upload is written, and whether the activity upload fails.
 private final class FakeStore: @unchecked Sendable {
     var mergesCopy: Bool
     var beforeMetadataBuild: () async throws -> Void = {}
     var afterMetadataSnapshot: () async -> Void = {}
+    var afterActivityUpload: () async -> Void = {}
     let failActivity: Bool
 
     init(mergesCopy: Bool = true, failActivity: Bool = false) {
