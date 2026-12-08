@@ -56,20 +56,22 @@ final class PaykitContactLifecycleTests: XCTestCase {
                 peer.state = peerState
                 return peer
             }
-            sdk.withdrawalOutcome = .unacknowledged
+            sdk.linkResult = .linked
+            sdk.failRecovery = true
             let service = PaykitSdkService(sdkFactory: { sdk })
             do {
                 _ = try await service.removeContact(publicKey: sdk.publicKey, hasQueuedPrivateList: true)
                 XCTFail("A queued list must be withdrawn before blocking a peer that is still linking")
             } catch PubkyServiceError.withdrawalFailed {}
             XCTAssertNotNil(sdk.record)
-            XCTAssertEqual(sdk.events, ["clear"])
+            XCTAssertEqual(sdk.events, ["link", "clear"], "A peer that cannot link gives no acknowledgement")
+            XCTAssertEqual(sdk.peers[0].state, peerState)
 
             sdk.events = []
-            sdk.withdrawalOutcome = .acknowledged
+            sdk.failRecovery = false
             _ = try await service.removeContact(publicKey: sdk.publicKey, hasQueuedPrivateList: true)
             XCTAssertNil(sdk.record)
-            XCTAssertEqual(sdk.events, ["clear", "block", "remove"])
+            XCTAssertEqual(sdk.events, ["link", "clear", "block", "remove"])
         }
     }
 
@@ -696,6 +698,8 @@ private final class ContactLifecycleSdk: PaykitSdk, @unchecked Sendable {
     var withdrawalOutcome = WithdrawalOutcome.acknowledged
     var failBlock = false
     var failRecovery = false
+    /// When set, a link attempt records "link" and moves the peer to this state; a withdrawal is then acknowledged only from a Linked peer.
+    var linkResult: LinkedPeerState?
     var restoreError: Error?
     var cancelAfterRestore = false
     var restoredBatches: [[ContactUpdate]] = []
@@ -777,6 +781,15 @@ private final class ContactLifecycleSdk: PaykitSdk, @unchecked Sendable {
 
     override func ensureLinkWithPeer(counterparty: String, maxAdvanceSteps: UInt32) async throws -> LinkedPeerHandshakeReport {
         XCTAssertEqual(maxAdvanceSteps, 1)
+        if let linkResult {
+            events.append("link")
+            if failRecovery {
+                throw PubkyServiceError.sessionNotActive
+            }
+            let index = try XCTUnwrap(peers.firstIndex { $0.counterparty == counterparty })
+            peers[index].state = linkResult
+            return LinkedPeerHandshakeReport(counterparty: counterparty, state: linkResult, generation: 1, handshakeRole: nil)
+        }
         if failRecovery {
             throw PubkyServiceError.sessionNotActive
         }
@@ -828,6 +841,8 @@ private final class ContactLifecycleSdk: PaykitSdk, @unchecked Sendable {
         switch withdrawalOutcome {
         case .thrown:
             throw PubkyServiceError.sessionNotActive
+        case .acknowledged where linkResult != nil && !peers.contains { $0.counterparty == counterparty && $0.state == .linked }:
+            return PrivatePaymentListDeliveryReport(queued: [], cleared: [clear], acknowledged: [], failedToQueue: [], failedToDeliver: [])
         case .acknowledged:
             return PrivatePaymentListDeliveryReport(
                 queued: [], cleared: [clear], acknowledged: [acknowledgement], failedToQueue: [], failedToDeliver: []

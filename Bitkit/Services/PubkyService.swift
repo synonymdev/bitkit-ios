@@ -1382,6 +1382,18 @@ actor PaykitSdkService {
             // profile's cleanup.
             let isLinking = peers.contains { $0.state == .linking || $0.state == .recoveryRequired }
             if peers.contains(where: { $0.state == .linked }) || (hasQueuedPrivateList && isLinking) {
+                if isLinking {
+                    // Paykit acknowledges a withdrawal only from a Linked peer, so advance or recover the link first.
+                    do {
+                        _ = try await sdk.ensureLinkWithPeer(counterparty: publicKey, maxAdvanceSteps: 1)
+                    } catch {
+                        try Task.checkCancellation()
+                        Logger.warn(
+                            "Failed to link before contact withdrawal: \(PaykitResolutionFailureDiagnostics.reason(for: error))",
+                            context: "PaykitSdkService"
+                        )
+                    }
+                }
                 let report = try await sdk.clearPrivatePaymentListAndProcessOutbound(counterparty: publicKey)
                 guard Self.hasAcknowledgedClear(report, publicKey: publicKey) else { throw PubkyServiceError.withdrawalFailed }
             }
