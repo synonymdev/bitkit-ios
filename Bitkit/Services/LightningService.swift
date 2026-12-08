@@ -108,6 +108,8 @@ enum LightningPaymentRail {
 /// The node lifecycle `WalletViewModel` drives, apart from the rest of `LightningService` so its ordering can be tested.
 protocol NodeLifecycleService: AnyObject {
     var hasNode: Bool { get }
+    /// A restart asked of the service itself (a server change) has not finished; it builds a node outside the caller's lock.
+    var hasPendingRestart: Bool { get }
     func setup(walletIndex: Int, electrumServerUrl: String?, rgsServerUrl: String?, channelMigration: ChannelDataMigration?) async throws
     func start(onEvent: ((Event) -> Void)?) async throws
     func stop(clearEventCallback: Bool) async throws
@@ -2781,6 +2783,10 @@ extension LightningService {
 
     var hasNode: Bool {
         node != nil
+    }
+
+    var hasPendingRestart: Bool {
+        restartLock.withLock { pendingRestarts > 0 }
     }
 
     /// Use cached values to avoid blocking LDK calls on main thread

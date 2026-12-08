@@ -1295,9 +1295,17 @@ class WalletViewModel: ObservableObject {
     /// Replaces the VSS scorer delete in tests, which have no VSS store.
     var scorerCacheDeleteForTesting: (() async throws -> Void)?
 
-    /// No node is built and no start is building one.
+    /// How long the scorer delete may hold the lifecycle lock, which every start and the wipe wait on.
+    var scorerCacheDeleteTimeout: Duration = .seconds(20)
+
+    /// True while a start or stop waits for the lifecycle lock.
+    var isNodeLifecycleOperationWaiting: Bool {
+        !nodeLifecycleWaiters.isEmpty
+    }
+
+    /// No node is built, no start is building one, and no restart of the service itself is pending.
     private var isNodeReleased: Bool {
-        guard !nodeLifecycle.hasNode else { return false }
+        guard !nodeLifecycle.hasNode, !nodeLifecycle.hasPendingRestart else { return false }
         switch nodeLifecycleState {
         case .stopped, .errorStarting: return true
         case .starting, .initializing, .running, .stopping: return false
@@ -1305,18 +1313,56 @@ class WalletViewModel: ObservableObject {
     }
 
     /// Deletes the scorer (`scorer`, and the external scores cache the pinned ldk-node still reads) from VSS, only while
-    /// the node is stopped and released: a node that is still built persists its scorer again, over the delete. The
-    /// lifecycle lock keeps a start from building a node until the deletes are done. A key that is already missing is not
-    /// an error.
+    /// the node is stopped and released: a node that is still built persists its scorer again, over the delete. A key
+    /// that is already missing is not an error.
+    ///
+    /// The lifecycle lock keeps `start()` from building a node until the deletes are done or `scorerCacheDeleteTimeout`
+    /// has passed, after which the lock is released and the reset fails. A restart of the service itself (a server
+    /// change in Settings, the migration cleanup, the LDK debug screen) does not take this lock: one already pending
+    /// skips the reset, but one that begins during the deletes is not held back.
     func deleteScorerCacheWhileNodeIsReleased() async throws {
         // Checked before the lock too, so a reset does not wait out a start in flight only to skip.
         try requireNodeReleasedForScorerReset()
+        let delete = scorerCacheDeleteForTesting ?? { try await VssBackupClient.shared.deleteLdkScorerCache() }
         try await withNodeLifecycleLock {
             try requireNodeReleasedForScorerReset()
-            if let scorerCacheDeleteForTesting {
-                try await scorerCacheDeleteForTesting()
-            } else {
-                try await VssBackupClient.shared.deleteLdkScorerCache()
+            try await Self.run(delete, timeout: scorerCacheDeleteTimeout)
+        }
+    }
+
+    /// Returns when `operation` ends or `timeout` passes, whichever is first. An operation that timed out is cancelled
+    /// and not waited for, as a VSS call can outlive its cancellation.
+    private static func run(_ operation: @escaping () async throws -> Void, timeout: Duration) async throws {
+        final class Race {
+            var continuation: CheckedContinuation<Void, Error>?
+            var timer: Task<Void, Never>?
+
+            func settle(_ result: Result<Void, Error>) {
+                timer?.cancel()
+                continuation?.resume(with: result)
+                continuation = nil
+            }
+        }
+
+        let race = Race()
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            race.continuation = continuation
+            let work = Task { @MainActor in
+                do {
+                    try await operation()
+                    race.settle(.success(()))
+                } catch {
+                    race.settle(.failure(error))
+                }
+            }
+            race.timer = Task { @MainActor in
+                do {
+                    try await Task.sleep(for: timeout)
+                } catch {
+                    return
+                }
+                work.cancel()
+                race.settle(.failure(AppError(message: "Operation timed out", debugMessage: "Scorer cache delete timed out after \(timeout)")))
             }
         }
     }

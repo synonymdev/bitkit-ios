@@ -8,6 +8,7 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
     private let lock = NSLock()
     private var _events: [String] = []
     var hasNode = false
+    var hasPendingRestart = false
     var isRunning = false
     var isStoppedByApp = false
     var startError: Error?
@@ -341,14 +342,93 @@ final class WalletViewModelWipeTests: XCTestCase {
         for await _ in deleteEntered {
             break
         }
-        let start = Task { try await wallet.start() }
-        await Task.yield()
+        var didStartSettle = false
+        let start = Task {
+            defer { didStartSettle = true }
+            try await wallet.start()
+        }
+        while !wallet.isNodeLifecycleOperationWaiting {
+            await Task.yield()
+        }
+        // Past the point where a start that did not wait would have built its node.
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(wallet.isNodeLifecycleOperationWaiting, "The start waits for the lock the delete holds")
+        XCTAssertFalse(didStartSettle)
         XCTAssertEqual(node.events, [], "No node is built while the scorer is being deleted")
 
         releaseDelete.yield()
         try await reset.value
         try await start.value
+        XCTAssertTrue(didStartSettle)
         XCTAssertEqual(node.events, ["setup", "start"])
+    }
+
+    func testScorerIsKeptWhileAServiceRestartIsPending() async {
+        let node = FakeNodeLifecycle()
+        node.hasPendingRestart = true
+        let wallet = makeWallet(node)
+        let deletes = countScorerDeletes(wallet)
+
+        await assertThrowsAsync { try await wallet.deleteScorerCacheWhileNodeIsReleased() }
+
+        XCTAssertEqual(deletes(), 0)
+    }
+
+    func testScorerIsKeptWhenAServiceRestartBeginsWhileTheResetWaitsForTheLock() async throws {
+        let node = FakeNodeLifecycle()
+        let wallet = makeWallet(node)
+        var deletes = 0
+        let (deleteEntered, enterDelete) = AsyncStream<Void>.makeStream()
+        let (deleteReleased, releaseDelete) = AsyncStream<Void>.makeStream()
+        wallet.scorerCacheDeleteForTesting = {
+            deletes += 1
+            enterDelete.yield()
+            for await _ in deleteReleased {
+                break
+            }
+        }
+        // A first reset holds the lock, so the second passes its early check and waits.
+        let first = Task { try await wallet.deleteScorerCacheWhileNodeIsReleased() }
+        for await _ in deleteEntered {
+            break
+        }
+        let second = Task { try await wallet.deleteScorerCacheWhileNodeIsReleased() }
+        while !wallet.isNodeLifecycleOperationWaiting {
+            await Task.yield()
+        }
+
+        node.hasPendingRestart = true
+        releaseDelete.yield()
+
+        try await first.value
+        await assertThrowsAsync { try await second.value }
+        XCTAssertEqual(deletes, 1)
+    }
+
+    func testAScorerDeleteThatHangsReleasesTheLockAndFailsTheReset() async throws {
+        // A started wallet goes on to refresh its cached state in the host app's preferences.
+        snapshotAppDefaultsDomain()
+        let node = FakeNodeLifecycle()
+        let wallet = makeWallet(node)
+        wallet.scorerCacheDeleteTimeout = .milliseconds(50)
+        let (deleteReleased, releaseDelete) = AsyncStream<Void>.makeStream()
+        var didDeleteEnd = false
+        wallet.scorerCacheDeleteForTesting = {
+            // Ignores its cancellation, as a VSS call may.
+            await Task.detached {
+                for await _ in deleteReleased {
+                    break
+                }
+            }.value
+            didDeleteEnd = true
+        }
+
+        await assertThrowsAsync { try await wallet.deleteScorerCacheWhileNodeIsReleased() }
+        XCTAssertFalse(didDeleteEnd, "The reset does not wait for the delete")
+
+        try await wallet.start()
+        XCTAssertEqual(node.events, ["setup", "start"], "A start runs once the lock is released")
+        releaseDelete.yield()
     }
 
     func testOnlyANodeThatStoppedItselfIsMarkedStopped() async {
