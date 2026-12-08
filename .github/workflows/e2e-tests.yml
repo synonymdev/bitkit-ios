@@ -1,4 +1,6 @@
 name: e2e-tests
+run-name: >-
+  ${{ inputs.retarget_run && format('Retarget E2E for PR #{0}', inputs.pr) || github.event.pull_request.title || github.event.head_commit.message || github.workflow }}
 
 on:
   workflow_dispatch:
@@ -7,8 +9,35 @@ on:
         description: "Branch of synonymdev/bitkit-e2e-tests to use (main | default-feature-branch | custom branch name)"
         required: false
         default: "default-feature-branch"
+      pr:
+        description: "PR number to test as merged into master"
+        required: false
+        default: ""
+      merge_commit:
+        description: "Pinned PR merge commit for retarget validation"
+        default: ""
+      head_sha:
+        description: "PR head verified by the retarget dispatcher"
+        default: ""
+      app_branch:
+        description: "PR branch for selecting matching E2E coverage"
+        default: ""
+      check_run_id:
+        description: "PR check owned by this retarget validation"
+        default: ""
+      retarget_run:
+        description: "Retarget status owner (set by e2e-retarget.yml)"
+        default: ""
+      workflow_ref:
+        description: "Workflow source recorded for this validation generation"
+        default: master
+      helper_ref:
+        description: "Recovery helper branch or tag"
+        default: master
+  # PRs stacked on another branch run no E2E until they target master; e2e-retarget.yml starts it on retarget
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    branches: [master]
 
 env:
   TERM: xterm-256color
@@ -16,21 +45,33 @@ env:
   GIT_LFS_SKIP_SMUDGE: "1"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: e2e-tests-${{ github.event.pull_request.number || inputs.pr || github.ref }}
   cancel-in-progress: true
 
 jobs:
   detect-changes:
     if: github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
-      code: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.code == 'true' }}
+      code: ${{ (github.event_name == 'workflow_dispatch' && !inputs.pr) || steps.filter.outputs.code == 'true' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.merge_commit || (inputs.pr && format('refs/pull/{0}/merge', inputs.pr)) || '' }}
+          fetch-depth: 2
+      - name: Resolve tested PR merge commits
+        if: inputs.pr != ''
+        id: merge-base
+        run: |
+          echo "base=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
+          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: dorny/paths-filter@v4
-        if: github.event_name == 'pull_request'
+        # Retarget filters the exact tested merge against its first parent.
+        if: github.event_name == 'pull_request' || inputs.pr
         id: filter
         with:
+          base: ${{ steps.merge-base.outputs.base || 'master' }}
+          ref: ${{ steps.merge-base.outputs.head || '' }}
           filters: |
             code:
               - 'Bitkit/**'
@@ -38,20 +79,53 @@ jobs:
               - 'Bitkit.xcodeproj/**'
               - 'Package.swift'
               - '.github/workflows/e2e-tests.yml'
+              - '.github/scripts/**'
 
   build-local:
     needs: detect-changes
+    # PR code must not publish dependency caches into the dispatch ref's scope.
+    cache-mode: read
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: read
+      checks: write
+      actions: write
     if: github.event.pull_request.draft == false && needs.detect-changes.outputs.code == 'true'
-    runs-on: macos-latest
+    runs-on: macos-26
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.merge_commit || (inputs.pr && format('refs/pull/{0}/merge', inputs.pr)) || '' }}
+
+      - name: Checkout retarget reporter
+        if: inputs.retarget_run != ''
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: retarget-ci
+          sparse-checkout: .github/scripts
+      - name: Report retarget tests running
+        if: inputs.retarget_run != ''
+        uses: actions/github-script@v9
+        env:
+          RETARGET_CHECK_RUN_ID: ${{ inputs.check_run_id }}
+          RETARGET_RUN: ${{ inputs.retarget_run }}
+          RETARGET_HEAD_SHA: ${{ inputs.head_sha }}
+          RETARGET_MERGE_COMMIT: ${{ inputs.merge_commit }}
+          RETARGET_PR: ${{ inputs.pr }}
+          RETARGET_HELPER_REF: ${{ inputs.helper_ref }}
+        with:
+          script: |
+            const {reportRetargetResult} = require('./retarget-ci/.github/scripts/retarget-tests.cjs');
+            await reportRetargetResult({github, context, core, name: 'e2e-status', phase: 'start'});
 
       - name: Set up Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: "26.2"
+          xcode-version: "26.6"
 
       - name: System Information
         run: |
@@ -62,24 +136,29 @@ jobs:
           echo "Xcode Version:"
           xcodebuild -version
 
+      - name: Verify current PR merge checkout
+        if: github.event_name == 'pull_request' || inputs.pr
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+        run: |
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || exit 1
+          tested=$(git rev-parse HEAD)
+          head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq 'select(.base.ref == "master") | .head.sha')
+          base=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')
+          expected="$base $head"
+          actual=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tested" --jq '[.parents[].sha] | join(" ")')
+          if [[ ! "$expected" =~ ^[0-9a-f]{40}\ [0-9a-f]{40}$ || "$actual" != "$expected" ]]; then
+            echo "::error::Checked-out merge does not match the PR's current base and head"
+            exit 1
+          fi
+
       - name: Install xcbeautify
         run: |
           brew install xcbeautify
 
-      - name: Cache Swift Package Manager
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            ~/Library/org.swift.swiftpm
-            Bitkit.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
-          key: ${{ runner.os }}-spm-${{ hashFiles('**/Package.resolved') }}
-
-      - name: Install dependencies
-        run: |
-          echo "⏱️  Starting dependency resolution at $(date)"
-          xcodebuild -resolvePackageDependencies -onlyUsePackageVersionsFromResolvedFile | xcbeautify
-          echo "✅ Dependencies resolved at $(date)"
+      - name: Swift packages
+        uses: ./.github/actions/swift-packages
 
       - name: Pre-start simulator
         run: |
@@ -93,8 +172,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CHATWOOT_API: ${{ secrets.CHATWOOT_API }}
           SIMULATOR_NAME: "iPhone 17"
-          OS_VERSION: "26.2"
-          GEO: false
+          OS_VERSION: "26.5"
         run: |
           echo "=== Building iOS app (local) ==="
           echo "Using simulator: $SIMULATOR_NAME (iOS $OS_VERSION)"
@@ -111,6 +189,10 @@ jobs:
             -configuration Debug \
             -destination "platform=iOS Simulator,name=$SIMULATOR_NAME,OS=$OS_VERSION" \
             -derivedDataPath DerivedData \
+            -clonedSourcePackagesDirPath "$SOURCE_PACKAGES" \
+            -disablePackageRepositoryCache \
+            -disableAutomaticPackageResolution \
+            -skipPackageUpdates \
             SWIFT_ACTIVE_COMPILATION_CONDITIONS='DEBUG E2E_BUILD' \
             TREZOR_BRIDGE=true \
             TREZOR_BRIDGE_URL=http://127.0.0.1:21325 \
@@ -134,13 +216,27 @@ jobs:
     if: github.event.pull_request.draft == false && needs.detect-changes.outputs.code == 'true'
     uses: synonymdev/bitkit-e2e-tests/.github/workflows/determine-e2e-branch.yml@main
     with:
-      app_branch: ${{ github.head_ref || github.ref_name }}
+      app_branch: ${{ inputs.app_branch || github.head_ref || github.ref_name }}
       e2e_branch_input: ${{ github.event.inputs.e2e_branch || 'default-feature-branch' }}
 
   e2e-tests-local:
+    cache-mode: read
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: read
+      checks: write
+      actions: write
     if: github.event.pull_request.draft == false && needs.detect-changes.outputs.code == 'true'
     runs-on: [self-hosted, macOS]
     needs: [detect-changes, build-local, e2e-branch]
+    env:
+      SIMULATOR_NAME: "iPhone 17"
+      SIMULATOR_OS_VERSION: "27.2"
+      # Reuse the legacy project so reset also clears containers left after a ref switch.
+      COMPOSE_PROJECT_NAME: docker
+      # Match the legacy fixture for the iOS manual channel funding Max case.
+      BITCOIN_FALLBACK_FEE: "0.00001"
 
     strategy:
       fail-fast: false
@@ -155,6 +251,28 @@ jobs:
     name: e2e-tests-local - ${{ matrix.shard.name }}
 
     steps:
+      - name: Checkout retarget reporter
+        if: inputs.retarget_run != ''
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: retarget-ci
+          sparse-checkout: .github/scripts
+      - name: Report retarget tests running
+        if: inputs.retarget_run != ''
+        uses: actions/github-script@v9
+        env:
+          RETARGET_CHECK_RUN_ID: ${{ inputs.check_run_id }}
+          RETARGET_RUN: ${{ inputs.retarget_run }}
+          RETARGET_HEAD_SHA: ${{ inputs.head_sha }}
+          RETARGET_MERGE_COMMIT: ${{ inputs.merge_commit }}
+          RETARGET_PR: ${{ inputs.pr }}
+          RETARGET_HELPER_REF: ${{ inputs.helper_ref }}
+        with:
+          script: |
+            const {reportRetargetResult} = require('./retarget-ci/.github/scripts/retarget-tests.cjs');
+            await reportRetargetResult({github, context, core, name: 'e2e-status', phase: 'start'});
+
       - name: Resolve E2E tests ref
         id: e2e-ref
         uses: synonymdev/bitkit-e2e-tests/.github/actions/resolve-e2e-ref@main
@@ -187,7 +305,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.npm
-          key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}
+          key: ${{ runner.os }}-node-${{ hashFiles('bitkit-e2e-tests/package-lock.json') }}
           restore-keys: |
             ${{ runner.os }}-node-
 
@@ -202,28 +320,30 @@ jobs:
           docker ps
           docker compose version
 
-      - name: Reset regtest environment
-        working-directory: bitkit-e2e-tests
-        continue-on-error: true
-        run: |
-          cd docker && docker compose --verbose down -v -t 300
-
       - name: Run regtest setup
         working-directory: bitkit-e2e-tests
         run: |
-          cd docker
-          mkdir -p lnd && chmod 777 lnd
-          docker compose --verbose up --force-recreate -d
+          if [ -x ./scripts/local-backend ]; then
+            ./scripts/local-backend prepare
+            # Include services left by an interrupted Spark nightly on this Mac.
+            COMPOSE_PROFILES=spark ./scripts/local-backend down --remove-orphans -v -t 300
+            ./scripts/local-backend up
+            ./scripts/local-backend github-env >> "$GITHUB_ENV"
+          else
+            # Older E2E refs still carry the bundled stack.
+            cd docker
+            docker compose --verbose --profile trezor down --remove-orphans -v -t 300 || true
+            mkdir -p lnd && chmod 777 lnd
+            docker compose --verbose up --force-recreate -d
+          fi
 
       - name: Wait for electrum server
-        working-directory: bitkit-e2e-tests
         run: |
-          echo "Waiting for Electrum server..."
-          while ! nc -z '127.0.0.1' 60001; do
-            echo "Electrum server not ready, waiting..."
+          for _ in $(seq 1 60); do
+            python3 -c 'import socket; s = socket.create_connection(("127.0.0.1", 60001), 10); s.sendall(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"blockchain.headers.subscribe\",\"params\":[]}\n"); assert b"height" in s.recv(4096)' && exit 0
             sleep 5
           done
-          echo "Electrum server is ready!"
+          exit 1
 
       - name: Clear previous E2E artifacts
         working-directory: bitkit-e2e-tests
@@ -233,11 +353,8 @@ jobs:
 
       - name: Clear iOS Simulator environment
         run: |
-          echo "🔧 Shutting down all running iOS simulators..."
           xcrun simctl shutdown all || true
-          echo "🔧 Erasing target simulator: iPhone 17..."
-          xcrun simctl erase "iPhone 17" || true
-          echo "🔧 Disabling iOS Simulator notifications..."
+          xcrun simctl erase "$SIMULATOR_NAME" || true
           defaults write com.apple.iphonesimulator DisableAllNotifications -bool true
 
       - name: Run E2E Tests 1 (${{ matrix.shard.name }})
@@ -269,24 +386,36 @@ jobs:
           ATTEMPT: 3
 
       - name: Upload E2E Artifacts (${{ matrix.shard.name }})
-        if: failure()
+        # Preserve failed-attempt evidence even when a retry passes.
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: e2e-artifacts_${{ matrix.shard.name }}_${{ github.run_number }}
           path: bitkit-e2e-tests/artifacts/
+          retention-days: 7
 
       - name: Cleanup Docker containers
         if: always()
         working-directory: bitkit-e2e-tests
         run: |
-          cd docker && docker compose down -v || true
+          if [ -x ./scripts/local-backend ]; then
+            COMPOSE_PROFILES=spark ./scripts/local-backend down --remove-orphans -v || true
+          else
+            (cd docker && docker compose --profile trezor down --remove-orphans -v) || true
+          fi
 
   e2e-status:
     if: always() && github.event.pull_request.draft == false
     name: e2e-status
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [detect-changes, e2e-tests-local]
     steps:
+      - name: Verify change detection succeeded
+        if: needs.detect-changes.result != 'success'
+        run: |
+          echo "Change detection failed or did not complete."
+          exit 1
+
       - name: E2E skipped - no code changes
         if: needs.detect-changes.outputs.code != 'true'
         run: echo "✅ E2E skipped - no code changes"
@@ -299,3 +428,33 @@ jobs:
             exit 1
           fi
           echo "✅ All E2E shards passed!"
+
+  report-retarget-result:
+    name: Report retarget E2E result
+    if: always() && inputs.retarget_run != ''
+    needs: [detect-changes, build-local, e2e-branch, e2e-tests-local, e2e-status]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: retarget-ci
+          sparse-checkout: .github/scripts
+      - uses: actions/github-script@v9
+        env:
+          RETARGET_CHECK_RUN_ID: ${{ inputs.check_run_id }}
+          RETARGET_RUN: ${{ inputs.retarget_run }}
+          RETARGET_HEAD_SHA: ${{ inputs.head_sha }}
+          RETARGET_MERGE_COMMIT: ${{ inputs.merge_commit }}
+          RETARGET_PR: ${{ inputs.pr }}
+          RETARGET_HELPER_REF: ${{ inputs.helper_ref }}
+          TEST_RESULTS: ${{ toJSON(needs) }}
+        with:
+          script: |
+            const {reportRetargetResult, e2eRetargetResult} = require('./retarget-ci/.github/scripts/retarget-tests.cjs');
+            const result = e2eRetargetResult(JSON.parse(process.env.TEST_RESULTS));
+            await reportRetargetResult({github, context, core, name: 'e2e-status', phase: 'complete', result});

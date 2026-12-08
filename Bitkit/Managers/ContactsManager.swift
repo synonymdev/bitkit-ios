@@ -9,6 +9,26 @@ private func ensurePubkyPrefix(_ key: String) -> String {
     key.hasPrefix(pubkyPrefix) ? key : "\(pubkyPrefix)\(key)"
 }
 
+private final class ContactRefreshWaiters: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 1
+
+    func join() -> Bool {
+        lock.withLock {
+            guard count > 0 else { return false }
+            count += 1
+            return true
+        }
+    }
+
+    func cancel() -> Bool {
+        lock.withLock {
+            count -= 1
+            return count == 0
+        }
+    }
+}
+
 enum AddContactValidationResult: Equatable {
     case empty
     case existingContact
@@ -131,6 +151,8 @@ class ContactsManager: ObservableObject {
 
     private var contactsRevision = 0
     private var loadGeneration = 0
+    private var contactRefresh: (id: UUID, publicKey: String, task: Task<Void, Error>, waiters: ContactRefreshWaiters)?
+    private let shopContactImporter: ShopContactImporter
     private var isApplyingProfileRefresh = false
     private var profileRefresh: ContactProfileRefresh?
     private var profileRefreshCount = 0
@@ -146,16 +168,22 @@ class ContactsManager: ObservableObject {
     private var resolvedProfilesOwner: String?
     private var resolvedProfilesGeneration = 0
     private let contactRecords: @Sendable () async throws -> [ContactRecord]
+    private let observedContactRecords: @Sendable (String) async throws -> [ContactRecord]
     private let fetchFollows: @Sendable (String) async throws -> [String]
     private let fetchRemoteProfile: @Sendable (_ publicKey: String, _ priority: PaykitPublicReadPriority) async throws -> PubkyProfile?
     private let saveContactLabel: @Sendable (_ publicKey: String, _ label: String, _ expectedIdentity: String) async throws -> Void
     private let removeContactRecord: @Sendable (_ publicKey: String) async throws -> Void
     private let removeContactRecords: @Sendable (_ publicKeys: [String]) async throws -> [ContactRecord]
     private let forgetRemovedContacts: @Sendable (_ publicKeys: [String]) async -> Void
+    private let pruneUnsavedContactState: @MainActor (_ savedPublicKeys: [String], _ isSessionCurrent: (@MainActor () -> Bool)?) async
+        -> Void
     private let currentDate: @Sendable () -> Date
 
     init(
-        contactRecords: @escaping @Sendable () async throws -> [ContactRecord] = PubkyService.contactRecords,
+        contactRecords: @escaping @Sendable () async throws -> [ContactRecord] = { try await PubkyService.contactRecords() },
+        observedContactRecords: @escaping @Sendable (String) async throws -> [ContactRecord] = {
+            try await PubkyService.observedContactRecords(expectedIdentity: $0)
+        },
         fetchFollows: @escaping @Sendable (String) async throws -> [String] = { try await PubkyService.getContacts(publicKey: $0) },
         fetchRemoteProfile: @escaping @Sendable (_ publicKey: String, _ priority: PaykitPublicReadPriority) async throws -> PubkyProfile? = {
             try await ContactsManager.remoteContactProfile(publicKey: $0, priority: $1)
@@ -172,16 +200,24 @@ class ContactsManager: ObservableObject {
         forgetRemovedContacts: @escaping @Sendable (_ publicKeys: [String]) async -> Void = {
             await PrivatePaykitService.shared.removeSavedContacts(publicKeys: $0)
         },
-        currentDate: @escaping @Sendable () -> Date = { Date() }
+        pruneUnsavedContactState: @escaping @MainActor (_ savedPublicKeys: [String], _ isSessionCurrent: (@MainActor () -> Bool)?) async
+            -> Void = {
+                await PrivatePaykitService.shared.pruneUnsavedContactState(savedPublicKeys: $0, isSessionCurrent: $1)
+            },
+        currentDate: @escaping @Sendable () -> Date = { Date() },
+        shopContactImporter: ShopContactImporter? = nil
     ) {
         self.contactRecords = contactRecords
+        self.observedContactRecords = observedContactRecords
         self.fetchFollows = fetchFollows
         self.fetchRemoteProfile = fetchRemoteProfile
         self.saveContactLabel = saveContactLabel
         self.removeContactRecord = removeContactRecord
         self.removeContactRecords = removeContactRecords
         self.forgetRemovedContacts = forgetRemovedContacts
+        self.pruneUnsavedContactState = pruneUnsavedContactState
         self.currentDate = currentDate
+        self.shopContactImporter = shopContactImporter ?? ShopContactImporter()
     }
 
     /// Profile refreshes replace rows without counting as a change to the saved contacts.
@@ -239,7 +275,11 @@ class ContactsManager: ObservableObject {
     }
 
     func reset() {
+        shopContactImporter.reset()
+        contactRefresh?.task.cancel()
+        contactRefresh = nil
         loadGeneration += 1
+        endRemovalSession()
         forgetResolvedProfiles(owner: nil)
         contacts = []
         isLoading = false
@@ -265,6 +305,66 @@ class ContactsManager: ObservableObject {
 
     // MARK: - Load Contacts
 
+    func importShopContacts(for publicKey: String, isSessionCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+        _ = try await shopContactImporter.importPage(publicKey: publicKey, refreshContacts: {
+            try await self.loadFreshObservedContacts(for: publicKey)
+        }, isStillCurrent: isSessionCurrent)
+    }
+
+    func refreshContacts(for publicKey: String) async throws {
+        try Task.checkCancellation()
+        if contactRefresh?.publicKey != publicKey || contactRefresh?.task.isCancelled != false || contactRefresh?.waiters.join() != true {
+            contactRefresh?.task.cancel()
+            let task = Task {
+                try await loadFreshObservedContacts(for: publicKey)
+            }
+            contactRefresh = (UUID(), publicKey, task, ContactRefreshWaiters())
+        }
+        guard let refresh = contactRefresh else { return }
+        let (completion, continuation) = AsyncStream<Result<Void, Error>>.makeStream()
+        let waiter = Task {
+            await continuation.yield(refresh.task.result)
+            continuation.finish()
+        }
+        defer {
+            waiter.cancel()
+            continuation.finish()
+            if contactRefresh?.id == refresh.id, !Task.isCancelled || refresh.task.isCancelled {
+                contactRefresh = nil
+            }
+        }
+        try await withTaskCancellationHandler {
+            for await result in completion {
+                try Task.checkCancellation()
+                return try result.get()
+            }
+            if refresh.task.isCancelled {
+                _ = await refresh.task.result
+            }
+            try Task.checkCancellation()
+        } onCancel: {
+            if refresh.waiters.cancel() {
+                refresh.task.cancel()
+            }
+            continuation.finish()
+        }
+    }
+
+    private func loadFreshObservedContacts(for publicKey: String) async throws {
+        while isLoading {
+            try Task.checkCancellation()
+            for await loading in $isLoading.values {
+                try Task.checkCancellation()
+                if !loading {
+                    break
+                }
+            }
+        }
+        try Task.checkCancellation()
+        try await loadObservedContacts(for: publicKey)
+        try Task.checkCancellation()
+    }
+
     func loadContactsIfNeeded(for publicKey: String) async throws {
         while !hasLoaded {
             try Task.checkCancellation()
@@ -281,11 +381,36 @@ class ContactsManager: ObservableObject {
         }
     }
 
+    /// Waits until the saved contacts have loaded, or until `timeout` passes, without starting a load itself.
+    func waitUntilLoaded(timeout: Duration) async {
+        guard !hasLoaded else { return }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { @MainActor in
+                for await loaded in self.$hasLoaded.values where loaded {
+                    return
+                }
+            }
+            group.addTask { try? await Task.sleep(for: timeout) }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+
     func loadContacts(for publicKey: String) async throws {
         try await loadContacts(
             for: publicKey,
             fetchContactRecords: contactRecords,
             fetchRemoteProfile: remoteProfileLookup(on: .bulk)
+        )
+    }
+
+    func loadObservedContacts(for publicKey: String) async throws {
+        let observedContactRecords = observedContactRecords
+        try await loadContacts(
+            for: publicKey,
+            fetchContactRecords: { try await observedContactRecords(publicKey) },
+            fetchRemoteProfile: remoteProfileLookup(on: .bulk),
+            missingDataIsEmpty: false
         )
     }
 
@@ -298,7 +423,8 @@ class ContactsManager: ObservableObject {
     func loadContacts(
         for publicKey: String,
         fetchContactRecords: @escaping @Sendable () async throws -> [Paykit.ContactRecord],
-        fetchRemoteProfile: @escaping @Sendable (String) async throws -> PubkyProfile?
+        fetchRemoteProfile: @escaping @Sendable (String) async throws -> PubkyProfile?,
+        missingDataIsEmpty: Bool = true
     ) async throws {
         guard !Task.isCancelled else { return }
         guard !isLoading else {
@@ -341,22 +467,22 @@ class ContactsManager: ObservableObject {
                     fetchRemoteProfile: fetchRemoteProfile
                 )
                 let snapshot = savedContactsSnapshot()
-                await PrivatePaykitService.shared.pruneUnsavedContactState(
-                    savedPublicKeys: snapshot.publicKeys, isSessionCurrent: snapshot.isCurrent
-                )
+                await pruneUnsavedContactState(snapshot.publicKeys, snapshot.isCurrent)
 
                 Logger.info("Loaded \(contacts.count) contacts", context: "ContactsManager")
                 return
             } catch {
                 guard !Task.isCancelled, generation == loadGeneration else { return }
                 guard contactsRevision == revision else { continue }
-                if Self.isMissingContactsDataError(error) {
+                if error as? PaykitPaymentRequestError == .operationInProgress {
+                    throw error
+                }
+                // A failed consolidated observation is not evidence that contacts were deleted.
+                if missingDataIsEmpty, Self.isMissingContactsDataError(error) {
                     contacts = []
                     hasLoaded = true
                     loadErrorMessage = nil
-                    await PrivatePaykitService.shared.pruneUnsavedContactState(
-                        savedPublicKeys: [], isSessionCurrent: savedContactsSnapshot().isCurrent
-                    )
+                    await pruneUnsavedContactState([], savedContactsSnapshot().isCurrent)
                     Logger.info("Contacts storage missing, treating list as empty", context: "ContactsManager")
                     return
                 }
@@ -552,6 +678,9 @@ class ContactsManager: ObservableObject {
     private func useResolvedProfiles(of ownerPublicKey: String) {
         let owner = PubkyPublicKeyFormat.normalized(ownerPublicKey) ?? ownerPublicKey
         guard owner != resolvedProfilesOwner else { return }
+        if resolvedProfilesOwner != nil {
+            endRemovalSession()
+        }
         forgetResolvedProfiles(owner: owner)
     }
 
@@ -842,18 +971,49 @@ class ContactsManager: ObservableObject {
 
     // MARK: - Delete Contact
 
+    /// The running deletes of each contact in this session. Its screens wait for the delete to finish instead of closing
+    /// when a contacts refresh no longer lists it, so the delete's progress and toast stay together.
+    private var runningRemovals: [String: Set<UUID>] = [:]
+    /// Moves on a sign-out or a switch to another identity, never on the session's first load.
+    private var removalSession = 0
+
+    func isRemoving(publicKey: String) -> Bool {
+        runningRemovals.keys.contains { PubkyPublicKeyFormat.matches($0, publicKey) }
+    }
+
+    private func endRemovalSession() {
+        removalSession += 1
+        runningRemovals = [:]
+    }
+
     /// Also stops the profile lookups of the contact, the running refresh's and any a screen started.
     func removeContact(publicKey: String) async throws {
         let prefixedKey = ensurePubkyPrefix(publicKey)
+        let removalKey = PubkyPublicKeyFormat.normalized(publicKey) ?? prefixedKey
+        let session = removalSession
+        let removal = UUID()
+        runningRemovals[removalKey, default: []].insert(removal)
+        defer {
+            runningRemovals[removalKey]?.remove(removal)
+            if runningRemovals[removalKey]?.isEmpty == true {
+                runningRemovals[removalKey] = nil
+            }
+        }
         let removeContactRecord = removeContactRecord
 
         try await Task.detached {
             try await removeContactRecord(prefixedKey)
         }.value
-        contacts.removeAll { $0.publicKey == prefixedKey }
         stopProfileLookups(for: [prefixedKey])
-        Self.removeContactProfileOverride(publicKey: prefixedKey)
+        // The contact leaves the list, and its screens close, only once its private endpoints are gone too, so the delete's
+        // progress and toast cover all of it.
         await forgetRemovedContacts([prefixedKey])
+        guard session == removalSession else {
+            Logger.info("Kept the contacts a reset loaded during a contact removal", context: "ContactsManager")
+            return
+        }
+        Self.removeContactProfileOverride(publicKey: prefixedKey)
+        contacts.removeAll { $0.publicKey == prefixedKey }
 
         Logger.info("Removed contact \(PubkyPublicKeyFormat.redacted(prefixedKey))", context: "ContactsManager")
     }
@@ -876,7 +1036,7 @@ class ContactsManager: ObservableObject {
             }
 
             Self.clearContactProfileOverrides()
-            await PrivatePaykitService.shared.pruneUnsavedContactState(savedPublicKeys: [])
+            await pruneUnsavedContactState([], nil)
             contacts.removeAll()
             Logger.info("Contacts storage missing, treating delete-all as empty", context: "ContactsManager")
             return
@@ -894,7 +1054,7 @@ class ContactsManager: ObservableObject {
 
         // All remote deletes succeeded, so clear any local-only contacts too.
         Self.clearContactProfileOverrides()
-        await PrivatePaykitService.shared.pruneUnsavedContactState(savedPublicKeys: [])
+        await pruneUnsavedContactState([], nil)
         contacts.removeAll()
         Logger.info("Deleted all contacts", context: "ContactsManager")
     }
@@ -905,7 +1065,7 @@ class ContactsManager: ObservableObject {
         } catch {
             Logger.warn("Continuing after contact cleanup failed: \(error)", context: "ContactsManager")
             Self.clearContactProfileOverrides()
-            await PrivatePaykitService.shared.pruneUnsavedContactState(savedPublicKeys: [])
+            await pruneUnsavedContactState([], nil)
             contacts.removeAll()
         }
     }
@@ -959,7 +1119,7 @@ class ContactsManager: ObservableObject {
             let discoveryResult: (contacts: [PubkyContact], failures: Int) = await withTaskGroup(of: Result<PubkyContact, Error>.self) { group in
                 for key in contactKeys {
                     let pk = ensurePubkyPrefix(key)
-                    guard !PubkyPublicKeyFormat.matches(pk, prefixedKey) else { continue }
+                    guard !PubkyPublicKeyFormat.matches(pk, prefixedKey), !PubkyModerationBot.matches(pk) else { continue }
                     group.addTask {
                         do {
                             let profile = try await resolveProfile(pk)

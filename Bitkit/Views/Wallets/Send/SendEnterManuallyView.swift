@@ -9,6 +9,7 @@ struct SendEnterManuallyView: View {
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
     @EnvironmentObject var sheets: SheetViewModel
+    @EnvironmentObject var scanner: ScannerManager
     @Environment(HwWalletManager.self) private var hwWalletManager
 
     @Binding var navigationPath: [SendRoute]
@@ -20,49 +21,42 @@ struct SendEnterManuallyView: View {
             get: { app.manualEntryInput },
             set: { newValue in
                 app.manualEntryInput = newValue
-                app.validateManualEntryInput(
-                    newValue,
-                    savingsBalanceSats: max(
-                        wallet.spendableOnchainBalanceSats,
-                        Int(clamping: hwWalletManager.maximumFundingBalanceSats)
-                    ),
-                    spendingBalanceSats: wallet.maxSendLightningSats
-                )
+                validateInput(newValue)
             }
         )
     }
 
+    private func validateInput(_ input: String) {
+        app.validateManualEntryInput(
+            input,
+            savingsBalanceSats: max(
+                wallet.spendableOnchainBalanceSats,
+                Int(clamping: hwWalletManager.maximumFundingBalanceSats)
+            ),
+            spendingBalanceSats: wallet.maxSendLightningSats,
+            scope: hwSend.isActive ? .onchainPayments : .unrestricted
+        )
+    }
+
+    private var isUsdtInput: Bool {
+        guard !hwSend.isActive, settings.isUsdtEnabled else { return false }
+        let input = app.manualEntryInput.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return input.hasPrefix("0x") || input.hasPrefix("ethereum:")
+    }
+
     var body: some View {
         VStack {
-            SheetHeader(title: t("wallet__send_bitcoin"), showBackButton: true)
+            SheetHeader(title: t(isUsdtInput ? "usdt__send_title" : "wallet__send_bitcoin"), showBackButton: true)
 
             CaptionMText(t("wallet__send_to"))
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            ZStack(alignment: .topLeading) {
-                if app.manualEntryInput.isEmpty {
-                    TitleText(t("wallet__send_address_placeholder"), textColor: .textSecondary)
-                        .padding(20)
-                }
-
-                TextEditor(text: manualEntryBinding)
-                    .focused($isTextEditorFocused)
-                    .padding(EdgeInsets(top: -10, leading: -5, bottom: -5, trailing: -5))
-                    .padding(20)
-                    .frame(maxHeight: .infinity)
-                    .scrollContentBackground(.hidden)
-                    .font(.custom(Fonts.bold, size: 22))
-                    .foregroundColor(.textPrimary)
-                    .accentColor(.brandAccent)
-                    .submitLabel(.done)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .dismissKeyboardOnReturn(text: manualEntryBinding, isFocused: $isTextEditorFocused)
-                    .accessibilityValue(app.manualEntryInput)
-                    .accessibilityIdentifier("RecipientInput")
-            }
-            .background(Color.white06)
-            .cornerRadius(8)
+            PaymentAddressInput(
+                text: manualEntryBinding,
+                isFocused: $isTextEditorFocused,
+                placeholder: t("wallet__send_address_placeholder"),
+                testIdentifier: "RecipientInput"
+            )
 
             Spacer(minLength: 16)
 
@@ -78,6 +72,12 @@ struct SendEnterManuallyView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             isTextEditorFocused = true
+            if !app.manualEntryInput.isEmpty {
+                validateInput(app.manualEntryInput)
+            }
+        }
+        .onDisappear {
+            app.invalidateManualEntryValidation()
         }
     }
 
@@ -85,6 +85,7 @@ struct SendEnterManuallyView: View {
         let uri = app.normalizeManualEntry(app.manualEntryInput).removingLightningSchemes()
 
         guard !uri.isEmpty, app.isManualEntryInputValid else { return }
+        let presentationID = sheets.activeSheetConfiguration?.presentationID
 
         if let route = resolvePubkyRoute(
             input: uri,
@@ -96,6 +97,18 @@ struct SendEnterManuallyView: View {
             return
         }
 
+        if uri.lowercased().hasPrefix("ethereum:") || uri.lowercased().hasPrefix("0x") {
+            await scanner.handleSendScan(uri, scope: hwSend.isActive ? .onchainPayments : .unrestricted) { route in
+                if let route {
+                    navigationPath.append(route)
+                }
+            }
+            return
+        }
+
+        // A lookup (LNURL, Lightning address) can outlast a PIN lock; its result must not route, or choose QuickPay,
+        // after the unlock.
+        let isBeforeLock = app.lockCheck()
         do {
             wallet.resetSendState(speed: settings.defaultTransactionSpeed)
 
@@ -105,12 +118,16 @@ struct SendEnterManuallyView: View {
                 Logger.error("Failed to set default fee rate: \(error)")
             }
 
+            guard sheets.activeSheetConfiguration?.presentationID == presentationID, isBeforeLock() else { return }
             try await app.handleScannedData(
                 uri,
                 scope: hwSend.isActive ? .onchainPayments : .unrestricted,
-                alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats
+                alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+                sendPresentationID: presentationID,
+                isCurrentScan: isBeforeLock
             )
 
+            guard isBeforeLock() else { return }
             if let route = PaymentNavigationHelper.appropriateSendRoute(
                 app: app,
                 currency: currency,
@@ -120,6 +137,8 @@ struct SendEnterManuallyView: View {
             }
         } catch {
             Logger.error(error, context: "Failed to read data from clipboard")
+            // A lookup from before a lock that fails after the unlock is dropped without a toast.
+            guard isBeforeLock() else { return }
             app.toast(error)
         }
     }
@@ -135,6 +154,7 @@ struct SendEnterManuallyView: View {
         .environmentObject(NavigationViewModel())
         .environmentObject(PubkyProfileManager())
         .environmentObject(SheetViewModel())
+        .environmentObject(ScannerManager())
         .environment(HwWalletManager())
         .preferredColorScheme(.dark)
 }

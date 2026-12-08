@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import VssRustClientFfi
 
@@ -52,17 +53,33 @@ private actor VssSetupCoordinator {
     }
 }
 
+struct VssMergeConflict: LocalizedError {
+    let key: String
+
+    var errorDescription: String? {
+        "VSS '\(key)' kept changing while merging"
+    }
+}
+
 class VssBackupClient {
+    private static let mergeAttempts = 5
+    /// The version an unconditional write resets a key to. An app version from before conditional writes stores that way,
+    /// so a copy at this version may hold another device's data even when this device last saw it.
+    static let legacyVersion: Int64 = 1
+
     static let shared = VssBackupClient()
 
     private let setupCoordinator = VssSetupCoordinator()
     private let ldkSetupCoordinator = VssSetupCoordinator()
+    private let seenLock = NSLock()
+    private var seenDigests: [String: Set<Data>] = [:]
 
     private init() {}
 
     func reset() async {
         await setupCoordinator.reset()
         await ldkSetupCoordinator.reset()
+        seenLock.withLock { seenDigests.removeAll() }
     }
 
     /// Returns LNURL-auth params when configured. Callers fail closed if this returns nil.
@@ -95,7 +112,8 @@ class VssBackupClient {
                     storeId: params.storeId,
                     mnemonic: params.mnemonic,
                     passphrase: params.passphrase,
-                    lnurlAuthServerUrl: params.lnurlAuthServerUrl
+                    lnurlAuthServerUrl: params.lnurlAuthServerUrl,
+                    keyDomain: Env.lnurlAuthKeyDomain
                 )
                 Logger.info("VSS client setup with server: '\(vssUrl)'", context: "VssBackupClient")
             }
@@ -118,7 +136,8 @@ class VssBackupClient {
                     storeId: params.storeId,
                     mnemonic: params.mnemonic,
                     passphrase: params.passphrase,
-                    lnurlAuthServerUrl: params.lnurlAuthServerUrl
+                    lnurlAuthServerUrl: params.lnurlAuthServerUrl,
+                    keyDomain: Env.lnurlAuthKeyDomain
                 )
                 Logger.info("VSS LDK client setup with server: '\(params.vssUrl)'", context: "VssBackupClient")
             }
@@ -140,6 +159,63 @@ class VssBackupClient {
         } catch {
             Logger.debug("VSS 'putObject' error for '\(key)': \(error)", context: "VssBackupClient")
             throw error
+        }
+    }
+
+    /// Uploads `key` only over the stored copy it has just read, so a copy another device on the same wallet stored in
+    /// the meantime is never replaced unseen. Each try reads the stored copy and, unless it is still at `seenVersion`
+    /// (the version this device last wrote or merged), hands it to `merge` to fold into local state first; then it stores
+    /// what `build` returns over that copy's version. A copy stored in between starts the next try. A copy this build
+    /// cannot read or decode is written over, so it never blocks the upload. Returns the version stored.
+    func putMerged(
+        key: String,
+        seenVersion: Int64,
+        merge: (Data) async throws -> Void,
+        build: () async throws -> Data
+    ) async throws -> Int64 {
+        try await awaitSetup()
+        for attempt in 1 ... Self.mergeAttempts {
+            let stored = try await readStored(key: key)
+            let isOwnCopy = stored?.value.map { isSeen(key: key, value: $0) } ?? false
+            if let stored, let value = stored.value, !isOwnCopy, stored.version != seenVersion || stored.version == Self.legacyVersion {
+                do {
+                    try await merge(value)
+                    markSeen(key: key, value: value)
+                } catch is DecodingError {
+                    Logger.warn("Replacing stored '\(key)' that this build cannot decode", context: "VssBackupClient")
+                }
+            }
+            let item = try await ConditionalKeyValue(key: key, value: build(), expectedVersion: stored?.version ?? 0)
+            markSeen(key: key, value: item.value)
+            do {
+                let version = try await vssPutConditional(items: [item]).first?.version ?? item.expectedVersion + 1
+                Logger.debug("VSS 'putMerged' success for '\(key)' at version: \(version)", context: "VssBackupClient")
+                return version
+            } catch ConditionalWriteError.Conflict {
+                Logger.debug("Retrying VSS 'putMerged' for '\(key)' after a concurrent write (\(attempt))", context: "VssBackupClient")
+            }
+        }
+        throw VssMergeConflict(key: key)
+    }
+
+    /// Whether `value` is a copy of `key` this device wrote, merged or restored since setup, so merging it again would
+    /// only undo what changed here since.
+    func isSeen(key: String, value: Data) -> Bool {
+        let digest = Data(SHA256.hash(data: value))
+        return seenLock.withLock { seenDigests[key]?.contains(digest) ?? false }
+    }
+
+    func markSeen(key: String, value: Data) {
+        let digest = Data(SHA256.hash(data: value))
+        _ = seenLock.withLock { seenDigests[key, default: []].insert(digest) }
+    }
+
+    private func readStored(key: String) async throws -> (version: Int64, value: Data?)? {
+        do {
+            return try await vssGet(key: key).map { (version: $0.version, value: $0.value) }
+        } catch VssError.GetError {
+            Logger.warn("Replacing stored '\(key)' that this build cannot read", context: "VssBackupClient")
+            return try await vssListKeys(prefix: key).first { $0.key == key }.map { (version: $0.version, value: nil) }
         }
     }
 

@@ -1,15 +1,63 @@
 @testable import Bitkit
+import SwiftUI
 import XCTest
 
 @MainActor
 final class PaykitPaymentActivityTests: XCTestCase {
-    func testProofInvalidationsCoalesceUntilForegroundAndPaymentIdle() async throws {
+    func testPendingRecoveryReviewKeepsInactivePromptsAndReleasesInBackground() {
+        let prompts: [(fee: Bool, approval: String?, abandon: Bool, biometric: Bool)] = [
+            (false, nil, false, false),
+            (true, nil, false, false),
+            (false, "Prepared payment fee", false, false),
+            (false, nil, true, false),
+            (false, nil, false, true),
+        ]
+        for (index, prompt) in prompts.enumerated() {
+            for phase in [ScenePhase.active, .inactive, .background] {
+                XCTAssertEqual(SendPendingScreen.isReviewingRecovery(
+                    scenePhase: phase,
+                    showingRetryConfirmation: prompt.fee,
+                    retryApprovalMessage: prompt.approval,
+                    showingAbandonConfirmation: prompt.abandon,
+                    isAuthenticatingRecovery: prompt.biometric
+                ), index != 0 && phase != .background)
+            }
+        }
+    }
+
+    func testReviewDefersContactRetryWithoutHoldingPaymentDelivery() async throws {
+        let activity = PaykitPaymentActivity()
+        let first = activity.beginReview()
+        let second = activity.beginReview()
+        var didRefresh = false
+        let refresh = Task {
+            try await activity.waitUntilIdle(includingReviews: true)
+            didRefresh = true
+        }
+        defer { refresh.cancel() }
+        try await activity.waitUntilIdle()
+        await Task.yield()
+        XCTAssertFalse(didRefresh)
+
+        activity.endReview(first)
+        let payment = activity.begin()
+        activity.endReview(second)
+        await Task.yield()
+        XCTAssertFalse(didRefresh)
+
+        activity.end(payment)
+        try await refresh.value
+        XCTAssertTrue(didRefresh)
+    }
+
+    func testProofInvalidationsCoalesceUntilForegroundAndPaymentReviewIdle() async throws {
         let profile = PubkyProfileManager()
         profile.publicKey = "pubky\(String(repeating: "z", count: 52))"
         let session = try XCTUnwrap(profile.currentSession)
         var state = PaykitPaymentProofRefreshState()
         let activity = PaykitPaymentActivity()
         let payment = activity.begin()
+        let review = activity.beginReview()
         for _ in 0 ..< 3 {
             state.invalidate(session: session)
             XCTAssertNil(state.request(session: session, isActive: false))
@@ -17,13 +65,17 @@ final class PaykitPaymentActivityTests: XCTestCase {
         let request = try XCTUnwrap(state.request(session: session, isActive: true))
         var refreshes = 0
         let work = Task {
-            try await activity.waitUntilIdle()
+            try await activity.waitUntilIdle(includingReviews: true)
             refreshes += 1
             state.complete(request)
         }
         await Task.yield()
         XCTAssertEqual(refreshes, 0)
         activity.end(payment)
+        await Task.yield()
+        XCTAssertEqual(refreshes, 0)
+        XCTAssertEqual(state.request(session: session, isActive: true), request)
+        activity.endReview(review)
         try await work.value
         XCTAssertEqual(refreshes, 1)
         XCTAssertNil(state.request(session: session, isActive: true))

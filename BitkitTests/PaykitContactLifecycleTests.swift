@@ -32,6 +32,27 @@ final class PaykitContactLifecycleTests: XCTestCase {
         }
     }
 
+    func testShopImportUsesAtomicSdkOperationAndRejectsAnEndedSession() async throws {
+        let sdk = ContactLifecycleSdk(noPointer: .init())
+        let owner = "pubky" + String(repeating: "y", count: 52)
+        let service = PaykitSdkService(sdkFactory: { sdk })
+        let keys = [sdk.publicKey, sdk.publicKey, owner]
+        sdk.shopImportResult = try [XCTUnwrap(sdk.record)]
+        let added = try await service.importShopContacts(publicKeys: keys, expectedIdentity: owner) { true }
+        XCTAssertTrue(added)
+        XCTAssertEqual(sdk.shopImports.first?.identity, owner)
+        XCTAssertEqual(sdk.shopImports.first?.keys, keys)
+        sdk.shopImportResult = []
+        let unchanged = try await service.importShopContacts(publicKeys: keys, expectedIdentity: owner) { true }
+        XCTAssertFalse(unchanged)
+        do {
+            _ = try await service.importShopContacts(publicKeys: keys, expectedIdentity: owner) { false }
+            XCTFail("An ended session must not import")
+        } catch PubkyServiceError.identityChanged {}
+        XCTAssertEqual(sdk.shopImports.count, 2)
+        XCTAssertFalse(sdk.events.contains("save-and-unblock"))
+    }
+
     func testActiveSubscriptionPreventsDeletionUntilItEnds() async throws {
         let fixedEndTimestamp = "2100-02-01T00:00:00Z"
         let cases: [(role: PaymentRequestLocalRole, endsAt: String?, appId: String)] = [
@@ -56,9 +77,9 @@ final class PaykitContactLifecycleTests: XCTestCase {
                 counterparty: sdk.publicKey,
                 paymentRequestId: "550e8400-e29b-41d4-a716-446655440000", localRole: testCase.role, state: .activeRecurring,
                 proposalStreamItemId: nil, proposalOutboundMessageId: nil, proposalOutboundStatus: nil,
-                proposalEventId: nil, proposalAppId: testCase.appId,
+                proposalEventId: nil, proposalAppId: testCase.appId, proposalRecordedAt: nil,
                 payerAppId: testCase.role == .payer ? testCase.appId : nil, executionClaimAppId: nil,
-                terms: terms, acceptedEventId: nil, acceptedOutboundStatus: nil,
+                terms: terms, acceptedEventId: nil, acceptedOutboundStatus: nil, acceptanceRecordedAt: nil,
                 rejectedEventId: nil, rejectedOutboundStatus: nil, canceledEventId: nil, canceledOutboundStatus: nil,
                 conversionQuotes: [],
                 paymentProofs: [], lastStreamItemId: nil, lastOutboundMessageId: nil, lastOutboundStatus: nil,
@@ -107,8 +128,8 @@ final class PaykitContactLifecycleTests: XCTestCase {
                 counterparty: publicKey,
                 paymentRequestId: UUID().uuidString, localRole: .payer, state: .activeRecurring,
                 proposalStreamItemId: nil, proposalOutboundMessageId: nil, proposalOutboundStatus: nil,
-                proposalEventId: nil, proposalAppId: "paykit-server", payerAppId: "paykit-server", executionClaimAppId: nil,
-                terms: terms, acceptedEventId: nil, acceptedOutboundStatus: nil,
+                proposalEventId: nil, proposalAppId: "paykit-server", proposalRecordedAt: nil, payerAppId: "paykit-server", executionClaimAppId: nil,
+                terms: terms, acceptedEventId: nil, acceptedOutboundStatus: nil, acceptanceRecordedAt: nil,
                 rejectedEventId: nil, rejectedOutboundStatus: nil, canceledEventId: nil, canceledOutboundStatus: nil,
                 conversionQuotes: [], paymentProofs: [], lastStreamItemId: nil, lastOutboundMessageId: nil,
                 lastOutboundStatus: nil, lastEventAt: nil, invalidReason: nil
@@ -394,12 +415,16 @@ final class PaykitContactLifecycleTests: XCTestCase {
         XCTAssertEqual(report?.cleared.map(\.counterparty), keys)
         XCTAssertTrue(report?.failedToQueue.isEmpty == true)
         XCTAssertTrue(try XCTUnwrap(sdk.withdrawals.first?.first).reservations.isEmpty)
+        // A withdrawal supersedes a queued list instead of sending it first.
+        XCTAssertEqual(sdk.events, ["sync", "sync"])
     }
 }
 
 private final class ContactLifecycleSdk: PaykitSdk, @unchecked Sendable {
     let publicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
     var events: [String] = []
+    var shopImports: [(identity: String, keys: [String])] = []
+    var shopImportResult: [ContactRecord] = []
     var requests: [PaymentRequestRecord] = []
     var failWithdrawal = false
     var failBlock = false
@@ -443,6 +468,11 @@ private final class ContactLifecycleSdk: PaykitSdk, @unchecked Sendable {
         return IdentityStatus(publicKey: publicKey, capability: .privateLinkCapable)
     }
 
+    override func importContacts(expectedIdentity: String, publicKeys: [String]) async throws -> [ContactRecord] {
+        shopImports.append((expectedIdentity, publicKeys))
+        return shopImportResult
+    }
+
     override func publishPaykitApp(displayName _: String, capabilities: PaykitAppCapabilities) async throws -> PaykitAppRegistry {
         self.capabilities = capabilities
         return registry
@@ -477,7 +507,9 @@ private final class ContactLifecycleSdk: PaykitSdk, @unchecked Sendable {
 
     override func ensureLinkWithPeer(counterparty: String, maxAdvanceSteps: UInt32) async throws -> LinkedPeerHandshakeReport {
         XCTAssertEqual(maxAdvanceSteps, 1)
-        if failRecovery { throw PubkyServiceError.sessionNotActive }
+        if failRecovery {
+            throw PubkyServiceError.sessionNotActive
+        }
         let index = try XCTUnwrap(peers.firstIndex { $0.counterparty == counterparty })
         XCTAssertEqual(peers[index].state, .recoveryRequired)
         peers[index].state = .linking
@@ -492,14 +524,21 @@ private final class ContactLifecycleSdk: PaykitSdk, @unchecked Sendable {
         let failed = updates.filter { update in
             peers.contains { $0.counterparty == update.counterparty && $0.state == .recoveryRequired }
         }
+        events.append("sync")
         withdrawals.append(updates)
         return .init(
             queued: [],
             cleared: updates.filter { update in !failed.contains { $0.counterparty == update.counterparty } }
                 .map { .init(counterparty: $0.counterparty, outboundMessageId: 1, error: nil) },
+            acknowledged: [],
             failedToQueue: failed.map { .init(counterparty: $0.counterparty, outboundMessageId: nil, error: nil) },
             failedToDeliver: []
         )
+    }
+
+    override func processPendingPrivateMessages() async throws -> [OutboundPrivateCounterpartySendReport] {
+        events.append("send-pending")
+        return []
     }
 
     override func clearPrivatePaymentListAndProcessOutbound(
@@ -507,12 +546,16 @@ private final class ContactLifecycleSdk: PaykitSdk, @unchecked Sendable {
     ) async throws -> PrivatePaymentListDeliveryReport {
         XCTAssertEqual(counterparty, publicKey)
         events.append("clear")
-        if failWithdrawal { throw PubkyServiceError.sessionNotActive }
-        return PrivatePaymentListDeliveryReport(queued: [], cleared: [], failedToQueue: [], failedToDeliver: [])
+        if failWithdrawal {
+            throw PubkyServiceError.sessionNotActive
+        }
+        return PrivatePaymentListDeliveryReport(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
     }
 
     override func blockPeer(counterparty: String) async throws -> LinkedPeerRecord {
-        if failBlock { throw PubkyServiceError.profileNotFound }
+        if failBlock {
+            throw PubkyServiceError.profileNotFound
+        }
         events.append("block")
         let index = try XCTUnwrap(peers.firstIndex { PubkyPublicKeyFormat.matches($0.counterparty, counterparty) })
         peers[index].state = .blocked
@@ -550,7 +593,9 @@ private final class ContactLifecycleSdk: PaykitSdk, @unchecked Sendable {
     override func saveContactsAndUnblockPeers(updates: [ContactUpdate]) async throws -> [ContactRecord] {
         events.append("save-and-unblock")
         restoredBatches.append(updates)
-        if let restoreError { throw restoreError }
+        if let restoreError {
+            throw restoreError
+        }
         let saved = updates.map(Self.contactRecord)
         for index in peers.indices where peers[index].state == .blocked {
             if updates.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, peers[index].counterparty) }) {
@@ -558,7 +603,9 @@ private final class ContactLifecycleSdk: PaykitSdk, @unchecked Sendable {
             }
         }
         record = saved.last ?? record
-        if cancelAfterRestore { withUnsafeCurrentTask { $0?.cancel() } }
+        if cancelAfterRestore {
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
         return saved
     }
 

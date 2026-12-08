@@ -10,36 +10,43 @@ struct SavingsConfirmView: View {
 
     @State private var hideSwipeButton = false
 
-    private var hasMultipleChannels: Bool {
-        guard let channels = wallet.channels else { return false }
-        return channels.filter(\.isChannelReady).count > 1
+    private var readyChannels: [ChannelDetails] {
+        wallet.channels?.filter(\.isChannelReady) ?? []
     }
 
-    private var hasSelectedChannels: Bool {
-        return !transfer.selectedChannelIds.isEmpty
+    private var sparkSats: UInt64 {
+        SparkManager.shared.isExiting ? 0 : SparkManager.shared.balanceSats
+    }
+
+    /// Each ready channel and a Spark balance is a row of the Advanced list.
+    private var hasMultipleItems: Bool {
+        readyChannels.count + (sparkSats > 0 ? 1 : 0) > 1
+    }
+
+    private var hasSelectedItems: Bool {
+        transfer.selectedChannelIds != nil || !transfer.isSparkSelected
+    }
+
+    private var selection: SavingsSelection {
+        transfer.savingsSelection(readyChannelIds: readyChannels.map(\.channelId), sparkSats: sparkSats)
+    }
+
+    /// Spark is priced while picked with a balance, also once too small to move, so a receive can bring it back in.
+    private var pricesSpark: Bool {
+        transfer.isSparkSelected && sparkSats > 0
     }
 
     private var channels: [ChannelDetails] {
-        guard let channels = wallet.channels else { return [] }
-        let usableChannels = channels.filter(\.isChannelReady)
-
-        if transfer.selectedChannelIds.isEmpty {
-            return usableChannels
-        } else {
-            return usableChannels.filter { transfer.selectedChannelIds.contains($0.channelId) }
-        }
+        let ids = selection.channelIds
+        return readyChannels.filter { ids.contains($0.channelId) }
     }
 
     private var totalSats: UInt64 {
         channels.reduce(0) { $0 + $1.balanceOnCloseSats }
     }
 
-    private var swapState: SavingsSwapState {
-        transfer.savingsSwapState
-    }
-
     private var headlineSats: UInt64 {
-        swapState.quote?.amountSat ?? totalSats
+        totalSats + (selection.withdrawsSpark ? sparkSats : 0)
     }
 
     var body: some View {
@@ -47,65 +54,50 @@ struct SavingsConfirmView: View {
             NavigationBar(title: t("lightning__transfer__nav_title"))
                 .padding(.bottom, 16)
 
-            DisplayText(t("lightning__transfer__confirm"), accentColor: .brandAccent)
-                .fixedSize(horizontal: false, vertical: true)
+            GeometryReader { geo in
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        DisplayText(t("lightning__transfer__confirm"), accentColor: .brandAccent)
+                            .fixedSize(horizontal: false, vertical: true)
 
-            CaptionMText(t("lightning__savings_confirm__label"))
-                .padding(.top, 32)
-                .padding(.bottom, 16)
+                        CaptionMText(t("lightning__savings_confirm__label"))
+                            .padding(.top, 32)
+                            .padding(.bottom, 16)
 
-            MoneyText(sats: Int(headlineSats), size: .display, symbol: true)
+                        MoneyText(sats: Int(headlineSats), size: .display, symbol: true)
 
-            if let quote = swapState.quote {
-                quoteSection(quote)
-            }
+                        sparkSection
 
-            if hasMultipleChannels {
-                HStack(spacing: 16) {
-                    if hasSelectedChannels {
-                        CustomButton(title: t("lightning__savings_confirm__transfer_all"), size: .small) {
-                            transfer.setSelectedChannelIds([])
+                        if hasMultipleItems {
+                            HStack(spacing: 16) {
+                                if hasSelectedItems {
+                                    CustomButton(title: t("lightning__savings_confirm__transfer_all"), size: .small) {
+                                        transfer.selectAllForSavings()
+                                    }
+                                } else {
+                                    CustomButton(title: t("common__advanced"), size: .small) {
+                                        navigation.navigate(.savingsAdvanced)
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 32)
                         }
-                    } else {
-                        CustomButton(title: t("common__advanced"), size: .small) {
-                            navigation.navigate(.savingsAdvanced)
-                        }
+
+                        Spacer(minLength: 0)
                     }
+                    .frame(minHeight: geo.size.height)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 16)
             }
-
-            Spacer()
-
-            // Flexible middle: the piggybank shrinks when the fees/slider are shown and
-            // gives way to a spinner while the quote loads.
-            if swapState.quote == nil, swapState.isLoading {
-                ProgressView()
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 32)
-            } else {
-                Image("piggybank-right")
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: 256, maxHeight: 256)
-                    .frame(maxWidth: .infinity, alignment: .center)
-            }
-
-            Spacer()
 
             if !hideSwipeButton {
                 SwipeButton(
                     title: t("lightning__transfer__swipe"),
                     accentColor: .brandAccent,
-                    isLoading: swapState.quote == nil && swapState.isLoading
+                    isLoading: transfer.isPricingSparkWithdrawal
                 ) {
-                    // The swipe always commits the transfer: it swaps when a quote is ready and
-                    // otherwise falls back to the pre-swap behaviour of closing the channel, so it
-                    // is never inert.
+                    try await confirmSwipe()
                     do {
-                        transfer.onTransferToSavingsConfirm(channels: channels)
-
                         try await Task.sleep(nanoseconds: 300_000_000)
 
                         navigation.navigate(.savingsProgress)
@@ -118,64 +110,86 @@ struct SavingsConfirmView: View {
                         throw error
                     }
                 }
-            }
-
-            if swapState.quote != nil {
-                // Fallback: drain a whole channel on-chain by closing it instead of swapping.
-                CustomButton(title: t("lightning__savings_confirm__close_instead"), variant: .tertiary) {
-                    transfer.onTransferToSavingsConfirm(channels: channels, mode: .close)
-                    navigation.navigate(.savingsProgress)
-                }
-                .padding(.top, 12)
+                .disabled(selection.isEmpty || !transfer.isSparkWithdrawalPriced(withdrawsSpark: selection.withdrawsSpark))
             }
         }
         .navigationBarHidden(true)
         .padding(.horizontal, 16)
         .bottomSafeAreaPadding()
         .offlineOverlay(title: t("lightning__transfer__nav_title"))
-        .task(id: totalSats) {
-            // Pull the latest node balances so a just-received payment is reflected, then
-            // present the swap fee before the user commits. Recomputed when the amount changes.
-            // The quote reads as loading across the sync too, so the swipe cannot land in the
-            // channel-close fallback while a quote is still on its way.
-            transfer.beginSavingsSwapQuoteLoad()
+        .task {
+            // Pull the latest node balances so a just-received payment is reflected.
             await wallet.syncStateAsync()
-            await transfer.loadSavingsSwapQuote(
-                requestedSat: totalSats,
-                spendableSats: UInt64(max(0, wallet.maxSendLightningSats))
-            )
+        }
+        .onChange(of: pricesSpark ? sparkSats : nil, initial: true) { _, balanceSats in
+            guard let balanceSats else { return }
+            transfer.loadSparkWithdrawFee(balanceSats: balanceSats, savingsAddress: wallet.onchainAddress)
         }
     }
 
-    private func quoteSection(_ quote: SavingsSwapQuote) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 16) {
-                FeeDisplayRow(label: t("lightning__savings_confirm__network_fee"), amount: quote.networkFeeSat)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                FeeDisplayRow(label: t("lightning__savings_confirm__service_fee"), amount: quote.swapFeeSat)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            HStack(alignment: .top, spacing: 16) {
-                FeeDisplayRow(label: t("lightning__savings_confirm__amount"), amount: quote.amountSat)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                FeeDisplayRow(label: t("lightning__savings_confirm__receive"), amount: quote.receiveSat)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            // Adjust how much to move to savings, bounded to a payable range.
-            if swapState.maxSat > swapState.minSat {
-                AmountSlider(
-                    value: Binding(
-                        get: { quote.amountSat },
-                        set: { transfer.onSwapAmountChange($0) }
-                    ),
-                    minValue: swapState.minSat,
-                    maxValue: swapState.maxSat
-                )
+    /// Spark's withdrawal fee, or why it could not be priced, below the headline.
+    @ViewBuilder
+    private var sparkSection: some View {
+        if selection.withdrawsSpark, transfer.sparkWithdrawFeeSats != nil || transfer.isPricingSparkWithdrawal {
+            FeeDisplayRow(
+                label: t("lightning__savings_confirm__spark_fee"),
+                amount: transfer.sparkWithdrawFeeSats ?? 0,
+                isLoading: transfer.isPricingSparkWithdrawal
+            )
+            .padding(.top, 32)
+            .accessibilityIdentifier("SavingsSparkFee")
+        } else if selection.withdrawsSpark || selection.isEmpty && pricesSpark && transfer.isSparkWithdrawTooSmall {
+            sparkFeeError
                 .padding(.top, 16)
-            }
         }
-        .padding(.top, 24)
+    }
+
+    /// Spark's withdrawal fee could not be priced; the swipe waits for it, so it can be retried here. A balance too
+    /// small to move after its fee has nothing to retry.
+    @ViewBuilder
+    private var sparkFeeError: some View {
+        if transfer.isSparkWithdrawTooSmall {
+            BodyMText(t("lightning__savings_confirm__amount_too_low"), textColor: .redAccent)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("SavingsSparkTooLow")
+        } else {
+            sparkFeeRetry
+        }
+    }
+
+    private var sparkFeeRetry: some View {
+        HStack(alignment: .center, spacing: 16) {
+            BodyMText(t("lightning__spending_confirm__error_quote"), textColor: .redAccent)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            CustomButton(title: t("common__retry"), size: .small) {
+                transfer.loadSparkWithdrawFee(balanceSats: sparkSats, savingsAddress: wallet.onchainAddress)
+            }
+            .fixedSize()
+            .accessibilityIdentifier("SavingsSparkFeeRetry")
+        }
+    }
+
+    /// Commits the swipe. Asks for another swipe when Spark's withdrawal fee rose since it was shown, or is being priced
+    /// again for a new balance, which the swipe shows as loading.
+    private func confirmSwipe() async throws {
+        do {
+            try await transfer.confirmSavingsSwipe(channels: channels, withdrawsSpark: selection.withdrawsSpark)
+        } catch is SavingsCommitRefused {
+            throw SavingsCommitRefused()
+        } catch let increase as SparkWithdrawalFeeIncreased {
+            app.toast(
+                type: .info,
+                title: t("lightning__spending_confirm__fees_changed_title"),
+                description: t(
+                    "lightning__spending_confirm__fees_changed_network",
+                    variables: ["amount": currency.primaryAmountText(sats: increase.feeSats - increase.shownFeeSats)]
+                )
+            )
+            throw SpendingFeesIncreasedError()
+        } catch {
+            app.toast(error)
+            throw error
+        }
     }
 }
 

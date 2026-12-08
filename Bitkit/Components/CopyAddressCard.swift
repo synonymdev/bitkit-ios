@@ -9,6 +9,7 @@ struct CopyAddressPair {
     let title: String
     let address: String
     let type: AddressType
+    var shareText: String?
 }
 
 struct CopyAddressCard: View {
@@ -16,6 +17,8 @@ struct CopyAddressCard: View {
     @Binding var navigationPath: [ReceiveRoute]
     var editRoute: ReceiveRoute?
     var accentColor: Color?
+    var copyMessage: String?
+    var onShare: (() -> Void)?
     @State private var showTooltipForIndex: Int? = nil
 
     var body: some View {
@@ -55,16 +58,26 @@ struct CopyAddressCard: View {
                                 onCopy(address: pair.address, index: index)
                             }
 
-                            ShareLink(
-                                item: pair.address,
-                                preview: SharePreview(pair.address, image: Image("app-icon-orange"))
-                            ) {
+                            if let onShare {
                                 CustomButton(
                                     title: t("common__share"),
                                     size: .small,
                                     icon: Image("share").foregroundColor(buttonAccentColor(for: pair)),
-                                    shouldExpand: true
+                                    shouldExpand: true,
+                                    action: onShare
                                 )
+                            } else {
+                                ShareLink(
+                                    item: pair.shareText ?? pair.address,
+                                    preview: SharePreview(pair.address, image: Image("app-icon-orange"))
+                                ) {
+                                    CustomButton(
+                                        title: t("common__share"),
+                                        size: .small,
+                                        icon: Image("share").foregroundColor(buttonAccentColor(for: pair)),
+                                        shouldExpand: true
+                                    )
+                                }
                             }
                         }
                     }
@@ -75,7 +88,8 @@ struct CopyAddressCard: View {
                             Spacer()
                                 .frame(height: 60) // Position below address text
 
-                            Tooltip(text: t("wallet__receive_copied"))
+                            Tooltip(text: copyMessage ?? t("wallet__receive_copied"))
+                                .multilineTextAlignment(.center)
                                 .transition(.opacity.combined(with: .scale(scale: 0.8)))
                         }
                         .frame(maxWidth: .infinity, alignment: .center)

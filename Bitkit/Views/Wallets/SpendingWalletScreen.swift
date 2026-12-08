@@ -4,6 +4,8 @@ struct SpendingWalletScreen: View {
     @EnvironmentObject var activity: ActivityListViewModel
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
+    @EnvironmentObject var sheets: SheetViewModel
+    @EnvironmentObject var transfer: TransferViewModel
     @EnvironmentObject var wallet: WalletViewModel
 
     private var shouldShowOnboarding: Bool {
@@ -33,14 +35,14 @@ struct SpendingWalletScreen: View {
                             .padding(.top, 16)
                     }
 
-                    if shouldShowOnboarding && wallet.totalOnchainSats > 0 && !GeoService.shared.isGeoBlocked {
+                    if shouldShowOnboarding && (wallet.totalOnchainSats > 0 || wallet.spendableOnchainBalanceSats > 0) {
                         transferFromSavingsButton
                             .transition(.move(edge: .leading).combined(with: .opacity))
                             .padding(.top, 28)
                     }
 
                     if !shouldShowOnboarding {
-                        if let channels = wallet.channels, !channels.isEmpty {
+                        if wallet.totalLightningSats > 0, wallet.channels?.isEmpty == false || SparkManager.shared.shownSpendingSats > 0 {
                             transferButton
                                 .transition(.move(edge: .leading).combined(with: .opacity))
                                 .padding(.top, 28)
@@ -57,12 +59,7 @@ struct SpendingWalletScreen: View {
                 .contentMargins(.bottom, ScreenLayout.bottomPaddingWithSafeArea)
                 .accessibilityIdentifier("HomeScrollView")
                 .refreshable {
-                    do {
-                        try await wallet.sync()
-                        try await activity.syncLdkNodePayments()
-                    } catch {
-                        app.toast(error)
-                    }
+                    await WalletPullRefresh.sync(wallet: wallet, activity: activity, app: app)
                 }
                 .frame(maxWidth: .infinity, minHeight: 400)
                 .transition(.move(edge: .leading).combined(with: .opacity))
@@ -106,7 +103,7 @@ struct SpendingWalletScreen: View {
 
     var transferFromSavingsButton: some View {
         CustomButton(
-            title: t("lightning__transfer_to_spending_button"),
+            title: t("lightning__transfer_from_savings_button"),
             variant: .secondary,
             icon: Image("arrow-up-down")
                 .resizable()
@@ -114,7 +111,9 @@ struct SpendingWalletScreen: View {
                 .frame(width: 16, height: 16)
                 .foregroundColor(.white80)
         ) {
-            if app.hasSeenTransferToSpendingIntro {
+            if !SparkManager.shared.canFundFromChain {
+                sheets.showSheet(.transferUnavailable)
+            } else if app.hasSeenTransferToSpendingIntro {
                 navigation.navigate(.spendingAmount)
             } else {
                 navigation.navigate(.spendingIntro)
@@ -134,7 +133,7 @@ struct SpendingWalletScreen: View {
                 .foregroundColor(.white80)
         ) {
             if app.hasSeenTransferToSavingsIntro {
-                navigation.navigate(.savingsAvailability)
+                navigation.navigateToTransferSavings(wallet: wallet, transfer: transfer)
             } else {
                 navigation.navigate(.savingsIntro)
             }
@@ -151,5 +150,6 @@ struct SpendingWalletScreen: View {
     .environmentObject(AppViewModel())
     .environmentObject(CurrencyViewModel())
     .environmentObject(ActivityListViewModel())
+    .environmentObject(TransferViewModel())
     .preferredColorScheme(.dark)
 }

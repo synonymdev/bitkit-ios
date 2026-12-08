@@ -17,22 +17,28 @@ struct PaymentNavigationHelper {
         spendStore: QuickPaySpendStore = .shared,
         coordinator: QuickPayPaymentCoordinator? = nil
     ) -> Bool {
-        guard let amountSats = QuickPayLimits.paymentAmountSats(app: app), amountSats > 0 else {
+        guard !app.isRoutingDeepLinkFromLock, !app.isQuickPaySuppressed, let amountSats = QuickPayLimits.paymentAmountSats(app: app),
+              amountSats > 0
+        else {
             return false
         }
 
         let coordinator = coordinator ?? .shared
         if let hash = app.scannedLightningInvoice?.paymentHash.hex, coordinator.hasOpen(hash) {
+            app.noteQuickPayChosen()
             return true
         }
-
-        return spendStore.canApply(
+        let canApply = spendStore.canApply(
             amountSats: amountSats,
             enabled: settings.enableQuickpay,
             thresholdUsd: settings.quickpayAmount,
             multiplier: settings.quickpayDailyLimitMultiplier,
             rates: .live(currency)
         )
+        if canApply {
+            app.noteQuickPayChosen()
+        }
+        return canApply
     }
 
     /// Centralized method to open the appropriate sheet based on the current state
@@ -44,6 +50,17 @@ struct PaymentNavigationHelper {
         spendStore: QuickPaySpendStore = .shared,
         coordinator: QuickPayPaymentCoordinator? = nil
     ) {
+        if app.contactPaymentContext?.incomingPaymentRequest != nil,
+           let route = contactPaymentRoute(app: app, currency: currency, settings: settings, spendStore: spendStore, coordinator: coordinator)
+        {
+            sheetViewModel.showSheet(.send, data: SendConfig(view: route))
+            return
+        }
+        if app.contactPaymentPicksSource {
+            sheetViewModel.showSheet(.send, data: SendConfig(view: .amount))
+            return
+        }
+
         // Handle LNURL withdraw
         if let lnurlWithdrawData = app.lnurlWithdrawData {
             Logger.info("LNURL withdraw data: \(lnurlWithdrawData)")
@@ -81,19 +98,17 @@ struct PaymentNavigationHelper {
 
             if amount > 0 && shouldUseQuickpay {
                 sheetViewModel.showSheet(.send, data: SendConfig(view: .quickpay))
+            } else if amount == 0 {
+                sheetViewModel.showSheet(.send, data: SendConfig(view: .amount))
             } else {
-                if amount == 0 {
-                    sheetViewModel.showSheet(.send, data: SendConfig(view: .amount))
-                } else {
-                    sheetViewModel.showSheet(.send, data: SendConfig(view: .confirm))
-                }
+                sheetViewModel.showSheet(.send, data: SendConfig(view: .confirm))
             }
             return
         }
 
         // Handle onchain invoice
         if app.scannedOnchainInvoice != nil {
-            sheetViewModel.showSheet(.send, data: SendConfig(view: .amount))
+            sheetViewModel.showSheet(.send, data: SendConfig(view: onchainInvoiceRoute(app: app)))
             return
         }
     }
@@ -108,6 +123,9 @@ struct PaymentNavigationHelper {
         spendStore: QuickPaySpendStore = .shared,
         coordinator: QuickPayPaymentCoordinator? = nil
     ) -> SendRoute? {
+        if app.contactPaymentPicksSource, app.paykitPaymentTerms == nil {
+            return .amount
+        }
         if let lnurlWithdrawData = app.lnurlWithdrawData {
             if lnurlWithdrawData.isFixedAmount {
                 return .lnurlWithdrawConfirm
@@ -141,22 +159,32 @@ struct PaymentNavigationHelper {
 
             if amount > 0 && shouldUseQuickpay {
                 return .quickpay
+            } else if amount == 0 {
+                return .amount
             } else {
-                if amount == 0 {
-                    return .amount
-                } else {
-                    return .confirm
-                }
+                return .confirm
             }
         }
 
         // Handle onchain invoice
-        if let _ = app.scannedOnchainInvoice {
-            return .amount
+        if app.scannedOnchainInvoice != nil {
+            return onchainInvoiceRoute(app: app)
         }
 
         // No valid invoice data
         return nil
+    }
+
+    /// A BIP21 request with an amount skips Amount; the balance was already checked when it was scanned.
+    /// Contact payments keep Amount because it records the reviewed amount for the payment.
+    static func onchainInvoiceRoute(app: AppViewModel) -> SendRoute {
+        // Below the on-chain minimum, Amount shows why it cannot be sent.
+        guard let invoice = app.scannedOnchainInvoice, invoice.amountSatoshis >= UInt64(Env.dustLimit),
+              app.contactPaymentContext == nil
+        else {
+            return .amount
+        }
+        return .confirm
     }
 
     static func confirmRouteAfterQuickPayCap(app: AppViewModel) -> SendRoute {
@@ -196,6 +224,15 @@ struct PaymentNavigationHelper {
         spendStore: QuickPaySpendStore = .shared,
         coordinator: QuickPayPaymentCoordinator? = nil
     ) -> SendRoute? {
+        if app.contactPaymentPicksSource {
+            if app.paykitPaymentTerms == nil {
+                return .amount
+            }
+            // LNURL confirmation has no funding selector, so keep both Bitcoin methods reachable here.
+            if app.lnurlPayData != nil, app.scannedOnchainInvoice != nil {
+                return .amount
+            }
+        }
         guard let route = appropriateSendRoute(
             app: app,
             currency: currency,
@@ -230,32 +267,41 @@ struct PaymentNavigationHelper {
         app: AppViewModel,
         currency: CurrencyViewModel,
         settings: SettingsViewModel,
-        wallet: WalletViewModel,
         alternativeOnchainBalanceSats: UInt64,
-        present: (SendRoute) -> Void
+        isCurrent: @escaping () -> Bool = { true },
+        resolvePayment: () async throws -> PublicPaykitPaymentLaunchResult,
+        present: (SendRoute, ContactPaymentContext) -> Void
     ) async {
+        func canContinue() -> Bool {
+            !Task.isCancelled && isCurrent()
+        }
+        guard canContinue() else { return }
+
         do {
-            let result = try await PrivatePaykitService.shared.beginSavedContactPayment(to: publicKey, wallet: wallet)
-            guard !Task.isCancelled else { return }
+            let result = try await resolvePayment()
+            guard canContinue() else { return }
             switch result {
-            case let .opened(paymentRequest, privatePaymentContext):
-                let context = ContactPaymentContext(publicKey: publicKey, privatePaymentContext: privatePaymentContext)
-                guard app.claimContactPaymentContext(context) else { return }
+            case let .opened(paymentRequest, privatePaymentContext, endpoints):
+                let context = ContactPaymentContext(publicKey: publicKey, privatePaymentContext: privatePaymentContext, endpoints: endpoints)
+                guard app.claimContactPaymentContext(context, isPreparationCurrent: isCurrent) else { return }
+                var didHandOff = false
+                defer {
+                    if !didHandOff {
+                        app.discardContactPaymentPreparation(id: context.id)
+                    }
+                }
 
                 do {
                     try await app.handleScannedData(
                         paymentRequest,
                         claimedContactPaymentContext: context,
-                        alternativeOnchainBalanceSats: alternativeOnchainBalanceSats
+                        alternativeOnchainBalanceSats: alternativeOnchainBalanceSats,
+                        isCurrentScan: canContinue
                     )
                 } catch is CancellationError {
-                    if app.ownsContactPaymentContext(context) {
-                        app.resetSendState()
-                    }
                     return
                 } catch {
-                    guard app.ownsContactPaymentContext(context) else { return }
-                    app.resetSendState()
+                    guard canContinue(), app.ownsContactPaymentContext(context) else { return }
                     Logger.warn("Failed to decode private contact payment request", context: "PaymentNavigationHelper")
                     app.toast(
                         type: .warning,
@@ -265,14 +311,13 @@ struct PaymentNavigationHelper {
                     return
                 }
 
-                guard !Task.isCancelled,
+                guard canContinue(),
                       app.ownsContactPaymentContext(context),
                       let route = contactPaymentRoute(app: app, currency: currency, settings: settings)
-                else {
-                    app.resetSendState()
-                    return
-                }
-                present(route)
+                else { return }
+                app.finishContactPaymentPreparation(id: context.id)
+                didHandOff = true
+                present(route, context)
 
             case .noEndpoint, .notOpened, .privateLinkPending, .waitingForUpdatedPaymentList:
                 if let messageKey = result.contactPaymentFailureMessageKey {
@@ -282,6 +327,7 @@ struct PaymentNavigationHelper {
         } catch is CancellationError {
             return
         } catch {
+            guard canContinue() else { return }
             Logger.error(
                 "Failed to pay contact \(PubkyPublicKeyFormat.redacted(publicKey)): \(error)",
                 context: "PaymentNavigationHelper"
@@ -294,7 +340,9 @@ struct PaymentNavigationHelper {
 
     static func contactPaymentErrorDescription(_ error: Error) -> String? {
         let underlyingError = (error as? AppError)?.underlyingError ?? error
-        if underlyingError is CancellationError { return nil }
+        if underlyingError is CancellationError {
+            return nil
+        }
         return underlyingError is PaykitError ? t("other__try_again") : error.localizedDescription
     }
 }

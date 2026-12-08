@@ -6,10 +6,13 @@ struct PubkyAuthClaim: Equatable {
     private enum Item: String {
         case paykitAccessV1 = "paykit-access-v1"
         case watchOnlyAccountV1 = "watch-only-account-v1"
+        case usdtAddressV1 = "usdt-address-v1"
     }
 
     static let watchOnlyAccountV1 = Self(items: [.watchOnlyAccountV1])
     static let paykitAccessV1 = Self(items: [.paykitAccessV1])
+    static let usdtAddressV1 = Self(items: [.usdtAddressV1])
+    static let bitcoinAndUsdt = Self(items: [.watchOnlyAccountV1, .usdtAddressV1])
 
     private let items: [Item]
 
@@ -40,7 +43,58 @@ struct PubkyAuthClaim: Equatable {
         items.contains(.paykitAccessV1)
     }
 
+    var sharesBitcoin: Bool {
+        includesWatchOnlyAccount
+    }
+
+    var sharesUsdt: Bool {
+        items.contains(.usdtAddressV1)
+    }
+
+    var sharesReceivingDetails: Bool {
+        sharesBitcoin || sharesUsdt
+    }
+
+    var requiresUsdtAddress: Bool {
+        sharesUsdt && !sharesBitcoin && !includesPaykitAccess
+    }
+
+    func unsignedPayload(account: WatchOnlyAccountRecord?, usdtEndpoint: PublicPaykitService.Endpoint?) throws -> Data? {
+        guard sharesUsdt else {
+            return try account.map { try WatchOnlyAccountClaimCodec.encode(record: $0) }
+        }
+        var payload: [String: Any] = [:]
+        if let usdtEndpoint {
+            guard usdtEndpoint.methodId == .usdtArbitrum,
+                  PaykitUsdt.address(from: usdtEndpoint.rawPayload) == usdtEndpoint.value
+            else { throw PubkyAuthRequestError.invalidPaymentDetails }
+            payload[PublicPaykitService.MethodId.usdtArbitrum.rawValue] = try JSONSerialization.jsonObject(with: Data(usdtEndpoint.rawPayload.utf8))
+        }
+        if sharesBitcoin {
+            guard let account else { throw PubkyAuthRequestError.invalidPaymentDetails }
+            _ = try WatchOnlyAccountClaimCodec.encode(record: account)
+            payload["bitcoin_account"] = ["account_index": account.accountIndex, "address_type": account.addressType, "xpub": account.xpub]
+        }
+        return try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+    }
+
     func encode(accountPayload: Data?, paykitKey: PaykitIdentitySecretKey?) throws -> Data {
+        if sharesUsdt {
+            guard let accountPayload,
+                  var payload = try JSONSerialization.jsonObject(with: accountPayload) as? [String: Any],
+                  includesPaykitAccess == (paykitKey != nil)
+            else { throw PubkyAuthRequestError.invalidPaymentDetails }
+            if let paykitKey {
+                payload["paykit_access"] = [
+                    "key_generation": paykitKey.keyGeneration(),
+                    "secret": paykitKey.exportBytes().base64EncodedString()
+                        .replacingOccurrences(of: "+", with: "-")
+                        .replacingOccurrences(of: "/", with: "_")
+                        .replacingOccurrences(of: "=", with: ""),
+                ]
+            }
+            return try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+        }
         guard includesWatchOnlyAccount == (accountPayload != nil),
               includesPaykitAccess == (paykitKey != nil)
         else {
@@ -68,12 +122,14 @@ struct PubkyAuthClaim: Equatable {
 
 enum PubkyAuthRequestError: Error, Equatable {
     case invalidUrl
+    case invalidPaymentDetails
     case missingBitkitClaim
     case duplicateBitkitClaim
     case duplicateRelay
     case duplicateSecret
     case unsupportedBitkitClaim(String)
     case invalidBitkitClaimCapabilities
+    case signerMismatch(expectedSigner: String)
 }
 
 // MARK: - PubkyAuth Permission
@@ -101,8 +157,10 @@ struct PubkyAuthPermission {
 // MARK: - PubkyAuth Request
 
 struct PubkyAuthRequest {
-    private static let bitkitSetupHost = "pubky-auth"
+    private static let bitkitHandoffHost = "pubky-auth"
+    /// `/setup` is Paykit setup and must carry a Bitkit claim; `/signin` is a plain grant sign-in.
     private static let bitkitSetupPath = "/setup"
+    private static let bitkitSigninPath = "/signin"
 
     let rawUrl: String
     let kind: Paykit.PubkyAuthRequestKind
@@ -115,6 +173,8 @@ struct PubkyAuthRequest {
     let homeserverPublicKey: String?
     let signupToken: String?
     let authorizationUrl: String?
+    /// The only pubky that may approve this request (`spk`), as bare z-base-32. Nil when the request names none.
+    let expectedSigner: String?
 
     var isSignup: Bool {
         Self.isSignupURL(rawUrl)
@@ -129,19 +189,90 @@ struct PubkyAuthRequest {
         isSignup && (!isGrantSignup || !hasIdentity)
     }
 
-    /// The network origin that receives the authorization. This is a delivery destination, not a service identity.
-    var relayOrigin: String? {
-        guard let components = URLComponents(string: relay),
-              let scheme = components.scheme?.lowercased(),
-              ["http", "https"].contains(scheme),
-              let host = components.host?.lowercased(),
-              !host.isEmpty
-        else {
-            return nil
-        }
+    /// The relay URL that receives the authorization, without user info or fragment so the host cannot be disguised.
+    /// This is a delivery destination, not a service identity. Nil only when the request has no relay.
+    var relayDisplayUrl: String? {
+        Self.displayRelay(relay)
+    }
 
-        let port = components.port.map { ":\($0)" } ?? ""
-        return "\(scheme)://\(host)\(port)"
+    /// The relay as shown on the approval sheet: scheme, host, port, path and query, exactly as the Pubky SDK's URL parser
+    /// keeps them. Nil when `relay` is not already in that form apart from letter case, user info, the fragment and a
+    /// missing root path: a space, control or non-ASCII characters, a backslash before the query, characters the parser
+    /// percent-encodes in the path or in the query, a missing, percent-encoded or non-canonical host, a default, padded
+    /// or out-of-range port, or a `.` or `..` path segment.
+    static func displayRelay(_ relay: String) -> String? {
+        // rust-url 2.5.8 (`url/src/parser.rs`): the `PATH` set is percent-encoded in a path and a backslash becomes a
+        // slash; a query of an http(s) URL percent-encodes the `SPECIAL_QUERY` set.
+        let pathRewritten = "\\\"<>`{}"
+        let queryRewritten = "\"<>'"
+        guard relay.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value < 0x7F }),
+              let schemeEnd = relay.range(of: "://"), schemeEnd.lowerBound > relay.startIndex
+        else { return nil }
+        let scheme = relay[..<schemeEnd.lowerBound].lowercased()
+        guard let defaultPort = ["http": 80, "https": 443][scheme] else { return nil }
+        let rest = relay[schemeEnd.upperBound...]
+        let authorityEnd = rest.firstIndex { "/?#".contains($0) } ?? rest.endIndex
+        let authority = rest[..<authorityEnd]
+        let hostPort = authority[(authority.lastIndex(of: "@").map { authority.index(after: $0) } ?? authority.startIndex)...]
+            .lowercased()
+        let pathAndQuery = rest[authorityEnd...].prefix { $0 != "#" }
+        let path = pathAndQuery.prefix { $0 != "?" }
+        let query = pathAndQuery[path.endIndex...].dropFirst()
+        let hasDotSegment = path.split(separator: "/", omittingEmptySubsequences: false)
+            .contains { [".", ".."].contains($0.lowercased().replacingOccurrences(of: "%2e", with: ".")) }
+        let isRewritten = authority.contains("\\") || path.contains { pathRewritten.contains($0) }
+            || query.contains { queryRewritten.contains($0) } || hasDotSegment
+        guard !isRewritten, isUnchangedRelayHostPort(hostPort, defaultPort: defaultPort) else { return nil }
+        return "\(scheme)://\(hostPort)\(pathAndQuery.hasPrefix("/") ? "" : "/")\(pathAndQuery)"
+    }
+
+    private static func isUnchangedRelayHostPort(_ hostPort: String, defaultPort: Int) -> Bool {
+        let matches = { (pattern: String, value: String) in
+            value.range(of: "^(?:\(pattern))$", options: .regularExpression) != nil && !value.contains("\n")
+        }
+        guard matches(#"(\[[0-9a-f:.]+\]|[a-z0-9._~-]+)(:[0-9]{1,5})?"#, hostPort) else { return false }
+        let portStart = hostPort.hasSuffix("]") ? nil : hostPort.lastIndex(of: ":")
+        let host = String(hostPort[..<(portStart ?? hostPort.endIndex)])
+        if let portStart {
+            let portText = String(hostPort[hostPort.index(after: portStart)...])
+            guard let port = Int(portText), String(port) == portText, port <= 65535, port != defaultPort else { return false }
+        }
+        if host.hasPrefix("[") {
+            return isCanonicalIpv6(String(host.dropFirst().dropLast()))
+        }
+        // A last label that reads as a number makes the SDK's URL parser treat the whole host as an IPv4 address.
+        let trimmedHost = host.hasSuffix(".") ? String(host.dropLast()) : host
+        let lastLabel = String(trimmedHost.split(separator: ".", omittingEmptySubsequences: false).last ?? "")
+        let octet = "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
+        return !matches("[0-9]+|0x[0-9a-f]*", lastLabel) || matches("(\(octet)\\.){3}\(octet)", host)
+    }
+
+    private static func isCanonicalIpv6(_ address: String) -> Bool {
+        let halves = address.components(separatedBy: "::")
+        let head = halves[0].split(separator: ":").map(String.init)
+        let tail = halves.count > 1 ? halves[1].split(separator: ":").map(String.init) : []
+        let missing = 8 - head.count - tail.count
+        let isComplete = halves.count == 1 ? missing == 0 : halves.count == 2 && missing >= 1
+        guard isComplete, !address.contains(".") else { return false }
+        let parsed = (head + Array(repeating: "0", count: missing) + tail).map { Int($0, radix: 16) }
+        let groups = parsed.compactMap { $0 }
+        guard groups.count == 8, groups.allSatisfy({ $0 <= 0xFFFF }) else { return false }
+        var runStart = 0
+        var runLength = 0
+        var index = 0
+        while index < groups.count {
+            let end = groups[index...].firstIndex { $0 != 0 } ?? groups.count
+            if end - index > runLength {
+                runStart = index
+                runLength = end - index
+            }
+            index = max(end, index + 1)
+        }
+        let hex = { (part: ArraySlice<Int>) in part.map { String($0, radix: 16) }.joined(separator: ":") }
+        let canonical = runLength < 2
+            ? hex(groups[...])
+            : "\(hex(groups[..<runStart]))::\(hex(groups[(runStart + runLength)...]))"
+        return canonical == address
     }
 
     static func isProtocolURL(_ value: String) -> Bool {
@@ -160,10 +291,10 @@ struct PubkyAuthRequest {
         }
     }
 
-    /// Normalizes Bitkit's unique iOS handoff because the OS cannot deterministically route a custom scheme shared with Pubky Ring.
+    /// Normalizes Bitkit's unique iOS handoffs because the OS cannot deterministically route a custom scheme shared with Pubky Ring.
     static func normalizedProtocolURL(_ value: String) -> String {
         let trimmedValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isBitkitSetupHandoff(trimmedValue),
+        guard bitkitHandoffPath(trimmedValue) != nil,
               let queryDelimiter = trimmedValue.firstIndex(of: "?")
         else {
             return value
@@ -175,7 +306,7 @@ struct PubkyAuthRequest {
 
     static func parse(url: String) throws -> PubkyAuthRequest {
         let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        let requiresBitkitClaim = isBitkitSetupHandoff(trimmedURL)
+        let requiresBitkitClaim = bitkitHandoffPath(trimmedURL) == bitkitSetupPath
         let normalizedURL = normalizedProtocolURL(trimmedURL)
         try rejectDuplicateRelayAndSecret(in: normalizedURL)
 
@@ -284,6 +415,10 @@ struct PubkyAuthRequest {
             .compactMap { extractServiceName($0.path) }
             .filter { seenServiceNames.insert($0).inserted }
         let bitkitClaim = try parseBitkitClaim(url: url, capabilities: capabilities, requiresBitkitClaim: requiresBitkitClaim)
+        guard relay.isEmpty || displayRelay(relay) != nil else {
+            throw PubkyAuthRequestError.invalidUrl
+        }
+        let expectedSigner = try parseExpectedSigner(url: url)
         return PubkyAuthRequest(
             rawUrl: url,
             kind: kind,
@@ -295,8 +430,52 @@ struct PubkyAuthRequest {
             bitkitClaim: bitkitClaim,
             homeserverPublicKey: homeserverPublicKey,
             signupToken: signupToken,
-            authorizationUrl: authorizationUrl
+            authorizationUrl: authorizationUrl,
+            expectedSigner: expectedSigner
         )
+    }
+
+    /// Reads the pubky a sign-in request must be approved with. Absent is fine; a repeated value or anything other than
+    /// a bare canonical z-base-32 key makes the request invalid, as in the Pubky SDK parser for `signin_grant`. Only
+    /// signup requests ignore the parameter, so a sign-in this parser reads differently from the SDK is still held to it.
+    /// Upstream reads `spk` for `signin_grant` alone (pubky/pubky-homeserver at d95161af3e:
+    /// `pubky-sdk/src/actors/auth/deep_links/signin_grant.rs:106` is the only caller of `parse_expected_signer`,
+    /// `deep_link.rs:211` tests that `signin` and `signup_grant` ignore it, `docs/AUTH.md:81`).
+    static func parseExpectedSigner(url: String) throws -> String? {
+        // The SDK's URL parser drops tabs and line breaks, while `URLComponents` percent-encodes them, so a control
+        // character could hide `spk` from this parser only.
+        guard !url.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }),
+              let components = URLComponents(string: url)
+        else {
+            throw PubkyAuthRequestError.invalidUrl
+        }
+        guard !isSignupURL(components) else { return nil }
+        let values = components.queryItems?.filter { $0.name == "spk" }.map { $0.value ?? "" } ?? []
+        guard let value = values.first else { return nil }
+        // 52 z-base-32 symbols encode 260 bits, so the last symbol of a 32-byte key carries a single bit.
+        guard values.count == 1,
+              value.range(of: "^[ybndrfg8ejkmcpqxot1uwisza345h769]{51}[yo]$", options: .regularExpression) != nil,
+              value.utf8.count == 52,
+              (try? Paykit.normalizePubkyPublicKey(value: value)) != nil
+        else {
+            throw PubkyAuthRequestError.invalidUrl
+        }
+        return value
+    }
+
+    /// Whether `publicKey`, bare or with the `pubky` prefix, may approve a request naming `expectedSigner`.
+    static func isExpectedSigner(_ expectedSigner: String?, publicKey: String) -> Bool {
+        guard let expectedSigner else { return true }
+        let isPrefixed = publicKey.count == 57 && publicKey.hasPrefix("pubky")
+        return expectedSigner == (isPrefixed ? String(publicKey.dropFirst(5)) : publicKey)
+    }
+
+    /// Throws before anything is signed when `authUrl` names a pubky other than the one `secretKeyHex` signs with.
+    static func requireExpectedSigner(authUrl: String, signerPublicKey: () throws -> String) throws {
+        guard let expectedSigner = try parseExpectedSigner(url: authUrl) else { return }
+        guard try isExpectedSigner(expectedSigner, publicKey: signerPublicKey()) else {
+            throw PubkyAuthRequestError.signerMismatch(expectedSigner: expectedSigner)
+        }
     }
 
     private static func ringAuthorizationUrl(relay: String, secret: String, capabilities: String) -> String {
@@ -368,11 +547,12 @@ struct PubkyAuthRequest {
         return claim
     }
 
-    private static func isBitkitSetupHandoff(_ value: String) -> Bool {
+    /// Returns the handoff path of a `bitkit://pubky-auth/setup?…` or `bitkit://pubky-auth/signin?…` link.
+    private static func bitkitHandoffPath(_ value: String) -> String? {
         guard let components = URLComponents(string: value),
               components.scheme?.lowercased() == "bitkit",
-              components.host?.lowercased() == bitkitSetupHost,
-              components.path == bitkitSetupPath,
+              components.host?.lowercased() == bitkitHandoffHost,
+              [bitkitSetupPath, bitkitSigninPath].contains(components.path),
               components.user == nil,
               components.password == nil,
               components.port == nil,
@@ -381,10 +561,10 @@ struct PubkyAuthRequest {
               !query.isEmpty,
               !query.hasPrefix("?")
         else {
-            return false
+            return nil
         }
 
-        return true
+        return components.path
     }
 
     static func parseCapabilities(_ caps: String) -> [PubkyAuthPermission] {
@@ -392,9 +572,7 @@ struct PubkyAuthRequest {
             .split(separator: ",")
             .compactMap { segment -> PubkyAuthPermission? in
                 let trimmed = segment.trimmingCharacters(in: .whitespaces)
-                guard !trimmed.isEmpty else { return nil }
-
-                guard let lastColon = trimmed.lastIndex(of: ":") else { return nil }
+                guard !trimmed.isEmpty, let lastColon = trimmed.lastIndex(of: ":") else { return nil }
 
                 let path = String(trimmed[trimmed.startIndex ..< lastColon])
                 let access = String(trimmed[trimmed.index(after: lastColon)...])

@@ -24,8 +24,8 @@ separately confirmed the app is wrong.
 <journey name="short lowercase name">
   <description>What this proves, and the preconditions needed to prove it.</description>
   <actions>
-    <action>Tap the Spending balance card on the home screen</action>
-    <action>Verify the spending amount screen (id "SpendingAmount") is visible</action>
+    <action>Tap the Savings balance card on the home screen</action>
+    <action>Verify the savings wallet screen (id "TransferToSpending") is visible</action>
   </actions>
 </journey>
 ```
@@ -48,8 +48,8 @@ xcodebuildmcp simulator build-and-run                 # build, install, launch, 
 xcodebuildmcp simulator snapshot-ui                   # semantic snapshot with elementRef targets
 xcodebuildmcp ui-automation tap --element-ref e12     # tap one ref from the latest snapshot
 xcodebuildmcp ui-automation type-text --element-ref e8 --text "..."
-xcodebuildmcp ui-automation wait-for-ui --predicate textContains --text "Spending Balance Maximum"
-xcodebuildmcp ui-automation wait-for-ui --identifier SpendingAmount --predicate exists
+xcodebuildmcp ui-automation wait-for-ui --predicate textContains --text "Manual Setup Required"
+xcodebuildmcp ui-automation wait-for-ui --identifier TransferUnavailable --predicate exists
 xcodebuildmcp simulator screenshot                    # only when a snapshot cannot settle a question
 ```
 
@@ -67,14 +67,22 @@ target list. If an element the journey names is missing from `snapshot-ui`, chec
 `--identifier X --predicate exists` before concluding it is gone. `wait-for-ui` requires the complete
 identifier and does not support prefix matching.
 
-**Identifiers built from localized text are English-only.** `SegmentedControl` derives its identifier
-from the tab's display name, so `Tab-all` is `Tab-todas` when the app runs in Spanish. Journeys that
-name a `Tab-*` identifier assume an English device.
+**Tab identifiers do not follow the app language.** `SegmentedControl` derives its identifier from the
+tab's English name, so `Tab-all` stays `Tab-all` when the app runs in Spanish. A tab given an explicit
+label keeps it, so a hardware wallet tab is `Tab-trezor` or `Tab-jade` in every language.
 
 Prefer `snapshot-ui` over screenshots: it names elements by their accessibility identifier, which is
 what the journeys assert on, and it avoids the image-size limits the Android runner has to work around.
 
 ## Backend preconditions
+
+The `UsdtWalletUITests` XCTest suite uses unavailable loopback endpoints by default. To run its
+optional funded fork case, explicitly pass `BITKIT_TEST_USDT_RPC_URL` and
+`BITKIT_TEST_USDT_BUNDLER_URL` in the test runner environment for an isolated, disposable
+`bitkit-core/tests/usdt-fork` fixture. Set `BITKIT_TEST_USDT_OFFLINE_RPC_URL` to an unavailable
+endpoint for its offline check. Confirm fixture ownership before running; the test funds its wallet.
+
+In a build with USDT configured, resolve the introductory USDT sheet by enabling or declining it before starting an unrelated journey. The choice persists; a fresh undecided wallet can show the sheet after Home appears. USDT journeys state whether they require opt-in.
 
 Most journeys need regtest and a reachable LSP. Start the stack from a sibling `bitkit-docker`
 checkout on `main` (same stack `Docs/AI_DEVICE_TESTS.md` uses):
@@ -103,17 +111,72 @@ maximum and the journeys pass for the wrong reason:
 exit status, so an empty response there is not a failure. Give the wallet ~20s to sync before
 reading the balance.
 
+Staging's `/regtest/*` routes need basic auth. Export `BLOCKTANK_REGTEST_AUTH=user:password` for the
+`lsp` helper, and pass the same variable to the app (process environment or launch argument) so
+Settings > Blocktank Regtest can deposit and mine; Debug and E2E builds read it, release builds never do.
+
 **The `lsp` helper is borrowed from the sibling Android checkout.** It is the `blocktank-api` plugin's
 script, and there is no iOS copy yet — #694 tracks porting it. The relative path assumes
 `bitkit-android` is cloned next to this repo, which is the usual layout here; the hardware-wallet
 journeys already reach for `../bitkit-docker` the same way. If you do not have that clone, fund the
 wallet however you normally do against regtest and skip the helper.
 
+### Paykit amount-entry rates
+
+`paykit-quoted-usdt.xml` preserves the originally entered amount across denomination switches until
+the user edits it. Conversion uses the current fresh BTC/USD rate on both platforms. An entered
+10 USD must return as exactly 10 USD; its BTC equivalent may change when the rate refreshes.
+Require identical converted amounts only with an unchanged rate. The same rule applies to
+subscription payment-method switches: preserve the originally entered denomination exactly.
+
+### Paykit payment-method review
+
+In `paykit-quoted-usdt.xml`, both platforms can keep confirmation open when switching between valid
+quoted Bitcoin methods, rebinding the exact payable amount for the selected method. For a Savings
+quote below 547 sats, Android disables confirmation while iOS returns to Amount with Continue
+disabled. Unavailable or expired terms require review again. On Android, opening Amount manually
+after a valid switch and then tapping Back closes the sheet. Verify the selected method and exact
+payable amount on both platforms, and close without signing. The optional Savings/Spending
+confirmation check requires existing Bitcoin regtest funds, a usable Lightning channel and
+controlled fixed rates for the 546/547-sat boundary.
+
+### USDT full-balance errors
+
+`usdt-payment-links-and-scans.xml` accepts either the insufficient-balance message or the paymaster
+fee-collection message when the entire balance is entered manually. Either error can occur on
+either platform; the failing validation determines the message.
+Both must keep payment review closed and allow the user to reduce the amount.
+
+### USDT Receive swipe hit area
+
+`receive/usdt-receive-swipe-tabs.xml` keeps the shared seven QR swipe/copy steps and adds two iOS
+checks for the flexible blank band above Network on a tall phone. Android already attaches the
+USDT swipe gesture to a full-height column; the extra iOS steps guard its spacer hit area.
+
 ## Identifiers
 
 iOS uses `accessibilityIdentifier`; Android uses Compose `testTag`. The vocabulary is shared, so a
 journey usually names the same string on both platforms. Where a container needs to be queryable,
 iOS pairs the identifier with `.accessibilityElement(children: .contain)`.
+
+A payment request's preparing confirmation is the one exception: Android tags its disabled swipe
+`PaymentRequestPreparing`, while iOS identifies the sheet as `PaymentRequestConfirm` and keeps its
+swipe (`GRAB`) disabled and loading. `ReviewAmount` on that sheet is the requested amount, not a
+paid request reopening.
+
+### On-chain payment safety adaptations
+
+The shared names and action prose in `send/onchain-original-payment-retry.xml`,
+`send/onchain-accepted-result.xml` and `hardware-wallet/shop-onchain-proof.xml` follow Android.
+Their descriptions record extra iOS manual checks and necessary platform mechanics:
+
+| Journey | iOS adaptation |
+| --- | --- |
+| Original payment retry | Max retains its original rate; custom fees use `getFeeLimits()`. Additional channel funding, payer/wallet race and backup checks are in the description. |
+| `send/prepared-fee-recovery.md` | Same four manual fault cases and file on both platforms; the recipe records original-send versus replacement fee retention and iOS Max/identity-flow adaptations. These faults are not journey capabilities. |
+| `send/onchain-connecting-view.xml` | The LDK Debug Restart route does not bring the view up on iOS, since the restart keeps the node in the running state, and returning from the background leaves it running; open Send right after a cold launch, while the node is still starting, as the description says. |
+| Accepted result | `xcrun simctl openurl`; confirm change before the Max leg, use Manual coin selection and restore Autopilot afterward. The existing Autopilot Max limitation is not claimed fixed. |
+| Hardware Shop proof | The sign screen uses `HardwareSendSign` and `HardwareSendSignAmount`; verify the original issuer destination under "To address (confirm on device)". iOS Bridge setup and extra durable returning-payer and later tag-edit replay checks are in the description. |
 
 Known naming differences:
 
@@ -124,17 +187,22 @@ Known naming differences:
 | Send max | `SendAmountMax` | *(no button — tap `AvailableAmount`)* |
 | External amount available | — | `ExternalAmountAvailable` |
 | Payment Request details screen | `PaymentRequestDetailsScreen` | `PaymentRequestDetailScreen` |
+| Request Payment button | `PaymentRequestCreate` | `PaymentRequestRequestPayment` |
 | Hardware wallet receive tab | `Tab-hardware` (after bitkit-android#1231) | `Tab-trezor` for a Trezor wallet, `Tab-jade` for a Jade |
+| Hardware sign amount | `HardwareSendAmount` | `HardwareSendSignAmount` |
+| Hardware sign destination | `HardwareSendAddress` | *(no address identifier; read the destination under "To address (confirm on device)" inside `HardwareSendSign`)* |
 | Pubky Ring choice row | `PubkyChoiceIdentity` (the same tag on every row; tell rows apart by their key caption) | `PubkyChoiceRing_<pubky>` (bare z32 key) |
 | Pubky Ring choice row lookup spinner | `PubkyChoiceIdentityLookup` (the same tag on every row) | `PubkyChoiceRingLookup_<pubky>` (bare z32 key) |
 | Contact import overview profile and friend count | — *(no tag; read the "Import" title and the "N friends" text)* | `ContactImportOverviewProfile`, `ContactImportOverviewSummary` |
+| Lightning Connections add connection | `add_connection_button` | `NavigationAction` |
+| Send contact row | `SendContact_<pubky>` | `SendContact-<pubky>` |
 
 `SubscriptionRow-<paymentRequestId>` matches Android exactly. `PaymentRequestRow` keeps that prefix
 but appends the billing period (`-one-time` for a one-off), because every recurring payment of one
 subscription carries the same `paymentRequestId` and they can list together — Android stops at the id
 and lets those rows collide. Match on the prefix when a journey needs to work on both platforms.
 
-Everything else — `N0`–`N9`, `N000`, `NDecimal`, `NRemove`, `SpendingAmount*`, `SpendingAdvanced*`,
+Everything else — `N0`–`N9`, `N000`, `NDecimal`, `NRemove`, `SpendingAmount*`, `TransferUnavailable*`, `Fund*`,
 `External*`, `Hardware*`, `Widget*` — matches Android exactly.
 
 ## Capabilities
@@ -149,15 +217,19 @@ journey PR, which is what made this file conflict on every merge.
 
 | Capability | Provided by |
 | --- | --- |
+| USDT wallet navigation without funding | an onboarded build with USDT configured; wallet syncing remains silent while offline; payment-action errors remain available — [USDT QA](../Docs/USDT-QA.md) |
+| Controlled USDT quotes, provider history, funded submission and recovery | an explicitly configured local USDT gateway/RPC/bundler fixture with owned test accounts and funds; absent from the standard journey environment. Report these steps as blocked unless that setup and transfer authorization are supplied — [USDT QA](../Docs/USDT-QA.md) |
 | On-chain funds and blocks on regtest | `../bitkit-android/lsp` deposit and mine, borrowed from the sibling Android checkout until #694 lands an iOS copy — [Backend preconditions](#backend-preconditions) |
-| Lightning channels, CJIT orders and quoted maxima | the LSP the `E2E_BUILD` app targets, plus its node as an external LN peer — [Backend preconditions](#backend-preconditions), [amount-limits](amount-limits/README.md) |
+| Spark connected (App Status Spark row, spending through Spark, Spark Lightning payments) | a Debug build, which connects Spark to its regtest with no key. Transfers from regtest Savings also need the build launched with `SPARK_CHAIN_SERVICE_URL` set to the regtest's Esplora URL, as Spark's default regtest is its own chain; without it they show the Transfer Unavailable sheet. Spark's claim of a deposit (Instant or after 3 confirmations) depends on the provider's quote, so the setting-up states are covered by previews and unit tests — [app status](settings/app-status-spark-row.xml), [transfer](transfer/spark-transfer-to-spending.xml) |
+| Spark emergency exit up to the swipe | a Debug build with Spark connected on its regtest and a Spark balance from Lightspark's regtest faucet; the states after the swipe take days of blocks, so they are covered by unit tests — [transfer](transfer/spark-emergency-exit.xml) |
+| Lightning channels | a channel opened through Manual Setup to the node of the LSP the `E2E_BUILD` app targets, as an external LN peer — [Backend preconditions](#backend-preconditions) |
 | A hardware wallet to pair, watch and sign with | the deterministic Trezor emulator from `bitkit-docker`, reached through Trezor Bridge on the host; the simulator has no Bluetooth LE and iOS cannot do WebUSB, so BLE pairing and USB are not covered — [hardware-wallet](hardware-wallet/README.md) |
-| Push notifications to a backgrounded or killed app | a real APNs round trip on an attached physical device, never the simulator, read back from Notification Center — [cjit-notifications](cjit-notifications/README.md) |
-| The OS notification-permission dialog | the one-shot `UNUserNotificationCenter` alert, reset with `xcrun simctl uninstall <device> to.bitkit` and a rebuild — [notification-permission](notification-permission/README.md) |
+| A Jade to pair, unlock, verify and sign with | the Jade emulator from `bitkit-docker` (`./scripts/jade-emulator`) over serial over TCP; `press`, `pin` and `passphrase` drive its buttons, PIN pad and passphrase keyboard, and its recipes reach each `hardware__jade_*` error the app can show; Bluetooth, USB and the camera (QR mode) are not covered — [hardware-wallet](hardware-wallet/README.md) |
+| The OS notification-permission dialog | the one-shot `UNUserNotificationCenter` alert, reset with `xcrun simctl uninstall <device> to.bitkit` and a rebuild |
 | An incoming Payment Request from a linked issuer | the fixture issuer, saved as a contact and linked as identities — [payment-requests](payment-requests/README.md) |
 | A Pubky identity and a two-wallet marketplace purchase | a Bitkit-generated Pubky profile, plus the integration fixture runtime: Pubky testnet, Paykit Server, regtest bitcoind and Fulcrum — [pubky-auth](pubky-auth/README.md), [pubky-marketplace](pubky-marketplace/README.md) |
 | LNURL pay, withdraw, channel and auth, and Lightning Addresses | the `bitkit-docker` `lnurl-server` on local regtest, reached by a simulator app built with `E2E_BUILD`, whose default `E2E_BACKEND=local` targets the host at `127.0.0.1`; it issues memo invoices, so a check that needs a description-hash invoice needs another endpoint |
-| Deep links handed to the app | `xcrun simctl openurl <device> "<uri>"`; only `bitkit://pubky-auth/setup`, `bitkit://contact?pubky=`, web URLs, Pubky callbacks and payment URIs route — there is no screen or sheet router — [pubky-auth](pubky-auth/README.md), [deeplinks](deeplinks), [Not ported](#not-ported) |
+| Deep links handed to the app | `xcrun simctl openurl <device> "<uri>"`; only `bitkit://pubky-auth/setup` and `/signin`, `bitkit://contact?pubky=`, web URLs, Pubky callbacks and payment URIs route — there is no screen or sheet router — [pubky-auth](pubky-auth/README.md), [deeplinks](deeplinks), [Not ported](#not-ported) |
 
 Device-clock fault injection requires a separate manual run: [Paykit clock changes](paykit-clock-changes.md).
 
@@ -165,13 +237,18 @@ Device-clock fault injection requires a separate manual run: [Paykit clock chang
 
 **`onchain-receive/confirmed-only-background-notification.xml`.** It covers the notification Android's
 `LightningNodeService` foreground service posts for a background onchain receive. iOS has no
-foreground node service, and its notification extension handles only Blocktank pushes.
+foreground node service, and its notification extension only acknowledges wake pushes and delivers the
+gateway's alert; it never starts the node.
 
 **`deeplinks/screen-deeplink.xml` and `sheet-deeplink.xml`.** These Android journeys exercise `bitkit://screen/...` routing with a
 dev-mode gate and a cold-start replay. iOS registers the `bitkit` URL scheme (`Bitkit/Info.plist`)
 and retains external URLs in `AppScene`, but `MainNavView` only routes web URLs, Pubky contacts, auth requests and callbacks,
 and payment URIs — there is no screen or sheet deeplink router, and no dev-mode gate to test. These
 journeys are blocked on the feature existing, not on the harness.
+
+**`pubky-auth/loading-toast-long-locale.xml`.** It covers the close-button inset on Android's "Loading Your
+Pubky Profile" toast, which iOS does not show. `settings/applying-toast-close-button.xml` checks the same
+inset on the address-type toast, on both platforms.
 
 **`subscriptions` Discover.** The subscriptions suite covers create, review, cancel/delete and
 the Payments tab, but not Discover — it is unimplemented on iOS. Two linked Bitkit instances are
@@ -181,11 +258,24 @@ required to run the suite.
 
 When you port an Android feature, port its journeys too — see the Journeys section in `AGENTS.md`.
 
-Some suites are adapted rather than ported verbatim: `amount-limits` because iOS snaps to the
-spending maximum differently, `cjit-notifications` because the notification copy differs, and
-`pubky-marketplace` because the two-wallet payment runs on regtest here. In `pubky-auth`, the
+`boost/rbf-own-send.xml` checks the replacement before checking the activity list on both platforms.
+iOS syncs the wallet and list before showing Boost success and returning Home. Open the row on the
+first actionable Home screen, with no settling delay. Read the payment amount from
+`ActivityAmount`, since the displayed debit can include the fee.
+
+`home/timed-reminders-do-not-interrupt.xml` pairs with synonymdev/bitkit-android#1575. Use a
+PIN-disabled wallet and an eligible reminder; the backup reminder works without USDT configuration.
+The file name, journey name and actions match Android. Android resumes Home after permission prompts
+and background/foreground; iOS instead uses primary-screen appearance/disappearance and explicit
+rechecks when app-update information arrives. A recheck while a sheet is open does not start a timer,
+and closing a sheet alone does not reschedule the queue. This journey covers those shared observable
+outcomes, not parity between the two scheduling implementations.
+
+Some suites are adapted rather than ported verbatim: `pubky-marketplace` because the two-wallet payment runs on regtest here. In `pubky-auth`, the
 watch-only OS handoff journey is iOS-only; `grant-signup.xml` and
-`grant-signup-existing-identity.xml` are shared with Android.
+`grant-signup-existing-identity.xml` are shared with Android. `paykit-swap-restore.xml` checks the
+"Payment returned to Savings" toast right after the first block, before the claim confirms, because on
+iOS the toast shows once the claim is broadcast and hides before the Received sheet opens.
 
 `profile/signup-create-profile.xml` is currently iOS-only. It covers the iOS Profile Error regression
 after staging signup. Android also supports this signup flow, but this journey has not been ported there.
@@ -193,9 +283,24 @@ after staging signup. Android also supports this signup flow, but this journey h
 `contacts/contacts-entry-points.xml` covers onboarding without an identity and the
 authenticated Contacts list. It has not yet been ported to Android.
 
+`receive/receive-tabs-wraparound.xml` has a matching Android journey with the same name and actions.
+On Android a swipe that starts at the screen edge is the system back gesture, which closes the sheet on
+every tab; start the swipes away from the edge.
+
 `payment-requests/success-dismissal.xml` has a matching Android journey with the same name and
 actions. Successful dismissal without a toast or duplicate payment is shared behavior, not an
 iOS-only feature.
+
+`payment-requests/paid-request-receipt.xml` has the same file name, journey name and actions on both
+platforms; the receipt line identifiers `PaykitReceiptStatus` and `PaykitReceiptRetry` match Android.
+
+`usdt-payment-restoration.xml` has the same file name, journey name and actions on both platforms.
+Android restores an unpaid amount draft after process death, while iOS may return to the wallet.
+A submitted payment must return to the wallet without reopening the paid draft on either platform.
+
+`usdt-send-review-and-details.xml` is adapted: on iOS the Swipe To Pay knob stays at the end of the
+track while a USDT send warning is open and returns to the start on Cancel. Android master returns the
+knob to the start as soon as the warning opens, so its fee-warning action has no knob assertion.
 
 `coin-selection/manual-wallet-switch.xml` is shared with Android, with the same file name, journey
 name and actions. iOS can open the picker on the wallet switch; Android opens it on the next swipe.
@@ -215,8 +320,30 @@ merges, the two platforms share the journeys and that identifier. Android master
 then. The identifiers the journeys use that still differ on Android are in the Identifiers table
 above.
 
+`paykit-quoted-usdt.xml` uses the iOS dot-decimal convention for USD and USDT, including
+in comma-decimal system regions, matching `usdt-number-format.xml`. Keep the region checks and
+exact-value, trailing-zero and six-decimal assertions; the locale does not change the separator.
+
 A journey is a shared spec, so a behaviour that is meant to match Android can be checked by running
 the same file on both sides: `xcodebuildmcp` here, the `android` CLI against a `bitkit-android`
 checkout there (`android layout` is the `snapshot-ui` equivalent). A disagreement is worth writing
 down — as an intentional platform difference, or as something to look into — but it is not by itself
 a bug report. `AGENTS.md` has the commands.
+
+`security/logging-after-wallet-wipe.xml` is iOS-only. It covers the iOS logger recreating its
+session log after a regtest wallet wipe deletes the log directory in the same app process.
+
+`security/pin-attempts-wipe-gate.xml` is new on both platforms at once: synonymdev/bitkit-android#1753
+carries the same file name, journey name and actions, changing only the identifiers and commands the
+platform forces. The iOS description also leaves the Recovery home-screen quick action to a manual check,
+as the harness cannot trigger one.
+
+`settings/quickpay-payment-pin.xml` pairs with synonymdev/bitkit-android#1909 and is adapted: on iOS
+the PIN pad is a sheet whose back control is `NavigationBack`, and with biometrics on a cancelled or
+failed biometric check counts as not approved instead of falling back to the PIN pad.
+
+`payment-requests/minimum-onchain-amount.xml` is shared with Android: minimum amount
+feedback, preparation cleanup, and manual retry use the same actions and
+`PaymentRequestAmountTooLowToast` identifier on both platforms.
+
+`usdt-independent-recovery.xml` shares its journey name and seven recovery actions with Android; Android adds a deadline-transition action. It covers independent acknowledged recovery, Pubky lock contention, backup failure, same-operation retry, restart, migration and concurrent writers. It requires disposable local USDT and fault-injection endpoints; the standard staging environment does not supply those fixtures. A missing fixture is a verification gap, not a passed journey.

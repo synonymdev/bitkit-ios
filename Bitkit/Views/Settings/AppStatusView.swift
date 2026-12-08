@@ -19,12 +19,18 @@ struct AppStatusView: View {
                     bitcoinNodeStatusRow
                     nodeStatusRow
                     channelsStatusRow
+                    sparkStatusRow
                     backupStatusRow
                 }
             }
             .refreshable {
                 await refreshAppStatus()
             }
+
+            BodyMText(t("settings__status__app_version", variables: ["version": appVersion]), textColor: .white64)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 16)
+                .accessibilityIdentifier("AppVersion")
         }
         .navigationBarHidden(true)
         .padding(.horizontal, 16)
@@ -122,7 +128,8 @@ struct AppStatusView: View {
 
     private var channelsStatusRow: some View {
         let status = AppStatusHelper.channelsStatus(from: wallet, network: network)
-        let description = t("settings__status__lightning_connection__\(status.rawValue)")
+        let isViaSpark = AppStatusHelper.isLightningViaSpark(from: wallet, network: network)
+        let description = t("settings__status__lightning_connection__\(isViaSpark ? "spark" : status.rawValue)")
 
         return StatusRow(
             imageName: "status-lightning",
@@ -136,6 +143,44 @@ struct AppStatusView: View {
         .accessibilityIdentifier("Status-lightning_connection")
     }
 
+    /// The app's version and build, as "3.2.0 (182)".
+    private var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? ""
+        let build = info?["CFBundleVersion"] as? String ?? ""
+        return "\(version) (\(build))"
+    }
+
+    /// Spark's connection, or a running force transfer to savings, which taps through to its progress.
+    @ViewBuilder
+    private var sparkStatusRow: some View {
+        let exit = SparkExitManager.shared
+        if let step = AppStatusHelper.exitStep(record: exit.record, fundingState: exit.fundingState) {
+            StatusRow(
+                imageName: "warning",
+                title: t("settings__status__spark__title"),
+                description: t(step.descriptionKey),
+                status: .pending,
+                onTap: {
+                    navigation.navigate(.sparkExitProgress)
+                }
+            )
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("Status-spark_exit")
+        } else if let status = AppStatusHelper.sparkStatus(network: network) {
+            StatusRow(
+                imageName: "asterisk",
+                title: t("settings__status__spark__title"),
+                description: t("settings__status__spark__\(status.rawValue)"),
+                status: status,
+                onTap: AppStatusHelper.opensSparkDetail(status: status, isReady: SparkManager.shared.isReady)
+                    ? { navigation.navigate(.sparkConnectionDetail) } : nil
+            )
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("Status-spark")
+        }
+    }
+
     private var backupStatusRow: some View {
         let description: String
         let status: HealthStatus
@@ -143,9 +188,9 @@ struct AppStatusView: View {
         if let timestamp = backupTimestamp {
             let date = Date(timeIntervalSince1970: TimeInterval(timestamp))
             let formatter = DateFormatter()
-            formatter.dateStyle = .medium
-            formatter.timeStyle = .short
             formatter.locale = Locale.current
+            // The frame's "Jan 2, 2023 at 11:45 PM" in US English: each locale's own order, words and hour cycle (j).
+            formatter.setLocalizedDateFormatFromTemplate("MMMdyyyyjjmm")
             description = formatter.string(from: date)
             status = .ready
         } else {
@@ -154,7 +199,7 @@ struct AppStatusView: View {
         }
 
         return StatusRow(
-            imageName: "rewind",
+            imageName: "cloud-check",
             title: t("settings__status__backup__title"),
             description: description,
             status: status,

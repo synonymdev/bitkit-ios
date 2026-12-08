@@ -9,9 +9,6 @@ build
 # Node
 scripts/node_modules/
 
-# Transifex
-tx
-
 # Sweetpad
 buildServer.json
 
@@ -29,3 +26,6 @@ buildServer.json
 
 # XcodeBuildMCP
 .xcodebuildmcp/config.yaml
+
+# Local build secrets (see Secrets.xcconfig.template)
+Secrets.xcconfig

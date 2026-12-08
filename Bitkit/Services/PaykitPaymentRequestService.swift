@@ -56,8 +56,14 @@ struct PaykitPaymentRequest: Identifiable, Hashable {
 
     let paymentRequestId: String
     let counterparty: String
-    let amountValue: String
-    let amountSats: UInt64
+    let proposalStreamItemId: UInt64?
+    let amount: PaykitAmount
+    let paymentReference: String
+    let pricing: PaykitRequestPricing
+    var amountValue: String {
+        amount.value
+    }
+
     let note: String?
     let createdAt: Date?
     let expiresAt: Date?
@@ -68,6 +74,9 @@ struct PaykitPaymentRequest: Identifiable, Hashable {
     let lifecycleState: Paykit.PaymentRequestLifecycleState
     let billingPeriod: PaykitBillingPeriod?
     let paymentProofKind: PaykitPaymentProofKind?
+    let paymentProofEventId: String?
+    /// An incoming request a Paykit server created for a merchant, such as a Pubky Market order.
+    private(set) var isMerchantRequest = false
 
     var requiresAcceptance: Bool {
         billingPeriod == nil && lifecycleState == .proposed
@@ -158,18 +167,20 @@ struct PaykitPaymentRequest: Identifiable, Hashable {
             terms.acceptedPaymentEndpointIdentifiers,
             network: network
         )
-        let amountSats: UInt64
-        if terms.conversion != nil {
-            guard let payment = PaykitBitcoinRequestPricing.bitcoinPayment(terms: terms, endpoints: acceptedPaymentEndpointIdentifiers) else {
-                return .failure(.unsupportedPricing)
-            }
-            amountSats = payment.amountSats
-            acceptedPaymentEndpointIdentifiers = payment.endpointIdentifiers
+        let amount: PaykitAmount
+        var pricing = PaykitRequestPricing(conversion: terms.conversion, deadline: terms.paymentDeadline, quotes: record.conversionQuotes)
+        if let asset = PaykitAsset(rawValue: terms.amount.asset) {
+            guard let parsed = try? PaykitAmount(asset: asset, value: terms.amount.value) else { return .failure(.invalidAmount) }
+            guard asset != .btc || parsed.atomic <= UInt64.max / 1000 else { return .failure(.amountOutOfRange) }
+            amount = parsed
         } else {
-            guard terms.amount.asset == PaykitIssuerInterop.bitcoinAsset else { return .failure(.unsupportedAsset) }
-            guard let sats = Self.sats(fromBitcoinAmount: terms.amount.value) else { return .failure(.invalidAmount) }
-            guard sats <= UInt64.max / 1000 else { return .failure(.amountOutOfRange) }
-            amountSats = sats
+            let bitcoinEndpoints = acceptedPaymentEndpointIdentifiers.filter { $0.hasPrefix("btc-") }
+            guard let payment = PaykitBitcoinRequestPricing.bitcoinPayment(terms: terms, endpoints: bitcoinEndpoints) else {
+                return .failure(.unsupportedAsset)
+            }
+            amount = PaykitAmount(asset: .btc, atomic: payment.amountSats)
+            acceptedPaymentEndpointIdentifiers = payment.endpointIdentifiers
+            pricing.conversion = nil
         }
         if requiresActionableRequest, acceptedPaymentEndpointIdentifiers.isEmpty {
             return .failure(.noSupportedEndpoint)
@@ -186,11 +197,13 @@ struct PaykitPaymentRequest: Identifiable, Hashable {
             expiresAt = nil
         }
 
-        return .success(PaykitPaymentRequest(
+        var request = PaykitPaymentRequest(
             paymentRequestId: record.paymentRequestId,
             counterparty: record.counterparty,
-            amountValue: terms.amount.value,
-            amountSats: amountSats,
+            proposalStreamItemId: record.proposalStreamItemId,
+            amount: amount,
+            paymentReference: terms.paymentReference.exportText(),
+            pricing: pricing,
             note: Self.note(from: terms.metadata),
             createdAt: record.lastEventAt.flatMap(Self.parseDate),
             expiresAt: expiresAt,
@@ -202,9 +215,15 @@ struct PaykitPaymentRequest: Identifiable, Hashable {
             billingPeriod: nil,
             paymentProofKind: record.paymentProofs.last.flatMap {
                 PaykitPaymentProofKind(paymentEndpointIdentifier: $0.paymentEndpointIdentifier)
-            }
-        ))
+            },
+            paymentProofEventId: record.paymentProofs.last?.eventId
+        )
+        request.isMerchantRequest = expectedRole == .payer && record.proposalAppId == paykitServerAppId
+        return .success(request)
     }
+
+    /// The app id a Paykit server stamps on requests it creates for merchants.
+    private static let paykitServerAppId = "paykit-server"
 
     private static func actionableLifecycleState(
         for record: Paykit.PaymentRequestRecord
@@ -233,30 +252,35 @@ struct PaykitPaymentRequest: Identifiable, Hashable {
     ) {
         paymentRequestId = createdRecord.paymentRequestId
         counterparty = target.publicKey
-        amountValue = WalletViewModel.formatBitcoinAmount(sats: draft.amountSats)
-        amountSats = draft.amountSats
+        proposalStreamItemId = createdRecord.proposalStreamItemId
+        amount = draft.amount
+        paymentReference = createdRecord.terms?.paymentReference.exportText() ?? ""
+        pricing = PaykitRequestPricing(conversion: createdRecord.terms?.conversion, deadline: createdRecord.terms?.paymentDeadline)
         let trimmedNote = draft.note.trimmingCharacters(in: .whitespacesAndNewlines)
         note = trimmedNote.isEmpty ? nil : trimmedNote
         createdAt = createdRecord.lastEventAt.flatMap(Self.parseDate) ?? fallbackCreatedAt
         expiresAt = draft.expiresAt
-        paymentDeadline = nil
+        paymentDeadline = pricing.precisePaymentDeadline(period: nil)
         self.acceptedPaymentEndpointIdentifiers = acceptedPaymentEndpointIdentifiers
         self.deliveryStatus = deliveryStatus
         direction = .outgoing
         lifecycleState = .proposed
         billingPeriod = nil
         paymentProofKind = nil
+        paymentProofEventId = nil
     }
 
     func updatingLifecycleState(
         _ state: Paykit.PaymentRequestLifecycleState,
         paymentProofKind: PaykitPaymentProofKind? = nil
     ) -> PaykitPaymentRequest {
-        PaykitPaymentRequest(
+        var request = PaykitPaymentRequest(
             paymentRequestId: paymentRequestId,
             counterparty: counterparty,
-            amountValue: amountValue,
-            amountSats: amountSats,
+            proposalStreamItemId: proposalStreamItemId,
+            amount: amount,
+            paymentReference: paymentReference,
+            pricing: pricing,
             note: note,
             createdAt: createdAt,
             expiresAt: expiresAt,
@@ -266,8 +290,11 @@ struct PaykitPaymentRequest: Identifiable, Hashable {
             direction: direction,
             lifecycleState: state,
             billingPeriod: billingPeriod,
-            paymentProofKind: paymentProofKind ?? self.paymentProofKind
+            paymentProofKind: paymentProofKind ?? self.paymentProofKind,
+            paymentProofEventId: paymentProofEventId
         )
+        request.isMerchantRequest = isMerchantRequest
+        return request
     }
 
     init(
@@ -279,25 +306,30 @@ struct PaykitPaymentRequest: Identifiable, Hashable {
     ) {
         paymentRequestId = subscription.paymentRequestId
         counterparty = subscription.counterparty
-        amountValue = subscription.amountValue
-        amountSats = subscription.amountSats
+        proposalStreamItemId = subscription.proposalStreamItemId
+        amount = subscription.amount
+        paymentReference = subscription.paymentReference
+        pricing = subscription.pricing
         note = subscription.note
         createdAt = billingPeriod.startsAt
         expiresAt = nil
-        paymentDeadline = nil
+        paymentDeadline = pricing.precisePaymentDeadline(period: billingPeriod)
         acceptedPaymentEndpointIdentifiers = subscription.acceptedPaymentEndpointIdentifiers
         deliveryStatus = nil
         self.direction = direction
         self.lifecycleState = lifecycleState
         self.billingPeriod = billingPeriod
         self.paymentProofKind = paymentProofKind
+        paymentProofEventId = subscription.payments.last { $0.billingPeriod == billingPeriod }?.proofEventId
     }
 
     private init(
         paymentRequestId: String,
         counterparty: String,
-        amountValue: String,
-        amountSats: UInt64,
+        proposalStreamItemId: UInt64?,
+        amount: PaykitAmount,
+        paymentReference: String,
+        pricing: PaykitRequestPricing,
         note: String?,
         createdAt: Date?,
         expiresAt: Date?,
@@ -307,12 +339,15 @@ struct PaykitPaymentRequest: Identifiable, Hashable {
         direction: Direction,
         lifecycleState: Paykit.PaymentRequestLifecycleState,
         billingPeriod: PaykitBillingPeriod?,
-        paymentProofKind: PaykitPaymentProofKind?
+        paymentProofKind: PaykitPaymentProofKind?,
+        paymentProofEventId: String?
     ) {
         self.paymentRequestId = paymentRequestId
         self.counterparty = counterparty
-        self.amountValue = amountValue
-        self.amountSats = amountSats
+        self.proposalStreamItemId = proposalStreamItemId
+        self.amount = amount
+        self.paymentReference = paymentReference
+        self.pricing = pricing
         self.note = note
         self.createdAt = createdAt
         self.expiresAt = expiresAt
@@ -323,6 +358,7 @@ struct PaykitPaymentRequest: Identifiable, Hashable {
         self.lifecycleState = lifecycleState
         self.billingPeriod = billingPeriod
         self.paymentProofKind = paymentProofKind
+        self.paymentProofEventId = paymentProofEventId
     }
 
     func isExpired(at date: Date) -> Bool {
@@ -339,18 +375,61 @@ struct PaykitPaymentRequest: Identifiable, Hashable {
         }
     }
 
-    func acceptsLightningInvoiceAmount(milliSatoshis: UInt64?) -> Bool {
+    func payment(using method: PublicPaykitService.MethodId, at date: Date = Date(), quoteId: String? = nil) throws -> PaykitRequestPricing.Payment {
+        try pricing.payment(requested: amount, endpoint: method.rawValue, period: billingPeriod, at: date, quoteId: quoteId)
+    }
+
+    func submissionDeadline(quoteId: String?) throws -> PaykitPreciseInstant? {
+        guard let quoteId else { return paymentDeadline }
+        guard let quote = pricing.quotes.first(where: { $0.eventId == quoteId }),
+              let period = PaykitBillingPeriod(sdkPeriod: quote.billingPeriod), period == billingPeriod,
+              let quoteExpiry = PaykitPreciseInstant(timestamp: quote.expiresAt)
+        else { throw PaykitPaymentRequestError.requestUnavailable }
+        return min(paymentDeadline ?? quoteExpiry, quoteExpiry)
+    }
+
+    func matchesOnchainPayment(_ proof: PendingPaykitPaymentProof, amountSats: UInt64? = nil) -> Bool {
+        guard let method = PublicPaykitService.MethodId(rawValue: proof.paymentEndpointIdentifier),
+              let amount = amountSats ?? proof.onchainAmountSats,
+              let payment = try? payment(using: method, quoteId: proof.conversionQuoteId),
+              payment.amount.asset == .btc, payment.isValid(at: Date())
+        else { return false }
+        return payment.amount.atomic == amount
+    }
+
+    func acceptsLightningInvoiceAmount(milliSatoshis: UInt64?, paymentTerms: PaykitRequestPricing.Payment? = nil, at date: Date = Date()) -> Bool {
         guard let milliSatoshis else { return true }
-        let (requestedMilliSatoshis, overflow) = amountSats.multipliedReportingOverflow(by: 1000)
-        return !overflow && milliSatoshis == requestedMilliSatoshis
+        guard let payment = try? payment(using: .bitcoinLightningBolt11, at: date, quoteId: paymentTerms?.quoteId),
+              paymentTerms == nil || paymentTerms == payment, payment.isValid(at: date) else { return false }
+        let (required, overflow) = payment.amount.atomic.multipliedReportingOverflow(by: 1000)
+        return !overflow && milliSatoshis == required
     }
 
     func acceptsLightningInvoiceAmount(satoshis: UInt64) -> Bool {
-        satoshis == 0 || satoshis == amountSats
+        satoshis == 0 || acceptsPaymentAmount(satoshis, method: .bitcoinLightningBolt11)
     }
 
-    func acceptsPaymentAmount(_ amountSats: UInt64) -> Bool {
-        amountSats == self.amountSats
+    func acceptsPaymentAmount(
+        _ amountSats: UInt64,
+        method: PublicPaykitService.MethodId,
+        paymentTerms: PaykitRequestPricing.Payment? = nil,
+        at date: Date = Date()
+    ) -> Bool {
+        guard let payment = try? payment(using: method, at: date, quoteId: paymentTerms?.quoteId),
+              paymentTerms == nil || paymentTerms == payment, payment.isValid(at: date) else { return false }
+        return payment.amount.atomic == amountSats
+    }
+
+    func acceptsPayment(
+        _ amount: PaykitAmount,
+        method: PublicPaykitService.MethodId,
+        paymentTerms: PaykitRequestPricing.Payment?,
+        at date: Date = Date()
+    ) -> Bool {
+        guard let paymentTerms, paymentTerms.amount == amount, paymentTerms.isValid(at: date),
+              let current = try? payment(using: method, at: date, quoteId: paymentTerms.quoteId)
+        else { return false }
+        return current == paymentTerms
     }
 
     func belongs(to subscription: PaykitSubscription) -> Bool {
@@ -418,6 +497,13 @@ struct PaykitPaymentRequestTarget: Identifiable, Equatable, Hashable {
     }
 }
 
+/// Whether the saved contacts' payment request eligibility is known.
+enum PaykitPaymentRequestTargetsStatus: Equatable {
+    case loading
+    case loaded
+    case failed
+}
+
 struct PaykitPaymentRequestTargetDiscovery: Equatable {
     let targets: [PaykitPaymentRequestTarget]
     let isComplete: Bool
@@ -425,13 +511,22 @@ struct PaykitPaymentRequestTargetDiscovery: Equatable {
 }
 
 struct PaykitPaymentRequestDraft: Hashable {
-    let amountSats: UInt64
+    let amount: PaykitAmount
+    var acceptedPaymentEndpointIdentifiers: [String]?
     let note: String
     let expiresAt: Date
+
+    init(amount: PaykitAmount, acceptedPaymentEndpointIdentifiers: [String]? = nil, note: String, expiresAt: Date) {
+        self.amount = amount
+        self.acceptedPaymentEndpointIdentifiers = acceptedPaymentEndpointIdentifiers
+        self.note = note
+        self.expiresAt = expiresAt
+    }
 }
 
 struct PaykitSubscriptionDraft: Hashable {
-    var amountSats: UInt64
+    var amount: PaykitAmount
+    var acceptedPaymentEndpointIdentifiers: [String]?
     var name: String
     var description: String
     var frequency: PaykitSubscriptionRecurrence.Unit
@@ -439,14 +534,8 @@ struct PaykitSubscriptionDraft: Hashable {
     var iconData: Data?
 
     static var empty: PaykitSubscriptionDraft {
-        PaykitSubscriptionDraft(
-            amountSats: 0,
-            name: "",
-            description: "",
-            frequency: .month,
-            expiresAt: Date().addingTimeInterval(7 * 24 * 60 * 60),
-            iconData: nil
-        )
+        PaykitSubscriptionDraft(amount: PaykitAmount(asset: .btc, atomic: 0), name: "", description: "", frequency: .month,
+                                expiresAt: Date().addingTimeInterval(7 * 24 * 60 * 60), iconData: nil)
     }
 }
 
@@ -513,6 +602,7 @@ enum PaykitPaymentRequestError: LocalizedError, Equatable {
     case operationInProgress
     case amountMismatch
     case subscriptionTooLong
+    case noteTooLong
 
     var errorDescription: String? {
         switch self {
@@ -526,11 +616,18 @@ enum PaykitPaymentRequestError: LocalizedError, Equatable {
             t("wallet__payment_request_mismatch")
         case .subscriptionTooLong:
             t("subscriptions__content_too_long")
+        case .noteTooLong:
+            t("wallet__payment_request_note_too_long")
         }
     }
 }
 
 protocol PaykitPaymentRequestSdkHandling: Sendable {
+    func observeState(priority: PaykitSdkOperationLock.Priority, expectedIdentity: String?) async throws -> Paykit.PaykitStateObservation
+    func receiveAndObserveState(
+        expectedIdentity: String,
+        onReceive: @Sendable ([Paykit.PrivateStreamCounterpartyIntakeReport]) -> Date
+    ) async throws -> (observation: Paykit.PaykitStateObservation, synchronizationDate: Date)
     func processOutboundPrivateMessages(counterparty: String) async throws -> Paykit.OutboundPrivateSendReport
     func processOutboundPrivateMessages(counterparty: String, priority: PaykitSdkOperationLock.Priority) async throws -> Paykit
         .OutboundPrivateSendReport
@@ -554,7 +651,8 @@ protocol PaykitPaymentRequestSdkHandling: Sendable {
     func uploadProfileAvatar(bytes: Data, contentType: String, expectedIdentity: String?) async throws -> String
     func acceptPaymentRequest(
         counterparty: String,
-        paymentRequestId: String
+        paymentRequestId: String,
+        expectedProposalStreamItemId: UInt64
     ) async throws -> Paykit.PaymentRequestRecord
     func claimPaymentRequestForExecution(counterparty: String, paymentRequestId: String) async throws -> Paykit.PaymentRequestRecord
     func rejectPaymentRequest(
@@ -582,6 +680,8 @@ struct PaykitPaymentRequestService {
     private let now: @Sendable () -> Date
     private let subscriptionNow: @Sendable () -> Date
     private let isPrivatePaymentPublishingEnabled: @Sendable () -> Bool
+    private let canReceiveLightning: @MainActor @Sendable () -> Bool
+    private let marketRate: @MainActor @Sendable () -> PaykitExchangeRate?
     private let logWarning: @Sendable (String) -> Void
     private let incomingRejectionLog = IncomingPaykitPaymentRequestRejectionLog()
 
@@ -592,11 +692,21 @@ struct PaykitPaymentRequestService {
         isPrivatePaymentPublishingEnabled: @escaping @Sendable () -> Bool = {
             UserDefaults.standard.bool(forKey: PrivatePaykitService.publishingEnabledKey)
         },
+        canReceiveLightning: @escaping @MainActor @Sendable () -> Bool = {
+            LightningService.shared.channels?.contains(where: \.isUsable) ?? false || SparkManager.shared.isReady
+        },
+        marketRate: @escaping @MainActor @Sendable ()
+            -> PaykitExchangeRate? = { CurrencyService.shared.loadCachedRates()?.first { $0.quote == "USD" }.map { PaykitExchangeRate(
+                price: $0.lastPrice,
+                timestamp: $0.timestamp
+            ) } },
         logWarning: @escaping @Sendable (String) -> Void = {
             Logger.warn($0, context: "PaykitPaymentRequest")
         }
     ) {
         self.sdk = sdk
+        self.canReceiveLightning = canReceiveLightning
+        self.marketRate = marketRate
         self.now = now
         self.subscriptionNow = subscriptionNow ?? { SubscriptionClock.subscriptionDate(from: now()) }
         self.isPrivatePaymentPublishingEnabled = isPrivatePaymentPublishingEnabled
@@ -606,19 +716,33 @@ struct PaykitPaymentRequestService {
     func synchronize(
         mode: PaykitPaymentRequestRefreshMode = .full,
         priority: PaykitSdkOperationLock.Priority = .ordered,
-        messagePriority: PaykitSdkOperationLock.Priority = .ordered
+        messagePriority: PaykitSdkOperationLock.Priority = .ordered,
+        expectedIdentity: String? = nil,
+        combineReceiveObservation: Bool = false
     ) async throws -> PaykitPaymentRequestSnapshot {
         if mode == .full {
             try await processPendingMessages(priority: messagePriority)
         }
-        if mode >= .inbox {
-            let intakeReports = try await sdk.receivePrivateMessagesFromLinkedPeers(priority: messagePriority)
-            logIntakeFailures(intakeReports)
+        let observation: Paykit.PaykitStateObservation
+        let synchronizationDate: Date
+        if combineReceiveObservation, mode >= .inbox, priority == .background, messagePriority == .background, let expectedIdentity {
+            let received = try await sdk.receiveAndObserveState(expectedIdentity: expectedIdentity) { reports in
+                logIntakeFailures(reports)
+                return now()
+            }
+            observation = received.observation
+            synchronizationDate = received.synchronizationDate
+        } else {
+            if mode >= .inbox {
+                let intakeReports = try await sdk.receivePrivateMessagesFromLinkedPeers(priority: messagePriority)
+                logIntakeFailures(intakeReports)
+            }
+            synchronizationDate = now()
+            observation = try await sdk.observeState(priority: priority, expectedIdentity: expectedIdentity)
         }
-        let synchronizationDate = now()
-        let sharedRecords = try await sdk.sharedPaymentRequests(priority: priority)
+        let sharedRecords = observation.paymentRequests
         let records = sharedRecords.filter(PaykitSdkService.isBitkitPaymentRequest)
-        let blockedPeers = try await sdk.linkedPeers(priority: priority).filter { $0.state == .blocked }
+        let blockedPeers = observation.linkedPeers.filter { $0.state == .blocked }
         let availableRecords = records.filter { record in
             !blockedPeers.contains {
                 PubkyPublicKeyFormat.matches($0.counterparty, record.counterparty)
@@ -681,7 +805,8 @@ struct PaykitPaymentRequestService {
         priority: PaykitPublicReadPriority = .interactive
     ) async throws -> PaykitPaymentRequestTargetDiscovery {
         let unavailable = PaykitPaymentRequestTargetDiscovery(targets: [], isComplete: true, capabilityCheckedPublicKeys: [])
-        guard isPrivatePaymentPublishingEnabled(), !Self.acceptedPaymentEndpointIdentifiers().isEmpty else { return unavailable }
+        guard isPrivatePaymentPublishingEnabled(),
+              await !Self.acceptedPaymentEndpointIdentifiers(canReceiveLightning: canReceiveLightning()).isEmpty else { return unavailable }
         let sdkPriority: PaykitSdkOperationLock.Priority = priority == .bulk ? .background : .interactive
         guard let identityStatus = try await sdk.identityStatus(priority: sdkPriority),
               identityStatus.capability == .privateLinkCapable,
@@ -733,7 +858,9 @@ struct PaykitPaymentRequestService {
             switch result {
             case let .success(canReceive):
                 capabilityCheckedPublicKeys.insert(publicKey)
-                if canReceive { targets.append(PaykitPaymentRequestTarget(publicKey: publicKey)) }
+                if canReceive {
+                    targets.append(PaykitPaymentRequestTarget(publicKey: publicKey))
+                }
             case let .failure(error):
                 isComplete = false
                 logWarning("Failed to inspect Paykit payment request support for \(PubkyPublicKeyFormat.redacted(publicKey)): \(error)")
@@ -755,9 +882,12 @@ struct PaykitPaymentRequestService {
         savedPublicKeys: [String],
         expectedIdentity: String
     ) async throws -> PaykitPaymentRequest {
-        let acceptedPaymentEndpointIdentifiers = Self.acceptedPaymentEndpointIdentifiers()
+        let enabled = await Self.acceptedPaymentEndpointIdentifiers(canReceiveLightning: canReceiveLightning())
+        let acceptedPaymentEndpointIdentifiers = draft.acceptedPaymentEndpointIdentifiers.map { selected in
+            enabled.filter { selected.contains($0) }
+        } ?? enabled
         let proposalDate = now()
-        guard draft.amountSats > 0, !acceptedPaymentEndpointIdentifiers.isEmpty else {
+        guard draft.amount.atomic > 0, !acceptedPaymentEndpointIdentifiers.isEmpty else {
             throw PaykitPaymentRequestError.requestUnavailable
         }
         guard draft.expiresAt > proposalDate else {
@@ -770,10 +900,12 @@ struct PaykitPaymentRequestService {
         }
         let metadataData = try JSONSerialization.data(withJSONObject: ["note": draft.note])
         let metadataText = String(decoding: metadataData, as: UTF8.self)
+        let rates = try await PaykitRequestPricing.rates(requested: draft.amount.asset,
+                                                         endpoints: acceptedPaymentEndpointIdentifiers, market: marketRate(), at: proposalDate)
         let terms = try Paykit.PaymentRequestTerms(
             amount: Paykit.PaymentRequestAmount(
-                value: WalletViewModel.formatBitcoinAmount(sats: draft.amountSats),
-                asset: PaykitIssuerInterop.bitcoinAsset
+                value: draft.amount.value,
+                asset: draft.amount.asset.rawValue
             ),
             paymentReference: Paykit.PaymentReference(text: "bitkit-\(UUID().uuidString)"),
             proposalExpiresAt: Self.timestamp(draft.expiresAt),
@@ -781,14 +913,15 @@ struct PaykitPaymentRequestService {
             acceptedPaymentEndpointIdentifiers: acceptedPaymentEndpointIdentifiers,
             paymentEndpoints: nil,
             requiredAppId: "bitkit",
-            conversion: nil,
-            paymentDeadline: nil,
+            conversion: rates.isEmpty ? nil : .fixed(rates: rates),
+            paymentDeadline: .at(timestamp: Self.timestamp(draft.expiresAt)),
             metadata: Paykit.PrivateJsonObject(text: metadataText)
         )
-        let record = try await sdk.proposePaymentRequest(
-            counterparty: target.publicKey,
+        let record = try await proposePaymentRequest(
+            to: target,
             terms: terms,
-            expectedIdentity: expectedIdentity
+            expectedIdentity: expectedIdentity,
+            tooLarge: .noteTooLong
         )
         let wasSent = await proposalWasSent(record, to: target.publicKey, expectedIdentity: expectedIdentity)
         let deliveryStatus = wasSent ? PaykitPaymentRequest.DeliveryStatus.sent : .queued
@@ -809,10 +942,14 @@ struct PaykitPaymentRequestService {
         expectedIdentity: String,
         validateBeforeProposing: @MainActor () throws -> Void
     ) async throws -> PaykitSubscription {
-        let acceptedPaymentEndpointIdentifiers = Self.acceptedPaymentEndpointIdentifiers()
+        let acceptedPaymentEndpointIdentifiers = await PaykitRequestPricing.subscriptionEndpoints(
+            requested: draft.amount.asset,
+            available: Self.acceptedPaymentEndpointIdentifiers(canReceiveLightning: canReceiveLightning()),
+            selected: draft.acceptedPaymentEndpointIdentifiers
+        )
         let validationDate = now()
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard draft.amountSats > 0,
+        guard draft.amount.atomic > 0,
               !name.isEmpty,
               draft.frequency.isSupported,
               !acceptedPaymentEndpointIdentifiers.isEmpty
@@ -847,7 +984,11 @@ struct PaykitPaymentRequestService {
             throw PaykitPaymentRequestError.requestUnavailable
         }
         try await validateBeforeProposing()
-        guard Self.acceptedPaymentEndpointIdentifiers() == acceptedPaymentEndpointIdentifiers else {
+        guard await PaykitRequestPricing.subscriptionEndpoints(
+            requested: draft.amount.asset,
+            available: Self.acceptedPaymentEndpointIdentifiers(canReceiveLightning: canReceiveLightning()),
+            selected: draft.acceptedPaymentEndpointIdentifiers
+        ) == acceptedPaymentEndpointIdentifiers else {
             throw PaykitPaymentRequestError.requestUnavailable
         }
         let proposalDate = now()
@@ -861,10 +1002,11 @@ struct PaykitPaymentRequestService {
             proposalDate: proposalDate
         )
         try PaykitSubscriptionProposal.validate(terms)
-        let record = try await sdk.proposePaymentRequest(
-            counterparty: target.publicKey,
+        let record = try await proposePaymentRequest(
+            to: target,
             terms: terms,
-            expectedIdentity: expectedIdentity
+            expectedIdentity: expectedIdentity,
+            tooLarge: .subscriptionTooLong
         )
         let deliveryStatus = await proposalWasSent(record, to: target.publicKey, expectedIdentity: expectedIdentity)
             ? PaykitPaymentRequest.DeliveryStatus.sent
@@ -874,6 +1016,22 @@ struct PaykitPaymentRequestService {
         }
         return subscription
     }
+
+    /// The SDK refuses a proposal that does not fit one Paykit message before queueing anything.
+    private func proposePaymentRequest(
+        to target: PaykitPaymentRequestTarget,
+        terms: Paykit.PaymentRequestTerms,
+        expectedIdentity: String,
+        tooLarge: PaykitPaymentRequestError
+    ) async throws -> Paykit.PaymentRequestRecord {
+        do {
+            return try await sdk.proposePaymentRequest(counterparty: target.publicKey, terms: terms, expectedIdentity: expectedIdentity)
+        } catch let PaykitError.Protocol(code, _) where code == Self.messageTooLargeCode {
+            throw tooLarge
+        }
+    }
+
+    static let messageTooLargeCode = "message_too_large"
 
     private func subscriptionTerms(
         _ draft: PaykitSubscriptionDraft,
@@ -894,6 +1052,7 @@ struct PaykitPaymentRequestService {
             "subscription": subscriptionMetadata,
         ])
         let metadataText = String(decoding: metadataData, as: UTF8.self)
+        let rates = try PaykitRequestPricing.rates(requested: draft.amount.asset, endpoints: endpoints, market: nil, at: proposalDate)
         let timestamp = Self.timestamp(proposalDate)
         let recurrence = Paykit.PaymentRequestRecurrence(
             every: 1,
@@ -904,8 +1063,8 @@ struct PaykitPaymentRequestService {
         )
         return try Paykit.PaymentRequestTerms(
             amount: Paykit.PaymentRequestAmount(
-                value: WalletViewModel.formatBitcoinAmount(sats: draft.amountSats),
-                asset: PaykitIssuerInterop.bitcoinAsset
+                value: draft.amount.value,
+                asset: draft.amount.asset.rawValue
             ),
             paymentReference: Paykit.PaymentReference(text: "bitkit-\(UUID().uuidString)"),
             proposalExpiresAt: Self.timestamp(draft.expiresAt),
@@ -913,7 +1072,7 @@ struct PaykitPaymentRequestService {
             acceptedPaymentEndpointIdentifiers: endpoints,
             paymentEndpoints: nil,
             requiredAppId: "bitkit",
-            conversion: nil,
+            conversion: rates.isEmpty ? nil : .fixed(rates: rates),
             paymentDeadline: nil,
             metadata: Paykit.PrivateJsonObject(text: metadataText)
         )
@@ -936,9 +1095,13 @@ struct PaykitPaymentRequestService {
             throw PaykitPaymentRequestError.requestExpired
         }
 
+        guard let proposalStreamItemId = request.proposalStreamItemId else {
+            throw PaykitPaymentRequestError.requestUnavailable
+        }
         _ = try await sdk.acceptPaymentRequest(
             counterparty: request.counterparty,
-            paymentRequestId: request.paymentRequestId
+            paymentRequestId: request.paymentRequestId,
+            expectedProposalStreamItemId: proposalStreamItemId
         )
     }
 
@@ -978,9 +1141,13 @@ struct PaykitPaymentRequestService {
             throw PaykitPaymentRequestError.requestExpired
         }
 
+        guard let proposalStreamItemId = subscription.proposalStreamItemId else {
+            throw PaykitPaymentRequestError.requestUnavailable
+        }
         let record = try await sdk.acceptPaymentRequest(
             counterparty: subscription.counterparty,
-            paymentRequestId: subscription.paymentRequestId
+            paymentRequestId: subscription.paymentRequestId,
+            expectedProposalStreamItemId: proposalStreamItemId
         )
         guard let subscription = PaykitSubscription(record: record) else {
             throw PaykitPaymentRequestError.requestUnavailable
@@ -1005,10 +1172,13 @@ struct PaykitPaymentRequestService {
         return subscription
     }
 
-    private static func acceptedPaymentEndpointIdentifiers() -> [String] {
+    static func acceptedPaymentEndpointIdentifiers(canReceiveLightning: Bool) -> [String] {
         PublicPaykitService.MethodId.publishableMethodIds.compactMap { methodId in
+            if methodId == .usdtArbitrum {
+                return PublicPaykitService.isUsdtPaymentOptionEnabled() ? methodId.rawValue : nil
+            }
             if methodId == .bitcoinLightningBolt11 {
-                return PublicPaykitService.isLightningPaymentOptionEnabled() ? methodId.rawValue : nil
+                return canReceiveLightning && PublicPaykitService.isLightningPaymentOptionEnabled() ? methodId.rawValue : nil
             }
             guard methodId.onchainNetwork == Env.network,
                   PublicPaykitService.isOnchainPaymentOptionEnabled()
@@ -1029,11 +1199,8 @@ struct PaykitPaymentRequestService {
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
                   kCGImageSourceCreateThumbnailWithTransform: true,
                   kCGImageSourceThumbnailMaxPixelSize: 400,
-              ] as CFDictionary)
+              ] as CFDictionary), let compressed = UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.8)
         else {
-            throw PaykitPaymentRequestError.requestUnavailable
-        }
-        guard let compressed = UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.8) else {
             throw PaykitPaymentRequestError.requestUnavailable
         }
         return compressed
@@ -1072,6 +1239,8 @@ struct PaykitPaymentRequestService {
             return reports
         } catch is CancellationError {
             throw CancellationError()
+        } catch PaykitPaymentRequestError.operationInProgress {
+            throw PaykitPaymentRequestError.operationInProgress
         } catch {
             logWarning("Failed to deliver pending Paykit private messages: \(error)")
             return []
@@ -1184,10 +1353,10 @@ enum PaykitPaymentRequestPresentationCoordinator {
         manager: PaykitPaymentRequestManager,
         resetWalletSendState: () -> Void
     ) {
-        let insufficientBalance = app.didRejectScannedPaymentForInsufficientBalance
+        let paymentRejected = app.didRejectScannedPayment
         app.resetSendState()
         resetWalletSendState()
-        manager.handleUnavailablePaymentRoute(request, insufficientBalance: insufficientBalance)
+        manager.handleUnavailablePaymentRoute(request, paymentRejected: paymentRejected)
     }
 }
 
@@ -1245,10 +1414,20 @@ final class PaykitPaymentRequestManager {
     private static let recentEligibilityCheckInterval = TimeInterval(30)
 
     private(set) var pendingRequests: [PaykitPaymentRequest] = []
+
+    /// Incoming one-time requests that expired before the user accepted or paid them, without being opened.
+    private(set) var silentlyExpiredRequests: [PaykitPaymentRequest] = []
+    /// A refresh that started before an expiry can put the request back, so report each one once.
+    private var reportedSilentExpirationIds: Set<PaykitPaymentRequest.ID> = []
+    private(set) var silentExpirationTrigger = 0
+    private(set) var retainedHardwareRetries: [PaykitPaymentRequest.ID: PendingPaykitPaymentProof] = [:]
     private(set) var historyRequests: [PaykitPaymentRequest] = []
     private(set) var subscriptions: [PaykitSubscription] = []
     private(set) var receivedPaymentContacts = PaykitReceivedPaymentContacts()
     private(set) var eligibleTargets: [PaykitPaymentRequestTarget] = []
+    /// Loading until a discovery for the current identity finishes; failed when it could not check every contact.
+    private(set) var eligibleTargetsStatus: PaykitPaymentRequestTargetsStatus = .loading
+    private var eligibilityRefreshCount = 0
     private(set) var requestedPresentationId: PaykitPaymentRequest.ID?
     private(set) var requestedSubscriptionProposalId: PaykitSubscription.ID?
     private(set) var isCreatingRequest = false
@@ -1263,6 +1442,7 @@ final class PaykitPaymentRequestManager {
     private let subscriptionStateStore: any PaykitSubscriptionStateStoring
     private let subscriptionNotificationScheduler: PaykitSubscriptionNotificationScheduler
     private let completedPaymentProofKinds: @Sendable (String) async -> [PaykitPaymentRequest.ID: PaykitPaymentProofKind]
+    private let retainedHardwarePaymentsForRetry: @Sendable (String) async -> [PaykitPaymentRequest.ID: PendingPaykitPaymentProof]
     private let inFlightPaymentRequestIds: @Sendable (String) async -> Set<PaykitPaymentRequest.ID>
     private let protectedRequestIdsForSubscriptionCancellation: @Sendable (
         String,
@@ -1329,19 +1509,31 @@ final class PaykitPaymentRequestManager {
         subscriptionStateStore: any PaykitSubscriptionStateStoring = PaykitSubscriptionStateStore(),
         subscriptionNotificationScheduler: PaykitSubscriptionNotificationScheduler = PaykitSubscriptionNotificationScheduler(),
         completedPaymentProofKinds: @escaping @Sendable (String) async -> [PaykitPaymentRequest.ID: PaykitPaymentProofKind] = { identity in
-            await PaykitPaymentProofService.shared.completedRequestProofKindsAwaitingSubmission(identity: identity)
+            let bitcoin = await PaykitPaymentProofService.shared.completedRequestProofKindsAwaitingSubmission(identity: identity)
+            let usdt = (try? PaykitUsdtPaymentService.shared.paymentProtection(identity: identity).completed) ?? [:]
+            return bitcoin.merging(usdt) { existing, _ in existing }
         },
         inFlightPaymentRequestIds: @escaping @Sendable (String) async -> Set<PaykitPaymentRequest.ID> = { identity in
-            await PaykitPaymentProofService.shared.inFlightRequestIds(identity: identity)
+            let bitcoin = await PaykitPaymentProofService.shared.inFlightRequestIds(identity: identity)
+            let usdt = (try? PaykitUsdtPaymentService.shared.paymentProtection(identity: identity).inFlight) ?? []
+            return bitcoin.union(usdt)
+        },
+        retainedHardwarePaymentsForRetry: @escaping @Sendable (String) async -> [PaykitPaymentRequest.ID: PendingPaykitPaymentProof] = { identity in
+            await PaykitPaymentProofService.shared.retainedHardwarePaymentsForRetry(identity: identity)
         },
         protectedRequestIdsForSubscriptionCancellation: @escaping @Sendable (
             String,
             PaykitSubscription.ID
         ) async throws -> Set<PaykitPaymentRequest.ID> = { identity, subscriptionId in
-            try await PaykitPaymentProofService.shared.protectedRequestIdsForSubscriptionCancellation(
+            let bitcoin = try await PaykitPaymentProofService.shared.protectedRequestIdsForSubscriptionCancellation(
                 identity: identity,
                 subscriptionId: subscriptionId
             )
+            let usdt = try PaykitUsdtPaymentService.shared.paymentProtection(identity: identity).inFlight.filter {
+                $0.billingPeriodStartsAt != nil && $0.paymentRequestId == subscriptionId.paymentRequestId &&
+                    $0.counterparty == subscriptionId.counterparty
+            }
+            return bitcoin.union(usdt)
         },
         now: @escaping @Sendable () -> Date = { Date() },
         subscriptionNow: (@Sendable () -> Date)? = nil,
@@ -1359,6 +1551,7 @@ final class PaykitPaymentRequestManager {
         self.subscriptionNotificationScheduler = subscriptionNotificationScheduler
         self.completedPaymentProofKinds = completedPaymentProofKinds
         self.inFlightPaymentRequestIds = inFlightPaymentRequestIds
+        self.retainedHardwarePaymentsForRetry = retainedHardwarePaymentsForRetry
         self.protectedRequestIdsForSubscriptionCancellation = protectedRequestIdsForSubscriptionCancellation
         self.now = now
         self.subscriptionNow = subscriptionNow
@@ -1372,15 +1565,18 @@ final class PaykitPaymentRequestManager {
     }
 
     func activate(identity: String) {
-        guard let normalizedIdentity = PubkyPublicKeyFormat.normalized(identity) else { return }
-        guard !PubkyPublicKeyFormat.matches(activeIdentity, normalizedIdentity) else { return }
+        guard let normalizedIdentity = PubkyPublicKeyFormat.normalized(identity),
+              !PubkyPublicKeyFormat.matches(activeIdentity, normalizedIdentity) else { return }
         if activeIdentity != nil {
             clear()
+        } else {
+            clearEligibleTargets()
         }
         do {
             acceptedRequestIds = try acceptanceStore.load(identity: normalizedIdentity)
         } catch {
             acceptedRequestIds = []
+            eligibleTargetsStatus = .failed
             logWarning("Failed to restore locally accepted Paykit payment requests: \(error)")
             return
         }
@@ -1405,6 +1601,7 @@ final class PaykitPaymentRequestManager {
             persistedSubscriptionState = PaykitSubscriptionState()
             logWarning("Failed to restore Paykit subscription state: \(error)")
             activeIdentity = nil
+            eligibleTargetsStatus = .failed
             return
         }
         activeIdentity = normalizedIdentity
@@ -1420,14 +1617,92 @@ final class PaykitPaymentRequestManager {
         }
     }
 
+    /// Checks the saved contacts once they have loaded, so an empty list read before the load is not taken as final.
+    /// Without a profile there are no saved contacts; a profile still signing in cannot be checked yet. When no
+    /// contacts load is running, the picker starts one, which also retries a failed load; it waits at most `timeout`
+    /// for a load another caller started.
+    func refreshEligibleTargets(
+        contactsManager: ContactsManager,
+        profilePublicKey: String?,
+        isProfileSignInPending: Bool = false,
+        waitingAtMost timeout: Duration = .seconds(30)
+    ) async {
+        guard let profilePublicKey else {
+            if isProfileSignInPending {
+                markEligibleTargetsUnknown()
+            } else {
+                markNoEligibleTargets()
+            }
+            return
+        }
+        if !contactsManager.hasLoaded {
+            if eligibleTargetsStatus == .failed {
+                eligibleTargetsStatus = .loading
+            }
+            if contactsManager.isLoading {
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask { @MainActor in
+                        for await isLoading in contactsManager.$isLoading.values where !isLoading {
+                            return
+                        }
+                    }
+                    group.addTask { try? await Task.sleep(for: timeout) }
+                    await group.next()
+                    group.cancelAll()
+                }
+            } else {
+                // Not tied to the picker's task, so closing or reopening the picker does not cancel the load.
+                await Task { try? await contactsManager.loadContacts(for: profilePublicKey) }.value
+            }
+            guard !Task.isCancelled else { return }
+            guard contactsManager.hasLoaded else {
+                markEligibleTargetsUnknown()
+                return
+            }
+        }
+        await refreshEligibleTargets(savedPublicKeys: contactsManager.contacts.map(\.publicKey))
+    }
+
+    /// Without a profile no saved contact can receive a request, which is a final answer rather than a failure.
+    func markNoEligibleTargets() {
+        guard activeIdentity == nil else { return }
+        eligibleTargets = []
+        eligibleTargetsStatus = .loaded
+    }
+
+    /// Saved contacts could not be loaded, so a first load cannot tell whether any of them can receive a request.
+    func markEligibleTargetsUnknown() {
+        if eligibleTargetsStatus == .loading {
+            eligibleTargetsStatus = .failed
+        }
+    }
+
     func refreshEligibleTargets(savedPublicKeys: [String]) async {
         updateSavedPublicKeys(savedPublicKeys)
         eligibilityGeneration += 1
+        eligibilityRefreshCount += 1
         let generation = eligibilityGeneration
+        let refreshNumber = eligibilityRefreshCount
         let currentStateGeneration = stateGeneration
         guard isAvailable(), let activeIdentity else {
             eligibleTargets = []
+            if eligibleTargetsStatus == .loading {
+                eligibleTargetsStatus = .failed
+            }
             return
+        }
+        // A saved-contacts change drops this result without starting a refresh of its own.
+        let retryIfSuperseded = { [self] in
+            guard refreshNumber == eligibilityRefreshCount,
+                  currentStateGeneration == stateGeneration,
+                  eligibleTargetsStatus != .loaded,
+                  !Task.isCancelled
+            else { return }
+            await refreshEligibleTargets(savedPublicKeys: self.savedPublicKeys)
+        }
+        let statusBeforeRefresh = eligibleTargetsStatus
+        if eligibleTargetsStatus != .loaded {
+            eligibleTargetsStatus = .loading
         }
 
         do {
@@ -1442,12 +1717,16 @@ final class PaykitPaymentRequestManager {
                   Set(savedPublicKeys.map(Self.eligibilityKey)) == Set(self.savedPublicKeys.map(Self.eligibilityKey)),
                   isAvailable(),
                   PubkyPublicKeyFormat.matches(self.activeIdentity, activeIdentity)
-            else { return }
+            else {
+                await retryIfSuperseded()
+                return
+            }
             let newerSingleRefreshKeys = Set(singleEligibilityWriteGenerations.filter { $0.value >= generation }.keys)
             let isNewerSingleRefresh: (PaykitPaymentRequestTarget) -> Bool = {
                 newerSingleRefreshKeys.contains(Self.eligibilityKey($0.publicKey))
             }
             eligibleTargets = discovery.targets.filter { !isNewerSingleRefresh($0) } + eligibleTargets.filter(isNewerSingleRefresh)
+            eligibleTargetsStatus = discovery.isComplete ? .loaded : .failed
             lastFullEligibilityWriteGeneration = generation
             if discovery.isComplete {
                 let checkedAt = now()
@@ -1457,11 +1736,22 @@ final class PaykitPaymentRequestManager {
                 }
             }
         } catch is CancellationError {
+            if generation == eligibilityGeneration, currentStateGeneration == stateGeneration {
+                eligibleTargetsStatus = statusBeforeRefresh
+            }
             return
         } catch {
             guard generation == eligibilityGeneration,
                   currentStateGeneration == stateGeneration
-            else { return }
+            else {
+                await retryIfSuperseded()
+                return
+            }
+            if case PaykitPaymentRequestError.operationInProgress = error {
+                eligibleTargetsStatus = statusBeforeRefresh == .loading ? .failed : statusBeforeRefresh
+                return
+            }
+            eligibleTargetsStatus = .failed
             eligibleTargets = eligibleTargets.filter { target in
                 savedPublicKeys.contains { PubkyPublicKeyFormat.matches($0, target.publicKey) }
             }
@@ -1569,14 +1859,16 @@ final class PaykitPaymentRequestManager {
 
     func clearEligibleTargets() {
         eligibilityGeneration += 1
+        eligibilityRefreshCount += 1
         singleEligibilityWriteGenerations = [:]
         eligibilityCheckDates = [:]
         savedPublicKeys = []
         eligibleTargets = []
+        eligibleTargetsStatus = .loading
     }
 
     func propose(_ draft: PaykitPaymentRequestDraft, to target: PaykitPaymentRequestTarget) async throws -> PaykitPaymentRequest {
-        guard draft.amountSats > 0,
+        guard draft.amount.atomic > 0,
               isAvailable(),
               let activeIdentity,
               eligibleTargets.contains(target)
@@ -1590,7 +1882,9 @@ final class PaykitPaymentRequestManager {
         let actionGeneration = stateGeneration
         let savedPublicKeysSnapshot = savedPublicKeys
         isCreatingRequest = true
+        let review = paymentActivity.beginReview()
         defer {
+            paymentActivity.endReview(review)
             if actionGeneration == stateGeneration {
                 isCreatingRequest = false
             }
@@ -1618,7 +1912,7 @@ final class PaykitPaymentRequestManager {
         _ draft: PaykitSubscriptionDraft,
         to target: PaykitPaymentRequestTarget
     ) async throws -> PaykitSubscription {
-        guard draft.amountSats > 0,
+        guard draft.amount.atomic > 0,
               isAvailable(),
               let activeIdentity,
               eligibleTargets.contains(target)
@@ -1668,13 +1962,17 @@ final class PaykitPaymentRequestManager {
     func refresh(
         mode: PaykitPaymentRequestRefreshMode = .full,
         forceFresh: Bool = false,
-        messagePriority: PaykitSdkOperationLock.Priority = .ordered
+        messagePriority: PaykitSdkOperationLock.Priority = .background,
+        refreshPriority: PaykitSdkOperationLock.Priority? = nil,
+        canRefresh: @escaping @MainActor () -> Bool = { true }
     ) async -> Bool {
         await refresh(
             excludingProtectedRequestId: nil,
             mode: mode,
             forceFresh: forceFresh,
-            messagePriority: forceFresh ? .ordered : messagePriority
+            messagePriority: refreshPriority ?? (forceFresh ? .ordered : messagePriority),
+            combineReceiveObservation: !forceFresh,
+            canRefresh: canRefresh
         )
     }
 
@@ -1701,14 +1999,20 @@ final class PaykitPaymentRequestManager {
         excludingProtectedRequestId: PaykitPaymentRequest.ID?,
         mode: PaykitPaymentRequestRefreshMode = .full,
         forceFresh: Bool = false,
-        messagePriority: PaykitSdkOperationLock.Priority = .ordered
+        messagePriority: PaykitSdkOperationLock.Priority = .ordered,
+        combineReceiveObservation: Bool = false,
+        canRefresh: @escaping @MainActor () -> Bool = { true }
     ) async -> Bool {
+        guard canRefresh() else { return false }
         if let refreshTask {
             let generation = stateGeneration
             let refreshed = await refreshTask.task.value
-            guard generation == stateGeneration, !Task.isCancelled else { return false }
+            guard generation == stateGeneration, !Task.isCancelled, canRefresh() else { return false }
             if forceFresh || mode > refreshTask.mode {
-                return await refresh(excludingProtectedRequestId: excludingProtectedRequestId, mode: mode, messagePriority: messagePriority)
+                return await refresh(
+                    excludingProtectedRequestId: excludingProtectedRequestId, mode: mode,
+                    messagePriority: messagePriority, combineReceiveObservation: combineReceiveObservation, canRefresh: canRefresh
+                )
             }
             return refreshed
         }
@@ -1717,14 +2021,20 @@ final class PaykitPaymentRequestManager {
         let generation = refreshGeneration
         let task = Task { [weak self] in
             guard let self else { return false }
+            defer {
+                if generation == refreshGeneration {
+                    refreshTask = nil
+                }
+            }
+            guard canRefresh() else { return false }
             let refreshed = await performRefresh(
                 generation: generation,
                 excludingProtectedRequestId: excludingProtectedRequestId,
                 mode: mode,
-                messagePriority: messagePriority
+                messagePriority: messagePriority,
+                combineReceiveObservation: combineReceiveObservation
             )
             guard generation == refreshGeneration else { return false }
-            refreshTask = nil
             return refreshed
         }
         refreshTask = (mode, task)
@@ -1738,13 +2048,15 @@ final class PaykitPaymentRequestManager {
             guard !request.isPaymentDeadlineExpired(at: now()) else {
                 throw PaykitPaymentRequestError.requestExpired
             }
-            guard let identity = activeIdentity, isApprovedForPayment(request) else {
+            guard let identity = activeIdentity, isApprovedForPayment(request),
+                  request.billingPeriod == nil || !isProcessingSubscription
+            else {
                 throw PaykitPaymentRequestError.requestUnavailable
             }
             try await service.ensurePaymentAllowed(request)
             guard generation == stateGeneration,
                   PubkyPublicKeyFormat.matches(activeIdentity, identity),
-                  isApprovedForPayment(request)
+                  isApprovedForPayment(request), request.billingPeriod == nil || !isProcessingSubscription
             else { throw PaykitPaymentRequestError.requestUnavailable }
         } catch {
             if error as? PaykitPaymentRequestError == .requestUnavailable || error as? PaykitPaymentRequestError == .requestExpired {
@@ -1754,9 +2066,39 @@ final class PaykitPaymentRequestManager {
         }
     }
 
+    /// Re-reads the locally accepted request ids after another component saved one, such as the allowance executor.
+    /// Returns whether the set changed, so the caller refreshes before presenting.
+    @discardableResult
+    func reloadAcceptedRequestIds() -> Bool {
+        guard let identity = activeIdentity, let ids = try? acceptanceStore.load(identity: identity), ids != acceptedRequestIds else {
+            return false
+        }
+        acceptedRequestIds = ids
+        return true
+    }
+
+    func ensureOnchainRecoveryAllowed(
+        _ attempt: OnchainSendAttempt, proofService: PaykitPaymentProofService
+    ) async throws -> (request: PaykitPaymentRequest, paymentDeadline: PaykitPreciseInstant?) {
+        let generation = stateGeneration
+        guard let identity = activeIdentity,
+              PubkyPublicKeyFormat.matches(identity, attempt.recoveryContext?.paymentIdentity)
+        else { throw PaykitPaymentRequestError.requestUnavailable }
+        // Durable original-payment authorization replaces only the lost process-local approval.
+        let authorization = try await proofService.authorizeOnchainRecovery(attempt)
+        let request = authorization.request
+        try await service.ensurePaymentAllowed(request)
+        guard generation == stateGeneration, PubkyPublicKeyFormat.matches(activeIdentity, identity),
+              !request.isPaymentDeadlineExpired(at: now())
+        else { throw PaykitPaymentRequestError.requestUnavailable }
+        try await proofService.requireRecoveryPayer(identity)
+        try PaykitPaymentRequest.checkPaymentDeadline(authorization.paymentDeadline, at: now())
+        return authorization
+    }
+
     func prepareForPayment(
         _ request: PaykitPaymentRequest,
-        consumePrivatePaymentList: () async throws -> Void = {}
+        consumePrivatePaymentList: (() async throws -> Void)? = nil
     ) async throws {
         guard let identity = activeIdentity else { throw PaykitPaymentRequestError.requestUnavailable }
         let actionGeneration = stateGeneration
@@ -1769,15 +2111,19 @@ final class PaykitPaymentRequestManager {
                 request,
                 resultingState: .accepted,
                 markApprovedForPayment: true,
-                preservePending: !request.requiresAcceptance
+                preservePending: !request.requiresAcceptance,
+                failureRefreshMode: .stored
             ) {
                 guard $0.billingPeriod != nil || $0.requiresAcceptance || acceptedRequestIds.contains($0.id) else {
                     throw PaykitPaymentRequestError.requestUnavailable
                 }
-                try await service.ensurePaymentAllowed($0)
-                try await service.claimForPayment($0)
+                // Acceptance checks the peer and claims ownership atomically; preflight earlier only before consumption or a retry.
+                if consumePrivatePaymentList != nil || !$0.requiresAcceptance {
+                    try await service.ensurePaymentAllowed($0)
+                    try await service.claimForPayment($0)
+                }
                 guard !$0.isExpired(at: now()) else { throw PaykitPaymentRequestError.requestExpired }
-                try await consumePrivatePaymentList()
+                try await consumePrivatePaymentList?()
                 if $0.requiresAcceptance {
                     guard actionGeneration == stateGeneration, PubkyPublicKeyFormat.matches(activeIdentity, identity) else {
                         throw PaykitPaymentRequestError.requestUnavailable
@@ -1834,7 +2180,31 @@ final class PaykitPaymentRequestManager {
         }
     }
 
+    private static let declinedLifecycleStates: [Paykit.PaymentRequestLifecycleState] = [.rejected, .canceled]
+
+    /// Requests the user declined stay marked as presented while the SDK still lists them, so one never pops up again
+    /// if a later read reports it as proposed.
+    private var declinedRequestIds: Set<PaykitPaymentRequest.ID> {
+        Set(historyRequests.filter {
+            $0.direction == .incoming && Self.declinedLifecycleStates.contains($0.lifecycleState)
+        }.map(\.id))
+    }
+
+    func canDismiss(_ request: PaykitPaymentRequest) -> Bool {
+        retainedHardwareRetries[request.id] == nil
+    }
+
     func dismiss(_ request: PaykitPaymentRequest) async throws {
+        guard canDismiss(request) else { throw PaykitPaymentRequestError.operationInProgress }
+        guard let identity = activeIdentity else { throw PaykitPaymentRequestError.requestUnavailable }
+        let generation = stateGeneration
+        let inFlightIds = await inFlightPaymentRequestIds(identity)
+        guard generation == stateGeneration, PubkyPublicKeyFormat.matches(activeIdentity, identity) else {
+            throw PaykitPaymentRequestError.requestUnavailable
+        }
+        guard !inFlightIds.contains(request.id), canDismiss(request) else {
+            throw PaykitPaymentRequestError.operationInProgress
+        }
         if request.billingPeriod != nil {
             guard dismissSubscriptionPayment(request) else {
                 throw PaykitPaymentRequestError.requestUnavailable
@@ -1897,7 +2267,7 @@ final class PaykitPaymentRequestManager {
 
     @discardableResult
     func dismissSubscriptionPayment(_ request: PaykitPaymentRequest) -> Bool {
-        guard request.billingPeriod != nil,
+        guard request.billingPeriod != nil, canDismiss(request),
               pendingRequests.contains(where: { $0.id == request.id })
         else { return false }
 
@@ -1948,7 +2318,7 @@ final class PaykitPaymentRequestManager {
         persistSubscriptionState(identity: activeIdentity)
         await applyCommittedSubscription(acceptedSubscription, at: subscriptionNow())
         invalidateRefresh()
-        await refresh(mode: .stored)
+        await refresh(mode: .stored, forceFresh: true)
         return pendingRequests
             .filter { $0.belongs(to: current) }
             .min { ($0.billingPeriod?.startsAt ?? .distantFuture) < ($1.billingPeriod?.startsAt ?? .distantFuture) }
@@ -1987,12 +2357,12 @@ final class PaykitPaymentRequestManager {
         else { return }
         await applyCommittedSubscription(canceledSubscription, at: subscriptionNow())
         invalidateRefresh()
-        await refresh()
+        await refresh(forceFresh: true)
     }
 
     @discardableResult
     func requestPresentation(_ request: PaykitPaymentRequest) -> Bool {
-        discardExpiredRequests()
+        discardExpiredRequests(openedRequestId: request.id)
         guard pendingRequests.contains(where: { $0.id == request.id }),
               !processingRequestIds.contains(request.id),
               requestedPresentationId == nil
@@ -2005,6 +2375,15 @@ final class PaykitPaymentRequestManager {
         clearNotificationTarget(matching: request)
         schedulePresentationRetry()
         return true
+    }
+
+    /// Ends a requested presentation the allowance flow owns, so it does not hold every other Paykit sheet back.
+    func releaseRequestedPresentation(_ request: PaykitPaymentRequest) {
+        guard requestedPresentationId == request.id else { return }
+        requestedPresentationId = nil
+        presentationRetryAttempts.removeValue(forKey: request.id)
+        presentationRetryDeadlines.removeValue(forKey: request.id)
+        presentationGeneration += 1
     }
 
     func dismissPreparingRequest(_ request: PaykitPaymentRequest) {
@@ -2029,6 +2408,7 @@ final class PaykitPaymentRequestManager {
         presentationGeneration += 1
         invalidateRefresh()
         eligibilityGeneration += 1
+        eligibilityRefreshCount += 1
         singleEligibilityWriteGenerations = [:]
         eligibilityCheckDates = [:]
         expirationTask?.cancel()
@@ -2036,10 +2416,12 @@ final class PaykitPaymentRequestManager {
         presentationRetryTask?.cancel()
         presentationRetryTask = nil
         pendingRequests = []
+        retainedHardwareRetries = [:]
         historyRequests = []
         subscriptions = []
         receivedPaymentContacts = PaykitReceivedPaymentContacts()
         eligibleTargets = []
+        eligibleTargetsStatus = .loading
         processingRequestIds = []
         approvedPaymentRequestIds = []
         acceptedRequestIds = []
@@ -2052,6 +2434,8 @@ final class PaykitPaymentRequestManager {
         presentationRetryDeadlines = [:]
         automaticPresentationDiagnosticReasons = [:]
         expiredRequestedPresentations = []
+        reportedSilentExpirationIds = []
+        silentlyExpiredRequests = []
         unavailableRequestedPresentations = []
         requestedPresentationId = nil
         requestedSubscriptionProposalId = nil
@@ -2082,7 +2466,8 @@ final class PaykitPaymentRequestManager {
         }
 
         return pendingRequests.filter {
-            !presentedRequestIds.contains($0.id) &&
+            retainedHardwareRetries[$0.id] == nil &&
+                !presentedRequestIds.contains($0.id) &&
                 !dismissedPreparingRequestIds.contains($0.id) &&
                 !processingRequestIds.contains($0.id) &&
                 (presentationRetryDeadlines[$0.id].map { $0 <= date } ?? true)
@@ -2295,8 +2680,8 @@ final class PaykitPaymentRequestManager {
         return true
     }
 
-    func handleUnavailablePaymentRoute(_ request: PaykitPaymentRequest, insufficientBalance: Bool) {
-        if insufficientBalance {
+    func handleUnavailablePaymentRoute(_ request: PaykitPaymentRequest, paymentRejected: Bool) {
+        if paymentRejected {
             _ = markPresentedIfPending(request)
         } else {
             deferPresentation(request)
@@ -2307,14 +2692,20 @@ final class PaykitPaymentRequestManager {
         generation: Int,
         excludingProtectedRequestId: PaykitPaymentRequest.ID?,
         mode: PaykitPaymentRequestRefreshMode,
-        messagePriority: PaykitSdkOperationLock.Priority
+        messagePriority: PaykitSdkOperationLock.Priority,
+        combineReceiveObservation: Bool
     ) async -> Bool {
         do {
-            let snapshot = try await service.synchronize(mode: mode, priority: .background, messagePriority: messagePriority)
-            guard generation == refreshGeneration, let activeIdentity else { return false }
+            guard let activeIdentity else { return false }
+            let snapshot = try await service.synchronize(
+                mode: mode, priority: messagePriority, messagePriority: messagePriority, expectedIdentity: activeIdentity,
+                combineReceiveObservation: combineReceiveObservation
+            )
+            guard generation == refreshGeneration, PubkyPublicKeyFormat.matches(self.activeIdentity, activeIdentity) else { return false }
             async let completedProofKinds = completedPaymentProofKinds(activeIdentity)
             async let inFlightRequestIds = inFlightPaymentRequestIds(activeIdentity)
             let (locallyCompletedProofKinds, locallyInFlightRequestIds) = await (completedProofKinds, inFlightRequestIds)
+            let retainedRetries = await retainedHardwarePaymentsForRetry(activeIdentity)
             let locallyCompletedRequestIds = Set(locallyCompletedProofKinds.keys)
             guard generation == refreshGeneration,
                   PubkyPublicKeyFormat.matches(self.activeIdentity, activeIdentity)
@@ -2323,9 +2714,18 @@ final class PaykitPaymentRequestManager {
             let refreshDate = now()
             let subscriptionDate = subscriptionNow()
             let handledRequestedExpirationId = recordRequestedPresentationExpiration(at: refreshDate)
+            // The snapshot already dropped expired proposals; skip ones it still keeps, or the timer reports them again.
+            recordSilentExpirations(
+                at: refreshDate,
+                excluding: [handledRequestedExpirationId, excludingProtectedRequestId].compactMap { $0 }
+                    + snapshot.incoming.map(\.id)
+            )
             let previousPending = pendingRequests
             receivedPaymentContacts = snapshot.receivedPaymentContacts
-            subscriptions = snapshot.subscriptions.map { $0.withExpiredLifecycle(at: subscriptionDate) }
+            let satisfiedUsdtProofs = (try? PaykitUsdtPaymentService.shared.satisfiedProofs(identity: activeIdentity)) ?? [:]
+            subscriptions = snapshot.subscriptions.map {
+                $0.withVerifiedUsdtPayments(satisfiedUsdtProofs).withExpiredLifecycle(at: subscriptionDate)
+            }
             let visibleProposalIds = Set(subscriptions.filter {
                 $0.isPayer && $0.isProposalVisible(at: subscriptionDate)
             }.map(\.id))
@@ -2347,29 +2747,48 @@ final class PaykitPaymentRequestManager {
                 }
                 return (subscription, requests)
             }
+            let retainedRetryRequests = snapshot.incoming + snapshot.history + recurringRequestsBySubscription
+                .filter { $0.0.lifecycleState == .activeRecurring }
+                .flatMap { $0.1.filter { $0.lifecycleState == .activeRecurring } }
+            retainedHardwareRetries = retainedRetries.filter { id, proof in
+                guard id == proof.requestId, !locallyCompletedRequestIds.contains(id),
+                      PubkyPublicKeyFormat.matches(proof.identity, activeIdentity),
+                      proof.retainedHardwareRetry != nil,
+                      let request = retainedRetryRequests.first(where: { $0.id == id }),
+                      request.direction == .incoming,
+                      [.accepted, .recoveryRequired, .activeRecurring].contains(request.lifecycleState),
+                      request.matchesOnchainPayment(proof),
+                      request.billingPeriod == proof.billingPeriod,
+                      request.acceptedPaymentEndpointIdentifiers.contains(proof.paymentEndpointIdentifier)
+                else { return false }
+                return true
+            }
             let activeRecurringRequestIds = Set(recurringRequestsBySubscription
                 .filter { $0.0.lifecycleState == .activeRecurring }
                 .flatMap { $0.1.map(\.id) })
             dismissedSubscriptionPaymentIds.formIntersection(activeRecurringRequestIds)
             persistSubscriptionState()
             let recurringPending = recurringRequestsBySubscription
-                .filter { $0.0.lifecycleState == .activeRecurring && !$0.0.hasPaymentDeadline }
+                .filter { $0.0.lifecycleState == .activeRecurring }
                 .flatMap { _, requests in
                     requests.filter {
                         $0.lifecycleState != .proofSubmitted &&
+                            !$0.isExpired(at: refreshDate) &&
                             !locallyCompletedRequestIds.contains($0.id) &&
-                            !locallyInFlightRequestIds.contains($0.id) &&
+                            (!locallyInFlightRequestIds.contains($0.id) || retainedHardwareRetries[$0.id] != nil) &&
                             !dismissedSubscriptionPaymentIds.contains($0.id)
                     }
                 }
                 .sorted { ($0.billingPeriod?.startsAt ?? .distantFuture) < ($1.billingPeriod?.startsAt ?? .distantFuture) }
-            let recurringHistory = recurringRequestsBySubscription.flatMap { _, requests in
+            let recurringHistory = recurringRequestsBySubscription.flatMap { subscription, requests in
                 requests.compactMap { request in
                     if request.lifecycleState == .proofSubmitted {
                         return request
                     }
-                    guard let proofKind = locallyCompletedProofKinds[request.id] else { return nil }
-                    return request.updatingLifecycleState(.proofSubmitted, paymentProofKind: proofKind)
+                    if let proofKind = locallyCompletedProofKinds[request.id] {
+                        return request.updatingLifecycleState(.proofSubmitted, paymentProofKind: proofKind)
+                    }
+                    return subscription.lifecycleState == .activeRecurring && request.isExpired(at: refreshDate) ? request : nil
                 }
             }
             let protectedRequests = pendingRequests.filter {
@@ -2378,7 +2797,7 @@ final class PaykitPaymentRequestManager {
             let oneTimePending = snapshot.incoming.filter {
                 ($0.requiresAcceptance || acceptedRequestIds.contains($0.id)) &&
                     !locallyCompletedRequestIds.contains($0.id) &&
-                    !locallyInFlightRequestIds.contains($0.id) &&
+                    (!locallyInFlightRequestIds.contains($0.id) || retainedHardwareRetries[$0.id] != nil) &&
                     !approvedPaymentRequestIds.contains($0.id)
             }
             let oneTimeHistory = snapshot.history.map { request in
@@ -2413,7 +2832,7 @@ final class PaykitPaymentRequestManager {
                 clockOffset: subscriptionClockOffset
             )
             let currentRequestIds = Set(pendingRequests.map(\.id))
-            presentedRequestIds.formIntersection(currentRequestIds)
+            presentedRequestIds.formIntersection(currentRequestIds.union(declinedRequestIds))
             presentationRetryAttempts = presentationRetryAttempts.filter { currentRequestIds.contains($0.key) }
             presentationRetryDeadlines = presentationRetryDeadlines.filter { currentRequestIds.contains($0.key) }
             automaticPresentationDiagnosticReasons = automaticPresentationDiagnosticReasons.filter { currentRequestIds.contains($0.key) }
@@ -2427,13 +2846,17 @@ final class PaykitPaymentRequestManager {
         } catch {
             guard generation == refreshGeneration else { return false }
             discardExpiredRequests()
-            logWarning("Failed to refresh incoming Paykit payment requests: \(error)")
+            if error as? PaykitPaymentRequestError != .operationInProgress {
+                logWarning("Failed to refresh incoming Paykit payment requests: \(error)")
+            }
             return false
         }
     }
 
     private func applyCommittedSubscription(_ subscription: PaykitSubscription, at date: Date) async {
         guard let activeIdentity else { return }
+        let satisfiedUsdtProofs = (try? PaykitUsdtPaymentService.shared.satisfiedProofs(identity: activeIdentity)) ?? [:]
+        let subscription = subscription.withVerifiedUsdtPayments(satisfiedUsdtProofs)
         subscriptions.removeAll { $0.id == subscription.id }
         subscriptions.append(subscription)
 
@@ -2454,13 +2877,19 @@ final class PaykitPaymentRequestManager {
         let recurringRequests = subscriptionAcceptedAt[subscription.id].map {
             subscription.requests(through: date, acceptedAt: $0)
         } ?? []
+        let paymentDate = now()
         pendingRequests.removeAll { $0.belongs(to: subscription) }
-        if subscription.lifecycleState == .activeRecurring, !subscription.hasPaymentDeadline {
-            pendingRequests.append(contentsOf: recurringRequests.filter { $0.lifecycleState != .proofSubmitted })
+        if subscription.lifecycleState == .activeRecurring {
+            pendingRequests.append(contentsOf: recurringRequests.filter {
+                $0.lifecycleState != .proofSubmitted && !$0.isExpired(at: paymentDate)
+            })
             pendingRequests.sort { ($0.createdAt ?? .distantFuture) < ($1.createdAt ?? .distantFuture) }
         }
         historyRequests.removeAll { $0.belongs(to: subscription) }
-        historyRequests.append(contentsOf: recurringRequests.filter { $0.lifecycleState == .proofSubmitted })
+        historyRequests.append(contentsOf: recurringRequests.filter {
+            $0.lifecycleState == .proofSubmitted ||
+                (subscription.lifecycleState == .activeRecurring && $0.isExpired(at: paymentDate))
+        })
         historyRequests.sort { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
         await subscriptionNotificationScheduler.synchronize(
             subscriptions,
@@ -2479,10 +2908,11 @@ final class PaykitPaymentRequestManager {
         resultingState: Paykit.PaymentRequestLifecycleState,
         markApprovedForPayment: Bool = false,
         preservePending: Bool = false,
+        failureRefreshMode: PaykitPaymentRequestRefreshMode = .full,
         operation: (PaykitPaymentRequest) async throws -> Void
     ) async throws {
         guard !request.isExpired(at: now()) else {
-            discardExpiredRequests()
+            discardExpiredRequests(openedRequestId: request.id)
             throw PaykitPaymentRequestError.requestExpired
         }
         guard pendingRequests.contains(where: { $0.id == request.id }) else {
@@ -2513,7 +2943,11 @@ final class PaykitPaymentRequestManager {
             historyRequests.removeAll { $0.id == request.id }
             historyRequests.insert(updatedRequest, at: 0)
             pendingRequests.removeAll { $0.id == request.id }
-            presentedRequestIds.remove(request.id)
+            if Self.declinedLifecycleStates.contains(resultingState) {
+                presentedRequestIds.insert(request.id)
+            } else {
+                presentedRequestIds.remove(request.id)
+            }
             presentationRetryAttempts.removeValue(forKey: request.id)
             presentationRetryDeadlines.removeValue(forKey: request.id)
             automaticPresentationDiagnosticReasons.removeValue(forKey: request.id)
@@ -2529,7 +2963,7 @@ final class PaykitPaymentRequestManager {
         } catch {
             guard actionGeneration == stateGeneration else { throw error }
             invalidateRefresh()
-            await refresh(excludingProtectedRequestId: request.id)
+            await refresh(excludingProtectedRequestId: request.id, mode: failureRefreshMode, forceFresh: true)
             throw error
         }
     }
@@ -2562,11 +2996,18 @@ final class PaykitPaymentRequestManager {
 
     private func discardExpiredRequests(
         at: Date? = nil,
-        handledRequestedExpirationId: PaykitPaymentRequest.ID? = nil
+        handledRequestedExpirationId: PaykitPaymentRequest.ID? = nil,
+        openedRequestId: PaykitPaymentRequest.ID? = nil
     ) {
         let date = at ?? now()
         let subscriptionDate = subscriptionNow()
         recordRequestedPresentationExpiration(at: date, excluding: handledRequestedExpirationId)
+        recordSilentExpirations(at: date, excluding: [handledRequestedExpirationId, openedRequestId].compactMap { $0 })
+        let historyIds = Set(historyRequests.map(\.id))
+        historyRequests.append(contentsOf: pendingRequests.filter {
+            $0.billingPeriod != nil && $0.isExpired(at: date) && !historyIds.contains($0.id)
+        })
+        historyRequests.sort { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
         pendingRequests.removeAll { $0.isExpired(at: date) }
         subscriptions = subscriptions.map { $0.withExpiredLifecycle(at: subscriptionDate) }
         presentedSubscriptionProposalIds.formIntersection(
@@ -2579,7 +3020,7 @@ final class PaykitPaymentRequestManager {
             requestedSubscriptionProposalId = nil
         }
         let requestIds = Set(pendingRequests.map(\.id))
-        presentedRequestIds.formIntersection(requestIds)
+        presentedRequestIds.formIntersection(requestIds.union(declinedRequestIds))
         presentationRetryAttempts = presentationRetryAttempts.filter { requestIds.contains($0.key) }
         presentationRetryDeadlines = presentationRetryDeadlines.filter { requestIds.contains($0.key) }
         automaticPresentationDiagnosticReasons = automaticPresentationDiagnosticReasons.filter { requestIds.contains($0.key) }
@@ -2590,6 +3031,19 @@ final class PaykitPaymentRequestManager {
         persistPresentedRequestIds()
         scheduleExpiration()
         schedulePresentationRetry()
+    }
+
+    private func recordSilentExpirations(at date: Date, excluding handledIds: [PaykitPaymentRequest.ID]) {
+        let expired = pendingRequests.filter {
+            $0.id != requestedPresentationId && !handledIds.contains($0.id) && !reportedSilentExpirationIds.contains($0.id)
+                && !processingRequestIds.contains($0.id)
+                && $0.direction == .incoming && $0.billingPeriod == nil && $0.lifecycleState == .proposed
+                && $0.isExpired(at: date)
+        }
+        guard !expired.isEmpty else { return }
+        reportedSilentExpirationIds.formUnion(expired.map(\.id))
+        silentlyExpiredRequests = expired
+        silentExpirationTrigger += 1
     }
 
     @discardableResult
@@ -2605,6 +3059,7 @@ final class PaykitPaymentRequestManager {
         else { return nil }
 
         expiredRequestedPresentations.append(expiredRequest)
+        reportedSilentExpirationIds.insert(expiredRequest.id)
         requestedPresentationExpirationTrigger += 1
         return requestedPresentationId
     }
@@ -2636,6 +3091,10 @@ final class PaykitPaymentRequestManager {
         let requestDelays = pendingRequests.filter { $0.lifecycleState == .proposed }.compactMap(\.expiresAt).map {
             $0.timeIntervalSince(date)
         }
+        // Payment deadlines are inclusive; reconcile just after the boundary.
+        let paymentDeadlineDelays = pendingRequests.compactMap(\.paymentDeadline).map {
+            $0.date.addingTimeInterval(0.001).timeIntervalSince(date)
+        }
         let subscriptionDelays = subscriptions.filter {
             $0.isProposal || $0.lifecycleState == .activeRecurring
         }.flatMap {
@@ -2643,7 +3102,7 @@ final class PaykitPaymentRequestManager {
         }.filter { $0 > subscriptionDate }.map {
             $0.timeIntervalSince(subscriptionDate)
         }
-        guard let nextDelay = (requestDelays + subscriptionDelays).min() else { return }
+        guard let nextDelay = (requestDelays + paymentDeadlineDelays + subscriptionDelays).min() else { return }
         let delay = max(0, nextDelay)
         expirationTask = Task { [weak self] in
             do {

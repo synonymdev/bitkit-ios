@@ -16,6 +16,14 @@ enum ToastMotion {
 class ToastWindowManager: ObservableObject {
     static let shared = ToastWindowManager()
 
+    nonisolated static let disableAllToastsKey = "disableAllToasts"
+
+    /// Dev-only switch: toasts are hidden only while dev mode and the toggle are both on.
+    nonisolated static func areToastsDisabled(defaults: UserDefaults = .standard) -> Bool {
+        let devMode = defaults.object(forKey: "showDevSettings") as? Bool ?? Env.isDebug
+        return devMode && defaults.bool(forKey: disableAllToastsKey)
+    }
+
     private var toastWindow: PassThroughWindow?
     private var toastHostingController: UIHostingController<ToastWindowView>?
 
@@ -34,6 +42,7 @@ class ToastWindowManager: ObservableObject {
     }
 
     @Published var currentToast: Toast?
+    private var queuedToast: Toast?
     private var autoHideTask: Task<Void, Never>?
     private var autoHideStartTime: Date?
     private var autoHideDuration: Double = 0
@@ -54,6 +63,12 @@ class ToastWindowManager: ObservableObject {
             Logger.error("ToastWindowManager: Cannot show toast - window not available")
             return
         }
+
+        if let currentToast, !currentToast.interruptible {
+            queuedToast = toast
+            return
+        }
+        queuedToast = nil
 
         // Dismiss any existing toast first
         cancelAutoHide()
@@ -84,6 +99,7 @@ class ToastWindowManager: ObservableObject {
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(ToastMotion.exitSettleTime * 1_000_000_000))
             self?.toastWindow?.toastFrame = .zero
+            self?.showQueuedToast()
         }
     }
 
@@ -105,6 +121,12 @@ class ToastWindowManager: ObservableObject {
         // Use remaining time if available, otherwise use full duration
         let delay = autoHideDuration > 0 ? autoHideDuration : toast.visibilityTime
         scheduleAutoHide(after: delay)
+    }
+
+    private func showQueuedToast() {
+        guard currentToast == nil, let toast = queuedToast else { return }
+        queuedToast = nil
+        showToast(toast)
     }
 
     private func scheduleAutoHide(after delay: Double) {
@@ -134,6 +156,7 @@ class ToastWindowManager: ObservableObject {
 
             autoHideStartTime = nil
             autoHideDuration = 0
+            showQueuedToast()
         }
     }
 

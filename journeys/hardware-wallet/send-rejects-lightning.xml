@@ -1,0 +1,18 @@
+<journey name="hardware send rejects a lightning invoice">
+  <description>
+    Use an onboarded regtest wallet with a paired Trezor Bridge emulator and a fresh regtest
+    Lightning-only BOLT11 invoice for 1,000 sats. The ordinary Spending wallet must be able to
+    pay that amount. Disable Quick Pay. Use xcrun simctl pbcopy to set the simulator clipboard.
+    Stop at review without paying.
+  </description>
+  <actions>
+    <action>Copy the Lightning invoice to the simulator clipboard</action>
+    <action>Open the Trezor tile (id "ActivityHardware"), tap Send, then tap Paste Invoice (id "RecipientInvoice")</action>
+    <action>Verify the Bitcoin address required warning (id "HardwareOnchainOnlyToast") says the hardware wallet can only send to a Bitcoin address, and Paste Invoice is still visible</action>
+    <action>Copy "not a payment request" to the simulator clipboard, then tap Paste Invoice again</action>
+    <action>Verify the Cannot read QR code warning appears and Paste Invoice remains visible</action>
+    <action>Close Send, return to Home, and copy the same Lightning invoice again</action>
+    <action>Open the ordinary Send sheet and tap Paste Invoice (id "RecipientInvoice")</action>
+    <action>Verify the Confirm screen (id "SendConfirm") opens and shows 1,000 sats; close it without sending</action>
+  </actions>
+</journey>

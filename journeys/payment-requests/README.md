@@ -9,9 +9,20 @@ The resolution-failure journey is ported alongside Android's matching `requested
 ## Issuer interoperability
 
 `fixed-price-bitcoin.xml` verifies a USD-denominated request settled in BTC and an explicit
-same-asset rail price. The confirmation amount uses the issuer's fixed rate; the displayed fiat
-estimate uses Bitkit's own market rate. The flow stops before broadcasting. Differing rail prices,
-fractional-satoshi Lightning payments, and dynamic quotes remain unsupported.
+same-asset rail price. After preparation, confirmation shows the fixed, uneditable payment
+amount with Savings selected. The amount uses the issuer's fixed rate; the displayed fiat
+estimate uses Bitkit's own market rate. The flow stops before broadcasting.
+Fractional-satoshi Lightning payments and dynamic quotes remain unsupported.
+
+`fixed-quoted-confirmation.xml` also covers funding choices and rail-specific quotes. On iOS,
+requests offering both LNURL Spending and Savings retain the Amount funding-source selector;
+LNURL confirmation has no wallet selector. Android provides that choice in its common
+confirmation view. LNURL-only requests with a quote meeting the endpoint minimum go directly to confirmation on both platforms.
+On iOS, initially below-minimum Savings or LNURL quotes stay on Amount with Continue disabled,
+and Back after failed automatic coin preparation closes that fallback review. A controlled manual
+UTXO-loading failure exercises the same Back behavior in `SendConfirmationLifecycleTests`; the
+standard journey environment has no selector for that fault, so the automatic failure journey is
+not evidence for the manual fault case.
 
 ### Setup
 
@@ -128,7 +139,35 @@ correctly prevents it from entering the presentation queue.
 
 ## Request summary
 
+`review-refresh.xml` checks that an unpaid Bitcoin review resumes after app unlock without
+dismissing and reopening the sheet. iOS recreates the send view on app lock; Android keeps
+its content beneath the lock overlay. The iOS journey therefore explicitly checks the
+restored fee, ready swipe control and Show Details before authorizing. Its additional iOS
+app-lock steps start from amount and method selection for a fixed USD request, select Bitcoin,
+and lock both confirmation and payment PIN entry. Unlock must return to unpaid Bitcoin
+confirmation with the reviewed conversion amount and require fresh payment authorization.
+These steps need a conversion-capable linked issuer with current local endpoints; mark them
+blocked when unavailable. They do not make a USDT payment.
+
 `request-summary.xml` is ported alongside Android's matching journey.
+The USDT history step in `request-summary.xml` requires both instances opted in, a payer funded with
+local test USDT, and two completed requests (one USD-denominated and one BTC-denominated), each paid
+in USDT with a verified receipt. Establish these using the local USDT fixture before the journey and
+record the USD request amount and each payer activity detail's rounded Payment value. The USD
+receipt matches the request amount. The BTC request's receipt retains up to six decimals and rounds
+to that Payment value (shown as less than 0.01 below one cent), not the fee-inclusive activity total.
+The two payments need not have equal amounts. The iOS layout
+check uses a supported 375-point-wide device with enlarged Dynamic Type, while Android uses 320 dp.
+`contact-request-or-pay.xml` also needs a third linked contact that publishes no payment endpoints,
+so the failure and retry steps are reproducible.
+
+`request-note-too-long.xml` checks that a request whose note does not fit one Paykit message is
+refused with "Shorten the note and try again." before anything is sent, and sends after the note is
+shortened. It uses the same two-instance setup.
+
+`paid-request-receipt.xml` uses the same two-instance setup as `request-summary.xml`. Its failure step installs a bitkit-docker
+`homeserver-proxy` rule that answers the requester's `PUT` requests with 503 while the payer pays, then releases it
+before Retry (bitkit-docker README, "Homeserver proxy").
 
 `success-dismissal.xml` matches Android's journey: after paying a Lightning request, closing success
 must leave no error toast or duplicate payment; closing a later unpaid request must not send it.
@@ -161,6 +200,8 @@ the consumed details and started proof until the payment is reconciled.
 
 `contact-request-or-pay.xml` is ported alongside Android's matching journey.
 
+`contact-request-or-pay-compact.xml` uses the same setup on an iPhone SE (3rd generation) simulator at the default and accessibility-extra-extra-extra-large Dynamic Type sizes (`xcrun simctl ui booted content_size`); it restores `large` at the end. Android runs it on a 320 x 640 dp display at font scale 2.0.
+
 ### Setup
 
 Use the same two-instance setup as the request summary, and start from the payer's Contact Detail
@@ -186,9 +227,10 @@ the SDK and can push the Pay step well past the budget.
 - Confirmation details: `SendConfirmToggleDetails`.
 - Saved-contact recipient: `ReviewContactRecipient`.
 - Contact Detail pay action: `ContactPay`.
-- Request or Pay sheet: `RequestOrPaySheet` (its Pay and Request buttons carry no identifier; find them by label).
+- Request or Pay sheet: `RequestOrPaySheet`, with its Pay button `RequestOrPayPay` and Request button `RequestOrPayRequest`.
 - Payment Request amount screen: `PaymentRequestAmount`.
 - Terminal feedback: `PaymentRequestUnavailableToast`.
+- Minimum-amount feedback: `PaymentRequestAmountTooLowToast`.
 - Expiration feedback: `PaymentRequestExpiredToast`.
 - Private-link recovery feedback: `PaymentRequestWaitingForDetailsToast`.
 - Send failure: `SendFailure` and retry action `Retry`.
@@ -252,3 +294,22 @@ are opened from Overview. The journeys therefore record each fixture's payment r
 its full row identifier, and include the required back and tab transitions. The accepted
 subscription must have no end date so cancellation is available. The proposal review
 must explain that its payment details are unsupported and offer no Subscribe control.
+
+## Minimum on-chain request amount
+
+`minimum-onchain-amount.xml` checks requests below the on-chain minimum, including
+manual retry and a subsequent request at the 547-sat minimum. It uses the same fixture
+setup and actions on iOS and Android, and stops before sending funds.
+
+## Automatic refresh during review
+
+`automatic-presentation.xml` starts after a foreground resume and checks that each received request
+appears once. `review-refresh.xml` sends a second request while the first confirmation is open,
+then checks that the original review remains usable and the second request arrives after cancellation.
+Allow ordinary foreground polling and synchronization to finish; these steps set no arrival deadline
+and do not require an immediate refresh when review closes.
+
+The exact overlap of a saved-contact callback, message receipt, and a queued SDK operation requires
+controlled callback timing outside the journey capabilities. Repository tests cover that ordering,
+automatic forced-refresh deferral, and later polling. These journeys check the visible request and
+payment safeguards without claiming that a specific callback race occurred.

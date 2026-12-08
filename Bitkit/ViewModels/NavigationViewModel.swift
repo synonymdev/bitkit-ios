@@ -10,6 +10,10 @@ enum Route: Hashable {
     case savingsWallet
     case spendingWallet
     case hardwareWallet(walletId: String)
+    case usdtWallet
+    case usdtPayment(recipient: String, amount: String)
+    case usdtActivity(transferId: String)
+    case usdtDepositHistory
     case activityList
     case activityDetail(Activity)
     case activityExplorer(Activity)
@@ -44,10 +48,8 @@ enum Route: Hashable {
     case spendingHwSign(walletId: String)
     case spendingHwSigned
     case spendingConfirm
-    case spendingAdvanced(walletId: String? = nil)
     case transferLearnMore
     case settingUp
-    case fundingAdvanced
     case fundManual(nodeUri: String?)
     case fundManualAmount(lnPeer: LnPeer)
     case fundManualConfirm(lnPeer: LnPeer, amountSats: UInt64)
@@ -101,6 +103,14 @@ enum Route: Hashable {
     case addressTypePreference
     case connections
     case connectionDetail(channelId: String)
+    case sparkConnectionDetail
+    case sparkExitIntro
+    case sparkExitQuote
+    case sparkExitFunding
+    case sparkExitPay
+    case sparkExitConfirm
+    case sparkExitProgress
+    case sparkExitFeeBump
     case closeConnection(channel: ChannelDetails)
     case node
     case electrumSettings
@@ -116,8 +126,6 @@ enum Route: Hashable {
     case probingTool
     case legacyRnRecovery
     case orders
-    case swaps
-    case swapDetail(id: String)
     case logs
     case trezor
 }
@@ -145,6 +153,13 @@ extension Route {
             return false
         }
     }
+
+    var isUsdtWalletRoute: Bool {
+        switch self {
+        case .usdtWallet, .usdtPayment, .usdtDepositHistory: true
+        default: false
+        }
+    }
 }
 
 func shouldDiscardPendingImport(currentRoute: Route?, destination: Route?) -> Bool {
@@ -160,11 +175,7 @@ func fallbackRouteForMissingPendingImport(hasPendingImport: Bool) -> Route? {
 }
 
 func resolvePubkyRoute(input: String, ownPublicKey: String?, contacts: [PubkyContact]) -> Route? {
-    guard PaykitFeatureFlags.isUIEnabled else {
-        return nil
-    }
-
-    guard let normalizedKey = PubkyPublicKeyFormat.normalized(input) else {
+    guard PaykitFeatureFlags.isUIEnabled, let normalizedKey = PubkyPublicKeyFormat.normalized(input) else {
         return nil
     }
 
@@ -183,9 +194,30 @@ func resolvePastedPubkyRoute(input: String, ownPublicKey: String?, contacts: [Pu
     resolvePubkyRoute(input: input, ownPublicKey: ownPublicKey, contacts: contacts)
 }
 
+func resolveUsdtPaymentRoute(input: String, isEnabled: Bool = Env.isUsdtEnabled) throws -> Route? {
+    let input = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    let isPaymentURI = input.lowercased().hasPrefix("ethereum:")
+    guard isPaymentURI || input.lowercased().hasPrefix("0x") else { return nil }
+    guard isEnabled else { throw ScanHandlingError.unsupportedRequest }
+    if !isPaymentURI {
+        return try .usdtPayment(recipient: usdtValidateRecipient(value: input, destination: .arbitrum), amount: "")
+    }
+    let request = try usdtParsePaymentRequest(value: input)
+    return .usdtPayment(recipient: request.recipient, amount: request.amount.map { usdtFormatAmount(amount: $0) } ?? "")
+}
+
 @MainActor
 class NavigationViewModel: ObservableObject {
-    @Published var path: [Route] = []
+    @Published var path: [Route] = [] {
+        didSet {
+            if path != oldValue {
+                pathGeneration += 1
+            }
+        }
+    }
+
+    /// Changes with every change to `path`, so leaving a screen and coming back is not the same visit.
+    private(set) var pathGeneration = 0
 
     var currentRoute: Route? {
         path.last
@@ -199,25 +231,86 @@ class NavigationViewModel: ObservableObject {
         path.append(route)
     }
 
+    /// Pushes `route` only while the stack is still `expectedPath`, so a screen that awaited something before
+    /// navigating doesn't reopen a flow the user left with Back meanwhile.
+    func navigate(_ route: Route, from expectedPath: [Route]) {
+        guard path == expectedPath else { return }
+        path.append(route)
+    }
+
     func navigateBack() {
         guard !path.isEmpty else { return }
         path.removeLast()
     }
 
+    func returnToConnectionsAfterClosing(channelId: String, from expectedPath: [Route]) {
+        guard path == expectedPath, path.count >= 2,
+              case let .connectionDetail(detailChannelId) = path[path.count - 2], detailChannelId == channelId,
+              case let .closeConnection(channel) = path[path.count - 1], channel.channelIdString == channelId
+        else { return }
+
+        var remainingPath = Array(path.dropLast(2))
+        if remainingPath.last != .connections {
+            remainingPath.append(.connections)
+        }
+        path = remainingPath
+    }
+
+    /// Lands on the Contacts overview, wherever the removed contact's screens were opened from. Routes opened on top of
+    /// them, such as adding the contact again, stay.
     func returnToContactsAfterRemoving(publicKey: String) {
-        let remainingPath = path.filter { route in
+        let showsRemovedContact: (Route) -> Bool = { route in
             switch route {
             case let .contactDetail(shownKey), let .editContact(shownKey), let .contactSaved(shownKey):
-                return !PubkyPublicKeyFormat.matches(shownKey, publicKey)
+                return PubkyPublicKeyFormat.matches(shownKey, publicKey)
             default:
-                return true
+                return false
             }
         }
-        guard remainingPath != path else { return }
-        path = remainingPath.isEmpty ? [.contacts] : remainingPath
+        guard let first = path.firstIndex(where: showsRemovedContact),
+              let last = path.lastIndex(where: showsRemovedContact)
+        else { return }
+        let contactsOverview = path[..<first].lastIndex(of: .contacts).map { Array(path[...$0]) } ?? [.contacts]
+        path = contactsOverview + path[(last + 1)...]
     }
 
     func reset() {
         path.removeAll()
+    }
+
+    /// Opens a started force transfer's progress right above the Spark connection screen it started from, so leaving
+    /// progress returns there.
+    func openSparkExitProgress() {
+        if let index = path.lastIndex(of: .sparkConnectionDetail) {
+            path = Array(path[...index])
+        }
+        path.append(.sparkExitProgress)
+    }
+
+    /// Opens Transfer to Savings for the wallet's balances now; see `navigateToTransferSavings(isSparkOnly:transfer:)`.
+    func navigateToTransferSavings(wallet: WalletViewModel, transfer: TransferViewModel) {
+        let spark = SparkManager.shared
+        let isSparkOnly = Self.isSparkOnly(
+            nodeLifecycleState: wallet.nodeLifecycleState,
+            channels: wallet.channels,
+            sparkSpendingSats: spark.isExiting ? 0 : spark.balanceSats
+        )
+        navigateToTransferSavings(isSparkOnly: isSparkOnly, transfer: transfer)
+    }
+
+    /// Opens Transfer to Savings, past Network Fee & Availability when only Spark's balance moves: it lands at once.
+    func navigateToTransferSavings(isSparkOnly: Bool, transfer: TransferViewModel) {
+        guard isSparkOnly else {
+            navigate(.savingsAvailability)
+            return
+        }
+        transfer.beginSavingsTransfer()
+        navigate(.savingsConfirm)
+    }
+
+    /// Spark holds the whole spending balance: the node runs, its channels are loaded, and none is open.
+    nonisolated static func isSparkOnly(nodeLifecycleState: NodeLifecycleState, channels: [ChannelDetails]?, sparkSpendingSats: UInt64) -> Bool {
+        guard nodeLifecycleState == .running, let channels else { return false }
+        return !channels.contains(where: \.isChannelReady) && sparkSpendingSats > 0
     }
 }

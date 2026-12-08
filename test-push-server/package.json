@@ -22,7 +22,7 @@
     "node": ">=20"
   },
   "dependencies": {
-    "@parse/node-apn": "^8.1.0",
-    "dotenv": "^17.4.2"
+    "@parse/node-apn": "^8.2.0",
+    "dotenv": "^18.0.10"
   }
 }

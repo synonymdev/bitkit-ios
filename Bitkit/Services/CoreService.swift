@@ -34,8 +34,15 @@ struct AccountAddresses {
 
 // MARK: - Activity Service
 
+enum ReceiveTagMutation {
+    case add([String])
+    case remove([String])
+    case reset
+}
+
 class ActivityService {
     private let coreService: CoreService
+    private let bumpFeeByRbf: (String, UInt32) async throws -> String
     private static let detachedContactsKey = "activityDetachedContacts"
 
     func isContactDetached(activityId: String, walletId: String) -> Bool {
@@ -47,7 +54,11 @@ class ActivityService {
         var entries = UserDefaults.standard.dictionary(forKey: Self.detachedContactsKey) as? [String: [String]] ?? [:]
         var ids = Set(entries[walletId] ?? [])
         guard ids.contains(activityId) != detached else { return }
-        if detached { ids.insert(activityId) } else { ids.remove(activityId) }
+        if detached {
+            ids.insert(activityId)
+        } else {
+            ids.remove(activityId)
+        }
         entries[walletId] = ids.isEmpty ? nil : Array(ids)
         UserDefaults.standard.set(entries, forKey: Self.detachedContactsKey)
         metadataChangedSubject.send()
@@ -102,39 +113,34 @@ class ActivityService {
     // MARK: - Constants
 
     private let addressSearchCoordinator: AddressSearchCoordinator
+    private let channelLookup: ((String, PaymentDirection, BitkitCore.TransactionDetails?) async -> String?)?
+    private let nodeTransactionLookup: ((String) async -> LDKNode.TransactionDetails?)?
 
     // MARK: - BoostTxIds Cache
 
     /// Cached transaction IDs that appear in boostTxIds, per wallet id (for filtering replaced
     /// transactions). Scoped because a boost chain only ever exists within one wallet.
-    ///
-    /// Lock-guarded rather than actor- or `MainActor`-isolated: `updateBoostTxIdsCache` is called
-    /// from inside the synchronous `ServiceQueue.background(.core)` blocks below, which must stay
-    /// non-async (see `replaceHwSnapshot`), while readers run on whichever executor calls
-    /// `getTxIdsInBoostTxIds`. Never hold the lock across an `await`.
-    private let cachedTxIdsInBoostTxIds = OSAllocatedUnfairLock(initialState: [String: Set<String>]())
+    private let boostTxIdsCache = BoostTxIdsCache()
 
     /// Get the set of transaction IDs that appear in boostTxIds (cached for performance)
     func getTxIdsInBoostTxIds(walletId: String = WalletScope.default) async -> Set<String> {
-        if let cached = cachedTxIdsInBoostTxIds.withLock({ $0[walletId] }) {
-            return cached
+        await boostTxIdsCache.get(walletId: walletId) { [self] in
+            await loadBoostTxIds(walletId: walletId)
         }
-        await refreshBoostTxIdsCache(walletId: walletId)
-        return cachedTxIdsInBoostTxIds.withLock { $0[walletId] ?? [] }
     }
 
     private func updateBoostTxIdsCache(for activity: Activity) {
         guard case let .onchain(onchain) = activity, !onchain.boostTxIds.isEmpty else { return }
-        cachedTxIdsInBoostTxIds.withLock {
-            // Only merge into an already-warmed wallet. Seeding a cold one would make
-            // `getTxIdsInBoostTxIds` treat this single activity's ids as the whole set and skip its
-            // refresh, so the rest of the wallet's boost chain would be invisible.
-            guard $0[onchain.walletId] != nil else { return }
-            $0[onchain.walletId, default: []].formUnion(onchain.boostTxIds)
-        }
+        boostTxIdsCache.merge(onchain.boostTxIds, walletId: onchain.walletId)
     }
 
     private func refreshBoostTxIdsCache(walletId: String = WalletScope.default) async {
+        _ = await boostTxIdsCache.get(walletId: walletId, forceRefresh: true) { [self] in
+            await loadBoostTxIds(walletId: walletId)
+        }
+    }
+
+    private func loadBoostTxIds(walletId: String) async -> Set<String>? {
         do {
             let allOnchainActivities = try await get(filter: .onchain, walletId: walletId)
             var txIds: Set<String> = []
@@ -143,10 +149,10 @@ class ActivityService {
                     txIds.formUnion(onchain.boostTxIds)
                 }
             }
-            let txIdsToCache = txIds
-            cachedTxIdsInBoostTxIds.withLock { $0[walletId] = txIdsToCache }
+            return txIds
         } catch {
             Logger.error("Failed to refresh boostTxIds cache for '\(walletId)': \(error)", context: "ActivityService")
+            return nil
         }
     }
 
@@ -182,7 +188,9 @@ class ActivityService {
 
     private func fetchTransactionDetails(txid: String) async -> BitkitCore.TransactionDetails? {
         do {
-            return try await getTransactionDetails(txid: txid)
+            return try await ServiceQueue.background(.core) {
+                try BitkitCore.getTransactionDetails(walletId: WalletScope.default, txId: txid)
+            }
         } catch {
             Logger.warn("Failed to fetch stored transaction details for \(txid): \(error)", context: "ActivityService")
             return nil
@@ -190,16 +198,32 @@ class ActivityService {
     }
 
     func getTransactionDetails(txid: String, walletId: String = WalletScope.default) async throws -> BitkitCore.TransactionDetails? {
-        try await ServiceQueue.background(.core) {
+        if let stored = try await ServiceQueue.background(.core, {
             try BitkitCore.getTransactionDetails(walletId: walletId, txId: txid)
+        }) {
+            return stored
         }
+
+        guard walletId == WalletScope.default,
+              txid.utf8.count == 64,
+              txid.utf8.allSatisfy({ (48 ... 57).contains($0) || (65 ... 70).contains($0) || (97 ... 102).contains($0) })
+        else { return nil }
+
+        // Restored history can outlive the cached details written by payment events.
+        // Read the matching node's local wallet without adding network work or a delayed database write.
+        let details = if let nodeTransactionLookup {
+            await nodeTransactionLookup(txid)
+        } else {
+            await LightningService.shared.getTransactionDetails(txid: txid, walletIndex: coreService.walletIndex)
+        }
+        return details.map { mapToCoreTransactionDetails(txid: txid, $0) }
     }
 
     // MARK: - Seen Tracking
 
     func isActivitySeen(id: String, walletId: String = WalletScope.default) async -> Bool {
         do {
-            if let activity = try getActivityById(walletId: walletId, activityId: id) {
+            if let activity = try BackgroundTime.during("isActivitySeen", { try getActivityById(walletId: walletId, activityId: id) }) {
                 switch activity {
                 case let .onchain(onchain):
                     return onchain.seenAt != nil
@@ -393,8 +417,18 @@ class ActivityService {
         return activity.doesExist && !activity.isBoosted
     }
 
-    init(coreService: CoreService) {
+    init(
+        coreService: CoreService,
+        channelLookup: ((String, PaymentDirection, BitkitCore.TransactionDetails?) async -> String?)? = nil,
+        nodeTransactionLookup: ((String) async -> LDKNode.TransactionDetails?)? = nil,
+        bumpFeeByRbf: @escaping (String, UInt32) async throws -> String = { txid, feeRate in
+            try await LightningService.shared.bumpFeeByRbf(txid: txid, satsPerVbyte: feeRate)
+        }
+    ) {
         self.coreService = coreService
+        self.channelLookup = channelLookup
+        self.nodeTransactionLookup = nodeTransactionLookup
+        self.bumpFeeByRbf = bumpFeeByRbf
         addressSearchCoordinator = AddressSearchCoordinator()
     }
 
@@ -421,7 +455,7 @@ class ActivityService {
             }
 
             // Clear cache since all activities are deleted
-            self.cachedTxIdsInBoostTxIds.withLock { $0.removeAll() }
+            self.boostTxIdsCache.invalidateAll()
             self.activitiesChangedSubject.send()
         }
     }
@@ -430,6 +464,28 @@ class ActivityService {
         try await ServiceQueue.background(.core) {
             try insertActivity(activity: activity)
             self.updateBoostTxIdsCache(for: activity)
+            self.activitiesChangedSubject.send()
+        }
+    }
+
+    /// Inserts the `activities` this database does not hold yet, reading and writing in one core-queue step, so a row a
+    /// payment sync stores meanwhile is never written over with an older copy.
+    func insertMissing(_ activities: [Activity]) async throws {
+        let inserted = try await ServiceQueue.background(.core) { () -> Bool in
+            let missing = try activities.filter { activity in
+                let (walletId, id) = switch activity {
+                case let .lightning(lightning): (lightning.walletId, lightning.id)
+                case let .onchain(onchain): (onchain.walletId, onchain.id)
+                }
+                return try getActivityById(walletId: walletId, activityId: id) == nil
+            }
+            guard !missing.isEmpty else { return false }
+            try upsertActivities(activities: missing)
+            return true
+        }
+        guard inserted else { return }
+        try await ServiceQueue.background(.core) {
+            await self.refreshBoostTxIdsCache()
             self.activitiesChangedSubject.send()
         }
     }
@@ -476,7 +532,7 @@ class ActivityService {
         // (boosting is gated off for watch-only wallets), and `getTxIdsInBoostTxIds` rebuilds
         // lazily on the next read. Rebuilding inside the block above would also deadlock — it
         // re-enters the core queue.
-        cachedTxIdsInBoostTxIds.withLock { $0[walletId] = nil }
+        boostTxIdsCache.invalidate(walletId: walletId)
         activitiesChangedSubject.send()
 
         // A deletion cascades into `activity_tags`, so the metadata envelope carrying this wallet's
@@ -577,163 +633,161 @@ class ActivityService {
         transactionDetails: BitkitCore.TransactionDetails? = nil
     ) async throws {
         guard case let .onchain(txid, txStatus) = payment.kind else { return }
-
         let paymentTimestamp = payment.latestUpdateTimestamp
-
-        // Look for existing activity by id first, then by txid (for migrated activities)
-        var existingActivity = try getActivityById(walletId: WalletScope.default, activityId: payment.id)
-        if existingActivity == nil {
-            existingActivity = try BitkitCore.getActivityByTxId(walletId: WalletScope.default, txId: txid).map { .onchain($0) }
-        }
-
-        // Determine if confirmation status is changing
+        let snapshot = try await getOnchainActivityByTxId(txid: txid)
         let ldkConfirmed = if case .confirmed = txStatus {
             true
         } else {
             false
         }
-
-        // Skip if existing activity has newer timestamp, unless confirmation status is changing
-        if let existingActivity, case let .onchain(existing) = existingActivity {
-            let existingUpdatedAt = existing.updatedAt ?? 0
-            let confirmationStatusChanging = existing.confirmed != ldkConfirmed
-            let needsPrivateContactAttribution = existing.contact == nil && payment.direction == .inbound
-
-            if existingUpdatedAt > paymentTimestamp && !confirmationStatusChanging && !needsPrivateContactAttribution {
-                return
-            }
-        }
-
-        // Determine confirmation status from payment's txStatus
-        var blockTimestamp: UInt64?
-        let isConfirmed: Bool
-        if case let .onchain(_, txStatus) = payment.kind,
-           case let .confirmed(_, _, bts) = txStatus
+        if let snapshot, (snapshot.updatedAt ?? 0) > paymentTimestamp,
+           snapshot.confirmed == ldkConfirmed,
+           !(snapshot.contact == nil && payment.direction == .inbound)
         {
-            isConfirmed = true
-            blockTimestamp = bts
+            return
+        }
+        let resolvedChannelId: String? = if snapshot?.channelId == nil || snapshot?.isTransfer != true {
+            await findChannelForTransaction(txid: txid, direction: payment.direction, transactionDetails: transactionDetails)
         } else {
-            isConfirmed = false
+            nil
         }
-
-        // Extract existing activity data
-        let existingOnchain: OnchainActivity? = {
-            if let existingActivity, case let .onchain(existing) = existingActivity {
-                return existing
-            }
-            return nil
-        }()
-
-        let isBoosted = existingOnchain?.isBoosted ?? false
-        let boostTxIds = existingOnchain?.boostTxIds ?? []
-        var isTransfer = existingOnchain?.isTransfer ?? false
-        var channelId = existingOnchain?.channelId
-        let transferTxId = existingOnchain?.transferTxId
-        var contact = existingOnchain?.contact
-        let feeRate = existingOnchain?.feeRate ?? 1
-        let preservedAddress = existingOnchain?.address ?? "Loading..."
-        let doesExist = existingOnchain?.doesExist ?? true
-        let seenAt = existingOnchain?.seenAt
-
-        // Preserve existing value if it's larger than what LDK reports
-        let ldkValue = payment.amountSats ?? 0
-        let value: UInt64 = if let existingValue = existingOnchain?.value, existingValue > ldkValue {
-            existingValue
-        } else {
-            ldkValue
-        }
-
-        // Check if this transaction is a channel transfer
-        if channelId == nil || !isTransfer {
-            let foundChannelId = await findChannelForTransaction(
-                txid: txid,
-                direction: payment.direction,
-                transactionDetails: transactionDetails
-            )
-            if let foundChannelId {
-                channelId = foundChannelId
-                isTransfer = true
-            }
-        }
-
-        // Find receiving address for inbound transactions
-        var address = preservedAddress
+        var resolvedAddress: String?
+        var resolvedContact: String?
         if payment.direction == .inbound {
             do {
-                if let foundAddress = try await findReceivingAddress(
+                resolvedAddress = try await findReceivingAddress(
                     for: txid,
-                    value: value,
+                    value: max(snapshot?.value ?? 0, payment.amountSats ?? 0),
                     transactionDetails: transactionDetails
-                ) {
-                    address = foundAddress
-                }
+                )
             } catch {
                 Logger.error("Failed to find address for txid \(txid): \(error)", context: "CoreService.processOnchainPayment")
             }
-
-            if contact == nil, !isContactDetached(activityId: payment.id, walletId: WalletScope.default) {
+            if snapshot?.contact == nil,
+               !isContactDetached(activityId: snapshot?.id ?? payment.id, walletId: WalletScope.default)
+            {
                 let details: BitkitCore.TransactionDetails? = if let transactionDetails {
                     transactionDetails
                 } else {
                     await fetchTransactionDetails(txid: txid)
                 }
                 if let details {
-                    contact = await privateOnchainAddressContactResolver?(address, details.outputs.compactMap(\.scriptpubkeyAddress))
+                    resolvedContact = await privateOnchainAddressContactResolver?(
+                        resolvedAddress ?? snapshot?.address ?? "Loading...",
+                        details.outputs.compactMap(\.scriptpubkeyAddress)
+                    )
                 }
             }
         }
 
-        // Build and save the activity
-        let finalDoesExist = isConfirmed ? true : doesExist
-
-        let activityTimestamp: UInt64 = {
-            let baseTimestamp = existingOnchain?.timestamp ?? paymentTimestamp
-
-            if let bts = blockTimestamp, bts < baseTimestamp {
-                return bts
+        try await ServiceQueue.background(.core) {
+            // Look for existing activity by id first, then by txid (for migrated activities)
+            var existingActivity = try getActivityById(walletId: WalletScope.default, activityId: payment.id)
+            if existingActivity == nil {
+                existingActivity = try BitkitCore.getActivityByTxId(walletId: WalletScope.default, txId: txid).map { .onchain($0) }
             }
-            return baseTimestamp
-        }()
 
-        let onchain = OnchainActivity(
-            walletId: WalletScope.default,
-            id: payment.id,
-            txType: payment.direction == .outbound ? .sent : .received,
-            txId: txid,
-            value: value,
-            fee: (payment.feePaidMsat ?? 0) / 1000,
-            feeRate: feeRate,
-            address: address,
-            confirmed: isConfirmed,
-            timestamp: activityTimestamp,
-            isBoosted: isBoosted,
-            boostTxIds: boostTxIds,
-            isTransfer: isTransfer,
-            doesExist: finalDoesExist,
-            confirmTimestamp: blockTimestamp,
-            channelId: channelId,
-            transferTxId: transferTxId,
-            contact: contact,
-            createdAt: UInt64(payment.creationTime.timeIntervalSince1970),
-            updatedAt: paymentTimestamp,
-            seenAt: seenAt
-        )
+            // Determine if confirmation status is changing
+            let ldkConfirmed = if case .confirmed = txStatus {
+                true
+            } else {
+                false
+            }
 
-        if let existingActivity, case let .onchain(existing) = existingActivity {
-            try await ServiceQueue.background(.core) {
-                var updated = onchain
-                if case let .onchain(latest)? = try getActivityById(walletId: existing.walletId, activityId: existing.id),
-                   latest.contact != existing.contact
-                {
-                    updated.contact = latest.contact
+            // Skip if existing activity has newer timestamp, unless confirmation status is changing
+            if let existingActivity, case let .onchain(existing) = existingActivity {
+                let existingUpdatedAt = existing.updatedAt ?? 0
+                let confirmationStatusChanging = existing.confirmed != ldkConfirmed
+                let needsPrivateContactAttribution = existing.contact == nil && payment.direction == .inbound
+
+                if existingUpdatedAt > paymentTimestamp && !confirmationStatusChanging && !needsPrivateContactAttribution {
+                    return
                 }
-                if self.isContactDetached(activityId: existing.id, walletId: existing.walletId) { updated.contact = nil }
-                try updateActivity(activityId: existing.id, activity: .onchain(updated))
-                self.updateBoostTxIdsCache(for: .onchain(updated))
-                self.activitiesChangedSubject.send()
             }
-        } else {
-            try await upsert(.onchain(onchain))
+
+            // Determine confirmation status from payment's txStatus
+            var blockTimestamp: UInt64?
+            let isConfirmed: Bool
+            if case let .onchain(_, txStatus) = payment.kind,
+               case let .confirmed(_, _, bts) = txStatus
+            {
+                isConfirmed = true
+                blockTimestamp = bts
+            } else {
+                isConfirmed = false
+            }
+
+            // Extract existing activity data
+            let existingOnchain: OnchainActivity? = {
+                if let existingActivity, case let .onchain(existing) = existingActivity {
+                    return existing
+                }
+                return nil
+            }()
+
+            let isBoosted = existingOnchain?.isBoosted ?? false
+            let boostTxIds = existingOnchain?.boostTxIds ?? []
+            let isTransfer = (existingOnchain?.isTransfer ?? false) || resolvedChannelId != nil
+            let channelId = existingOnchain?.channelId ?? resolvedChannelId
+            let transferTxId = existingOnchain?.transferTxId
+            var contact = existingOnchain?.contact ?? resolvedContact
+            let feeRate = existingOnchain?.feeRate ?? 1
+            let address = resolvedAddress ?? existingOnchain?.address ?? "Loading..."
+            let doesExist = existingOnchain?.doesExist ?? true
+            let seenAt = existingOnchain?.seenAt
+
+            // Preserve existing value if it's larger than what LDK reports
+            let ldkValue = payment.amountSats ?? 0
+            let value: UInt64 = if let existingValue = existingOnchain?.value, existingValue > ldkValue {
+                existingValue
+            } else {
+                ldkValue
+            }
+
+            let activityId = existingOnchain?.id ?? payment.id
+            if self.isContactDetached(activityId: activityId, walletId: WalletScope.default) {
+                contact = nil
+            }
+
+            // Build and save the activity
+            let finalDoesExist = isConfirmed ? true : doesExist
+
+            let activityTimestamp: UInt64 = {
+                let baseTimestamp = existingOnchain?.timestamp ?? paymentTimestamp
+
+                if let bts = blockTimestamp, bts < baseTimestamp {
+                    return bts
+                }
+                return baseTimestamp
+            }()
+
+            let onchain = OnchainActivity(
+                walletId: WalletScope.default,
+                id: activityId,
+                txType: payment.direction == .outbound ? .sent : .received,
+                txId: txid,
+                value: value,
+                fee: (payment.feePaidMsat ?? 0) / 1000,
+                feeRate: feeRate,
+                address: address,
+                confirmed: isConfirmed,
+                timestamp: activityTimestamp,
+                isBoosted: isBoosted,
+                boostTxIds: boostTxIds,
+                isTransfer: isTransfer,
+                doesExist: finalDoesExist,
+                confirmTimestamp: blockTimestamp,
+                channelId: channelId,
+                transferTxId: transferTxId,
+                contact: contact,
+                createdAt: UInt64(payment.creationTime.timeIntervalSince1970),
+                updatedAt: paymentTimestamp,
+                seenAt: seenAt
+            )
+
+            try BitkitCore.upsertOnchainActivityPreservingFeeRate(activity: onchain)
+            self.updateBoostTxIdsCache(for: .onchain(onchain))
+            self.activitiesChangedSubject.send()
         }
     }
 
@@ -794,7 +848,7 @@ class ActivityService {
                 existing.doesExist = false
                 existing.isBoosted = false
                 existing.updatedAt = UInt64(Date().timeIntervalSince1970)
-                try await self.update(id: existing.id, activity: .onchain(existing))
+                try await self.upsertOnchainActivityPreservingFeeRate(existing)
                 Logger.info("Marked transaction \(txid) as replaced", context: "CoreService.handleOnchainTransactionReplaced")
             } else {
                 Logger.info(
@@ -841,7 +895,7 @@ class ActivityService {
                     activity.isBoosted = true
                     activity.contact = activity.contact ?? replacedActivity?.contact
                     activity.updatedAt = UInt64(Date().timeIntervalSince1970)
-                    try await self.update(id: activity.id, activity: .onchain(activity))
+                    try await self.upsertOnchainActivityPreservingFeeRate(activity)
 
                     // Move tags from the replaced transaction
                     if let replacedActivity {
@@ -880,7 +934,7 @@ class ActivityService {
             onchain.confirmTimestamp = nil
             onchain.updatedAt = UInt64(Date().timeIntervalSince1970)
 
-            try await self.update(id: onchain.id, activity: .onchain(onchain))
+            try await self.upsertOnchainActivityPreservingFeeRate(onchain)
         }
     }
 
@@ -894,7 +948,7 @@ class ActivityService {
             onchain.doesExist = false
             onchain.updatedAt = UInt64(Date().timeIntervalSince1970)
 
-            try await self.update(id: onchain.id, activity: .onchain(onchain))
+            try await self.upsertOnchainActivityPreservingFeeRate(onchain)
         }
     }
 
@@ -917,7 +971,28 @@ class ActivityService {
         }
     }
 
-    private func processLightningPayment(_ payment: PaymentDetails) async throws {
+    /// Records a Lightning payment the channel-free rail sent or received the way an LDK payment is recorded, so it keeps
+    /// its Paykit contact and seen state across syncs.
+    func recordChannelFreeRailPayment(_ payment: PaymentDetails) async throws {
+        try await ServiceQueue.background(.core) {
+            try await self.processLightningPayment(payment, rail: .channelFree)
+        }
+    }
+
+    /// Contacts of Lightning sends, by payment hash, kept from before the payment goes out until its activity is saved,
+    /// so a send recorded after the app was killed mid-payment still names its contact.
+    nonisolated(unsafe) static var sentPaymentContacts = SentPaymentContacts(defaults: .standard)
+
+    /// Whether a Lightning activity keeps its status against an update: a settled payment stays settled, and a failure
+    /// from the rail that didn't carry the latest attempt is stale.
+    static func keepsLightningStatus(existing: BitkitCore.PaymentState, update: BitkitCore.PaymentState, isStaleRailFailure: Bool) -> Bool {
+        if existing == .succeeded, update != .succeeded {
+            return true
+        }
+        return update == .failed && existing != .failed && isStaleRailFailure
+    }
+
+    private func processLightningPayment(_ payment: PaymentDetails, rail: LightningPaymentRail = .ldk) async throws {
         guard case let .bolt11(_, preimage, _, description, bolt11) = payment.kind else { return }
 
         // Skip pending inbound payments - just means they created an invoice
@@ -937,17 +1012,35 @@ class ActivityService {
         case .succeeded: .succeeded
         }
 
+        if let existing = existingLightning,
+           Self.keepsLightningStatus(
+               existing: existing.status,
+               update: state,
+               isStaleRailFailure: LightningService.shared.isStaleFailure(paymentHash: payment.id, from: rail)
+           )
+        {
+            return
+        }
+
         // Skip if existing activity has newer timestamp, unless payment status is changing
         if let existing = existingLightning, let existingUpdatedAt = existing.updatedAt {
             let statusChanging = existing.status != state
             let needsPrivateContactAttribution = existing.contact == nil && payment.direction == .inbound
-            if existingUpdatedAt > paymentTimestamp && !statusChanging && !needsPrivateContactAttribution {
+            // Spark dates each attempt at its start: of two failed attempts, the later one's amount, fee and time stay.
+            let isRailFailureOverFailure = rail == .channelFree && state == .failed && existing.status == .failed
+            if isRailFailureOverFailure, existing.timestamp > paymentTimestamp {
+                return
+            }
+            let isLaterRailFailure = isRailFailureOverFailure && paymentTimestamp > existing.timestamp
+            if existingUpdatedAt > paymentTimestamp && !statusChanging && !needsPrivateContactAttribution && !isLaterRailFailure {
                 return
             }
         }
 
         let contact = if let existingContact = existingLightning?.contact {
             existingContact
+        } else if payment.direction == .outbound, let sentContact = Self.sentPaymentContacts.contact(forPaymentHash: payment.id) {
+            sentContact
         } else {
             await privatePaykitContactPublicKey(
                 forReceivedInvoicePaymentHash: payment.id,
@@ -972,20 +1065,26 @@ class ActivityService {
             seenAt: existingLightning?.seenAt
         )
 
-        if existingActivity != nil {
-            try await ServiceQueue.background(.core) {
-                var updated = ln
-                if case let .lightning(latest)? = try getActivityById(walletId: ln.walletId, activityId: payment.id),
-                   latest.contact != existingLightning?.contact
-                {
-                    updated.contact = latest.contact
-                }
-                if self.isContactDetached(activityId: payment.id, walletId: ln.walletId) { updated.contact = nil }
-                try updateActivity(activityId: payment.id, activity: .lightning(updated))
+        try await ServiceQueue.background(.core) {
+            let latestActivity = try getActivityById(walletId: ln.walletId, activityId: payment.id)
+            guard let latestActivity else {
+                try upsertActivity(activity: .lightning(ln))
+                self.updateBoostTxIdsCache(for: .lightning(ln))
                 self.activitiesChangedSubject.send()
+                return
             }
-        } else {
-            try await upsert(.lightning(ln))
+            var updated = ln
+            if case let .lightning(latest) = latestActivity, latest.contact != existingLightning?.contact {
+                updated.contact = latest.contact
+            }
+            if self.isContactDetached(activityId: payment.id, walletId: ln.walletId) {
+                updated.contact = nil
+            }
+            try updateActivity(activityId: payment.id, activity: .lightning(updated))
+            self.activitiesChangedSubject.send()
+        }
+        if payment.direction == .outbound, ln.contact != nil, payment.status != .pending {
+            Self.sentPaymentContacts.forget(paymentHash: payment.id)
         }
     }
 
@@ -1050,6 +1149,9 @@ class ActivityService {
         direction: PaymentDirection,
         transactionDetails: BitkitCore.TransactionDetails? = nil
     ) async -> String? {
+        if let channelLookup {
+            return await channelLookup(txid, direction, transactionDetails)
+        }
         switch direction {
         case .inbound:
             // Check if this transaction is a channel close by checking if it spends a closed channel's funding UTXO
@@ -1083,7 +1185,9 @@ class ActivityService {
                 }
             }
 
-            let closedChannels = try getAllClosedChannels(sortDirection: .desc)
+            let closedChannels = try BackgroundTime.during("findClosedChannelForTransaction") {
+                try getAllClosedChannels(sortDirection: .desc)
+            }
             guard !closedChannels.isEmpty else { return nil }
 
             let details = if let provided = transactionDetails {
@@ -1222,14 +1326,15 @@ class ActivityService {
         await (try? getOnchainActivityByTxId(txid: txid)) != nil
     }
 
-    /// Checks if an on-chain activity exists for a given channel (e.g., close tx has been synced)
+    /// Received and still existing only: the channel's funding send carries the same channel ID, and a receipt that left
+    /// the mempool, such as a cooperative close a force close replaced, never reaches Savings.
     func hasOnchainActivityForChannel(channelId: String) async -> Bool {
         guard let activities = try? await get(filter: .onchain, limit: 50, sortDirection: .desc) else {
             return false
         }
         return activities.contains { activity in
             if case let .onchain(onchain) = activity {
-                return onchain.channelId == channelId
+                return onchain.channelId == channelId && onchain.txType == .received && onchain.doesExist
             }
             return false
         }
@@ -1297,11 +1402,53 @@ class ActivityService {
         return !onchain.doesExist && onchain.txType == .sent && txIdsInBoostTxIds.contains(onchain.txId)
     }
 
+    /// Marks the stored Lightning send `id` failed while it is still pending, read, checked and written in one core-queue
+    /// operation, so a change saved meanwhile isn't overwritten. Returns the send's status after it, nil when none is stored.
+    @discardableResult
+    func failPendingLightningSend(id: String) async throws -> PaymentState? {
+        try await ServiceQueue.background(.core) {
+            guard case let .lightning(activity) = try getActivityById(walletId: WalletScope.default, activityId: id),
+                  activity.txType == .sent
+            else { return nil }
+            guard activity.status == .pending else { return activity.status }
+            var failed = activity
+            failed.status = .failed
+            try updateActivity(activityId: id, activity: .lightning(failed))
+            self.activitiesChangedSubject.send()
+            return .failed
+        }
+    }
+
     func update(id: String, activity: Activity) async throws {
         try await ServiceQueue.background(.core) {
             try updateActivity(activityId: id, activity: activity)
             self.updateBoostTxIdsCache(for: activity)
             self.activitiesChangedSubject.send()
+        }
+    }
+
+    /// A stored note replaces only an empty message or the description hash LDK reports as a description-hash invoice's
+    /// message, so an invoice's own description is kept, and a stored note that is itself such a hash is no note.
+    static func takesStoredNote(_ note: String, over message: String) -> Bool {
+        !note.isEmpty && !isDescriptionHash(note) && (message.isEmpty || isDescriptionHash(message))
+    }
+
+    private static func isDescriptionHash(_ text: String) -> Bool {
+        text.count == 64 && text.allSatisfy { $0.isHexDigit && !$0.isUppercase }
+    }
+
+    /// Stores `note`, a payment note another device on the same wallet backed up, on the Lightning activity `id` as
+    /// `takesStoredNote` allows. The row is read and written in one core-queue step, so a payment sync never
+    /// has its status written over from an older read. Returns whether the note was stored.
+    func setStoredNoteIfEmpty(id: String, walletId: String, note: String) async throws -> Bool {
+        try await ServiceQueue.background(.core) {
+            guard case var .lightning(current) = try getActivityById(walletId: walletId, activityId: id),
+                  Self.takesStoredNote(note, over: current.message)
+            else { return false }
+            current.message = note
+            try updateActivity(activityId: id, activity: .lightning(current))
+            self.activitiesChangedSubject.send()
+            return true
         }
     }
 
@@ -1313,11 +1460,31 @@ class ActivityService {
         }
     }
 
+    func upsertOnchainActivityPreservingFeeRate(_ onchain: OnchainActivity) async throws {
+        try await ServiceQueue.background(.core) {
+            try BitkitCore.upsertOnchainActivityPreservingFeeRate(activity: onchain)
+            self.updateBoostTxIdsCache(for: .onchain(onchain))
+            self.activitiesChangedSubject.send()
+        }
+    }
+
+    private func recordRbfBoost(originalActivityId: String, replacementTxid: String, feeRate: UInt32) async throws {
+        try await ServiceQueue.background(.core) {
+            try BitkitCore.recordRbfBoost(
+                walletId: WalletScope.default, originalActivityId: originalActivityId,
+                replacementTxId: replacementTxid, feeRate: UInt64(feeRate)
+            )
+            self.metadataChangedSubject.send()
+            self.activitiesChangedSubject.send()
+        }
+    }
+
     /// Create sent onchain activity from send result so it appears immediately; LDK events update it later (e.g. confirmation).
     ///
     /// `walletId` scopes the row: a transfer funded from a watch-only hardware wallet is written
     /// under that wallet's id, so the merged activity list shows one hardware-owned transfer row
     /// rather than a main-wallet row plus a hardware duplicate.
+    @discardableResult
     func createSentOnchainActivityFromSendResult(
         txid: String,
         address: String,
@@ -1326,17 +1493,25 @@ class ActivityService {
         feeRate: UInt32,
         isTransfer: Bool = false,
         contact: String? = nil,
-        walletId: String = WalletScope.default
-    ) async {
+        walletId: String = WalletScope.default,
+        feeIsExact: Bool = false,
+        preserveExistingContact: Bool = false
+    ) async -> Bool {
         let normalizedContact = contact.map { PubkyPublicKeyFormat.normalized($0) ?? $0 }
         do {
-            try await ServiceQueue.background(.core) {
+            return try await ServiceQueue.background(.core) {
                 if let existing = try? BitkitCore.getActivityByTxId(walletId: walletId, txId: txid) {
                     var updated = existing
+                    if feeIsExact {
+                        updated.fee = fee
+                        updated.feeRate = UInt64(feeRate)
+                    }
                     if isTransfer {
                         updated.isTransfer = true
                     }
-                    if let normalizedContact {
+                    let preserveContact = preserveExistingContact && existing.txType == .sent
+                        && (existing.contact != nil || self.isContactDetached(activityId: existing.id, walletId: existing.walletId))
+                    if let normalizedContact, !preserveContact {
                         updated.contact = normalizedContact
                     }
                     if updated != existing {
@@ -1344,7 +1519,7 @@ class ActivityService {
                         self.activitiesChangedSubject.send()
                     }
                     Logger.debug("Activity already exists for txid \(txid), skipping immediate creation", context: "ActivityService")
-                    return
+                    return true
                 }
                 let now = UInt64(Date().timeIntervalSince1970)
                 let onchain = OnchainActivity(
@@ -1374,9 +1549,11 @@ class ActivityService {
                 self.updateBoostTxIdsCache(for: .onchain(onchain))
                 self.activitiesChangedSubject.send()
                 Logger.info("Created sent onchain activity for txid \(txid) from send result", context: "ActivityService")
+                return true
             }
         } catch {
             Logger.error("Failed to create sent onchain activity for txid \(txid): \(error)", context: "ActivityService")
+            return false
         }
     }
 
@@ -1399,6 +1576,42 @@ class ActivityService {
                 try updateActivity(activityId: existing.id, activity: .onchain(updated))
                 self.activitiesChangedSubject.send()
                 Logger.debug("Marked activity \(existing.id) as transfer for channel \(channelId)", context: "ActivityService")
+            }
+        } catch {
+            Logger.error("Failed to mark activity as transfer for \(txId): \(error)", context: "ActivityService")
+        }
+    }
+
+    /// Marks a sent on-chain activity the node doesn't watch, such as a Spark withdrawal to a contact, as confirmed once
+    /// its sender reports it complete.
+    func markOnchainActivityAsConfirmed(txId: String) async {
+        do {
+            try await ServiceQueue.background(.core) {
+                guard let existing = try BitkitCore.getActivityByTxId(walletId: WalletScope.default, txId: txId),
+                      !existing.confirmed
+                else { return }
+                var updated = existing
+                updated.confirmed = true
+                try updateActivity(activityId: existing.id, activity: .onchain(updated))
+                self.activitiesChangedSubject.send()
+            }
+        } catch {
+            Logger.error("Failed to mark activity as confirmed for \(txId): \(error)", context: "ActivityService")
+        }
+    }
+
+    /// Marks the on-chain activity for `txId` as a transfer between Savings and Spending that has no channel,
+    /// such as a Spark deposit or withdrawal. No-op until the activity exists or once it is marked.
+    func markOnchainActivityAsTransfer(txId: String) async {
+        do {
+            try await ServiceQueue.background(.core) {
+                guard let existing = try BitkitCore.getActivityByTxId(walletId: WalletScope.default, txId: txId),
+                      !existing.isTransfer
+                else { return }
+                var updated = existing
+                updated.isTransfer = true
+                try updateActivity(activityId: existing.id, activity: .onchain(updated))
+                self.activitiesChangedSubject.send()
             }
         } catch {
             Logger.error("Failed to mark activity as transfer for \(txId): \(error)", context: "ActivityService")
@@ -1634,6 +1847,31 @@ class ActivityService {
         }
     }
 
+    func mutateReceiveMetadataTags(paymentId: String?, address: String, mutation: ReceiveTagMutation) async throws {
+        try await ServiceQueue.background(.core) {
+            var metadata: BitkitCore.PreActivityMetadata?
+            if let paymentId, !paymentId.isEmpty {
+                metadata = try BitkitCore.getPreActivityMetadata(walletId: WalletScope.default, searchKey: paymentId, searchByAddress: false)
+            }
+            if metadata == nil, !address.isEmpty {
+                metadata = try BitkitCore.getPreActivityMetadata(walletId: WalletScope.default, searchKey: address, searchByAddress: true)
+            }
+            guard let metadata else { throw AppError(
+                message: "Receive metadata not available",
+                debugMessage: "No metadata for the committed receive invoice or address"
+            ) }
+            switch mutation {
+            case let .add(tags):
+                try BitkitCore.addPreActivityMetadataTags(walletId: WalletScope.default, paymentId: metadata.paymentId, tags: tags)
+            case let .remove(tags):
+                try BitkitCore.removePreActivityMetadataTags(walletId: WalletScope.default, paymentId: metadata.paymentId, tags: tags)
+            case .reset:
+                try BitkitCore.resetPreActivityMetadataTags(walletId: WalletScope.default, paymentId: metadata.paymentId)
+            }
+            self.metadataChangedSubject.send()
+        }
+    }
+
     func addPreActivityMetadataTags(paymentId: String, tags: [String]) async throws {
         try await ServiceQueue.background(.core) {
             try BitkitCore.addPreActivityMetadataTags(walletId: WalletScope.default, paymentId: paymentId, tags: tags)
@@ -1685,6 +1923,47 @@ class ActivityService {
         }
     }
 
+    /// Reads every pre-activity metadata row, writes the rows `merge` builds from them, and returns whether it wrote any,
+    /// all in one core-queue step, so a tag added here meanwhile is never written over from an older read.
+    func mergePreActivityMetadata(
+        _ merge: @escaping (
+            [BitkitCore.PreActivityMetadata],
+            (BitkitCore.PreActivityMetadata) -> Bool
+        ) -> [BitkitCore.PreActivityMetadata]
+    ) async throws -> Bool {
+        try await ServiceQueue.background(.core) {
+            var receivedAddresses: Set<String>?
+            // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
+            let isUsed = { (row: BitkitCore.PreActivityMetadata) -> Bool in
+                guard row.walletId == WalletScope.default else { return false }
+                let ids = [row.paymentId, row.paymentHash].compactMap { $0 }
+                if ids.contains(where: { (try? getActivityById(walletId: row.walletId, activityId: $0)) != nil }) {
+                    return true
+                }
+                if let txId = row.txId, (try? BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId)) != nil {
+                    return true
+                }
+                guard row.isReceive, let address = row.address, !address.isEmpty else { return false }
+                if receivedAddresses == nil {
+                    let received = (try? getActivities(
+                        walletId: nil, filter: .onchain, txType: .received, tags: nil, search: nil,
+                        minDate: nil, maxDate: nil, limit: nil, sortDirection: nil
+                    )) ?? []
+                    receivedAddresses = Set(received.compactMap { activity -> String? in
+                        guard case let .onchain(onchain) = activity else { return nil }
+                        return "\(onchain.walletId):\(onchain.address)"
+                    })
+                }
+                return receivedAddresses?.contains("\(row.walletId):\(address)") ?? false
+            }
+            let changed = try merge(BitkitCore.getAllPreActivityMetadata(), isUsed)
+            guard !changed.isEmpty else { return false }
+            try BitkitCore.upsertPreActivityMetadata(preActivityMetadata: changed)
+            self.metadataChangedSubject.send()
+            return true
+        }
+    }
+
     func boostOnchainTransaction(activityId: String, feeRate: UInt32) async throws -> String {
         return try await ServiceQueue.background(.core) {
             // Get the existing activity
@@ -1721,22 +2000,23 @@ class ActivityService {
                 Logger.debug("Original transaction ID: \(onchainActivity.txId)", context: "CoreService.boostOnchainTransaction")
 
                 // Use RBF for outgoing transactions
-                txid = try await LightningService.shared.bumpFeeByRbf(
-                    txid: onchainActivity.txId,
-                    satsPerVbyte: feeRate
-                )
+                txid = try await self.bumpFeeByRbf(onchainActivity.txId, feeRate)
 
                 Logger.info("RBF transaction created successfully: \(txid)", context: "CoreService.boostOnchainTransaction")
 
-                // For RBF, mark the original activity as boosted and update the fee rate
-                // so the UI shows the correct confirmation time estimate until the replacement arrives
-                onchainActivity.isBoosted = true
-                onchainActivity.feeRate = UInt64(feeRate)
-                try await self.update(id: activityId, activity: .onchain(onchainActivity))
-                Logger.info(
-                    "Successfully marked activity \(activityId) as replaced by fee",
-                    context: "CoreService.boostOnchainTransaction"
-                )
+                // The replacement is already broadcast, so a failed record must not report the boost as failed.
+                do {
+                    try await self.recordRbfBoost(originalActivityId: activityId, replacementTxid: txid, feeRate: feeRate)
+                    Logger.info(
+                        "Successfully marked activity \(activityId) as replaced by fee",
+                        context: "CoreService.boostOnchainTransaction"
+                    )
+                } catch {
+                    Logger.warn(
+                        "Failed to record RBF boost of activity \(activityId) for broadcast replacement \(txid): \(error)",
+                        context: "CoreService.boostOnchainTransaction"
+                    )
+                }
             }
 
             return txid
@@ -1818,6 +2098,107 @@ class ActivityService {
 
             Logger.info("Generated \(activityId) test activities across all time periods", context: "CoreService")
             self.activitiesChangedSubject.send()
+        }
+    }
+}
+
+// MARK: - Boost history cache
+
+/// Coalesces cold boost-history reads per wallet without holding a lock across an await.
+/// Synchronous mutations also use this lock because they run inside the core service queue.
+final class BoostTxIdsCache: @unchecked Sendable {
+    enum LoadResult: Sendable {
+        case loaded(Set<String>)
+        case invalidated
+    }
+
+    enum Read: Sendable {
+        case cached(Set<String>)
+        case loading(Task<LoadResult, Never>)
+    }
+
+    private struct Flight {
+        let id: UUID
+        let task: Task<LoadResult, Never>
+    }
+
+    private struct Entry {
+        var value: Set<String>?
+        var flight: Flight?
+        var pendingTxIds: Set<String> = []
+    }
+
+    private let entries = OSAllocatedUnfairLock(initialState: [String: Entry]())
+
+    func get(walletId: String, forceRefresh: Bool = false, load: @escaping @Sendable () async -> Set<String>?) async -> Set<String> {
+        var nextRead = read(walletId: walletId, forceRefresh: forceRefresh, load: load)
+        while true {
+            switch nextRead {
+            case let .cached(value):
+                return value
+            case let .loading(task):
+                switch await task.value {
+                case let .loaded(value): return value
+                case .invalidated: nextRead = read(walletId: walletId, load: load)
+                }
+            }
+        }
+    }
+
+    func read(walletId: String, forceRefresh: Bool = false, load: @escaping @Sendable () async -> Set<String>?) -> Read {
+        entries.withLock { entries in
+            if !forceRefresh {
+                if let flight = entries[walletId]?.flight {
+                    return .loading(flight.task)
+                }
+                if let value = entries[walletId]?.value {
+                    return .cached(value)
+                }
+            }
+
+            let id = UUID()
+            let task = Task {
+                let value = await load()
+                return self.complete(value, walletId: walletId, flightId: id)
+            }
+            // Preserve the last successful value only for refresh failures; invalidation removes it entirely.
+            entries[walletId] = Entry(value: entries[walletId]?.value, flight: Flight(id: id, task: task))
+            return .loading(task)
+        }
+    }
+
+    func merge(_ txIds: [String], walletId: String) {
+        entries.withLock { entries in
+            // A cold cache must not be seeded with a partial, single-activity snapshot.
+            guard var entry = entries[walletId] else { return }
+            if entry.value != nil {
+                entry.value?.formUnion(txIds)
+            }
+            if entry.flight != nil {
+                entry.pendingTxIds.formUnion(txIds)
+            }
+            entries[walletId] = entry
+        }
+    }
+
+    func invalidate(walletId: String) {
+        entries.withLock { $0[walletId] = nil }
+    }
+
+    func invalidateAll() {
+        entries.withLock { $0.removeAll() }
+    }
+
+    private func complete(_ value: Set<String>?, walletId: String, flightId: UUID) -> LoadResult {
+        entries.withLock { entries in
+            guard let entry = entries[walletId], entry.flight?.id == flightId else { return .invalidated }
+            guard let value else {
+                entries[walletId] = entry.value.map { Entry(value: $0) }
+                return .loaded(entry.value ?? [])
+            }
+            let mergedValue = value.union(entry.pendingTxIds)
+            entries[walletId] = Entry(value: mergedValue)
+            return .loaded(mergedValue)
         }
     }
 }
@@ -1906,14 +2287,18 @@ actor AddressSearchCoordinator {
             (false, .external),
             (true, .internal),
         ]
-        let primaryAccounts = addressTypesToSearch.map { LDKNode.OnchainWalletAccount(addressType: $0, accountIndex: 0) }
+        var primaryAccounts = addressTypesToSearch.map { LDKNode.OnchainWalletAccount(addressType: $0, accountIndex: 0) }
         let companionAccounts: [LDKNode.OnchainWalletAccount]
         do {
-            companionAccounts = try await listAccounts().filter { $0.accountIndex > 0 }.sorted {
+            let accounts = try await listAccounts()
+            primaryAccounts = primaryAccounts.filter { primary in
+                accounts.contains { $0.accountIndex == 0 && $0.addressType == primary.addressType }
+            }
+            companionAccounts = accounts.filter { $0.accountIndex > 0 }.sorted {
                 ($0.accountIndex, $0.addressType.stringValue) < ($1.accountIndex, $1.addressType.stringValue)
             }
         } catch {
-            Logger.warn("Failed to list companion accounts for address search: \(error)", context: "CoreService.AddressSearch")
+            Logger.warn("Failed to list wallet accounts for address search: \(error)", context: "CoreService.AddressSearch")
             companionAccounts = []
         }
         // Preserve account-zero priority, including its change addresses, before searching companion accounts.
@@ -2145,30 +2530,6 @@ class BlocktankService {
         try await info(refresh: refresh)?.onchain.feeRates
     }
 
-    func createCjit(
-        channelSizeSat: UInt64,
-        invoiceSat: UInt64,
-        invoiceDescription: String,
-        nodeId: String,
-        channelExpiryWeeks: UInt32,
-        options: CreateCjitOptions
-    ) async throws -> IcJitEntry {
-        Logger.info("Creating CJIT invoice with channel size: \(channelSizeSat) and invoice amount: \(invoiceSat)", context: "BlocktankService")
-
-        return try await ServiceQueue.background(.core) {
-            let entry = try await createCjitEntry(
-                channelSizeSat: channelSizeSat,
-                invoiceSat: invoiceSat,
-                invoiceDescription: invoiceDescription,
-                nodeId: nodeId,
-                channelExpiryWeeks: channelExpiryWeeks,
-                options: options
-            )
-            self.stateChangedSubject.send()
-            return entry
-        }
-    }
-
     func cjitOrders(entryIds: [String]? = nil, filter: CJitStateEnum? = nil, refresh: Bool = true) async throws -> [IcJitEntry] {
         try await ServiceQueue.background(.core) {
             try await getCjitEntries(entryIds: entryIds, filter: filter, refresh: refresh)
@@ -2183,36 +2544,6 @@ class BlocktankService {
             }
         } catch {
             return nil
-        }
-    }
-
-    func newOrder(
-        lspBalanceSat: UInt64,
-        channelExpiryWeeks: UInt32,
-        options: CreateOrderOptions
-    ) async throws -> IBtOrder {
-        try await ServiceQueue.background(.core) {
-            let order = try await createOrder(
-                lspBalanceSat: lspBalanceSat,
-                channelExpiryWeeks: channelExpiryWeeks,
-                options: options
-            )
-            self.stateChangedSubject.send()
-            return order
-        }
-    }
-
-    func estimateFee(
-        lspBalanceSat: UInt64,
-        channelExpiryWeeks: UInt32,
-        options: CreateOrderOptions? = nil
-    ) async throws -> IBtEstimateFeeResponse2 {
-        try await ServiceQueue.background(.core) {
-            try await estimateOrderFeeFull(
-                lspBalanceSat: lspBalanceSat,
-                channelExpiryWeeks: channelExpiryWeeks,
-                options: options
-            )
         }
     }
 
@@ -2245,55 +2576,6 @@ class BlocktankService {
         stateChangedSubject.send()
     }
 
-    @discardableResult
-    func open(orderId: String) async throws -> IBtOrder {
-        guard let nodeId = LightningService.shared.nodeId else {
-            throw AppError(serviceError: .nodeNotStarted)
-        }
-
-        let latestOrder = try await ServiceQueue.background(.core) {
-            try await getOrders(orderIds: [orderId], filter: nil, refresh: true).first
-        }
-
-        guard latestOrder?.state2 == .paid else {
-            throw AppError(message: "Order not paid", debugMessage: "Order state: \(String(describing: latestOrder?.state2))")
-        }
-
-        return try await ServiceQueue.background(.core) {
-            try await openChannel(orderId: orderId, connectionString: nodeId)
-        }
-    }
-
-    // MARK: Notifications
-
-    func registerDeviceForNotifications(
-        deviceToken: String, publicKey: String, features: [String], nodeId: String, isoTimestamp: String, signature: String
-    ) async throws -> String {
-        try await ServiceQueue.background(.core) {
-            try await registerDevice(
-                deviceToken: deviceToken,
-                publicKey: publicKey,
-                features: features,
-                nodeId: nodeId,
-                isoTimestamp: isoTimestamp,
-                signature: signature,
-                isProduction: !Env.isDebug,
-                customUrl: Env.blocktankPushNotificationServer
-            )
-        }
-    }
-
-    func pushNotificationTest(deviceToken: String, secretMessage: String, notificationType: String?) async throws -> String {
-        try await ServiceQueue.background(.core) {
-            try await testNotification(
-                deviceToken: deviceToken,
-                secretMessage: secretMessage,
-                notificationType: notificationType,
-                customUrl: Env.blocktankPushNotificationServer
-            )
-        }
-    }
-
     // MARK: Regtest only methods
 
     private func executeWithRetry<T>(maxRetries: Int = 6, operation: @escaping () async throws -> T) async throws -> T {
@@ -2303,6 +2585,13 @@ class BlocktankService {
             do {
                 return try await operation()
             } catch {
+                if "\(error)".contains("401 Unauthorized") {
+                    throw AppError(
+                        message: "Blocktank regtest auth is missing or was rejected. Launch the app with BLOCKTANK_REGTEST_AUTH=user:password.",
+                        debugMessage: "\(error)",
+                        underlyingError: error
+                    )
+                }
                 lastError = error
                 Logger.warn("Regtest operation failed on attempt \(attempt + 1)/\(maxRetries): \(error)", context: "BlocktankService")
 
@@ -2324,7 +2613,7 @@ class BlocktankService {
 
         try await executeWithRetry {
             try await ServiceQueue.background(.core) {
-                try await regtestMine(count: count)
+                try await regtestMine(count: count, auth: Env.blocktankRegtestAuth)
             }
         }
     }
@@ -2336,7 +2625,7 @@ class BlocktankService {
 
         return try await executeWithRetry {
             try await ServiceQueue.background(.core) {
-                try await regtestDeposit(address: address, amountSat: amountSat)
+                try await regtestDeposit(address: address, amountSat: amountSat, auth: Env.blocktankRegtestAuth)
             }
         }
     }
@@ -2348,7 +2637,7 @@ class BlocktankService {
 
         return try await executeWithRetry {
             try await ServiceQueue.background(.core) {
-                try await regtestPay(invoice: invoice, amountSat: amountSat)
+                try await regtestPay(invoice: invoice, amountSat: amountSat, auth: Env.blocktankRegtestAuth)
             }
         }
     }
@@ -2364,7 +2653,12 @@ class BlocktankService {
 
         return try await executeWithRetry {
             try await ServiceQueue.background(.core) {
-                try await regtestCloseChannel(fundingTxId: fundingTxo.txid, vout: fundingTxo.vout, forceCloseAfterS: forceCloseAfterSeconds)
+                try await regtestCloseChannel(
+                    fundingTxId: fundingTxo.txid,
+                    vout: fundingTxo.vout,
+                    forceCloseAfterS: forceCloseAfterSeconds,
+                    auth: Env.blocktankRegtestAuth
+                )
             }
         }
     }
@@ -2492,12 +2786,18 @@ class UtilityService {
         }
     }
 
-    /// Check if an address has been used (has any transactions)
+    /// Check if an address appears in any stored activity or transaction output.
     /// - Parameter address: The Bitcoin address to check
     /// - Returns: true if the address has been used, false otherwise
     func isAddressUsed(address: String) async throws -> Bool {
         return try await ServiceQueue.background(.core) {
-            try BitkitCore.isAddressUsed(address: address)
+            if try BitkitCore.isAddressUsed(address: address) {
+                return true
+            }
+            // Batch outputs remain used after spending, even when the activity displays another address.
+            return try BitkitCore.getAllTransactionDetails().contains { details in
+                details.outputs.contains { $0.scriptpubkeyAddress == address }
+            }
         }
     }
 
@@ -2543,7 +2843,7 @@ class UtilityService {
 
 class CoreService {
     static let shared = CoreService()
-    private let walletIndex: Int
+    fileprivate let walletIndex: Int
 
     lazy var activity: ActivityService = .init(coreService: self)
     lazy var blocktank: BlocktankService = .init(coreService: self)
@@ -2552,7 +2852,7 @@ class CoreService {
     private init(walletIndex: Int = 0) {
         self.walletIndex = walletIndex
 
-        _ = try! initDb(basePath: Env.bitkitCoreStorage(walletIndex: walletIndex).path)
+        _ = try! BackgroundTime.during("initDb") { try initDb(basePath: Env.bitkitCoreStorage(walletIndex: walletIndex).path) }
 
         // First thing ever added to the core queue so guarenteed to run first before any of above functions on the same queue
         ServiceQueue.background(.core) {
@@ -2577,35 +2877,34 @@ class CoreService {
             }
         }
     }
+}
 
-    func checkGeoStatus() async throws -> Bool? {
-        if !Env.isGeoblockingEnabled {
-            return false
+/// The contact a Lightning send pays, remembered by payment hash before it goes out.
+/// Shared across actors: every read-modify-write holds `lock`.
+struct SentPaymentContacts: @unchecked Sendable {
+    private static let key = "sentPaymentContacts"
+    /// `remember` runs on the main actor and `forget` on the core queue, so each read-modify-write holds this.
+    private static let lock = NSLock()
+    let defaults: UserDefaults
+
+    func remember(_ contact: String, forPaymentHash paymentHash: String) {
+        Self.lock.withLock {
+            var contacts = defaults.dictionary(forKey: Self.key) as? [String: String] ?? [:]
+            contacts[paymentHash.lowercased()] = contact
+            defaults.set(contacts, forKey: Self.key)
         }
+    }
 
-        return try await ServiceQueue.background(.core) {
-            Logger.info("Checking geo status...", context: "GeoCheck")
-            guard let url = URL(string: Env.geoCheckUrl) else {
-                Logger.error("Invalid geocheck URL: \(Env.geoCheckUrl)", context: "GeoCheck")
-                return nil as Bool?
-            }
+    func contact(forPaymentHash paymentHash: String) -> String? {
+        (defaults.dictionary(forKey: Self.key) as? [String: String])?[paymentHash.lowercased()]
+    }
 
-            let (_, response) = try await URLSession.shared.data(from: url)
-            if let httpResponse = response as? HTTPURLResponse {
-                Logger.debug("Received geo status response: \(httpResponse.statusCode)", context: "GeoCheck")
-                switch httpResponse.statusCode {
-                case 200:
-                    Logger.info("Region allowed", context: "GeoCheck")
-                    return false
-                case 403:
-                    Logger.warn("Region blocked", context: "GeoCheck")
-                    return true
-                default:
-                    Logger.warn("Unexpected status code: \(httpResponse.statusCode)", context: "GeoCheck")
-                    return nil as Bool?
-                }
-            }
-            return nil as Bool?
+    func forget(paymentHash: String) {
+        Self.lock.withLock {
+            guard var contacts = defaults.dictionary(forKey: Self.key) as? [String: String],
+                  contacts.removeValue(forKey: paymentHash.lowercased()) != nil
+            else { return }
+            defaults.set(contacts, forKey: Self.key)
         }
     }
 }

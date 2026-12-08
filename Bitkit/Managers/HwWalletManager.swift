@@ -22,7 +22,7 @@ import Foundation
 /// other vendor's session first, so the two never compete for the radio.
 @Observable
 @MainActor
-final class HwWalletManager {
+final class HwWalletManager: Sendable {
     typealias AccountInfoProvider = @MainActor (
         String,
         String,
@@ -80,6 +80,7 @@ final class HwWalletManager {
     private let deleteActivities: @MainActor (String) async throws -> Void
     private let readTagMetadata: @MainActor (String) async throws -> [PreActivityMetadata]
     private let writeTagMetadata: @MainActor ([PreActivityMetadata]) async throws -> Void
+    private let retainedSends: HwRetainedSendService
 
     /// The live device sessions, one per vendor. Only the identity-aware operations need them; tile
     /// and watcher state still come solely from `updateDevices(...)`. Nil in previews and in tests
@@ -164,7 +165,8 @@ final class HwWalletManager {
         persistSnapshot: (@MainActor (HwWalletSnapshot) async throws -> Void)? = nil,
         deleteActivities: (@MainActor (String) async throws -> Void)? = nil,
         readTagMetadata: (@MainActor (String) async throws -> [PreActivityMetadata])? = nil,
-        writeTagMetadata: (@MainActor ([PreActivityMetadata]) async throws -> Void)? = nil
+        writeTagMetadata: (@MainActor ([PreActivityMetadata]) async throws -> Void)? = nil,
+        retainedSends: HwRetainedSendService = .shared
     ) {
         self.trezorSession = trezorSession
         self.jadeSession = jadeSession
@@ -197,6 +199,7 @@ final class HwWalletManager {
         self.writeTagMetadata = writeTagMetadata ?? { records in
             try await CoreService.shared.activity.upsertPreActivityMetadata(records)
         }
+        self.retainedSends = retainedSends
         // The transport publishes on its Bluetooth queue.
         jadeBluetoothPoweredOnSubscription = jadeBluetoothPoweredOn
             .receive(on: DispatchQueue.main)
@@ -318,6 +321,13 @@ final class HwWalletManager {
             await trezorSession?.forgetWallet(walletId: walletId, pendingName: pendingName)
         case .blockstream:
             await jadeSession?.forgetWallet(walletId: walletId, pendingName: pendingName)
+        }
+        // Last, because suspending any earlier would let a device push re-add the wallet before its entries are forgotten.
+        // The user chose to forget this wallet, so a corrupt record goes too rather than warning again when it is re-paired.
+        do {
+            try await retainedSends.abandon(walletId: walletId)
+        } catch {
+            Logger.error("Failed to delete retained send of HW wallet '\(walletId)': \(type(of: error))", context: "HwWalletManager")
         }
     }
 
@@ -541,8 +551,7 @@ final class HwWalletManager {
     /// Starts timeout recovery without blocking the current UI operation. Any subsequent connect
     /// for the same physical device waits for this task before opening a new session.
     func scheduleStaleSessionCleanup(walletId: String) {
-        guard let deviceId = transportDeviceId(for: walletId) else { return }
-        guard staleSessionCleanupTasks[deviceId] == nil else { return }
+        guard let deviceId = transportDeviceId(for: walletId), staleSessionCleanupTasks[deviceId] == nil else { return }
         // Captured now: a removal landing before the task runs would leave nothing to read it from.
         let vendor = vendor(walletId: walletId)
 
@@ -581,9 +590,8 @@ final class HwWalletManager {
         // passphrase, which a warm-up has no way to ask for, and connecting without one opens the
         // standard wallet instead — a session the user did not ask for, on the device the transfer is
         // about to need. The prompt reopens it properly a moment later.
-        guard !needsPassphrase(walletId: walletId) else { return }
-        guard let deviceId = transportDeviceId(for: walletId) else { return }
-        guard staleSessionCleanupTasks[deviceId] == nil else { return }
+        guard !needsPassphrase(walletId: walletId), let deviceId = transportDeviceId(for: walletId),
+              staleSessionCleanupTasks[deviceId] == nil else { return }
         // Best effort only: taking the radio from the other vendor is left to an explicit connect.
         let vendor = vendor(walletId: walletId)
         guard !isOtherVendorActive(vendor) else { return }
@@ -682,8 +690,7 @@ final class HwWalletManager {
     /// Starts a silent Jade reconnect once Bluetooth is back on, when a Jade is paired, the Trezor is
     /// idle and the app is in the foreground.
     func onJadeBluetoothRestored() {
-        guard isAppActive, let jadeSession, !jadeSession.storedDevices.isEmpty else { return }
-        guard !isOtherVendorActive(.blockstream) else { return }
+        guard isAppActive, let jadeSession, !jadeSession.storedDevices.isEmpty, !isOtherVendorActive(.blockstream) else { return }
         jadeSession.startAutoReconnect()
     }
 
@@ -946,15 +953,15 @@ final class HwWalletManager {
     /// them to the wallet.
     func handleWatcherEvent(watcherId: String, event: WatcherEvent) {
         guard case let .transactionsChanged(
-            activities,
-            transactionDetails,
-            balance,
-            _,
-            _,
-            _,
-            nextUnusedExternalAddress
-        ) = event,
-            let addressType = AddressScriptType.from(string: addressType(fromWatcherId: watcherId))
+                  activities,
+                  transactionDetails,
+                  balance,
+                  _,
+                  _,
+                  _,
+                  nextUnusedExternalAddress
+              ) = event,
+              let addressType = AddressScriptType.from(string: addressType(fromWatcherId: watcherId))
         else { return }
         let walletId = walletId(fromWatcherId: watcherId)
         let previous = watcherData[watcherId]
@@ -973,22 +980,34 @@ final class HwWalletManager {
         recomputeDerivedState(groups: groups)
         persistGroupSnapshot(forWallet: walletId, groups: groups)
         emitReceivedTxs(previous: previous, activities: activities)
+        markRetainedSendObserved(walletId: walletId, activities: activities)
+    }
+
+    /// A failed write leaves the record unmarked, which is the safe side: the next watcher event tries again.
+    private func markRetainedSendObserved(walletId: String, activities: [Activity]) {
+        let txIds = Array(onchainTxIds(in: activities, existingOnly: true))
+        persistQueue.enqueue(walletId: walletId) { [retainedSends] in
+            do {
+                try await retainedSends.markObserved(walletId: walletId, txIds: txIds)
+            } catch {
+                Logger.error("Failed to mark observed send of HW wallet '\(walletId)': \(error)", context: "HwWalletManager")
+            }
+        }
     }
 
     private func emitReceivedTxs(previous: HwWatcherData?, activities: [Activity]) {
         guard let previous else { return }
         let knownTxIds = onchainTxIds(in: previous.activities)
         for activity in activities {
-            guard case let .onchain(onchain) = activity, onchain.txType == .received else { continue }
-            guard !knownTxIds.contains(onchain.txId) else { continue }
-            guard emittedReceivedTxIds.insert(onchain.txId).inserted else { continue }
+            guard case let .onchain(onchain) = activity, onchain.txType == .received, !knownTxIds.contains(onchain.txId),
+                  emittedReceivedTxIds.insert(onchain.txId).inserted else { continue }
             receivedTxPublisher.send(HwWalletReceivedTx(txid: onchain.txId, sats: onchain.value))
         }
     }
 
-    private func onchainTxIds(in activities: [Activity]) -> Set<String> {
+    private func onchainTxIds(in activities: [Activity], existingOnly: Bool = false) -> Set<String> {
         Set(activities.compactMap { activity in
-            guard case let .onchain(onchain) = activity else { return nil }
+            guard case let .onchain(onchain) = activity, !existingOnly || onchain.doesExist else { return nil }
             return onchain.txId
         })
     }
@@ -1206,6 +1225,21 @@ final class HwWalletManager {
             .reduce(UInt64(0)) { $0.saturatingAdd($1.value.balanceSats) }
     }
 
+    /// Changes whenever the funding account's coins can have changed: any transaction added, replaced
+    /// or dropped, or a balance change. A compose result for the account stays valid only while this
+    /// is unchanged; the balance alone can return to the same total over different coins.
+    func fundingStateFingerprint(walletId: String, addressType: AddressScriptType = hwFundingDefaultAddressType) -> Int {
+        var hasher = Hasher()
+        let funding = watcherData
+            .filter { $0.value.walletId == walletId && self.addressType(fromWatcherId: $0.key) == addressType.stringValue }
+            .map(\.value)
+        hasher.combine(funding.reduce(UInt64(0)) { $0.saturatingAdd($1.balanceSats) })
+        for txId in funding.flatMap({ $0.transactionDetails.map(\.txId) }).sorted() {
+            hasher.combine(txId)
+        }
+        return hasher.finalize()
+    }
+
     private func fundingBalance(group: DeviceGroup, addressType: AddressScriptType) -> UInt64 {
         fundingBalance(walletId: group.walletId, addressType: addressType)
     }
@@ -1233,6 +1267,14 @@ final class HwWalletManager {
             addressType: addressType,
             balanceSats: fundingBalance(walletId: walletId, addressType: addressType)
         )
+    }
+
+    nonisolated static func persistedFundingAccount(walletId: String) throws -> HwFundingAccount {
+        let entries = HwKnownDeviceStorage.loadAll(walletId: walletId)
+        guard let xpub = entries.compactMap({ $0.xpubs[hwFundingDefaultAddressType.stringValue] }).first else {
+            throw PaykitPaymentRequestError.requestUnavailable
+        }
+        return HwFundingAccount(xpub: xpub, addressType: hwFundingDefaultAddressType, balanceSats: 0)
     }
 
     func watcherReceiveAddress(
@@ -1541,11 +1583,16 @@ final class HwWalletManager {
     }
 
     /// Broadcast a signed funding transaction and return its txid. Does not require a connected device.
-    func broadcastFunding(serializedTx: String, paymentDeadline: PaykitPreciseInstant? = nil) async throws -> String {
+    func broadcastFunding(
+        serializedTx: String,
+        paymentDeadline: PaykitPreciseInstant? = nil,
+        beforeDispatch: @escaping @MainActor @Sendable () async throws -> Void = {}
+    ) async throws -> String {
         try await OnChainHwService.shared.broadcastRawTx(
             serializedTx: serializedTx,
             electrumUrl: electrumUrlProvider(),
-            paymentDeadline: paymentDeadline
+            paymentDeadline: paymentDeadline,
+            beforeDispatch: beforeDispatch
         )
     }
 

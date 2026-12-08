@@ -3,12 +3,288 @@ import Paykit
 import XCTest
 
 final class PaykitSdkOperationLockTests: XCTestCase {
+    func testBackupExportPairsVersionAfterQueuedMutationAndRejectsLaterChanges() async throws {
+        let sdk = PublicReadSdk(noPointer: .init())
+        let service = PaykitSdkService(sdkFactory: { sdk })
+        let identity = try await service.backupIdentity()
+        let initialVersion = await service.backupStateVersion
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let started = expectation(description: "SDK mutation started")
+        sdk.paymentMutation = { _ in
+            started.fulfill()
+            for await _ in gate {}
+        }
+        let mutation = Task { try await service.claimPaymentRequestForExecution(counterparty: "peer", paymentRequestId: "request") }
+        await fulfillment(of: [started], timeout: 2)
+        let export = Task { try await service.exportBackupSnapshot(priority: .interactive) }
+        try await Task.sleep(for: .milliseconds(50))
+        release.finish()
+        do {
+            _ = try await mutation.value
+            XCTFail("Expected partial mutation failure")
+        } catch PaymentMutationReached.reached {}
+
+        let snapshot = try await export.value
+        XCTAssertEqual(snapshot.state, "backup")
+        XCTAssertGreaterThan(snapshot.version, initialVersion)
+        try await service.validateBackupSnapshot(version: snapshot.version, identity: identity)
+
+        sdk.paymentMutation = { _ in }
+        do {
+            _ = try await service.claimPaymentRequestForExecution(counterparty: "peer", paymentRequestId: "request")
+        } catch PaymentMutationReached.reached {}
+        do {
+            try await service.validateBackupSnapshot(version: snapshot.version, identity: identity)
+            XCTFail("Expected later SDK change to invalidate the snapshot")
+        } catch WalletBackupSnapshotError.changed {}
+    }
+
+    func testBackupIdentityFenceSurvivesRecaptureAfterRuntimeReplacement() async throws {
+        let sdk = PublicReadSdk(noPointer: .init())
+        let service = PaykitSdkService(sdkFactory: { sdk })
+        let identity = try await service.backupIdentity()
+        var captures = 0
+        do {
+            try await WalletBackupChangeTracker().capture {
+                captures += 1
+                if captures == 1 {
+                    await service.clearState()
+                    throw WalletBackupSnapshotError.changed
+                }
+                let snapshot = try await service.exportBackupSnapshot(priority: .interactive)
+                try await service.validateBackupSnapshot(version: snapshot.version, identity: identity)
+            }
+            XCTFail("A fresh content baseline must not acknowledge a different identity")
+        } catch PubkyServiceError.identityChanged {}
+        XCTAssertEqual(captures, 2)
+    }
+
     private actor Recorder {
         private(set) var events: [String] = []
 
         func record(_ event: String) {
             events.append(event)
         }
+    }
+
+    func testInboxObservationPrecedesQueuedPublicationAndTracksOnlyReceive() async throws {
+        for changed in [false, true] {
+            for observeFails in [false, true] {
+                let sdk = PublicReadSdk(noPointer: .init())
+                let service = PaykitSdkService(sdkFactory: { sdk })
+                let recorder = Recorder()
+                let gate = AsyncGate()
+                defer { gate.open() }
+                let started = expectation(description: "Receive started")
+                let received = expectation(description: "Receive reported once")
+                received.assertForOverFulfill = true
+                let identity = String(repeating: "y", count: 52)
+                let synchronizationDate = Date(timeIntervalSince1970: 1_800_000_000)
+                sdk.inboxReceive = {
+                    await recorder.record("receive")
+                    started.fulfill()
+                    await gate.wait()
+                    if changed {
+                        sdk.backupRevision = "changed"
+                    }
+                    return []
+                }
+                sdk.inboxObservation = {
+                    await recorder.record("observe")
+                    let version = await service.backupStateVersion
+                    XCTAssertEqual(version, changed ? 1 : 0)
+                    if observeFails {
+                        throw PaymentMutationReached.reached
+                    }
+                    return PaykitStateObservation(
+                        publicKey: identity, keyGeneration: 1, observedAt: "2027-01-15T08:00:00Z",
+                        contacts: [], linkedPeers: [], paymentRequests: [], receipts: []
+                    )
+                }
+                sdk.publication = { _ in await recorder.record("publish") }
+                let refresh = Task {
+                    try await service.receiveAndObserveState(expectedIdentity: identity) { reports in
+                        XCTAssertTrue(reports.isEmpty)
+                        received.fulfill()
+                        return synchronizationDate
+                    }
+                }
+                await fulfillment(of: [started], timeout: 2)
+                let publication = Task { try await service.syncPaykitApp(privatePaymentsEnabled: false, priority: .background) }
+                try await Task.sleep(for: .milliseconds(50))
+                let heldEvents = await recorder.events
+                XCTAssertEqual(heldEvents, ["receive"])
+                gate.open()
+                do {
+                    let result = try await refresh.value
+                    XCTAssertFalse(observeFails)
+                    XCTAssertEqual(result.observation.publicKey, identity)
+                    XCTAssertEqual(result.synchronizationDate, synchronizationDate)
+                } catch PaymentMutationReached.reached {
+                    XCTAssertTrue(observeFails)
+                }
+                try await publication.value
+                await fulfillment(of: [received], timeout: 2)
+                let events = await recorder.events
+                let version = await service.backupStateVersion
+                XCTAssertEqual(events, ["receive", "observe", "publish"])
+                XCTAssertEqual(version, changed ? 1 : 0)
+            }
+        }
+    }
+
+    @MainActor
+    func testInboxObservationYieldsAfterReceiveToPaymentReviewCancellationAndWipe() async throws {
+        for boundary in ["payment", "review", "cancellation", "wipe"] {
+            let sdk = PublicReadSdk(noPointer: .init())
+            let service = PaykitSdkService(sdkFactory: { sdk })
+            let recorder = Recorder()
+            let gate = AsyncGate()
+            defer { gate.open() }
+            let started = expectation(description: "Receive started")
+            let received = expectation(description: "Receive reported once")
+            received.assertForOverFulfill = true
+            sdk.inboxReceive = {
+                await recorder.record("receive")
+                started.fulfill()
+                await gate.wait()
+                sdk.backupRevision = "changed"
+                return []
+            }
+            sdk.inboxObservation = {
+                XCTFail("Observation must yield at the second boundary")
+                throw PaymentMutationReached.reached
+            }
+            sdk.lockedRead = {
+                XCTAssertEqual(sdk.backupRevision, "changed")
+                await recorder.record("authority")
+            }
+            let refresh = Task {
+                try await service.receiveAndObserveState(expectedIdentity: String(repeating: "y", count: 52)) { _ in
+                    received.fulfill()
+                    return Date()
+                }
+            }
+            await fulfillment(of: [started], timeout: 2)
+            let payment = boundary == "payment" ? PaykitPaymentActivity.shared.begin() : nil
+            let review = boundary == "review" ? PaykitPaymentActivity.shared.beginReview() : nil
+            defer {
+                if let payment {
+                    PaykitPaymentActivity.shared.end(payment)
+                }
+                if let review {
+                    PaykitPaymentActivity.shared.endReview(review)
+                }
+            }
+            if boundary == "cancellation" {
+                refresh.cancel()
+            }
+            let wipe = boundary == "wipe" ? Task { try await service.withWalletWipe {} } : nil
+            if wipe != nil {
+                let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+                while await (try? service.backupIdentity()) != nil, ContinuousClock.now < deadline {
+                    await Task.yield()
+                }
+                let identity = try? await service.backupIdentity()
+                XCTAssertNil(identity, "Wipe must close admission before receive resumes")
+            }
+            let authority = wipe == nil ? Task { try await service.contactRecords() } : nil
+            gate.open()
+            do {
+                _ = try await refresh.value
+                XCTFail("Expected the refresh to stop after receive")
+            } catch is CancellationError {
+                XCTAssertEqual(boundary, "cancellation")
+            } catch PaykitPaymentRequestError.operationInProgress {
+                XCTAssertTrue(["payment", "review"].contains(boundary))
+            } catch let PaykitError.Storage(code, _) {
+                XCTAssertEqual(boundary, "wipe")
+                XCTAssertEqual(code, "wallet_wipe_in_progress")
+            }
+            try await wipe?.value
+            _ = try await authority?.value
+            await fulfillment(of: [received], timeout: 2)
+            let events = await recorder.events
+            let version = await service.backupStateVersion
+            XCTAssertEqual(events, boundary == "wipe" ? ["receive"] : ["receive", "authority"])
+            XCTAssertEqual(version, 1)
+        }
+    }
+
+    func testInboxReceiveFailureDoesNotObserveOrReplay() async throws {
+        let sdk = PublicReadSdk(noPointer: .init())
+        let recorder = Recorder()
+        sdk.inboxReceive = {
+            await recorder.record("receive")
+            throw PaymentMutationReached.reached
+        }
+        sdk.inboxObservation = {
+            XCTFail("A failed receive must not be observed")
+            throw PaymentMutationReached.reached
+        }
+        let service = PaykitSdkService(sdkFactory: { sdk })
+        do {
+            _ = try await service.receiveAndObserveState(expectedIdentity: String(repeating: "y", count: 52)) { _ in
+                XCTFail("A failed receive has no report")
+                return Date()
+            }
+            XCTFail("Expected receive failure")
+        } catch PaymentMutationReached.reached {}
+        let events = await recorder.events
+        let version = await service.backupStateVersion
+        XCTAssertEqual(events, ["receive"])
+        XCTAssertEqual(version, 1)
+    }
+
+    func testInboxRefreshRejectsQueuedRuntimeReplacementAndAnotherObservedIdentity() async throws {
+        let sdk = PublicReadSdk(noPointer: .init())
+        let service = PaykitSdkService(sdkFactory: { sdk })
+        let gate = AsyncGate()
+        defer { gate.open() }
+        let started = expectation(description: "Holder started")
+        sdk.lockedRead = {
+            started.fulfill()
+            await gate.wait()
+        }
+        sdk.inboxReceive = {
+            XCTFail("A replaced queued runtime must not receive")
+            return []
+        }
+        let holder = Task { try await service.contactRecords() }
+        await fulfillment(of: [started], timeout: 2)
+        let reset = Task { await service.clearState() }
+        try await Task.sleep(for: .milliseconds(50))
+        let identity = String(repeating: "y", count: 52)
+        let refresh = Task {
+            try await service.receiveAndObserveState(expectedIdentity: identity) { _ in Date() }
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        gate.open()
+        _ = try await holder.value
+        await reset.value
+        do {
+            _ = try await refresh.value
+            XCTFail("Expected old-runtime refresh rejection")
+        } catch PubkyServiceError.identityChanged {}
+
+        sdk.inboxReceive = { [] }
+        sdk.inboxObservation = {
+            PaykitStateObservation(
+                publicKey: String(repeating: "b", count: 52), keyGeneration: 1, observedAt: "2027-01-15T08:00:00Z",
+                contacts: [], linkedPeers: [], paymentRequests: [], receipts: []
+            )
+        }
+        let received = expectation(description: "Current receive retained despite mismatched observation")
+        received.assertForOverFulfill = true
+        do {
+            _ = try await service.receiveAndObserveState(expectedIdentity: identity) { _ in
+                received.fulfill()
+                return Date()
+            }
+            XCTFail("Another identity must not reach the projection")
+        } catch PubkyServiceError.identityChanged {}
+        await fulfillment(of: [received], timeout: 2)
     }
 
     func testInteractiveWorkOvertakesOnlyQueuedPublicationWithBoundedFairness() async throws {
@@ -72,7 +348,9 @@ final class PaykitSdkOperationLockTests: XCTestCase {
                 let intake = Task { try await operation(service) }
                 try await Task.sleep(for: .milliseconds(50))
                 let barrier = testCase.orderedBarrier ? Task { _ = try await service.contactRecords() } : nil
-                if barrier != nil { try await Task.sleep(for: .milliseconds(50)) }
+                if barrier != nil {
+                    try await Task.sleep(for: .milliseconds(50))
+                }
                 let publication = Task {
                     if let priority = testCase.priority {
                         try await service.syncPaykitApp(privatePaymentsEnabled: false, priority: priority)
@@ -96,7 +374,7 @@ final class PaykitSdkOperationLockTests: XCTestCase {
     }
 
     func testPaymentMutationsOvertakeBackgroundWorkWithoutCrossingOrderedWork() async throws {
-        for accepting in [false, true] {
+        for operation in ["claim", "claimAndAccept", "proof", "orderedProof"] {
             for orderedBarrier in [false, true] {
                 let recorder = Recorder()
                 let (gate, release) = AsyncStream<Void>.makeStream()
@@ -113,37 +391,275 @@ final class PaykitSdkOperationLockTests: XCTestCase {
                     }
                 }
                 sdk.intake = { await recorder.record("intake") }
-                sdk.paymentMutation = { operation in
-                    XCTAssertEqual(operation, accepting ? "claimAndAccept" : "claim")
+                sdk.paymentMutation = { nativeOperation in
+                    XCTAssertEqual(nativeOperation, operation == "orderedProof" ? "proof" : operation)
                     await recorder.record("payment")
                 }
-                let service = PaykitSdkService(sdkFactory: { sdk })
+                let lock = PaykitSdkOperationLock()
+                let service = PaykitSdkService(operationLock: lock, sdkFactory: { sdk })
                 let active = Task { _ = try await service.contactRecords() }
                 await fulfillment(of: [started], timeout: 2)
                 let intake = Task { _ = try await service.receivePrivateMessagesFromLinkedPeers(priority: .background) }
-                try await Task.sleep(for: .milliseconds(50))
+                await waitForWaiters(lock, count: 1)
                 let barrier = orderedBarrier ? Task { _ = try await service.contactRecords() } : nil
-                if barrier != nil { try await Task.sleep(for: .milliseconds(50)) }
+                if orderedBarrier {
+                    await waitForWaiters(lock, count: 2)
+                }
                 let payment = Task {
                     do {
-                        if accepting {
-                            _ = try await service.acceptPaymentRequest(counterparty: "peer", paymentRequestId: "request")
+                        if operation == "orderedProof" {
+                            _ = try await service.submitPaymentProof(
+                                counterparty: "peer", paymentRequestId: "request", proof: self.proofSubmission()
+                            )
+                        } else if operation == "proof" {
+                            _ = try await service.submitPaymentProof(
+                                counterparty: "peer", paymentRequestId: "request", proof: self.proofSubmission(), priority: .interactive
+                            )
+                        } else if operation == "claimAndAccept" {
+                            _ = try await service.acceptPaymentRequest(
+                                counterparty: "peer",
+                                paymentRequestId: "request",
+                                expectedProposalStreamItemId: 1
+                            )
                         } else {
                             _ = try await service.claimPaymentRequestForExecution(counterparty: "peer", paymentRequestId: "request")
                         }
                         XCTFail("Expected the SDK test operation to throw")
                     } catch PaymentMutationReached.reached {}
                 }
-                try await Task.sleep(for: .milliseconds(50))
+                await waitForWaiters(lock, count: orderedBarrier ? 3 : 2)
                 release.finish()
                 try await active.value
                 try await intake.value
                 try await barrier?.value
                 try await payment.value
                 let events = await recorder.events
-                XCTAssertEqual(events, orderedBarrier ? ["active", "intake", "ordered", "payment"] : ["active", "payment", "intake"])
+                let expected = orderedBarrier ? ["active", "intake", "ordered", "payment"] :
+                    operation == "orderedProof" ? ["active", "intake", "payment"] : ["active", "payment", "intake"]
+                XCTAssertEqual(events, expected, "Operation: \(operation), ordered barrier: \(orderedBarrier)")
             }
         }
+    }
+
+    func testProofEnqueueCancellationPreservesNativeOwnershipUntilCompletion() async throws {
+        for cancelBeforeAdmission in [true, false] {
+            let gate = AsyncGate()
+            defer { gate.open() }
+            let recorder = Recorder()
+            let started = expectation(description: "Active SDK operation started")
+            let sdk = PublicReadSdk(noPointer: .init())
+            sdk.lockedRead = {
+                if cancelBeforeAdmission, await recorder.events.isEmpty {
+                    await recorder.record("active")
+                    started.fulfill()
+                    await gate.wait()
+                } else {
+                    await recorder.record("next")
+                }
+            }
+            sdk.paymentMutation = { _ in
+                await recorder.record("proof")
+                started.fulfill()
+                await gate.wait()
+            }
+            let service = PaykitSdkService(sdkFactory: { sdk })
+            let active = cancelBeforeAdmission ? Task { _ = try await service.contactRecords() } : nil
+            if cancelBeforeAdmission {
+                await fulfillment(of: [started], timeout: 2)
+            }
+            let proof = Task {
+                try await service.submitPaymentProof(
+                    counterparty: "peer", paymentRequestId: "request", proof: self.proofSubmission(), priority: .interactive
+                )
+            }
+            if !cancelBeforeAdmission {
+                await fulfillment(of: [started], timeout: 2)
+            }
+            proof.cancel()
+            let next = Task { _ = try await service.contactRecords() }
+            try await Task.sleep(for: .milliseconds(50))
+            let heldEvents = await recorder.events
+            XCTAssertEqual(heldEvents, [cancelBeforeAdmission ? "active" : "proof"])
+            gate.open()
+            try await active?.value
+            do {
+                _ = try await proof.value
+                XCTFail("Canceled proof operation must not succeed")
+            } catch is CancellationError {
+                XCTAssertTrue(cancelBeforeAdmission)
+            } catch PaymentMutationReached.reached {
+                XCTAssertFalse(cancelBeforeAdmission)
+            }
+            try await next.value
+            let events = await recorder.events
+            XCTAssertEqual(events, [cancelBeforeAdmission ? "active" : "proof", "next"])
+        }
+    }
+
+    private func proofSubmission() throws -> PaymentProofSubmission {
+        try PaymentProofSubmission(
+            billingPeriod: nil, paymentAppId: "bitkit", paymentEndpointIdentifier: "endpoint", allowanceId: nil,
+            conversionQuoteId: nil, proof: PrivateJsonObject(text: "{}")
+        )
+    }
+
+    private func publicationReservation() -> PrivatePaymentEndpointReservationInput {
+        .init(reservationId: "reservation", identifier: "bitcoin:onchain", payload: "{}", expiresAt: nil, attribution: [:])
+    }
+
+    @MainActor
+    func testExplicitPublicationAndWithdrawalRemainAvailableDuringPayment() async throws {
+        let sdk = PublicReadSdk(noPointer: .init())
+        let recorder = Recorder()
+        sdk.intake = { await recorder.record("published") }
+        let service = PaykitSdkService(sdkFactory: { sdk })
+        let payment = PaykitPaymentActivity.shared.begin()
+        defer { PaykitPaymentActivity.shared.end(payment) }
+        _ = try await service.syncPrivatePaymentListsWithReservations(
+            [.init(counterparty: "peer", reservations: [publicationReservation()])], clearUnlistedLinkedPeers: false
+        )
+        _ = try await service.syncPrivatePaymentListsWithReservations(
+            [.init(counterparty: "peer", reservations: [])], clearUnlistedLinkedPeers: false, isBackgroundWork: true
+        )
+        _ = try await service.syncPrivatePaymentListsWithReservations([], clearUnlistedLinkedPeers: true)
+        let events = await recorder.events
+        XCTAssertEqual(events, Array(repeating: "published", count: 3))
+    }
+
+    @MainActor
+    func testPassiveRefreshRejectsPaymentContentionAndLeavesRecoveryAvailable() async throws {
+        let operations: [(readsRevision: Bool, run: (PaykitSdkService, PaykitSdkOperationLock.Priority) async throws -> Void)] = [
+            (true, { _ = try await $0.receivePrivateMessagesFromLinkedPeers(priority: $1) }),
+            (true, { _ = try await $0.processPendingPrivateMessages(priority: $1) }),
+            (false, { _ = try await $0.observeState(priority: $1) }),
+            (false, { _ = try await $0.identityStatus(priority: $1) }),
+            (false, { _ = try await $0.currentPublicKey(priority: $1) }),
+            (false, { _ = try await $0.linkedPeers(priority: $1) }),
+            (false, { _ = try await $0.privateMessageSchedulingSnapshot(priority: $1) }),
+            (false, { _ = try await $0.pendingOutboundPrivateCounterparties(priority: $1) }),
+            (true, { _ = try await $0.ensureLinkWithPeer("peer", priority: $1) }),
+            (true, { service, priority in
+                _ = try await service.syncPrivatePaymentListsWithReservations(
+                    [.init(counterparty: "peer", reservations: [self.publicationReservation()])],
+                    clearUnlistedLinkedPeers: false, isBackgroundWork: priority == .background
+                )
+            }),
+        ]
+        for operation in operations {
+            for queued in operation.readsRevision ? [true, false] : [true] {
+                let (gate, release) = AsyncStream<Void>.makeStream()
+                defer { release.finish() }
+                let started = expectation(description: "Refresh waiting before admission")
+                let recorder = Recorder()
+                let pause: () async -> Void = {
+                    guard await recorder.events.isEmpty else { return }
+                    await recorder.record("waiting")
+                    started.fulfill()
+                    for await _ in gate {}
+                }
+                let sdk = PublicReadSdk(noPointer: .init())
+                if queued {
+                    sdk.lockedRead = pause
+                } else {
+                    sdk.backupRevisionRead = pause
+                }
+                sdk.intake = { await recorder.record("refresh") }
+                sdk.pendingRead = { await recorder.record("refresh") }
+                sdk.identityRead = {
+                    await recorder.record("refresh")
+                    return IdentityStatus(publicKey: "identity", capability: .privateLinkCapable)
+                }
+                let service = PaykitSdkService(sdkFactory: { sdk })
+                let initialBackupVersion = await service.backupStateVersion
+                let holder = queued ? Task { try await service.contactRecords() } : nil
+                if queued {
+                    await fulfillment(of: [started], timeout: 2)
+                }
+                let refresh = Task { try await operation.run(service, .background) }
+                defer { refresh.cancel() }
+                if queued {
+                    try await Task.sleep(for: .milliseconds(50))
+                } else {
+                    await fulfillment(of: [started], timeout: 2)
+                }
+                let payment = PaykitPaymentActivity.shared.begin()
+                defer { PaykitPaymentActivity.shared.end(payment) }
+                release.finish()
+                _ = try await holder?.value
+                do {
+                    try await refresh.value
+                    XCTFail("Passive refresh must yield to payment")
+                } catch PaykitPaymentRequestError.operationInProgress {}
+                let skippedEvents = await recorder.events
+                XCTAssertEqual(skippedEvents, ["waiting"])
+                let skippedBackupVersion = await service.backupStateVersion
+                XCTAssertEqual(skippedBackupVersion, initialBackupVersion)
+                // Recovery must not wait for the payment whose failure it is refreshing.
+                try await operation.run(service, .ordered)
+                PaykitPaymentActivity.shared.end(payment)
+                try await operation.run(service, .background)
+                let completedEvents = await recorder.events
+                XCTAssertEqual(completedEvents, ["waiting"] + Array(repeating: "refresh", count: 2))
+            }
+        }
+    }
+
+    @MainActor
+    func testPaymentReviewDefersOnlyPassiveRefreshAndReleasesAfterLastReview() async throws {
+        let recorder = Recorder()
+        let sdk = PublicReadSdk(noPointer: .init())
+        sdk.intake = { await recorder.record("refresh") }
+        sdk.identityRead = {
+            await recorder.record("refresh")
+            return IdentityStatus(publicKey: "identity", capability: .privateLinkCapable)
+        }
+        sdk.backupExport = { await recorder.record("backup") }
+        sdk.outboundDelivery = { await recorder.record("delivery") }
+        sdk.paymentMutation = { await recorder.record($0) }
+        let service = PaykitSdkService(sdkFactory: { sdk })
+        let first = PaykitPaymentActivity.shared.beginReview()
+        let second = PaykitPaymentActivity.shared.beginReview()
+        defer {
+            PaykitPaymentActivity.shared.endReview(first)
+            PaykitPaymentActivity.shared.endReview(second)
+        }
+        let operations: [(PaykitSdkService) async throws -> Void] = [
+            { _ = try await $0.receivePrivateMessagesFromLinkedPeers(priority: .background) },
+            { _ = try await $0.processPendingPrivateMessages(priority: .background) },
+            { _ = try await $0.observeState(priority: .background) },
+            { _ = try await $0.identityStatus(priority: .background) },
+            { _ = try await $0.linkedPeers(priority: .background) },
+            { _ = try await $0.privateMessageSchedulingSnapshot(priority: .background) },
+            { _ = try await $0.ensureLinkWithPeer("peer", priority: .background) },
+        ]
+        for operation in operations {
+            do {
+                try await operation(service)
+                XCTFail("Passive refresh must yield during review")
+            } catch PaykitPaymentRequestError.operationInProgress {}
+        }
+        PaykitPaymentActivity.shared.endReview(first)
+        PaykitPaymentActivity.shared.endReview(first)
+        XCTAssertTrue(PaykitPaymentActivity.shared.shouldDeferRefresh)
+        XCTAssertFalse(PaykitPaymentActivity.shared.isActive)
+        do {
+            _ = try await service.prepareAndResolvePrivatePaymentRequest(
+                counterparty: "peer", paymentRequestId: "request", afterPrivatePaymentListVersion: nil
+            )
+            XCTFail("Expected the pending native preparation result")
+        } catch PaymentMutationReached.reached {}
+        _ = try await service.receivePrivateMessages(counterparty: "peer", priority: .background)
+        _ = try await service.processPendingPrivateMessages(priority: .ordered)
+        _ = try await service.exportBackupState()
+        _ = try await service.processOutboundPrivateMessages(counterparty: "peer", priority: .background)
+        let reviewingEvents = await recorder.events
+        XCTAssertEqual(reviewingEvents, ["prepare", "refresh", "refresh", "backup", "delivery"])
+
+        PaykitPaymentActivity.shared.endReview(second)
+        _ = try await service.processPendingPrivateMessages(priority: .background)
+        XCTAssertFalse(PaykitPaymentActivity.shared.shouldDeferRefresh)
+        let resumedEvents = await recorder.events
+        XCTAssertEqual(resumedEvents, ["prepare", "refresh", "refresh", "backup", "delivery", "refresh"])
     }
 
     @MainActor
@@ -168,7 +684,9 @@ final class PaykitSdkOperationLockTests: XCTestCase {
             sdk.outboundDelivery = { await recorder.record("delivery") }
             let service = PaykitSdkService(sdkFactory: { sdk })
             let holder = waitingInQueue ? Task { try await service.contactRecords() } : nil
-            if waitingInQueue { await fulfillment(of: [started], timeout: 2) }
+            if waitingInQueue {
+                await fulfillment(of: [started], timeout: 2)
+            }
             let delivery = Task { try await service.processOutboundPrivateMessages(counterparty: "peer", priority: .background) }
             defer { delivery.cancel() }
             if waitingInQueue {
@@ -188,6 +706,71 @@ final class PaykitSdkOperationLockTests: XCTestCase {
             _ = try await delivery.value
             let events = await recorder.events
             XCTAssertEqual(events, ["waiting", "delivery"])
+        }
+    }
+
+    @MainActor
+    func testBackgroundOutboundDeliveryRechecksPaymentAfterIdentityRead() async throws {
+        for change in ["resume", "cancel", "reset", "wipe"] {
+            let identity = "pubky\(String(repeating: "z", count: 52))"
+            let (gate, release) = AsyncStream<Void>.makeStream()
+            defer { release.finish() }
+            let started = expectation(description: "Outbound delivery is checking identity")
+            let recorder = Recorder()
+            let sdk = PublicReadSdk(noPointer: .init())
+            sdk.pendingOutboundCounterparties = ["peer"]
+            sdk.identityRead = {
+                let isFirstRead = await recorder.events.isEmpty
+                await recorder.record("identity")
+                if isFirstRead {
+                    started.fulfill()
+                    for await _ in gate {}
+                }
+                return IdentityStatus(publicKey: identity, capability: .privateLinkCapable)
+            }
+            sdk.outboundDelivery = { await recorder.record("delivery") }
+            let service = PaykitSdkService(sdkFactory: { sdk })
+            let initialVersion = await service.backupStateVersion
+            let delivery = Task {
+                let report = try await service.processOutboundPrivateMessages(
+                    counterparty: "peer", priority: .background, expectedIdentity: identity
+                )
+                await recorder.record("completed")
+                return report
+            }
+            defer { delivery.cancel() }
+            await fulfillment(of: [started], timeout: 2)
+            let payment = PaykitPaymentActivity.shared.begin()
+            defer { PaykitPaymentActivity.shared.end(payment) }
+            release.finish()
+
+            // This ordered read is a queue barrier while delivery waits outside the SDK lock.
+            let pending = try await service.pendingOutboundPrivateCounterparties()
+            let heldEvents = await recorder.events
+            let heldVersion = await service.backupStateVersion
+            XCTAssertEqual(pending, ["peer"])
+            XCTAssertEqual(heldEvents, ["identity"])
+            XCTAssertEqual(heldVersion, initialVersion)
+
+            switch change {
+            case "cancel": delivery.cancel()
+            case "reset": await service.clearState()
+            case "wipe": try await service.withWalletWipe {}
+            default: break
+            }
+            PaykitPaymentActivity.shared.end(payment)
+            do {
+                _ = try await delivery.value
+                XCTAssertEqual(change, "resume")
+            } catch is CancellationError {
+                XCTAssertEqual(change, "cancel")
+            } catch PubkyServiceError.identityChanged {
+                XCTAssertTrue(change == "reset" || change == "wipe")
+            }
+            let remaining = try await service.pendingOutboundPrivateCounterparties()
+            let events = await recorder.events
+            XCTAssertEqual(remaining, change == "resume" ? [] : ["peer"])
+            XCTAssertEqual(events, change == "resume" ? ["identity", "identity", "delivery", "completed"] : ["identity"])
         }
     }
 
@@ -264,11 +847,15 @@ final class PaykitSdkOperationLockTests: XCTestCase {
         _ = try await service.identityStatus()
         let heldEvents = await recorder.events
         XCTAssertTrue(heldEvents.isEmpty)
+        let requiredBackup = try await service.exportBackupState(priority: .interactive)
+        XCTAssertEqual(requiredBackup, "backup")
+        let paymentEvents = await recorder.events
+        XCTAssertEqual(paymentEvents, ["export"])
         PaykitPaymentActivity.shared.end(payment)
         let backup = try await export.value
         XCTAssertEqual(backup, "backup")
         let events = await recorder.events
-        XCTAssertEqual(events, ["export"])
+        XCTAssertEqual(events, ["export", "export"])
     }
 
     @MainActor
@@ -331,7 +918,9 @@ final class PaykitSdkOperationLockTests: XCTestCase {
         }
         let heldEvents = await recorder.events
         XCTAssertEqual(heldEvents, ["active"], "Active publication must not be preempted")
-        if let cancelIndex { queued[cancelIndex].cancel() }
+        if let cancelIndex {
+            queued[cancelIndex].cancel()
+        }
         release.finish()
         try await active.value
         for (index, task) in queued.enumerated() {
@@ -615,6 +1204,89 @@ final class PaykitSdkOperationLockTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(5))
         }
     }
+
+    func testWorkAWipeAbandonedIsRejectedOnceThatWipeHasEnded() async throws {
+        let lock = PaykitSdkOperationLock()
+        let resume = AsyncGate()
+        var abandoned: Task<[String], Never>?
+        try await lock.withWalletWipe {
+            abandoned = Task { await Self.attemptEveryBoundary(on: lock, after: resume) }
+        }
+
+        resume.open()
+        let rejections = await abandoned?.value
+        XCTAssertEqual(rejections, ["withLock", "withoutLock", "withCancellableLock", "checkWipeOwnership"])
+        try await lock.withLock {}
+    }
+
+    func testWorkAWipeAbandonedIsRejectedWhileAnotherWipeRuns() async throws {
+        let lock = PaykitSdkOperationLock()
+        let resume = AsyncGate()
+        var abandoned: Task<[String], Never>?
+        try await lock.withWalletWipe {
+            abandoned = Task { await Self.attemptEveryBoundary(on: lock, after: resume) }
+        }
+
+        var rejections: [String]?
+        try await lock.withWalletWipe {
+            try lock.checkWipeOwnership()
+            resume.open()
+            rejections = await abandoned?.value
+        }
+
+        XCTAssertEqual(rejections, ["withLock", "withoutLock", "withCancellableLock", "checkWipeOwnership"])
+    }
+
+    func testAWipeThatCannotTakeTheLockInTimeRunsNothingAndLeavesTheLockUsable() async throws {
+        let lock = PaykitSdkOperationLock()
+        let holder = AsyncGate()
+        let held = Task { try await lock.withLock { await holder.wait() } }
+        try await Task.sleep(for: .milliseconds(20))
+
+        var didRun = false
+        do {
+            try await lock.withWalletWipe(acquireTimeout: .milliseconds(50)) { didRun = true }
+            XCTFail("Expected the wipe to give up waiting")
+        } catch is WipeWaitTimeoutError {}
+
+        XCTAssertFalse(didRun)
+        holder.open()
+        try await held.value
+        try await lock.withWalletWipe(acquireTimeout: .seconds(5)) { didRun = true }
+        XCTAssertTrue(didRun)
+        try await lock.withLock {}
+    }
+
+    func testWorkOutsideAnyWipeOwnsNoWipe() async throws {
+        let lock = PaykitSdkOperationLock()
+
+        XCTAssertNoThrow(try lock.checkWipeOwnership())
+        try await lock.withWalletWipe {
+            try lock.checkWipeOwnership()
+            try await lock.withLock {}
+        }
+    }
+
+    /// Runs as work a wipe started and then stopped waiting for, which keeps that wipe as its owner. Returns the
+    /// boundaries that rejected it with the wipe error.
+    private static func attemptEveryBoundary(on lock: PaykitSdkOperationLock, after resume: AsyncGate) async -> [String] {
+        await resume.wait()
+        var rejections: [String] = []
+        let boundaries: [(String, () async throws -> Void)] = [
+            ("withLock", { try await lock.withLock {} }),
+            ("withoutLock", { try await lock.withoutLock {} }),
+            ("withCancellableLock", { try await lock.withCancellableLock {} }),
+            ("checkWipeOwnership", { try lock.checkWipeOwnership() }),
+        ]
+        for (name, boundary) in boundaries {
+            do {
+                try await boundary()
+            } catch let PaykitError.Storage(code, _) where code == "wallet_wipe_in_progress" {
+                rejections.append(name)
+            } catch {}
+        }
+        return rejections
+    }
 }
 
 private enum PaymentMutationReached: Error {
@@ -625,15 +1297,54 @@ private final class PublicReadSdk: PaykitSdk, @unchecked Sendable {
     var lockedRead: () async -> Void = {}
     var publicRead: () async -> Void = {}
     var intake: () async -> Void = {}
+    var inboxReceive: (() async throws -> [PrivateStreamCounterpartyIntakeReport])?
+    var inboxObservation: (() async throws -> PaykitStateObservation)?
+    var backupRevision = "revision"
     var publication: (PaykitAppCapabilities) async -> Void = { _ in }
     var paymentMutation: (String) async -> Void = { _ in }
     var backupExport: () async -> Void = {}
     var outboundDelivery: () async -> Void = {}
     var backupRevisionRead: () async -> Void = {}
+    var identityRead: () async -> IdentityStatus? = {
+        IdentityStatus(publicKey: nil, capability: .privateLinkCapable)
+    }
 
-    override func processOutboundPrivateMessages(counterparty _: String) async throws -> OutboundPrivateSendReport {
+    var pendingOutboundCounterparties: [String] = []
+    var pendingRead: () async -> Void = {}
+
+    override func processOutboundPrivateMessages(counterparty: String) async throws -> OutboundPrivateSendReport {
         await outboundDelivery()
+        pendingOutboundCounterparties.removeAll { $0 == counterparty }
         return OutboundPrivateSendReport(attempted: [], sent: [], failed: [], reservationCleanupFailures: [], recoveryMarkerFailures: [])
+    }
+
+    override func pendingOutboundPrivateCounterparties() async throws -> [String] {
+        await pendingRead()
+        return pendingOutboundCounterparties
+    }
+
+    override func linkedPeers() async throws -> [LinkedPeerRecord] {
+        await intake()
+        return []
+    }
+
+    override func privateMessageSchedulingSnapshot() async throws -> Paykit.PrivateMessageSchedulingSnapshot {
+        await intake()
+        return .init(linkedPeers: [], pendingOutboundCounterparties: [])
+    }
+
+    override func syncPrivatePaymentListsWithReservationsAndProcessOutbound(
+        updates _: [PrivatePaymentListReservationUpdateInput], clearUnlistedLinkedPeers _: Bool
+    ) async throws -> PrivatePaymentListDeliveryReport {
+        await intake()
+        return .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
+    }
+
+    override func submitPaymentProof(
+        counterparty _: String, paymentRequestId _: String, proof _: PaymentProofSubmission
+    ) async throws -> PaymentRequestRecord {
+        await paymentMutation("proof")
+        throw PaymentMutationReached.reached
     }
 
     override func claimPaymentRequestForExecution(counterparty _: String, paymentRequestId _: String) async throws -> PaymentRequestRecord {
@@ -641,7 +1352,16 @@ private final class PublicReadSdk: PaykitSdk, @unchecked Sendable {
         throw PaymentMutationReached.reached
     }
 
-    override func claimAndAcceptPaymentRequest(counterparty _: String, paymentRequestId _: String) async throws -> PaymentRequestRecord {
+    override func prepareAndResolvePrivatePaymentRequest(
+        counterparty _: String, paymentRequestId _: String, afterPrivatePaymentListVersion _: UInt64?, maxAdvanceSteps _: UInt32
+    ) async throws -> PreparedPrivateContactPayment {
+        await paymentMutation("prepare")
+        throw PaymentMutationReached.reached
+    }
+
+    override func claimAndAcceptPaymentRequest(counterparty _: String, paymentRequestId _: String,
+                                               expectedProposalStreamItemId _: UInt64) async throws -> PaymentRequestRecord
+    {
         await paymentMutation("claimAndAccept")
         throw PaymentMutationReached.reached
     }
@@ -652,7 +1372,7 @@ private final class PublicReadSdk: PaykitSdk, @unchecked Sendable {
     }
 
     override func identityStatus() async throws -> IdentityStatus? {
-        IdentityStatus(publicKey: nil, capability: .privateLinkCapable)
+        await identityRead()
     }
 
     override func stateRevision() throws -> String? {
@@ -661,14 +1381,33 @@ private final class PublicReadSdk: PaykitSdk, @unchecked Sendable {
 
     override func backupStateRevision() async throws -> String {
         await backupRevisionRead()
-        return "revision"
+        return backupRevision
     }
 
     override func observedBackupStateRevision() throws -> ObservedBackupStateRevision? {
         nil
     }
 
+    override func processPendingPrivateMessages() async throws -> [OutboundPrivateCounterpartySendReport] {
+        await intake()
+        return []
+    }
+
+    override func observeState() async throws -> PaykitStateObservation {
+        if let inboxObservation {
+            return try await inboxObservation()
+        }
+        await intake()
+        return PaykitStateObservation(
+            publicKey: "identity", keyGeneration: 0, observedAt: "2026-10-19T00:00:00Z",
+            contacts: [], linkedPeers: [], paymentRequests: [], receipts: []
+        )
+    }
+
     override func receivePrivateMessagesFromLinkedPeers() async throws -> [PrivateStreamCounterpartyIntakeReport] {
+        if let inboxReceive {
+            return try await inboxReceive()
+        }
         await intake()
         return []
     }

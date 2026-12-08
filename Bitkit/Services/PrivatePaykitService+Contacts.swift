@@ -1,5 +1,6 @@
 import Foundation
 import Paykit
+import UIKit
 
 // MARK: - Saved Contacts
 
@@ -14,18 +15,20 @@ extension PrivatePaykitService {
     }
 
     struct EndpointPublicationOperations {
-        let currentPublicKey: () async -> String?
+        let currentPublicKey: () async throws -> String?
         let ensureLink: (_ publicKey: String) async throws -> LinkedPeerState
         let buildEndpoints: (_ publicKey: String) async throws -> [PublicPaykitService.Endpoint]
         let syncPaymentLists: (_ updates: [PrivatePaymentListReservationUpdateInput]) async throws -> PrivatePaymentListDeliveryReport
         var linkedPeers: () async throws -> [LinkedPeerRecord] = { [] }
-        var canPublish: () async -> Bool = { true }
+        var canPublish: () async throws -> Bool = { true }
+        var isApplicationActive: () async -> Bool = { true }
     }
 
     struct PrivateMessageDrainOperations {
         let ensureLink: (String) async throws -> Void
         let pendingOutbound: () async throws -> [String]
         let linkedPeers: () async throws -> [LinkedPeerRecord]
+        let schedulingSnapshot: () async throws -> Paykit.PrivateMessageSchedulingSnapshot
         let processPending: (String) async throws -> Void
         let receive: (String) async throws -> Void
 
@@ -34,6 +37,7 @@ extension PrivatePaykitService {
                 ensureLink: { _ = try await PaykitSdkService.shared.ensureLinkWithPeer($0, priority: readPriority) },
                 pendingOutbound: { try await PaykitSdkService.shared.pendingOutboundPrivateCounterparties(priority: readPriority) },
                 linkedPeers: { try await PaykitSdkService.shared.linkedPeers(priority: readPriority) },
+                schedulingSnapshot: { try await PaykitSdkService.shared.privateMessageSchedulingSnapshot(priority: readPriority) },
                 processPending: { _ = try await PaykitSdkService.shared.processOutboundPrivateMessages(counterparty: $0, priority: readPriority) },
                 receive: { _ = try await PaykitSdkService.shared.receivePrivateMessages(counterparty: $0, priority: readPriority) }
             )
@@ -43,6 +47,7 @@ extension PrivatePaykitService {
     struct PrivateMessageRetryOperations {
         var now: () -> Date = Date.init
         var sleep: (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }
+        var shouldDeferRefresh: () async -> Bool = { await PaykitPaymentActivity.shared.shouldDeferRefresh }
         var currentPublicKey: (PaykitSdkOperationLock.Priority) async throws -> String? = {
             try await PaykitSdkService.shared.identityStatus(priority: $0)?.publicKey
         }
@@ -59,6 +64,7 @@ extension PrivatePaykitService {
         var retryIndex = 0
         var foregroundUntil: Date?
         var expectedIdentity: String?
+        var isMissing = false
 
         func priority(at now: Date) -> PaykitSdkOperationLock.Priority {
             foregroundUntil.map { $0 > now } == true ? .interactive : .background
@@ -105,10 +111,17 @@ extension PrivatePaykitService {
         requireImmediatePublication: Bool = false,
         isSessionCurrent: (@MainActor () -> Bool)? = nil
     ) async -> Error? {
-        let revision = savedContactsRevision
         let generation = preparationGeneration
-        if let isSessionCurrent, await !isSessionCurrent() { return nil }
-        guard revision == savedContactsRevision, generation == preparationGeneration else { return nil }
+        while true {
+            let revision = savedContactsRevision
+            if let isSessionCurrent, await !isSessionCurrent() {
+                return nil
+            }
+            guard !Task.isCancelled, generation == preparationGeneration else { return nil }
+            if revision == savedContactsRevision {
+                break
+            }
+        }
         if !requireImmediatePublication {
             let keys = rememberSavedContacts(publicKeys, replacing: true)
             scheduleContactPreparation(keys, wallet: wallet, isSessionCurrent: isSessionCurrent)
@@ -117,7 +130,7 @@ extension PrivatePaykitService {
         return await prepareSavedContacts(
             publicKeys,
             publicationUnavailableReason: privateEndpointPublicationUnavailabilityReason(wallet: wallet),
-            prepareLinks: { await self.prepareRelevantPrivateLinksIfAvailable($0, reason: "prepare") },
+            prepareLinks: { try? await self.prepareRelevantPrivateLinksIfAvailable($0, reason: "prepare") },
             publishEndpoints: { publicKeys in
                 await PrivatePaykitAddressReservationStore.shared.reconcileReservedIndexesWithLdk()
                 return await self.syncLocalEndpointPublication(
@@ -263,9 +276,13 @@ extension PrivatePaykitService {
     }
 
     func setBackgroundWorkPaused(_ paused: Bool) {
-        if paused != isBackgroundWorkPaused { messageSchedulingGeneration += 1 }
+        if paused != isBackgroundWorkPaused {
+            messageSchedulingGeneration += 1
+        }
         isBackgroundWorkPaused = paused
-        if !paused { resumeBackgroundWorkWaiters() }
+        if !paused {
+            resumeBackgroundWorkWaiters()
+        }
     }
 
     func waitForBackgroundWork(generation: Int) async -> Bool {
@@ -276,6 +293,22 @@ extension PrivatePaykitService {
             for await _ in stream {}
             backgroundWorkWaiters.removeValue(forKey: id)
         }
+        return generation == preparationGeneration && !Task.isCancelled
+    }
+
+    private func waitForForeground(generation: Int, isApplicationActive: () async -> Bool) async -> Bool {
+        guard generation == preparationGeneration, !Task.isCancelled else { return false }
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        backgroundWorkWaiters[id] = continuation
+        defer {
+            backgroundWorkWaiters.removeValue(forKey: id)
+            continuation.finish()
+        }
+        if await isApplicationActive() {
+            continuation.finish()
+        }
+        for await _ in stream {}
         return generation == preparationGeneration && !Task.isCancelled
     }
 
@@ -303,71 +336,128 @@ extension PrivatePaykitService {
         reason: String = "refresh",
         isSessionCurrent: (@MainActor () -> Bool)? = nil
     ) async -> Error? {
-        if let isSessionCurrent, await !isSessionCurrent() { return nil }
         let generation = preparationGeneration
-        if !requireImmediatePublication, await !waitForBackgroundWork(generation: generation) { return nil }
         let operations = endpointPublicationOperations(
             wallet: wallet,
             forceRefreshLightning: forceRefreshLightning,
             readPriority: requireImmediatePublication ? .ordered : .background
         )
-        guard await operations.canPublish() else {
-            await prepareRelevantPrivateLinksIfAvailable(publicKeys, reason: reason, isBackgroundWork: !requireImmediatePublication)
-            return requireImmediatePublication && !publicKeys.isEmpty ? PrivatePaykitError.privateUnavailable : nil
+        var expectedIdentity: String?
+        while !Task.isCancelled, generation == preparationGeneration {
+            if !requireImmediatePublication {
+                do {
+                    try await PaykitPaymentActivity.shared.waitUntilIdle(includingReviews: true)
+                } catch {
+                    return nil
+                }
+                guard await waitForBackgroundWork(generation: generation) else { return nil }
+            }
+            if let isSessionCurrent, await !isSessionCurrent() {
+                return nil
+            }
+            guard generation == preparationGeneration else { return nil }
+            do {
+                guard try await operations.canPublish() else {
+                    if !requireImmediatePublication, await !operations.isApplicationActive() {
+                        guard await waitForForeground(generation: generation, isApplicationActive: operations.isApplicationActive) else { return nil }
+                        continue
+                    }
+                    try await prepareRelevantPrivateLinksIfAvailable(
+                        publicKeys, reason: reason, isBackgroundWork: !requireImmediatePublication,
+                        currentPublicKey: operations.currentPublicKey
+                    )
+                    return requireImmediatePublication && !publicKeys.isEmpty ? PrivatePaykitError.privateUnavailable : nil
+                }
+                guard generation == preparationGeneration else {
+                    return requireImmediatePublication ? PrivatePaykitError.privateUnavailable : nil
+                }
+                guard !normalizedSavedContactKeys(publicKeys).isEmpty else { return nil }
+                guard let identity = try await operations.currentPublicKey() else {
+                    return requireImmediatePublication ? PubkyServiceError.sessionNotActive : nil
+                }
+                guard generation == preparationGeneration else {
+                    return requireImmediatePublication ? PrivatePaykitError.privateUnavailable : nil
+                }
+                if let expectedIdentity, expectedIdentity != identity {
+                    return requireImmediatePublication ? PubkyServiceError.identityChanged : nil
+                }
+                expectedIdentity = identity
+                let error = await syncLocalEndpointPublication(
+                    for: publicKeys, reason: reason, requireImmediatePublication: requireImmediatePublication,
+                    isSessionCurrent: isSessionCurrent, operations: operations, expectedIdentity: identity
+                )
+                guard !requireImmediatePublication, case PaykitPaymentRequestError.operationInProgress? = error else { return error }
+            } catch PaykitPaymentRequestError.operationInProgress {
+                if requireImmediatePublication {
+                    return PaykitPaymentRequestError.operationInProgress
+                }
+            } catch {
+                return error
+            }
         }
-        guard generation == preparationGeneration else {
-            return requireImmediatePublication ? PrivatePaykitError.privateUnavailable : nil
-        }
-
-        return await syncLocalEndpointPublication(
-            for: publicKeys,
-            reason: reason,
-            requireImmediatePublication: requireImmediatePublication,
-            isSessionCurrent: isSessionCurrent,
-            operations: operations
-        )
-    }
-
-    func removePublishedEndpoints(for publicKeys: [String]? = nil, isSessionCurrent: (@MainActor () -> Bool)? = nil) async throws {
-        try await removePublishedEndpoints(for: publicKeys, isSessionCurrent: isSessionCurrent, operations: EndpointCleanupOperations(
-            linkedPeers: { try await PaykitSdkService.shared.linkedPeers() },
-            clearPaymentLists: { try await PaykitSdkService.shared.clearPrivatePaymentLists(to: $0, isSessionCurrent: isSessionCurrent) },
-            drainMessages: { await self.drainPendingPrivateMessages(reason: "cleanup", advancing: $0) },
-            pendingDrainKeys: { await self.pendingPrivateMessageDrainKeys($0) },
-            syncApp: { try await PublicPaykitService.syncPaykitApp() }
-        ))
+        return nil
     }
 
     func removePublishedEndpoints(
         for publicKeys: [String]? = nil,
         isSessionCurrent: (@MainActor () -> Bool)? = nil,
+        deferAppSync: Bool = false,
+        sdkService: PaykitSdkService = .shared
+    ) async throws {
+        try await removePublishedEndpoints(
+            for: publicKeys,
+            isSessionCurrent: isSessionCurrent,
+            deferAppSync: deferAppSync,
+            operations: EndpointCleanupOperations(
+                linkedPeers: { try await sdkService.linkedPeers() },
+                clearPaymentLists: { try await sdkService.clearPrivatePaymentLists(to: $0, isSessionCurrent: isSessionCurrent) },
+                drainMessages: { _ = await self.drainPendingPrivateMessages(reason: "cleanup", advancing: $0) },
+                pendingDrainKeys: { await self.pendingPrivateMessageDrainKeys($0) },
+                syncApp: { try await PublicPaykitService.syncPaykitApp(isSessionCurrent: isSessionCurrent, sdkService: sdkService) }
+            )
+        )
+    }
+
+    func removePublishedEndpoints(
+        for publicKeys: [String]? = nil,
+        isSessionCurrent: (@MainActor () -> Bool)? = nil,
+        deferAppSync: Bool = false,
         operations: EndpointCleanupOperations
     ) async throws {
         let revision = publicKeys != nil && isSessionCurrent != nil ? savedContactsRevision : nil
-        if let isSessionCurrent, await !isSessionCurrent() { throw PubkyServiceError.sessionNotActive }
+        if let isSessionCurrent, await !isSessionCurrent() {
+            throw PubkyServiceError.sessionNotActive
+        }
         let publicKeys = publicKeys.map { normalizedSavedContactKeys($0) }
         guard publicKeys?.isEmpty != true else { return }
-        if publicKeys == nil { invalidateContactPreparation() }
+        if publicKeys == nil {
+            invalidateContactPreparation()
+        }
         let generation = preparationGeneration
 
         do {
             try await withPublicationLock {
-                if let isSessionCurrent, await !isSessionCurrent() { throw PubkyServiceError.sessionNotActive }
+                if let isSessionCurrent, await !isSessionCurrent() {
+                    throw PubkyServiceError.sessionNotActive
+                }
                 try await removePublishedEndpointsLocked(
-                    for: publicKeys, isSessionCurrent: isSessionCurrent, revision: revision, generation: generation, operations: operations
+                    for: publicKeys, isSessionCurrent: isSessionCurrent, revision: revision, generation: generation,
+                    deferAppSync: deferAppSync, operations: operations
                 )
             }
         } catch {
             if await isSessionCurrent?() != false,
                revision == nil || (revision == savedContactsRevision && generation == preparationGeneration)
-            { PublicPaykitService.setCleanupPending(true) }
+            {
+                PublicPaykitService.setCleanupPending(true)
+            }
             throw error
         }
     }
 
     private func removePublishedEndpointsLocked(
         for publicKeys: [String]?, isSessionCurrent: (@MainActor () -> Bool)?, revision: Int?, generation: Int,
-        operations: EndpointCleanupOperations
+        deferAppSync: Bool, operations: EndpointCleanupOperations
     ) async throws {
         let peers = try await operations.linkedPeers()
         let linkedPublicKeys = Set(peers
@@ -389,7 +479,9 @@ extension PrivatePaykitService {
         var failedPublicKeys = Set<String>()
         var clearedRetryKeys = [String]()
         if !cleanupKeys.isEmpty {
-            if let isSessionCurrent, await !isSessionCurrent() { throw PubkyServiceError.sessionNotActive }
+            if let isSessionCurrent, await !isSessionCurrent() {
+                throw PubkyServiceError.sessionNotActive
+            }
             if let revision, revision != savedContactsRevision || generation != preparationGeneration {
                 throw PubkyServiceError.sessionNotActive
             }
@@ -400,11 +492,17 @@ extension PrivatePaykitService {
                         .compactMap { PubkyPublicKeyFormat.normalized($0) })
                     clearedRetryKeys = report.cleared.compactMap { PubkyPublicKeyFormat.normalized($0.counterparty) }
                         .filter { !failedPublicKeys.contains($0) }
-                    if !failedPublicKeys.isEmpty { firstError = PrivatePaykitError.privateUnavailable }
+                    if !failedPublicKeys.isEmpty {
+                        firstError = PrivatePaykitError.privateUnavailable
+                    }
                 }
             } catch {
-                if let isSessionCurrent, await !isSessionCurrent() { throw error }
-                if let revision, revision != savedContactsRevision || generation != preparationGeneration { throw error }
+                if let isSessionCurrent, await !isSessionCurrent() {
+                    throw error
+                }
+                if let revision, revision != savedContactsRevision || generation != preparationGeneration {
+                    throw error
+                }
                 Logger.warn(
                     "Failed to clear private Paykit endpoints: \(PaykitResolutionFailureDiagnostics.reason(for: error))",
                     context: "PrivatePaykit"
@@ -430,7 +528,9 @@ extension PrivatePaykitService {
             }
         }
 
-        if let isSessionCurrent, await !isSessionCurrent() { throw PubkyServiceError.sessionNotActive }
+        if let isSessionCurrent, await !isSessionCurrent() {
+            throw PubkyServiceError.sessionNotActive
+        }
         if let revision, revision != savedContactsRevision || generation != preparationGeneration {
             throw PubkyServiceError.sessionNotActive
         }
@@ -457,7 +557,12 @@ extension PrivatePaykitService {
         if let firstError {
             throw firstError
         }
-        try await operations.syncApp()
+        if deferAppSync {
+            // Final profile cleanup synchronizes the registry; retain repair if deletion stops before it.
+            PublicPaykitService.setCleanupPending(true)
+        } else {
+            try await operations.syncApp()
+        }
     }
 
     func privatePaymentListCleanupKeys(_ publicKeys: [String], linkedPublicKeys: Set<String>) -> [String] {
@@ -510,7 +615,9 @@ extension PrivatePaykitService {
     ) async {
         let revision = savedContactsRevision
         let generation = preparationGeneration
-        if let isSessionCurrent, await !isSessionCurrent() { return }
+        if let isSessionCurrent, await !isSessionCurrent() {
+            return
+        }
         guard revision == savedContactsRevision, generation == preparationGeneration else { return }
         let savedKeys = Set(rememberSavedContacts(publicKeys, replacing: true))
         let cleanupRevision = savedContactsRevision
@@ -530,12 +637,16 @@ extension PrivatePaykitService {
         do {
             try await removePublishedEndpoints(for: Array(cleanupKeys), isSessionCurrent: isSessionCurrent)
             try await withPublicationLock {
-                if let isSessionCurrent, await !isSessionCurrent() { return }
+                if let isSessionCurrent, await !isSessionCurrent() {
+                    return
+                }
                 guard cleanupRevision == savedContactsRevision, generation == preparationGeneration else { return }
                 await clearContactStates(publicKeys: Array(staleKeys))
             }
         } catch {
-            if let isSessionCurrent, await !isSessionCurrent() { return }
+            if let isSessionCurrent, await !isSessionCurrent() {
+                return
+            }
             guard cleanupRevision == savedContactsRevision, generation == preparationGeneration else { return }
             Logger.warn("Failed to prune private Paykit endpoints for unsaved contacts: \(error)", context: "PrivatePaykit")
         }
@@ -549,8 +660,7 @@ extension PrivatePaykitService {
            Self.fullCleanupReconciliationMode() == .restoreSavedContacts
         {
             let restoreKeys = savedKeys.union(knownSavedContactKeys)
-            guard !restoreKeys.isEmpty else { return }
-            guard await canPublishPrivateEndpoints(wallet: wallet) else { return }
+            guard !restoreKeys.isEmpty, await canPublishPrivateEndpoints(wallet: wallet) else { return }
 
             let publicKeys = rememberSavedContacts(Array(restoreKeys), replacing: true)
             await PrivatePaykitAddressReservationStore.shared.reconcileReservedIndexesWithLdk()
@@ -628,10 +738,12 @@ extension PrivatePaykitService {
         forceRefreshLightning: Bool,
         readPriority: PaykitSdkOperationLock.Priority
     ) -> EndpointPublicationOperations {
-        if let publicationOperations { return publicationOperations }
+        if let publicationOperations {
+            return publicationOperations
+        }
         return EndpointPublicationOperations(
             currentPublicKey: {
-                await PubkyService.currentPublicKey()
+                try await PubkyService.currentPublicKey(priority: readPriority)
             },
             ensureLink: { publicKey in
                 try await PaykitSdkService.shared.ensureLinkWithPeer(publicKey, priority: readPriority).state
@@ -646,11 +758,13 @@ extension PrivatePaykitService {
             syncPaymentLists: { updates in
                 try await PaykitSdkService.shared.syncPrivatePaymentListsWithReservations(
                     updates,
-                    clearUnlistedLinkedPeers: false
+                    clearUnlistedLinkedPeers: false,
+                    isBackgroundWork: readPriority == .background
                 )
             },
             linkedPeers: { try await PaykitSdkService.shared.linkedPeers(priority: readPriority) },
-            canPublish: { await self.canPublishPrivateEndpoints(wallet: wallet) }
+            canPublish: { try await self.privateEndpointPublicationUnavailabilityReason(wallet: wallet, priority: readPriority) == nil },
+            isApplicationActive: { await MainActor.run { UIApplication.shared.applicationState == .active } }
         )
     }
 
@@ -659,15 +773,28 @@ extension PrivatePaykitService {
         reason: String,
         requireImmediatePublication: Bool,
         isSessionCurrent: (@MainActor () -> Bool)? = nil,
-        operations: EndpointPublicationOperations
+        operations: EndpointPublicationOperations,
+        expectedIdentity: String? = nil
     ) async -> Error? {
         let publicKeys = normalizedSavedContactKeys(publicKeys)
         guard !publicKeys.isEmpty else { return nil }
 
         let generation = preparationGeneration
-        if !requireImmediatePublication, await !waitForBackgroundWork(generation: generation) { return nil }
-        guard let identity = await operations.currentPublicKey() else {
-            return requireImmediatePublication ? PubkyServiceError.sessionNotActive : nil
+        if !requireImmediatePublication, await !waitForBackgroundWork(generation: generation) {
+            return nil
+        }
+        let identity: String
+        if let expectedIdentity {
+            identity = expectedIdentity
+        } else {
+            do {
+                guard let currentIdentity = try await operations.currentPublicKey() else {
+                    return requireImmediatePublication ? PubkyServiceError.sessionNotActive : nil
+                }
+                identity = currentIdentity
+            } catch {
+                return error
+            }
         }
 
         var firstError: Error?
@@ -675,19 +802,29 @@ extension PrivatePaykitService {
         var linkRetryKeys = [String]()
         let peerStates: [String: LinkedPeerState]
         do {
-            if !requireImmediatePublication, await !waitForBackgroundWork(generation: generation) { return nil }
+            if !requireImmediatePublication, await !waitForBackgroundWork(generation: generation) {
+                return nil
+            }
             peerStates = try await Dictionary(uniqueKeysWithValues: operations.linkedPeers().map { ($0.counterparty, $0.state) })
+        } catch PaykitPaymentRequestError.operationInProgress {
+            return PaykitPaymentRequestError.operationInProgress
         } catch {
             Logger.warn("Failed to read private Paykit links during \(reason): \(error)", context: "PrivatePaykit")
             return requireImmediatePublication ? error : nil
         }
 
         for publicKey in publicKeys {
-            if !requireImmediatePublication, await !waitForBackgroundWork(generation: generation) { return nil }
+            if !requireImmediatePublication, await !waitForBackgroundWork(generation: generation) {
+                return nil
+            }
             guard generation == preparationGeneration else { break }
             guard knownSavedContactKeys.contains(publicKey), !UserDefaults.standard.bool(forKey: Self.cleanupPendingKey) else { continue }
-            if peerStates[publicKey] == .blocked { continue }
-            if !requireImmediatePublication, let retryAt = unavailableLinkRetryAt[publicKey], retryAt > messageRetryOperations.now() { continue }
+            if peerStates[publicKey] == .blocked {
+                continue
+            }
+            if !requireImmediatePublication, let retryAt = unavailableLinkRetryAt[publicKey], retryAt > messageRetryOperations.now() {
+                continue
+            }
             do {
                 if peerStates[publicKey] != .linked,
                    try await withLinkPreparation(publicKey, operation: { try await operations.ensureLink(publicKey) }) != .linked
@@ -695,13 +832,17 @@ extension PrivatePaykitService {
                     linkRetryKeys.append(publicKey)
                 }
                 unavailableLinkRetryAt[publicKey] = nil
+            } catch PaykitPaymentRequestError.operationInProgress {
+                return PaykitPaymentRequestError.operationInProgress
             } catch PaykitError.NotFound {
                 unavailableLinkRetryAt[publicKey] = messageRetryOperations.now().addingTimeInterval(5 * 60)
                 continue
             } catch {
                 if case PaykitError.Transport = error {
                     unavailableLinkRetryAt[publicKey] = nil
-                    if !requireImmediatePublication, await !waitForBackgroundWork(generation: generation) { return nil }
+                    if !requireImmediatePublication, await !waitForBackgroundWork(generation: generation) {
+                        return nil
+                    }
                     if let peers = try? await operations.linkedPeers() {
                         let state = peers.first { $0.counterparty == publicKey }?.state
                         if state == nil || state == .notLinked {
@@ -720,12 +861,16 @@ extension PrivatePaykitService {
         }
 
         do {
-            if !requireImmediatePublication, await !waitForBackgroundWork(generation: generation) { return nil }
+            if !requireImmediatePublication, await !waitForBackgroundWork(generation: generation) {
+                return nil
+            }
             // Do not wait for foreground while holding a publication batch.
             try await withPublicationLock {
-                if let isSessionCurrent, await !isSessionCurrent() { throw PubkyServiceError.sessionNotActive }
+                if let isSessionCurrent, await !isSessionCurrent() {
+                    throw PubkyServiceError.sessionNotActive
+                }
                 guard generation == preparationGeneration,
-                      await operations.currentPublicKey() == identity,
+                      try await operations.currentPublicKey() == identity,
                       !UserDefaults.standard.bool(forKey: Self.cleanupPendingKey)
                 else { throw PrivatePaykitError.privateUnavailable }
                 var updates = [PrivatePaymentListReservationUpdateInput]()
@@ -749,21 +894,32 @@ extension PrivatePaykitService {
                 updates.removeAll { !knownSavedContactKeys.contains($0.counterparty) }
                 guard generation == preparationGeneration else { throw PrivatePaykitError.privateUnavailable }
                 guard !updates.isEmpty else {
+                    Logger.debug("Skipped private payment list publication during \(reason): no list changed", context: "PrivatePaykit")
                     schedulePendingPrivateMessageDrainRetries(reason: reason, retryKeys: linkRetryKeys)
                     return
                 }
                 let report = try await operations.syncPaymentLists(updates)
+                Logger.debug("Published private payment lists to \(updates.count) contacts during \(reason)", context: "PrivatePaykit")
                 let deliveryError = applyPrivatePaymentListDeliveryReport(report, reason: reason)
                 firstError = firstError ?? deliveryError
                 let retryKeys = linkRetryKeys + privatePaymentListDeliveryRetryKeys(from: report)
                 schedulePendingPrivateMessageDrainRetries(reason: reason, retryKeys: retryKeys)
             }
+        } catch PaykitPaymentRequestError.operationInProgress {
+            return PaykitPaymentRequestError.operationInProgress
         } catch {
             Logger.warn("Failed to sync private Paykit endpoint publications during \(reason): \(error)", context: "PrivatePaykit")
             firstError = firstError ?? error
             if !linkRetryKeys.isEmpty {
                 let sessionIsCurrent = await isSessionCurrent?() ?? true
-                let currentIdentity = await operations.currentPublicKey()
+                let currentIdentity: String?
+                do {
+                    currentIdentity = try await operations.currentPublicKey()
+                } catch PaykitPaymentRequestError.operationInProgress {
+                    return PaykitPaymentRequestError.operationInProgress
+                } catch {
+                    currentIdentity = nil
+                }
                 if !Task.isCancelled, sessionIsCurrent, generation == preparationGeneration, currentIdentity == identity,
                    !UserDefaults.standard.bool(forKey: Self.cleanupPendingKey)
                 {
@@ -777,40 +933,44 @@ extension PrivatePaykitService {
         return requireImmediatePublication ? firstError : nil
     }
 
-    private func prepareRelevantPrivateLinksIfAvailable(_ publicKeys: [String], reason: String, isBackgroundWork: Bool = false) async {
+    private func prepareRelevantPrivateLinksIfAvailable(
+        _ publicKeys: [String],
+        reason: String,
+        isBackgroundWork: Bool = false,
+        currentPublicKey: () async throws -> String? = { await PubkyService.currentPublicKey() }
+    ) async throws {
         let generation = preparationGeneration
-        if isBackgroundWork, await !waitForBackgroundWork(generation: generation) { return }
-        guard !UserDefaults.standard.bool(forKey: Self.cleanupPendingKey), await canUsePrivateLinks() else { return }
-        guard generation == preparationGeneration, !Task.isCancelled else { return }
+        if isBackgroundWork, await !waitForBackgroundWork(generation: generation) {
+            return
+        }
+        guard !UserDefaults.standard.bool(forKey: Self.cleanupPendingKey), PaykitFeatureFlags.isUIEnabled,
+              let ownPublicKey = try await currentPublicKey(), PubkyProfileManager.hasLocalSecretKey(for: ownPublicKey),
+              generation == preparationGeneration, !Task.isCancelled else { return }
 
-        await drainAndSchedulePrivateLinkRetries(
+        try await drainAndSchedulePrivateLinkRetries(
             reason: reason,
-            retryKeys: normalizedSavedContactKeys(publicKeys),
+            retryKeys: normalizedSavedContactKeys(publicKeys).filter { knownSavedContactKeys.contains($0) },
             isBackgroundWork: isBackgroundWork
         )
     }
 
-    private func canUsePrivateLinks() async -> Bool {
-        guard PaykitFeatureFlags.isUIEnabled,
-              let ownPublicKey = await PubkyService.currentPublicKey()
-        else { return false }
-
-        return PubkyProfileManager.hasLocalSecretKey(for: ownPublicKey)
-    }
-
-    private func drainAndSchedulePrivateLinkRetries(reason: String, retryKeys: [String], isBackgroundWork: Bool) async {
+    private func drainAndSchedulePrivateLinkRetries(reason: String, retryKeys: [String], isBackgroundWork: Bool) async throws {
         let generation = preparationGeneration
         let priority: PaykitSdkOperationLock.Priority = isBackgroundWork ? .background : .ordered
         let retryKeys = Array(Set(retryKeys).subtracting(pendingMessageDrainRetryKeys))
         guard !retryKeys.isEmpty else { return }
 
-        let drainKeys = await pendingPrivateMessageDrainKeys(retryKeys, retryMissingPeers: true, priority: priority)
+        let operations = messageRetryOperations.drain(priority)
+        let drainKeys = await pendingPrivateMessageDrainKeys(retryKeys, retryMissingPeers: true, priority: priority, operations: operations)
         guard generation == preparationGeneration, !Task.isCancelled, !drainKeys.isEmpty else { return }
 
-        await drainPendingPrivateMessages(
-            reason: reason, advancing: Array(drainKeys), isBackgroundWork: isBackgroundWork, operations: .live(readPriority: priority)
-        )
-        let pendingRetryKeys = await pendingPrivateMessageDrainKeys(Array(drainKeys), priority: priority)
+        if let deferral = await drainPendingPrivateMessages(
+            reason: reason, advancing: Array(drainKeys), isBackgroundWork: isBackgroundWork, operations: operations
+        ) {
+            throw deferral
+        }
+        guard generation == preparationGeneration, !Task.isCancelled else { return }
+        let pendingRetryKeys = await pendingPrivateMessageDrainKeys(Array(drainKeys), priority: priority, operations: operations)
         guard generation == preparationGeneration, !Task.isCancelled else { return }
         if !pendingRetryKeys.isEmpty {
             schedulePendingPrivateMessageDrainRetries(reason: reason, retryKeys: Array(pendingRetryKeys))
@@ -821,6 +981,7 @@ extension PrivatePaykitService {
         normalizedSavedContactKeys((report.queued + report.cleared).map(\.counterparty) + report.failedToDeliver.map(\.counterparty))
     }
 
+    @discardableResult
     func drainPendingPrivateMessages(
         reason: String,
         advancing retryKeys: [String],
@@ -829,14 +990,16 @@ extension PrivatePaykitService {
         schedulingSnapshot: PrivateMessageSchedulingSnapshot? = nil,
         isCurrent: () async -> Bool = { true },
         onReceived: (Set<String>) -> Void = { _ in }
-    ) async {
+    ) async -> PaykitPaymentRequestError? {
         var retryKeys = Set(retryKeys.map { PubkyPublicKeyFormat.normalized($0) ?? $0 })
-        guard !retryKeys.isEmpty, !Task.isCancelled else { return }
+        guard !retryKeys.isEmpty, !Task.isCancelled else { return nil }
         let generation = preparationGeneration
         var receivedKeys = Set<String>()
         do {
-            if isBackgroundWork, await !waitForBackgroundWork(generation: generation) { return }
-            guard await isCurrent() else { return }
+            if isBackgroundWork, await !waitForBackgroundWork(generation: generation) {
+                return nil
+            }
+            guard await isCurrent() else { return nil }
             let peers: [LinkedPeerRecord] = if let schedulingSnapshot, isSchedulingSnapshotCurrent(schedulingSnapshot) {
                 schedulingSnapshot.peers
             } else {
@@ -849,16 +1012,24 @@ extension PrivatePaykitService {
                 PubkyPublicKeyFormat.normalized($0.counterparty) ?? $0.counterparty
             })
             for retryKey in retryKeys.sorted() {
-                if isBackgroundWork, await !waitForBackgroundWork(generation: generation) { return }
-                guard generation == preparationGeneration, !Task.isCancelled, await isCurrent() else { return }
-                if alreadyLinkedKeys.contains(retryKey) { continue }
-                if let retryAt = unavailableLinkRetryAt[retryKey], retryAt > messageRetryOperations.now() { continue }
+                if isBackgroundWork, await !waitForBackgroundWork(generation: generation) {
+                    return nil
+                }
+                guard generation == preparationGeneration, !Task.isCancelled, await isCurrent() else { return nil }
+                if alreadyLinkedKeys.contains(retryKey) {
+                    continue
+                }
+                if let retryAt = unavailableLinkRetryAt[retryKey], retryAt > messageRetryOperations.now() {
+                    continue
+                }
                 do {
                     _ = try await withLinkPreparation(retryKey) { try await operations.ensureLink(retryKey) }
                 } catch PaykitError.NotFound {
                     if generation == preparationGeneration, !Task.isCancelled {
                         unavailableLinkRetryAt[retryKey] = messageRetryOperations.now().addingTimeInterval(5 * 60)
                     }
+                } catch PaykitPaymentRequestError.operationInProgress {
+                    throw PaykitPaymentRequestError.operationInProgress
                 } catch {
                     Logger.warn(
                         "Failed to advance private Paykit link for \(PubkyPublicKeyFormat.redacted(retryKey)) during \(reason): \(error)",
@@ -866,14 +1037,20 @@ extension PrivatePaykitService {
                     )
                 }
             }
-            if isBackgroundWork, await !waitForBackgroundWork(generation: generation) { return }
-            guard generation == preparationGeneration, !Task.isCancelled, await isCurrent() else { return }
+            if isBackgroundWork, await !waitForBackgroundWork(generation: generation) {
+                return nil
+            }
+            guard generation == preparationGeneration, !Task.isCancelled, await isCurrent() else { return nil }
             let pendingKeys = try await retryKeys.intersection(operations.pendingOutbound().map { PubkyPublicKeyFormat.normalized($0) ?? $0 })
             for publicKey in pendingKeys.sorted() {
-                if isBackgroundWork, await !waitForBackgroundWork(generation: generation) { return }
-                guard generation == preparationGeneration, !Task.isCancelled, await isCurrent() else { return }
+                if isBackgroundWork, await !waitForBackgroundWork(generation: generation) {
+                    return nil
+                }
+                guard generation == preparationGeneration, !Task.isCancelled, await isCurrent() else { return nil }
                 do {
                     try await operations.processPending(publicKey)
+                } catch PaykitPaymentRequestError.operationInProgress {
+                    throw PaykitPaymentRequestError.operationInProgress
                 } catch {
                     Logger.warn(
                         "Failed to send private Paykit messages during \(reason): \(PaykitResolutionFailureDiagnostics.reason(for: error))",
@@ -881,17 +1058,23 @@ extension PrivatePaykitService {
                     )
                 }
             }
-            if isBackgroundWork, await !waitForBackgroundWork(generation: generation) { return }
-            guard generation == preparationGeneration, !Task.isCancelled, await isCurrent() else { return }
+            if isBackgroundWork, await !waitForBackgroundWork(generation: generation) {
+                return nil
+            }
+            guard generation == preparationGeneration, !Task.isCancelled, await isCurrent() else { return nil }
             let linkedKeys = try await Set(operations.linkedPeers().filter { $0.state == .linked }.map {
                 PubkyPublicKeyFormat.normalized($0.counterparty) ?? $0.counterparty
             })
             for publicKey in retryKeys.intersection(linkedKeys).sorted() {
-                if isBackgroundWork, await !waitForBackgroundWork(generation: generation) { return }
-                guard generation == preparationGeneration, !Task.isCancelled, await isCurrent() else { return }
+                if isBackgroundWork, await !waitForBackgroundWork(generation: generation) {
+                    return nil
+                }
+                guard generation == preparationGeneration, !Task.isCancelled, await isCurrent() else { return nil }
                 do {
                     try await operations.receive(publicKey)
                     receivedKeys.insert(publicKey)
+                } catch PaykitPaymentRequestError.operationInProgress {
+                    throw PaykitPaymentRequestError.operationInProgress
                 } catch {
                     Logger.warn(
                         "Failed to receive private Paykit messages during \(reason): \(PaykitResolutionFailureDiagnostics.reason(for: error))",
@@ -899,10 +1082,14 @@ extension PrivatePaykitService {
                     )
                 }
             }
+        } catch PaykitPaymentRequestError.operationInProgress {
+            onReceived(receivedKeys)
+            return .operationInProgress
         } catch {
             Logger.warn("Failed to process pending private Paykit messages during \(reason): \(error)", context: "PrivatePaykit")
         }
         onReceived(receivedKeys)
+        return nil
     }
 
     private func withLinkPreparation<T>(_ publicKey: String, operation: () async throws -> T) async throws -> T? {
@@ -968,6 +1155,7 @@ extension PrivatePaykitService {
         retry.expectedIdentity = identity
         retry.nextAttemptAt = now
         retry.retryIndex = -1
+        retry.isMissing = false
         unavailableLinkRetryAt[publicKey] = nil
         pendingMessageDrainRetries[publicKey] = retry
         startPendingPrivateMessageDrainRetries(reason: "contact link")
@@ -985,16 +1173,43 @@ extension PrivatePaykitService {
             while !Task.isCancelled, retryGeneration == pendingMessageDrainRetryGeneration {
                 guard await waitForBackgroundWork(generation: preparationGeneration) else { break }
                 guard retryGeneration == pendingMessageDrainRetryGeneration else { return }
+                let shouldDeferBackground = await messageRetryOperations.shouldDeferRefresh()
+                guard !Task.isCancelled, retryGeneration == pendingMessageDrainRetryGeneration else { break }
                 let now = messageRetryOperations.now()
                 let due = pendingMessageDrainRetries.filter { $0.value.nextAttemptAt <= now }
                 let foreground = due.filter { $0.value.priority(at: now) == .interactive }
                 let background = due.filter { $0.value.priority(at: now) == .background }
-                let candidates = !foreground.isEmpty && (foregroundAttempts < 3 || background.isEmpty)
+                let candidates = !foreground.isEmpty && (shouldDeferBackground || foregroundAttempts < 3 || background.isEmpty)
                     ? foreground : (background.isEmpty ? pendingMessageDrainRetries : background)
                 guard let next = candidates.min(by: {
-                    if $0.value.nextAttemptAt == $1.value.nextAttemptAt { return $0.key < $1.key }
+                    if $0.value.nextAttemptAt == $1.value.nextAttemptAt {
+                        return $0.key < $1.key
+                    }
                     return $0.value.nextAttemptAt < $1.value.nextAttemptAt
                 }) else { break }
+                if next.value.priority(at: now) == .background, shouldDeferBackground {
+                    schedulingSnapshot = nil
+                    let foregroundDeadline = pendingMessageDrainRetries.values
+                        .filter { $0.priority(at: now) == .interactive }
+                        .map(\.nextAttemptAt).min()
+                    let sleep = messageRetryOperations.sleep
+                    let idle = Task {
+                        await withTaskGroup(of: Void.self) { group in
+                            group.addTask { _ = try? await PaykitPaymentActivity.shared.waitUntilIdle(includingReviews: true) }
+                            if let foregroundDeadline {
+                                let delay = max(0, foregroundDeadline.timeIntervalSince(now))
+                                group.addTask { _ = try? await sleep(UInt64(delay * 1_000_000_000)) }
+                            }
+                            await group.next()
+                            group.cancelAll()
+                        }
+                    }
+                    pendingMessageDrainRetrySleep = idle
+                    await idle.value
+                    guard retryGeneration == pendingMessageDrainRetryGeneration else { return }
+                    pendingMessageDrainRetrySleep = nil
+                    continue
+                }
                 let delay = next.value.nextAttemptAt.timeIntervalSince(now)
                 if delay > 0 {
                     schedulingSnapshot = nil
@@ -1028,12 +1243,17 @@ extension PrivatePaykitService {
         guard let retry = pendingMessageDrainRetries[publicKey] else { return }
         let generation = preparationGeneration
         var identityInspectionFailed = false
+        var wasDeferred = false
+        var linkUnavailable = retry.isMissing
         var inspectedSchedulingGeneration: Int?
         defer {
-            if identityInspectionFailed, isMessageRetryCurrent(publicKey: publicKey, id: retry.id, generation: generation),
+            if isMessageRetryCurrent(publicKey: publicKey, id: retry.id, generation: generation),
                pendingMessageDrainRetries[publicKey]?.foregroundUntil == retry.foregroundUntil
             {
-                pendingMessageDrainRetries[publicKey]?.completeAttempt(at: messageRetryOperations.now())
+                pendingMessageDrainRetries[publicKey]?.isMissing = linkUnavailable
+                if identityInspectionFailed, !wasDeferred {
+                    pendingMessageDrainRetries[publicKey]?.completeAttempt(at: messageRetryOperations.now())
+                }
             }
         }
         let isCurrent: () async -> Bool = {
@@ -1046,6 +1266,10 @@ extension PrivatePaykitService {
                         guard try await self.messageRetryOperations.currentPublicKey(priority) == identity else { return false }
                     } catch {
                         identityInspectionFailed = true
+                        if case PaykitPaymentRequestError.operationInProgress = error {
+                            wasDeferred = true
+                            return false
+                        }
                         Logger.warn(
                             "Failed to inspect private Paykit identity during \(reason): \(PaykitResolutionFailureDiagnostics.reason(for: error))",
                             context: "PrivatePaykit"
@@ -1060,7 +1284,9 @@ extension PrivatePaykitService {
             return self.isMessageRetryCurrent(publicKey: publicKey, id: retry.id, generation: generation)
         }
         guard await isCurrent() else {
-            if !identityInspectionFailed, pendingMessageDrainRetries[publicKey]?.id == retry.id { pendingMessageDrainRetries[publicKey] = nil }
+            if !identityInspectionFailed, pendingMessageDrainRetries[publicKey]?.id == retry.id {
+                pendingMessageDrainRetries[publicKey] = nil
+            }
             return
         }
         while activeLinkPreparationKeys.contains(publicKey) {
@@ -1073,7 +1299,6 @@ extension PrivatePaykitService {
             linkPreparationWaiters[publicKey]?[id] = nil
             guard await isCurrent() else { return }
         }
-        var linkUnavailable = false
         // Another identity operation can run while any SDK call, including a read, is suspended.
         let operations = PrivateMessageDrainOperations(
             ensureLink: {
@@ -1081,7 +1306,9 @@ extension PrivatePaykitService {
                 do {
                     try await self.retryDrainOperations(for: publicKey).ensureLink($0)
                 } catch {
-                    if case PaykitError.NotFound = error { linkUnavailable = true }
+                    if case PaykitError.NotFound = error {
+                        linkUnavailable = true
+                    }
                     throw error
                 }
             },
@@ -1092,6 +1319,15 @@ extension PrivatePaykitService {
             linkedPeers: {
                 defer { inspectedSchedulingGeneration = nil }
                 return try await self.retryDrainOperations(for: publicKey).linkedPeers()
+            },
+            schedulingSnapshot: {
+                defer { inspectedSchedulingGeneration = nil }
+                do {
+                    return try await self.retryDrainOperations(for: publicKey).schedulingSnapshot()
+                } catch PaykitPaymentRequestError.operationInProgress {
+                    wasDeferred = true
+                    throw PaykitPaymentRequestError.operationInProgress
+                }
             },
             processPending: {
                 defer { inspectedSchedulingGeneration = nil }
@@ -1116,24 +1352,37 @@ extension PrivatePaykitService {
             }
             drainKeys = schedulingSnapshot?.drainKeys([publicKey]) ?? [publicKey]
         }
-        guard await isCurrent() else { return }
+        guard !wasDeferred, await isCurrent() else { return }
         var received = Set<String>()
-        await drainPendingPrivateMessages(
+        let deferral = await drainPendingPrivateMessages(
             reason: reason, advancing: Array(drainKeys),
             isBackgroundWork: true, operations: operations, schedulingSnapshot: schedulingSnapshot,
             isCurrent: isCurrent, onReceived: { received = $0 }
         )
         guard await waitForBackgroundWork(generation: generation), await isCurrent() else { return }
+        if deferral != nil {
+            schedulingSnapshot = nil
+            return
+        }
         // Post-mutation reads stay fresh; only the next due peer's scheduling can reuse them.
         schedulingSnapshot = await readPrivateMessageSchedulingSnapshot(
             priority: .background, operations: operations, isCurrent: isCurrent
         )
+        guard !wasDeferred else { return }
         schedulingSnapshot?.expectedIdentity = retry.expectedIdentity
-        let remainingKeys = schedulingSnapshot?.drainKeys(
-            [publicKey], retryMissingPeers: retry.expectedIdentity != nil && !linkUnavailable
-        ) ?? [publicKey]
-        guard await isCurrent() else { return }
-        guard pendingMessageDrainRetries[publicKey]?.foregroundUntil == retry.foregroundUntil else { return }
+        if schedulingSnapshot?.peers.contains(where: {
+            $0.state == .linked && PubkyPublicKeyFormat.normalized($0.counterparty) == publicKey
+        }) == true {
+            linkUnavailable = false
+        }
+        let remainingKeys: Set<String> = if let schedulingSnapshot, linkUnavailable, !schedulingSnapshot.pendingOutbound.contains(publicKey) {
+            []
+        } else {
+            schedulingSnapshot?.drainKeys(
+                [publicKey], retryMissingPeers: retry.expectedIdentity != nil && !linkUnavailable
+            ) ?? [publicKey]
+        }
+        guard await isCurrent(), pendingMessageDrainRetries[publicKey]?.foregroundUntil == retry.foregroundUntil else { return }
         let needsForegroundIntake = !linkUnavailable && retry.priority(at: messageRetryOperations.now()) == .interactive && !received
             .contains(publicKey)
         if remainingKeys.isEmpty, !needsForegroundIntake {
@@ -1184,30 +1433,27 @@ extension PrivatePaykitService {
         let generation = preparationGeneration
         let schedulingGeneration = messageSchedulingGeneration
 
-        let peers: [LinkedPeerRecord]
         do {
-            if priority == .background, await !waitForBackgroundWork(generation: generation) { return nil }
+            if priority == .background, await !waitForBackgroundWork(generation: generation) {
+                return nil
+            }
             guard await isCurrent() else { return nil }
-            peers = try await operations.linkedPeers()
+            let snapshot = try await operations.schedulingSnapshot()
+            if priority == .background, await !waitForBackgroundWork(generation: generation) {
+                return nil
+            }
+            guard await isCurrent(), generation == preparationGeneration, schedulingGeneration == messageSchedulingGeneration else { return nil }
+            return PrivateMessageSchedulingSnapshot(
+                peers: snapshot.linkedPeers,
+                pendingOutbound: Set(snapshot.pendingOutboundCounterparties.compactMap(PubkyPublicKeyFormat.normalized)),
+                preparationGeneration: generation, schedulingGeneration: schedulingGeneration
+            )
+        } catch PaykitPaymentRequestError.operationInProgress {
+            return nil
         } catch {
-            Logger.warn("Failed to inspect private Paykit link state: \(error)", context: "PrivatePaykit")
+            Logger.warn("Failed to inspect private Paykit scheduling state: \(error)", context: "PrivatePaykit")
             return nil
         }
-
-        let pendingOutbound: Set<String>
-        do {
-            if priority == .background, await !waitForBackgroundWork(generation: generation) { return nil }
-            guard await isCurrent() else { return nil }
-            let pending = try await operations.pendingOutbound()
-            pendingOutbound = Set(pending.compactMap(PubkyPublicKeyFormat.normalized))
-        } catch {
-            Logger.warn("Failed to inspect pending private Paykit messages: \(error)", context: "PrivatePaykit")
-            return nil
-        }
-
-        return PrivateMessageSchedulingSnapshot(
-            peers: peers, pendingOutbound: pendingOutbound, preparationGeneration: generation, schedulingGeneration: schedulingGeneration
-        )
     }
 
     static func pendingPrivateMessageDrainKeys(
@@ -1291,7 +1537,9 @@ extension PrivatePaykitService {
         } else {
             knownSavedContactKeys.formUnion(normalizedKeys)
         }
-        if knownSavedContactKeys != previousKeys { savedContactsRevision += 1 }
+        if knownSavedContactKeys != previousKeys {
+            savedContactsRevision += 1
+        }
         return normalizedKeys
     }
 
@@ -1351,8 +1599,8 @@ extension PrivatePaykitService {
     }
 
     private func clearPublishedPrivatePaymentList(publicKey: String) -> Bool {
-        guard var contactState = state.contacts[publicKey] else { return false }
-        guard contactState.hasPublishedPrivatePaymentList || contactState.localInvoice != nil else { return false }
+        guard var contactState = state.contacts[publicKey],
+              contactState.hasPublishedPrivatePaymentList || contactState.localInvoice != nil else { return false }
         contactState.hasPublishedPrivatePaymentList = false
         contactState.localInvoice = nil
         state.contacts[publicKey] = contactState.hasCacheState ? contactState : nil

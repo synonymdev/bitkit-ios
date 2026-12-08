@@ -1,12 +1,15 @@
 import SwiftUI
 
 enum SendRetryRoute: Hashable {
+    /// Back to the amount, where Continue asks for a fresh swap quote.
+    case amount
     case confirm
     case quickpay
     case lnurlPayConfirm
 
     var sendRoute: SendRoute {
         switch self {
+        case .amount: .amount
         case .confirm: .confirm
         case .quickpay: .quickpay
         case .lnurlPayConfirm: .lnurlPayConfirm
@@ -52,6 +55,8 @@ enum SendRoute: Hashable {
     case comingSoon
     case manual
     case amount
+    case usdt(recipient: String, amount: String)
+    case usdtAddress(recipient: String, amount: String)
     case utxoSelection
     case confirm
     case hardwareSign
@@ -66,13 +71,138 @@ enum SendRoute: Hashable {
         paymentRequest: String?,
         paykitPaymentRequestId: PaykitPaymentRequest.ID? = nil
     )
+    case onchainPending(OnchainSendPendingContext)
+    case sparkWithdrawalPending(SparkWithdrawalAttempt)
+    case onchainOperationPending(OnchainSendPendingContext, requestId: PaykitPaymentRequest.ID?)
+    case hardwarePending(requestId: PaykitPaymentRequest.ID, walletId: String, transactionId: String, paymentIdentity: String?)
     case success(paymentId: String, walletId: String = WalletScope.default)
+    case recoveredSuccess(paymentId: String, walletId: String)
     case failure(SendFailureContext)
     case lnurlPayAmount
     case lnurlPayConfirm
     case lnurlWithdrawAmount
     case lnurlWithdrawConfirm
     case lnurlWithdrawFailure(amount: UInt64)
+}
+
+@Observable
+final class SendPresentationState {
+    var rootRoute: SendRoute
+    var rootRouteGeneration = 0
+    var navigationPath: [SendRoute] = []
+    var rootOverride: SendRoute?
+    var quickPaySession = 0
+    let quickPayPresentationID = UUID()
+    var hasValidatedAfterSync = false
+    var incomingPaymentRequest: PaykitPaymentRequest?
+    var isSubmittingPayment = false
+    /// Confirm screens a running swipe holds; the sheet's drag waits for them too.
+    var confirmSwipeHolds = 0
+    var isConfirmLocked: Bool {
+        confirmSwipeHolds > 0
+    }
+
+    var isAmountReviewRequired = false
+    var paymentReview: UUID?
+    var isReviewingUsdtPayment = false
+    var pendingEmbeddedRetryRoute: SendRoute?
+    var routingCacheResetAttempted = false
+    var syncTimedOut = false
+    var isResumingAcceptedOrdinarySend = false
+    var pinCheckContinuations: [CheckedContinuation<Bool, Never>] = []
+    var setupTask: Task<Void, Never>?
+    var usdtDetails: String?
+    var isSetupPending = true
+    var isFallbackFundingPending = false
+    var ownedSendStateGeneration: UUID?
+    /// The context claimed by the last contact picked in this send, until the picker is shown again.
+    var contactSelectionContextID: UUID?
+    /// Changes each time the contact picker stops being the top screen, so a contact still resolving from an earlier visit opens nothing.
+    var contactPickerVisit = 0
+    @ObservationIgnored var feeRateReloadTask: Task<Void, Never>?
+    var didStartSetup = false
+    var didFinish = false
+    var onDismiss: (() -> Void)?
+    @ObservationIgnored var hwSend: HwSendCoordinator?
+    @ObservationIgnored private(set) var lnurlAmountInput: AmountInputViewModel?
+    @ObservationIgnored private var lnurlAmountGeneration: UUID?
+
+    var amountNavigationPath: Binding<[SendRoute]> {
+        Binding(
+            get: { self.navigationPath },
+            set: { path in
+                let currentRoot = self.rootOverride ?? self.rootRoute
+                if self.isAmountReviewRequired,
+                   (self.navigationPath.last ?? currentRoot) == .amount,
+                   path.count > self.navigationPath.count, path.starts(with: self.navigationPath)
+                {
+                    self.isAmountReviewRequired = false
+                    if currentRoot == .confirm {
+                        // Continuing a fallback review must retire the failed root confirmation.
+                        self.rootOverride = .amount
+                        self.navigationPath = Array(path.dropFirst())
+                        self.rootRouteGeneration &+= 1
+                        return
+                    }
+                }
+                self.navigationPath = path
+            }
+        )
+    }
+
+    @MainActor
+    func amountInput(for generation: UUID) -> AmountInputViewModel {
+        if lnurlAmountGeneration == generation, let lnurlAmountInput {
+            return lnurlAmountInput
+        }
+        let input = AmountInputViewModel()
+        lnurlAmountInput = input
+        lnurlAmountGeneration = generation
+        return input
+    }
+
+    init(initialRoute: SendRoute) {
+        rootRoute = initialRoute
+    }
+
+    /// The picker visit a contact pick belongs to, or nil when the picker is not the top screen.
+    var currentContactPickerVisit: Int? {
+        SendSheet.contactPickerVisit(root: rootOverride ?? rootRoute, path: navigationPath, visit: contactPickerVisit)
+    }
+
+    /// Ends the picker visit when the picker stops being the top screen. Returns whether the path popped back to the picker.
+    func noteContactPickerNavigation(oldPath: [SendRoute], newPath: [SendRoute]) -> Bool {
+        let root = rootOverride ?? rootRoute
+        if SendSheet.didLeaveContactPicker(root: root, oldPath: oldPath, newPath: newPath) {
+            contactPickerVisit &+= 1
+        }
+        return SendSheet.didReturnToContactPicker(root: root, oldPath: oldPath, newPath: newPath)
+    }
+
+    /// Releases the context the last picked contact claimed and resets this send's per-payment flags.
+    /// Returns whether the selection's leftover state was dropped, so the caller clears the amount, tags and fee state too.
+    /// The recorded context is forgotten only after a release or once it no longer is the active context.
+    @MainActor
+    func releaseContactSelection(app: AppViewModel, presentationID: UUID?, canRelease: Bool) -> Bool {
+        guard let contextID = contactSelectionContextID else { return false }
+        if app.contactPaymentContext?.id == contextID {
+            guard canRelease, app.releaseAbandonedContactSelection(contextID: contextID, ownerID: presentationID) else { return false }
+            contactSelectionContextID = nil
+        } else {
+            contactSelectionContextID = nil
+            // The context is already gone; this send's own leftovers are still cleared, another send's and a scan in flight are not.
+            guard canRelease, app.contactPaymentContext == nil, !app.isHandlingScannedData,
+                  let presentationID, app.sendStateOwnerID == presentationID
+            else { return false }
+        }
+        feeRateReloadTask?.cancel()
+        feeRateReloadTask = nil
+        ownedSendStateGeneration = app.sendStateGeneration
+        isAmountReviewRequired = false
+        hasValidatedAfterSync = false
+        syncTimedOut = false
+        return true
+    }
 }
 
 struct SendConfig {
@@ -95,13 +225,24 @@ struct SendConfig {
 }
 
 struct SendSheetItem: SheetItem {
-    let id: SheetID = .send
+    let state: SendPresentationState
+    let id: UUID
+    let presentationID: UUID?
     let size: SheetSize = .large
     let initialRoute: SendRoute
     let hardwareWalletId: String?
     let preparation: IncomingPaykitPaymentRequestPreparation?
 
-    init(initialRoute: SendRoute = .options, hardwareWalletId: String? = nil, preparation: IncomingPaykitPaymentRequestPreparation? = nil) {
+    init(
+        presentationID: UUID? = nil,
+        state: SendPresentationState? = nil,
+        initialRoute: SendRoute = .options,
+        hardwareWalletId: String? = nil,
+        preparation: IncomingPaykitPaymentRequestPreparation? = nil
+    ) {
+        self.presentationID = presentationID
+        self.state = state ?? SendPresentationState(initialRoute: initialRoute)
+        id = presentationID ?? UUID()
         self.initialRoute = initialRoute
         self.hardwareWalletId = hardwareWalletId
         self.preparation = preparation
@@ -109,58 +250,184 @@ struct SendSheetItem: SheetItem {
 }
 
 struct SendSheet: View {
+    @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var network: NetworkMonitor
     @EnvironmentObject private var settings: SettingsViewModel
     @EnvironmentObject private var sheets: SheetViewModel
     @EnvironmentObject private var tagManager: TagManager
     @EnvironmentObject private var wallet: WalletViewModel
+    @EnvironmentObject private var pubkyProfile: PubkyProfileManager
     @Environment(PaykitPaymentRequestManager.self) private var paykitPaymentRequestManager
     @Environment(HwWalletManager.self) private var hwWalletManager
     @Environment(TrezorManager.self) private var trezorManager
 
     let config: SendSheetItem
     let isEmbedded: Bool
+    /// Tells a sheet embedding this flow when Confirm holds the drag, as its own dismiss rule wins.
+    var onConfirmLockChange: (Bool) -> Void = { _ in }
 
-    @State private var rootRoute: SendRoute
-    @State private var rootRouteGeneration = 0
-    @State private var navigationPath: [SendRoute] = []
-    @State private var rootOverride: SendRoute?
-    @State private var quickPaySession = 0
-    @State private var hasValidatedAfterSync = false
-    @State private var incomingPaymentRequest: PaykitPaymentRequest?
-    @State private var isSubmittingPayment = false
-    @State private var pendingEmbeddedRetryRoute: SendRoute?
-    @State private var routingCacheResetAttempted = false
-    @State private var syncTimedOut = false
-    @State private var pinCheckContinuations: [CheckedContinuation<Bool, Never>] = []
+    @State private var flow: SendPresentationState
     @State private var hwSend: HwSendCoordinator
-    @State private var setupTask: Task<Void, Never>?
 
-    init(config: SendSheetItem, isEmbedded: Bool = false) {
+    private var isCurrentPresentation: Bool {
+        guard let presentationID = config.presentationID else {
+            return sheets.activeSheetConfiguration?.id == (isEmbedded ? .subscription : .send)
+        }
+        return sheets.activeSheetConfiguration?.presentationID == presentationID
+    }
+
+    init(config: SendSheetItem, isEmbedded: Bool = false, onConfirmLockChange: @escaping (Bool) -> Void = { _ in }) {
         self.config = config
         self.isEmbedded = isEmbedded
-        _rootRoute = State(initialValue: config.initialRoute)
-        _hwSend = State(initialValue: HwSendCoordinator(walletId: config.hardwareWalletId))
+        self.onConfirmLockChange = onConfirmLockChange
+        _flow = State(initialValue: config.state)
+        let hwSend = config.state.hwSend ?? HwSendCoordinator(walletId: config.hardwareWalletId)
+        config.state.hwSend = hwSend
+        _hwSend = State(initialValue: hwSend)
     }
 
     private var currentRoot: SendRoute {
-        rootOverride ?? rootRoute
+        flow.rootOverride ?? flow.rootRoute
+    }
+
+    private var isReviewingPayment: Bool {
+        guard isCurrentPresentation, !flow.didFinish, scenePhase != .background,
+              config.preparation?.isSuspendedForAppLock != true else { return false }
+        switch flow.navigationPath.last ?? currentRoot {
+        case .confirm, .pin, .hardwareSign: return true
+        case .usdt, .usdtAddress: return flow.isReviewingUsdtPayment
+        default: return false
+        }
+    }
+
+    private func updatePaymentReview(_ reviewing: Bool) {
+        if reviewing, flow.paymentReview == nil {
+            if !isEmbedded {
+                flow.onDismiss = { cleanup() }
+            }
+            flow.paymentReview = PaykitPaymentActivity.shared.beginReview()
+        } else if !reviewing, let paymentReview = flow.paymentReview {
+            PaykitPaymentActivity.shared.endReview(paymentReview)
+            flow.paymentReview = nil
+        }
     }
 
     private var isPreparingRequest: Bool {
-        config.preparation != nil && incomingPaymentRequest == nil
+        config.preparation != nil && flow.incomingPaymentRequest == nil
+    }
+
+    private var isMissingLnurlPayData: Bool {
+        guard app.lnurlPayData == nil, !app.isHandlingScannedData, !flow.isSubmittingPayment else { return false }
+        return Self.isLnurlPayRoute(flow.navigationPath.last ?? currentRoot)
+    }
+
+    private static func isLnurlPayRoute(_ route: SendRoute) -> Bool {
+        route == .lnurlPayAmount || route == .lnurlPayConfirm
     }
 
     private var shouldDismissUnavailableRequest: Bool {
-        guard let request = incomingPaymentRequest else { return false }
+        guard let request = flow.incomingPaymentRequest else { return false }
         return Self.shouldDismissUnavailableRequest(
             root: currentRoot,
-            path: navigationPath,
-            isSubmittingPayment: isSubmittingPayment,
+            path: flow.navigationPath,
+            isSubmittingPayment: flow.isSubmittingPayment,
             isAvailable: paykitPaymentRequestManager.pendingRequests.contains(where: { $0.id == request.id }) ||
                 paykitPaymentRequestManager.isApprovedForPayment(request)
         )
+    }
+
+    static func didReturnToContactPicker(root: SendRoute, oldPath: [SendRoute], newPath: [SendRoute]) -> Bool {
+        (newPath.last ?? root) == .contact && newPath.count < oldPath.count && oldPath.starts(with: newPath)
+    }
+
+    static func didLeaveContactPicker(root: SendRoute, oldPath: [SendRoute], newPath: [SendRoute]) -> Bool {
+        (oldPath.last ?? root) == .contact && (newPath.last ?? root) != .contact
+    }
+
+    /// The picker visit a contact pick belongs to, or nil when the picker is not the top screen.
+    static func contactPickerVisit(root: SendRoute, path: [SendRoute], visit: Int) -> Int? {
+        (path.last ?? root) == .contact ? visit : nil
+    }
+
+    static func canReleaseContactSelection(
+        isCurrentPresentation: Bool,
+        didFinish: Bool,
+        isSubmittingPayment: Bool,
+        isPaymentActive: Bool
+    ) -> Bool {
+        isCurrentPresentation && !didFinish && !isSubmittingPayment && !isPaymentActive
+    }
+
+    /// The loaded rate still fits the next contact when it is the default speed's; a speed picked for the abandoned payment is reloaded.
+    static func keepsFeeRateAfterContactRelease(
+        selectedSpeed: TransactionSpeed,
+        defaultSpeed: TransactionSpeed,
+        feeRate: UInt32?,
+        feeRateLoadFailed: Bool
+    ) -> Bool {
+        feeRate != nil && !feeRateLoadFailed && selectedSpeed == defaultSpeed
+    }
+
+    /// A reloaded default rate is written only while this send still waits for it: a speed the user picked since, a rate
+    /// that arrived another way and a payment being submitted are left alone.
+    static func canApplyReloadedFeeRate(
+        ownsSend: Bool,
+        selectedSpeed: TransactionSpeed,
+        defaultSpeed: TransactionSpeed,
+        feeRate: UInt32?,
+        isSubmittingPayment: Bool
+    ) -> Bool {
+        ownsSend && selectedSpeed == defaultSpeed && feeRate == nil && !isSubmittingPayment
+    }
+
+    /// Drops what the last picked contact left behind once the picker is shown again, so the next pick can claim its own context.
+    /// Runs when the path pops back to the picker and again before each pick, which covers a release that was refused earlier.
+    private func releaseAbandonedContactSelection() {
+        let canRelease = Self.canReleaseContactSelection(
+            isCurrentPresentation: isCurrentPresentation,
+            didFinish: flow.didFinish,
+            isSubmittingPayment: flow.isSubmittingPayment,
+            isPaymentActive: PaykitPaymentActivity.shared.isActive
+        )
+        guard flow.releaseContactSelection(app: app, presentationID: config.presentationID, canRelease: canRelease) else { return }
+        tagManager.clearSelectedTags()
+
+        let defaultSpeed = settings.defaultTransactionSpeed
+        let feeRate = wallet.selectedFeeRateSatsPerVByte
+        let keepsFeeRate = Self.keepsFeeRateAfterContactRelease(
+            selectedSpeed: wallet.selectedSpeed,
+            defaultSpeed: defaultSpeed,
+            feeRate: feeRate,
+            feeRateLoadFailed: wallet.feeRateLoadFailed
+        )
+        wallet.resetSendState(speed: defaultSpeed)
+        if keepsFeeRate {
+            wallet.selectedFeeRateSatsPerVByte = feeRate
+            return
+        }
+        // The reset cleared the rate and setup does not run again, so Confirm would wait for it forever.
+        let presentationID = config.presentationID
+        func canApply() -> Bool {
+            Self.canApplyReloadedFeeRate(
+                ownsSend: isCurrentPresentation && !flow.didFinish && app.sendStateOwnerID == presentationID,
+                selectedSpeed: wallet.selectedSpeed,
+                defaultSpeed: defaultSpeed,
+                feeRate: wallet.selectedFeeRateSatsPerVByte,
+                isSubmittingPayment: flow.isSubmittingPayment || PaykitPaymentActivity.shared.isActive
+            )
+        }
+        flow.feeRateReloadTask = Task {
+            do {
+                try await wallet.loadFeeRateWithRetry(speed: defaultSpeed) {
+                    try await wallet.setFeeRate(speed: $0, isCurrentSend: canApply)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                Logger.error("Failed to reload the fee rate after a contact change: \(error)", context: "SendSheet")
+            }
+        }
     }
 
     static func shouldDismissUnavailableRequest(root: SendRoute, path: [SendRoute], isSubmittingPayment: Bool, isAvailable: Bool) -> Bool {
@@ -181,30 +448,48 @@ struct SendSheet: View {
     /// If there are no channels at all, we should NOT wait behind the sync UI – that's a capacity issue, not a sync issue.
     /// For onchain: only need node running.
     private var shouldShowSyncOverlay: Bool {
-        if isPreparingRequest || hwSend.isActive {
+        if isPreparingRequest || hwSend.isActive || flow.isResumingAcceptedOrdinarySend || app.paykitUsesUsdt ||
+            (app.contactPaymentPicksSource && currentRoot == .amount && flow.navigationPath.isEmpty)
+        {
             return false
         }
 
-        // Node must be running
-        guard wallet.nodeLifecycleState == .running else { return true }
-
-        // For lightning payments, also need usable channels (peer connected)
         let isLightningPayment = app.scannedLightningInvoice != nil
             || app.lnurlPayData != nil
             || app.selectedWalletToPayFrom == .lightning
+        return Self.waitsForNode(
+            isNodeRunning: wallet.nodeLifecycleState == .running,
+            isLightningPayment: isLightningPayment,
+            hasAnyChannels: (wallet.channels?.isEmpty == false) || wallet.channelCount > 0,
+            hasUsableChannels: wallet.hasUsableChannels,
+            sparkCanPay: sparkCanPayScannedInvoice
+        )
+    }
 
-        if isLightningPayment {
-            // If there are no channels at all, don't show the sync overlay –
-            // there is nothing to \"sync into\". Let validation/UX handle this as
-            // an \"insufficient capacity / no channels\" case instead of a sync wait.
-            let hasAnyChannels = (wallet.channels?.isEmpty == false) || wallet.channelCount > 0
-            guard hasAnyChannels else { return false }
-
-            // We have channels but none are usable yet → show sync overlay
-            return !wallet.hasUsableChannels
+    /// A Lightning payment Spark can pay goes ahead without the node. Otherwise the node must run, and a Lightning
+    /// payment over channels waits for a usable one. With no channels at all there is nothing to sync into, so
+    /// validation reports the missing capacity instead.
+    static func waitsForNode(
+        isNodeRunning: Bool, isLightningPayment: Bool, hasAnyChannels: Bool, hasUsableChannels: Bool, sparkCanPay: Bool
+    ) -> Bool {
+        if isLightningPayment, sparkCanPay {
+            return false
         }
+        guard isNodeRunning else { return true }
+        guard isLightningPayment, hasAnyChannels, !sparkCanPay else { return false }
+        return !hasUsableChannels
+    }
 
-        return false
+    /// Spark pays without channels, so a channel that is still reconnecting is no reason to wait.
+    private var sparkCanPayScannedInvoice: Bool {
+        let spark = SparkManager.shared
+        let amountSats = wallet.sendAmountSats ?? app.scannedLightningInvoice?.amountSatoshis ?? 0
+        return !spark.isExiting && Self.sparkCanPay(amountSats: amountSats, isReady: spark.isReady, balanceSats: spark.balanceSats)
+    }
+
+    /// Leaves room for Spark's fee, as `LightningService.canSend` does.
+    static func sparkCanPay(amountSats: UInt64, isReady: Bool, balanceSats: UInt64) -> Bool {
+        isReady && amountSats > 0 && ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) >= amountSats
     }
 
     /// Identity for the sync timeout task. The timer only counts down while the overlay is visible
@@ -234,26 +519,57 @@ struct SendSheet: View {
             }
         }
         .animation(.easeInOut(duration: 0.3), value: shouldShowSyncOverlay)
-        .interactiveDismissDisabled(!hwSend.canLeave)
+        .interactiveDismissDisabled(!hwSend.canLeave || flow.isConfirmLocked)
+        .onChange(of: flow.isConfirmLocked) { _, isLocked in onConfirmLockChange(isLocked) }
         .sheet(isPresented: reconnectPairingBinding) {
             HardwarePairingSheet(config: HardwarePairingSheetItem())
         }
-        .offlineSheetOverlay(title: t("wallet__send_bitcoin"), forceShow: syncTimedOut, isEnabled: !isPreparingRequest)
+        .sheet(isPresented: Binding(get: { flow.usdtDetails != nil }, set: {
+            if !$0 {
+                flow.usdtDetails = nil
+            }
+        })) {
+            if let id = flow.usdtDetails {
+                UsdtActivityDetail(transferId: id)
+            }
+        }
+        .offlineSheetOverlay(
+            title: t("wallet__send_bitcoin"),
+            forceShow: flow.syncTimedOut,
+            isEnabled: !isPreparingRequest && !flow.isResumingAcceptedOrdinarySend
+        )
         .onChange(of: shouldDismissUnavailableRequest) { _, shouldDismiss in
             guard shouldDismiss else { return }
             sheets.hideSheetIfActive(isEmbedded ? .subscription : .send, reason: "Incoming payment request is no longer available")
         }
+        .onChange(of: isReviewingPayment, initial: true) { _, reviewing in
+            updatePaymentReview(reviewing)
+        }
+        .onChange(of: isMissingLnurlPayData, initial: true) { _, isMissing in
+            guard isMissing, isCurrentPresentation else { return }
+            exitMissingLnurlPayment()
+        }
         .onChange(of: shouldShowSyncOverlay, initial: true) { _, isShowing in
             Logger.debug("shouldShowSyncOverlay: \(isShowing) (node: \(wallet.nodeLifecycleState))", context: "SendSheet")
         }
+        .onChange(of: flow.navigationPath) { oldPath, newPath in
+            if flow.noteContactPickerNavigation(oldPath: oldPath, newPath: newPath) {
+                releaseAbandonedContactSelection()
+            }
+        }
+        .onChange(of: app.sendStateGeneration) {
+            // External links can decode while this sheet is still open; only adopt our own scans.
+            if isCurrentPresentation, let ownerID = app.sendStateOwnerID, ownerID == config.presentationID {
+                flow.ownedSendStateGeneration = app.sendStateGeneration
+            }
+        }
         .task(id: config.preparation?.resolvedRoute) {
             if let preparation = config.preparation {
-                guard let route = preparation.resolvedRoute, preparation.ownsSheet(sheets),
-                      let request = preparation.request,
-                      app.contactPaymentContext == preparation.paymentContext,
-                      app.contactPaymentContext?.incomingPaymentRequest?.id == request.id
+                guard let route = preparation.resolvedRoute,
+                      preparation.ownsResolvedContext(session: pubkyProfile.currentSession, app: app, sheets: sheets)
                 else { return }
-                rootRoute = route
+                preparation.isSuspendedForAppLock = false
+                flow.rootRoute = route
             }
             setUpSend()
         }
@@ -269,7 +585,7 @@ struct SendSheet: View {
                 || app.lnurlPayData != nil
             guard hasScannedInvoice else { return }
 
-            if state == .running, !hasValidatedAfterSync {
+            if state == .running, !flow.hasValidatedAfterSync {
                 validatePaymentAfterSync()
             }
         }
@@ -283,7 +599,7 @@ struct SendSheet: View {
                 || app.lnurlPayData != nil
                 || app.selectedWalletToPayFrom == .lightning
 
-            if isLightningPayment, hasUsable, wallet.nodeLifecycleState == .running, !hasValidatedAfterSync {
+            if isLightningPayment, hasUsable, wallet.nodeLifecycleState == .running, !flow.hasValidatedAfterSync {
                 validatePaymentAfterSync()
             }
         }
@@ -294,13 +610,13 @@ struct SendSheet: View {
                 // Reset the connection-issues overlay only once the sync wait actually resolves;
                 // going offline merely pauses the timer and keeps the timed-out state.
                 if !shouldShowSyncOverlay {
-                    syncTimedOut = false
+                    flow.syncTimedOut = false
                 }
                 return
             }
 
             try? await Task.sleep(for: .seconds(Self.syncTimeoutSeconds))
-            guard !Task.isCancelled, syncTimeoutPhase.isActive, !hasValidatedAfterSync else { return }
+            guard !Task.isCancelled, syncTimeoutPhase.isActive, !flow.hasValidatedAfterSync else { return }
 
             handleSyncTimeout()
         }
@@ -312,38 +628,77 @@ struct SendSheet: View {
         if isPreparingRequest, config.preparation?.request == nil {
             Color.clear
         } else if shouldShowSyncOverlay {
-            SendSyncScreen()
+            SendSyncScreen(isOnchain: wallet.channels?.isEmpty != false)
                 .transition(.opacity)
         } else {
-            NavigationStack(path: $navigationPath) {
+            NavigationStack(path: $flow.navigationPath) {
                 viewForRoute(currentRoot)
                     .navigationDestination(for: SendRoute.self) { route in
                         viewForRoute(route)
                     }
             }
-            .id(rootRouteGeneration)
+            .id(flow.rootRouteGeneration)
             .transition(.opacity)
         }
     }
 
     private func cleanup() {
-        setupTask?.cancel()
-        setupTask = nil
+        // Content recreation keeps the presentation, its setup and its payment operation alive.
+        guard isEmbedded || !isCurrentPresentation || config.preparation?.isSuspendedForAppLock == true,
+              !flow.didFinish else { return }
+        flow.feeRateReloadTask?.cancel()
+        flow.feeRateReloadTask = nil
+        updatePaymentReview(false)
+        let retainsReview = config.preparation?.retainReviewOnAppLock(
+            root: currentRoot,
+            path: flow.navigationPath,
+            isSubmittingPayment: flow.isSubmittingPayment || PaykitPaymentActivity.shared.isActive,
+            isHardwarePayment: hwSend.isActive,
+            session: pubkyProfile.currentSession,
+            app: app,
+            sheets: sheets
+        ) == true
+        if !isEmbedded, isCurrentPresentation, !retainsReview {
+            return
+        }
+        flow.setupTask?.cancel()
+        flow.setupTask = nil
+        if retainsReview {
+            flow.didStartSetup = false
+            flow.isSetupPending = true
+            flow.rootOverride = nil
+            flow.navigationPath = []
+            resolvePinCheck(false)
+            return
+        }
+        flow.didFinish = true
+        flow.onDismiss = nil
+        config.preparation?.isSuspendedForAppLock = false
         hwSend.cancel()
         if isPreparingRequest {
             return
         }
-        if let request = incomingPaymentRequest ?? app.contactPaymentContext?.incomingPaymentRequest {
+        // The reset's owner is available synchronously, even before SwiftUI delivers onChange.
+        let ownsSendState = flow.ownedSendStateGeneration == app.sendStateGeneration ||
+            (app.sendStateOwnerID != nil && app.sendStateOwnerID == config.presentationID)
+        if let request = flow.incomingPaymentRequest ?? (ownsSendState ? app.contactPaymentContext?.incomingPaymentRequest : nil) {
             Task { await paykitPaymentRequestManager.finishPayment(request) }
         }
-        incomingPaymentRequest = nil
-        app.resetSendState()
+        flow.incomingPaymentRequest = nil
+        // A scan may have replaced this send's state before its dismiss animation finishes.
+        guard ownsSendState else { return }
+        app.resetSendState(ownerID: config.presentationID)
         wallet.resetSendState(speed: settings.defaultTransactionSpeed)
         app.resetQuickPay()
         QuickPayPaymentCoordinator.shared.detach()
     }
 
     private func setUpSend() {
+        guard isCurrentPresentation, !flow.didStartSetup else { return }
+        flow.didStartSetup = true
+        if !isEmbedded {
+            flow.onDismiss = { cleanup() }
+        }
         wallet.resetSendState(speed: settings.defaultTransactionSpeed)
         if let walletId = config.hardwareWalletId {
             let balance = hwWalletManager.fundingBalance(walletId: walletId)
@@ -358,25 +713,59 @@ struct SendSheet: View {
                 tagManager.clearSelectedTags()
             }
             guard paykitPaymentRequestManager.markPresentedIfPending(request) else {
-                app.resetSendState()
+                app.resetSendState(ownerID: config.presentationID)
                 sheets.hideSheetIfActive(isEmbedded ? .subscription : .send, reason: "Incoming payment request is no longer available")
                 return
             }
             if PaykitSubscriptionNotificationTargetStore.load()?.matches(request) == true {
                 PaykitSubscriptionNotificationTargetStore.clear()
             }
-            wallet.sendAmountSats = request.amountSats
-            incomingPaymentRequest = request
+            let payment = try? request.payment(
+                using: app.paykitPaymentMethod,
+                quoteId: app.paykitPaymentTerms?.quoteId
+            )
+            wallet.sendAmountSats = payment?.amount.asset == .btc ? payment?.amount.atomic : nil
+            flow.incomingPaymentRequest = request
         } else {
             tagManager.clearSelectedTags()
         }
-        hasValidatedAfterSync = false
-        syncTimedOut = false
+        flow.hasValidatedAfterSync = false
+        flow.syncTimedOut = false
         if currentRoot == .options {
-            app.resetSendState()
+            app.resetSendState(ownerID: config.presentationID)
         }
-        setupTask?.cancel()
-        setupTask = Task {
+        flow.ownedSendStateGeneration = app.sendStateGeneration
+        flow.setupTask?.cancel()
+        flow.isSetupPending = true
+        flow.setupTask = Task {
+            defer {
+                if !Task.isCancelled {
+                    flow.isSetupPending = false
+                }
+            }
+            if flow.incomingPaymentRequest == nil, config.hardwareWalletId == nil,
+               currentRoot == .options || app.selectedWalletToPayFrom == .onchain
+            {
+                do {
+                    if let attempt = try await OnchainSendAttemptService.shared.unresolvedAttempt(
+                        walletId: OnchainSendAttemptService.walletId(index: LightningService.shared.currentWalletIndex)
+                    ) {
+                        let context = OnchainSendPendingContext(attemptId: attempt.id, walletId: attempt.walletId, txid: attempt.txid)
+                        if attempt.requestId != nil || attempt.orderId != nil || attempt.status != .accepted {
+                            flow.hasValidatedAfterSync = true
+                            replaceRootRoute(with: .onchainOperationPending(context, requestId: attempt.requestId))
+                            return
+                        }
+                        flow.isResumingAcceptedOrdinarySend = true
+                        flow.hasValidatedAfterSync = true
+                        app.selectedWalletToPayFrom = .onchain
+                        replaceRootRoute(with: Self.acceptedOrdinaryStartupRoute(attempt: attempt))
+                        return
+                    }
+                } catch {
+                    Logger.warn("Could not inspect retained on-chain follow-up", context: "SendSheet")
+                }
+            }
             do {
                 try await wallet.loadFeeRateWithRetry(speed: settings.defaultTransactionSpeed)
             } catch is CancellationError {
@@ -384,10 +773,13 @@ struct SendSheet: View {
             } catch {
                 Logger.error("Failed to set default fee rate: \(error)")
             }
-            if let request = incomingPaymentRequest {
-                guard isCurrentIncomingRequest(request.id) else { return }
-                guard await selectHardwareFundingSourceIfNeeded(amountSats: request.amountSats, requestId: request.id) else { return }
-                guard isCurrentIncomingRequest(request.id) else { return }
+            if let request = flow.incomingPaymentRequest, app.contactPaymentContext?.requiresAssetSelection != true || app.paykitPaymentTerms != nil {
+                guard isCurrentIncomingRequest(request.id), let amount = try? request.payment(
+                          using: app.paykitPaymentMethod,
+                          quoteId: app.paykitPaymentTerms?.quoteId
+                      ).amount.atomic,
+                      await selectHardwareFundingSourceIfNeeded(amountSats: amount, requestId: request.id),
+                      isCurrentIncomingRequest(request.id) else { return }
                 if !shouldShowSyncOverlay {
                     validatePaymentAfterSync()
                 }
@@ -406,13 +798,23 @@ struct SendSheet: View {
         if canFallBackToOnchain {
             validatePaymentAfterSync(ignoreChannelWait: true)
         } else {
-            syncTimedOut = true
+            flow.syncTimedOut = true
         }
     }
 
-    /// Validates onchain balance and shows toast + dismisses sheet if insufficient.
-    /// Returns true if sufficient, false if insufficient.
+    /// Validates the onchain request amount and balance, showing setup failure feedback when invalid.
     private func validateOnchainBalanceAndDismissIfInsufficient(invoiceAmount: UInt64, onchainBalance: UInt64) -> Bool {
+        if app.contactPaymentContext?.incomingPaymentRequest != nil, invoiceAmount < Env.dustLimit {
+            showPaymentSetupFailure(
+                title: t("wallet__lnurl_pay__error_min__title"),
+                description: t(
+                    "wallet__lnurl_pay__error_min__description",
+                    variables: ["amount": CurrencyFormatter.formatSats(UInt64(Env.dustLimit))]
+                ),
+                accessibilityIdentifier: "PaymentRequestAmountTooLowToast"
+            )
+            return false
+        }
         if invoiceAmount > 0 {
             guard onchainBalance >= invoiceAmount else {
                 let amountNeeded = invoiceAmount - onchainBalance
@@ -440,6 +842,10 @@ struct SendSheet: View {
         return true
     }
 
+    static func acceptedOrdinaryStartupRoute(attempt: OnchainSendAttempt) -> SendRoute {
+        .onchainPending(OnchainSendPendingContext(attemptId: attempt.id, walletId: attempt.walletId, txid: attempt.txid))
+    }
+
     /// Shows insufficient spending toast with amount-specific or generic description
     private func showInsufficientSpendingToast(invoiceAmount: UInt64, spendingBalance: UInt64) {
         let amountNeeded = invoiceAmount > spendingBalance ? invoiceAmount - spendingBalance : 0
@@ -465,7 +871,7 @@ struct SendSheet: View {
             if isEmbedded {
                 replaceRootRoute(with: failureRoute)
             } else {
-                navigationPath.append(failureRoute)
+                flow.navigationPath.append(failureRoute)
             }
             return
         }
@@ -490,24 +896,45 @@ struct SendSheet: View {
     /// For onchain: validates balance and shows error if insufficient
     /// Pass `ignoreChannelWait: true` to validate even while channels are unusable (sync timeout).
     private func validatePaymentAfterSync(ignoreChannelWait: Bool = false) {
+        guard !flow.isResumingAcceptedOrdinarySend else { return }
         let result = performPaymentValidationAfterSync(ignoreChannelWait: ignoreChannelWait)
-        guard let route = pendingEmbeddedRetryRoute else { return }
+        guard let route = flow.pendingEmbeddedRetryRoute else { return }
 
         switch result {
         case .ready:
-            pendingEmbeddedRetryRoute = nil
+            flow.pendingEmbeddedRetryRoute = nil
             replaceRootRoute(with: route)
         case .failed:
-            pendingEmbeddedRetryRoute = nil
+            flow.pendingEmbeddedRetryRoute = nil
         case .waiting:
             break
         }
     }
 
     private func performPaymentValidationAfterSync(ignoreChannelWait: Bool) -> PaymentValidationResult {
-        let requestedAmount = app.contactPaymentContext?.incomingPaymentRequest?.amountSats
+        if let request = flow.incomingPaymentRequest,
+           let proof = paykitPaymentRequestManager.retainedHardwareRetries[request.id],
+           proof.retainedHardwareRetry != nil, proof.onchainWalletId == hwSend.walletId,
+           proof.onchainAddress == app.scannedOnchainInvoice?.address,
+           proof.onchainAmountSats == wallet.sendAmountSats
+        {
+            // Original signed bytes only; new-payment balance admission does not apply.
+            return .ready
+        }
+        if app
+            .paykitUsesUsdt || (app.contactPaymentPicksSource && currentRoot == .amount && flow.navigationPath.isEmpty)
+        {
+            flow.hasValidatedAfterSync = true
+            return .ready
+        }
+        let request = app.contactPaymentContext?.incomingPaymentRequest
+        let requestedAmount = try? request?.payment(using: app.paykitPaymentMethod, at: Date()).amount.atomic
+        if request != nil && requestedAmount == nil {
+            app.toast(PaykitAmountError.rateUnavailable)
+            return .failed
+        }
 
-        if let lnurlPayData = app.lnurlPayData, let requestedAmount {
+        if let lnurlPayData = app.lnurlPayData, app.paykitRoute?.serviceLeg == nil, let requestedAmount {
             let minimumAmount = max(1, lnurlPayData.minSendableSat)
             guard requestedAmount >= minimumAmount else {
                 showPaymentSetupFailure(
@@ -518,7 +945,7 @@ struct SendSheet: View {
                     ),
                     accessibilityIdentifier: "LnurlPayAmountTooLowToast"
                 )
-                hasValidatedAfterSync = true
+                flow.hasValidatedAfterSync = true
                 return .failed
             }
             guard requestedAmount <= lnurlPayData.maxSendableSat else {
@@ -527,17 +954,18 @@ struct SendSheet: View {
                     description: t("wallet__lnurl_pay__error_max__description"),
                     accessibilityIdentifier: "LnurlPayAmountTooHighToast"
                 )
-                hasValidatedAfterSync = true
+                flow.hasValidatedAfterSync = true
                 return .failed
             }
             guard LightningService.shared.canSend(amountSats: requestedAmount) else {
-                let spendingBalance = LightningService.shared.balances?.totalLightningBalanceSats ?? 0
+                let spendingBalance = (LightningService.shared.balances?.totalLightningBalanceSats ?? 0)
+                    + (LightningService.shared.channelFreeRail?.balanceSats ?? 0)
                 showInsufficientSpendingToast(invoiceAmount: requestedAmount, spendingBalance: spendingBalance)
-                hasValidatedAfterSync = true
+                flow.hasValidatedAfterSync = true
                 return .failed
             }
 
-            hasValidatedAfterSync = true
+            flow.hasValidatedAfterSync = true
             return .ready
         }
 
@@ -548,7 +976,7 @@ struct SendSheet: View {
             // usable, proceed with validation/fallback.
             // Use channelCount as fallback in case channels array is nil but count is cached
             let hasAnyChannels = (wallet.channels?.isEmpty == false) || wallet.channelCount > 0
-            if hasAnyChannels, !wallet.hasUsableChannels, !ignoreChannelWait {
+            if hasAnyChannels, !wallet.hasUsableChannels, !ignoreChannelWait, !sparkCanPayScannedInvoice {
                 // We have channels but none usable yet → wait
                 return .waiting
             }
@@ -565,42 +993,54 @@ struct SendSheet: View {
                     app.scannedOnchainInvoice = onchainInvoice
                     app.scannedLightningInvoice = nil
 
+                    let onchainAmount = try? request?.payment(using: app.paykitPaymentMethod).amount.atomic
+                    if request != nil && onchainAmount == nil {
+                        return .failed
+                    }
+                    if let onchainAmount {
+                        wallet.sendAmountSats = onchainAmount
+                    }
+
                     // Validate onchain balance BEFORE navigating
                     let onchainBalance = max(
                         LightningService.shared.balances?.spendableOnchainBalanceSats ?? 0,
                         hwWalletManager.maximumFundingBalanceSats
                     )
                     guard validateOnchainBalanceAndDismissIfInsufficient(
-                        invoiceAmount: requestedAmount ?? onchainInvoice.amountSatoshis,
+                        invoiceAmount: onchainAmount ?? onchainInvoice.amountSatoshis,
                         onchainBalance: onchainBalance
                     ) else {
-                        hasValidatedAfterSync = true
+                        flow.hasValidatedAfterSync = true
                         return .failed
                     }
 
                     // Onchain balance is sufficient → navigate to amount screen
                     // (the sheet may have opened with .confirm or .quickpay route)
                     if requestedAmount == nil {
-                        navigationPath = [.amount]
+                        flow.navigationPath = [.amount]
                     }
-                    hasValidatedAfterSync = true
+                    if let onchainAmount {
+                        selectHardwareFundingSourceAfterOnchainFallback(amountSats: onchainAmount)
+                    }
+                    flow.hasValidatedAfterSync = true
                     return .ready
                 } else {
                     // For pure lightning invoices, show error toast and dismiss sheet
-                    let spendingBalance = LightningService.shared.balances?.totalLightningBalanceSats ?? 0
+                    let spendingBalance = (LightningService.shared.balances?.totalLightningBalanceSats ?? 0)
+                        + (LightningService.shared.channelFreeRail?.balanceSats ?? 0)
                     showInsufficientSpendingToast(invoiceAmount: paymentAmount, spendingBalance: spendingBalance)
-                    hasValidatedAfterSync = true
+                    flow.hasValidatedAfterSync = true
                     return .failed
                 }
             } else {
                 // Lightning payment is valid, we're done
-                hasValidatedAfterSync = true
+                flow.hasValidatedAfterSync = true
                 return .ready
             }
         }
 
-        // Validate onchain payment balance (for pure onchain invoices)
-        if let onchainInvoice = app.scannedOnchainInvoice {
+        // Validate onchain payment balance (for pure onchain invoices); a swap route or a Spark route can pay it from spending
+        if app.paykitSwapRoute == nil, app.paykitRoute?.offersSparkLeg != true, let onchainInvoice = app.scannedOnchainInvoice {
             let onchainBalance = max(
                 LightningService.shared.balances?.spendableOnchainBalanceSats ?? 0,
                 hwWalletManager.maximumFundingBalanceSats
@@ -609,41 +1049,56 @@ struct SendSheet: View {
                 invoiceAmount: requestedAmount ?? onchainInvoice.amountSatoshis,
                 onchainBalance: onchainBalance
             ) else {
-                hasValidatedAfterSync = true
+                flow.hasValidatedAfterSync = true
                 return .failed
             }
         }
 
-        hasValidatedAfterSync = true
+        flow.hasValidatedAfterSync = true
         return .ready
     }
 
     private func requestPinCheck() async -> Bool {
         // Prevent stacking multiple PIN screens if already presented.
-        if navigationPath.last != .pin {
-            navigationPath.append(.pin)
+        if flow.navigationPath.last != .pin {
+            flow.navigationPath.append(.pin)
         }
 
         return await withCheckedContinuation { continuation in
-            pinCheckContinuations.append(continuation)
+            flow.pinCheckContinuations.append(continuation)
         }
     }
 
     private func resolvePinCheck(_ approved: Bool) {
-        let continuations = pinCheckContinuations
-        pinCheckContinuations.removeAll()
+        let continuations = flow.pinCheckContinuations
+        flow.pinCheckContinuations.removeAll()
         continuations.forEach { $0.resume(returning: approved) }
 
-        if navigationPath.last == .pin {
-            navigationPath.removeLast()
+        if flow.navigationPath.last == .pin {
+            flow.navigationPath.removeLast()
         }
     }
 
     private func isCurrentIncomingRequest(_ requestId: PaykitPaymentRequest.ID) -> Bool {
         !Task.isCancelled
             && sheets.activeSheetConfiguration?.id == (isEmbedded ? .subscription : .send)
-            && incomingPaymentRequest?.id == requestId
+            && flow.incomingPaymentRequest?.id == requestId
             && app.contactPaymentContext?.incomingPaymentRequest?.id == requestId
+    }
+
+    private func selectHardwareFundingSourceAfterOnchainFallback(amountSats: UInt64) {
+        guard let request = flow.incomingPaymentRequest else { return }
+        flow.isFallbackFundingPending = true
+        Task {
+            _ = await selectHardwareFundingSourceIfNeeded(amountSats: amountSats, requestId: request.id)
+            flow.isFallbackFundingPending = false
+        }
+    }
+
+    /// Whether a request Savings and the hardware wallets can't cover is rejected before Confirm. One Spark can carry
+    /// reaches Confirm, which routes it from Spending, as a pure on-chain payment's check does.
+    static func rejectsUnfundedOnchainRequest(route: PaykitRouteUi?) -> Bool {
+        route?.offersSparkLeg != true
     }
 
     private func selectHardwareFundingSourceIfNeeded(
@@ -655,6 +1110,21 @@ struct SendSheet: View {
               let invoice = app.scannedOnchainInvoice,
               let satsPerVByte = wallet.selectedFeeRateSatsPerVByte
         else { return true }
+
+        if let request = flow.incomingPaymentRequest,
+           let proof = try? await PaykitPaymentProofService.shared.retainedHardwarePaymentForRetry(request: request),
+           let walletId = proof.onchainWalletId
+        {
+            guard isCurrentIncomingRequest(requestId), proof.onchainAddress == invoice.address,
+                  (try? hwWalletManager.getFundingAccount(walletId: walletId)) != nil
+            else { return false }
+            hwSend.selectWallet(walletId, initialAvailableSats: hwWalletManager.fundingBalance(walletId: walletId))
+            hwSend.seedAvailable(
+                walletId: walletId, availableSats: hwWalletManager.fundingBalance(walletId: walletId),
+                retainedFeeSats: proof.hardwareMiningFeeSats
+            )
+            return true
+        }
 
         let savingsAvailable: UInt64?
         do {
@@ -675,7 +1145,45 @@ struct SendSheet: View {
 
         var hardwareSources: [(wallet: HwWallet, available: UInt64)] = []
         var hasUnavailableSource = savingsAvailable == nil
-        for hardwareWallet in hwWalletManager.wallets {
+        let hardwareWallets = hwWalletManager.wallets.sorted {
+            hwWalletManager.fundingBalance(walletId: $0.walletId) > hwWalletManager.fundingBalance(walletId: $1.walletId)
+        }
+        for hardwareWallet in hardwareWallets {
+            // Composing the exact payment both proves this wallet can pay and gives the confirmation
+            // its fee, so the confirmation does not compose the same payment a second time.
+            let balance = hwWalletManager.fundingBalance(walletId: hardwareWallet.walletId)
+            let fundingState = hwWalletManager.fundingStateFingerprint(walletId: hardwareWallet.walletId)
+            if balance >= amountSats {
+                do {
+                    let fee = try await hwWalletManager.estimateOfflineFundingMiningFee(
+                        walletId: hardwareWallet.walletId,
+                        address: invoice.address,
+                        sats: amountSats,
+                        satsPerVByte: UInt64(satsPerVByte)
+                    )
+                    guard isCurrentIncomingRequest(requestId) else { return false }
+                    hwSend.selectWallet(
+                        hardwareWallet.walletId,
+                        initialAvailableSats: balance > fee ? balance - fee : 0
+                    )
+                    hwSend.seedPreview(
+                        walletId: hardwareWallet.walletId,
+                        address: invoice.address,
+                        sats: amountSats,
+                        satsPerVByte: UInt64(satsPerVByte),
+                        fundingState: fundingState,
+                        feeSats: fee
+                    )
+                    return true
+                } catch is CancellationError {
+                    return false
+                } catch {
+                    // Usually the balance cannot also cover the fee. The max estimate below says how
+                    // much it can cover, for the insufficient-funds check.
+                    Logger.warn("Hardware wallet cannot compose the request: \(error)", context: "SendSheet")
+                }
+                guard isCurrentIncomingRequest(requestId) else { return false }
+            }
             do {
                 let available = try await hwWalletManager.maxSpendableFunding(
                     walletId: hardwareWallet.walletId,
@@ -704,7 +1212,7 @@ struct SendSheet: View {
 
         // A failed estimate is not proof of insufficient funds. Keep the sheet open so the normal
         // confirmation path can retry instead of rejecting a payable request.
-        guard !hasUnavailableSource else { return true }
+        guard !hasUnavailableSource, Self.rejectsUnfundedOnchainRequest(route: app.paykitRoute) else { return true }
         let maximumAvailable = max(savingsAvailable ?? 0, hardwareSources.map(\.available).max() ?? 0)
         _ = validateOnchainBalanceAndDismissIfInsufficient(
             invoiceAmount: amountSats,
@@ -717,49 +1225,121 @@ struct SendSheet: View {
     private func viewForRoute(_ route: SendRoute) -> some View {
         switch route {
         case .options:
-            SendOptionsView(navigationPath: $navigationPath, hwSend: hwSend)
+            SendOptionsView(navigationPath: $flow.navigationPath, hwSend: hwSend)
         case .contact:
-            SendContactSelectView(navigationPath: $navigationPath, hwSend: hwSend)
+            SendContactSelectView(
+                navigationPath: $flow.navigationPath,
+                hwSend: hwSend,
+                currentVisit: { flow.currentContactPickerVisit },
+                onBeforeClaim: { releaseAbandonedContactSelection() },
+                onContextClaimed: { flow.contactSelectionContextID = $0 }
+            )
         case .comingSoon:
             SendComingSoonView()
         case .manual:
-            SendEnterManuallyView(navigationPath: $navigationPath, hwSend: hwSend)
+            SendEnterManuallyView(navigationPath: $flow.navigationPath, hwSend: hwSend)
         case .amount:
-            SendAmountView(navigationPath: $navigationPath, hwSend: hwSend)
+            SendAmountView(navigationPath: flow.amountNavigationPath, hwSend: hwSend)
+        case let .usdt(recipient, amount):
+            UsdtSendView(onDetails: { id in
+                flow.usdtDetails = id
+            }, initialRecipient: recipient, initialAmount: amount, embedded: true, paymentContext: app.contactPaymentContext,
+            sendPayment: { quote in
+                guard let context = app.contactPaymentContext else { throw PaykitPaymentRequestError.requestUnavailable }
+                let paymentTerms = app.paykitPaymentTerms
+                try await PaykitUsdtPaymentService.shared.prepare(context: context, quote: quote, wallet: wallet.usdtWallet,
+                                                                  amount: app.paykitReviewedAmount, paymentTerms: paymentTerms)
+                guard app.ownsContactPaymentContext(context) else { throw PaykitPaymentRequestError.requestUnavailable }
+                try await prepareIncomingPaymentRequest()
+                guard app.ownsContactPaymentContext(context) else { throw PaykitPaymentRequestError.requestUnavailable }
+                try await PaykitUsdtPaymentService.shared.send(quote, context: context, paymentTerms: paymentTerms, wallet: wallet.usdtWallet) {
+                    if let request = context.incomingPaymentRequest {
+                        try await paykitPaymentRequestManager.ensurePaymentAllowed(request)
+                    }
+                    guard app.ownsContactPaymentContext(context) else { throw PaykitPaymentRequestError.requestUnavailable }
+                }
+            }, onReviewChange: { flow.isReviewingUsdtPayment = $0 }, onBack: {
+                if flow.navigationPath.isEmpty {
+                    sheets.hideSheet()
+                } else {
+                    flow.navigationPath.removeLast()
+                }
+            }, onClose: { sheets.hideSheet() })
+        case let .usdtAddress(recipient, amount):
+            UsdtSendView(onDetails: { id in
+                flow.usdtDetails = id
+            }, initialRecipient: recipient, initialAmount: amount, hosted: true,
+            onReviewChange: { flow.isReviewingUsdtPayment = $0 },
+            onBack: { flow.navigationPath.removeLast() }, onClose: { sheets.hideSheet() })
         case .utxoSelection:
-            SendUtxoSelectionView(navigationPath: $navigationPath)
+            SendUtxoSelectionView(navigationPath: $flow.navigationPath)
         case .confirm:
             SendConfirmationView(
-                navigationPath: $navigationPath,
-                isSubmittingPayment: $isSubmittingPayment,
+                navigationPath: $flow.navigationPath,
+                isSubmittingPayment: $flow.isSubmittingPayment,
                 hwSend: hwSend,
                 requestPinCheck: requestPinCheck,
                 prepareIncomingPaymentRequest: prepareIncomingPaymentRequest,
-                routingCacheResetAttempted: routingCacheResetAttempted,
-                preparingRequest: isPreparingRequest ? config.preparation?.request : nil
+                routingCacheResetAttempted: flow.routingCacheResetAttempted,
+                preparingRequest: isPreparingRequest ? config.preparation?.request : nil,
+                isAmountReviewRequired: $flow.isAmountReviewRequired,
+                amountIsRoot: currentRoot == .amount,
+                isSetupPending: flow.isSetupPending || flow.isFallbackFundingPending,
+                onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 }
             )
         case .hardwareSign:
+            let contactContext = app.contactPaymentContext
+            let address = app.scannedOnchainInvoice?.address
+            let walletId = hwSend.walletId
+            let paymentIdentity = pubkyProfile.publicKey
             HwSendSignView(
-                navigationPath: $navigationPath,
+                navigationPath: $flow.navigationPath,
                 hwSend: hwSend,
-                prepareContactPayment: prepareHardwareContactPayment,
-                authorizeContactPayment: authorizeHardwareContactPayment,
-                completeContactPayment: completeHardwareContactPayment,
-                cancelContactPayment: cancelHardwareContactPayment
+                contactPaymentRequestId: contactContext?.incomingPaymentRequest?.id,
+                contactPaymentIdentity: paymentIdentity,
+                prepareContactPayment: { signedTx in
+                    try await prepareHardwareContactPayment(
+                        context: contactContext,
+                        address: address,
+                        walletId: walletId,
+                        paymentIdentity: paymentIdentity,
+                        signedTx: signedTx
+                    )
+                },
+                authorizeContactPayment: {
+                    try await authorizeHardwareContactPayment(context: contactContext, paymentIdentity: paymentIdentity)
+                },
+                completeContactPayment: { txid in
+                    await completeHardwareContactPayment(context: contactContext, walletId: walletId, paymentIdentity: paymentIdentity, txid: txid)
+                },
+                cancelContactPayment: { outcome in
+                    await cancelHardwareContactPayment(
+                        context: contactContext,
+                        walletId: walletId,
+                        paymentIdentity: paymentIdentity,
+                        outcome: outcome
+                    )
+                }
             )
         case .feeRate:
-            SendFeeRate(navigationPath: $navigationPath, hwSend: hwSend)
+            SendFeeRate(navigationPath: $flow.navigationPath, hwSend: hwSend)
         case .feeCustom:
-            SendFeeCustom(navigationPath: $navigationPath, hwSend: hwSend)
+            SendFeeCustom(navigationPath: $flow.navigationPath, hwSend: hwSend)
         case .tag:
-            SendTagScreen(navigationPath: $navigationPath)
+            SendTagScreen(navigationPath: $flow.navigationPath)
         case .quickpay:
             SendQuickpay(
-                navigationPath: $navigationPath,
-                routingCacheResetAttempted: routingCacheResetAttempted,
-                replaceQuickPay: replaceQuickPay(with:)
+                navigationPath: $flow.navigationPath,
+                routingCacheResetAttempted: flow.routingCacheResetAttempted,
+                replaceQuickPay: replaceQuickPay(with:),
+                sessionID: QuickPayPaymentCoordinator.SessionID(
+                    presentationID: flow.quickPayPresentationID,
+                    sendStateGeneration: app.sendStateGeneration,
+                    attempt: flow.quickPaySession
+                ),
+                isCurrentPresentation: { isCurrentPresentation }
             )
-            .id(quickPaySession)
+            .id(flow.quickPaySession)
         case .pin:
             SendPinScreen(onCancel: { resolvePinCheck(false) }, onPinVerified: { resolvePinCheck(true) })
         case let .pending(paymentHash, retryRoute, paymentRequest, paykitPaymentRequestId):
@@ -768,8 +1348,34 @@ struct SendSheet: View {
                 retryRoute: retryRoute,
                 paymentRequest: paymentRequest,
                 paykitPaymentRequestId: paykitPaymentRequestId,
-                routingCacheResetAttempted: routingCacheResetAttempted,
-                navigationPath: $navigationPath
+                routingCacheResetAttempted: flow.routingCacheResetAttempted,
+                navigationPath: $flow.navigationPath
+            )
+        case let .sparkWithdrawalPending(attempt):
+            SendPendingScreen(
+                paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: attempt.requestId,
+                routingCacheResetAttempted: flow.routingCacheResetAttempted, sparkWithdrawal: attempt,
+                navigationPath: $flow.navigationPath
+            )
+        case let .onchainPending(context):
+            SendPendingScreen(
+                paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: nil,
+                routingCacheResetAttempted: flow.routingCacheResetAttempted, ordinaryPendingContext: context,
+                requestPinCheck: requestPinCheck, navigationPath: $flow.navigationPath
+            )
+        case let .onchainOperationPending(context, requestId):
+            SendPendingScreen(
+                paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: requestId,
+                routingCacheResetAttempted: flow.routingCacheResetAttempted, ordinaryPendingContext: context,
+                requestPinCheck: requestPinCheck, navigationPath: $flow.navigationPath
+            )
+        case let .hardwarePending(requestId, walletId, transactionId, paymentIdentity):
+            SendPendingScreen(
+                paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: requestId,
+                routingCacheResetAttempted: flow.routingCacheResetAttempted,
+                hardwareWalletId: walletId, hardwareTransactionId: transactionId,
+                hardwarePaymentIdentity: paymentIdentity,
+                navigationPath: $flow.navigationPath
             )
         case let .success(paymentId, walletId):
             SendSuccess(
@@ -777,12 +1383,19 @@ struct SendSheet: View {
                 walletId: walletId,
                 isInitialSubscriptionPayment: app.contactPaymentContext?.isInitialSubscriptionPayment == true
             )
+        case let .recoveredSuccess(paymentId, walletId):
+            SendSuccess(
+                paymentId: paymentId,
+                walletId: walletId,
+                isInitialSubscriptionPayment: app.contactPaymentContext?.isInitialSubscriptionPayment == true,
+                isRecoveredPayment: true
+            )
         case let .failure(context):
             SendFailure(
                 context: context,
                 onRetryReady: { didResetRoutingCaches in
                     if didResetRoutingCaches {
-                        routingCacheResetAttempted = true
+                        flow.routingCacheResetAttempted = true
                     }
                     if let requestId = context.incomingPaymentRequestId {
                         await retryIncomingPaymentRequest(
@@ -798,22 +1411,24 @@ struct SendSheet: View {
                     : nil
             )
         case .lnurlPayAmount:
-            LnurlPayAmount(navigationPath: $navigationPath)
+            LnurlPayAmount(navigationPath: $flow.navigationPath, amountViewModel: flow.amountInput(for: app.sendStateGeneration))
+                .id(app.sendStateGeneration)
         case .lnurlPayConfirm:
             LnurlPayConfirm(
-                navigationPath: $navigationPath,
-                isSubmittingPayment: $isSubmittingPayment,
+                navigationPath: $flow.navigationPath,
+                isSubmittingPayment: $flow.isSubmittingPayment,
                 requestPinCheck: requestPinCheck,
                 prepareIncomingPaymentRequest: prepareIncomingPaymentRequest,
-                routingCacheResetAttempted: routingCacheResetAttempted
+                routingCacheResetAttempted: flow.routingCacheResetAttempted,
+                onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 }
             )
         case .lnurlWithdrawAmount:
             LnurlWithdrawAmount {
-                navigationPath.append(.lnurlWithdrawConfirm)
+                flow.navigationPath.append(.lnurlWithdrawConfirm)
             }
         case .lnurlWithdrawConfirm:
             LnurlWithdrawConfirm { amount in
-                navigationPath.append(.lnurlWithdrawFailure(amount: amount))
+                flow.navigationPath.append(.lnurlWithdrawFailure(amount: amount))
             }
         case let .lnurlWithdrawFailure(amount):
             LnurlWithdrawFailure(amount: amount)
@@ -828,9 +1443,18 @@ struct SendSheet: View {
         guard let context,
               let request = context.incomingPaymentRequest
         else { return }
+        // A durable USDT attempt must keep its recovery and payment proof on the same rail.
+        guard app.paykitUsesUsdt || !PaykitUsdtPaymentService.shared.hasBinding(for: request.id) else {
+            throw PaykitPaymentRequestError.operationInProgress
+        }
 
+        guard !app.paykitUsesUsdt, let privatePaymentContext = context.privatePaymentContext,
+              privatePaymentContext.paymentListVersion != nil
+        else {
+            try await paykitPaymentRequestManager.prepareForPayment(request)
+            return
+        }
         try await paykitPaymentRequestManager.prepareForPayment(request) {
-            guard let privatePaymentContext = context.privatePaymentContext else { return }
             try await PrivatePaykitService.shared.consumePrivatePaymentList(
                 publicKey: context.publicKey,
                 context: privatePaymentContext,
@@ -839,16 +1463,25 @@ struct SendSheet: View {
         }
     }
 
-    private func prepareHardwareContactPayment(_ context: ContactPaymentContext?) async throws {
-        guard let request = context?.incomingPaymentRequest,
-              let address = app.scannedOnchainInvoice?.address
-        else {
+    private func prepareHardwareContactPayment(
+        context: ContactPaymentContext?,
+        address: String?,
+        walletId: String?,
+        paymentIdentity: String?,
+        signedTx: HwFundingSignedTx
+    ) async throws {
+        guard let request = context?.incomingPaymentRequest else {
             try await prepareIncomingPaymentRequest(context: context)
             return
         }
+        guard let address, let walletId, let paymentIdentity,
+              PubkyPublicKeyFormat.matches(pubkyProfile.publicKey, paymentIdentity)
+        else { throw PaykitPaymentRequestError.requestUnavailable }
+        _ = try hwWalletManager.getFundingAccount(walletId: walletId)
 
+        let paymentTerms = app.paykitPaymentTerms
         let endpointIdentifier = PublicPaykitService.onchainMethodId(for: address).rawValue
-        guard let privateContext = context?.privatePaymentContext, let walletId = hwSend.walletId else {
+        guard let privateContext = context?.privatePaymentContext else {
             throw PaykitPaymentRequestError.requestUnavailable
         }
         try await PaykitPaymentProofService.shared.prepare(
@@ -856,46 +1489,69 @@ struct SendSheet: View {
             paymentAppId: privateContext.paymentAppId(for: endpointIdentifier),
             paymentEndpointIdentifier: endpointIdentifier,
             kind: .onchain,
-            walletId: walletId
+            paymentTerms: paymentTerms
         )
+        let previousVersion = await PrivatePaykitService.shared.consumedPaymentListVersion(publicKey: request.counterparty, attemptId: context?.id)
         do {
             try await prepareIncomingPaymentRequest(context: context)
-            try await PaykitPaymentProofService.shared.markOnchainPaymentStarted(request, address: address, walletId: walletId)
+            guard context.map(app.ownsContactPaymentContext) == true, !request.isExpired(at: Date()),
+                  signedTx.totalSpent >= signedTx.miningFeeSats,
+                  paymentTerms != nil || request.amount.asset == .btc,
+                  request.acceptsPaymentAmount(
+                      signedTx.totalSpent - signedTx.miningFeeSats,
+                      method: PublicPaykitService.onchainMethodId(for: address),
+                      paymentTerms: paymentTerms
+                  )
+            else { throw PaykitPaymentRequestError.amountMismatch }
+            try await PaykitPaymentProofService.shared.markOnchainPaymentStarted(
+                request, address: address, hardwareWalletId: walletId, paymentIdentity: paymentIdentity,
+                signedTx: signedTx, privatePaymentListVersion: privateContext.paymentListVersion,
+                previousPrivatePaymentListVersion: previousVersion
+            )
         } catch {
             _ = await paykitPaymentRequestManager.paymentRequestForRetry(request.id)
             await context?.resolvePrivatePaymentListConsumption(.definitePreBroadcastFailure)
-            await PaykitPaymentProofService.shared.cancelPreparation(request, walletId: walletId)
+            await PaykitPaymentProofService.shared.cancelPreparation(request)
             throw error
         }
     }
 
-    private func authorizeHardwareContactPayment(_ context: ContactPaymentContext?) async throws {
+    private func authorizeHardwareContactPayment(context: ContactPaymentContext?, paymentIdentity: String?) async throws {
         guard let request = context?.incomingPaymentRequest else { return }
+        guard PubkyPublicKeyFormat.matches(pubkyProfile.publicKey, paymentIdentity)
+        else { throw PaykitPaymentRequestError.requestUnavailable }
+        if try await PaykitPaymentProofService.shared.retainedHardwarePaymentForRetry(request: request) != nil,
+           !paykitPaymentRequestManager.isApprovedForPayment(request)
+        {
+            // Fresh authorization for the original signed payment; its list version is already retained.
+            try await paykitPaymentRequestManager.prepareForPayment(request)
+        }
         try await paykitPaymentRequestManager.ensurePaymentAllowed(request)
     }
 
-    private func completeHardwareContactPayment(_ context: ContactPaymentContext?, txid: String) async {
-        guard let request = context?.incomingPaymentRequest,
-              let walletId = hwSend.walletId,
-              let address = app.scannedOnchainInvoice?.address,
-              let paymentAppId = try? context?.privatePaymentContext?.paymentAppId(
-                  for: PublicPaykitService.onchainMethodId(for: address).rawValue
-              )
-        else { return }
+    private func completeHardwareContactPayment(context: ContactPaymentContext?, walletId: String?, paymentIdentity: String?,
+                                                txid: String) async -> Bool
+    {
+        guard let request = context?.incomingPaymentRequest else { return true }
+        guard let walletId, let paymentIdentity else { return false }
 
-        await context?.resolvePrivatePaymentListConsumption(.succeeded)
-        await PaykitPaymentProofService.shared.completeOnchainPayment(
+        let verified = await PaykitPaymentProofService.shared.completeHardwareOnchainPayment(
             request,
-            txid: txid,
-            paymentAppId: paymentAppId,
-            paymentEndpointIdentifier: PublicPaykitService.onchainMethodId(for: address).rawValue,
-            walletId: walletId
+            paymentIdentity: paymentIdentity,
+            walletId: walletId,
+            txid: txid
         )
+        await context?.resolvePrivatePaymentListConsumption(verified ? .succeeded : .uncertain)
+        return verified
     }
 
-    private func cancelHardwareContactPayment(_ context: ContactPaymentContext?, outcome: PrivatePaymentListSendOutcome) async {
-        guard let walletId = hwSend.walletId else { return }
-        await Self.cancelHardwareContactPayment(context, outcome: outcome, app: app, manager: paykitPaymentRequestManager, walletId: walletId)
+    private func cancelHardwareContactPayment(context: ContactPaymentContext?, walletId: String?, paymentIdentity: String?,
+                                              outcome: PrivatePaymentListSendOutcome) async
+    {
+        await Self.cancelHardwareContactPayment(
+            context, outcome: outcome, app: app, manager: paykitPaymentRequestManager,
+            hardwareWalletId: walletId, paymentIdentity: paymentIdentity
+        )
     }
 
     @MainActor
@@ -904,15 +1560,24 @@ struct SendSheet: View {
         outcome: PrivatePaymentListSendOutcome,
         app: AppViewModel,
         manager: PaykitPaymentRequestManager,
-        walletId: String = WalletScope.default,
         privatePaykitService: PrivatePaykitService = .shared,
-        paymentProofService: PaykitPaymentProofService = .shared
+        paymentProofService: PaykitPaymentProofService = .shared,
+        hardwareWalletId: String? = nil,
+        paymentIdentity: String? = nil
     ) async {
         guard let request = context?.incomingPaymentRequest else { return }
         await context?.resolvePrivatePaymentListConsumption(outcome, service: privatePaykitService)
         guard outcome == .definitePreBroadcastFailure else { return }
-        await paymentProofService.failOnchainPayment(request, walletId: walletId)
-        await paymentProofService.cancelPreparation(request, walletId: walletId)
+        if let hardwareWalletId {
+            guard let paymentIdentity else { return }
+            await paymentProofService.cancelHardwarePaymentBeforeDispatch(
+                request, paymentIdentity: paymentIdentity, walletId: hardwareWalletId,
+                privatePaykitService: privatePaykitService
+            )
+        } else {
+            await paymentProofService.failOnchainPayment(request)
+        }
+        await paymentProofService.cancelPreparation(request)
         if let context {
             await restoreHardwareContactPaymentForRetry(context, app: app, manager: manager)
         }
@@ -934,15 +1599,16 @@ struct SendSheet: View {
             publicKey: context.publicKey,
             privatePaymentContext: context.privatePaymentContext,
             incomingPaymentRequest: retriedRequest,
-            isInitialSubscriptionPayment: context.isInitialSubscriptionPayment
+            isInitialSubscriptionPayment: context.isInitialSubscriptionPayment,
+            endpoints: context.endpoints
         )
     }
 
     private func replaceQuickPay(with route: SendRoute) {
         app.resetQuickPay()
-        let next = PaymentNavigationHelper.replacingQuickPay(in: navigationPath, root: currentRoot, with: route)
-        rootOverride = next.root == config.initialRoute ? nil : next.root
-        navigationPath = next.path
+        let next = PaymentNavigationHelper.replacingQuickPay(in: flow.navigationPath, root: currentRoot, with: route)
+        flow.rootOverride = next.root == config.initialRoute ? nil : next.root
+        flow.navigationPath = next.path
     }
 
     private var reconnectPairingBinding: Binding<Bool> {
@@ -960,24 +1626,34 @@ struct SendSheet: View {
         let route = retryRoute.sendRoute
         if retryRoute == .quickpay {
             app.resetQuickPay()
-            quickPaySession += 1
+            // Retrying is the payer's own choice, made after any lock.
+            app.noteQuickPayChosen()
+            flow.quickPaySession += 1
         }
         if route == config.initialRoute || currentRoot == route {
             if route == config.initialRoute {
-                rootOverride = nil
+                flow.rootOverride = nil
             }
-            navigationPath = []
+            flow.navigationPath = []
             return
         }
 
-        navigationPath = [route]
+        flow.navigationPath = [route]
+    }
+
+    private func exitMissingLnurlPayment() {
+        if !Self.isLnurlPayRoute(currentRoot), let index = flow.navigationPath.firstIndex(where: Self.isLnurlPayRoute) {
+            flow.navigationPath.removeSubrange(index...)
+        } else {
+            sheets.hideSheetIfActive(isEmbedded ? .subscription : .send, reason: "LNURL payment data is no longer available")
+        }
     }
 
     private func replaceRootRoute(with route: SendRoute) {
-        rootOverride = nil
-        rootRoute = route
-        navigationPath = []
-        rootRouteGeneration &+= 1
+        flow.rootOverride = nil
+        flow.rootRoute = route
+        flow.navigationPath = []
+        flow.rootRouteGeneration &+= 1
     }
 
     @MainActor
@@ -995,7 +1671,7 @@ struct SendSheet: View {
             return
         }
 
-        app.resetSendState()
+        app.resetSendState(ownerID: config.presentationID)
         wallet.resetSendState(speed: settings.defaultTransactionSpeed)
         _ = paykitPaymentRequestManager.requestPresentation(request)
         sheets.hideSheet(reason: "Retrying incoming payment request with fresh private payment details")
@@ -1005,9 +1681,8 @@ struct SendSheet: View {
     private func retryEmbeddedInitialSubscriptionPayment(_ request: PaykitPaymentRequest) async {
         guard sheets.activeSheetConfiguration?.id == .subscription else { return }
 
-        app.resetSendState()
+        app.resetSendState(ownerID: config.presentationID)
         wallet.resetSendState(speed: settings.defaultTransactionSpeed)
-        wallet.sendAmountSats = request.amountSats
 
         let resolution: PublicPaykitPaymentLaunchResult
         do {
@@ -1017,7 +1692,7 @@ struct SendSheet: View {
             return
         }
 
-        guard case let .opened(paymentTarget, privatePaymentContext) = resolution else {
+        guard case let .opened(paymentTarget, privatePaymentContext, endpoints) = resolution else {
             showEmbeddedInitialPaymentFailure(request, error: PaykitPaymentRequestError.requestUnavailable)
             return
         }
@@ -1027,7 +1702,7 @@ struct SendSheet: View {
             publicKey: request.counterparty,
             privatePaymentContext: privatePaymentContext,
             incomingPaymentRequest: request,
-            isInitialSubscriptionPayment: true
+            isInitialSubscriptionPayment: true, endpoints: endpoints
         )
         guard app.claimContactPaymentContext(context) else {
             app.toast(PaykitPaymentRequestError.operationInProgress)
@@ -1038,14 +1713,15 @@ struct SendSheet: View {
             try await app.handleScannedData(
                 paymentTarget,
                 claimedContactPaymentContext: context,
-                alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats
+                alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+                sendPresentationID: config.presentationID
             )
         } catch {
             guard sheets.activeSheetConfiguration?.id == .subscription,
                   app.ownsContactPaymentContext(context)
             else {
                 if app.ownsContactPaymentContext(context) {
-                    app.resetSendState()
+                    app.resetSendState(ownerID: config.presentationID)
                 }
                 return
             }
@@ -1053,11 +1729,28 @@ struct SendSheet: View {
             return
         }
 
+        // The retry task outlives the sheet, so it must not set the rate of a send opened after it.
+        func isCurrentRetry() -> Bool {
+            sheets.activeSheetConfiguration?.id == .subscription && app.ownsContactPaymentContext(context)
+        }
+        // `resetSendState` cleared the rate and setup does not run again, so the automatic payment would wait for it forever.
+        if isCurrentRetry() {
+            do {
+                try await wallet.loadFeeRateWithRetry(speed: settings.defaultTransactionSpeed) {
+                    try await wallet.setFeeRate(speed: $0, isCurrentSend: isCurrentRetry)
+                }
+            } catch is CancellationError {
+                // The ownership check below releases a retry that no longer owns the send.
+            } catch {
+                Logger.error("Failed to set default fee rate for retry: \(error)")
+            }
+        }
+
         guard sheets.activeSheetConfiguration?.id == .subscription,
               app.ownsContactPaymentContext(context)
         else {
             if app.ownsContactPaymentContext(context) {
-                app.resetSendState()
+                app.resetSendState(ownerID: config.presentationID)
             }
             return
         }
@@ -1070,8 +1763,22 @@ struct SendSheet: View {
             return
         }
 
-        pendingEmbeddedRetryRoute = app.lnurlPayData == nil ? .confirm : .lnurlPayConfirm
-        hasValidatedAfterSync = false
+        if !context.requiresAssetSelection {
+            do {
+                wallet.sendAmountSats = try request.payment(using: app.paykitPaymentMethod).amount.atomic
+            } catch {
+                showEmbeddedInitialPaymentFailure(request, error: error, context: context)
+                return
+            }
+        }
+        if app.paykitUsesUsdt, let terms = context.initialUsdtSubscriptionPayment(), let recipient = context.endpoints.first?.value {
+            app.paykitPaymentTerms = terms
+            app.paykitReviewedAmount = terms.amount
+            flow.pendingEmbeddedRetryRoute = .usdt(recipient: recipient, amount: terms.amount.value)
+        } else {
+            flow.pendingEmbeddedRetryRoute = context.requiresAssetSelection ? .amount : app.lnurlPayData == nil ? .confirm : .lnurlPayConfirm
+        }
+        flow.hasValidatedAfterSync = false
         guard !shouldShowSyncOverlay else { return }
         validatePaymentAfterSync()
     }
@@ -1084,7 +1791,7 @@ struct SendSheet: View {
     ) {
         guard sheets.activeSheetConfiguration?.id == .subscription else {
             if let existingContext, app.ownsContactPaymentContext(existingContext) {
-                app.resetSendState()
+                app.resetSendState(ownerID: config.presentationID)
             }
             return
         }
@@ -1102,7 +1809,7 @@ struct SendSheet: View {
         let failure = SendFailureContext(
             error: error,
             retryRoute: .confirm,
-            routingCacheResetAttempted: routingCacheResetAttempted,
+            routingCacheResetAttempted: flow.routingCacheResetAttempted,
             contactPaymentContext: context
         )
         replaceRootRoute(with: .failure(failure))

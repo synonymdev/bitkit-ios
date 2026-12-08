@@ -5,6 +5,372 @@ import XCTest
 /// Writes made for one identity check, in the same locked SDK operation as the write, that the identity is still signed
 /// in, so a sign-out and another identity's sign-in that land while the write waits make it write nothing.
 final class PaykitSdkIdentityCheckTests: XCTestCase {
+    private let contendedReads: [(read: @Sendable (PaykitSdkService) async throws -> String?, expected: String)] = [
+        ({ try await $0.identityStatus()?.publicKey }, identityA),
+        ({ try await $0.linkedPeers().first?.counterparty }, contactKey),
+    ]
+
+    func testIdentityAndPeerReadsRetryContentionAndReturnFreshState() async throws {
+        for identity in [identityA, nil] {
+            let sdk = IdentitySwitchingSdk(noPointer: .init())
+            sdk.identity = identity
+            sdk.readErrors = [sharedStateBusy]
+            let service = PaykitSdkService(sdkFactory: { sdk })
+
+            let status = try await service.identityStatus()
+
+            XCTAssertEqual(status?.publicKey, identity)
+            XCTAssertEqual(status?.capability, identity == nil ? .signedOut : .publicOnly)
+            let reads = await sdk.reads.count
+            XCTAssertEqual(reads, 2)
+            XCTAssertTrue(sdk.writes.isEmpty)
+        }
+
+        let sdk = IdentitySwitchingSdk(noPointer: .init())
+        sdk.identity = identityA
+        sdk.readErrors = [sharedStateBusy]
+        sdk.peerState = .blocked
+        let service = PaykitSdkService(sdkFactory: { sdk })
+
+        let peers = try await service.linkedPeers()
+        XCTAssertEqual(peers.map(\.counterparty), [contactKey])
+        XCTAssertEqual(peers.map(\.state), [.blocked])
+        let reads = await sdk.reads.count
+        XCTAssertEqual(reads, 2)
+        XCTAssertTrue(sdk.writes.isEmpty)
+    }
+
+    func testIdentityAndPeerReadsDoNotRepeatExhaustedContentionOrOtherFailures() async throws {
+        let cases: [(errors: [PaykitError], reads: Int)] = [
+            ([sharedStateBusy, sharedStateBusy], 2),
+            ([sharedStateBusy, .Identity(code: "identity_error", context: "Session changed")], 2),
+            ([.Identity(code: "identity_error", context: "Session changed")], 1),
+            ([.Storage(code: "storage_error", context: "State unavailable")], 1),
+            ([.Transport(code: "transport_error", context: "Uncertain write")], 1),
+            ([.ConcurrentUpdate(code: "concurrent_update", context: "Revision changed")], 1),
+        ]
+        for operation in contendedReads {
+            for testCase in cases {
+                let sdk = IdentitySwitchingSdk(noPointer: .init())
+                sdk.readErrors = testCase.errors
+                let service = PaykitSdkService(sdkFactory: { sdk })
+                do {
+                    _ = try await operation.read(service)
+                    XCTFail("Expected the read to fail")
+                } catch {
+                    XCTAssertEqual(error.localizedDescription, testCase.errors.last?.localizedDescription)
+                }
+                let reads = await sdk.reads.count
+                XCTAssertEqual(reads, testCase.reads)
+                XCTAssertTrue(sdk.writes.isEmpty)
+            }
+        }
+    }
+
+    func testIdentityAndPeerReadCancellationPreventsContentionRetry() async throws {
+        for operation in contendedReads {
+            let sdk = IdentitySwitchingSdk(noPointer: .init())
+            sdk.readErrors = [sharedStateBusy]
+            let service = PaykitSdkService(sdkFactory: { sdk })
+            let read = Task { try await operation.read(service) }
+            try await sdk.reads.waitForEntries(count: 1)
+            read.cancel()
+
+            do {
+                _ = try await read.value
+                XCTFail("Expected cancellation")
+            } catch is CancellationError {}
+            let reads = await sdk.reads.count
+            XCTAssertEqual(reads, 1)
+            XCTAssertTrue(sdk.writes.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testBackgroundReadsRecheckPaymentAdmissionBeforeContentionRetry() async throws {
+        let operations: [(PaykitSdkService) async throws -> Void] = [
+            { _ = try await $0.identityStatus(priority: .background) },
+            { _ = try await $0.linkedPeers(priority: .background) },
+            { _ = try await $0.privateMessageSchedulingSnapshot(priority: .background) },
+        ]
+        for operation in operations {
+            let sdk = IdentitySwitchingSdk(noPointer: .init())
+            sdk.readErrors = [sharedStateBusy]
+            sdk.schedulingRead = {
+                await sdk.reads.record()
+                throw sharedStateBusy
+            }
+            let service = PaykitSdkService(sdkFactory: { sdk })
+            let read = Task { try await operation(service) }
+            try await sdk.reads.waitForEntries(count: 1)
+            let payment = PaykitPaymentActivity.shared.begin()
+            defer { PaykitPaymentActivity.shared.end(payment) }
+            do {
+                try await read.value
+                XCTFail("A new payment must prevent the delayed acquisition retry")
+            } catch PaykitPaymentRequestError.operationInProgress {}
+            let attempts = await sdk.reads.count
+            XCTAssertEqual(attempts, 1)
+            XCTAssertTrue(sdk.writes.isEmpty)
+        }
+    }
+
+    func testPaymentRequestReadRetainsItsRuntimeThroughContentionAndFiltersRecords() async throws {
+        let sdk = IdentitySwitchingSdk(noPointer: .init())
+        let freshSdk = IdentitySwitchingSdk(noPointer: .init())
+        let reads = IdentityCheckCallLog()
+        let resets = IdentityCheckCallLog()
+        let firstReadGate = IdentityCheckGate()
+        await firstReadGate.close()
+        defer { Task { await firstReadGate.open() } }
+        let status = IdentityStatus(publicKey: identityA, capability: .privateLinkCapable)
+        let bitkit = try paymentRequestRecord(appId: "bitkit")
+        let server = try paymentRequestRecord(appId: "marketplace")
+        sdk.paymentRequestRead = { counterparty, expectedIdentity in
+            XCTAssertEqual(counterparty, contactKey)
+            XCTAssertEqual(expectedIdentity, bareIdentityA)
+            await reads.record()
+            if await reads.count == 1 {
+                await firstReadGate.wait()
+                throw sharedStateBusy
+            }
+            let completedResets = await resets.count
+            XCTAssertEqual(completedResets, 0)
+            return PaymentRequestRead(identityStatus: status, paymentRequests: [server, bitkit])
+        }
+        let freshStatus = IdentityStatus(publicKey: identityB, capability: .publicOnly)
+        freshSdk.paymentRequestRead = { _, expectedIdentity in
+            XCTAssertNil(expectedIdentity)
+            return PaymentRequestRead(identityStatus: freshStatus, paymentRequests: [])
+        }
+        var handlesCreated = 0
+        let service = PaykitSdkService(sdkFactory: {
+            handlesCreated += 1
+            return handlesCreated == 1 ? sdk : freshSdk
+        })
+        let read = Task { try await service.readPaymentRequests(counterparty: contactKey, expectedIdentity: bareIdentityA) }
+        try await reads.waitForEntries(count: 1)
+        let resetStarted = expectation(description: "Runtime reset requested")
+        let reset = Task {
+            resetStarted.fulfill()
+            await service.clearState()
+            await resets.record()
+        }
+        await fulfillment(of: [resetStarted], timeout: 2)
+        await firstReadGate.open()
+
+        let result = try await read.value
+        await reset.value
+        XCTAssertEqual(result.identityStatus, status)
+        XCTAssertEqual(result.paymentRequests.count, 1)
+        let retained = try XCTUnwrap(result.paymentRequests.first)
+        XCTAssertEqual(retained.counterparty, bitkit.counterparty)
+        XCTAssertEqual(retained.paymentRequestId, bitkit.paymentRequestId)
+        XCTAssertEqual(retained.proposalAppId, bitkit.proposalAppId)
+        let attempts = await reads.count
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(handlesCreated, 1)
+        let freshResult = try await service.readPaymentRequests(counterparty: contactKey, expectedIdentity: nil)
+        XCTAssertEqual(freshResult.identityStatus, freshStatus)
+        XCTAssertTrue(freshResult.paymentRequests.isEmpty)
+        XCTAssertEqual(handlesCreated, 2)
+        XCTAssertTrue(sdk.writes.isEmpty)
+    }
+
+    func testPaymentRequestReadRetriesOnlyOneAcquisitionFailure() async throws {
+        let cases: [[Error]] = [
+            [sharedStateBusy, sharedStateBusy],
+            [sharedStateBusy, PaykitError.Identity(code: "identity_error", context: "Session changed")],
+            [PaykitError.Identity(code: "identity_error", context: "Session changed")],
+            [PaykitError.Storage(code: "storage_error", context: "State unavailable")],
+            [PaykitError.Transport(code: "transport_error", context: "Uncertain write")],
+            [PaykitError.ConcurrentUpdate(code: "concurrent_update", context: "Revision changed")],
+            [CancellationError()],
+        ]
+        for errors in cases {
+            let sdk = IdentitySwitchingSdk(noPointer: .init())
+            let reads = IdentityCheckCallLog()
+            sdk.paymentRequestRead = { _, _ in
+                await reads.record()
+                let attempt = await reads.count
+                throw errors[min(attempt - 1, errors.count - 1)]
+            }
+            let service = PaykitSdkService(sdkFactory: { sdk })
+            do {
+                _ = try await service.readPaymentRequests(counterparty: contactKey, expectedIdentity: nil)
+                XCTFail("Expected the read to fail")
+            } catch {
+                let expected = errors[errors.count - 1]
+                XCTAssertEqual(error.localizedDescription, expected.localizedDescription)
+                XCTAssertEqual(error is CancellationError, expected is CancellationError)
+            }
+            let attempts = await reads.count
+            XCTAssertEqual(attempts, errors.count)
+            XCTAssertTrue(sdk.writes.isEmpty)
+        }
+    }
+
+    func testIdentityAndPeerReadsRetainSdkOwnershipAcrossContentionRetry() async throws {
+        for operation in contendedReads {
+            let sdk = IdentitySwitchingSdk(noPointer: .init())
+            sdk.identity = identityA
+            sdk.readErrors = [sharedStateBusy]
+            let service = PaykitSdkService(sdkFactory: { sdk })
+            let read = Task { try await operation.read(service) }
+            try await sdk.reads.waitForEntries(count: 1)
+            let signOut = Task { try await service.signOut() }
+
+            let result = try await read.value
+            try await signOut.value
+            XCTAssertEqual(result, operation.expected)
+            XCTAssertNil(sdk.identity)
+            let reads = await sdk.reads.count
+            XCTAssertEqual(reads, 2)
+        }
+    }
+
+    func testCancelledPaymentRequestReadDrainsNativeWorkWithoutRetrying() async throws {
+        for holdNativeRead in [false, true] {
+            let sdk = IdentitySwitchingSdk(noPointer: .init())
+            let reads = IdentityCheckCallLog()
+            let gate = IdentityCheckGate()
+            if holdNativeRead {
+                await gate.close()
+            }
+            sdk.paymentRequestRead = { _, _ in
+                await reads.record()
+                await gate.wait()
+                throw sharedStateBusy
+            }
+            let service = PaykitSdkService(sdkFactory: { sdk })
+            let read = Task { try await service.readPaymentRequests(counterparty: contactKey, expectedIdentity: nil) }
+            try await reads.waitForEntries(count: 1)
+            read.cancel()
+            let contacts = Task { try await service.contactRecords() }
+            if holdNativeRead {
+                try await Task.sleep(for: .milliseconds(50))
+                let overlappingReads = await sdk.contactRecordsStarted.count
+                XCTAssertEqual(overlappingReads, 0)
+            }
+            await gate.open()
+            let result = await read.result
+            _ = try await contacts.value
+            XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError) }
+            let attempts = await reads.count
+            XCTAssertEqual(attempts, 1)
+            let contactReads = await sdk.contactRecordsStarted.count
+            XCTAssertEqual(contactReads, 1)
+        }
+    }
+
+    func testPaymentRequestReadRespectsWalletWipeAdmission() async throws {
+        let sdk = IdentitySwitchingSdk(noPointer: .init())
+        let reads = IdentityCheckCallLog()
+        sdk.paymentRequestRead = { _, _ in
+            await reads.record()
+            return PaymentRequestRead(identityStatus: nil, paymentRequests: [])
+        }
+        let service = PaykitSdkService(sdkFactory: { sdk })
+        let gate = IdentityCheckGate()
+        await gate.close()
+        let started = IdentityCheckCallLog()
+        let wipe = Task {
+            try await service.withWalletWipe {
+                await started.record()
+                await gate.wait()
+            }
+        }
+        try await started.waitForEntries(count: 1)
+        let rejected = expectation(description: "Read rejected during wallet wipe")
+        let read = Task {
+            defer { rejected.fulfill() }
+            return try await service.readPaymentRequests(counterparty: contactKey, expectedIdentity: nil)
+        }
+        await fulfillment(of: [rejected], timeout: 2)
+        let rejectedReads = await reads.count
+        await gate.open()
+        try await wipe.value
+        let rejectedResult = await read.result
+        XCTAssertThrowsError(try rejectedResult.get()) { error in
+            guard case let PaykitError.Storage(code, _) = error else {
+                return XCTFail("Expected the wallet wipe error, got \(error)")
+            }
+            XCTAssertEqual(code, "wallet_wipe_in_progress")
+        }
+        XCTAssertEqual(rejectedReads, 0)
+        let result = try await service.readPaymentRequests(counterparty: contactKey, expectedIdentity: nil)
+        XCTAssertNil(result.identityStatus)
+        XCTAssertTrue(result.paymentRequests.isEmpty)
+        let completedReads = await reads.count
+        XCTAssertEqual(completedReads, 1)
+    }
+
+    func testSchedulingSnapshotKeepsSdkAdmissionAndRetriesAcquisitionOnce() async throws {
+        let sdk = IdentitySwitchingSdk(noPointer: .init())
+        let reads = IdentityCheckCallLog()
+        let expected = Paykit.PrivateMessageSchedulingSnapshot(linkedPeers: [], pendingOutboundCounterparties: [contactKey])
+        sdk.schedulingRead = {
+            await reads.record()
+            if await reads.count == 1 {
+                throw sharedStateBusy
+            }
+            return expected
+        }
+        let service = PaykitSdkService(sdkFactory: { sdk })
+        await sdk.contactRecordsGate.close()
+        let holder = Task { try await service.contactRecords() }
+        try await sdk.contactRecordsStarted.waitForEntries(count: 1)
+        let snapshot = Task { try await service.privateMessageSchedulingSnapshot(priority: .background) }
+        try await Task.sleep(for: .milliseconds(50))
+        let overlappingReads = await reads.count
+        await sdk.contactRecordsGate.open()
+        _ = try await holder.value
+        let result = try await snapshot.value
+        XCTAssertEqual(overlappingReads, 0)
+        XCTAssertTrue(result.linkedPeers.isEmpty)
+        XCTAssertEqual(result.pendingOutboundCounterparties, expected.pendingOutboundCounterparties)
+        let attempts = await reads.count
+        XCTAssertEqual(attempts, 2)
+    }
+
+    func testObservationIsBoundToTheRequestedIdentity() async throws {
+        let sdk = IdentitySwitchingSdk(noPointer: .init())
+        sdk.identity = identityA
+        let service = PaykitSdkService(sdkFactory: { sdk })
+        let observation = try await service.observeState(priority: .background, expectedIdentity: bareIdentityA)
+        XCTAssertEqual(observation.publicKey, identityA)
+        XCTAssertEqual(observation.keyGeneration, 1)
+        do {
+            _ = try await service.observeState(priority: .background, expectedIdentity: identityB)
+            XCTFail("Another identity's observation must not reach the display")
+        } catch PubkyServiceError.identityChanged {}
+        let reads = await sdk.observationStarted.count
+        let contactReads = await sdk.contactRecordsStarted.count
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(contactReads, 0)
+        XCTAssertTrue(sdk.writes.isEmpty)
+    }
+
+    func testCancelledObservationRetainsNativeOwnershipUntilCompletion() async throws {
+        let sdk = IdentitySwitchingSdk(noPointer: .init())
+        sdk.identity = identityA
+        let service = PaykitSdkService(sdkFactory: { sdk })
+        await sdk.observationGate.close()
+        let observation = Task { try await service.observeState(priority: .background, expectedIdentity: identityA) }
+        try await sdk.observationStarted.waitForEntries(count: 1)
+        observation.cancel()
+        let contacts = Task { try await service.contactRecords() }
+        try await Task.sleep(for: .milliseconds(50))
+        let overlappingReads = await sdk.contactRecordsStarted.count
+        await sdk.observationGate.open()
+        let result = await observation.result
+        _ = try await contacts.value
+        XCTAssertEqual(overlappingReads, 0)
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError) }
+        let completedReads = await sdk.contactRecordsStarted.count
+        XCTAssertEqual(completedReads, 1)
+    }
+
     func testContactSaveForAnIdentityThatIsNoLongerSignedInWritesNothing() async throws {
         for signedIn in [identityB, nil] {
             for restorePrivateConnection in [false, true] {
@@ -103,6 +469,31 @@ final class PaykitSdkIdentityCheckTests: XCTestCase {
         XCTAssertEqual(sdk.writes, ["upload"])
     }
 
+    func testProfileDeletionChecksItsOwnerBeforeReadingOrRemovingTheProfile() async throws {
+        for signedIn in [identityA, identityB, nil] {
+            let sdk = IdentitySwitchingSdk(noPointer: .init())
+            sdk.identity = signedIn
+            sdk.profileExists = true
+            let service = PaykitSdkService(sdkFactory: { sdk })
+            do {
+                try await service.deletePaykitProfile(expectedIdentity: bareIdentityA)
+                XCTAssertEqual(signedIn, identityA)
+            } catch PubkyServiceError.identityChanged {
+                XCTAssertNotEqual(signedIn, identityA)
+            }
+            XCTAssertEqual(sdk.profileReads, signedIn == identityA ? 1 : 0)
+            XCTAssertEqual(sdk.writes, signedIn == identityA ? ["delete-profile:test"] : [])
+            if signedIn == identityA {
+                XCTAssertEqual(sdk.identitiesAtWrites, [identityA])
+            }
+        }
+        let sdk = IdentitySwitchingSdk(noPointer: .init())
+        sdk.identity = identityA
+        let service = PaykitSdkService(sdkFactory: { sdk })
+        try await service.deletePaykitProfile(expectedIdentity: identityA)
+        XCTAssertTrue(sdk.writes.isEmpty, "Already-missing profile cleanup is idempotent")
+    }
+
     /// Without a live session, a profile or contact avatar upload for the signed-in identity fails with the SDK's own
     /// error, as it did before uploads were bound to an identity, so Edit Profile does not show a payment request error.
     /// The payment request upload still reports `requestUnavailable`.
@@ -139,13 +530,17 @@ final class PaykitSdkIdentityCheckTests: XCTestCase {
             ("contact save", { service in
                 _ = try await service.saveContact(publicKey: contactKey, label: "Alice", expectedIdentity: identityA)
             }, { error in
-                if case .identityChanged? = error as? PubkyServiceError { return true }
+                if case .identityChanged? = error as? PubkyServiceError {
+                    return true
+                }
                 return false
             }),
             ("contact batch save", { service in
                 _ = try await service.saveContacts(updates: [ContactUpdate(publicKey: contactKey, label: "Alice")], expectedIdentity: identityA)
             }, { error in
-                if case .identityChanged? = error as? PubkyServiceError { return true }
+                if case .identityChanged? = error as? PubkyServiceError {
+                    return true
+                }
                 return false
             }),
             ("explicit contact re-add", { service in
@@ -153,13 +548,17 @@ final class PaykitSdkIdentityCheckTests: XCTestCase {
                     publicKey: contactKey, label: "Alice", restorePrivateConnection: true, expectedIdentity: identityA
                 )
             }, { error in
-                if case .identityChanged? = error as? PubkyServiceError { return true }
+                if case .identityChanged? = error as? PubkyServiceError {
+                    return true
+                }
                 return false
             }),
             ("profile avatar upload", { service in
                 _ = try await service.uploadAvatar(bytes: Data([1]), contentType: "image/jpeg", expectedIdentity: identityA)
             }, { error in
-                if case .identityChanged? = error as? PubkyServiceError { return true }
+                if case .identityChanged? = error as? PubkyServiceError {
+                    return true
+                }
                 return false
             }),
             ("payment request upload", { service in
@@ -170,7 +569,17 @@ final class PaykitSdkIdentityCheckTests: XCTestCase {
             ("profile publication", { service in
                 _ = try await service.publishPaykitProfile(testProfile, expectedIdentity: identityA)
             }, { error in
-                if case .identityChanged? = error as? PubkyServiceError { return true }
+                if case .identityChanged? = error as? PubkyServiceError {
+                    return true
+                }
+                return false
+            }),
+            ("profile deletion", { service in
+                try await service.deletePaykitProfile(expectedIdentity: identityA)
+            }, { error in
+                if case .identityChanged? = error as? PubkyServiceError {
+                    return true
+                }
                 return false
             }),
         ]
@@ -227,6 +636,210 @@ final class PaykitSdkIdentityCheckTests: XCTestCase {
                 XCTFail("Expected queued contact restore to be cancelled")
             } catch is CancellationError {}
             XCTAssertTrue(sdk.writes.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testImplicitRegistryPublicationUsesPrivateConsentAfterIdentityLookup() async throws {
+        snapshotAppDefaultsDomain()
+        for initiallyEnabled in [false, true] {
+            UserDefaults.standard.set(initiallyEnabled, forKey: PrivatePaykitService.publishingEnabledKey)
+            let sdk = IdentitySwitchingSdk(noPointer: .init())
+            sdk.identity = identityA
+            sdk.supportsPrivatePayments = true
+            let service = PaykitSdkService(sdkFactory: { sdk })
+            await sdk.identityStatusGate.close()
+            defer { Task { await sdk.identityStatusGate.open() } }
+            let publication = Task { try await PublicPaykitService.syncPaykitApp(sdkService: service) }
+            try await sdk.reads.waitForEntries(count: 1)
+
+            UserDefaults.standard.set(!initiallyEnabled, forKey: PrivatePaykitService.publishingEnabledKey)
+            await sdk.identityStatusGate.open()
+            try await publication.value
+
+            XCTAssertEqual(sdk.privatePaymentsAtWrites, [!initiallyEnabled])
+        }
+    }
+
+    @MainActor
+    func testExplicitRegistryConsentOverridesTheStoredPreference() async throws {
+        snapshotAppDefaultsDomain()
+        for enabled in [false, true] {
+            UserDefaults.standard.set(!enabled, forKey: PrivatePaykitService.publishingEnabledKey)
+            let sdk = IdentitySwitchingSdk(noPointer: .init())
+            sdk.identity = identityA
+            sdk.supportsPrivatePayments = true
+            let service = PaykitSdkService(sdkFactory: { sdk })
+
+            try await PublicPaykitService.syncPaykitApp(privateSharingEnabled: enabled, sdkService: service)
+
+            XCTAssertEqual(sdk.privatePaymentsAtWrites, [enabled])
+        }
+    }
+
+    @MainActor
+    func testSharingWritesRecheckTheOriginalSessionAfterWaitingForTheSdkLock() async throws {
+        for registry in [false, true] {
+            for replacementIdentity in [identityA, identityB] {
+                let sdk = IdentitySwitchingSdk(noPointer: .init())
+                sdk.identity = identityA
+                let service = PaykitSdkService(sdkFactory: { sdk })
+                var isCurrent = true
+                await sdk.contactRecordsGate.close()
+                let lockHolder = Task { try await service.contactRecords() }
+                try await sdk.contactRecordsStarted.waitForEntries(count: 1)
+
+                let write = Task {
+                    if registry {
+                        try await service.syncPaykitApp(privatePaymentsEnabled: false, isSessionCurrent: { isCurrent })
+                    } else {
+                        _ = try await service.syncPublicEndpoints([], isSessionCurrent: { isCurrent })
+                    }
+                }
+                try await Task.sleep(for: .milliseconds(50))
+                XCTAssertEqual(sdk.writes, [])
+                sdk.identity = replacementIdentity
+                isCurrent = false
+                await sdk.contactRecordsGate.open()
+                _ = try await lockHolder.value
+                do {
+                    try await write.value
+                    XCTFail("A superseded sharing change must not write, including a new session with the same key")
+                } catch PubkyServiceError.sessionNotActive {}
+                XCTAssertEqual(sdk.writes, [])
+            }
+        }
+    }
+
+    @MainActor
+    func testLivePrivateCleanupRegistryWriteRejectsSessionReplacementWhileWaitingForSdkLock() async throws {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.removeObject(forKey: PrivatePaykitService.cacheStateKey)
+        UserDefaults.standard.set(false, forKey: PrivatePaykitService.publishingEnabledKey)
+        for replacementIdentity in [identityA, identityB] {
+            let sdk = IdentitySwitchingSdk(noPointer: .init())
+            sdk.identity = identityA
+            sdk.peerState = nil
+            let service = PaykitSdkService(sdkFactory: { sdk })
+            let privateService = PrivatePaykitService()
+            var isCurrent = true
+            var passedFinalCleanupCheck = false
+            let finalCleanupCheck = expectation(description: "Live cleanup checked ownership before registry sync")
+            await sdk.linkedPeersGate.close()
+            await sdk.contactRecordsGate.close()
+            let cleanup = Task {
+                try await privateService.removePublishedEndpoints(for: [contactKey], isSessionCurrent: {
+                    if sdk.hasReadLinkedPeers, !passedFinalCleanupCheck {
+                        passedFinalCleanupCheck = true
+                        finalCleanupCheck.fulfill()
+                    }
+                    return isCurrent
+                }, sdkService: service)
+            }
+            try await sdk.linkedPeersStarted.waitForEntries(count: 1)
+            let lockHolder = Task { try await service.contactRecords() }
+            try await Task.sleep(for: .milliseconds(50))
+            await sdk.linkedPeersGate.open()
+            try await sdk.contactRecordsStarted.waitForEntries(count: 1)
+            await fulfillment(of: [finalCleanupCheck], timeout: 2)
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertTrue(passedFinalCleanupCheck)
+            XCTAssertTrue(sdk.writes.isEmpty)
+            let registryAdmissions = await sdk.sharingStarted.count
+            XCTAssertEqual(registryAdmissions, 0)
+
+            sdk.identity = replacementIdentity
+            isCurrent = false
+            await sdk.contactRecordsGate.open()
+            _ = try await lockHolder.value
+            do {
+                try await cleanup.value
+                XCTFail("Live cleanup must retain its original session even when the replacement has the same key")
+            } catch PubkyServiceError.sessionNotActive {}
+            XCTAssertTrue(sdk.writes.isEmpty)
+            let replacementAdmissions = await sdk.sharingStarted.count
+            XCTAssertEqual(replacementAdmissions, 0)
+        }
+    }
+
+    @MainActor
+    func testLivePrivateCleanupRegistryWritePreservesCurrentAndUnownedCleanup() async throws {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.removeObject(forKey: PrivatePaykitService.cacheStateKey)
+        UserDefaults.standard.set(false, forKey: PrivatePaykitService.publishingEnabledKey)
+        for guarded in [false, true] {
+            let sdk = IdentitySwitchingSdk(noPointer: .init())
+            sdk.identity = identityA
+            sdk.peerState = nil
+            let service = PaykitSdkService(sdkFactory: { sdk })
+            let privateService = PrivatePaykitService()
+            let isSessionCurrent: (@MainActor () -> Bool)? = guarded ? { @MainActor in true } : nil
+            try await privateService.removePublishedEndpoints(
+                for: [contactKey], isSessionCurrent: isSessionCurrent, sdkService: service
+            )
+            XCTAssertTrue(sdk.hasReadLinkedPeers)
+            XCTAssertEqual(sdk.writes, ["registry"])
+            XCTAssertEqual(sdk.identitiesAtWrites, [identityA])
+        }
+    }
+
+    @MainActor
+    func testAdmittedLivePrivateCleanupRegistryWriteDrainsBeforeSignOutDespiteCancellation() async throws {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.removeObject(forKey: PrivatePaykitService.cacheStateKey)
+        UserDefaults.standard.set(false, forKey: PrivatePaykitService.publishingEnabledKey)
+        let sdk = IdentitySwitchingSdk(noPointer: .init())
+        sdk.identity = identityA
+        sdk.peerState = nil
+        let service = PaykitSdkService(sdkFactory: { sdk })
+        let privateService = PrivatePaykitService()
+        var isCurrent = true
+        await sdk.sharingGate.close()
+        let cleanup = Task {
+            try await privateService.removePublishedEndpoints(for: [contactKey], isSessionCurrent: { isCurrent }, sdkService: service)
+        }
+        try await sdk.sharingStarted.waitForEntries(count: 1)
+        isCurrent = false
+        cleanup.cancel()
+        let signOut = Task { try await service.signOut() }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(sdk.identity, identityA)
+        XCTAssertTrue(sdk.writes.isEmpty)
+        await sdk.sharingGate.open()
+        _ = await cleanup.result
+        try await signOut.value
+        XCTAssertEqual(sdk.writes, ["registry"])
+        XCTAssertEqual(sdk.identitiesAtWrites, [identityA])
+        XCTAssertNil(sdk.identity)
+    }
+
+    @MainActor
+    func testAdmittedSharingWritesDrainBeforeSignOutDespiteCancellation() async throws {
+        for registry in [false, true] {
+            let sdk = IdentitySwitchingSdk(noPointer: .init())
+            sdk.identity = identityA
+            let service = PaykitSdkService(sdkFactory: { sdk })
+            var isCurrent = true
+            await sdk.sharingGate.close()
+            let write = Task {
+                if registry {
+                    try await service.syncPaykitApp(privatePaymentsEnabled: false, isSessionCurrent: { isCurrent })
+                } else {
+                    _ = try await service.syncPublicEndpoints([], isSessionCurrent: { isCurrent })
+                }
+            }
+            try await sdk.sharingStarted.waitForEntries(count: 1)
+            isCurrent = false
+            write.cancel()
+            let signOut = Task { try await service.signOut() }
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(sdk.identity, identityA)
+            await sdk.sharingGate.open()
+            _ = await write.result
+            try await signOut.value
+            XCTAssertEqual(sdk.writes, [registry ? "registry" : "endpoints"])
+            XCTAssertEqual(sdk.identitiesAtWrites, [identityA])
+            XCTAssertNil(sdk.identity)
         }
     }
 
@@ -287,6 +900,178 @@ final class PaykitSdkIdentityCheckTests: XCTestCase {
         XCTAssertEqual(sdk.writes, ["save:Alice"])
         XCTAssertEqual(sdk.identitiesAtWrites, [identityA], "Nothing is written once the identity signed out")
     }
+
+    private func paymentRequestRecord(appId: String) throws -> PaymentRequestRecord {
+        try PaymentRequestRecord(
+            counterparty: contactKey, paymentRequestId: "71300000-0000-4000-8000-000000000001",
+            localRole: .payee, state: .proposed, proposalStreamItemId: 1,
+            proposalOutboundMessageId: nil, proposalOutboundStatus: nil,
+            proposalEventId: "71300000-0000-4000-8000-000000000002",
+            proposalAppId: appId, proposalRecordedAt: nil, payerAppId: nil, executionClaimAppId: nil,
+            terms: PaymentRequestTerms(
+                amount: PaymentRequestAmount(value: "0.001", asset: "btc"),
+                paymentReference: PaymentReference(text: "invoice-123"),
+                proposalExpiresAt: nil, recurrence: nil, acceptedPaymentEndpointIdentifiers: ["btc-lightning-bolt11"],
+                paymentEndpoints: nil, requiredAppId: "bitkit", conversion: nil, paymentDeadline: nil,
+                metadata: PrivateJsonObject(text: "{}")
+            ),
+            acceptedEventId: nil, acceptedOutboundStatus: nil, acceptanceRecordedAt: nil,
+            rejectedEventId: nil, rejectedOutboundStatus: nil,
+            canceledEventId: nil, canceledOutboundStatus: nil,
+            conversionQuotes: [], paymentProofs: [], lastStreamItemId: 42,
+            lastOutboundMessageId: nil, lastOutboundStatus: nil,
+            lastEventAt: "2026-10-20T12:00:00Z", invalidReason: nil
+        )
+    }
+
+    @MainActor
+    func testCleanupAWipeStoppedWaitingForNeitherRecreatesOldKeyStateNorReachesTheNextWallet() async throws {
+        try await assertAbandonedCleanupCannotReachReplacementWallet(heldRead: .registry)
+    }
+
+    func testCleanupResumingFromBackupRevisionReadCannotReachTheNextWallet() async throws {
+        try await assertAbandonedCleanupCannotReachReplacementWallet(heldRead: .revision)
+    }
+
+    func testCleanupResumingFromCapabilityReadCannotReachTheNextWallet() async throws {
+        try await assertAbandonedCleanupCannotReachReplacementWallet(heldRead: .capability)
+    }
+
+    func testCleanupResumingFromPeerReadCannotRecoverTheNextWalletsLinks() async throws {
+        try await assertAbandonedCleanupCannotReachReplacementWallet(heldRead: .peers)
+    }
+
+    func testCleanupFinishingLinkRecoveryCannotStartAnotherMutation() async throws {
+        try await assertAbandonedCleanupCannotReachReplacementWallet(heldRead: .linkRecovery)
+    }
+
+    private enum CleanupRead {
+        case registry, revision, capability, peers, linkRecovery
+    }
+
+    private func assertAbandonedCleanupCannotReachReplacementWallet(heldRead: CleanupRead) async throws {
+        let oldSecret = String(repeating: "71", count: 32)
+        let newSecret = String(repeating: "72", count: 32)
+        let oldPublicKey = try PubkyProfileManager.publicKeyFromSecretKey(oldSecret)
+        let newPublicKey = try PubkyProfileManager.publicKeyFromSecretKey(newSecret)
+        let oldGenerationKey = KeychainEntryType.paykitKeyGeneration(publicKey: oldPublicKey)
+        let keys: [KeychainEntryType] = [.pubkySecretKey, oldGenerationKey, .paykitKeyGeneration(publicKey: newPublicKey)]
+        let saved = try keys.map { try Keychain.load(key: $0) }
+        let savedReference = AdoptedPubkyReference.current
+        defer {
+            AdoptedPubkyReference.current = savedReference
+            for (key, value) in zip(keys, saved) {
+                if let value {
+                    try? Keychain.upsert(key: key, data: value)
+                } else {
+                    try? Keychain.delete(key: key)
+                }
+            }
+        }
+        AdoptedPubkyReference.current = nil
+        for key in keys {
+            try Keychain.delete(key: key)
+        }
+        try Keychain.upsert(key: .pubkySecretKey, data: Data(oldSecret.utf8))
+
+        let readEntered = expectation(description: "the old cleanup is reading SDK state")
+        // The wipe stops waiting once the cleanup is held in its read, however long the cleanup takes to get there
+        let readEnteredGate = AsyncGate()
+        let cleanupEnded = AsyncGate()
+        let readGate = AsyncGate()
+        defer { readGate.open() }
+        let oldSdk = AbandonedCleanupSdk(noPointer: .init())
+        let suspendRead = {
+            readEntered.fulfill()
+            readEnteredGate.open()
+            // Like the UniFFI call, it ignores Swift cancellation
+            await readGate.wait()
+        }
+        switch heldRead {
+        case .registry: oldSdk.registryRead = suspendRead
+        case .revision: oldSdk.revisionRead = suspendRead
+        case .capability: oldSdk.identityRead = suspendRead
+        case .peers: oldSdk.peerRead = suspendRead
+        case .linkRecovery:
+            oldSdk.recoveringPeers.append(identityA)
+            oldSdk.linkRecovery = suspendRead
+        }
+        let replacementSdk = AbandonedCleanupSdk(noPointer: .init())
+        var creations = 0
+        let service = PaykitSdkService(sdkFactory: {
+            creations += 1
+            return creations == 1 ? oldSdk : replacementSdk
+        })
+
+        let wipe = Task {
+            try await service.withWalletWipe {
+                await AppReset.runRemoteCleanup(until: { await readEnteredGate.wait() }) {
+                    switch heldRead {
+                    case .registry, .revision:
+                        _ = try? await service.syncPublicEndpoints([])
+                    case .capability:
+                        try? await service.syncPaykitApp(privatePaymentsEnabled: false)
+                    case .peers, .linkRecovery:
+                        _ = try? await service.clearPrivatePaymentLists(to: oldSdk.recoveringPeers, isSessionCurrent: { !Task.isCancelled })
+                    }
+                    cleanupEnded.open()
+                }
+                // The wipe clears these once it has stopped waiting for the cleanup
+                try Keychain.delete(key: .pubkySecretKey)
+                try Keychain.delete(key: oldGenerationKey)
+            }
+        }
+        try await wipe.value
+        await fulfillment(of: [readEntered], timeout: 0)
+        XCTAssertNil(try Keychain.load(key: oldGenerationKey))
+
+        // The next wallet's first operation creates its own SDK and identity before the old response arrives
+        try Keychain.upsert(key: .pubkySecretKey, data: Data(newSecret.utf8))
+        _ = try await service.contactRecords()
+        XCTAssertEqual(creations, 2)
+        XCTAssertTrue(replacementSdk.mutations.isEmpty)
+
+        readGate.open()
+        await cleanupEnded.wait()
+
+        XCTAssertNil(try Keychain.load(key: oldGenerationKey), "Completed wipe must not recreate the old identity's keychain state")
+        let alreadyStartedMutations = heldRead == .linkRecovery ? ["recoverLink"] : []
+        XCTAssertEqual(oldSdk.mutations, alreadyStartedMutations, "Abandoned cleanup must not start another mutation")
+        XCTAssertTrue(replacementSdk.mutations.isEmpty, "An old wallet cleanup must not mutate the replacement SDK")
+    }
+
+    func testReauthenticationSignsInOnlyWhileTheExpectedIdentityIsSignedInWithItsOwnKey() async throws {
+        let ownKey = String(repeating: "1", count: 64)
+        let ownIdentity = try PubkyProfileManager.publicKeyFromSecretKey(ownKey)
+        let otherKey = String(repeating: "2", count: 64)
+        let signInReached = PubkyServiceError.authFailed("sign-in reached")
+        let cases: [(signedIn: String?, key: String?, signsIn: Bool)] = [
+            (nil, ownKey, false),
+            (identityB, ownKey, false),
+            (ownIdentity, otherKey, false),
+            (ownIdentity, nil, false),
+            (ownIdentity, ownKey, true),
+        ]
+        for testCase in cases {
+            let sdk = IdentitySwitchingSdk(noPointer: .init())
+            sdk.identity = testCase.signedIn
+            var bootstraps = 0
+            let service = PaykitSdkService(sdkFactory: { sdk }, bootstrapFactory: { _, _ in
+                bootstraps += 1
+                throw signInReached
+            })
+
+            do {
+                _ = try await service.reauthenticate(expectedIdentity: ownIdentity, secretKeyHex: { testCase.key })
+                XCTFail("Expected reauthentication to stop")
+            } catch PubkyServiceError.identityChanged {
+                XCTAssertFalse(testCase.signsIn, "\(testCase)")
+            } catch {
+                XCTAssertTrue(testCase.signsIn, "\(testCase): \(error)")
+            }
+            XCTAssertEqual(bootstraps, testCase.signsIn ? 1 : 0, "\(testCase)")
+        }
+    }
 }
 
 private let identityA = "pubky8qd4tbz3hyafi7h7hoqwd5hm7tsaz1n7txcyojmd4kxf9xp7mgro"
@@ -294,6 +1079,7 @@ private let bareIdentityA = "8qd4tbz3hyafi7h7hoqwd5hm7tsaz1n7txcyojmd4kxf9xp7mgr
 private let identityB = "pubkyc1nbnzsfgm1g1rf9um6nh5mdtdhq8mz5i5o4r6g8x4qzi3uqhdmo"
 private let contactKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
 private let testProfile = PaykitProfile(displayName: "Alice", imageUri: nil, extraJson: nil)
+private let sharedStateBusy = PaykitError.SharedStateBusy(code: "shared_state_busy", context: "Shared state is locked")
 /// What the SDK reports for a blob upload without a live Pubky session.
 private let noLiveSessionError = PaykitError.Identity(
     code: "identity_error",
@@ -353,10 +1139,33 @@ private final class IdentitySwitchingSdk: PaykitSdk, @unchecked Sendable {
     private var recordedWrites: [String] = []
     private var recordedIdentitiesAtWrites: [String?] = []
     private var recordedContactReads = 0
+    private var completedLinkedPeersRead = false
+    private var recordedProfileReads = 0
+    private var storedProfileExists = false
+    private var privateIdentity = false
+    private var recordedPrivateCapabilities: [Bool] = []
+    let identityStatusGate = IdentityCheckGate()
+    let linkedPeersGate = IdentityCheckGate()
+    let linkedPeersStarted = IdentityCheckCallLog()
+    private var pendingReadErrors: [PaykitError] = []
+    private var linkedPeerState: LinkedPeerState? = .linked
+    let reads = IdentityCheckCallLog()
+    var paymentRequestRead: (String, String?) async throws -> PaymentRequestRead = { _, _ in
+        PaymentRequestRead(identityStatus: nil, paymentRequests: [])
+    }
+
+    var schedulingRead: () async throws -> Paykit.PrivateMessageSchedulingSnapshot = {
+        Paykit.PrivateMessageSchedulingSnapshot(linkedPeers: [], pendingOutboundCounterparties: [])
+    }
+
     let contactRecordsGate = IdentityCheckGate()
     let contactRecordsStarted = IdentityCheckCallLog()
+    let observationGate = IdentityCheckGate()
+    let observationStarted = IdentityCheckCallLog()
     let restoreGate = IdentityCheckGate()
     let restoreStarted = IdentityCheckCallLog()
+    let sharingGate = IdentityCheckGate()
+    let sharingStarted = IdentityCheckCallLog()
 
     var identity: String? {
         get { lock.withLock { signedInIdentity } }
@@ -366,6 +1175,25 @@ private final class IdentitySwitchingSdk: PaykitSdk, @unchecked Sendable {
     var hasLiveSession: Bool {
         get { lock.withLock { liveSession } }
         set { lock.withLock { liveSession = newValue } }
+    }
+
+    var supportsPrivatePayments: Bool {
+        get { lock.withLock { privateIdentity } }
+        set { lock.withLock { privateIdentity = newValue } }
+    }
+
+    var privatePaymentsAtWrites: [Bool] {
+        lock.withLock { recordedPrivateCapabilities }
+    }
+
+    var readErrors: [PaykitError] {
+        get { lock.withLock { pendingReadErrors } }
+        set { lock.withLock { pendingReadErrors = newValue } }
+    }
+
+    var peerState: LinkedPeerState? {
+        get { lock.withLock { linkedPeerState } }
+        set { lock.withLock { linkedPeerState = newValue } }
     }
 
     var writes: [String] {
@@ -381,6 +1209,19 @@ private final class IdentitySwitchingSdk: PaykitSdk, @unchecked Sendable {
         lock.withLock { recordedContactReads }
     }
 
+    var hasReadLinkedPeers: Bool {
+        lock.withLock { completedLinkedPeersRead }
+    }
+
+    var profileReads: Int {
+        lock.withLock { recordedProfileReads }
+    }
+
+    var profileExists: Bool {
+        get { lock.withLock { storedProfileExists } }
+        set { lock.withLock { storedProfileExists = newValue } }
+    }
+
     private func recordWrite(_ write: String) {
         lock.withLock {
             recordedWrites.append(write)
@@ -388,8 +1229,50 @@ private final class IdentitySwitchingSdk: PaykitSdk, @unchecked Sendable {
         }
     }
 
+    override func readPaymentRequests(counterparty: String, expectedIdentity: String?) async throws -> PaymentRequestRead {
+        try await paymentRequestRead(counterparty, expectedIdentity)
+    }
+
+    override func privateMessageSchedulingSnapshot() async throws -> Paykit.PrivateMessageSchedulingSnapshot {
+        try await schedulingRead()
+    }
+
     override func identityStatus() async throws -> IdentityStatus? {
-        IdentityStatus(publicKey: identity, capability: identity != nil && hasLiveSession ? .publicOnly : .signedOut)
+        await reads.record()
+        await identityStatusGate.wait()
+        let error = lock.withLock { pendingReadErrors.isEmpty ? nil : pendingReadErrors.removeFirst() }
+        if let error {
+            throw error
+        }
+        let capability: PubkyIdentityCapability = supportsPrivatePayments ? .privateLinkCapable : .publicOnly
+        return IdentityStatus(publicKey: identity, capability: identity != nil && hasLiveSession ? capability : .signedOut)
+    }
+
+    override func linkedPeers() async throws -> [LinkedPeerRecord] {
+        await linkedPeersStarted.record()
+        await linkedPeersGate.wait()
+        await reads.record()
+        let error = lock.withLock { pendingReadErrors.isEmpty ? nil : pendingReadErrors.removeFirst() }
+        if let error {
+            throw error
+        }
+        lock.withLock { completedLinkedPeersRead = true }
+        guard identity != nil, let peerState else { return [] }
+        return [LinkedPeerRecord(
+            counterparty: contactKey, state: peerState, lastSyncAt: nil, lastPrivateReceiveAt: nil,
+            failureCount: 0, localRecoveryAttemptId: nil, localRecoveryMarkerCreatedAt: nil,
+            localRecoveryMarkerLastError: nil, remoteRecoveryAttemptId: nil, remoteRecoveryMarkerObservedAt: nil
+        )]
+    }
+
+    override func observeState() async throws -> PaykitStateObservation {
+        guard let identity else { throw noLiveSessionError }
+        await observationStarted.record()
+        await observationGate.wait()
+        return PaykitStateObservation(
+            publicKey: identity, keyGeneration: 1, observedAt: "2027-01-15T08:00:00Z",
+            contacts: [], linkedPeers: [], paymentRequests: [], receipts: []
+        )
     }
 
     override func backupStateRevision() async throws -> String {
@@ -442,7 +1325,16 @@ private final class IdentitySwitchingSdk: PaykitSdk, @unchecked Sendable {
     }
 
     override func fetchPaykitProfile(publicKey _: String) async throws -> PaykitProfileRecord? {
-        nil
+        lock.withLock { recordedProfileReads += 1 }
+        guard profileExists else { return nil }
+        return PaykitProfileRecord(
+            publicKey: identity ?? "", profile: testProfile, path: "/pub/paykit/profile.json",
+            revision: "test", updatedAt: "2026-10-02T00:00:00Z"
+        )
+    }
+
+    override func deletePaykitProfile(expectedRevision: String) async throws {
+        recordWrite("delete-profile:\(expectedRevision)")
     }
 
     override func publishPaykitProfile(profile: PaykitProfile, expectedRevision _: String?) async throws -> PaykitProfileRecord {
@@ -456,6 +1348,21 @@ private final class IdentitySwitchingSdk: PaykitSdk, @unchecked Sendable {
         )
     }
 
+    override func publishPaykitApp(displayName _: String, capabilities: PaykitAppCapabilities) async throws -> PaykitAppRegistry {
+        await sharingStarted.record()
+        await sharingGate.wait()
+        lock.withLock { recordedPrivateCapabilities.append(capabilities.privatePayments) }
+        recordWrite("registry")
+        return PaykitAppRegistry(keyGeneration: 1, noisePublicKey: nil, apps: [], defaultAppId: nil, defaultAppsByEndpoint: [:])
+    }
+
+    override func syncPublicEndpointsWithReceivingDetails(receivingDetails _: [PublicReceivingDetail]) async throws -> EndpointSyncReport {
+        await sharingStarted.record()
+        await sharingGate.wait()
+        recordWrite("endpoints")
+        return EndpointSyncReport(published: [], removed: [], failed: [])
+    }
+
     private static func record(publicKey: String, label: String?) -> ContactRecord {
         ContactRecord(
             publicKey: publicKey, label: label, profile: nil,
@@ -463,5 +1370,79 @@ private final class IdentitySwitchingSdk: PaykitSdk, @unchecked Sendable {
             publicContactMarkerStatus: .notPublished,
             publicContactPublishedAt: nil, publicContactRemovedAt: nil, publicContactLastError: nil
         )
+    }
+}
+
+private final class AbandonedCleanupSdk: PaykitSdk, @unchecked Sendable {
+    var registryRead: () async -> Void = {}
+    var revisionRead: () async -> Void = {}
+    var identityRead: () async -> Void = {}
+    var peerRead: () async -> Void = {}
+    var linkRecovery: () async -> Void = {}
+    var mutations: [String] = []
+    var recoveringPeers = [contactKey]
+
+    override func paykitAppRegistry(publicKey _: String) async throws -> PaykitAppRegistry? {
+        await registryRead()
+        return nil
+    }
+
+    override func contactRecords() async throws -> [ContactRecord] {
+        []
+    }
+
+    override func backupStateRevision() async throws -> String {
+        await revisionRead()
+        return "unchanged"
+    }
+
+    override func stateRevision() throws -> String? {
+        nil
+    }
+
+    override func observedBackupStateRevision() throws -> ObservedBackupStateRevision? {
+        nil
+    }
+
+    override func syncPublicEndpointsWithReceivingDetails(receivingDetails _: [PublicReceivingDetail]) async throws -> EndpointSyncReport {
+        mutations.append("publicEndpoints")
+        return EndpointSyncReport(published: [], removed: [], failed: [])
+    }
+
+    override func identityStatus() async throws -> IdentityStatus? {
+        await identityRead()
+        return IdentityStatus(publicKey: nil, capability: .privateLinkCapable)
+    }
+
+    override func publishPaykitApp(displayName _: String, capabilities _: PaykitAppCapabilities) async throws -> PaykitAppRegistry {
+        mutations.append("publishApp")
+        return PaykitAppRegistry(keyGeneration: 1, noisePublicKey: nil, apps: [], defaultAppId: nil, defaultAppsByEndpoint: [:])
+    }
+
+    override func linkedPeers() async throws -> [LinkedPeerRecord] {
+        await peerRead()
+        return recoveringPeers.map {
+            LinkedPeerRecord(
+                counterparty: $0, state: .recoveryRequired,
+                lastSyncAt: nil, lastPrivateReceiveAt: nil, failureCount: 0,
+                localRecoveryAttemptId: nil, localRecoveryMarkerCreatedAt: nil, localRecoveryMarkerLastError: nil,
+                remoteRecoveryAttemptId: nil, remoteRecoveryMarkerObservedAt: nil
+            )
+        }
+    }
+
+    override func ensureLinkWithPeer(counterparty: String, maxAdvanceSteps _: UInt32) async throws -> LinkedPeerHandshakeReport {
+        mutations.append("recoverLink")
+        if mutations.count == 1 {
+            await linkRecovery()
+        }
+        return LinkedPeerHandshakeReport(counterparty: counterparty, state: .linking, generation: 1, handshakeRole: nil)
+    }
+
+    override func syncPrivatePaymentListsWithReservationsAndProcessOutbound(
+        updates _: [PrivatePaymentListReservationUpdateInput], clearUnlistedLinkedPeers _: Bool
+    ) async throws -> PrivatePaymentListDeliveryReport {
+        mutations.append("privateEndpoints")
+        return PrivatePaymentListDeliveryReport(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
     }
 }

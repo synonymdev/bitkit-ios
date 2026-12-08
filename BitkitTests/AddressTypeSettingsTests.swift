@@ -174,6 +174,52 @@ final class AddressTypeSettingsTests: XCTestCase {
         XCTAssertEqual(settings.addressTypesToMonitor, [.nativeSegwit])
     }
 
+    func testResetToDefaultsReloadsServerStateAfterPreferencesAreCleared() async {
+        let oldServer = ElectrumServer(host: "old.example.com", port: 50001, protocolType: .tcp)
+        settings.electrumConfigService.saveServerConfig(oldServer)
+        settings.electrumCurrentServer = oldServer
+        settings.electrumHost = "unsaved.example.com"
+        settings.electrumPort = "50002"
+        settings.electrumSelectedProtocol = .ssl
+        settings.electrumIsConnected = true
+        settings.electrumIsLoading = true
+
+        settings.rgsConfigService.saveServerUrl("https://old.example.com")
+        settings.rgsServerUrl = "https://unsaved.example.com"
+        settings.rgsIsLoading = true
+        settings.rgsUrlIsValid = true
+
+        UserDefaults.standard.removeObject(forKey: "electrumServer")
+        UserDefaults.standard.removeObject(forKey: "rapidGossipSyncUrl")
+        settings.resetToDefaults()
+
+        let defaultServer = settings.electrumConfigService.getDefaultServer()
+        XCTAssertNil(settings.electrumConfigService.getStoredServer())
+        XCTAssertEqual(settings.electrumCurrentServer, defaultServer)
+        XCTAssertEqual(settings.electrumHost, defaultServer.host)
+        XCTAssertEqual(settings.electrumPort, defaultServer.portString)
+        XCTAssertEqual(settings.electrumSelectedProtocol, defaultServer.protocolType)
+        XCTAssertFalse(settings.electrumIsConnected)
+        XCTAssertFalse(settings.electrumIsLoading)
+
+        XCTAssertEqual(settings.rgsConfigService.getCurrentServerUrl(), settings.rgsConfigService.getDefaultServerUrl())
+        XCTAssertEqual(settings.rgsServerUrl, settings.rgsConfigService.getDefaultServerUrl())
+        XCTAssertFalse(settings.rgsIsLoading)
+        XCTAssertFalse(settings.rgsUrlIsValid, "Discard the previous URL's validation until the default is checked")
+
+        let expectedValidity = settings.isValidRgsUrl(settings.rgsServerUrl)
+        let defaultUrlValidated = expectation(description: "Validate the default RGS URL after reset")
+        let cancellable = settings.$rgsUrlIsValid
+            .dropFirst()
+            .first()
+            .sink { _ in defaultUrlValidated.fulfill() }
+        defer { cancellable.cancel() }
+
+        await fulfillment(of: [defaultUrlValidated], timeout: 3)
+
+        XCTAssertEqual(settings.rgsUrlIsValid, expectedValidity)
+    }
+
     // MARK: - Backup/Restore
 
     func testGetSettingsDictionaryIncludesAddressTypes() {
@@ -274,9 +320,7 @@ final class AddressTypeSettingsTests: XCTestCase {
         settings.selectedAddressType = .taproot
         settings.addressTypesToMonitor = [.nativeSegwit, .taproot, .legacy]
         settings.hideBalance = true
-        settings.enableQuickpay = true
-        settings.quickpayAmount = 1
-        settings.quickpayDailyLimitMultiplier = 10
+        settings.storeQuickpaySettings(enabled: true, amount: 1, dailyLimitMultiplier: 10)
         UserDefaults.standard.synchronize()
 
         let backupDict = settings.getSettingsDictionary()
@@ -306,10 +350,43 @@ final class AddressTypeSettingsTests: XCTestCase {
         XCTAssertEqual(backupDict["quickPayDailyLimitMultiplier"] as? Int, 10)
     }
 
+    func testNearbyPaymentsFollowARestoredBackup() {
+        settings.enableNearbyPayments = false
+        var backupDict = settings.getSettingsDictionary()
+        XCTAssertEqual(backupDict["isNearbyPaymentsEnabled"] as? Bool, false)
+
+        settings.resetToDefaults()
+        XCTAssertTrue(settings.enableNearbyPayments)
+
+        settings.restoreSettingsDictionary(backupDict)
+        XCTAssertFalse(settings.enableNearbyPayments, "A restored off must apply without a relaunch")
+
+        backupDict.removeValue(forKey: "isNearbyPaymentsEnabled")
+        settings.restoreSettingsDictionary(backupDict)
+        XCTAssertTrue(settings.enableNearbyPayments, "A backup without the key restores the default on")
+    }
+
     func testRestoresQuickpayAmountFromAndroidKey() {
         settings.restoreSettingsDictionary(["quickPayAmount": 1])
 
         XCTAssertEqual(settings.quickpayAmount, 1)
+    }
+
+    func testUsdtPreferenceSurvivesBackupAndMissingPreferenceRequiresConsent() {
+        for preference in [UsdtPreference.enabled, .disabled, .undecided] {
+            settings.usdtPreference = preference
+            let backup = settings.getSettingsDictionary()
+            XCTAssertEqual(backup[UsdtPreference.key] as? String, preference.rawValue)
+
+            settings.resetToDefaults()
+            settings.restoreSettingsDictionary(backup)
+            XCTAssertEqual(settings.usdtPreference, preference)
+        }
+
+        settings.usdtPreference = .enabled
+        settings.restoreSettingsDictionary([:])
+        XCTAssertEqual(settings.usdtPreference, .undecided)
+        XCTAssertFalse(UsdtPreference.isEnabled())
     }
 
     func testRestoresDailyLimitMultiplierFromAndroidKey() {

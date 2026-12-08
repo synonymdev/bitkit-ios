@@ -36,6 +36,13 @@ struct PrivatePaykitPaymentContext: Equatable {
     }
 }
 
+struct PrivatePaykitAllowancePayment: Equatable {
+    let endpoint: PublicPaykitService.Endpoint
+    let context: PrivatePaykitPaymentContext
+    let lightningPaymentHash: String?
+    let lightningInvoiceHasAmount: Bool
+}
+
 enum IncomingPaykitPaymentRequestFailureReason: String, Hashable {
     case noSupportedEndpoint = "no_supported_endpoint"
     case endpointNotPayable = "endpoint_not_payable"
@@ -56,7 +63,7 @@ enum IncomingPaykitPaymentRequestFailureReason: String, Hashable {
 }
 
 enum PublicPaykitPaymentLaunchResult {
-    case opened(paymentRequest: String, privatePaymentContext: PrivatePaykitPaymentContext?)
+    case opened(paymentRequest: String, privatePaymentContext: PrivatePaykitPaymentContext?, endpoints: [PublicPaykitService.Endpoint] = [])
     case noEndpoint
     case notOpened
     case privateLinkPending
@@ -66,10 +73,12 @@ enum PublicPaykitPaymentLaunchResult {
         switch self {
         case .opened:
             nil
-        case .noEndpoint, .privateLinkPending, .waitingForUpdatedPaymentList:
+        case .noEndpoint, .waitingForUpdatedPaymentList:
             "slashtags__error_pay_empty_msg"
         case .notOpened:
             "slashtags__error_pay_not_opened_msg"
+        case .privateLinkPending:
+            "contacts__pay_private_link_pending"
         }
     }
 
@@ -123,10 +132,33 @@ enum PublicPaykitService {
     static let publishingEnabledKey = "sharesPublicPaykitEndpoints"
     static let lightningPaymentOptionEnabledKey = "paykitPaymentOptionLightningEnabled"
     static let onchainPaymentOptionEnabledKey = "paykitPaymentOptionOnchainEnabled"
+    static let usdtPaymentOptionEnabledKey = "paykitPaymentOptionUsdtEnabled"
     static let cleanupPendingKey = "publicPaykitCleanupPending"
+    static let reconciliationRevisionKey = "publicPaykitReconciliationRevision"
+    private static let reconciliationLock = NSLock()
 
     static func setCleanupPending(_ isPending: Bool) {
-        UserDefaults.standard.set(isPending, forKey: cleanupPendingKey)
+        reconciliationLock.withLock {
+            UserDefaults.standard.set(isPending, forKey: cleanupPendingKey)
+        }
+    }
+
+    static func queueEndpointReconciliation() {
+        reconciliationLock.withLock {
+            UserDefaults.standard.set(UUID().uuidString, forKey: reconciliationRevisionKey)
+            UserDefaults.standard.set(true, forKey: cleanupPendingKey)
+        }
+    }
+
+    private static var reconciliationRevision: String? {
+        reconciliationLock.withLock { UserDefaults.standard.string(forKey: reconciliationRevisionKey) }
+    }
+
+    private static func acknowledgeReconciliation(revision: String?) {
+        reconciliationLock.withLock {
+            let matches = UserDefaults.standard.string(forKey: reconciliationRevisionKey) == revision
+            UserDefaults.standard.set(!matches, forKey: cleanupPendingKey)
+        }
     }
 
     static var isCleanupPending: Bool {
@@ -146,6 +178,7 @@ enum PublicPaykitService {
     }
 
     enum MethodId: String, Hashable, CaseIterable {
+        case usdtArbitrum = "usdt-arbitrum-address"
         case bitcoinLightningBolt11 = "btc-lightning-bolt11"
         case bitcoinLightningLnurl = "btc-lightning-lnurl"
         case bitcoinOnchainP2tr = "btc-bitcoin-p2tr"
@@ -168,11 +201,11 @@ enum PublicPaykitService {
         static let payablePreferenceOrder: [MethodId] = [
             .bitcoinLightningBolt11,
             .bitcoinLightningLnurl,
-        ] + onchainPreferenceOrder
+        ] + onchainPreferenceOrder + [.usdtArbitrum]
 
         static let publishableMethodIds: [MethodId] = [
             .bitcoinLightningBolt11,
-        ] + onchainPreferenceOrder
+        ] + onchainPreferenceOrder + [.usdtArbitrum]
 
         static let onchainPreferenceOrder: [MethodId] = [
             .bitcoinOnchainP2tr,
@@ -203,7 +236,7 @@ enum PublicPaykitService {
                 .signet
             case .regtestOnchainP2tr, .regtestOnchainP2wpkh, .regtestOnchainP2sh, .regtestOnchainP2pkh:
                 .regtest
-            case .bitcoinLightningBolt11, .bitcoinLightningLnurl:
+            case .bitcoinLightningBolt11, .bitcoinLightningLnurl, .usdtArbitrum:
                 nil
             }
         }
@@ -246,7 +279,7 @@ enum PublicPaykitService {
         var appId: String?
 
         var paymentRequest: String {
-            value
+            methodId == .usdtArbitrum ? PaykitUsdt.paymentURI(address: value) : value
         }
     }
 
@@ -276,6 +309,9 @@ enum PublicPaykitService {
         }
 
         guard let payload = PaykitIssuerInterop.parseEndpointPayload(endpointData) else {
+            return nil
+        }
+        if methodId == .usdtArbitrum, PaykitUsdt.address(from: endpointData) == nil {
             return nil
         }
 
@@ -319,14 +355,49 @@ enum PublicPaykitService {
         wallet: WalletViewModel,
         publish: Bool,
         isSessionCurrent: (@MainActor () -> Bool)? = nil,
-        appSyncPriority: PaykitSdkOperationLock.Priority = .ordered
+        appSyncPriority: PaykitSdkOperationLock.Priority = .ordered,
+        syncApp: (() async throws -> Void)? = nil,
+        applyEndpoints: (([Endpoint]) async throws -> Void)? = nil
     ) async throws {
+        let session = wallet.publicPaykitSession
+        if publish {
+            wallet.preparePendingPublicPaykitInvoiceRefresh()
+        }
+        let pendingRevision = reconciliationRevision
+        var desiredSnapshot: (
+            endpoints: [Endpoint],
+            invoiceRevision: UUID,
+            publicAddress: PrivatePaykitAddressReservationStore.PublicAddressSnapshot?
+        )?
+        let apply = applyEndpoints ?? { try await applyPublishedEndpointsLocked($0, isSessionCurrent: isSessionCurrent) }
         try await syncPublishedEndpoints(
             publish: publish,
             isSessionCurrent: isSessionCurrent,
-            buildEndpoints: { try await buildWalletEndpoints(wallet: wallet, refreshIfNeeded: true, requireEndpoint: true) },
-            syncApp: { try await syncPaykitApp(priority: appSyncPriority) },
-            applyEndpoints: applyPublishedEndpointsLocked
+            buildEndpoints: {
+                let snapshot = try await buildWalletEndpoints(wallet: wallet, session: session, refreshIfNeeded: true, requireEndpoint: true)
+                desiredSnapshot = snapshot
+                return snapshot.endpoints
+            },
+            syncApp: syncApp ?? { try await syncPaykitApp(priority: appSyncPriority, isSessionCurrent: isSessionCurrent) },
+            applyEndpoints: { endpoints in
+                if publish {
+                    markPublicationPending(wallet: wallet, session: session, isSessionCurrent: isSessionCurrent)
+                }
+                try await apply(endpoints)
+            },
+            onPublished: {
+                if let desiredSnapshot {
+                    acknowledgePublishedEndpoints(
+                        wallet: wallet,
+                        endpoints: desiredSnapshot.endpoints,
+                        invoiceRevision: desiredSnapshot.invoiceRevision,
+                        reconciliationRevision: pendingRevision,
+                        publicAddress: desiredSnapshot.publicAddress,
+                        session: session,
+                        isSessionCurrent: isSessionCurrent
+                    )
+                }
+            }
         )
     }
 
@@ -336,7 +407,8 @@ enum PublicPaykitService {
         isSessionCurrent: (@MainActor () -> Bool)? = nil,
         buildEndpoints: () async throws -> [Endpoint],
         syncApp: () async throws -> Void,
-        applyEndpoints: ([Endpoint]) async throws -> Void
+        applyEndpoints: ([Endpoint]) async throws -> Void,
+        onPublished: () -> Void = {}
     ) async throws {
         let desiredEndpoints: Result<[Endpoint], Error>
         do {
@@ -352,6 +424,9 @@ enum PublicPaykitService {
                 } catch {
                     firstError = firstError ?? error
                 }
+                if let isSessionCurrent, !isSessionCurrent() {
+                    throw PubkyServiceError.sessionNotActive
+                }
                 do {
                     try await syncApp()
                 } catch {
@@ -363,23 +438,136 @@ enum PublicPaykitService {
                 return
             }
 
+            // Persist retry work before a remote mutation can commit without an acknowledgement.
+            setCleanupPending(true)
             try await syncApp()
-            if let isSessionCurrent, !isSessionCurrent() { throw PubkyServiceError.sessionNotActive }
+            if let isSessionCurrent, !isSessionCurrent() {
+                throw PubkyServiceError.sessionNotActive
+            }
             // Keep the App Registry current even when wallet endpoints are unavailable.
             try await applyEndpoints(desiredEndpoints.get())
+            // A later writer must not begin before this publication's acknowledgement.
+            onPublished()
         }
     }
 
     @MainActor
-    static func syncCurrentPublishedEndpoints(wallet: WalletViewModel, isSessionCurrent: (@MainActor () -> Bool)? = nil) async throws {
-        let desiredEndpoints = try await buildWalletEndpoints(wallet: wallet, refreshIfNeeded: false, requireEndpoint: false)
+    static func syncCurrentPublishedEndpoints(
+        wallet: WalletViewModel,
+        isSessionCurrent: (@MainActor () -> Bool)? = nil,
+        syncApp: (() async throws -> Void)? = nil,
+        applyEndpoints: (([Endpoint]) async throws -> Void)? = nil
+    ) async throws {
+        let session = wallet.publicPaykitSession
+        wallet.preparePendingPublicPaykitInvoiceRefresh()
+        let pendingRevision = reconciliationRevision
+        let (desiredEndpoints, invoiceRevision, publicAddress) = try await buildWalletEndpoints(
+            wallet: wallet,
+            session: session,
+            refreshIfNeeded: false,
+            requireEndpoint: false
+        )
+        let apply = applyEndpoints ?? { try await applyPublishedEndpointsLocked($0, isSessionCurrent: isSessionCurrent) }
         try await syncPublishedEndpoints(
             publish: true,
             isSessionCurrent: isSessionCurrent,
             buildEndpoints: { desiredEndpoints },
-            syncApp: { try await syncPaykitApp() },
-            applyEndpoints: applyPublishedEndpointsLocked
+            syncApp: syncApp ?? { try await syncPaykitApp(isSessionCurrent: isSessionCurrent) },
+            applyEndpoints: { endpoints in
+                markPublicationPending(wallet: wallet, session: session, isSessionCurrent: isSessionCurrent)
+                try await apply(endpoints)
+            },
+            onPublished: {
+                acknowledgePublishedEndpoints(
+                    wallet: wallet,
+                    endpoints: desiredEndpoints,
+                    invoiceRevision: invoiceRevision,
+                    reconciliationRevision: pendingRevision,
+                    publicAddress: publicAddress,
+                    session: session,
+                    isSessionCurrent: isSessionCurrent
+                )
+            }
         )
+    }
+
+    @MainActor
+    static func retryPendingEndpointReconciliation(
+        wallet: WalletViewModel,
+        isSessionCurrent: @escaping @MainActor () -> Bool,
+        syncApp: (() async throws -> Void)? = nil,
+        applyEndpoints: (([Endpoint]) async throws -> Void)? = nil
+    ) async throws {
+        guard isCleanupPending, !Task.isCancelled, isSessionCurrent() else { return }
+        let mode = pendingReconciliationMode()
+        let isCurrent = { @MainActor in
+            !Task.isCancelled && isSessionCurrent() && pendingReconciliationMode() == mode
+        }
+        switch mode {
+        case .publishEndpoints:
+            try await syncCurrentPublishedEndpoints(
+                wallet: wallet, isSessionCurrent: isCurrent, syncApp: syncApp, applyEndpoints: applyEndpoints
+            )
+        case .removePublishedState:
+            try await syncPublishedEndpoints(
+                wallet: wallet, publish: false, isSessionCurrent: isCurrent, syncApp: syncApp, applyEndpoints: applyEndpoints
+            )
+            guard isCurrent() else { return }
+            setCleanupPending(false)
+        }
+    }
+
+    @MainActor
+    private static func markPublicationPending(
+        wallet: WalletViewModel,
+        session: PubkyProfileManager.SignedInSession?,
+        isSessionCurrent: (@MainActor () -> Bool)?
+    ) {
+        guard let isSessionCurrent, !Task.isCancelled, isSessionCurrent(),
+              wallet.publicPaykitSession == session,
+              pendingReconciliationMode() == .publishEndpoints
+        else { return }
+        setCleanupPending(true)
+    }
+
+    @MainActor
+    private static func acknowledgePublishedEndpoints(
+        wallet: WalletViewModel,
+        endpoints: [Endpoint],
+        invoiceRevision: UUID,
+        reconciliationRevision: String?,
+        publicAddress: PrivatePaykitAddressReservationStore.PublicAddressSnapshot?,
+        session: PubkyProfileManager.SignedInSession?,
+        isSessionCurrent: (@MainActor () -> Bool)?
+    ) {
+        // An older snapshot can finish after an invoice or address replacement.
+        guard let isSessionCurrent, !Task.isCancelled, isSessionCurrent(),
+              wallet.publicPaykitSession == session,
+              pendingReconciliationMode() == .publishEndpoints
+        else { return }
+        let publishedCurrentInvoice = !isLightningPaymentOptionEnabled() ||
+            (wallet.publicPaykitInvoiceRevision == invoiceRevision && wallet.publicPaykitBolt11 ==
+                (endpoints.first { $0.methodId == .bitcoinLightningBolt11 }?.value ?? ""))
+        let publishedUsdt = !isUsdtPaymentOptionEnabled() || endpoints.contains { $0.methodId == .usdtArbitrum }
+        let acknowledge = { (hasCurrentAddress: Bool) in
+            guard !Task.isCancelled, isSessionCurrent(), wallet.publicPaykitSession == session,
+                  pendingReconciliationMode() == .publishEndpoints
+            else { return }
+            if hasCurrentAddress, publishedCurrentInvoice, publishedUsdt {
+                acknowledgeReconciliation(revision: reconciliationRevision)
+            } else {
+                setCleanupPending(true)
+            }
+        }
+        if !isOnchainPaymentOptionEnabled() {
+            acknowledge(true)
+        } else if let publicAddress, publicAddress.publicKey == session.flatMap({ PubkyPublicKeyFormat.normalized($0.publicKey) }),
+                  endpoints.contains(where: { $0.value == publicAddress.address && $0.methodId.onchainNetwork != nil })
+        {
+            publicAddress.withCurrentReservation(acknowledge)
+        } else {
+            acknowledge(false)
+        }
     }
 
     static func removePublishedEndpoints() async throws {
@@ -388,10 +576,13 @@ enum PublicPaykitService {
 
     static func syncPaykitApp(
         privateSharingEnabled: Bool? = nil,
-        priority: PaykitSdkOperationLock.Priority = .ordered
+        priority: PaykitSdkOperationLock.Priority = .ordered,
+        isSessionCurrent: (@MainActor () -> Bool)? = nil,
+        sdkService: PaykitSdkService = .shared
     ) async throws {
-        let privateSharing = privateSharingEnabled ?? UserDefaults.standard.bool(forKey: PrivatePaykitService.publishingEnabledKey)
-        try await PaykitSdkService.shared.syncPaykitApp(privatePaymentsEnabled: privateSharing, priority: priority)
+        try await sdkService.syncPaykitApp(
+            privatePaymentsEnabled: privateSharingEnabled, priority: priority, isSessionCurrent: isSessionCurrent
+        )
     }
 
     static func hasPayablePublicEndpoint(publicKey: String) async throws -> Bool {
@@ -426,7 +617,7 @@ enum PublicPaykitService {
             return endpoints.isEmpty ? .noEndpoint : .notOpened
         }
 
-        return .opened(paymentRequest: paymentRequest(from: payableEndpoints), privatePaymentContext: nil)
+        return .opened(paymentRequest: paymentRequest(from: payableEndpoints), privatePaymentContext: nil, endpoints: payableEndpoints)
     }
 
     static func paymentRequest(from endpoints: [Endpoint]) -> String {
@@ -468,6 +659,10 @@ enum PublicPaykitService {
         defaults.object(forKey: onchainPaymentOptionEnabledKey) as? Bool ?? true
     }
 
+    static func isUsdtPaymentOptionEnabled(defaults: UserDefaults = .standard) -> Bool {
+        Env.isUsdtEnabled && UsdtPreference.isEnabled(defaults: defaults) && (defaults.object(forKey: usdtPaymentOptionEnabledKey) as? Bool ?? true)
+    }
+
     static func hasLightningRouteHints(bolt11: String) -> Bool {
         guard let invoice = try? Bolt11Invoice.fromStr(invoiceStr: bolt11) else {
             return false
@@ -499,41 +694,45 @@ enum PublicPaykitService {
     ) async throws {
         try await withEndpointLock(unlessSessionEnded: isSessionCurrent) {
             try await beforeApplying()
-            try await applyPublishedEndpointsLocked(desiredEndpoints)
+            try await applyPublishedEndpointsLocked(desiredEndpoints, isSessionCurrent: isSessionCurrent)
         }
     }
 
-    private static func applyPublishedEndpointsLocked(_ desiredEndpoints: [Endpoint]) async throws {
-        let report = try await PaykitSdkService.shared.syncPublicEndpoints(desiredEndpoints)
+    private static func applyPublishedEndpointsLocked(
+        _ desiredEndpoints: [Endpoint], isSessionCurrent: (@MainActor () -> Bool)? = nil
+    ) async throws {
+        let report = try await PaykitSdkService.shared.syncPublicEndpoints(desiredEndpoints, isSessionCurrent: isSessionCurrent)
         guard report.failed.isEmpty else {
             throw PublicPaykitError.publicationFailed
         }
     }
 
     @MainActor
-    private static func buildWalletEndpoints(wallet: WalletViewModel, refreshIfNeeded: Bool, requireEndpoint: Bool) async throws -> [Endpoint] {
+    private static func buildWalletEndpoints(
+        wallet: WalletViewModel,
+        session: PubkyProfileManager.SignedInSession?,
+        refreshIfNeeded: Bool,
+        requireEndpoint: Bool
+    ) async throws -> (endpoints: [Endpoint], invoiceRevision: UUID, publicAddress: PrivatePaykitAddressReservationStore.PublicAddressSnapshot?) {
         let includeOnchain = isOnchainPaymentOptionEnabled()
         let includeLightning = isLightningPaymentOptionEnabled()
 
-        if refreshIfNeeded {
+        if refreshIfNeeded, includeOnchain || includeLightning {
             let isNodeReady = await wallet.waitForNodeToRun()
             let lifecycleState = wallet.nodeLifecycleState
             guard isNodeReady || lifecycleState == .running else {
                 throw PublicPaykitError.walletNotReady
             }
-
-            _ = try await wallet.refreshPublicPaykitEndpoints(
-                forceRefreshBolt11: includeLightning,
-                includeOnchain: includeOnchain,
-                includeLightning: includeLightning
-            )
         }
 
+        guard wallet.publicPaykitSession == session else { throw PubkyServiceError.sessionNotActive }
         let publicEndpoints = try await wallet.refreshPublicPaykitEndpoints(
-            forceRefreshBolt11: false,
+            forceRefreshBolt11: refreshIfNeeded && includeLightning,
             includeOnchain: includeOnchain,
             includeLightning: includeLightning
         )
+        // Keep the invoice revision tied to this snapshot across USDT preparation.
+        let invoiceRevision = wallet.publicPaykitInvoiceRevision
         var endpoints: [Endpoint] = []
 
         let onchainAddress = publicEndpoints.onchainAddress.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -562,21 +761,30 @@ enum PublicPaykitService {
             )
         }
 
+        if isUsdtPaymentOptionEnabled() {
+            do {
+                try await endpoints.append(wallet.usdtWallet.paymentEndpoint())
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                Logger.warn("Deferred USDT endpoint preparation", context: "PublicPaykitService")
+            }
+        }
+
         guard !endpoints.isEmpty || !requireEndpoint else {
             throw PublicPaykitError.noSupportedEndpoint
         }
 
-        return endpoints
+        return (endpoints, invoiceRevision, publicEndpoints.onchainSnapshot)
     }
 
     private static func isPayableEndpoint(_ endpoint: Endpoint) async -> Bool {
         switch endpoint.methodId {
+        case .usdtArbitrum:
+            return Env.isUsdtEnabled && PaykitUsdt.address(from: endpoint.rawPayload) != nil
         case .bitcoinLightningBolt11:
-            guard case let .lightning(invoice) = try? await decode(invoice: endpoint.paymentRequest) else {
-                return false
-            }
-
-            guard !invoice.isExpired else {
+            guard case let .lightning(invoice) = try? await decode(invoice: endpoint.paymentRequest), !invoice.isExpired else {
                 return false
             }
 
@@ -594,11 +802,9 @@ enum PublicPaykitService {
              .testnetOnchainP2tr, .testnetOnchainP2wpkh, .testnetOnchainP2sh, .testnetOnchainP2pkh,
              .signetOnchainP2tr, .signetOnchainP2wpkh, .signetOnchainP2sh, .signetOnchainP2pkh,
              .regtestOnchainP2tr, .regtestOnchainP2wpkh, .regtestOnchainP2sh, .regtestOnchainP2pkh:
-            guard endpoint.methodId.onchainNetwork == Env.network else {
-                return false
-            }
-
-            guard case let .onChain(invoice) = try? await decode(invoice: endpoint.paymentRequest) else {
+            guard endpoint.methodId.onchainNetwork == Env.network,
+                  case let .onChain(invoice) = try? await decode(invoice: endpoint.paymentRequest)
+            else {
                 return false
             }
 

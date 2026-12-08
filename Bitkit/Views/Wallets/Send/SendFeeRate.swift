@@ -16,8 +16,7 @@ struct SendFeeRate: View {
 
     /// Both on-chain and Lightning options exist and the user can pay from either (BIP21 / unified invoice).
     private var canSwitchWallet: Bool {
-        guard !hwSend.isActive else { return false }
-        guard app.scannedOnchainInvoice != nil, app.scannedLightningInvoice != nil else { return false }
+        guard !hwSend.isActive, app.scannedOnchainInvoice != nil, app.scannedLightningInvoice != nil else { return false }
         let amount = wallet.sendAmountSats ?? app.scannedOnchainInvoice?.amountSatoshis ?? 0
         return wallet.canSwitchWalletForUnifiedInvoice(amountSats: amount)
     }
@@ -44,12 +43,12 @@ struct SendFeeRate: View {
 
         let fee = getFee(for: speed)
         let totalSats = hwSend.walletId.map { hwWalletManager.fundingBalance(walletId: $0) }
-            ?? UInt64(clamping: wallet.totalOnchainSats)
+            ?? UInt64(clamping: wallet.spendableOnchainBalanceSats)
         return totalSats < amount + fee && wallet.selectedSpeed != speed
     }
 
     private func selectFee(_ speed: TransactionSpeed) {
-        wallet.selectedSpeed = speed
+        let choice = wallet.beginFeeRateChoice(speed)
 
         Task { @MainActor in
             do {
@@ -57,11 +56,16 @@ struct SendFeeRate: View {
                     app.selectedWalletToPayFrom = .lightning
                     navigationPath.removeLast()
                 } else {
-                    try await wallet.setFeeRate(speed: speed)
+                    // A rate that lands after a later choice or for an earlier payment is dropped, and so is its navigation.
+                    try await wallet.setFeeRate(speed: speed) { wallet.isCurrentFeeRateChoice(choice, speed: speed) }
                     app.selectedWalletToPayFrom = .onchain
-                    navigationPath.removeLast()
+                    if navigationPath.last == .feeRate {
+                        navigationPath.removeLast()
+                    }
                     await refreshHardwareMaxIfNeeded()
                 }
+            } catch is CancellationError {
+                return
             } catch {
                 Logger.error("Error setting fee rate: \(error)", context: "SendFeeRate")
             }

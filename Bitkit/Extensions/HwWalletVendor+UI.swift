@@ -1,11 +1,11 @@
-import Foundation
+import SwiftUI
 
 /// How each vendor's devices are shown and named across the hardware wallet screens.
 extension HwWalletVendor {
     /// The device illustration shown when pairing and viewing a hardware wallet.
     var deviceImageName: String {
         switch self {
-        case .trezor: "trezor-device"
+        case .trezor: "trezor-angled"
         case .blockstream: "jade-device"
         }
     }
@@ -13,8 +13,24 @@ extension HwWalletVendor {
     /// The illustration shown while the device signs a transaction.
     var signImageName: String {
         switch self {
-        case .trezor: "trezor-card"
+        case .trezor: "trezor-angled"
         case .blockstream: "jade-card"
+        }
+    }
+
+    /// The angled device on the transfer to spending sign screen, partly behind its button.
+    var transferSignImageName: String {
+        switch self {
+        case .trezor: "trezor-angled"
+        case .blockstream: "jade-card"
+        }
+    }
+
+    /// Tilt of the device illustration; Figma's Jade illustration lies at -45° on every screen.
+    var imageRotation: Angle {
+        switch self {
+        case .trezor: .zero
+        case .blockstream: .degrees(-45)
         }
     }
 
@@ -42,13 +58,6 @@ extension HwWalletVendor {
     var sendSignButtonTitle: String {
         switch self {
         case .trezor: t("hardware__send_open_connect")
-        case .blockstream: t("hardware__send_open_connect_jade")
-        }
-    }
-
-    var transferSignButtonTitle: String {
-        switch self {
-        case .trezor: t("lightning__transfer_hw__open_connect")
         case .blockstream: t("hardware__send_open_connect_jade")
         }
     }

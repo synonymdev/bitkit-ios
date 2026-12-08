@@ -24,6 +24,19 @@ The app automatically selects the network based on the build configuration:
 - **Debug builds** → Uses **Regtest** network (for local development and testing)
 - **Release builds** → Uses **Bitcoin Mainnet** network (for production)
 
+### Build secrets
+
+Spark (Lightning without channels) needs a Breez API key on mainnet. Provide it in one of two ways:
+
+- Store it in the macOS keychain item `BREEZ_API_KEY`, which the build reads when no build setting sets the key:
+  ```bash
+  printf 'add-generic-password -U -a %s -s BREEZ_API_KEY -w %s\n' "$USER" "$(pbpaste)" | security -i && pbcopy </dev/null
+  ```
+  Copy the key first. The command passes the key on stdin, so it never shows in a process list. It then clears the clipboard. The bare `-w` prompt keeps only 128 characters, which cuts the key short. The build stops when a set key is not a complete certificate, and its error names the source to fix.
+- Or copy `Secrets.xcconfig.template` to `Secrets.xcconfig` (gitignored) and paste the key after `BREEZ_API_KEY =`.
+
+Without it the app builds and Spark stays off on mainnet; regtest needs no key.
+
 ### Building for E2E tests
 
 To produce an E2E build (uses the local Electrum backend by default), pass the `E2E_BUILD` compilation flag:
@@ -62,27 +75,7 @@ different host or port.
 
 ## Localization
 
-### Pulling Translations
-
-To pull the latest translations from Transifex:
-
-1. **Install Transifex CLI** (if not already installed):
-   - Follow the installation instructions: [Transifex CLI Installation](https://developers.transifex.com/docs/cli)
-
-2. **Authenticate with Transifex** (if not already configured):
-   - Create a `.transifexrc` file in your home directory (`~/.transifexrc`) with your API token:
-     ```ini
-     [https://www.transifex.com]
-     rest_hostname = https://rest.api.transifex.com
-     token         = YOUR_API_TOKEN_HERE
-     ```
-   - You can get your API token from your [Transifex account settings](https://www.transifex.com/user/settings/api/)
-   - The CLI will prompt you for an API token if one is not configured
-
-3. **Pull translations**:
-   ```sh
-   ./scripts/pull-translations.sh
-   ```
+Translations live in this repository, in `Bitkit/Resources/Localization/*.lproj/Localizable.strings`. A PR that adds or changes an English string updates every shipped locale in the same PR.
 
 ### Validating Translations
 
@@ -103,6 +96,8 @@ This project uses [SwiftFormat](https://github.com/nicklockwood/SwiftFormat) for
 brew install swiftformat
 ```
 
+CI pins SwiftFormat 0.64.6, and `.swiftformat` sets it as the minimum version.
+
 **IDE Extensions:**
 - [VSCode extension](https://open-vsx.org/extension/vknabel/vscode-swiftformat)
 - [Xcode extension](https://github.com/nicklockwood/SwiftFormat#xcode-source-editor-extension)
@@ -111,6 +106,15 @@ brew install swiftformat
 ```bash
 swiftformat .
 ```
+
+**Check formatting** the way the CI `lint` workflow does (a PR with unformatted Swift fails it):
+```bash
+swiftformat --lint .
+```
+
+### Compiler Warnings
+
+All targets build with `-warnings-as-errors -Wwarning DeprecatedDeclaration` (project-level Other Swift Flags), so a Swift compiler warning fails the build locally and in CI, while deprecation warnings stay warnings.
 
 ### Git Hooks
 

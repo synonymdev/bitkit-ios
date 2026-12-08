@@ -137,6 +137,18 @@ final class KeychainTests: XCTestCase {
         }
     }
 
+    func testWipeRetainingKeepsListedEntriesAndRemovesOthers() throws {
+        try Keychain.saveString(key: .bip39Mnemonic(index: 0), str: "test mnemonic")
+        try Keychain.saveString(key: .securityPin, str: "1234")
+        try Keychain.saveString(key: .pinFailedAttempts, str: "1")
+
+        try Keychain.wipeEntireKeychain(retaining: [.securityPin, .pinFailedAttempts])
+
+        XCTAssertFalse(try Keychain.exists(key: .bip39Mnemonic(index: 0)))
+        XCTAssertEqual(try Keychain.loadString(key: .securityPin), "1234")
+        XCTAssertEqual(try Keychain.loadString(key: .pinFailedAttempts), "1")
+    }
+
     /// The wipe must leave accounts outside the unit-test namespace alone, or running this suite deletes
     /// the wallet on the simulator it runs against. The probe uses a unique account name rather than a
     /// real key like `bip39_mnemonic_0`: on a simulator with a wallet that name is already taken, and
@@ -159,5 +171,93 @@ final class KeychainTests: XCTestCase {
             errSecSuccess,
             "wipeEntireKeychain deleted an account outside the unit-test namespace"
         )
+    }
+
+    func testAWipeStopsBeforeThePinWhileASeedRemains() {
+        let pin = Keychain.account(for: .securityPin)
+        let mnemonic = Keychain.account(for: .bip39Mnemonic(index: 0))
+        let passphrase = Keychain.account(for: .bip39Passphrase(index: 0))
+        let sessionKey = Keychain.account(for: .paykitSession)
+
+        var deleted: [String] = []
+        XCTAssertThrowsError(try Keychain.wipe(
+            accounts: [pin, mnemonic, sessionKey, passphrase],
+            retaining: [],
+            delete: { account in
+                deleted.append(account)
+                return account == mnemonic ? errSecInteractionNotAllowed : errSecSuccess
+            },
+            remainingAccounts: { [pin, mnemonic, sessionKey] }
+        ))
+        XCTAssertEqual(Set(deleted), [mnemonic, passphrase], "nothing else is deleted while a seed delete failed")
+
+        deleted = []
+        XCTAssertThrowsError(try Keychain.wipe(
+            accounts: [pin, mnemonic, sessionKey],
+            retaining: [],
+            delete: { deleted.append($0); return errSecSuccess },
+            remainingAccounts: { [pin, mnemonic, sessionKey] }
+        ))
+        XCTAssertEqual(deleted, [mnemonic], "a seed the keychain still lists is not taken as gone")
+
+        deleted = []
+        struct ListingFailure: Error {}
+        XCTAssertThrowsError(try Keychain.wipe(
+            accounts: [pin, mnemonic],
+            retaining: [],
+            delete: { deleted.append($0); return errSecSuccess },
+            remainingAccounts: { throw ListingFailure() }
+        ))
+        XCTAssertEqual(deleted, [mnemonic], "an unreadable keychain is not proof the seed is gone")
+    }
+
+    func testAWipeDeletesTheSeedsFirstThenTheRestButNotTheRetained() throws {
+        let pin = Keychain.account(for: .securityPin)
+        let mnemonic = Keychain.account(for: .bip39Mnemonic(index: 0))
+        let sessionKey = Keychain.account(for: .paykitSession)
+        var stored: Set = [pin, mnemonic, sessionKey]
+        var deleted: [String] = []
+
+        try Keychain.wipe(
+            accounts: [sessionKey, pin, mnemonic],
+            retaining: [pin],
+            delete: { account in
+                deleted.append(account)
+                stored.remove(account)
+                return errSecSuccess
+            },
+            remainingAccounts: { Array(stored) }
+        )
+
+        XCTAssertEqual(deleted, [mnemonic, sessionKey])
+        XCTAssertEqual(stored, [pin])
+    }
+
+    func testLegacyPushNotificationKeyIsDeleted() throws {
+        let legacy: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrAccount as String: "unit-tests.push_notification_private_key",
+            kSecAttrAccessGroup as String: Env.keychainGroup,
+        ]
+        var item = legacy
+        item[kSecValueData as String] = Data("old key".utf8)
+        XCTAssertEqual(SecItemAdd(item as CFDictionary, nil), errSecSuccess, "Failed to plant the legacy account")
+        addTeardownBlock { SecItemDelete(legacy as CFDictionary) }
+
+        try Keychain.deleteLegacyEntries()
+
+        XCTAssertEqual(SecItemCopyMatching(legacy as CFDictionary, nil), errSecItemNotFound)
+        XCTAssertNoThrow(try Keychain.deleteLegacyEntries(), "Deleting it again finds nothing to delete")
+    }
+
+    func testUpsertInsertsThenReplacesTheValue() throws {
+        try Keychain.upsert(key: .paykitSession, data: Data("first".utf8))
+        XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "first")
+
+        try Keychain.upsert(key: .paykitSession, data: Data("second".utf8))
+        XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "second")
+        XCTAssertThrowsError(try Keychain.saveString(key: .paykitSession, str: "third")) { error in
+            XCTAssertEqual(error as? KeychainError, .failedToSaveAlreadyExists)
+        }
     }
 }

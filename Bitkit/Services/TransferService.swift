@@ -4,20 +4,19 @@ import LDKNode
 
 /// Service for managing transfer operations
 class TransferService {
+    /// `TransferStorage.insert` rewrites the whole list, so concurrent creations must not interleave.
+    private static let creationLock = NSLock()
     private let storage: TransferStorage
     private let lightningService: LightningService
-    private let blocktankService: BlocktankService
     private let coreService: CoreService
 
     init(
         storage: TransferStorage = TransferStorage.shared,
         lightningService: LightningService,
-        blocktankService: BlocktankService,
         coreService: CoreService = .shared
     ) {
         self.storage = storage
         self.lightningService = lightningService
-        self.blocktankService = blocktankService
         self.coreService = coreService
     }
 
@@ -33,22 +32,10 @@ class TransferService {
         amountSats: UInt64,
         channelId: String? = nil,
         fundingTxId: String? = nil,
-        lspOrderId: String? = nil,
         claimableAtHeight: UInt32? = nil,
         txTotalSats: UInt64? = nil,
         preTransferOnchainSats: UInt64? = nil
     ) async throws -> String {
-        // When geoblocked, block transfers to spending that involve LSP (Blocktank)
-        // toSpending with lspOrderId means it's a Blocktank LSP channel order
-        let isGeoblocked = GeoService.shared.isGeoBlocked
-        if isGeoblocked && type.isToSpending() && lspOrderId != nil {
-            Logger.error("Cannot create LSP transfer when geoblocked", context: "TransferService")
-            throw AppError(
-                message: "Transfer unavailable",
-                debugMessage: "Transfer to spending via Blocktank is not available in your region."
-            )
-        }
-
         let id = UUID().uuidString
         let createdAt = UInt64(Date().timeIntervalSince1970)
 
@@ -58,7 +45,6 @@ class TransferService {
             amountSats: amountSats,
             channelId: channelId,
             fundingTxId: fundingTxId,
-            lspOrderId: lspOrderId,
             isSettled: false,
             createdAt: createdAt,
             settledAt: nil,
@@ -67,36 +53,10 @@ class TransferService {
             preTransferOnchainSats: preTransferOnchainSats
         )
 
-        try storage.insert(transfer)
+        try Self.creationLock.withLock { try storage.insert(transfer) }
         Logger.info("Created transfer: id=\(id) type=\(type) channelId=\(channelId ?? "nil")", context: "TransferService")
 
         return id
-    }
-
-    /// Create the pending on-chain activity for a hardware-wallet transfer to spending. The funding
-    /// tx is broadcast externally (on-device signing), so LDK's own activity sync won't surface it;
-    /// this makes it appear immediately, marked as a transfer and scoped to the hardware wallet that
-    /// funded it, so it reads as one hardware-owned transfer row.
-    func createPendingToSpendingActivity(
-        order: IBtOrder,
-        txId: String,
-        fee: UInt64,
-        feeRate: UInt64,
-        walletId: String = WalletScope.default
-    ) async {
-        guard let address = order.payment?.onchain?.address, !address.isEmpty else {
-            Logger.error("Order '\(order.id)' has no on-chain payment address", context: "TransferService")
-            return
-        }
-        await coreService.activity.createSentOnchainActivityFromSendResult(
-            txid: txId,
-            address: address,
-            amount: order.feeSat,
-            fee: fee,
-            feeRate: UInt32(feeRate),
-            isTransfer: true,
-            walletId: walletId
-        )
     }
 
     /// Mark a transfer as settled
@@ -130,27 +90,12 @@ class TransferService {
         let toSpending = activeTransfers.filter { $0.type.isToSpending() }
 
         for transfer in toSpending {
-            if let channelId = try await resolveChannelId(for: transfer, channels: channels) {
-                // Update transfer with channelId if not set yet
-                if transfer.channelId == nil {
-                    let updatedTransfer = Transfer(
-                        id: transfer.id,
-                        type: transfer.type,
-                        amountSats: transfer.amountSats,
-                        channelId: channelId,
-                        fundingTxId: transfer.fundingTxId,
-                        lspOrderId: transfer.lspOrderId,
-                        isSettled: transfer.isSettled,
-                        createdAt: transfer.createdAt,
-                        settledAt: transfer.settledAt,
-                        claimableAtHeight: transfer.claimableAtHeight,
-                        txTotalSats: transfer.txTotalSats,
-                        preTransferOnchainSats: transfer.preTransferOnchainSats
-                    )
-                    try storage.update(updatedTransfer)
-                    Logger.debug("Updated transfer \(transfer.id) with channelId: \(channelId)", context: "TransferService")
-                }
-
+            // Blocktank no longer opens channels for paid orders, so an order's transfer is no longer tracked.
+            if transfer.lspOrderId != nil {
+                try await markSettled(id: transfer.id)
+                continue
+            }
+            if let channelId = transfer.channelId {
                 // Associate the funding tx's on-chain activity with the resolved channel so it reads
                 // as a transfer (e.g. the hardware-wallet funding tx created before the channel opened).
                 if let fundingTxId = transfer.fundingTxId {
@@ -166,22 +111,6 @@ class TransferService {
                 } else {
                     Logger.debug("Channel \(channelId) exists but not yet usable for transfer: \(transfer.id)", context: "TransferService")
                 }
-            } else {
-                // No channel ID resolved - check if order is expired/terminal
-                if let orderId = transfer.lspOrderId {
-                    if let orders = try? await blocktankService.orders(orderIds: [orderId], filter: nil, refresh: false),
-                       let order = orders.first,
-                       order.state2 == .expired
-                    {
-                        try await markSettled(id: transfer.id)
-                        Logger.info("Order \(orderId) expired, settled transfer: \(transfer.id)", context: "TransferService")
-                        continue
-                    }
-                }
-                Logger.debug(
-                    "Could not resolve channel for transfer: \(transfer.id) orderId: \(transfer.lspOrderId ?? "none")",
-                    context: "TransferService"
-                )
             }
         }
 
@@ -189,7 +118,16 @@ class TransferService {
         let toSavings = activeTransfers.filter { $0.type.isToSavings() }
 
         for transfer in toSavings {
-            if let channelId = try await resolveChannelId(for: transfer, channels: channels) {
+            if let channelId = transfer.channelId {
+                // Keep the channel's sweeps with its part of each: LDK regenerates an unconfirmed sweep, and the wallet
+                // can hold an earlier one's output until it syncs the replacement.
+                let latestSweepShares = balances.map {
+                    BalanceManager.sweepShares(channelId: channelId, pendingSweeps: $0.pendingBalancesFromChannelClosures)
+                } ?? [:]
+                if !latestSweepShares.isEmpty {
+                    try storage.addSweepShares(id: transfer.id, shares: latestSweepShares)
+                }
+
                 let hasBalance = balances?.lightningBalances.contains(where: { balance in
                     balance.channelIdString == channelId
                 }) ?? false
@@ -243,6 +181,15 @@ class TransferService {
                                     "Force close batched sweep detected via txid \(sweepTxid), settled transfer: \(transfer.id)",
                                     context: "TransferService"
                                 )
+                            } else if let pendingSweeps = balances?.pendingBalancesFromChannelClosures,
+                                      let changeType = await dustJudgingChangeType(sweepTxid: sweepSpendingTxid),
+                                      Self.isUnsweepable(channelId: channelId, pendingSweeps: pendingSweeps, changeType: changeType)
+                            {
+                                // LDK only adds the sweep's output when more than dust is left after fees. A dust-only
+                                // sweep has no outputs, every broadcast fails with `bad-txns-vout-empty` and the sweep
+                                // never resolves, so settle the transfer: those sats can't be claimed.
+                                try await markSettled(id: transfer.id)
+                                Logger.info("Force close sweep is dust, settled transfer: \(transfer.id)", context: "TransferService")
                             } else {
                                 Logger.debug("Force close awaiting sweep detection for transfer: \(transfer.id)", context: "TransferService")
                             }
@@ -257,43 +204,99 @@ class TransferService {
         }
     }
 
-    /// Resolve channel ID for a transfer
-    /// For LSP orders: match via order->fundingTx, for manual: use directly
-    func resolveChannelId(for transfer: Transfer, channels: [ChannelDetails]) async throws -> String? {
-        // If there's an LSP order ID, resolve via Blocktank
-        if let orderId = transfer.lspOrderId {
-            // Get orders from Blocktank (returns [IBtOrder])
-            var orders: [IBtOrder]? = nil
+    /// Version, input and output counts and locktime (10 bytes), plus the 2 witness flag bytes.
+    private static let sweepTxOverheadWu: UInt64 = 42
+    /// One input (41 bytes) plus the lightest witness LDK sweeps from an anchor channel (112 WU, the CSV 1 spend of our
+    /// output from a counterparty close). The sweep balance does not say its input type, so the lower bound keeps a
+    /// sweepable output from settling early; a dust to_local input, which is heavier, can keep its transfer waiting.
+    private static let sweepInputWu: UInt64 = 276
+    /// LDK's fee floor; the sweeper never pays less.
+    private static let feerateFloorSatPerKw: UInt64 = 253
 
-            do {
-                orders = try await blocktankService.orders(orderIds: [orderId], filter: nil, refresh: false)
-            } catch {
-                Logger.error("Failed to fetch Blocktank orders for orderId \(orderId): \(error)", context: "TransferService")
-                // Fall back to the persisted channel id (same BOLT `channelId.description` format the
-                // success path returns) so a transient Blocktank failure doesn't drop a known channel
-                // and double-count the transfer in the balance calc.
-                return transfer.channelId
-            }
-
-            if let order = orders?.first {
-                if let fundingTxId = order.channel?.fundingTx.id {
-                    // Find channel matching the funding transaction
-                    if let channel = channels.first(where: { channel in
-                        channel.fundingTxo?.txid.description == fundingTxId
-                    }) {
-                        return channel.channelId.description
-                    } else {
-                        Logger.debug("Order \(orderId) has fundingTx \(fundingTxId) but no matching channel found", context: "TransferService")
-                    }
-                } else {
-                    Logger.debug("Order \(orderId) exists but has no fundingTx yet (state: \(order.state))", context: "TransferService")
-                }
-            } else {
-                Logger.debug("Order \(orderId) not found in Blocktank response", context: "TransferService")
-            }
+    /// The change type to judge dust by, or nil while the evidence is incomplete: the wallet's payments are unreadable,
+    /// the wallet already holds the sweep (which is then real whatever the change type is now), or an address type
+    /// change is staged but not yet applied to the node. The flag and the selected type are read together after the
+    /// payment lookup, so a change started during it is seen.
+    private func dustJudgingChangeType(sweepTxid: String?) async -> LDKNode.AddressType? {
+        if let sweepTxid {
+            guard let payments = await lightningService.listPayments(),
+                  !Self.walletHolds(txid: sweepTxid, payments: payments)
+            else { return nil }
         }
+        return await MainActor.run {
+            guard !SettingsViewModel.shared.isChangingAddressType else { return nil }
+            return LDKNode.AddressType.fromStorage(UserDefaults.standard.string(forKey: "selectedAddressType"))
+        }
+    }
 
-        // Otherwise use the channel ID directly
-        return transfer.channelId
+    /// Whether the on-chain wallet holds the transaction, synced or still unconfirmed.
+    static func walletHolds(txid: String, payments: [PaymentDetails]) -> Bool {
+        payments.contains { payment in
+            if case let .onchain(paymentTxid, _) = payment.kind {
+                return paymentTxid.caseInsensitiveCompare(txid) == .orderedSame
+            }
+            return false
+        }
+    }
+
+    /// Whether LDK can never give the channel's sweep an output, at any fee rate. Mirrors LDK's
+    /// `maybe_add_change_output`: the sweeper batches every unconfirmed pending sweep, across channels, into one
+    /// transaction paying a change output of the wallet's primary address type, and adds that output only when the
+    /// change left after the fee is at least its dust limit. Each input is priced as the lightest one, at the fee
+    /// floor. Keep in step with Android `TransferRepo.isUnsweepable`.
+    static func isUnsweepable(channelId: String, pendingSweeps: [PendingSweepBalance], changeType: LDKNode.AddressType) -> Bool {
+        let ownSweeps = pendingSweeps.filter { $0.sweepChannelId == channelId }
+        guard !ownSweeps.isEmpty, !ownSweeps.contains(where: \.isConfirmedSweep) else { return false }
+
+        let batch = pendingSweeps.filter { !$0.isConfirmedSweep }
+        let totalSats = batch.reduce(UInt64(0)) { $0 + $1.sweepAmountSats }
+        let weightWu = sweepTxOverheadWu + UInt64(batch.count) * sweepInputWu + changeType.outputBytes * 4
+        let feeSats = weightWu * feerateFloorSatPerKw / 1000
+        return totalSats < changeType.dustLimitSats + feeSats
+    }
+}
+
+private extension LDKNode.AddressType {
+    var outputBytes: UInt64 {
+        switch self {
+        case .taproot: 43
+        case .nativeSegwit: 31
+        case .nestedSegwit: 32
+        case .legacy: 34
+        }
+    }
+
+    var dustLimitSats: UInt64 {
+        switch self {
+        case .taproot: 330
+        case .nativeSegwit: 294
+        case .nestedSegwit: 540
+        case .legacy: 546
+        }
+    }
+}
+
+extension PendingSweepBalance {
+    var sweepChannelId: ChannelId? {
+        switch self {
+        case let .pendingBroadcast(channelId, _): channelId
+        case let .broadcastAwaitingConfirmation(channelId, _, _, _): channelId
+        case let .awaitingThresholdConfirmations(channelId, _, _, _, _): channelId
+        }
+    }
+
+    var isConfirmedSweep: Bool {
+        if case .awaitingThresholdConfirmations = self {
+            return true
+        }
+        return false
+    }
+
+    var sweepAmountSats: UInt64 {
+        switch self {
+        case let .pendingBroadcast(_, amountSatoshis): amountSatoshis
+        case let .broadcastAwaitingConfirmation(_, _, _, amountSatoshis): amountSatoshis
+        case let .awaitingThresholdConfirmations(_, _, _, _, amountSatoshis): amountSatoshis
+        }
     }
 }

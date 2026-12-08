@@ -18,6 +18,7 @@ enum MoneyUnitType {
 
 struct MoneyText: View {
     let sats: Int
+    var isUnavailable = false
     var unitType: MoneyUnitType = .primary
     /// When set, overrides user preference so the value is always shown in this unit.
     var forceUnit: PrimaryDisplay?
@@ -31,6 +32,10 @@ struct MoneyText: View {
     var symbolColor: Color?
     var testIdentifier: String?
     var fillsWidth: Bool = true
+    var kerning: CGFloat?
+    var lineHeight: CGFloat?
+    /// When set, the amount's digits (or hidden dots) shimmer while it is true; the symbol is left as is.
+    var shimmer: Bool?
 
     @EnvironmentObject var currency: CurrencyViewModel
     @EnvironmentObject var settings: SettingsViewModel
@@ -41,7 +46,20 @@ struct MoneyText: View {
         if let forceUnit {
             return forceUnit
         }
-        return unitType == .secondary ? (currency.primaryDisplay == .bitcoin ? .fiat : .bitcoin) : currency.primaryDisplay
+        if unitType == .secondary {
+            return Self.secondaryUnit(currency.primaryDisplay, hasUsableRate: currency.hasUsableRate)
+        }
+        return Self.primaryUnit(currency.primaryDisplay, hasUsableRate: currency.hasUsableRate)
+    }
+
+    /// The primary amount stays in bitcoin while the local currency has no usable rate, so it never reads zero in fiat.
+    nonisolated static func primaryUnit(_ display: PrimaryDisplay, hasUsableRate: Bool) -> PrimaryDisplay {
+        display == .fiat && !hasUsableRate ? .bitcoin : display
+    }
+
+    /// The other unit from the primary one, so a paired amount never shows bitcoin twice.
+    nonisolated static func secondaryUnit(_ display: PrimaryDisplay, hasUsableRate: Bool) -> PrimaryDisplay {
+        primaryUnit(display, hasUsableRate: hasUsableRate) == .bitcoin ? .fiat : .bitcoin
     }
 
     private var showSymbol: Bool {
@@ -73,8 +91,21 @@ struct MoneyText: View {
     }
 
     var body: some View {
-        let base = textComponent(displayText)
-            .foregroundColor(color)
+        labeledText
+            // Outside the identifier above, so this element keeps its own identifier.
+            .overlay {
+                if shimmer == true {
+                    Color.clear
+                        .accessibilityElement()
+                        .accessibilityLabel(t("wallet__balance_updating"))
+                        .accessibilityIdentifier("TotalBalanceUpdating")
+                }
+            }
+    }
+
+    @ViewBuilder
+    private var labeledText: some View {
+        let base = shimmering
 
         if let testIdentifier {
             base
@@ -100,27 +131,61 @@ struct MoneyText: View {
 // MARK: - Helper Views
 
 extension MoneyText {
+    /// While a balance refreshes, the digits shimmer and the symbol stays steady: the same text is drawn twice with
+    /// the same layout, the shimmered copy showing only the digits and the copy on top only the symbol, so it holds
+    /// however the headline wraps.
     @ViewBuilder
-    private func textComponent(_ text: String) -> some View {
+    private var shimmering: some View {
+        if let shimmer {
+            textComponent(displayText, accentColor: .clear, fillsWidth: false)
+                .foregroundColor(color)
+                .modifier(AmountShimmer(isActive: shimmer))
+                .overlay {
+                    textComponent(displayText, textColor: .clear, fillsWidth: false)
+                        .accessibilityHidden(true)
+                }
+                // Where `DisplayText` would fill the width itself, so the sweep spans only the text.
+                .frame(maxWidth: size == .display && fillsWidth ? .infinity : nil, alignment: .leading)
+        } else {
+            textComponent(displayText)
+                .foregroundColor(color)
+        }
+    }
+
+    @ViewBuilder
+    private func textComponent(
+        _ text: String,
+        textColor: Color? = nil,
+        accentColor: Color? = nil,
+        fillsWidth: Bool? = nil
+    ) -> some View {
+        let color = textColor ?? color
+        let symbolColor = accentColor ?? symbolColor
         switch size {
         case .display:
             DisplayText(
                 // Cap symbol font weight to ExtraBold
                 text, textColor: color, accentColor: symbolColor ?? .textSecondary,
-                accentFont: Fonts.extraBold, fillsWidth: fillsWidth
+                accentFont: Fonts.extraBold, fillsWidth: fillsWidth ?? self.fillsWidth, kerning: kerning ?? -1, lineHeight: lineHeight
             )
         case .title:
-            TitleText(text, textColor: color, accentColor: symbolColor ?? .textSecondary)
+            TitleText(text, textColor: color, accentColor: symbolColor ?? .textSecondary,
+                      kerning: kerning ?? 0.4, lineHeight: lineHeight)
         case .subtitle:
-            SubtitleText(text, textColor: color, accentColor: symbolColor ?? .textSecondary)
+            SubtitleText(text, textColor: color, accentColor: symbolColor ?? .textSecondary,
+                         kerning: kerning ?? 0.4, lineHeight: lineHeight)
         case .bodyMSB:
-            BodyMSBText(text, textColor: color, accentColor: symbolColor ?? .textSecondary)
+            BodyMSBText(text, textColor: color, accentColor: symbolColor ?? .textSecondary,
+                        kerning: kerning ?? 0.4, lineHeight: lineHeight)
         case .bodySSB:
-            BodySSBText(text, textColor: color, accentColor: symbolColor ?? .textSecondary)
+            BodySSBText(text, textColor: color, accentColor: symbolColor ?? .textSecondary,
+                        kerning: kerning ?? 0.4, lineHeight: lineHeight)
         case .caption:
-            CaptionMText(text, textColor: color, accentColor: symbolColor ?? .textSecondary)
+            CaptionMText(text, textColor: color, accentColor: symbolColor ?? .textSecondary,
+                         kerning: kerning ?? 0.8, lineHeight: lineHeight)
         case .captionB:
-            CaptionBText(text, textColor: color, accentColor: symbolColor ?? .textSecondary)
+            CaptionBText(text, textColor: color, accentColor: symbolColor ?? .textSecondary,
+                         kerning: kerning ?? 0.4, lineHeight: lineHeight)
         }
     }
 }
@@ -141,6 +206,9 @@ extension MoneyText {
         if hideBalance {
             return displayDots
         }
+        if isUnavailable || unit == .fiat && !currency.hasUsableRate {
+            return "—"
+        }
 
         if let converted = currency.convert(sats: UInt64(abs(sats))) {
             switch unit {
@@ -152,12 +220,9 @@ extension MoneyText {
             }
         }
 
-        // Rates unavailable: show sats for bitcoin, "0" for fiat
+        // Rates unavailable: bitcoin needs no rate, fiat shows "0"
         if unit == .bitcoin {
-            let formatter = NumberFormatter()
-            formatter.numberStyle = .decimal
-            formatter.groupingSeparator = " "
-            return formatter.string(from: NSNumber(value: abs(sats))) ?? String(abs(sats))
+            return ConvertedAmount.bitcoinDisplay(sats: UInt64(abs(sats)), unit: forceDisplayUnit ?? currency.displayUnit).value
         }
         return "0"
     }
@@ -168,8 +233,14 @@ extension MoneyText {
     }
 
     private var accessibilityValue: String {
-        guard !hideBalance, let converted = currency.convert(sats: UInt64(abs(sats))) else {
+        if !hideBalance, isUnavailable || unit == .fiat && !currency.hasUsableRate {
+            return "—"
+        }
+        guard !hideBalance else {
             return prefixed(displayDots)
+        }
+        guard let converted = currency.convert(sats: UInt64(abs(sats))) else {
+            return prefixed(formattedValue)
         }
 
         let numeric: String = {
@@ -254,4 +325,76 @@ private extension MoneyText {
         .padding(.top)
     }
     .preferredColorScheme(.dark)
+}
+
+/// A soft diagonal sweep over the digits while the balance refreshes. They dim to 75% and the band brings them back to
+/// full, so the cached amount stays readable. With Reduce Motion on, they only dim.
+private struct AmountShimmer: ViewModifier {
+    let isActive: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var intensity: Double = 0
+    @State private var isSweeping = false
+    /// Bumped on every change, so a fade-out that finishes after a newer change leaves the sweep running.
+    @State private var changeCount = 0
+
+    private let sweepDuration: TimeInterval = 2
+    private let minOpacity = 0.75
+    private let bandWidth: CGFloat = 56
+    /// How far the band's edges slope across its width: one headline line, as on Android.
+    private let bandRise: CGFloat = 44
+    /// `DisplayText` draws glyph tops and descenders outside its frame; the mask reaches past it so they stay visible.
+    private let maskOutset: CGFloat = 24
+
+    func body(content: Content) -> some View {
+        content
+            .mask {
+                ZStack {
+                    Color.white.opacity(minOpacity)
+                    if !reduceMotion {
+                        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isSweeping)) { context in
+                            GeometryReader { proxy in
+                                band(at: context.date, in: proxy.size)
+                            }
+                        }
+                    }
+                    Color.white.opacity(1 - intensity)
+                }
+                .padding(-maskOutset)
+            }
+            .onAppear {
+                intensity = isActive ? 1 : 0
+                isSweeping = isActive
+            }
+            .onChange(of: isActive) { _, active in
+                changeCount += 1
+                let change = changeCount
+                if active {
+                    isSweeping = true
+                }
+                withAnimation(.easeInOut(duration: 0.3)) {
+                    intensity = active ? 1 : 0
+                } completion: {
+                    if !active, change == changeCount {
+                        isSweeping = false
+                    }
+                }
+            }
+    }
+
+    /// A diagonal band, as on Android, that travels from fully before the text to fully past it, so each pass starts
+    /// and ends off the digits.
+    private func band(at date: Date, in size: CGSize) -> some View {
+        let phase = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: sweepDuration) / sweepDuration
+        let half = bandWidth / 2
+        let overshoot = half + size.height * bandRise / (2 * half)
+        let center = -overshoot + phase * (size.width + 2 * overshoot)
+        let width = max(size.width, 1)
+        let height = max(size.height, 1)
+        return LinearGradient(
+            colors: [.clear, .white, .clear],
+            startPoint: UnitPoint(x: (center - half) / width, y: 0),
+            endPoint: UnitPoint(x: (center + half) / width, y: bandRise / height)
+        )
+    }
 }

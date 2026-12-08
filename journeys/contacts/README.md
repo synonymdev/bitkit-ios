@@ -6,8 +6,16 @@ disposable, request-capable identities. Record readiness timing separately from 
 A natural run may finish linking before backgrounding; the controlled pending-operation checks
 below are still needed to verify that pending work resumes.
 
+`contact-pay-private-link-pending.xml` checks that a saved contact that supports private payments is
+only paid privately: while only one side has saved the other, Pay shows the private-connection toast
+and opens no payment, and Pay works once both sides have saved each other. It requires two
+disposable, request-capable identities with contact payment sharing enabled.
+
 `delete-newly-saved-contact.xml` checks deletion directly from Contact Saved and adding that
 contact again. It is mirrored on Android. Deleted contact screens must not remain in Back history.
+
+`delete-contact-from-edit.xml` checks deleting from Edit Contact: progress while the delete runs,
+the Contact deleted toast, then Contacts. It is mirrored on Android.
 
 `contacts-entry-points.xml` checks onboarding without an identity and the authenticated
 Contacts list. It has not yet been ported to Android. Saved-identity recovery from the
@@ -17,7 +25,7 @@ using the PR manual checks.
 
 Import journeys require a disposable identity with a known following list. They save Bitkit contacts; payment sharing remains a separate step.
 
-Continue waits for public payment setup, not private linking with every imported contact.
+Continue enables private contact sharing and waits for app registration, not private linking with every imported contact.
 Private preparation runs in the background. Repeat Import All with a large following list containing
 unavailable profiles, then delete a contact while preparation is running. It must not be republished
 after deletion. Unavailable private-link lookups are retried after five minutes rather than on each refresh.
@@ -50,27 +58,23 @@ profile must also be absent from the saved contacts.
 
 ## Contact payment sharing
 
-`contact-payment-sharing.xml` checks disabling sharing and keeping it off after returning to
-Settings.
+Private contact payments have no setting: they stay on while a Pubky profile exists, and the app turns
+them back on when it comes to the foreground. Only sign-out, profile deletion and wallet wipe turn
+private sharing off.
 
-Network and storage fault injection are outside journey-runner capabilities. With contact sharing
-on, make one private-list withdrawal fail and let the following public endpoint or app-registry
-update fail as well. Turn off contact payments. The app must report the failure, keep the toggle off,
-and retain both cleanup jobs without republishing cleared private lists. Restore connectivity and
-foreground the app. Cleanup must finish while sharing stays off. Repeat with only the trailing
-public endpoint or app-registry update failing.
-
-Hold withdrawal in progress and foreground the app. It must not start another cleanup. Request
-sharing on again before withdrawal finishes: publication must wait until the earlier cleanup ends,
-then leave sharing on. Repeat while a foreground cleanup is already running.
+Network and storage fault injection are outside journey-runner capabilities. With private contact sharing
+on, delete the profile with one private-list withdrawal failing and the following app-registry update
+failing as well. The app must report the failure and retain cleanup without republishing cleared
+private lists. Restore connectivity and foreground the app. Cleanup must
+finish. Repeat with only the trailing app-registry update failing.
 
 ## Contact synchronization overlap
 
 Hold contact synchronization before private preparation or cleanup, then save a new contact and
 start its explicit link retry. Release synchronization and verify that the contact stays saved,
 its retry retains the original priority deadline, and the older contact list does not withdraw
-its payment endpoints. On Android, hold the startup app-registry refresh; on iOS, hold public
-publication while enabling contact payments and leave Settings to save the contact.
+its payment endpoints. Hold app-registry registration while enabling private contact payments and
+leave Settings to save the contact.
 
 Repeat by removing and re-adding a contact while synchronization's cleanup is queued, then by changing identity.
 Obsolete cleanup must not cancel the new retry or remove its assignments. A deletion that stays
@@ -137,8 +141,9 @@ These checks require controlled operation blocking.
 
 With public sharing enabled, compare a retained-profile startup and Home/resume. Initial public
 publication waits for the signed-in session and running node, with one automatic publication per
-activation when receive endpoints and session inputs are unchanged. Changed receive endpoints and
-forced channel invoice refresh still publish their latest values. Disable sharing or end the session
+activation when public endpoints and session inputs are unchanged. Changing ordinary Receive must
+not change the reserved public Bitcoin address. Forced channel invoice refresh still publishes its
+latest value. Disable public sharing or end the session
 while app registration is held; the admitted write may
 finish, but the next endpoint publication must not start for the ended session or disabled sharing.
 
@@ -163,9 +168,14 @@ Target eligibility discovery remains owned by the existing request manager. It c
 but does not automatically retry a failed targeted refresh; a later full refresh or contact
 eligibility lookup can retry it. Successful intake does not guarantee successful discovery.
 
-Return NotFound from the explicit retry's link attempt for a peer with no SDK record or pending outbound work:
-the retry retires instead of polling indefinitely. Pending outbound work must remain scheduled,
-and the existing unavailable-peer cooldown still applies. A transport failure during publication
+Return NotFound from the explicit retry's link attempt for a peer with no pending outbound work:
+the retry retires instead of polling indefinitely, whether its SDK record is absent or still unlinked.
+An unrelated peer's pending outbound must not keep the missing peer's retry alive. Pending outbound
+for that same peer must remain scheduled through transient delivery failures and retire after it drains;
+failed scheduling reads must keep the retry until a fresh read confirms no delivery remains.
+If that peer becomes linked while delivery is pending, drain its queue and fail intake once within
+the foreground window: intake must retry and signal readiness only after success.
+A later explicit refresh can try linking again, and the existing unavailable-peer cooldown still applies. A transport failure during publication
 must not retire the explicit retry; it attempts linking again after the cooldown. Repeat identity changes during peer
 and outbound reads: no following operation or readiness notification may use the old identity.
 Invalid peer-key or recovery metadata must not be presented as ordinary link recovery.
@@ -191,3 +201,5 @@ deleted contact must not replace the newer navigation destination.
 Make a Contact Pay lookup fail with SDK contention, on both Contact Detail and the Send contact
 picker. Verify the error uses localized retry guidance rather than SDK codes or context. A canceled
 lookup must not display an error. Restore access and retry; payment validation must run again.
+
+`import-friend-count.xml` checks that the import preview count uses plural forms: "1 friend" for one follow, "N friends" otherwise, and the locale's own forms in Russian. It is mirrored on the other platform and needs disposable identities that follow one and several profiles.

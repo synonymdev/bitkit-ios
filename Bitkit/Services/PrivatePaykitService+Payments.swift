@@ -1,3 +1,4 @@
+import BitkitCore
 import Foundation
 import Paykit
 
@@ -30,6 +31,34 @@ extension ContactPaymentContext {
 // MARK: - Payment Resolution
 
 extension PrivatePaykitService {
+    struct ContactPaymentOperations {
+        var prepareContactPayment: (_ publicKey: String, _ afterVersion: UInt64?) async throws -> PreparedPrivateContactPayment = {
+            try await PaykitSdkService.shared.prepareAndResolvePrivateContactPayment(counterparty: $0, afterPrivatePaymentListVersion: $1)
+        }
+
+        var preparePaymentRequest: (_ publicKey: String, _ paymentRequestId: String, _ afterVersion: UInt64?) async throws
+            -> PreparedPrivateContactPayment = {
+                try await PaykitSdkService.shared.prepareAndResolvePrivatePaymentRequest(
+                    counterparty: $0,
+                    paymentRequestId: $1,
+                    afterPrivatePaymentListVersion: $2
+                )
+            }
+
+        var identityStatus: () async throws -> IdentityStatus? = { try await PaykitSdkService.shared.identityStatus(priority: .interactive) }
+        /// Read for a payment the user is waiting on, so it does not queue behind background SDK work.
+        var linkedPeers: () async throws -> [LinkedPeerRecord] = { try await PaykitSdkService.shared.linkedPeers(priority: .interactive) }
+        /// Succeeds when the contact publishes a verified Noise key authorization; a missing one throws `PaykitError.NotFound`.
+        var noiseKeyAuthorization: (_ publicKey: String) async throws -> Void = {
+            _ = try await PaykitSdkService.shared.paykitNoiseKeyAuthorization(publicKey: $0)
+        }
+
+        var isSavedContact: (_ publicKey: String) async throws -> Bool = { try await PaykitSdkService.shared.contactRecord(publicKey: $0) != nil }
+        var beginPublicPayment: (_ publicKey: String) async throws -> PublicPaykitPaymentLaunchResult = {
+            try await PublicPaykitService.beginPayment(to: $0)
+        }
+    }
+
     func contactPublicKey(forPrivateInvoicePaymentHash paymentHash: String) -> String? {
         guard !paymentHash.isEmpty else { return nil }
 
@@ -40,14 +69,14 @@ extension PrivatePaykitService {
     }
 
     func beginSavedContactPayment(to publicKey: String, wallet: WalletViewModel) async throws -> PublicPaykitPaymentLaunchResult {
-        guard let normalizedKey = knownSavedContact(publicKey) else {
-            return try await PublicPaykitService.beginPayment(to: publicKey)
+        guard let savedContact = try await savedContact(publicKey) else {
+            return try await contactPaymentOperations.beginPublicPayment(publicKey)
         }
+        let normalizedKey = savedContact.publicKey
 
         if prePaymentPublicationKeys.insert(normalizedKey).inserted {
             Task {
                 defer { prePaymentPublicationKeys.remove(normalizedKey) }
-                guard await canPublishPrivateEndpoints(wallet: wallet) else { return }
                 _ = await refreshSavedContactEndpointsReturningError(
                     for: [normalizedKey],
                     wallet: wallet,
@@ -55,6 +84,10 @@ extension PrivatePaykitService {
                     requireImmediatePublication: false
                 )
             }
+        }
+
+        guard try await hasPrivatePaymentPath(normalizedKey, identity: savedContact.identity) else {
+            return try await contactPaymentOperations.beginPublicPayment(normalizedKey)
         }
 
         var result = try await beginContactPayment(to: normalizedKey)
@@ -66,6 +99,50 @@ extension PrivatePaykitService {
         return result
     }
 
+    private func savedContact(_ publicKey: String) async throws -> (publicKey: String, identity: IdentityStatus)? {
+        guard let normalizedKey = PubkyPublicKeyFormat.normalized(publicKey) else { return nil }
+        let identity = try await contactPaymentOperations.identityStatus().flatMap { $0.publicKey == nil ? nil : $0 }
+        if isKnownSavedContact(normalizedKey) {
+            guard let identity else { throw PubkyServiceError.sessionNotActive }
+            return (normalizedKey, identity)
+        }
+        guard let identity, try await contactPaymentOperations.isSavedContact(normalizedKey) else { return nil }
+        if !isDeletingProfile {
+            _ = rememberSavedContacts([normalizedKey], replacing: false)
+        }
+        return (normalizedKey, identity)
+    }
+
+    /// A contact has a private payment path once this wallet keeps any private payment state for it, the SDK keeps a link
+    /// record for it in any state, or it publishes a Noise key authorization. Only a contact without any of these, whose
+    /// authorization is definitely missing, is paid through public endpoints; any other lookup failure throws. A payer whose
+    /// identity can only pay publicly pays a contact publicly only without stored private state or a link record, and is
+    /// refused otherwise. A signed-out identity still takes the private path, since the SDK resolves cached private payment
+    /// details without a live session.
+    func hasPrivatePaymentPath(_ publicKey: String, identity: IdentityStatus) async throws -> Bool {
+        let hasStoredPrivateState = state.contacts[publicKey]?.hasCacheState == true
+        if identity.capability == .publicOnly {
+            guard !hasStoredPrivateState, try await !hasLinkRecord(publicKey) else { throw PubkyServiceError.sessionNotActive }
+            return false
+        }
+        if hasStoredPrivateState {
+            return true
+        }
+        if try await hasLinkRecord(publicKey) {
+            return true
+        }
+        do {
+            try await contactPaymentOperations.noiseKeyAuthorization(publicKey)
+            return true
+        } catch PaykitError.NotFound {
+            return false
+        }
+    }
+
+    private func hasLinkRecord(_ publicKey: String) async throws -> Bool {
+        try await contactPaymentOperations.linkedPeers().contains { PubkyPublicKeyFormat.matches($0.counterparty, publicKey) }
+    }
+
     func beginPaymentRequest(_ request: PaykitPaymentRequest) async throws -> PublicPaykitPaymentLaunchResult {
         guard !request.isExpired(at: Date()) else {
             throw PaykitPaymentRequestError.requestExpired
@@ -74,9 +151,33 @@ extension PrivatePaykitService {
             throw PrivatePaykitError.invalidPublicKey
         }
 
+        if let proof = try await PaykitPaymentProofService.shared.retainedHardwarePaymentForRetry(request: request),
+           let result = Self.retainedHardwarePaymentLaunchResult(proof: proof, request: request)
+        {
+            return result
+        }
+
         return try await beginContactPayment(
             to: publicKey,
             paymentRequest: request
+        )
+    }
+
+    static func retainedHardwarePaymentLaunchResult(
+        proof: PendingPaykitPaymentProof, request: PaykitPaymentRequest
+    ) -> PublicPaykitPaymentLaunchResult? {
+        guard proof.requestId == request.id, proof.retainedHardwareRetry != nil,
+              request.matchesOnchainPayment(proof), proof.billingPeriod == request.billingPeriod,
+              let address = proof.onchainAddress,
+              request.acceptedPaymentEndpointIdentifiers.contains(proof.paymentEndpointIdentifier)
+        else { return nil }
+        // Reopen the original receipt, never resolve or consume a replacement merchant endpoint.
+        return .opened(
+            paymentRequest: "bitcoin:" + address,
+            privatePaymentContext: PrivatePaykitPaymentContext(
+                paymentAppsByEndpoint: [proof.paymentEndpointIdentifier: proof.paymentAppId],
+                paymentListVersion: proof.privatePaymentListVersion
+            )
         )
     }
 
@@ -98,26 +199,15 @@ extension PrivatePaykitService {
         let previousPaymentListVersion = consumedVersion.map(String.init) ?? "none"
         do {
             let prepared: PreparedPrivateContactPayment = if let paymentRequest {
-                try await PaykitSdkService.shared.prepareAndResolvePrivatePaymentRequest(
-                    counterparty: publicKey,
-                    paymentRequestId: paymentRequest.paymentRequestId,
-                    afterPrivatePaymentListVersion: consumedVersion
-                )
+                try await contactPaymentOperations.preparePaymentRequest(publicKey, paymentRequest.paymentRequestId, consumedVersion)
             } else {
-                try await PaykitSdkService.shared.prepareAndResolvePrivateContactPayment(
-                    counterparty: publicKey,
-                    afterPrivatePaymentListVersion: consumedVersion
-                )
+                try await contactPaymentOperations.prepareContactPayment(publicKey, consumedVersion)
             }
             let resolution = prepared.resolution
             let linkState = try await currentLinkState(
                 publicKey: publicKey,
                 preparedState: prepared.linkReport?.state
             )
-
-            if paymentRequest == nil, canUsePublicPayment(linkState: linkState, resolution: resolution) {
-                return try await PublicPaykitService.beginPayment(to: publicKey)
-            }
 
             if paymentRequest != nil,
                Self.paymentRequestNeedsPrivateLinkRecovery(resolutionState: resolution.state, linkState: linkState)
@@ -138,10 +228,8 @@ extension PrivatePaykitService {
                     )
                 }
             )
-            if case .opened = result { return result }
-
-            if resolution.state == .recoveryPending {
-                schedulePrivatePaymentRecovery(for: publicKey)
+            if case .opened = result {
+                return result
             }
 
             if resolution.status == .waitingForUpdatedPaymentList {
@@ -151,6 +239,13 @@ extension PrivatePaykitService {
                 )
                 schedulePrivatePaymentRecovery(for: publicKey)
                 return .waitingForUpdatedPaymentList
+            }
+
+            if paymentRequest == nil,
+               Self.savedContactPaymentNeedsPrivateLinkRecovery(resolutionState: resolution.state, linkState: linkState)
+            {
+                schedulePrivatePaymentRecovery(for: publicKey)
+                return .privateLinkPending
             }
 
             return result
@@ -165,7 +260,7 @@ extension PrivatePaykitService {
                 context: "PrivatePaykit"
             )
 
-            if paymentRequest != nil, PaykitResolutionFailureDiagnostics.isRecoveryRequired(error) {
+            if PaykitResolutionFailureDiagnostics.isRecoveryRequired(error) {
                 schedulePrivatePaymentRecovery(for: publicKey)
                 return .privateLinkPending
             }
@@ -174,20 +269,20 @@ extension PrivatePaykitService {
             do {
                 linkState = try await currentLinkState(publicKey: publicKey)
             } catch {
-                if paymentRequest != nil, PaykitResolutionFailureDiagnostics.isRecoveryRequired(error) {
+                if PaykitResolutionFailureDiagnostics.isRecoveryRequired(error) {
                     schedulePrivatePaymentRecovery(for: publicKey)
                     return .privateLinkPending
                 }
                 throw error
             }
-            if paymentRequest != nil, Self.paymentRequestNeedsPrivateLinkRecovery(linkState: linkState) {
-                schedulePrivatePaymentRecovery(for: publicKey)
-                return .privateLinkPending
-            }
-            guard paymentRequest == nil, canUsePublicPayment(linkState: linkState) else {
+            let needsLinkRecovery = paymentRequest == nil
+                ? Self.savedContactPaymentNeedsPrivateLinkRecovery(linkState: linkState)
+                : Self.paymentRequestNeedsPrivateLinkRecovery(linkState: linkState)
+            guard needsLinkRecovery else {
                 throw error
             }
-            return try await PublicPaykitService.beginPayment(to: publicKey)
+            schedulePrivatePaymentRecovery(for: publicKey)
+            return .privateLinkPending
         }
     }
 
@@ -225,14 +320,18 @@ extension PrivatePaykitService {
                     uniquingKeysWith: { first, _ in first }
                 ),
                 paymentListVersion: paymentListVersion
-            )
+            ),
+            endpoints: payableEndpoints
         )
     }
 
+    /// `expectedPreviousVersion`, when given, makes the consumption fail unless the list consumed so far is still that version.
     func consumePrivatePaymentList(
         publicKey: String,
         context: PrivatePaykitPaymentContext,
-        attemptId: UUID
+        attemptId: UUID,
+        owner: String? = nil,
+        expectedPreviousVersion: UInt64?? = nil
     ) throws {
         guard let publicKey = PubkyPublicKeyFormat.normalized(publicKey) else {
             throw PrivatePaykitError.invalidPublicKey
@@ -246,9 +345,13 @@ extension PrivatePaykitService {
         {
             throw PrivatePaykitError.paymentListAlreadyConsumed
         }
+        if let expectedPreviousVersion, expectedPreviousVersion != consumedVersion {
+            throw PrivatePaykitError.paymentListAlreadyConsumed
+        }
 
         let previousContactState = state.contacts[publicKey]
         contactState.consumedPrivatePaymentListVersion = paymentListVersion
+        contactState.consumedPrivatePaymentListOwner = owner
         contactState.cachedResolvedEndpoints.removeAll()
         state.contacts[publicKey] = contactState
         do {
@@ -304,6 +407,7 @@ extension PrivatePaykitService {
 
         let previousContactState = state.contacts[publicKey]
         contactState.consumedPrivatePaymentListVersion = consumption.previousPaymentListVersion
+        contactState.consumedPrivatePaymentListOwner = nil
         state.contacts[publicKey] = contactState
         do {
             try persistStateOrThrow(markWalletBackup: true)
@@ -318,6 +422,79 @@ extension PrivatePaykitService {
         )
     }
 
+    /// Rolls back a list version a failed automatic payment consumed, which a restart may have left without its
+    /// in-memory consumption record. A list another payment consumed, or one this attempt never consumed, is left alone.
+    func releaseConsumedPaymentList(publicKey: String, version: UInt64, previousVersion: UInt64?, owner: String) throws {
+        guard let publicKey = PubkyPublicKeyFormat.normalized(publicKey) else {
+            throw PrivatePaykitError.invalidPublicKey
+        }
+        guard var contactState = state.contacts[publicKey],
+              contactState.consumedPrivatePaymentListVersion == version,
+              contactState.consumedPrivatePaymentListOwner == owner
+        else { return }
+        let previousContactState = state.contacts[publicKey]
+        contactState.consumedPrivatePaymentListVersion = previousVersion
+        contactState.consumedPrivatePaymentListOwner = nil
+        state.contacts[publicKey] = contactState
+        do {
+            try persistStateOrThrow(markWalletBackup: true)
+        } catch {
+            state.contacts[publicKey] = previousContactState
+            throw error
+        }
+        Logger.info(
+            "Released private Paykit payment list version \(version) for \(PubkyPublicKeyFormat.redacted(publicKey)) after a failed automatic payment",
+            context: "PrivatePaykit"
+        )
+    }
+
+    func consumedPaymentListVersion(publicKey: String, attemptId: UUID? = nil) -> UInt64? {
+        guard let key = PubkyPublicKeyFormat.normalized(publicKey) else { return nil }
+        if let attemptId, let consumption = privatePaymentListConsumptions[PrivatePaymentListConsumptionKey(attemptId: attemptId, publicKey: key)] {
+            return consumption.previousPaymentListVersion
+        }
+        return state.contacts[key]?.consumedPrivatePaymentListVersion
+    }
+
+    /// Preserve the version captured by a retained signed receipt before it can be retried.
+    func retainOriginalPaymentListVersion(publicKey: String, version: UInt64) throws {
+        guard let key = PubkyPublicKeyFormat.normalized(publicKey) else { throw PrivatePaykitError.invalidPublicKey }
+        var contact = state.contacts[key, default: ContactState()]
+        if let consumed = contact.consumedPrivatePaymentListVersion, consumed >= version {
+            return
+        }
+        let previous = state.contacts[key]
+        contact.consumedPrivatePaymentListVersion = version
+        contact.consumedPrivatePaymentListOwner = nil
+        contact.cachedResolvedEndpoints.removeAll()
+        state.contacts[key] = contact
+        do {
+            try persistStateOrThrow(markWalletBackup: true)
+        } catch {
+            state.contacts[key] = previous
+            throw error
+        }
+    }
+
+    /// The caller must establish an exact receipt that definitely never reached native dispatch.
+    func releaseUnsentPaymentListVersion(publicKey: String, version: UInt64, previousVersion: UInt64? = nil) throws {
+        guard let key = PubkyPublicKeyFormat.normalized(publicKey) else { throw PrivatePaykitError.invalidPublicKey }
+        // A list an automatic payment attempt consumed is that attempt's to give back.
+        guard var contact = state.contacts[key], contact.consumedPrivatePaymentListVersion == version,
+              contact.consumedPrivatePaymentListOwner == nil
+        else { return }
+        let previous = contact
+        guard previousVersion.map({ $0 < version }) ?? true else { throw PaykitPaymentRequestError.requestUnavailable }
+        contact.consumedPrivatePaymentListVersion = previousVersion
+        state.contacts[key] = contact
+        do {
+            try persistStateOrThrow(markWalletBackup: true)
+        } catch {
+            state.contacts[key] = previous
+            throw error
+        }
+    }
+
     private func currentLinkState(
         publicKey: String,
         preparedState: LinkedPeerState? = nil
@@ -326,26 +503,22 @@ extension PrivatePaykitService {
             return preparedState
         }
 
-        return try await PaykitSdkService.shared.linkedPeers().first {
+        return try await contactPaymentOperations.linkedPeers().first {
             PubkyPublicKeyFormat.matches($0.counterparty, publicKey)
         }?.state
     }
 
-    private func canUsePublicPayment(
-        linkState: LinkedPeerState?,
-        resolution: PrivateContactPaymentResolution? = nil
+    /// A saved contact with a private payment path is never paid through public endpoints, so a private link that is not
+    /// established yet, or that needs recovery, waits for that link instead.
+    static func savedContactPaymentNeedsPrivateLinkRecovery(
+        resolutionState: PrivatePaymentResolutionState? = nil,
+        linkState: LinkedPeerState?
     ) -> Bool {
-        if let resolution,
-           resolution.status == .waitingForUpdatedPaymentList || resolution.state != .noPrivateEndpoint
-        {
-            return false
-        }
-
         switch linkState {
-        case nil, .notLinked, .linking:
-            return true
-        case .linked, .recoveryRequired, .blocked, .unknown:
-            return false
+        case nil, .notLinked:
+            true
+        case .linking, .linked, .recoveryRequired, .blocked, .unknown:
+            paymentRequestNeedsPrivateLinkRecovery(resolutionState: resolutionState, linkState: linkState)
         }
     }
 
@@ -381,9 +554,13 @@ extension PrivatePaykitService {
                     continue
                 }
 
-                guard PublicPaykitService.hasLightningRouteHints(bolt11: endpoint.value),
-                      await !hasAttemptedOutboundBolt11Payment(paymentHash: paymentHash)
-                else {
+                // Unknown while Spark can't list its payments: the invoice may be paid already, so it isn't offered.
+                guard let hasAttempted = await hasAttemptedOutboundBolt11Payment(paymentHash: paymentHash) else {
+                    continue
+                }
+                // An invoice without route hints is offered too, unlike the ones this wallet publishes. A payee on the
+                // public graph, such as a merchant's node, leaves them out, and the send screen pays its invoice.
+                guard !hasAttempted else {
                     staleLightningPaymentHashes.insert(paymentHash)
                     continue
                 }
@@ -442,6 +619,66 @@ extension PrivatePaykitService {
         contactState.cachedResolvedEndpoints = filteredEntries
         state.contacts[normalizedKey] = contactState
         persistState(markWalletBackup: true)
+    }
+
+    /// Resolves the payee's current private endpoint for an automatic Allowance payment. Only endpoints the Allowance and
+    /// the request both accept qualify, and only ones this wallet can pay without asking: a bolt11 invoice for exactly
+    /// the requested amount (or amount-less), or an unused on-chain address. Public endpoints are never used.
+    func resolveAllowancePayment(
+        _ request: PaykitPaymentRequest,
+        eligibleIdentifiers: [String]
+    ) async throws -> PrivatePaykitAllowancePayment? {
+        guard !request.isExpired(at: Date()),
+              let publicKey = PubkyPublicKeyFormat.normalized(request.counterparty)
+        else { return nil }
+
+        let consumedVersion = state.contacts[publicKey]?.consumedPrivatePaymentListVersion
+        // Resolve through the request, as the manual flow does, so its required app and bound destination apply.
+        let prepared = try await PaykitSdkService.shared.prepareAndResolvePrivatePaymentRequest(
+            counterparty: publicKey,
+            paymentRequestId: request.paymentRequestId,
+            afterPrivatePaymentListVersion: consumedVersion
+        )
+        if prepared.resolution.state == .recoveryPending || prepared.resolution.status == .waitingForUpdatedPaymentList {
+            // The last list was already paid from; a new one arrives once the payee sees that payment settle.
+            schedulePrivatePaymentRecovery(for: publicKey)
+            throw PaykitAllowanceError.paymentListPending
+        }
+        // Without a payment list version nothing limits how often the payee's endpoints can be paid, so the request asks.
+        guard let paymentListVersion = prepared.resolution.privatePaymentListVersion else { return nil }
+
+        let eligible = Set(eligibleIdentifiers).intersection(request.acceptedPaymentEndpointIdentifiers)
+        let candidates = resolvedEndpoints(from: prepared.resolution).filter {
+            eligible.contains($0.methodId.rawValue) &&
+                ($0.methodId == .bitcoinLightningBolt11 || $0.methodId.onchainNetwork != nil) && $0.appId != nil
+        }
+        let payable = await privatePayableEndpoints(from: candidates, publicKey: publicKey)
+
+        for methodId in PublicPaykitService.MethodId.payablePreferenceOrder {
+            guard let endpoint = payable.first(where: { $0.methodId == methodId }), let appId = endpoint.appId else { continue }
+            let context = PrivatePaykitPaymentContext(
+                paymentAppsByEndpoint: [methodId.rawValue: appId],
+                paymentListVersion: paymentListVersion
+            )
+            if methodId == .bitcoinLightningBolt11 {
+                guard case let .lightning(invoice) = try? await decode(invoice: endpoint.value),
+                      invoice.amountSatoshis == 0 || invoice.amountSatoshis == request.allowanceAmountSats
+                else { continue }
+                return PrivatePaykitAllowancePayment(
+                    endpoint: endpoint,
+                    context: context,
+                    lightningPaymentHash: invoice.paymentHash.hex,
+                    lightningInvoiceHasAmount: invoice.amountSatoshis != 0
+                )
+            }
+            return PrivatePaykitAllowancePayment(
+                endpoint: endpoint,
+                context: context,
+                lightningPaymentHash: nil,
+                lightningInvoiceHasAmount: false
+            )
+        }
+        return nil
     }
 
     private func resolvedEndpoints(from resolution: PrivateContactPaymentResolution) -> [PublicPaykitService.Endpoint] {

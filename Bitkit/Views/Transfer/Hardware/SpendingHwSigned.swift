@@ -1,51 +1,54 @@
-import BitkitCore
 import SwiftUI
 
-/// "Transaction signed" — a brief confirmation of the signed funding tx before auto-forwarding to
-/// the shared "Funds in Transfer" progress screen.
+/// "Transaction signed" — a brief confirmation of the signed transfer before auto-forwarding to the shared
+/// "Funds in Transfer" progress screen.
 struct SpendingHwSigned: View {
     @EnvironmentObject var navigation: NavigationViewModel
-    @EnvironmentObject var transfer: TransferViewModel
+    @Environment(SparkTransferFlow.self) private var flow
 
     /// Figma handoff delay before forwarding from the signed confirmation.
-    private let autoForwardDelay: UInt64 = 1_000_000_000
+    private let autoForwardDelay: Duration = .seconds(1)
 
     var body: some View {
-        if transfer.uiState.feeSat > 0 {
-            content()
-        } else {
-            Color.clear.onAppear { navigation.reset() }
-        }
-    }
-
-    private func content() -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            NavigationBar(title: t("lightning__transfer__nav_title"))
-                .disabled(transfer.isSpendingBusy)
+            NavigationBar(title: t("lightning__transfer__nav_title"), showBackButton: false)
                 .padding(.bottom, 16)
 
             DisplayText(t("lightning__transfer_hw__signed_title"), accentColor: .purpleAccent)
 
-            SpendingHwFeeGrid(state: transfer.uiState, miningFeeSats: transfer.hwSpending.miningFeeSats)
-                .padding(.top, 16)
+            SpendingConfirmFees(quote: flow.quote, speed: flow.speed)
+                .padding(.top, 24)
 
             Image("check")
                 .resizable()
                 .aspectRatio(contentMode: .fit)
                 .frame(width: 256, height: 256)
-                .padding()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 32)
                 .accessibilityIdentifier("HardwareTransferSigned")
 
             Spacer()
         }
         .navigationBarHidden(true)
+        .allowSwipeBack(false)
         .padding(.horizontal, 16)
         .bottomSafeAreaPadding()
         .task {
-            try? await Task.sleep(nanoseconds: autoForwardDelay)
+            guard !SparkTransferFlow.isRunningInPreview else { return }
+            try? await Task.sleep(for: autoForwardDelay)
             guard !Task.isCancelled else { return }
             navigation.navigate(.settingUp)
         }
     }
+}
+
+#Preview {
+    NavigationStack {
+        SpendingHwSigned()
+            .environmentObject(CurrencyViewModel())
+            .environmentObject(NavigationViewModel())
+            .environmentObject(SettingsViewModel.shared)
+            .environment(SparkTransferFlow(amountSats: 100_000))
+    }
+    .preferredColorScheme(.dark)
 }

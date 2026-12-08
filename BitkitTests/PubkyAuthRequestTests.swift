@@ -1,4 +1,5 @@
 @testable import Bitkit
+import Paykit
 import XCTest
 
 /// Tests for PubkyAuthRequest capability parsing and permission display.
@@ -6,6 +7,12 @@ final class PubkyAuthRequestTests: XCTestCase {
     private let relay = "https%3A%2F%2Fhttprelay.pubky.app%2Finbox%2F"
     private let secret = "e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3s"
     private let publicKey = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
+    private let signer = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
+
+    private func grantSigninUrl(_ extraQuery: String = "") -> String {
+        "pubkyauth://signin_grant?caps=/pub/example/:rw&relay=\(relay)&secret=\(secret)" +
+            "&cid=paykit.test&cpk=\(publicKey)\(extraQuery)"
+    }
 
     func testProtocolUrlRecognizesPubkyAuthSchemeCaseInsensitively() {
         XCTAssertTrue(PubkyAuthRequest.isProtocolURL("pubkyauth://signin?caps=/pub/bitkit.to/:rw"))
@@ -29,14 +36,190 @@ final class PubkyAuthRequestTests: XCTestCase {
         XCTAssertEqual(request.capabilities, PubkyAuthClaim.requiredCapabilities)
     }
 
-    func testRelayOriginShowsOnlyTheAuthorizationDestination() throws {
+    func testProtocolUrlNormalizesBitkitSigninHandoffWithoutClaimMarker() throws {
+        let query = "caps=/pub/locks.app/:rw&relay=\(relay)&secret=\(secret)&cid=locks.test&cpk=\(publicKey)"
+        let url = "bitkit://pubky-auth/signin?\(query)"
+
+        XCTAssertTrue(PubkyAuthRequest.isProtocolURL(url))
+        XCTAssertEqual(PubkyAuthRequest.normalizedProtocolURL(url), "pubkyauth://signin_grant?\(query)")
+
+        let request = try PubkyAuthRequest.parse(url: url)
+
+        XCTAssertEqual(request.rawUrl, "pubkyauth://signin_grant?\(query)")
+        XCTAssertNil(request.bitkitClaim)
+        XCTAssertEqual(request.capabilities, "/pub/locks.app/:rw")
+        XCTAssertEqual(request.serviceNames, ["locks.app"])
+    }
+
+    func testProtocolUrlValidatesOptionalClaimOnBitkitSigninHandoff() throws {
+        let base = "bitkit://pubky-auth/signin?caps=\(PubkyAuthClaim.requiredCapabilities)" +
+            "&relay=\(relay)&secret=\(secret)&cid=paykit.test&cpk=\(publicKey)"
+
+        XCTAssertEqual(try PubkyAuthRequest.parse(url: base + "&x-bitkit-claim=watch-only-account-v1").bitkitClaim, .watchOnlyAccountV1)
+        XCTAssertThrowsError(try PubkyAuthRequest.parse(url: base + "&x-bitkit-claim=unknown-v1")) {
+            XCTAssertEqual($0 as? PubkyAuthRequestError, .unsupportedBitkitClaim("unknown-v1"))
+        }
+        XCTAssertThrowsError(try PubkyAuthRequest.parse(url: base.replacingOccurrences(of: "secret=", with: "secret=a&secret="))) {
+            XCTAssertEqual($0 as? PubkyAuthRequestError, .duplicateSecret)
+        }
+    }
+
+    func testProtocolUrlRejectsMalformedBitkitSigninHandoff() {
+        let query = "caps=/pub/locks.app/:rw&relay=\(relay)&secret=\(secret)"
+        let urls = [
+            "bitkit://pubky-auth/signin",
+            "bitkit://pubky-auth/signin?",
+            "bitkit://pubky-auth/signin??\(query)",
+            "bitkit://pubky-auth/signin?\(query)#ignored",
+            "bitkit://user@pubky-auth/signin?\(query)",
+            "bitkit://pubky-auth:123/signin?\(query)",
+            "bitkit://pubky-auth/signin/extra?\(query)",
+        ]
+
+        for url in urls {
+            XCTAssertFalse(PubkyAuthRequest.isProtocolURL(url), url)
+            XCTAssertEqual(PubkyAuthRequest.normalizedProtocolURL(url), url)
+            XCTAssertThrowsError(try PubkyAuthRequest.parse(url: url), url)
+        }
+    }
+
+    func testRelayDisplayUrlKeepsThePathAndDropsUserInfoAndFragment() throws {
         let url = "bitkit://pubky-auth/setup?caps=\(PubkyAuthClaim.requiredCapabilities)" +
             "&relay=https%3A%2F%2FRelay.Example%3A8443%2Finbox%2F&secret=\(secret)" +
             "&cid=paykit.test&cpk=\(publicKey)&x-bitkit-claim=watch-only-account-v1"
 
         let request = try PubkyAuthRequest.parse(url: url)
 
-        XCTAssertEqual(request.relayOrigin, "https://relay.example:8443")
+        XCTAssertEqual(request.relayDisplayUrl, "https://relay.example:8443/inbox/")
+
+        let shown = [
+            "https://httprelay.pubky.app/link": "https://httprelay.pubky.app/link",
+            "https://httprelay.pubky.app": "https://httprelay.pubky.app/",
+            "HTTPS://httprelay.pubky.app/link": "https://httprelay.pubky.app/link",
+            "http://localhost:8080/link": "http://localhost:8080/link",
+            "https://relay.example:0/link": "https://relay.example:0/link",
+            "https://relay.example:80/link": "https://relay.example:80/link",
+            "https://evil.example?@relay.example": "https://evil.example/?@relay.example",
+            "https://relay.example/?x=@evil.example": "https://relay.example/?x=@evil.example",
+            "https://evil.example#@relay.example": "https://evil.example/",
+            "https://relay.example/a/.../b/..c/": "https://relay.example/a/.../b/..c/",
+            "https://relay.example/inbox?next=../x": "https://relay.example/inbox?next=../x",
+            "https://[::1]/link": "https://[::1]/link",
+            "http://[::1]:443/": "http://[::1]:443/",
+            "https://relay.example:65535/link": "https://relay.example:65535/link",
+            "https://[2001:DB8::1]/link": "https://[2001:db8::1]/link",
+            "https://[::ffff:102:304]/link": "https://[::ffff:102:304]/link",
+            "https://relay.example/a/..;x": "https://relay.example/a/..;x",
+            "https://relay.example/a/..%2f": "https://relay.example/a/..%2f",
+            "https://[2001:db8:0:1::]/link": "https://[2001:db8:0:1::]/link",
+            "http://user@10.0.2.2:15412/link?x=1#y": "http://10.0.2.2:15412/link?x=1",
+            "https://trusted.example@relay.example/in%20box/": "https://relay.example/in%20box/",
+            "https://relay.example/a|b?c=[e]": "https://relay.example/a|b?c=[e]",
+            "https://relay.example/o'neil/inbox/": "https://relay.example/o'neil/inbox/",
+            "https://relay.example/a^b/[c]": "https://relay.example/a^b/[c]",
+            "https://relay.example/inbox/?x={y}": "https://relay.example/inbox/?x={y}",
+            "https://relay.example/inbox/?x=a^b|c": "https://relay.example/inbox/?x=a^b|c",
+            "https://relay.example/inbox/?x=a`b": "https://relay.example/inbox/?x=a`b",
+            "https://relay.example/inbox/?x=a\\b": "https://relay.example/inbox/?x=a\\b",
+            "https://relay.example?x={y}": "https://relay.example/?x={y}",
+            "https://us'er:pa{ss}@relay.example/inbox/": "https://relay.example/inbox/",
+            "https://relay.example/inbox/#a\"b<c>'\\": "https://relay.example/inbox/",
+            "https://relay.example?x=1": "https://relay.example/?x=1",
+            "https://relay.example./link": "https://relay.example./link",
+            "https://-re_lay~.1abc/link": "https://-re_lay~.1abc/link",
+            "https://xn--e1aybc.example/link": "https://xn--e1aybc.example/link",
+            "https://[2001:DB8::1]:8443/link": "https://[2001:db8::1]:8443/link",
+            "https://127.0.0.1/link": "https://127.0.0.1/link",
+            "https://evil.example/@httprelay.pubky.app/link": "https://evil.example/@httprelay.pubky.app/link",
+        ]
+        for (relay, expected) in shown {
+            XCTAssertEqual(PubkyAuthRequest.displayRelay(relay), expected, relay)
+        }
+    }
+
+    func testRelayWhoseDestinationCannotBeReadWithCertaintyIsNotShownAsAnotherHost() {
+        let unreadable = [
+            "https://evil.example\\@httprelay.pubky.app/link",
+            "https://httprelay.pubky.app\\.evil.example/link",
+            "https://реле.example/link",
+            "https://%65vil.example/link",
+            "https://0x7f.1/link",
+            "https://2130706433/link",
+            "https://1.2.3/link",
+            "https://127.0.0.1./link",
+            "https://relay.example /link",
+            "https://relay\t.example/link",
+            "https://relay.example\n/link",
+            "https://relay.example:/link",
+            "https://relay.example:443/link",
+            "http://relay.example:80/link",
+            "https://relay.example:65536/link",
+            "https://relay.example:08443/link",
+            "https://relay.example/inbox/../../other/",
+            "https://relay.example/inbox/./x",
+            "https://relay.example/inbox/%2e%2e/other/",
+            "https://relay.example/inbox/%2E./other/",
+            "https://relay.example/inbox/..",
+            "https://relay.example/..?x=1",
+            "https://relay.example/a{b}",
+            "https://relay.example/a?b='c'",
+            "https://relay.example/a\"b",
+            "https://relay.example/a}b",
+            "https://relay.example/a\\b",
+            "https://relay.example/a/\\..\\b",
+            "https://user\\@relay.example/inbox/",
+            "https://relay.example/inbox/?x=\"y\"",
+            "https://relay.example/inbox/?x=<y",
+            "https://relay.example/inbox/?x=y>",
+            "https://relay.example/inbox/?x='y",
+            "https://relay.example/inbox/?x=a b",
+            "https://relay.example/a<b",
+            "https://relay.example/a>b",
+            "https://relay.example/a`b",
+            "https://relay.example/inbox/%2e/x",
+            "https://relay.example/inbox/.%2E/other/",
+            "https://[::1]:443/",
+            "https://[2001:db8:0:0:0:0:0:1]/link",
+            "https://[2001:0db8::1]/link",
+            "https://[1:0:0:2:0:0:0:3]/link",
+            "https://[::ffff:1.2.3.4]/link",
+            "https://[1::2::3]/link",
+            "https://[::12345]/link",
+            "https://[1:2:3:4:5:6:7:8:9]/link",
+            "https:///inbox/",
+            "https:/relay.example/inbox/",
+            "https:relay.example/inbox/",
+            "ftp://relay.example/inbox/",
+            "relay.example/inbox/",
+            "not a url",
+            "",
+        ]
+        for relay in unreadable {
+            XCTAssertNil(PubkyAuthRequest.displayRelay(relay), relay)
+        }
+    }
+
+    func testRequestWithARelayThatCannotBeShownIsInvalid() throws {
+        // The Ring signup path hands the relay over as written, so it is the one the SDK would parse differently.
+        let ringSignup = "pubkyring://signup?hs=\(publicKey)&secret=\(secret)&caps=%2Fpub%2Fexample.app%2F%3Arw&relay="
+        let request = try PubkyAuthRequest.parse(url: ringSignup + "https%3A%2F%2Frelay.example%2Finbox%2F")
+        XCTAssertEqual(request.relayDisplayUrl, "https://relay.example/inbox/")
+
+        for relay in [
+            "https%3A%2F%2Fevil.example%5C%40relay.example%2Finbox%2F",
+            "https%3A%2F%2Frel%C3%A4y.example%2Finbox%2F",
+            "https%3A%2F%2F0x7f.1%2Finbox%2F",
+            "https%3A%2F%2Frelay.example%2Finbox%2F..%2F..%2Fother%2F",
+            "https%3A%2F%2Frelay.example%2Finbox%2F%252e%252e%2Fother%2F",
+        ] {
+            XCTAssertThrowsError(try PubkyAuthRequest.parse(url: ringSignup + relay), relay) {
+                XCTAssertEqual($0 as? PubkyAuthRequestError, .invalidUrl, relay)
+            }
+        }
+
+        let direct = try PubkyAuthRequest.parse(url: directSignupUrl(action: "direct_signup"))
+        XCTAssertEqual(direct.relay, "")
+        XCTAssertNil(direct.relayDisplayUrl)
     }
 
     func testProtocolUrlRejectsBitkitSpecificSetupHandoffWithoutClaimMarker() {
@@ -291,6 +474,106 @@ final class PubkyAuthRequestTests: XCTestCase {
         let url = authUrl(capabilities: PubkyAuthClaim.requiredCapabilities)
 
         XCTAssertNil(try PubkyAuthRequest.parse(url: url).bitkitClaim)
+    }
+
+    func testGrantSigninReadsThePubkyItMustBeApprovedWith() throws {
+        XCTAssertEqual(signer.count, 52)
+        XCTAssertNil(try PubkyAuthRequest.parse(url: grantSigninUrl()).expectedSigner)
+        XCTAssertEqual(try PubkyAuthRequest.parse(url: grantSigninUrl("&spk=\(signer)")).expectedSigner, signer)
+        XCTAssertEqual(try PubkyAuthRequest.parseExpectedSigner(url: grantSigninUrl("&%73pk=\(signer)#spk=x")), signer)
+
+        let handoff = grantSigninUrl("&spk=\(signer)")
+            .replacingOccurrences(of: "pubkyauth://signin_grant", with: "bitkit://pubky-auth/signin")
+        XCTAssertEqual(try PubkyAuthRequest.parse(url: handoff).expectedSigner, signer)
+    }
+
+    func testGrantSigninWithRepeatedOrMalformedExpectedSignerIsInvalid() {
+        let invalidQueries = [
+            "&spk",
+            "&spk=",
+            "&spk=not-a-public-key",
+            "&spk=pubky\(signer)",
+            "&spk=pk:\(signer)",
+            "&spk=https://\(signer)/",
+            "&spk=\(signer.uppercased())",
+            "&spk=%20\(signer)",
+            "&spk=\(signer)%20",
+            "&spk=\(signer)%0A",
+            "&spk=\(signer)/",
+            "&spk=\(signer.dropLast())",
+            "&spk=\(signer.dropLast())b",
+            "&spk=\(signer)&spk=\(signer)",
+            "&spk=\(signer)&spk=\(publicKey)",
+            "&spk=\(signer)&%73pk=\(signer)",
+            "&spk=\(signer)&spk=",
+        ]
+
+        for query in invalidQueries {
+            XCTAssertThrowsError(try PubkyAuthRequest.parseExpectedSigner(url: grantSigninUrl(query)), query) {
+                XCTAssertEqual($0 as? PubkyAuthRequestError, .invalidUrl, query)
+            }
+            XCTAssertThrowsError(try PubkyAuthRequest.parse(url: grantSigninUrl(query)), query) {
+                XCTAssertEqual($0 as? PubkyAuthRequestError, .invalidUrl, query)
+            }
+        }
+    }
+
+    func testSigninReadDifferentlyFromTheSdkIsStillHeldToItsExpectedSigner() throws {
+        for prefix in ["pubkyauth://user@signin_grant:80", "pubkyauth://signin_grant/", "pubkyauth://signin"] {
+            XCTAssertEqual(try PubkyAuthRequest.parseExpectedSigner(url: "\(prefix)?spk=\(signer)"), signer, prefix)
+            XCTAssertThrowsError(try PubkyAuthRequest.parseExpectedSigner(url: "\(prefix)?spk=\(signer)&spk=\(signer)"), prefix) {
+                XCTAssertEqual($0 as? PubkyAuthRequestError, .invalidUrl, prefix)
+            }
+        }
+        let split = "\(signer.prefix(26))\t\(signer.suffix(26))"
+        XCTAssertThrowsError(try PubkyAuthRequest.parseExpectedSigner(url: grantSigninUrl("&spk=\(split)"))) {
+            XCTAssertEqual($0 as? PubkyAuthRequestError, .invalidUrl)
+        }
+    }
+
+    func testControlCharactersCannotHideTheExpectedSigner() {
+        for hidden in ["&s\tpk=\(signer)", "&sp\nk=\(signer)", "&spk\r=\(signer)", "&spk=\(signer)\u{7F}", "\t&spk=\(signer)"] {
+            XCTAssertThrowsError(try PubkyAuthRequest.parseExpectedSigner(url: grantSigninUrl(hidden)), hidden) {
+                XCTAssertEqual($0 as? PubkyAuthRequestError, .invalidUrl, hidden)
+            }
+            XCTAssertThrowsError(try PubkyAuthRequest.parse(url: grantSigninUrl(hidden)), hidden) {
+                XCTAssertEqual($0 as? PubkyAuthRequestError, .invalidUrl, hidden)
+            }
+        }
+    }
+
+    func testExpectedSignerThatIsNotAPublicKeyIsInvalid() throws {
+        let alphabet = "ybndrfg8ejkmcpqxot1uwisza345h769"
+        let notAKey = try XCTUnwrap(
+            alphabet.lazy.map { "\($0)\(self.signer.dropFirst())" }
+                .first { (try? Paykit.normalizePubkyPublicKey(value: $0)) == nil },
+            "expected a canonical z-base-32 value that is not an Ed25519 point"
+        )
+
+        XCTAssertThrowsError(try PubkyAuthRequest.parseExpectedSigner(url: grantSigninUrl("&spk=\(notAKey)"))) {
+            XCTAssertEqual($0 as? PubkyAuthRequestError, .invalidUrl)
+        }
+    }
+
+    func testSignupRequestsIgnoreTheExpectedSigner() throws {
+        for prefix in ["pubkyauth://signup_grant", "pubkyauth://signup", "pubkyauth://direct_signup", "pubkyring://signup"] {
+            let url = "\(prefix)?caps=/pub/example/:rw&hs=homeserver&spk=not-a-public-key&spk=other"
+
+            XCTAssertNil(try PubkyAuthRequest.parseExpectedSigner(url: url), prefix)
+        }
+    }
+
+    func testExpectedSignerMatchesOnlyThisPubkyWithOrWithoutItsPrefix() {
+        let bareKeyStartingWithPrefix = "pubky" + signer.dropFirst(5)
+
+        XCTAssertTrue(PubkyAuthRequest.isExpectedSigner(nil, publicKey: signer))
+        XCTAssertTrue(PubkyAuthRequest.isExpectedSigner(signer, publicKey: signer))
+        XCTAssertTrue(PubkyAuthRequest.isExpectedSigner(signer, publicKey: "pubky\(signer)"))
+        XCTAssertTrue(PubkyAuthRequest.isExpectedSigner(bareKeyStartingWithPrefix, publicKey: bareKeyStartingWithPrefix))
+        XCTAssertFalse(PubkyAuthRequest.isExpectedSigner(publicKey, publicKey: signer))
+        XCTAssertFalse(PubkyAuthRequest.isExpectedSigner(publicKey, publicKey: "pubky\(signer)"))
+        XCTAssertFalse(PubkyAuthRequest.isExpectedSigner(String(signer.dropFirst(5)), publicKey: bareKeyStartingWithPrefix))
+        XCTAssertFalse(PubkyAuthRequest.isExpectedSigner(signer, publicKey: ""))
     }
 
     func testParseUrlRejectsDuplicateBitkitClaim() {

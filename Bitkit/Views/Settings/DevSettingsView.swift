@@ -3,15 +3,14 @@ import UIKit
 
 struct DevSettingsView: View {
     @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
-    @AppStorage(BoltzService.savingsSwapEnabledKey) private var isSavingsSwapEnabled = false
+    @AppStorage(PaykitFeatureFlags.allowancesEnabledKey) private var allowancesOverride: Bool?
+    @AppStorage(ToastWindowManager.disableAllToastsKey) private var disableAllToasts = false
     @AppStorage(SubscriptionClock.offsetDaysKey) private var subscriptionClockOffsetDays = 0
 
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var activity: ActivityListViewModel
     @EnvironmentObject var feeEstimatesManager: FeeEstimatesManager
-    @EnvironmentObject var notificationManager: PushNotificationManager
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
-    @EnvironmentObject var session: SessionManager
     @EnvironmentObject var wallet: WalletViewModel
     @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
 
@@ -59,19 +58,21 @@ struct DevSettingsView: View {
                     }
                     .accessibilityIdentifier("Trezor")
 
-                    SettingsSectionHeader("SWAPS")
-                        .padding(.top, 16)
-
-                    NavigationLink(value: Route.swaps) {
-                        SettingsRow(title: "Swaps")
+                    SettingsRow(
+                        title: "Disable All Toasts",
+                        rightIcon: nil,
+                        toggle: $disableAllToasts,
+                        testIdentifier: "DisableAllToastsToggle"
+                    )
+                    .onChange(of: disableAllToasts) { _, isDisabled in
+                        if isDisabled {
+                            app.hideToast()
+                        }
                     }
 
-                    SettingsRow(
-                        title: "Enable Savings Swap",
-                        rightIcon: nil,
-                        toggle: $isSavingsSwapEnabled,
-                        testIdentifier: "SavingsSwapToggle"
-                    )
+                    if Env.isDebug {
+                        WakeDevSettingsSection()
+                    }
 
                     SettingsSectionHeader("RECOVERY")
                         .padding(.top, 16)
@@ -101,6 +102,16 @@ struct DevSettingsView: View {
                                 }
                             ),
                             testIdentifier: "PaykitUiToggle"
+                        )
+
+                        SettingsRow(
+                            title: "Enable Allowances",
+                            rightIcon: nil,
+                            toggle: Binding(
+                                get: { allowancesOverride ?? PaykitFeatureFlags.allowancesEnabledByDefault },
+                                set: { allowancesOverride = $0 }
+                            ),
+                            testIdentifier: "AllowancesToggle"
                         )
 
                         if SubscriptionClock.isAvailable {
@@ -141,45 +152,11 @@ struct DevSettingsView: View {
                     }
 
                     Button {
-                        Task {
-                            guard let zipURL = LogService.shared.zipLogs() else {
-                                app.toast(type: .error, title: "Error", description: "Failed to create log zip file")
-                                return
-                            }
-
-                            // Present share sheet
-                            await MainActor.run {
-                                let activityViewController = UIActivityViewController(
-                                    activityItems: [zipURL],
-                                    applicationActivities: nil
-                                )
-
-                                if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-                                   let window = windowScene.windows.first
-                                {
-                                    window.rootViewController?.present(activityViewController, animated: true)
-                                }
-                            }
+                        if !LogService.shared.shareLogs() {
+                            app.toast(type: .error, title: "Error", description: "Failed to create log zip file")
                         }
                     } label: {
                         SettingsRow(title: "Export Logs", rightIcon: nil)
-                    }
-
-                    Button {
-                        Task {
-                            do {
-                                try await notificationManager.sendTestNotification()
-                            } catch {
-                                Logger.error(error, context: "failed to test push notification")
-                                app.toast(
-                                    type: .error,
-                                    title: "Error",
-                                    description: "Failed to send test notification: \(error)"
-                                )
-                            }
-                        }
-                    } label: {
-                        SettingsRow(title: "Test Push Notification", rightIcon: nil)
                     }
 
                     Button {
@@ -189,17 +166,7 @@ struct DevSettingsView: View {
                     }
 
                     Button {
-                        Task {
-                            do {
-                                try await AppReset.wipe(
-                                    app: app,
-                                    wallet: wallet,
-                                    session: session
-                                )
-                            } catch {
-                                app.toast(error)
-                            }
-                        }
+                        AppReset.begin(.dev, app: app)
                     } label: {
                         SettingsRow(title: "Wipe Wallet", rightIcon: nil)
                     }

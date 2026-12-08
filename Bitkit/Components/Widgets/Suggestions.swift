@@ -123,7 +123,7 @@ let cards: [SuggestionCardData] = [
         id: "hardware",
         title: t("cards__hardware__title"),
         description: t("cards__hardware__description"),
-        imageName: "trezor-card",
+        imageName: "trezor-angled",
         color: .blue24,
         action: .hardware
     ),
@@ -374,7 +374,11 @@ struct Suggestions: View {
         case .hardware:
             sheets.showSheet(.hardwareConnect)
         case .transferToSpending:
-            route = app.hasSeenTransferIntro ? .fundingOptions : .transferIntro
+            if SparkManager.shared.isReady {
+                route = app.hasSeenTransferIntro ? .fundingOptions : .transferIntro
+            } else {
+                sheets.showSheet(.transferUnavailable)
+            }
         }
 
         if let route {

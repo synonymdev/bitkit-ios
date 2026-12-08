@@ -1,6 +1,28 @@
 import SwiftUI
 
 enum PaymentRequestDisplay {
+    static func status(for request: PaykitPaymentRequest, isActionable: Bool, receipt: PaykitUsdtPaymentService.Receipt?) -> String {
+        if request.direction == .outgoing, request.paymentProofKind == .usdt {
+            guard let receipt, receipt.proofEventId == request.paymentProofEventId else {
+                return t("wallet__payment_request_status_pending")
+            }
+            return receipt.statusText
+        }
+        return t(statusKey(for: request, isActionable: isActionable))
+    }
+
+    /// History rows: requests not listed as active, without the pending requests the allowance hides, so none lists as
+    /// unavailable.
+    static func historyRequests(
+        _ history: [PaykitPaymentRequest],
+        activeIds: Set<PaykitPaymentRequest.ID>,
+        pending: [PaykitPaymentRequest],
+        isKeptOffPending: (PaykitPaymentRequest) -> Bool
+    ) -> [PaykitPaymentRequest] {
+        let hiddenIds = Set(pending.filter(isKeptOffPending).map(\.id))
+        return history.filter { !activeIds.contains($0.id) && !hiddenIds.contains($0.id) }
+    }
+
     static func paymentDirection(for request: PaykitPaymentRequest) -> PaykitPaymentRequest.Direction? {
         request.lifecycleState == .proofSubmitted ? request.direction : nil
     }
@@ -10,7 +32,7 @@ enum PaymentRequestDisplay {
         isActionable: Bool,
         now: Date = Date()
     ) -> String {
-        if request.isExpired(at: now), request.lifecycleState == .proposed {
+        if request.isExpired(at: now), request.lifecycleState == .proposed || request.lifecycleState == .activeRecurring {
             return "wallet__payment_request_status_expired"
         }
 
@@ -33,10 +55,14 @@ enum PaymentRequestDisplay {
         case .canceled:
             return "wallet__payment_request_status_canceled"
         case .proofSubmitted:
-            return "wallet__payment_request_status_paid"
+            return "wallet__payment_request_status_proof_submitted"
         case .recoveryRequired:
             return "wallet__payment_request_status_action_required"
-        case .invalidConflict, .activeRecurring, .unknown:
+        case .activeRecurring:
+            return request.billingPeriod != nil && request.direction == .incoming && isActionable
+                ? "wallet__payment_request_waiting"
+                : "wallet__payment_request_status_unavailable"
+        case .invalidConflict, .unknown:
             return "wallet__payment_request_status_unavailable"
         }
     }
@@ -56,7 +82,6 @@ struct PaymentRequestCard: View {
     var status: String?
     var isHighlighted = true
     var isActionDisabled = false
-    var showsAmountSymbol = true
     var paymentDirection: PaykitPaymentRequest.Direction?
     var amountStatus: String?
     var onOpen: (() -> Void)?
@@ -64,6 +89,10 @@ struct PaymentRequestCard: View {
     var onReject: (() async -> Void)?
 
     @State private var isRejecting = false
+
+    private var receipt: PaykitUsdtPaymentService.Receipt? {
+        PaykitUsdtPaymentService.shared.receipt(for: request)
+    }
 
     private var contact: PubkyContact? {
         contactsManager.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, request.counterparty) }
@@ -115,21 +144,23 @@ struct PaymentRequestCard: View {
                 .padding(16)
             } else if onPay != nil || onReject != nil {
                 HStack(spacing: 16) {
-                    CustomButton(
-                        title: t("wallet__payment_request_dismiss"),
-                        variant: .secondary,
-                        size: .small,
-                        icon: Image("x-mark").resizable().frame(width: 16, height: 16),
-                        isDisabled: isActionDisabled,
-                        isLoading: isRejecting,
-                        shouldExpand: true
-                    ) {
-                        guard !isRejecting else { return }
-                        isRejecting = true
-                        await onReject?()
-                        isRejecting = false
+                    if let onReject {
+                        CustomButton(
+                            title: t("wallet__payment_request_dismiss"),
+                            variant: .secondary,
+                            size: .small,
+                            icon: Image("x-mark").resizable().frame(width: 16, height: 16),
+                            isDisabled: isActionDisabled,
+                            isLoading: isRejecting,
+                            shouldExpand: true
+                        ) {
+                            guard !isRejecting else { return }
+                            isRejecting = true
+                            await onReject()
+                            isRejecting = false
+                        }
+                        .accessibilityIdentifier("PaymentRequestDismiss-\(request.paymentRequestId)")
                     }
-                    .accessibilityIdentifier("PaymentRequestDismiss-\(request.paymentRequestId)")
 
                     CustomButton(
                         title: t("common__pay"),
@@ -157,37 +188,45 @@ struct PaymentRequestCard: View {
     }
 
     private var header: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) {
+                contactSummary.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 8)
+                amountSummary.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .trailing, spacing: 8) {
+                contactSummary.frame(maxWidth: .infinity, alignment: .leading)
+                amountSummary.fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(16)
+        .contentShape(Rectangle())
+    }
+
+    private var contactSummary: some View {
         HStack(spacing: 16) {
             avatar
-
             VStack(alignment: .leading, spacing: 4) {
                 BodyMSBText(title)
                     .lineLimit(1)
                 CaptionText(subtitle, textColor: .white64)
                     .lineLimit(1)
             }
-
-            Spacer(minLength: 8)
-
-            if let amountStatus {
-                VStack(alignment: .trailing, spacing: 2) {
-                    MoneyText(
-                        sats: Int(clamping: request.amountSats),
-                        unitType: .primary,
-                        size: .bodyMSB,
-                        symbol: showsAmountSymbol,
-                        prefix: amountPrefix,
-                        color: .textPrimary,
-                        symbolColor: .textSecondary
-                    )
-                    CaptionText(amountStatus, textColor: .white64)
-                }
-            } else {
-                MoneyCell(sats: Int(clamping: request.amountSats), prefix: amountPrefix, symbol: showsAmountSymbol)
-            }
         }
-        .padding(16)
-        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var amountSummary: some View {
+        if let amountStatus = receipt?.statusText ?? amountStatus ??
+            (request.direction == .outgoing && request.paymentProofKind == .usdt ? t("wallet__payment_request_status_pending") : nil)
+        {
+            VStack(alignment: .trailing, spacing: 2) {
+                PaykitAmountText(amount: request.amount, prefix: amountPrefix)
+                CaptionText(amountStatus, textColor: .white64)
+            }
+        } else {
+            PaykitAmountText(amount: request.amount, prefix: amountPrefix)
+        }
     }
 
     @ViewBuilder
@@ -243,6 +282,7 @@ struct PaymentRequestsSheet: View {
     @EnvironmentObject private var navigation: NavigationViewModel
     @EnvironmentObject private var sheets: SheetViewModel
     @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
+    @Environment(PaykitAllowanceManager.self) private var allowances
 
     let config: PaymentRequestsSheetItem
 
@@ -257,7 +297,7 @@ struct PaymentRequestsSheet: View {
 
                 ScrollView(showsIndicators: false) {
                     LazyVStack(spacing: 16) {
-                        ForEach(paymentRequests.pendingRequests.sorted(by: Self.newestFirst).prefix(3)) { request in
+                        ForEach(allowances.payable(paymentRequests.pendingRequests).sorted(by: Self.newestFirst).prefix(3)) { request in
                             requestCard(request)
                         }
                     }
@@ -281,7 +321,7 @@ struct PaymentRequestsSheet: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("PaymentRequestsSheet")
-        .onChange(of: paymentRequests.pendingRequests) { _, requests in
+        .onChange(of: allowances.payable(paymentRequests.pendingRequests)) { _, requests in
             if requests.isEmpty {
                 sheets.hideSheetIfActive(.paymentRequests, reason: "No pending payment requests")
             }
@@ -296,13 +336,20 @@ struct PaymentRequestsSheet: View {
                 navigation.navigate(.paymentRequestDetail(request.id))
             },
             onPay: {
-                sheets.hideSheetBeforePerforming(reason: "Paying payment request") {
-                    _ = paymentRequests.requestPresentation(request)
+                Task {
+                    // Closing the sheet first would leave nothing on screen behind the toast.
+                    if await allowances.isAutomaticallyHandling(request) {
+                        app.toast(type: .info, title: t("subscriptions__allowance_payment_in_progress"))
+                        return
+                    }
+                    sheets.hideSheetBeforePerforming(reason: "Paying payment request") {
+                        _ = paymentRequests.requestPresentation(request)
+                    }
                 }
             },
-            onReject: {
+            onReject: paymentRequests.canDismiss(request) ? {
                 await dismiss(request)
-            }
+            } : nil
         )
     }
 
@@ -320,23 +367,30 @@ struct PaymentRequestsSheet: View {
 }
 
 struct PaymentRequestsFooterButton: View {
+    @EnvironmentObject private var app: AppViewModel
+    @EnvironmentObject private var navigation: NavigationViewModel
+    @EnvironmentObject private var pubkyProfile: PubkyProfileManager
+    @EnvironmentObject private var contactsManager: ContactsManager
     @EnvironmentObject private var sheets: SheetViewModel
     @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
 
     var body: some View {
-        if !paymentRequests.eligibleTargets.isEmpty {
-            CustomButton(
-                title: paymentRequests.pendingRequests.isEmpty && paymentRequests.historyRequests.isEmpty
-                    ? t("wallet__payment_request_request")
-                    : t("wallet__payment_request_request_payment")
-            ) {
+        CustomButton(title: t("wallet__payment_request_request_payment")) {
+            if !pubkyProfile.isAuthenticated || (contactsManager.hasLoaded && contactsManager.contacts.isEmpty) {
+                await ContactsIntroView.openContacts(
+                    app: app,
+                    navigation: navigation,
+                    pubkyProfile: pubkyProfile,
+                    contactsManager: contactsManager
+                )
+            } else {
                 sheets.showSheet(
                     .receive,
                     data: ReceiveConfig(view: .paymentRequestRecipient(ReceiveSheet.defaultPaymentRequestDraft))
                 )
             }
-            .accessibilityIdentifier("PaymentRequestRequestPayment")
         }
+        .accessibilityIdentifier("PaymentRequestRequestPayment")
     }
 }
 
@@ -354,10 +408,11 @@ struct PaymentRequestsView: View {
     @EnvironmentObject private var navigation: NavigationViewModel
     @EnvironmentObject private var sheets: SheetViewModel
     @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
+    @Environment(PaykitAllowanceManager.self) private var allowances
 
     var body: some View {
         Group {
-            if activeRequests.isEmpty, paymentRequests.historyRequests.isEmpty {
+            if activeRequests.isEmpty, historicalRequests.isEmpty {
                 emptyState
             } else {
                 LazyVStack(alignment: .leading, spacing: 16) {
@@ -413,9 +468,10 @@ struct PaymentRequestsView: View {
     }
 
     private var activeRequests: [PaykitPaymentRequest] {
-        let pending = paymentRequests.pendingRequests
+        let pending = allowances.payable(paymentRequests.pendingRequests)
+        // A stale proposal stays active unless the allowance hides it, as the pending request it came from.
         let historical = paymentRequests.historyRequests.filter {
-            ($0.lifecycleState == .proposed && !$0.isExpired(at: Date()))
+            ($0.lifecycleState == .proposed && !$0.isExpired(at: Date()) && !allowances.isKeptOffPending($0))
                 || ($0.direction == .outgoing && $0.lifecycleState == .accepted)
         }
         var requestIds = Set<PaykitPaymentRequest.ID>()
@@ -425,8 +481,12 @@ struct PaymentRequestsView: View {
     }
 
     private var historicalRequests: [PaykitPaymentRequest] {
-        let activeIds = Set(activeRequests.map(\.id))
-        return paymentRequests.historyRequests.filter { !activeIds.contains($0.id) }
+        PaymentRequestDisplay.historyRequests(
+            paymentRequests.historyRequests,
+            activeIds: Set(activeRequests.map(\.id)),
+            pending: paymentRequests.pendingRequests,
+            isKeptOffPending: allowances.isKeptOffPending
+        )
     }
 
     private var historySections: [HistorySection] {
@@ -443,11 +503,12 @@ struct PaymentRequestsView: View {
     }
 
     private func isActionable(_ request: PaykitPaymentRequest) -> Bool {
-        paymentRequests.pendingRequests.contains { $0.id == request.id }
+        allowances.payable(paymentRequests.pendingRequests).contains { $0.id == request.id }
     }
 
     private func status(for request: PaykitPaymentRequest) -> String {
-        t(PaymentRequestDisplay.statusKey(for: request, isActionable: isActionable(request)))
+        PaymentRequestDisplay.status(for: request, isActionable: isActionable(request),
+                                     receipt: PaykitUsdtPaymentService.shared.receipt(for: request))
     }
 
     @ViewBuilder
@@ -458,7 +519,7 @@ struct PaymentRequestsView: View {
                 isActionDisabled: paymentRequests.requestedPresentationId == request.id,
                 onOpen: { navigation.navigate(.paymentRequestDetail(request.id)) },
                 onPay: { _ = paymentRequests.requestPresentation(request) },
-                onReject: { await dismiss(request) }
+                onReject: paymentRequests.canDismiss(request) ? { await dismiss(request) } : nil
             )
         } else if request.direction == .outgoing {
             PaymentRequestCard(
@@ -478,7 +539,9 @@ struct PaymentRequestsView: View {
 
     private func historyDate(for request: PaykitPaymentRequest) -> String {
         guard let createdAt = request.createdAt else { return status(for: request) }
-        return Self.dateFormatter.string(from: createdAt)
+        let date = Self.dateFormatter.string(from: createdAt)
+        guard allowances.autoPaidRequestIds.contains(request.id) else { return date }
+        return date + " · " + t("subscriptions__allowance_auto_paid")
     }
 
     private static let dateFormatter: DateFormatter = {
@@ -503,6 +566,7 @@ struct PaymentRequestDetailView: View {
     @EnvironmentObject private var navigation: NavigationViewModel
     @EnvironmentObject private var tagManager: TagManager
     @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
+    @Environment(PaykitAllowanceManager.self) private var allowances
 
     let id: PaykitPaymentRequest.ID
     @State private var showAddTagSheet = false
@@ -576,24 +640,15 @@ struct PaymentRequestDetailView: View {
         let paymentDirection = PaymentRequestDisplay.paymentDirection(for: request)
 
         return VStack(alignment: .leading, spacing: 8) {
-            MoneyText(
-                sats: Int(clamping: request.amountSats),
-                unitType: .secondary,
-                size: .caption,
-                symbol: true,
-                color: .white64
-            )
+            CaptionMText(t("wallet__payment_request_requested_amount"), textColor: .white64)
+            if request.amount.asset == .btc {
+                MoneyText(sats: Int(clamping: request.amount.atomic), unitType: .secondary, size: .caption,
+                          symbol: true, color: .white64)
+            }
             HStack(spacing: 16) {
-                MoneyText(
-                    sats: Int(clamping: request.amountSats),
-                    unitType: .primary,
-                    size: .display,
-                    symbol: true,
-                    prefix: paymentDirection == .incoming ? "-" : paymentDirection == .outgoing ? "+" : "",
-                    color: .textPrimary,
-                    symbolColor: .textSecondary
-                )
-                .accessibilityIdentifier("PaymentRequestDetailsAmount")
+                PaykitAmountText(amount: request.amount, size: .display,
+                                 prefix: paymentDirection == .incoming ? "-" : paymentDirection == .outgoing ? "+" : "")
+                    .accessibilityIdentifier("PaymentRequestDetailsAmount")
                 Spacer()
                 if let paymentDirection {
                     CircularIcon(
@@ -609,7 +664,8 @@ struct PaymentRequestDetailView: View {
                 }
             }
             BodyMText(
-                t(PaymentRequestDisplay.statusKey(for: request, isActionable: isActionable(request))),
+                PaymentRequestDisplay.status(for: request, isActionable: isPending(request),
+                                             receipt: PaykitUsdtPaymentService.shared.receipt(for: request)),
                 textColor: .white64
             )
             .accessibilityIdentifier("PaymentRequestDetailsStatus")
@@ -621,19 +677,24 @@ struct PaymentRequestDetailView: View {
             LabeledDetailCell(
                 title: t("wallet__payment_request_date"),
                 value: request.createdAt.map(Self.dateFormatter.string) ?? "–",
-                icon: "calendar"
+                icon: "calendar",
+                iconColor: request.paymentProofKind == .usdt ? .usdtAccent : .purpleAccent
             )
             LabeledDetailCell(
                 title: t("wallet__payment_request_time"),
                 value: request.createdAt.map(Self.timeFormatter.string) ?? "–",
-                icon: "clock"
+                icon: "clock",
+                iconColor: request.paymentProofKind == .usdt ? .usdtAccent : .purpleAccent
             )
         }
     }
 
     private func counterparty(_ request: PaykitPaymentRequest) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            CaptionMText(t("wallet__payment_request_contact").localizedUppercase, textColor: .white64)
+            CaptionMText(
+                t(request.isMerchantRequest ? "wallet__send_to" : "wallet__payment_request_contact").localizedUppercase,
+                textColor: .white64
+            )
             HStack(spacing: 16) {
                 if let contact {
                     PubkyContactAvatar(contact: contact, size: 48)
@@ -668,17 +729,19 @@ struct PaymentRequestDetailView: View {
 
     private func actions(_ request: PaykitPaymentRequest) -> some View {
         HStack(spacing: 16) {
-            CustomButton(
-                title: t("wallet__payment_request_dismiss"),
-                variant: .secondary,
-                icon: Image("x-mark").resizable().frame(width: 16, height: 16),
-                isDisabled: paymentRequests.requestedPresentationId == request.id
-            ) {
-                do {
-                    try await paymentRequests.dismiss(request)
-                    navigation.navigateBack()
-                } catch {
-                    app.toast(error)
+            if paymentRequests.canDismiss(request) {
+                CustomButton(
+                    title: t("wallet__payment_request_dismiss"),
+                    variant: .secondary,
+                    icon: Image("x-mark").resizable().frame(width: 16, height: 16),
+                    isDisabled: paymentRequests.requestedPresentationId == request.id
+                ) {
+                    do {
+                        try await paymentRequests.dismiss(request)
+                        navigation.navigateBack()
+                    } catch {
+                        app.toast(error)
+                    }
                 }
             }
 
@@ -696,6 +759,11 @@ struct PaymentRequestDetailView: View {
     }
 
     private func isActionable(_ request: PaykitPaymentRequest) -> Bool {
+        allowances.payable(paymentRequests.pendingRequests).contains { $0.id == request.id }
+    }
+
+    /// A request an allowance is handling is still pending, though it offers no Pay or Dismiss.
+    private func isPending(_ request: PaykitPaymentRequest) -> Bool {
         paymentRequests.pendingRequests.contains { $0.id == request.id }
     }
 
@@ -716,8 +784,20 @@ struct PaymentRequestDetailView: View {
 
 private extension PaykitPaymentRequest {
     var paymentRailColors: (icon: Color, background: Color) {
-        paymentProofKind == .lightning
-            ? (.purpleAccent, .purple16)
-            : (.brandAccent, .brand16)
+        switch paymentProofKind {
+        case .usdt: (.usdtAccent, .usdtAccent.opacity(0.16))
+        case .lightning: (.purpleAccent, .purple16)
+        default: (.brandAccent, .brand16)
+        }
+    }
+}
+
+private extension PaykitUsdtPaymentService.Receipt {
+    var statusText: String {
+        let key = !verified ? "wallet__payment_request_status_pending" :
+            beforeRequest == true ? "wallet__payment_request_before_request" :
+            underpaid ? "wallet__payment_request_underpaid" :
+            afterExpiry ? "wallet__payment_request_after_expiry" : "wallet__payment_request_payment_verified"
+        return t(key) + " · " + usdtExactAmount(amount.atomic) + " USDT"
     }
 }

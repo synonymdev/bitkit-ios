@@ -11,7 +11,7 @@ import Foundation
 /// manager rather than a dev-screen ViewModel, keeping dependencies pointing Manager→Manager→Service.
 @Observable
 @MainActor
-final class TrezorManager {
+final class TrezorManager: Sendable {
     // MARK: - Network Configuration
 
     /// Independent of the app's global network — scoped to the Trezor dashboard.
@@ -58,6 +58,9 @@ final class TrezorManager {
     // MARK: - UI Dialog State
 
     var showPinEntry: Bool = false
+
+    /// The PIN request the sheet answers, or nil while core waits for none
+    private(set) var pinRequestId: Int?
 
     var showPassphraseEntry: Bool = false
 
@@ -139,10 +142,11 @@ final class TrezorManager {
             }
             .store(in: &cancellables)
 
-        uiHandler.needsPinPublisher
+        uiHandler.pinRequestIds
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] in
-                self?.showPinEntry = true
+            .sink { [weak self] requestId in
+                self?.pinRequestId = requestId
+                self?.showPinEntry = requestId != nil
             }
             .store(in: &cancellables)
 
@@ -438,14 +442,28 @@ final class TrezorManager {
         connectedDevice != nil || isAutoReconnecting || isConnectionOperationActive || autoReconnectTask != nil
     }
 
+    /// Calls off a pending reconnect, pairing prompt and PIN request first rather than waiting for them. A connect waiting on
+    /// its PIN would otherwise hold the connection work for the whole PIN timeout, even on a foreground reconnect that shows
+    /// no PIN sheet.
     func releaseSession() async {
+        // Until the connection work already running has ended, a connect that only now reaches its pairing or PIN prompt is
+        // answered at once too
+        transport.refusePairingCodeRequests()
+        uiHandler.refusePinRequests()
         cancelAutoReconnect()
         cancelPairingCode()
+        cancelPin()
         // Detached because `withConnectionOperation` bails out on a cancelled task, and a caller
         // abandoning its own work must still leave the radio free for the other vendor.
-        await Task.detached { @MainActor [weak self] in
-            guard let self else { return }
+        await Task.detached { @MainActor [weak self, transport, uiHandler] in
+            guard let self else {
+                transport.allowPairingCodeRequests()
+                uiHandler.allowPinRequests()
+                return
+            }
             try? await withConnectionOperation {
+                transport.allowPairingCodeRequests()
+                uiHandler.allowPinRequests()
                 await self.disconnect()
                 // Handing the radio to the other vendor is not a manual disconnect, so the next
                 // foreground reconnect still runs.
@@ -459,19 +477,26 @@ final class TrezorManager {
     /// cleared them. Clearing the loaded entries keeps a later reconnect from starting at all.
     func resetForWipe() async {
         await releaseSession()
+        // A failed reconnect can leave a host passphrase selected with no device connected, which the
+        // release above skips
+        clearDisconnectedDeviceState()
         knownDevices = []
     }
 
     // MARK: - UI Callbacks
 
-    func submitPin(_ pin: String) {
+    /// `requestId` is the PIN request the sheet was shown for, so positions read off an earlier matrix never answer a
+    /// newer request. Nil only for a sheet shown without a request, which has nothing to answer.
+    func submitPin(_ pin: String, requestId: Int?) {
         showPinEntry = false
-        uiHandler.submitPin(pin)
+        guard let requestId else { return }
+        uiHandler.submitPin(pin, requestId: requestId)
     }
 
-    func cancelPin() {
+    /// Cancels PIN request `requestId`, or whichever request is pending when nil.
+    func cancelPin(requestId: Int? = nil) {
         showPinEntry = false
-        uiHandler.cancelPin()
+        uiHandler.cancelPin(requestId: requestId)
     }
 
     /// Opens the corresponding hidden wallet (or the standard wallet when empty) by resetting the session.
@@ -813,7 +838,8 @@ final class TrezorManager {
             var lastError: Error?
             for attempt in 1 ... Self.maxXpubFetchAttempts {
                 do {
-                    result[addressType.stringValue] = try await trezorService.getPublicKey(params: params).xpub
+                    let response = try await trezorService.getPublicKey(params: params)
+                    result[addressType.stringValue] = response.storedAccountKey(for: addressType)
                     lastError = nil
                     break
                 } catch {
@@ -922,8 +948,7 @@ final class TrezorManager {
     }
 
     private func performAutoReconnect() async throws {
-        guard !knownDevices.isEmpty else { return }
-        guard !isAutoReconnecting else { return }
+        guard !knownDevices.isEmpty, !isAutoReconnecting else { return }
         // A deliberate wallet-mode open is mid-flight; reconnecting now would race it and open the
         // standard wallet under a hidden selection.
         guard !isOpeningSession else { return }
@@ -1035,8 +1060,7 @@ final class TrezorManager {
         Task {
             do {
                 try await withConnectionOperation {
-                    guard self.connectedDevice?.id != deviceId else { return }
-                    guard !self.isOpeningSession else { return }
+                    guard self.connectedDevice?.id != deviceId, !self.isOpeningSession else { return }
                     try await self.reconnectKnownDevice(deviceId: deviceId)
                 }
             } catch {

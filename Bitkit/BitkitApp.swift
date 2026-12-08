@@ -72,7 +72,12 @@ class AppDelegate: NSObject, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool
     {
+        BackgroundTime.beginTask = { name, expiration in
+            UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: expiration)
+        }
+        BackgroundTime.endTask = { UIApplication.shared.endBackgroundTask($0) }
         UNUserNotificationCenter.current().delegate = self
+        SparkExitManager.registerBackgroundTask()
 
         // Check notification authorization status at launch and re-register with APN if granted
         UNUserNotificationCenter.current().getNotificationSettings { settings in
@@ -129,6 +134,20 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         Logger.error("🔔 AppDelegate: didFailToRegisterForRemoteNotificationsWithError: \(error)")
     }
 
+    /// Background pushes (`content-available`), which carry most wakes. The completion handler is always called, within
+    /// the 30 seconds iOS allows.
+    func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        let pushJson = WakePush.json(from: userInfo)
+        Task { @MainActor in
+            let result = await WakeManager.shared.handleBackgroundPush(pushJson: pushJson)
+            completionHandler(result)
+        }
+    }
+
     /// Foreground notification presentation
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
@@ -141,7 +160,13 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         Logger.debug("🔔 AppDelegate: UserInfo: \(userInfo)")
         Logger.debug("🔔 AppDelegate: Notification content: \(notification.request.content)")
 
-        completionHandler([[.banner, .badge, .sound]])
+        completionHandler(Self.foregroundPresentationOptions(for: userInfo))
+    }
+
+    /// The app already shows a due subscription payment in-app while in the foreground, so its notification stays silent.
+    static func foregroundPresentationOptions(for userInfo: [AnyHashable: Any]) -> UNNotificationPresentationOptions {
+        guard userInfo["bitkit_action"] as? String != "paykit_subscription_due" else { return [] }
+        return [.banner, .badge, .sound]
     }
 
     /// Handle taps on notifications
@@ -157,6 +182,8 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
                 PaykitSubscriptionNotificationTargetStore.save(target)
             }
             NotificationCenter.default.post(name: .paykitSubscriptionPaymentDue, object: nil, userInfo: userInfo)
+        } else if userInfo["bitkit_action"] as? String == SparkExitManager.notificationAction {
+            Task { @MainActor in SparkExitManager.shared.opensProgress = true }
         } else {
             PushNotificationManager.shared.handleNotification(userInfo)
         }
@@ -176,7 +203,7 @@ struct BitkitApp: App {
         UIWindow.appearance().overrideUserInterfaceStyle = .dark
         if Env.shouldResetTrezorEmulatorState {
             HwKnownDeviceStorage.removeAll()
-            TrezorCredentialStorage.deleteAll()
+            try? TrezorCredentialStorage.deleteAll()
         }
         _ = ToastWindowManager.shared
     }

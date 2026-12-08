@@ -11,35 +11,44 @@ struct EditContactView: View {
 
     @State private var form = ContactEditForm()
     @State private var isSaving = false
+    @State private var isDeleting = false
     @State private var showDeleteConfirmation = false
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var avatarImage: UIImage?
 
     var body: some View {
-        ProfileEditFormView(
-            navigationTitle: t("contacts__edit_title"),
-            name: $form.name,
-            bio: $form.bio,
-            links: $form.links,
-            tags: $form.tags,
-            publicKey: publicKey,
-            publicKeyLabel: t("profile__create_pubky_label"),
-            bioLabel: t("contacts__edit_notes_label"),
-            bioPlaceholder: t("contacts__edit_bio_placeholder"),
-            isSaving: isSaving,
-            footerNote: t("contacts__edit_public_note"),
-            deleteLabel: t("contacts__delete_label"),
-            deleteActionStyle: .buttonWithIcon,
-            onSave: { await saveContact() },
-            onCancel: { navigation.navigateBack() },
-            onDelete: { showDeleteConfirmation = true }
-        ) {
-            avatarSection
+        ZStack {
+            ProfileEditFormView(
+                navigationTitle: t("contacts__edit_title"),
+                name: $form.name,
+                bio: $form.bio,
+                links: $form.links,
+                tags: $form.tags,
+                publicKey: publicKey,
+                publicKeyLabel: t("profile__create_pubky_label"),
+                bioLabel: t("contacts__edit_notes_label"),
+                bioPlaceholder: t("contacts__edit_bio_placeholder"),
+                isSaving: isSaving,
+                footerNote: t("contacts__edit_public_note"),
+                deleteLabel: t("contacts__delete_label"),
+                deleteActionStyle: .buttonWithIcon(),
+                onSave: { await saveContact() },
+                onCancel: { navigation.navigateBack() },
+                onDelete: { showDeleteConfirmation = !isSaving }
+            ) {
+                avatarSection
+            }
+
+            if isDeleting {
+                BlockingProgressOverlay()
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .bottomSafeAreaPadding()
         .background(Color.customBlack)
         .navigationBarHidden(true)
+        .disabled(isDeleting)
+        .allowSwipeBack(!isDeleting)
         .task {
             await loadContactData()
         }
@@ -119,6 +128,9 @@ struct EditContactView: View {
     // MARK: - Delete
 
     private func deleteContact() async {
+        guard !isDeleting, !isSaving else { return }
+        isDeleting = true
+        defer { isDeleting = false }
         do {
             try await contactsManager.removeContact(publicKey: publicKey)
             app.toast(
@@ -126,9 +138,6 @@ struct EditContactView: View {
                 title: t("contacts__delete_success"),
                 accessibilityIdentifier: "ContactDeletedToast"
             )
-            if !contactsManager.contacts.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) }) {
-                navigation.returnToContactsAfterRemoving(publicKey: publicKey)
-            }
         } catch let PubkyServiceError.activeSubscription(endsAt) {
             let description = endsAt.map {
                 t("subscriptions__expires_date", variables: ["date": $0.formatted(date: .long, time: .omitted)])
@@ -137,6 +146,10 @@ struct EditContactView: View {
         } catch {
             Logger.error("Failed to delete contact: \(error)", context: "EditContactView")
             app.toast(type: .error, title: t("contacts__delete_error"))
+        }
+        // A refresh during a failed delete can also have dropped the contact; its screens wait for the delete, so leave here.
+        if !contactsManager.contacts.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) }) {
+            navigation.returnToContactsAfterRemoving(publicKey: publicKey)
         }
     }
 
@@ -147,7 +160,7 @@ struct EditContactView: View {
     /// and the contact save each write nothing once another identity is signed in.
     private func saveContact() async {
         let pubkyProfile = pubkyProfile
-        guard !form.trimmedName.isEmpty, let session = pubkyProfile.currentSession else { return }
+        guard !isDeleting, !form.trimmedName.isEmpty, let session = pubkyProfile.currentSession else { return }
 
         isSaving = true
         defer { isSaving = false }
@@ -160,7 +173,7 @@ struct EditContactView: View {
             ) {
                 fillFormFromContact()
                 let uploadedImageUrl = if let avatarImage {
-                    try await pubkyProfile.uploadAvatar(image: avatarImage, expectedIdentity: session.publicKey)
+                    try await pubkyProfile.uploadContactAvatar(image: avatarImage, expectedIdentity: session.publicKey)
                 } else {
                     form.imageUrl
                 }

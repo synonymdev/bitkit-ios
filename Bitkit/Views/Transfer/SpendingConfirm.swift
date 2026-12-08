@@ -1,38 +1,25 @@
-import BitkitCore
-import LDKNode
 import SwiftUI
 
 struct SpendingConfirm: View {
     @EnvironmentObject var app: AppViewModel
-    @EnvironmentObject var blocktank: BlocktankViewModel
     @EnvironmentObject var currency: CurrencyViewModel
     @EnvironmentObject var feeEstimatesManager: FeeEstimatesManager
     @EnvironmentObject var navigation: NavigationViewModel
-    @EnvironmentObject var settings: SettingsViewModel
+    @EnvironmentObject var sheets: SheetViewModel
     @EnvironmentObject var transfer: TransferViewModel
     @EnvironmentObject var wallet: WalletViewModel
+    @Environment(SparkTransferFlow.self) private var flow
 
-    private var isPaying: Bool {
-        transfer.isSpendingBusy
-    }
-
+    @State private var isPaying = false
     @State private var hideSwipeButton = false
-    @State private var transactionFee: UInt64 = 0
-    @State private var selectedUtxos: [SpendableUtxo]?
-    @State private var satsPerVbyte: UInt32?
-    @State private var maxSendableAmount: UInt64?
-    @State private var shouldUseSendAll = false
-    var lspFee: UInt64 {
-        transfer.uiState.lspFeeSat
-    }
 
-    var total: UInt64 {
-        SpendingConfirmTotal.leavingAmount(
-            orderFeeSat: transfer.uiState.feeSat,
-            networkFeeSat: transactionFee,
-            shouldUseSendAll: shouldUseSendAll,
-            maxSendable: maxSendableAmount
-        )
+    /// Fee rates move while the screen is open, so the quote is redone this often as well as on every change.
+    private static let requoteInterval: Duration = .seconds(60)
+
+    private struct QuoteInputs: Equatable {
+        let amountSats: UInt64
+        let isMaxAmount: Bool
+        let speed: SparkTransferSpeed
     }
 
     var body: some View {
@@ -41,99 +28,31 @@ struct SpendingConfirm: View {
                 .disabled(isPaying)
                 .padding(.bottom, 16)
 
-            DisplayText(t("lightning__transfer__confirm"), accentColor: .purpleAccent)
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 24) {
+                    DisplayText(t("lightning__transfer__confirm"), accentColor: .purpleAccent)
 
-            VStack(spacing: 16) {
-                HStack {
-                    FeeDisplayRow(
-                        label: t("lightning__spending_confirm__network_fee"),
-                        amount: transactionFee
-                    )
-                    .frame(maxWidth: .infinity)
+                    SpendingConfirmFees(quote: flow.quote, speed: flow.speed, isLoading: flow.quote == nil && flow.quoteError == nil)
 
-                    FeeDisplayRow(
-                        label: t("lightning__spending_confirm__lsp_fee"),
-                        amount: lspFee
+                    if let error = flow.quoteError {
+                        quoteError(error)
+                    }
+
+                    SpendingSpeedPicker(
+                        quote: flow.quote,
+                        speed: Bindable(flow).speed,
+                        isLoading: flow.quote == nil && flow.quoteError == nil
                     )
-                    .frame(maxWidth: .infinity)
+                    .disabled(isPaying)
+
+                    CustomButton(title: t("common__learn_more"), size: .small) {
+                        navigation.navigate(.transferLearnMore)
+                    }
+                    .disabled(isPaying)
+                    .accessibilityIdentifier("SpendingConfirmMore")
                 }
-
-                HStack {
-                    FeeDisplayRow(
-                        label: t("lightning__spending_confirm__amount"),
-                        amount: transfer.uiState.clientBalanceSat
-                    )
-                    .frame(maxWidth: .infinity)
-
-                    FeeDisplayRow(
-                        label: t("lightning__spending_confirm__total"),
-                        amount: total
-                    )
-                    .frame(maxWidth: .infinity)
-                }
-            }
-            .padding(.top, 32)
-
-            if transfer.uiState.isAdvanced {
-                LightningChannel(
-                    capacity: transfer.uiState.lspBalanceSat + transfer.uiState.clientBalanceSat,
-                    localBalance: transfer.uiState.clientBalanceSat,
-                    remoteBalance: transfer.uiState.lspBalanceSat,
-                    status: .open,
-                    showLabels: true
-                )
-                .accessibilityElement(children: .ignore)
-                .accessibilityIdentifier("SpendingConfirmChannel")
-                .padding(.vertical, 16)
-            }
-
-            HStack(alignment: .center, spacing: 0) {
-                BodyMText(t("lightning__spending_confirm__background_setup"), textColor: .textPrimary)
-
-                Spacer()
-
-                Toggle("", isOn: $settings.enableNotifications)
-                    .toggleStyle(SwitchToggleStyle(tint: .purpleAccent))
-                    .labelsHidden()
-                    .accessibilityIdentifier("SpendingConfirmNotificationSwitch")
-            }
-            .frame(height: 50)
-
-            Divider()
                 .padding(.bottom, 16)
-
-            HStack(spacing: 16) {
-                CustomButton(title: t("common__learn_more"), size: .small) {
-                    navigation.navigate(.transferLearnMore)
-                }
-                .accessibilityIdentifier("SpendingConfirmMore")
-
-                if transfer.uiState.isAdvanced {
-                    CustomButton(title: t("lightning__spending_confirm__default"), size: .small) {
-                        do {
-                            let values = transfer.calculateTransferValues(
-                                clientBalanceSat: transfer.uiState.clientBalanceSat,
-                                blocktankInfo: blocktank.info
-                            )
-                            try await transfer.onDefaultClick(lspBalance: max(values.defaultLspBalance, values.minLspBalance)) {
-                                try await blocktank.estimateFundingAmount(clientBalance: $0, lspBalance: $1)
-                            }
-                        } catch {
-                            app.toast(error)
-                        }
-                    }
-                    .accessibilityIdentifier("SpendingConfirmDefault")
-                } else {
-                    CustomButton(title: t("common__advanced"), size: .small) {
-                        navigation.navigate(.spendingAdvanced())
-                    }
-                    .accessibilityIdentifier("SpendingConfirmAdvanced")
-                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .disabled(isPaying)
-
-            Spacer()
 
             if !hideSwipeButton {
                 SwipeButton(
@@ -143,221 +62,370 @@ struct SpendingConfirm: View {
                 ) {
                     try await onConfirm()
                 }
-                .disabled(isPaying || selectedUtxos == nil || transactionFee == 0 || satsPerVbyte == nil)
+                .disabled(!canConfirm)
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("SpendingConfirm")
         .navigationBarHidden(true)
         .padding(.horizontal, 16)
         .bottomSafeAreaPadding()
         .offlineOverlay(title: t("lightning__transfer__nav_title"))
-        .task(id: transfer.uiState.feeSat) {
-            await sizeFunding()
+        .onAppear { SparkFundingRecovery.confirmScreenOpen = true }
+        .onDisappear { SparkFundingRecovery.confirmScreenOpen = false }
+        .onReceive(OnchainSendAttemptService.localResolutionPublisher.receive(on: DispatchQueue.main)) { resolution in
+            guard Self.followsRecovered(resolution, isPaying: isPaying), !hideSwipeButton else { return }
+            // This screen owns the recovered funding: follow it at the chosen speed, as a swipe would have, unless the
+            // flow already follows it.
+            if flow.txid != resolution.txid {
+                flow.onRecoveredBroadcast(txid: resolution.txid, attemptId: resolution.attemptId)
+            }
+            hideSwipeButton = true
+            navigation.navigate(.settingUp)
+        }
+        .task(id: QuoteInputs(amountSats: flow.amountSats, isMaxAmount: flow.isMaxAmount, speed: flow.speed)) {
+            guard !SparkTransferFlow.isRunningInPreview else { return }
+            while !Task.isCancelled {
+                if !isPaying {
+                    await flow.refreshQuote(wallet: wallet, feeEstimatesManager: feeEstimatesManager)
+                }
+                try? await Task.sleep(for: Self.requoteInterval)
+            }
         }
     }
 
-    private func sizeFunding() async {
-        do {
-            let address: String = if let orderAddress = transfer.uiState.order?.payment?.onchain?.address {
-                orderAddress
-            } else {
-                try await LightningService.shared.addressInfoForType(.nativeSegwit, atIndex: 0).address
+    private var canConfirm: Bool {
+        guard let quote = flow.quote, !isPaying, !flow.isQuoting else { return false }
+        return quote.networkFeeSats > 0 && quote.toSpendingSats(for: flow.speed) > 0
+    }
+
+    private func quoteError(_ message: String) -> some View {
+        HStack(alignment: .center, spacing: 16) {
+            BodyMText(message, textColor: .redAccent)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            CustomButton(title: t("common__retry"), size: .small, isLoading: flow.isQuoting) {
+                await flow.refreshQuote(wallet: wallet, feeEstimatesManager: feeEstimatesManager)
             }
-            try await calculateTransactionFee(address: address, amountSats: transfer.uiState.feeSat)
-        } catch {
-            app.toast(error)
+            .fixedSize()
+            .accessibilityIdentifier("SpendingConfirmRetry")
         }
     }
 
     private func onConfirm() async throws {
-        guard let confirmedFeeRate = satsPerVbyte, !transfer.isSpendingBusy else { return }
-        transfer.uiState.isConfirming = true
-        defer { transfer.uiState.isConfirming = false }
+        // A funding of this transfer resolved while another screen showed, so it is followed, not sent again.
+        if flow.txid != nil {
+            navigation.navigate(.settingUp)
+            return
+        }
+        guard let shown = flow.quote, !isPaying else { return }
+        isPaying = true
+        defer { isPaying = false }
 
-        let displayed = SpendingConfirmAmounts(networkFeeSat: transactionFee, totalSat: total)
-        let displayedOrderFeeSat = transfer.uiState.feeSat
-        let displayedFunding = FundingState(
-            transactionFee: transactionFee,
-            selectedUtxos: selectedUtxos,
-            satsPerVbyte: satsPerVbyte,
-            maxSendableAmount: maxSendableAmount,
-            shouldUseSendAll: shouldUseSendAll
-        )
-
-        do {
-            let order = try await transfer.orderForSwipe { clientBalance, lspBalance in
-                try await blocktank.createOrder(clientBalance: clientBalance, lspBalance: lspBalance)
-            }
-            guard let address = order.payment?.onchain?.address else {
-                throw AppError(message: "Order payment onchain address is nil", debugMessage: nil)
-            }
-            do {
-                try await calculateTransactionFee(address: address, amountSats: order.feeSat, feeRate: confirmedFeeRate)
-                guard transactionFee > 0 else {
-                    throw AppError(message: t("other__try_again"), debugMessage: "Rebuilt network fee is zero")
-                }
-            } catch {
-                if let increase = transfer.unfundableFeeIncrease(order: order, displayedOrderFeeSat: displayedOrderFeeSat) {
-                    showFeesIncreasedToast(increase)
-                    throw SpendingFeesIncreasedError()
-                }
-                restore(displayedFunding)
-                throw error
-            }
-            let rebuilt = SpendingConfirmAmounts(
-                networkFeeSat: transactionFee,
-                totalSat: SpendingConfirmTotal.leavingAmount(
-                    orderFeeSat: order.feeSat,
-                    networkFeeSat: transactionFee,
-                    shouldUseSendAll: shouldUseSendAll,
-                    maxSendable: maxSendableAmount
+        guard let fresh = await flow.refreshQuote(wallet: wallet, feeEstimatesManager: feeEstimatesManager) else {
+            throw AppError(message: t("lightning__spending_confirm__error_quote"), debugMessage: "Re-quote before sending failed")
+        }
+        guard fresh.coversClaimFee else {
+            app.toastBelowClaimFee(fresh)
+            throw SpendingFeesIncreasedError()
+        }
+        let increase = fresh.increase(over: shown, speed: flow.speed)
+        if increase > 0 {
+            app.toast(
+                type: .info,
+                title: t("lightning__spending_confirm__fees_changed_title"),
+                description: t(
+                    "lightning__spending_confirm__fees_changed_network",
+                    variables: ["amount": currency.primaryAmountText(sats: increase)]
                 )
             )
-            if let increase = transfer.feeIncrease(
-                order: order,
-                displayedOrderFeeSat: displayedOrderFeeSat,
-                displayed: displayed,
-                rebuilt: rebuilt
-            ) {
-                showFeesIncreasedToast(increase)
-                throw SpendingFeesIncreasedError()
-            }
-            guard let rate = satsPerVbyte else { return }
-            try await transfer.payOrder(
-                order: order,
-                speed: .fast,
-                txFee: transactionFee,
-                satsPerVbyte: rate,
-                utxosToSpend: selectedUtxos,
-                isMaxAmount: shouldUseSendAll,
-                maxSendableAmount: maxSendableAmount
+            throw SpendingFeesIncreasedError()
+        }
+
+        let ceilingSats = flow.approveSwipe(shownCeilingSats: shown.claimFees.instantMaxSats)
+        do {
+            let txid = try await transfer.fundSpark(
+                address: fresh.address,
+                amountSats: fresh.depositSats,
+                satsPerVbyte: fresh.satsPerVbyte,
+                txFee: fresh.networkFeeSats,
+                isMaxAmount: flow.isMaxAmount
             )
+            flow.onBroadcast(txid: txid, ceilingSats: ceilingSats)
             await wallet.updateBalanceState()
-            try await Task.sleep(nanoseconds: 1_000_000_000)
             navigation.navigate(.settingUp)
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 hideSwipeButton = true
             }
-        } catch {
-            if !(error is SpendingFeesIncreasedError) {
-                app.toast(error)
+        } catch let OnchainSendAttemptError.preDispatch(error) where error is SparkFundingChanged {
+            // The max quote reads the cached savings balance, so it is read again before pricing the new transfer.
+            await wallet.syncStateAsync()
+            // The next swipe approves the fee this one was refused for.
+            flow.onFundingChanged(preparedFeeSats: (error as? SparkFundingChanged)?.preparedFeeSats)
+            guard let repriced = await flow.refreshQuote(wallet: wallet, feeEstimatesManager: feeEstimatesManager) else {
+                throw AppError(message: t("lightning__spending_confirm__error_quote"), debugMessage: "Re-quote after refusal failed")
             }
-            throw error
-        }
-    }
-
-    private struct FundingState {
-        let transactionFee: UInt64
-        let selectedUtxos: [SpendableUtxo]?
-        let satsPerVbyte: UInt32?
-        let maxSendableAmount: UInt64?
-        let shouldUseSendAll: Bool
-    }
-
-    private func restore(_ funding: FundingState) {
-        transactionFee = funding.transactionFee
-        selectedUtxos = funding.selectedUtxos
-        satsPerVbyte = funding.satsPerVbyte
-        maxSendableAmount = funding.maxSendableAmount
-        shouldUseSendAll = funding.shouldUseSendAll
-    }
-
-    private func showFeesIncreasedToast(_ increase: SpendingFeeIncrease) {
-        app.toast(
-            type: .info,
-            title: t("lightning__spending_confirm__fees_changed_title"),
-            description: increase.toastDescription { currency.primaryAmountText(sats: $0) }
-        )
-    }
-
-    private func calculateTransactionFee(address: String, amountSats: UInt64, feeRate: UInt32? = nil) async throws {
-        do {
-            let lightningService = LightningService.shared
-
-            let fastFeeRate: UInt32
-            if let feeRate {
-                fastFeeRate = feeRate
-            } else {
-                guard let feeEstimates = await feeEstimatesManager.getEstimates(refresh: true) else {
-                    Logger.error("SpendingConfirm: feeEstimates is nil")
-                    throw AppError(message: t("other__try_again"), debugMessage: nil)
-                }
-                fastFeeRate = TransactionSpeed.fast.getFeeRate(from: feeEstimates)
-            }
-
-            let balance = UInt64(wallet.spendableOnchainBalanceSats)
-            let allUtxos = try await lightningService.listSpendableOutputs()
-
-            var useSendAll = false
-            var normalFee: UInt64 = 0
-            var normalUtxos: [SpendableUtxo]?
-
-            do {
-                let utxos = try await lightningService.selectUtxosWithAlgorithm(
-                    targetAmountSats: amountSats,
-                    satsPerVbyte: fastFeeRate,
-                    coinSelectionAlgorythm: .largestFirst,
-                    utxos: nil
-                )
-                normalFee = try await wallet.calculateTotalFee(
-                    address: address,
-                    amountSats: amountSats,
-                    satsPerVByte: fastFeeRate,
-                    utxosToSpend: utxos
-                )
-                normalUtxos = utxos
-
-                let totalInput = utxos.reduce(UInt64(0)) { $0 + $1.valueSats }
-                useSendAll = DustChangeHelper.shouldUseSendAllToAvoidDust(
-                    totalInput: totalInput,
-                    amountSats: amountSats,
-                    normalFee: normalFee,
-                    isMaxAmount: true
-                )
-            } catch {
-                Logger.info("Normal coin selection failed, using sendAll: \(error)")
-                useSendAll = true
-            }
-
-            if useSendAll {
-                let sendAllFee = try await wallet.estimateSendAllFee(
-                    address: address,
-                    satsPerVByte: fastFeeRate
-                )
-                let maxSendable = balance >= sendAllFee ? balance - sendAllFee : 0
-
-                if maxSendable < amountSats {
-                    Logger.error(
-                        "Insufficient balance for transfer: maxSendable=\(maxSendable), orderFee=\(amountSats)",
-                        context: "SpendingConfirm"
+            let toSpendingSats = repriced.toSpendingSats(for: flow.speed)
+            if flow.isMaxAmount, toSpendingSats != fresh.toSpendingSats(for: flow.speed) {
+                // A max transfer's amount moves with the balance and fees, so a fee increase would mostly be that move.
+                app.toast(
+                    type: .info,
+                    title: t("lightning__spending_confirm__max_changed_title"),
+                    description: t(
+                        "lightning__spending_confirm__max_changed",
+                        variables: ["amount": currency.primaryAmountText(sats: toSpendingSats)]
                     )
-                    throw AppError(message: t("other__pay_insufficient_savings"), debugMessage: nil)
-                }
-
-                await MainActor.run {
-                    transactionFee = sendAllFee
-                    selectedUtxos = allUtxos
-                    satsPerVbyte = fastFeeRate
-                    maxSendableAmount = maxSendable
-                    shouldUseSendAll = true
-                }
+                )
             } else {
-                await MainActor.run {
-                    transactionFee = normalFee
-                    selectedUtxos = normalUtxos
-                    satsPerVbyte = fastFeeRate
-                    shouldUseSendAll = false
-                }
+                app.toast(
+                    type: .info,
+                    title: t("lightning__spending_confirm__fees_changed_title"),
+                    description: t(
+                        "lightning__spending_confirm__fees_changed_network",
+                        variables: ["amount": currency.primaryAmountText(sats: repriced.increase(over: fresh, speed: flow.speed))]
+                    )
+                )
             }
+            throw SpendingFeesIncreasedError()
+        } catch let unresolved as SparkFundingUnresolved {
+            // The funding may be on the network and is kept, so Payment Pending shows it, as for any on-chain send.
+            if let attemptId = await OnchainSendAttemptService.shared.unresolvedSparkFundingAttemptId() {
+                flow.bindApproval(to: attemptId)
+            }
+            Logger.warn("Spark funding \(unresolved.txid) is unresolved", context: "SpendingConfirm")
+            if let reason = unresolved.rejectionReason {
+                app.toast(type: .error, title: t("wallet__onchain_broadcast_rejected"),
+                          description: t("wallet__onchain_broadcast_rejected_note", variables: ["reason": reason]))
+            } else {
+                app.toast(type: .warning, title: t("wallet__onchain_broadcast_unconfirmed"),
+                          description: t("wallet__onchain_broadcast_unconfirmed_note"))
+            }
+            let route = await SendConfirmationView.onchainPendingRoute(txid: unresolved.txid, requestId: nil)
+            sheets.showSheet(.send, data: SendConfig(view: route))
+            throw unresolved
         } catch {
-            Logger.error("Failed to calculate actual fee: \(error)", context: "SpendingConfirm")
-            await MainActor.run {
-                transactionFee = 0
-                selectedUtxos = nil
-                satsPerVbyte = nil
-                maxSendableAmount = nil
-                shouldUseSendAll = false
+            if let attemptId = await OnchainSendAttemptService.shared.unresolvedSparkFundingAttemptId() {
+                flow.bindApproval(to: attemptId, after: error)
             }
+            Logger.error("Failed to transfer to spending: \(error)", context: "SpendingConfirm")
+            app.toast(
+                type: .error,
+                title: t("wallet__send_error_tx_failed"),
+                description: AppError(error: error).message
+            )
             throw error
         }
     }
+}
+
+extension SpendingConfirm {
+    /// A Spark funding that resolved on its own while this screen stayed open, after an unknown outcome the user left
+    /// pending, would let the swipe send the transfer again; the swipe's own funding resolves while it is paying.
+    static func followsRecovered(_ resolution: OnchainSendLocalResolution, isPaying: Bool) -> Bool {
+        resolution.isSparkFunding && !isPaying
+    }
+}
+
+/// The swipe reset after the fees went up while the screen was open; the toast says by how much.
+struct SpendingFeesIncreasedError: Error {}
+
+/// Network fee, service fee, what reaches spending and what leaves savings, in the confirm screen's grid; a tap switches
+/// every amount on the screen between bitcoin and the local currency.
+struct SpendingConfirmFees: View {
+    let quote: SparkTransferQuote?
+    let speed: SparkTransferSpeed
+    var isLoading = false
+    /// The Spark deposit address a hardware wallet asks to confirm on the device.
+    var address: String?
+    /// 24 as the Review frame draws it; the hardware wallet's Review & Sign frame draws 10.
+    var rowSpacing: CGFloat = 24
+
+    @EnvironmentObject var currency: CurrencyViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: rowSpacing) {
+            HStack {
+                FeeDisplayRow(
+                    label: t("lightning__spending_confirm__network_fee"),
+                    amount: quote?.networkFeeSats ?? 0,
+                    isLoading: isLoading
+                )
+                .frame(maxWidth: .infinity)
+                FeeDisplayRow(
+                    label: t("lightning__spending_confirm__lsp_fee"),
+                    amount: quote?.claimFeeSats(for: speed) ?? 0,
+                    isLoading: isLoading
+                )
+                .frame(maxWidth: .infinity)
+            }
+
+            HStack {
+                FeeDisplayRow(
+                    label: t("lightning__spending_confirm__amount"),
+                    amount: quote?.toSpendingSats(for: speed) ?? 0,
+                    isLoading: isLoading
+                )
+                .frame(maxWidth: .infinity)
+                FeeDisplayRow(
+                    label: t("lightning__spending_confirm__total"),
+                    amount: quote?.totalSats ?? 0,
+                    isLoading: isLoading
+                )
+                .frame(maxWidth: .infinity)
+            }
+
+            if let address {
+                VStack(alignment: .leading, spacing: 8) {
+                    CaptionMText(t("lightning__transfer_hw__address"))
+                    BodySSBText(address)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.bottom, 8)
+                    Divider()
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("SpendingConfirmAddress")
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard Self.togglesDisplay(from: currency.primaryDisplay, hasRate: currency.hasUsableRate) else { return }
+            withAnimation { currency.togglePrimaryDisplay() }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("SpendingConfirmFees")
+    }
+
+    /// Without a positive rate for the local currency every amount would read zero in it, so the tap stays in bitcoin.
+    nonisolated static func togglesDisplay(from display: PrimaryDisplay, hasRate: Bool) -> Bool {
+        display == .fiat || hasRate
+    }
+}
+
+/// Fast or Normal, each with its claim fee: Fast's is its ceiling ("max"), Normal's the current rate ("est").
+struct SpendingSpeedPicker: View {
+    let quote: SparkTransferQuote?
+    @Binding var speed: SparkTransferSpeed
+    /// Shimmers the fees while the quote is loading; stops once it fails, so the rows don't look stuck.
+    var isLoading = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SpendingSpeedRow(
+                title: t("fee__fast__title"),
+                subtitle: t("lightning__spending_confirm__instant_text"),
+                iconName: TransactionSpeed.fast.iconName,
+                amount: quote?.claimFees.instantMaxSats,
+                amountCaption: t("lightning__spending_confirm__fee_max"),
+                isLoading: isLoading,
+                isSelected: speed == .instant
+            ) {
+                speed = .instant
+            }
+            .accessibilityIdentifier("SpendingConfirmInstant")
+
+            Divider()
+
+            SpendingSpeedRow(
+                title: t("fee__normal__title"),
+                subtitle: t("lightning__spending_confirm__later_text"),
+                iconName: "clock",
+                amount: quote?.claimFees.laterSats,
+                amountCaption: t("lightning__spending_confirm__fee_est"),
+                isLoading: isLoading,
+                isSelected: speed == .later
+            ) {
+                speed = .later
+            }
+            .accessibilityIdentifier("SpendingConfirmLater")
+        }
+    }
+}
+
+private struct SpendingSpeedRow: View {
+    let title: String
+    let subtitle: String
+    let iconName: String
+    let amount: UInt64?
+    let amountCaption: String
+    let isLoading: Bool
+    let isSelected: Bool
+    let onPress: () -> Void
+
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: onPress) {
+            HStack(spacing: 12) {
+                HStack(spacing: 16) {
+                    Image(iconName)
+                        .resizable()
+                        .foregroundColor(isEnabled ? .purpleAccent : .gray)
+                        .frame(width: 32, height: 32)
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        BodyMSBText(title)
+                        BodySSBText(subtitle, textColor: .textSecondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                if isLoading || amount != nil {
+                    VStack(alignment: .trailing, spacing: 0) {
+                        MoneyText(sats: Int(amount ?? 0), size: .bodyMSB, symbol: true, fillsWidth: false, shimmer: isLoading)
+                        BodySSBText(amountCaption, textColor: .textSecondary)
+                    }
+                    .fixedSize()
+                }
+
+                Image("check-mark")
+                    .resizable()
+                    .foregroundColor(.purpleAccent)
+                    .frame(width: 22, height: 22)
+                    .opacity(isSelected ? 1 : 0)
+            }
+            .padding(.vertical, 16)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PlainButtonStyle())
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+private extension SparkTransferQuote {
+    static let preview = SparkTransferQuote(
+        address: "bcrt1qpreview",
+        satsPerVbyte: 6,
+        networkFeeSats: 577,
+        depositSats: 100_000,
+        claimFees: SparkClaimFees(instantMaxSats: 1093, laterSats: 198)
+    )
+}
+
+#Preview("Instant") {
+    spendingConfirmPreview(SparkTransferFlow(amountSats: 100_000, speed: .instant, quote: .preview))
+}
+
+#Preview("Later") {
+    spendingConfirmPreview(SparkTransferFlow(amountSats: 100_000, speed: .later, quote: .preview))
+}
+
+#Preview("Loading") {
+    spendingConfirmPreview(SparkTransferFlow(amountSats: 100_000))
+}
+
+@MainActor
+private func spendingConfirmPreview(_ flow: SparkTransferFlow) -> some View {
+    NavigationStack {
+        SpendingConfirm()
+            .environmentObject(AppViewModel())
+            .environmentObject(CurrencyViewModel())
+            .environmentObject(FeeEstimatesManager())
+            .environmentObject(NavigationViewModel())
+            .environmentObject(SettingsViewModel.shared)
+            .environmentObject(SheetViewModel())
+            .environmentObject(TransferViewModel())
+            .environmentObject(WalletViewModel())
+            .environment(flow)
+    }
+    .preferredColorScheme(.dark)
 }

@@ -15,6 +15,8 @@ struct LnurlPayConfirm: View {
     let requestPinCheck: () async -> Bool
     let prepareIncomingPaymentRequest: () async throws -> Void
     let routingCacheResetAttempted: Bool
+    /// Tells the sheet when a running swipe holds this screen, so its drag waits too.
+    var onLockChange: (Bool) -> Void = { _ in }
 
     @State private var showWarningAlert = false
     @State private var alertContinuation: CheckedContinuation<Bool, Error>?
@@ -22,13 +24,14 @@ struct LnurlPayConfirm: View {
     @State private var biometricErrorMessage = ""
     @State private var comment = ""
     @State private var hasStartedAutomaticPayment = false
+    @State private var swipeLock = ConfirmSwipeLock()
     @FocusState private var isCommentFocused: Bool
 
     static func sendLightningPayment<Result>(
         request: PaykitPaymentRequest?,
-        authorize: (PaykitPaymentRequest) async throws -> Void,
-        onAuthorizationFailure: (Error) async -> Void,
-        send: () async throws -> Result
+        authorize: @escaping (PaykitPaymentRequest) async throws -> Void,
+        onAuthorizationFailure: @escaping (Error) async -> Void,
+        send: (_ recheckBeforeSubmission: @escaping () async throws -> Void) async throws -> Result
     ) async throws -> Result {
         if let request {
             do {
@@ -38,7 +41,27 @@ struct LnurlPayConfirm: View {
                 throw error
             }
         }
-        return try await send()
+        // The send runs it again after its last await before submission, so a contact blocked meanwhile isn't paid.
+        do {
+            return try await send {
+                guard let request else { return }
+                do {
+                    try await authorize(request)
+                } catch {
+                    throw SubmissionRecheckRefusal(error: error)
+                }
+            }
+        } catch let refusal as SubmissionRecheckRefusal {
+            // Ended as a refusal only when the refusal comes back: a retry of a send still in doubt comes back pending,
+            // and keeps its proof.
+            await onAuthorizationFailure(refusal.error)
+            throw refusal.error
+        }
+    }
+
+    private var shouldAutomaticallyPay: Bool {
+        app.contactPaymentContext?.isInitialSubscriptionPayment == true &&
+            app.contactPaymentContext?.incomingPaymentRequest?.pricing.conversion == nil
     }
 
     var body: some View {
@@ -46,7 +69,7 @@ struct LnurlPayConfirm: View {
             if let lnurlPayData = app.lnurlPayData {
                 confirmationContent(lnurlPayData: lnurlPayData)
             }
-            if app.contactPaymentContext?.isInitialSubscriptionPayment == true {
+            if shouldAutomaticallyPay {
                 InitialSubscriptionPaymentProgress()
             }
         }
@@ -77,13 +100,14 @@ struct LnurlPayConfirm: View {
             // PIN navigation can cancel the view task while authorization is awaiting its result.
             Task { @MainActor in await startAutomaticPaymentIfNeeded() }
         }
+        .confirmSwipeLock(swipeLock, isSubmittingPayment: isSubmittingPayment, onLockChange: onLockChange)
     }
 
     private func confirmationContent(lnurlPayData: LnurlPayData) -> some View {
         VStack {
             SheetHeader(
                 title: reviewTitle,
-                showBackButton: true,
+                showBackButton: !swipeLock.isLocked,
                 action: AnyView(SendContactHeaderAvatar())
             )
 
@@ -141,6 +165,8 @@ struct LnurlPayConfirm: View {
                             .focused($isCommentFocused)
                             .dismissKeyboardOnReturn(text: $comment, isFocused: $isCommentFocused)
                             .lineLimit(3 ... 3)
+                            // The comment stays as swiped while the swipe runs
+                            .disabled(swipeLock.isLocked)
                             .onChange(of: comment) { _, newValue in
                                 let maxLength = Int(commentAllowed)
                                 if newValue.count > maxLength {
@@ -161,8 +187,12 @@ struct LnurlPayConfirm: View {
                     ? t("subscriptions__swipe_to_subscribe_and_pay")
                     : t("wallet__send_swipe"),
                 accentColor: .greenAccent,
-                isLoading: hasStartedAutomaticPayment
+                isLoading: hasStartedAutomaticPayment || isSubmittingPayment,
+                isSubmitted: hasStartedAutomaticPayment,
+                resetCount: swipeLock.idleReturns
             ) {
+                swipeLock.begin()
+                defer { swipeLock.end() }
                 try await submitPayment()
             }
         }
@@ -178,11 +208,13 @@ struct LnurlPayConfirm: View {
     @MainActor
     private func startAutomaticPaymentIfNeeded() async {
         guard let lnurlPayData = app.lnurlPayData,
-              app.contactPaymentContext?.isInitialSubscriptionPayment == true,
+              shouldAutomaticallyPay,
               !hasStartedAutomaticPayment
         else { return }
         hasStartedAutomaticPayment = true
         do {
+            swipeLock.begin()
+            defer { swipeLock.end() }
             try await submitPayment()
         } catch is CancellationError {
             navigationPath.append(.failure(SendFailureContext(
@@ -203,7 +235,21 @@ struct LnurlPayConfirm: View {
         }
     }
 
+    @MainActor
+    static func withSubmissionLock(isSubmitting: Binding<Bool>, operation: () async throws -> Void) async throws {
+        guard !isSubmitting.wrappedValue else { return }
+        isSubmitting.wrappedValue = true
+        defer { isSubmitting.wrappedValue = false }
+        try await operation()
+    }
+
     private func submitPayment() async throws {
+        try await Self.withSubmissionLock(isSubmitting: $isSubmittingPayment) {
+            try await authorizeAndPerformPayment()
+        }
+    }
+
+    private func authorizeAndPerformPayment() async throws {
         // Check if we need to show warning for amounts over $100 USD
         if settings.warnWhenSendingOver100 {
             let sats: UInt64 = if let invoice = app.scannedLightningInvoice {
@@ -213,17 +259,15 @@ struct LnurlPayConfirm: View {
             }
 
             // Convert to USD to check if over $100
-            if let usdAmount = currency.convert(sats: sats, to: "USD") {
-                if usdAmount.value > 100.0 {
-                    showWarningAlert = true
-                    // Wait for the alert to be dismissed
-                    let shouldProceed = try await waitForAlertDismissal()
-                    if !shouldProceed {
-                        // User cancelled, throw error to reset SwipeButton
-                        throw CancellationError()
-                    }
-                    // User confirmed, continue with authentication if needed
+            if let usdAmount = currency.convert(sats: sats, to: "USD"), usdAmount.value > 100.0 {
+                showWarningAlert = true
+                // Wait for the alert to be dismissed
+                let shouldProceed = try await waitForAlertDismissal()
+                if !shouldProceed {
+                    // User cancelled, throw error to reset SwipeButton
+                    throw CancellationError()
                 }
+                // User confirmed, continue with authentication if needed
             }
         }
 
@@ -259,13 +303,15 @@ struct LnurlPayConfirm: View {
     }
 
     private func performPayment() async throws {
-        isSubmittingPayment = true
-        defer { isSubmittingPayment = false }
         guard let lnurlPayData = app.lnurlPayData else {
             throw NSError(domain: "LNURL", code: -1, userInfo: [NSLocalizedDescriptionKey: "Missing LNURL pay data"])
         }
 
-        let amountMsats = lnurlPayData.callbackAmountMsats(userSats: wallet.sendAmountSats)
+        let reviewedAmount = wallet.sendAmountSats ?? lnurlPayData.minSendableSat
+        guard lnurlPayData.accepts(amountSats: reviewedAmount) else {
+            throw PaykitPaymentRequestError.amountMismatch
+        }
+        let amountMsats = lnurlPayData.callbackAmountMsats(userSats: reviewedAmount)
         let contactPaymentContext = app.contactPaymentContext
         let incomingPaymentRequest = contactPaymentContext?.incomingPaymentRequest
         let paymentActivity = PaykitPaymentActivity.shared.begin()
@@ -287,7 +333,8 @@ struct LnurlPayConfirm: View {
                     request: incomingPaymentRequest,
                     paymentAppId: privateContext.paymentAppId(for: endpointIdentifier),
                     paymentEndpointIdentifier: endpointIdentifier,
-                    kind: .lightning
+                    kind: .lightning,
+                    paymentTerms: app.paykitPaymentTerms
                 )
                 shouldCancelPaymentProof = true
             }
@@ -318,15 +365,19 @@ struct LnurlPayConfirm: View {
                 request: incomingPaymentRequest,
                 authorize: { try await paykitPaymentRequestManager.ensurePaymentAllowed($0) },
                 onAuthorizationFailure: { _ in
+                    // A refusal at the recheck before submission sent nothing, so it ends as a refusal up front does.
+                    lightningPaymentHash = nil
+                    privatePaymentListOutcome = .definitePreBroadcastFailure
                     await PaykitPaymentProofService.shared.failLightningPayment(paymentHash: paymentHash)
                 }
-            ) {
+            ) { recheckBeforeSubmission in
                 lightningPaymentHash = paymentHash
                 privatePaymentListOutcome = .uncertain
                 try await wallet.sendWithTimeout(
                     bolt11: bolt11,
                     sats: nil,
-                    paymentDeadline: incomingPaymentRequest?.paymentDeadline,
+                    paymentDeadline: incomingPaymentRequest?.submissionDeadline(quoteId: app.paykitPaymentTerms?.quoteId),
+                    recheckBeforeSubmission: recheckBeforeSubmission,
                     afterListening: { _ in lightningPaymentSubmitted = true },
                     onTimeout: { timedOutHash in
                         app.addPendingPaymentHash(timedOutHash, contactPaymentContext: contactPaymentContext)
@@ -397,8 +448,8 @@ struct LnurlPayConfirm: View {
         }
         guard app.ownsContactPaymentContext(context) else { throw PaykitPaymentRequestError.requestUnavailable }
         guard let amountSats = wallet.sendAmountSats,
-              request.acceptsPaymentAmount(amountSats),
-              request.acceptsLightningInvoiceAmount(milliSatoshis: amountMsats)
+              request.acceptsPaymentAmount(amountSats, method: .bitcoinLightningLnurl, paymentTerms: app.paykitPaymentTerms),
+              request.acceptsLightningInvoiceAmount(milliSatoshis: amountMsats, paymentTerms: app.paykitPaymentTerms)
         else {
             throw PaykitPaymentRequestError.amountMismatch
         }

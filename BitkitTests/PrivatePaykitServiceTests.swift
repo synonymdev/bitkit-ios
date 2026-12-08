@@ -1,5 +1,6 @@
 @testable import Bitkit
 import Paykit
+import SwiftUI
 import XCTest
 
 final class PrivatePaykitServiceTests: XCTestCase {
@@ -25,7 +26,9 @@ final class PrivatePaykitServiceTests: XCTestCase {
                 keys, linkedPeers: peers, pendingOutbound: outbound, retryMissingPeers: retryMissingPeers
             )
             var expected: Set = ["pending", "missing-pending", "new", "linking", "recovering"]
-            if retryMissingPeers { expected.insert("missing") }
+            if retryMissingPeers {
+                expected.insert("missing")
+            }
             XCTAssertEqual(pending, expected)
         }
     }
@@ -47,8 +50,12 @@ final class PrivatePaykitServiceTests: XCTestCase {
             now: { now },
             sleep: { delay in
                 sleepDelays.append(delay)
-                if sleepDelays.count == 1 { oldSleep.fulfill() }
-                if sleepDelays.count == 2 { newSleep.fulfill() }
+                if sleepDelays.count == 1 {
+                    oldSleep.fulfill()
+                }
+                if sleepDelays.count == 2 {
+                    newSleep.fulfill()
+                }
                 try await Task.sleep(for: .seconds(3600))
             },
             currentPublicKey: { _ in "identity" },
@@ -93,6 +100,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
     func testExplicitRetryRetiresMissingPeerDuringCooldown() async {
         PrivatePaykitService.setContactSharingCleanupPending(false)
         let key = "pubky" + String(repeating: "y", count: 52)
+        let otherKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         for hasPendingOutbound in [false, true] {
             var now = Date(timeIntervalSince1970: 100)
             var handshakes = 0
@@ -119,7 +127,8 @@ final class PrivatePaykitServiceTests: XCTestCase {
                             handshakes += 1
                             throw PaykitError.NotFound(code: "not_found", context: "No App Registry")
                         },
-                        pendingOutbound: { hasPendingOutbound ? [key] : [] }, linkedPeers: { [] },
+                        pendingOutbound: { hasPendingOutbound ? [key, otherKey] : [otherKey] },
+                        linkedPeers: { [self.drainPeer(key, state: .notLinked)] },
                         processPending: { _ in deliveries += 1 },
                         receive: { _ in XCTFail("No linked peer") }
                     )
@@ -141,6 +150,89 @@ final class PrivatePaykitServiceTests: XCTestCase {
         }
     }
 
+    func testMissingPeerRetiresAfterQueuedDeliveryDrains() async {
+        PrivatePaykitService.setContactSharingCleanupPending(false)
+        let key = "pubky" + String(repeating: "y", count: 52)
+        var now = Date(timeIntervalSince1970: 100)
+        var handshakes = 0
+        var deliveries = 0
+        var sleeps = 0
+        var hasPendingOutbound = true
+        var readFailed = false
+        var confirmedEmpty = false
+        var failIdentityInspection = false
+        var identityInspectionFailed = false
+        let settled = expectation(description: "Queued delivery drains and retry retires")
+        settled.assertForOverFulfill = false
+        let (resume, continuation) = AsyncStream<Void>.makeStream()
+        defer { continuation.finish() }
+        let service = PrivatePaykitService(messageRetryOperations: .init(
+            now: { now },
+            sleep: { delay in
+                sleeps += 1
+                now = now.addingTimeInterval(TimeInterval(delay) / 1_000_000_000)
+                if sleeps == 6 {
+                    settled.fulfill()
+                    for await _ in resume {}
+                }
+            },
+            currentPublicKey: { _ in
+                if failIdentityInspection {
+                    failIdentityInspection = false
+                    identityInspectionFailed = true
+                    throw PaykitError.Transport(code: "offline", context: "Unavailable homeserver")
+                }
+                return "identity"
+            },
+            drain: { _ in
+                .init(
+                    ensureLink: { _ in
+                        handshakes += 1
+                        failIdentityInspection = true
+                        throw PaykitError.NotFound(code: "not_found", context: "No App Registry")
+                    },
+                    pendingOutbound: {
+                        if deliveries == 2, !readFailed {
+                            readFailed = true
+                            throw PaykitError.Transport(code: "offline", context: "Unavailable homeserver")
+                        }
+                        if readFailed {
+                            confirmedEmpty = !hasPendingOutbound
+                        }
+                        return hasPendingOutbound ? [key] : []
+                    },
+                    linkedPeers: { [self.drainPeer(key, state: .notLinked)] },
+                    processPending: {
+                        XCTAssertEqual($0, key)
+                        deliveries += 1
+                        if deliveries == 1 {
+                            throw PaykitError.Transport(code: "offline", context: "Unavailable homeserver")
+                        }
+                        hasPendingOutbound = false
+                    },
+                    receive: { _ in XCTFail("No linked peer") }
+                )
+            },
+            didLink: { _, _ in XCTFail("Missing peer cannot link") }
+        ))
+        _ = await service.rememberSavedContacts([key], replacing: true)
+        await service.scheduleExplicitContactLink(publicKey: key, identity: "identity")
+        let task = await service.pendingMessageDrainRetryTask
+        let completion = Task { await task?.value; settled.fulfill() }
+        await fulfillment(of: [settled], timeout: 2)
+        let retry = await service.pendingMessageDrainRetries[key]
+        XCTAssertNil(retry)
+        XCTAssertEqual(handshakes, 1)
+        XCTAssertEqual(deliveries, 2)
+        XCTAssertTrue(readFailed)
+        XCTAssertTrue(confirmedEmpty)
+        XCTAssertTrue(identityInspectionFailed)
+        XCTAssertFalse(hasPendingOutbound)
+        await service.invalidateContactPreparation()
+        continuation.finish()
+        await completion.value
+    }
+
     func testExplicitRetrySurvivesTransportCooldown() async {
         PrivatePaykitService.setContactSharingCleanupPending(false)
         let key = "pubky" + String(repeating: "y", count: 52)
@@ -157,7 +249,9 @@ final class PrivatePaykitServiceTests: XCTestCase {
             now: { now },
             sleep: { delay in
                 sleeps += 1
-                if sleeps == 1 { await armCooldown?() }
+                if sleeps == 1 {
+                    await armCooldown?()
+                }
                 now = now.addingTimeInterval(TimeInterval(delay) / 1_000_000_000)
                 if handshakes >= 2 || sleeps == 12 {
                     settled.fulfill()
@@ -189,7 +283,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
                         throw PaykitError.Transport(code: "offline", context: "Unavailable homeserver")
                     },
                     buildEndpoints: { _ in XCTFail("Failed links must not reserve addresses"); return [] },
-                    syncPaymentLists: { _ in .init(queued: [], cleared: [], failedToQueue: [], failedToDeliver: []) },
+                    syncPaymentLists: { _ in .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: []) },
                     linkedPeers: { [] }
                 )
             )
@@ -221,11 +315,15 @@ final class PrivatePaykitServiceTests: XCTestCase {
                     .init(
                         ensureLink: { _ in XCTFail("Already linked") },
                         pendingOutbound: {
-                            if changedDuring == "outbound" { identity = "other" }
+                            if changedDuring == "outbound" {
+                                identity = "other"
+                            }
                             return []
                         },
                         linkedPeers: {
-                            if changedDuring == "peers" { identity = "other" }
+                            if changedDuring == "peers" {
+                                identity = "other"
+                            }
                             return [self.drainPeer(key)]
                         },
                         processPending: { _ in XCTFail("No outbound messages") },
@@ -240,12 +338,15 @@ final class PrivatePaykitServiceTests: XCTestCase {
             await task?.value
             XCTAssertEqual(receives, changedDuring == "none" ? 1 : 0)
             XCTAssertEqual(completions, changedDuring == "none" ? 1 : 0)
-            if changedDuring == "none" { XCTAssertLessThanOrEqual(identityReads, 7) }
+            if changedDuring == "none" {
+                XCTAssertLessThanOrEqual(identityReads, 7)
+            }
             await service.invalidateContactPreparation()
         }
     }
 
     func testExplicitRetryBacksOffIdentityInspectionFailuresAndRecoversAfterAdmittedWrite() async {
+        let inspectionError = PaykitError.Transport(code: "offline", context: "Registry unavailable")
         PrivatePaykitService.setContactSharingCleanupPending(false)
         let key = "pubky" + String(repeating: "y", count: 52)
         let startedAt = Date(timeIntervalSince1970: 100)
@@ -274,7 +375,9 @@ final class PrivatePaykitServiceTests: XCTestCase {
                 now = now.addingTimeInterval(TimeInterval(delay) / 1_000_000_000)
             },
             currentPublicKey: { _ in
-                if inspectionFails { throw PaykitError.Transport(code: "offline", context: "Registry unavailable") }
+                if inspectionFails {
+                    throw inspectionError
+                }
                 return "identity"
             },
             drain: { _ in
@@ -394,7 +497,9 @@ final class PrivatePaykitServiceTests: XCTestCase {
                         processPending: { _ in XCTFail("No outbound messages") },
                         receive: { _ in
                             priorities.append(priority)
-                            if receiveFails { throw PaykitError.Transport(code: "offline", context: "Intake unavailable") }
+                            if receiveFails {
+                                throw PaykitError.Transport(code: "offline", context: "Intake unavailable")
+                            }
                         }
                     )
                 },
@@ -417,6 +522,52 @@ final class PrivatePaykitServiceTests: XCTestCase {
             XCTAssertNil(remaining)
             await service.invalidateContactPreparation()
         }
+    }
+
+    func testRecoveredMissingPeerRetriesFailedIntake() async {
+        PrivatePaykitService.setContactSharingCleanupPending(false)
+        let key = "pubky" + String(repeating: "y", count: 52)
+        var now = Date(timeIntervalSince1970: 100)
+        var linked = false
+        var pending = true
+        var receives = 0
+        var completions = 0
+        let service = PrivatePaykitService(messageRetryOperations: .init(
+            now: { now },
+            sleep: { delay in
+                now = now.addingTimeInterval(TimeInterval(delay) / 1_000_000_000)
+                linked = true
+            },
+            currentPublicKey: { _ in "identity" },
+            drain: { _ in
+                .init(
+                    ensureLink: { _ in throw PaykitError.NotFound(code: "missing", context: "Peer unavailable") },
+                    pendingOutbound: { pending ? [key] : [] },
+                    linkedPeers: { [self.drainPeer(key, state: linked ? .linked : .notLinked)] },
+                    processPending: { _ in
+                        guard linked else { throw PaykitError.Transport(code: "offline", context: "Delivery unavailable") }
+                        pending = false
+                    },
+                    receive: { _ in
+                        receives += 1
+                        if receives == 1 {
+                            throw PaykitError.Transport(code: "offline", context: "Intake unavailable")
+                        }
+                    }
+                )
+            },
+            didLink: { _, _ in completions += 1 }
+        ))
+        _ = await service.rememberSavedContacts([key], replacing: true)
+        await service.scheduleExplicitContactLink(publicKey: key, identity: "identity")
+        let task = await service.pendingMessageDrainRetryTask
+        await task?.value
+        XCTAssertFalse(pending)
+        XCTAssertEqual(receives, 2)
+        XCTAssertEqual(completions, 1)
+        let remaining = await service.pendingMessageDrainRetries[key]
+        XCTAssertNil(remaining)
+        await service.invalidateContactPreparation()
     }
 
     func testExplicitLinkWindowUsesExistingBackoffAndDoesNotExtendOnDuplicate() async throws {
@@ -481,7 +632,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
         caller.cancel()
         await caller.value
         continuation.finish()
-        await preparation.value
+        _ = await preparation.value
         await fulfillment(of: [completed], timeout: 2)
         XCTAssertEqual(advances, 1)
         XCTAssertGreaterThan(receives, 0)
@@ -516,7 +667,9 @@ final class PrivatePaykitServiceTests: XCTestCase {
             let service = PrivatePaykitService(messageRetryOperations: .init(
                 now: { now }, currentPublicKey: { _ in identity },
                 drain: { priority in
-                    if sent { laterPriorities.append(priority) }
+                    if sent {
+                        laterPriorities.append(priority)
+                    }
                     return operations
                 }, didLink: { _, _ in ready.fulfill() }
             ))
@@ -587,6 +740,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
             var received: [String] = []
             var peerReads = 0
             var outboundReads = 0
+            var schedulingReads = 0
             let service = PrivatePaykitService(messageRetryOperations: .init(
                 now: { now }, currentPublicKey: { _ in "identity" },
                 drain: { priority in
@@ -600,6 +754,13 @@ final class PrivatePaykitServiceTests: XCTestCase {
                         linkedPeers: {
                             peerReads += 1
                             return keys.map { self.drainPeer($0, state: linked.contains($0) ? .linked : .linking) }
+                        },
+                        schedulingSnapshot: {
+                            schedulingReads += 1
+                            return Paykit.PrivateMessageSchedulingSnapshot(
+                                linkedPeers: keys.map { self.drainPeer($0, state: linked.contains($0) ? .linked : .linking) },
+                                pendingOutboundCounterparties: Array(pending)
+                            )
                         },
                         processPending: { key in
                             XCTAssertNotNil(pending.remove(key))
@@ -628,11 +789,59 @@ final class PrivatePaykitServiceTests: XCTestCase {
             await task?.value
             XCTAssertEqual(sent, keys)
             XCTAssertEqual(received, keys)
-            XCTAssertEqual(peerReads, 7)
-            XCTAssertEqual(outboundReads, explicit ? 6 : 7)
+            XCTAssertEqual(peerReads, explicit ? 4 : 3)
+            XCTAssertEqual(outboundReads, 3)
+            XCTAssertEqual(schedulingReads, explicit ? 3 : 4)
             let retries = await service.pendingMessageDrainRetryKeys
             XCTAssertTrue(retries.isEmpty)
         }
+    }
+
+    func testFailedSchedulingReadRetainsRetryIntent() async {
+        PrivatePaykitService.setContactSharingCleanupPending(false)
+        let key = "pubky" + String(repeating: "y", count: 52)
+        var now = Date(timeIntervalSince1970: 100)
+        var recovered = false
+        let (resume, continuation) = AsyncStream<Void>.makeStream()
+        defer { continuation.finish() }
+        let waiting = expectation(description: "Failed inspection remains scheduled")
+        var received = 0
+        let service = PrivatePaykitService(messageRetryOperations: .init(
+            now: { now },
+            sleep: { delay in
+                waiting.fulfill()
+                for await _ in resume {}
+                now = now.addingTimeInterval(TimeInterval(delay) / 1_000_000_000)
+            },
+            currentPublicKey: { _ in "identity" },
+            drain: { _ in
+                .init(
+                    ensureLink: { _ in XCTFail("Already linked") },
+                    pendingOutbound: { [] },
+                    linkedPeers: { [self.drainPeer(key)] },
+                    schedulingSnapshot: {
+                        guard recovered else { throw PrivatePaykitError.privateUnavailable }
+                        return .init(linkedPeers: [], pendingOutboundCounterparties: [])
+                    },
+                    processPending: { _ in XCTFail("No outbound messages") },
+                    receive: { _ in received += 1 }
+                )
+            }
+        ))
+        _ = await service.rememberSavedContacts([key], replacing: true)
+        await service.setTestRetry(.init(nextAttemptAt: now), for: key)
+        await service.schedulePrivatePaymentRecovery(for: key)
+        await fulfillment(of: [waiting], timeout: 2)
+        let retries = await service.pendingMessageDrainRetryKeys
+        XCTAssertEqual(retries, [key])
+        XCTAssertEqual(received, 1)
+        recovered = true
+        let task = await service.pendingMessageDrainRetryTask
+        continuation.finish()
+        await task?.value
+        let remaining = await service.pendingMessageDrainRetryKeys
+        XCTAssertTrue(remaining.isEmpty)
+        await service.invalidateContactPreparation()
     }
 
     func testDuePeerSnapshotIsDiscardedAfterPreparationPauseOrIdentityInvalidation() async {
@@ -840,7 +1049,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
                 }
                 syncedUpdates = updates
                 published.fulfill()
-                return .init(queued: [], cleared: [], failedToQueue: [], failedToDeliver: [])
+                return .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
             }
         ))
 
@@ -850,7 +1059,9 @@ final class PrivatePaykitServiceTests: XCTestCase {
         returnedBeforePublication.isInverted = true
         let waiter = Task {
             try await service.awaitContactPreparation()
-            if syncedUpdates.isEmpty { returnedBeforePublication.fulfill() }
+            if syncedUpdates.isEmpty {
+                returnedBeforePublication.fulfill()
+            }
         }
         await fulfillment(of: [returnedBeforePublication], timeout: 0.1)
         continuation.finish()
@@ -866,6 +1077,61 @@ final class PrivatePaykitServiceTests: XCTestCase {
         XCTAssertEqual(reservation.identifier, endpoint.methodId.rawValue)
         XCTAssertEqual(reservation.payload, endpoint.rawPayload)
         XCTAssertEqual(reservation.attribution["counterparty"], publicKey)
+    }
+
+    @MainActor
+    func testContactPreparationRevalidatesAfterPruningDuringSessionCheck() async throws {
+        PrivatePaykitService.setContactSharingCleanupPending(false)
+        PrivatePaykitService.clearDeletedContactCleanupPending()
+        let key = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        for change in ["current", "removed", "session", "generation", "cancelled"] {
+            let contacts = ContactsManager()
+            contacts.contacts = [.init(publicKey: key, profile: PubkyProfile.placeholder(publicKey: key))]
+            let snapshot = contacts.savedContactsSnapshot()
+            var linked: [String] = []
+            let service = PrivatePaykitService(publicationOperations: .init(
+                currentPublicKey: { "pubkylocal" },
+                ensureLink: { linked.append($0); return .linked },
+                buildEndpoints: { _ in [] },
+                syncPaymentLists: { _ in .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: []) }
+            ))
+            var sessionCurrent = true
+            var prune: Task<Void, Never>?
+            let preparation = Task {
+                await service.prepareSavedContacts(snapshot.publicKeys, wallet: WalletViewModel(), isSessionCurrent: {
+                    let current = sessionCurrent && snapshot.isCurrent()
+                    if prune == nil {
+                        let pruned = self.expectation(description: "Prune updates membership during session validation")
+                        prune = Task.detached {
+                            await service.pruneUnsavedContactState(savedPublicKeys: snapshot.publicKeys)
+                            if change == "generation" {
+                                await service.invalidateContactPreparation()
+                            }
+                            pruned.fulfill()
+                        }
+                        // Finish the actor update while preparation awaits this MainActor predicate.
+                        XCTAssertEqual(XCTWaiter.wait(for: [pruned], timeout: 5), .completed)
+                        if change == "removed" {
+                            contacts.contacts = []
+                        }
+                        if change == "session" {
+                            sessionCurrent = false
+                        }
+                        if change == "cancelled" {
+                            withUnsafeCurrentTask { $0?.cancel() }
+                        }
+                    }
+                    return current
+                })
+            }
+            let error = await preparation.value
+            await prune?.value
+            try await service.awaitContactPreparation()
+            XCTAssertNil(error, change)
+            XCTAssertNotNil(prune, change)
+            XCTAssertEqual(linked, change == "current" ? [key] : [], change)
+            await service.invalidateContactPreparation()
+        }
     }
 
     @MainActor
@@ -888,7 +1154,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
             buildEndpoints: { _ in XCTFail("Ended sessions must not build endpoints"); return [] },
             syncPaymentLists: { _ in
                 XCTFail("Ended sessions must not publish")
-                return .init(queued: [], cleared: [], failedToQueue: [], failedToDeliver: [])
+                return .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
             }
         ))
 
@@ -930,7 +1196,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
             buildEndpoints: { _ in [endpoint] },
             syncPaymentLists: { updates in
                 published += updates.map(\.counterparty)
-                return .init(queued: [], cleared: [], failedToQueue: [], failedToDeliver: [])
+                return .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
             }
         ))
 
@@ -1071,9 +1337,11 @@ final class PrivatePaykitServiceTests: XCTestCase {
             await fulfillment(of: [started], timeout: 2)
             await service.drainPendingPrivateMessages(reason: "test", advancing: ["peer"], operations: operations)
             XCTAssertEqual(advances, 1)
-            if cancel { first.cancel() }
+            if cancel {
+                first.cancel()
+            }
             continuation.finish()
-            await first.value
+            _ = await first.value
             await service.drainPendingPrivateMessages(reason: "test", advancing: ["peer"], operations: operations)
             XCTAssertEqual(advances, 2)
         }
@@ -1113,11 +1381,11 @@ final class PrivatePaykitServiceTests: XCTestCase {
         }
         await fulfillment(of: [newStarted], timeout: 2)
         oldContinuation.finish()
-        await old.value
+        _ = await old.value
         await service.drainPendingPrivateMessages(reason: "test", advancing: ["peer"], operations: operations)
         XCTAssertEqual(advances, 2)
         newContinuation.finish()
-        await current.value
+        _ = await current.value
     }
 
     func testPrivateMessageDrainAdvancesRecoveryDetectedDuringSendOnNextPass() async {
@@ -1199,7 +1467,9 @@ final class PrivatePaykitServiceTests: XCTestCase {
             var events: [String] = []
             let record: (String) async -> Void = { event in
                 events.append(event)
-                if event == stage { await service.invalidateContactPreparation() }
+                if event == stage {
+                    await service.invalidateContactPreparation()
+                }
             }
             await service.drainPendingPrivateMessages(reason: "test", advancing: ["first", "second"], operations: .init(
                 ensureLink: { _ in await record("link") },
@@ -1227,11 +1497,15 @@ final class PrivatePaykitServiceTests: XCTestCase {
             linkedPeers: { [self.drainPeer("first"), self.drainPeer("second")] },
             processPending: { key in
                 sent.append(key)
-                if key == "first" { throw PrivatePaykitError.privateUnavailable }
+                if key == "first" {
+                    throw PrivatePaykitError.privateUnavailable
+                }
             },
             receive: { key in
                 received.append(key)
-                if key == "first" { throw PrivatePaykitError.privateUnavailable }
+                if key == "first" {
+                    throw PrivatePaykitError.privateUnavailable
+                }
             }
         ))
         XCTAssertEqual(sent, ["first", "second"])
@@ -1249,7 +1523,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
                 receive: { _ in XCTFail("Cancelled retry must not receive") }
             ))
         }
-        await task.value
+        _ = await task.value
     }
 
     private func drainPeer(_ publicKey: String, state: LinkedPeerState = .linked) -> LinkedPeerRecord {
@@ -1333,6 +1607,608 @@ final class PrivatePaykitServiceTests: XCTestCase {
         XCTAssertFalse(PrivatePaykitService.paymentRequestNeedsPrivateLinkRecovery(linkState: .notLinked))
     }
 
+    func testSavedContactPaymentWaitsForAPrivateLinkThatIsNotReady() {
+        for linkState: LinkedPeerState? in [nil, .notLinked, .linking, .recoveryRequired] {
+            XCTAssertTrue(PrivatePaykitService.savedContactPaymentNeedsPrivateLinkRecovery(linkState: linkState))
+        }
+        XCTAssertTrue(PrivatePaykitService.savedContactPaymentNeedsPrivateLinkRecovery(resolutionState: .recoveryPending, linkState: .linked))
+        XCTAssertFalse(PrivatePaykitService.savedContactPaymentNeedsPrivateLinkRecovery(resolutionState: .noPrivateEndpoint, linkState: .linked))
+        XCTAssertFalse(PrivatePaykitService.savedContactPaymentNeedsPrivateLinkRecovery(linkState: .blocked))
+    }
+
+    @MainActor
+    func testSavedContactWithAPrivatePathIsNeverPaidPublicly() async throws {
+        let offline = PaykitError.Transport(code: "offline", context: "")
+        let failures: [(name: String, prepare: ContactPaymentPreparation, linkedPeers: [LinkedPeerRecord])] = [
+            ("link not established", { _, _ in Self.preparedContactPayment(linkState: nil) }, []),
+            ("link linking", { _, _ in Self.preparedContactPayment(linkState: .linking) }, []),
+            ("link recovery required", { _, _ in Self.preparedContactPayment(linkState: .recoveryRequired) }, []),
+            ("recovery pending", { _, _ in Self.preparedContactPayment(state: .recoveryPending, linkState: .linked) }, []),
+            ("error without a link", { _, _ in throw offline }, []),
+            ("error while linking", { _, _ in throw offline }, [drainPeer(Self.contactPaymentKey, state: .linking)]),
+            ("recovery required error", { _, _ in throw PaykitError.RecoveryRequired(code: "link_recovery_required", context: "") }, []),
+        ]
+
+        for failure in failures {
+            var paidPublicly = false
+            let service = contactPaymentService(.testing(
+                prepareContactPayment: failure.prepare,
+                linkedPeers: { failure.linkedPeers },
+                beginPublicPayment: { _ in
+                    paidPublicly = true
+                    return .noEndpoint
+                }
+            ))
+            await service.setTestContactState(
+                PrivatePaykitService.ContactState(consumedPrivatePaymentListVersion: 3),
+                publicKey: Self.contactPaymentKey
+            )
+            _ = await service.rememberSavedContacts([Self.contactPaymentKey], replacing: false)
+
+            let result = try await service.beginSavedContactPayment(to: Self.contactPaymentKey, wallet: WalletViewModel())
+
+            guard case .privateLinkPending = result else {
+                XCTFail("\(failure.name): expected the payment to wait for the private link, got \(result)")
+                continue
+            }
+            XCTAssertFalse(paidPublicly, failure.name)
+            let retryKeys = await service.testPendingMessageDrainRetryKeys()
+            XCTAssertEqual(retryKeys, [Self.contactPaymentKey], failure.name)
+            await service.clearTestPendingMessageDrainRetries()
+        }
+    }
+
+    @MainActor
+    func testSavedContactWithALinkRecordTakesThePrivatePath() async throws {
+        var paidPublicly = false
+        let service = contactPaymentService(.testing(
+            linkedPeers: { [self.drainPeer(Self.contactPaymentKey, state: .notLinked)] },
+            beginPublicPayment: { _ in
+                paidPublicly = true
+                return .noEndpoint
+            }
+        ))
+        await service.setTestContactState(PrivatePaykitService.ContactState(), publicKey: Self.contactPaymentKey)
+        _ = await service.rememberSavedContacts([Self.contactPaymentKey], replacing: false)
+
+        let result = try await service.beginSavedContactPayment(to: Self.contactPaymentKey, wallet: WalletViewModel())
+
+        guard case .privateLinkPending = result else { return XCTFail("Expected the payment to wait for the private link, got \(result)") }
+        XCTAssertFalse(paidPublicly)
+        await service.clearTestPendingMessageDrainRetries()
+    }
+
+    @MainActor
+    func testSavedContactWithoutAnyPrivatePathPaysPublicEndpoints() async throws {
+        var resolvedPrivately = false
+        var publicPayments: [String] = []
+        let service = contactPaymentService(.testing(
+            prepareContactPayment: { _, _ in
+                resolvedPrivately = true
+                return Self.preparedContactPayment(linkState: nil)
+            },
+            linkedPeers: { [self.drainPeer(Self.otherContactPaymentKey)] },
+            noiseKeyAuthorization: { _ in throw PaykitError.NotFound(code: "not_found", context: "") },
+            beginPublicPayment: { publicKey in
+                publicPayments.append(publicKey)
+                return .notOpened
+            }
+        ))
+        await service.setTestContactState(PrivatePaykitService.ContactState(), publicKey: Self.contactPaymentKey)
+        _ = await service.rememberSavedContacts([Self.contactPaymentKey], replacing: false)
+
+        let result = try await service.beginSavedContactPayment(to: Self.contactPaymentKey, wallet: WalletViewModel())
+
+        guard case .notOpened = result else { return XCTFail("Expected the public payment result, got \(result)") }
+        XCTAssertEqual(publicPayments, [Self.contactPaymentKey])
+        XCTAssertFalse(resolvedPrivately)
+    }
+
+    @MainActor
+    func testFailedAuthorizationLookupFailsTheContactPaymentInsteadOfPayingPublicly() async throws {
+        var paidPublicly = false
+        let service = contactPaymentService(.testing(
+            noiseKeyAuthorization: { _ in throw PaykitError.Transport(code: "offline", context: "") },
+            beginPublicPayment: { _ in
+                paidPublicly = true
+                return .noEndpoint
+            }
+        ))
+        await service.setTestContactState(PrivatePaykitService.ContactState(), publicKey: Self.contactPaymentKey)
+        _ = await service.rememberSavedContacts([Self.contactPaymentKey], replacing: false)
+
+        do {
+            _ = try await service.beginSavedContactPayment(to: Self.contactPaymentKey, wallet: WalletViewModel())
+            XCTFail("A failed authorization lookup must fail the payment")
+        } catch PaykitError.Transport {}
+
+        XCTAssertFalse(paidPublicly)
+    }
+
+    @MainActor
+    func testSavedContactMissingFromTheKnownContactsTakesThePrivatePath() async throws {
+        var paidPublicly = false
+        var resolvedKeys: [String] = []
+        let service = contactPaymentService(.testing(
+            prepareContactPayment: { publicKey, _ in
+                resolvedKeys.append(publicKey)
+                return Self.preparedContactPayment(linkState: nil)
+            },
+            noiseKeyAuthorization: { _ in },
+            isSavedContact: { $0 == Self.contactPaymentKey },
+            beginPublicPayment: { _ in
+                paidPublicly = true
+                return .noEndpoint
+            }
+        ))
+        await service.setTestContactState(PrivatePaykitService.ContactState(), publicKey: Self.contactPaymentKey)
+        let wasKnown = await service.isKnownSavedContact(Self.contactPaymentKey)
+
+        let result = try await service.beginSavedContactPayment(to: Self.contactPaymentKey, wallet: WalletViewModel())
+
+        guard case .privateLinkPending = result else { return XCTFail("Expected the payment to wait for the private link, got \(result)") }
+        XCTAssertFalse(wasKnown)
+        XCTAssertFalse(paidPublicly)
+        XCTAssertEqual(resolvedKeys, [Self.contactPaymentKey])
+        let isKnown = await service.isKnownSavedContact(Self.contactPaymentKey)
+        XCTAssertTrue(isKnown)
+        await service.clearTestPendingMessageDrainRetries()
+    }
+
+    @MainActor
+    func testPayerThatCanOnlyPayPubliclyPaysAContactWithoutAPrivatePathPublicly() async throws {
+        var resolvedPrivately = false
+        var lookedUpAuthorization = false
+        var publicPayments: [String] = []
+        let service = contactPaymentService(.testing(
+            prepareContactPayment: { _, _ in
+                resolvedPrivately = true
+                return Self.preparedContactPayment(linkState: nil)
+            },
+            identityStatus: { IdentityStatus(publicKey: Self.ownContactPaymentKey, capability: .publicOnly) },
+            linkedPeers: { [self.drainPeer(Self.otherContactPaymentKey)] },
+            noiseKeyAuthorization: { _ in lookedUpAuthorization = true },
+            beginPublicPayment: { publicKey in
+                publicPayments.append(publicKey)
+                return .notOpened
+            }
+        ))
+        await service.setTestContactState(PrivatePaykitService.ContactState(), publicKey: Self.contactPaymentKey)
+        _ = await service.rememberSavedContacts([Self.contactPaymentKey], replacing: false)
+
+        let result = try await service.beginSavedContactPayment(to: Self.contactPaymentKey, wallet: WalletViewModel())
+
+        guard case .notOpened = result else { return XCTFail("Expected the public payment result, got \(result)") }
+        XCTAssertEqual(publicPayments, [Self.contactPaymentKey])
+        XCTAssertFalse(resolvedPrivately)
+        XCTAssertFalse(lookedUpAuthorization, "A payer that can only pay publicly needs no authorization lookup")
+        let retryKeys = await service.testPendingMessageDrainRetryKeys()
+        XCTAssertTrue(retryKeys.isEmpty, "A payer without private payments schedules no link recovery")
+    }
+
+    @MainActor
+    func testPayerThatCanOnlyPayPubliclyNeverPaysAContactWithAPrivatePathPublicly() async throws {
+        let contacts: [(name: String, state: PrivatePaykitService.ContactState, linkedPeers: [LinkedPeerRecord])] = [
+            ("stored private state", PrivatePaykitService.ContactState(consumedPrivatePaymentListVersion: 3), []),
+            ("link record", PrivatePaykitService.ContactState(), [drainPeer(Self.contactPaymentKey, state: .notLinked)]),
+        ]
+
+        for contact in contacts {
+            var paidPublicly = false
+            var resolvedPrivately = false
+            let service = contactPaymentService(.testing(
+                prepareContactPayment: { _, _ in
+                    resolvedPrivately = true
+                    return Self.preparedContactPayment(linkState: nil)
+                },
+                identityStatus: { IdentityStatus(publicKey: Self.ownContactPaymentKey, capability: .publicOnly) },
+                linkedPeers: { contact.linkedPeers },
+                beginPublicPayment: { _ in
+                    paidPublicly = true
+                    return .notOpened
+                }
+            ))
+            await service.setTestContactState(contact.state, publicKey: Self.contactPaymentKey)
+            _ = await service.rememberSavedContacts([Self.contactPaymentKey], replacing: false)
+
+            do {
+                let result = try await service.beginSavedContactPayment(to: Self.contactPaymentKey, wallet: WalletViewModel())
+                XCTFail("\(contact.name): expected the payment to fail, got \(result)")
+            } catch PubkyServiceError.sessionNotActive {}
+
+            XCTAssertFalse(paidPublicly, contact.name)
+            XCTAssertFalse(resolvedPrivately, contact.name)
+        }
+    }
+
+    @MainActor
+    func testUnreadablePayerIdentityFailsTheContactPaymentInsteadOfPayingPublicly() async throws {
+        var paidPublicly = false
+        var lookedUpSavedContact = false
+        let service = contactPaymentService(.testing(
+            identityStatus: { throw PaykitError.Storage(code: "storage_unavailable", context: "") },
+            isSavedContact: { _ in
+                lookedUpSavedContact = true
+                return true
+            },
+            beginPublicPayment: { _ in
+                paidPublicly = true
+                return .noEndpoint
+            }
+        ))
+
+        do {
+            let result = try await service.beginSavedContactPayment(to: Self.contactPaymentKey, wallet: WalletViewModel())
+            XCTFail("An unreadable identity must fail the payment, got \(result)")
+        } catch PaykitError.Storage {}
+
+        XCTAssertFalse(paidPublicly)
+        XCTAssertFalse(lookedUpSavedContact)
+    }
+
+    @MainActor
+    func testLoadedContactWithoutAPayerIdentityFailsInsteadOfPayingPublicly() async throws {
+        let statuses: [(name: String, status: IdentityStatus?)] = [
+            ("missing", nil),
+            ("missing identity key", IdentityStatus(publicKey: nil, capability: .privateLinkCapable)),
+        ]
+
+        for entry in statuses {
+            var paidPublicly = false
+            var lookedUpSavedContact = false
+            var resolvedPrivately = false
+            let service = contactPaymentService(.testing(
+                prepareContactPayment: { _, _ in
+                    resolvedPrivately = true
+                    return Self.preparedContactPayment(linkState: nil)
+                },
+                identityStatus: { entry.status },
+                isSavedContact: { _ in
+                    lookedUpSavedContact = true
+                    return true
+                },
+                beginPublicPayment: { _ in
+                    paidPublicly = true
+                    return .noEndpoint
+                }
+            ))
+            await service.setTestContactState(
+                PrivatePaykitService.ContactState(consumedPrivatePaymentListVersion: 3),
+                publicKey: Self.contactPaymentKey
+            )
+            _ = await service.rememberSavedContacts([Self.contactPaymentKey], replacing: false)
+
+            do {
+                let result = try await service.beginSavedContactPayment(to: Self.contactPaymentKey, wallet: WalletViewModel())
+                XCTFail("\(entry.name): expected the payment to fail, got \(result)")
+            } catch PubkyServiceError.sessionNotActive {}
+
+            XCTAssertFalse(paidPublicly, entry.name)
+            XCTAssertFalse(lookedUpSavedContact, entry.name)
+            XCTAssertFalse(resolvedPrivately, entry.name)
+        }
+    }
+
+    @MainActor
+    func testSavedContactWaitsForTheLinkWhenPrivateDetailsExistButNoneIsPayableYet() async throws {
+        let cases: [(linkState: LinkedPeerState?, waits: Bool)] = [
+            (nil, true), (.notLinked, true), (.linking, true), (.recoveryRequired, true), (.linked, false),
+        ]
+
+        for testCase in cases {
+            var paidPublicly = false
+            let service = contactPaymentService(.testing(
+                prepareContactPayment: { _, _ in Self.preparedUnpayablePrivateDetails(linkState: testCase.linkState) },
+                beginPublicPayment: { _ in
+                    paidPublicly = true
+                    return .noEndpoint
+                }
+            ))
+            await service.setTestContactState(
+                PrivatePaykitService.ContactState(consumedPrivatePaymentListVersion: 3),
+                publicKey: Self.contactPaymentKey
+            )
+            _ = await service.rememberSavedContacts([Self.contactPaymentKey], replacing: false)
+
+            let result = try await service.beginSavedContactPayment(to: Self.contactPaymentKey, wallet: WalletViewModel())
+
+            let name = String(describing: testCase.linkState)
+            XCTAssertFalse(paidPublicly, name)
+            let retryKeys = await service.testPendingMessageDrainRetryKeys()
+            if testCase.waits {
+                guard case .privateLinkPending = result else {
+                    XCTFail("\(name): expected the payment to wait for the private link, got \(result)")
+                    continue
+                }
+                XCTAssertEqual(retryKeys, [Self.contactPaymentKey], name)
+            } else {
+                guard case .notOpened = result else {
+                    XCTFail("\(name): expected no payable private endpoint, got \(result)")
+                    continue
+                }
+                XCTAssertTrue(retryKeys.isEmpty, name)
+            }
+            await service.clearTestPendingMessageDrainRetries()
+        }
+    }
+
+    @MainActor
+    func testPayerWithoutAnIdentityPaysAnUnsavedKeyPublicly() async throws {
+        let statuses: [(name: String, status: IdentityStatus?)] = [
+            ("no status", nil),
+            ("no identity key", IdentityStatus(publicKey: nil, capability: .signedOut)),
+        ]
+
+        for entry in statuses {
+            var lookedUpSavedContact = false
+            var publicPayments: [String] = []
+            let service = contactPaymentService(.testing(
+                identityStatus: { entry.status },
+                isSavedContact: { _ in
+                    lookedUpSavedContact = true
+                    throw PaykitError.Identity(code: "identity_not_bound", context: "")
+                },
+                beginPublicPayment: { publicKey in
+                    publicPayments.append(publicKey)
+                    return .notOpened
+                }
+            ))
+
+            let result = try await service.beginSavedContactPayment(to: Self.contactPaymentKey, wallet: WalletViewModel())
+
+            guard case .notOpened = result else {
+                XCTFail("\(entry.name): expected the public payment result, got \(result)")
+                continue
+            }
+            XCTAssertEqual(publicPayments, [Self.contactPaymentKey], entry.name)
+            XCTAssertFalse(lookedUpSavedContact, "\(entry.name): a payer without an identity has no saved contacts to look up")
+        }
+    }
+
+    @MainActor
+    func testSignedOutPayerWithCachedPrivateEndpointsStaysOnThePrivatePath() async throws {
+        for capability: PubkyIdentityCapability in [.signedOut, .unknown] {
+            var paidPublicly = false
+            var resolvedPrivately = false
+            let service = contactPaymentService(.testing(
+                prepareContactPayment: { _, _ in
+                    resolvedPrivately = true
+                    return Self.preparedContactPayment(linkState: .linked)
+                },
+                identityStatus: { IdentityStatus(publicKey: Self.ownContactPaymentKey, capability: capability) },
+                beginPublicPayment: { _ in
+                    paidPublicly = true
+                    return .notOpened
+                }
+            ))
+            await service.setTestContactState(
+                PrivatePaykitService.ContactState(cachedResolvedEndpoints: [.init(methodId: "lightning", endpointData: "{}")]),
+                publicKey: Self.contactPaymentKey
+            )
+            _ = await service.rememberSavedContacts([Self.contactPaymentKey], replacing: false)
+
+            let result = try await service.beginSavedContactPayment(to: Self.contactPaymentKey, wallet: WalletViewModel())
+
+            guard case .noEndpoint = result else {
+                XCTFail("\(capability): expected the private resolution result, got \(result)")
+                continue
+            }
+            XCTAssertTrue(resolvedPrivately, "\(capability)")
+            XCTAssertFalse(paidPublicly, "\(capability)")
+        }
+    }
+
+    @MainActor
+    func testAnyStoredPrivatePaymentStateKeepsTheContactOnThePrivatePath() async throws {
+        let states: [(name: String, state: PrivatePaykitService.ContactState)] = [
+            ("published private list", PrivatePaykitService.ContactState(hasPublishedPrivatePaymentList: true)),
+            ("local invoice", PrivatePaykitService.ContactState(localInvoice: .init(bolt11: "lnbcrt1", paymentHash: "hash", expiresAt: 1))),
+            ("received invoice", PrivatePaykitService.ContactState(receivedInvoicePaymentHashes: ["hash"])),
+            ("cached endpoints", PrivatePaykitService.ContactState(cachedResolvedEndpoints: [.init(methodId: "lightning", endpointData: "{}")])),
+        ]
+
+        for entry in states {
+            var paidPublicly = false
+            let service = contactPaymentService(.testing(beginPublicPayment: { _ in
+                paidPublicly = true
+                return .noEndpoint
+            }))
+            await service.setTestContactState(entry.state, publicKey: Self.contactPaymentKey)
+            _ = await service.rememberSavedContacts([Self.contactPaymentKey], replacing: false)
+
+            let result = try await service.beginSavedContactPayment(to: Self.contactPaymentKey, wallet: WalletViewModel())
+
+            guard case .privateLinkPending = result else {
+                XCTFail("\(entry.name): expected the payment to wait for the private link, got \(result)")
+                continue
+            }
+            XCTAssertFalse(paidPublicly, entry.name)
+            await service.clearTestPendingMessageDrainRetries()
+        }
+    }
+
+    @MainActor
+    func testUnsavedKeyIsPaidPubliclyEvenWithAPrivatePath() async throws {
+        var publicPayments: [String] = []
+        var resolvedPrivately = false
+        let service = contactPaymentService(.testing(
+            prepareContactPayment: { _, _ in
+                resolvedPrivately = true
+                return Self.preparedContactPayment(linkState: nil)
+            },
+            linkedPeers: { [self.drainPeer(Self.contactPaymentKey, state: .linking)] },
+            noiseKeyAuthorization: { _ in },
+            isSavedContact: { _ in false },
+            beginPublicPayment: { publicKey in
+                publicPayments.append(publicKey)
+                return .notOpened
+            }
+        ))
+
+        let result = try await service.beginSavedContactPayment(to: Self.contactPaymentKey, wallet: WalletViewModel())
+
+        guard case .notOpened = result else { return XCTFail("Expected the public payment result, got \(result)") }
+        XCTAssertEqual(publicPayments, [Self.contactPaymentKey])
+        XCTAssertFalse(resolvedPrivately)
+        let isKnown = await service.isKnownSavedContact(Self.contactPaymentKey)
+        XCTAssertFalse(isKnown, "A key that is not saved is never registered as a saved contact")
+    }
+
+    @MainActor
+    func testFailedSavedContactLookupFailsThePaymentInsteadOfPayingPublicly() async throws {
+        var paidPublicly = false
+        let service = contactPaymentService(.testing(
+            isSavedContact: { _ in throw PaykitError.Storage(code: "storage_unavailable", context: "") },
+            beginPublicPayment: { _ in
+                paidPublicly = true
+                return .noEndpoint
+            }
+        ))
+
+        do {
+            let result = try await service.beginSavedContactPayment(to: Self.contactPaymentKey, wallet: WalletViewModel())
+            XCTFail("A failed saved contact lookup must fail the payment, got \(result)")
+        } catch PaykitError.Storage {}
+
+        XCTAssertFalse(paidPublicly)
+    }
+
+    @MainActor
+    func testAddContactKeepsASavedContactOnThePrivatePath() async throws {
+        let privateContext = PrivatePaykitPaymentContext(paymentAppsByEndpoint: ["lightning": "bitkit"], paymentListVersion: 4)
+        var publicPayments: [String] = []
+        let service = contactPaymentService(.testing(
+            noiseKeyAuthorization: { _ in },
+            isSavedContact: { $0 == Self.contactPaymentKey },
+            beginPublicPayment: { publicKey in
+                publicPayments.append(publicKey)
+                return .opened(paymentRequest: "lightning:lnbcrt1", privatePaymentContext: privateContext)
+            }
+        ))
+        await service.setTestContactState(PrivatePaykitService.ContactState(), publicKey: Self.contactPaymentKey)
+
+        let saved = try await AddContactView.preparePayment(to: Self.contactPaymentKey, wallet: WalletViewModel(), service: service)
+        let unsaved = try await AddContactView.preparePayment(to: Self.otherContactPaymentKey, wallet: WalletViewModel(), service: service)
+
+        XCTAssertEqual(saved, .failure(messageKey: "contacts__pay_private_link_pending"))
+        XCTAssertEqual(publicPayments, [Self.otherContactPaymentKey], "Only the unsaved key is paid through public payment details")
+        guard case let .open(paymentRequest, context) = unsaved else { return XCTFail("Expected the payment to open, got \(unsaved)") }
+        XCTAssertEqual(paymentRequest, "lightning:lnbcrt1")
+        XCTAssertEqual(context.publicKey, Self.otherContactPaymentKey)
+        XCTAssertEqual(context.privatePaymentContext, privateContext, "The payment context reaches the send flow")
+        await service.clearTestPendingMessageDrainRetries()
+    }
+
+    @MainActor
+    func testAddContactPaysOnceWhileAPaymentIsResolving() async {
+        var isPaying = false
+        let binding = Binding(get: { isPaying }, set: { isPaying = $0 })
+        let (release, continuation) = AsyncStream<Void>.makeStream()
+        var payments = 0
+
+        let first = Task { @MainActor in
+            await AddContactView.payOnce(isPaying: binding) {
+                payments += 1
+                for await _ in release {
+                    break
+                }
+            }
+        }
+        while !isPaying {
+            await Task.yield()
+        }
+        await AddContactView.payOnce(isPaying: binding) { payments += 1 }
+        let paymentsWhileResolving = payments
+        continuation.yield()
+        continuation.finish()
+        await first.value
+
+        XCTAssertEqual(paymentsWhileResolving, 1, "A second tap while the first payment resolves does nothing")
+        XCTAssertEqual(payments, 1)
+        XCTAssertFalse(isPaying)
+    }
+
+    @MainActor
+    func testLinkedContactWithoutAPrivatePaymentListReportsNoEndpoint() async throws {
+        var paidPublicly = false
+        let service = contactPaymentService(.testing(
+            prepareContactPayment: { _, _ in Self.preparedContactPayment(linkState: .linked) },
+            linkedPeers: { [self.drainPeer(Self.contactPaymentKey)] },
+            beginPublicPayment: { _ in
+                paidPublicly = true
+                return .notOpened
+            }
+        ))
+        await service.setTestContactState(PrivatePaykitService.ContactState(), publicKey: Self.contactPaymentKey)
+        _ = await service.rememberSavedContacts([Self.contactPaymentKey], replacing: false)
+
+        let result = try await service.beginSavedContactPayment(to: Self.contactPaymentKey, wallet: WalletViewModel())
+
+        guard case .noEndpoint = result else { return XCTFail("Expected no endpoint, got \(result)") }
+        XCTAssertFalse(paidPublicly)
+        let retryKeys = await service.testPendingMessageDrainRetryKeys()
+        XCTAssertTrue(retryKeys.isEmpty)
+    }
+
+    private typealias ContactPaymentPreparation = (String, UInt64?) async throws -> PreparedPrivateContactPayment
+
+    private static let contactPaymentKey = "pubkyybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1u"
+    private static let otherContactPaymentKey = "pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+    fileprivate static let ownContactPaymentKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+
+    private static func preparedUnpayablePrivateDetails(linkState: LinkedPeerState?) -> PreparedPrivateContactPayment {
+        let payload = PaymentPayload(text: (try? PublicPaykitService.serializePayload(value: "lnbcrt1notaninvoice")) ?? "")
+        return PreparedPrivateContactPayment(
+            resolution: PrivateContactPaymentResolution(
+                status: .payable,
+                state: .available,
+                privatePaymentListVersion: 7,
+                payableEndpoints: [ResolvedPrivatePaymentEndpoint(
+                    counterparty: contactPaymentKey,
+                    appId: "bitkit",
+                    identifier: PublicPaykitService.MethodId.bitcoinLightningBolt11.rawValue,
+                    payload: payload,
+                    target: PaymentTarget(payload: payload)
+                )]
+            ),
+            linkReport: linkState.map {
+                LinkedPeerHandshakeReport(counterparty: contactPaymentKey, state: $0, generation: 1, handshakeRole: nil)
+            },
+            receiveReport: nil,
+            outboundReport: nil
+        )
+    }
+
+    fileprivate static func preparedContactPayment(
+        state: PrivatePaymentResolutionState = .noPrivateEndpoint,
+        linkState: LinkedPeerState?
+    ) -> PreparedPrivateContactPayment {
+        PreparedPrivateContactPayment(
+            resolution: PrivateContactPaymentResolution(status: .noEndpoint, state: state, privatePaymentListVersion: nil, payableEndpoints: []),
+            linkReport: linkState.map {
+                LinkedPeerHandshakeReport(counterparty: contactPaymentKey, state: $0, generation: 1, handshakeRole: nil)
+            },
+            receiveReport: nil,
+            outboundReport: nil
+        )
+    }
+
+    /// Endpoint publication and link recovery stay inert, so only the contact payment operations under test run.
+    private func contactPaymentService(_ operations: PrivatePaykitService.ContactPaymentOperations) -> PrivatePaykitService {
+        PrivatePaykitService(
+            publicationOperations: .init(
+                currentPublicKey: { nil },
+                ensureLink: { _ in .notLinked },
+                buildEndpoints: { _ in [] },
+                syncPaymentLists: { _ in .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: []) }
+            ),
+            messageRetryOperations: .init(drain: { _ in
+                .init(ensureLink: { _ in }, pendingOutbound: { [] }, linkedPeers: { [] }, processPending: { _ in }, receive: { _ in })
+            }),
+            contactPaymentOperations: operations
+        )
+    }
+
     @MainActor
     func testReceivedPrivateInvoicePersistsWhileEndpointPreparationIsPaused() async throws {
         PrivatePaykitService.setContactSharingCleanupPending(false)
@@ -1344,7 +2220,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
             buildEndpoints: { _ in [] },
             syncPaymentLists: { updates in
                 published += updates.map(\.counterparty)
-                return .init(queued: [], cleared: [], failedToQueue: [], failedToDeliver: [])
+                return .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
             }
         ))
         _ = await service.rememberSavedContacts([publicKey], replacing: true)
@@ -1390,7 +2266,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
                     publishing.fulfill()
                     for await _ in resume {}
                 }
-                return .init(queued: [], cleared: [], failedToQueue: [], failedToDeliver: [])
+                return .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
             }
         ))
         let wallet = WalletViewModel()
@@ -1485,7 +2361,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
     }
 
     func testWalletBackupDecodesExistingPayloadWithoutPrivatePaykitFields() throws {
-        let data = #"{"version":1,"createdAt":123,"transfers":[]}"#.data(using: .utf8)!
+        let data = try XCTUnwrap(#"{"version":1,"createdAt":123,"transfers":[]}"#.data(using: .utf8))
         let payload = try JSONDecoder().decode(WalletBackupV1.self, from: data)
 
         XCTAssertTrue(payload.transfers.isEmpty)
@@ -1533,7 +2409,8 @@ final class PrivatePaykitServiceTests: XCTestCase {
         let publicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         let backup = PrivatePaykitService.Backup(
             sdkState: "opaque recovery state",
-            consumedPrivatePaymentListVersions: [publicKey: 7]
+            consumedPrivatePaymentListVersions: [publicKey: 7],
+            consumedPrivatePaymentListOwners: [publicKey: "attempt-a"]
         )
         let encoded = try String(decoding: JSONEncoder().encode(backup), as: UTF8.self)
         let service = PrivatePaykitService()
@@ -1543,8 +2420,18 @@ final class PrivatePaykitServiceTests: XCTestCase {
         XCTAssertEqual(try Keychain.loadString(key: .paykitRecoveryBackup), backup.sdkState)
         let state = await service.testContactState(publicKey: publicKey)
         XCTAssertEqual(state?.consumedPrivatePaymentListVersion, 7)
+        XCTAssertEqual(state?.consumedPrivatePaymentListOwner, "attempt-a", "A restored failed attempt can still give its list back")
         XCTAssertNil(try Keychain.load(key: .paykitSession))
         XCTAssertNil(try Keychain.load(key: .pubkySecretKey))
+    }
+
+    func testBackupMadeBeforeListOwnersDecodes() throws {
+        let saved = #"{"sdkState":"opaque recovery state","consumedPrivatePaymentListVersions":{"pubkycontact":7}}"#
+
+        let backup = try JSONDecoder().decode(PrivatePaykitService.Backup.self, from: Data(saved.utf8))
+
+        XCTAssertEqual(backup.consumedPrivatePaymentListVersions, ["pubkycontact": 7])
+        XCTAssertNil(backup.consumedPrivatePaymentListOwners)
     }
 
     func testReservationStoreBacksUpRestoredCeiling() async throws {
@@ -1848,7 +2735,9 @@ final class PrivatePaykitServiceTests: XCTestCase {
         let prune = Task {
             await service.pruneUnsavedContactState(savedPublicKeys: snapshot.publicKeys, isSessionCurrent: {
                 checks += 1
-                if checks == 2 { waiting.fulfill() }
+                if checks == 2 {
+                    waiting.fulfill()
+                }
                 return snapshot.isCurrent()
             })
         }
@@ -1871,7 +2760,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
 
     func testGuardedCleanupChecksMembershipAndGenerationAfterAdmittedWithdrawal() async throws {
         let key = "pubky" + String(repeating: "y", count: 52)
-        for change in ["none", "readd", "identity"] {
+        for (change, deferAppSync) in ["none", "readd", "identity"].flatMap({ change in [false, true].map { (change, $0) } }) {
             let service = PrivatePaykitService()
             var state = PrivatePaykitService.ContactState()
             state.hasPublishedPrivatePaymentList = true
@@ -1888,11 +2777,15 @@ final class PrivatePaykitServiceTests: XCTestCase {
                 }, drainMessages: { _ in }, pendingDrainKeys: { _ in [] }, syncApp: {}
             )
             let cleanup = Task {
-                try await service.removePublishedEndpoints(for: [key], isSessionCurrent: { true }, operations: operations)
+                try await service.removePublishedEndpoints(for: [key], isSessionCurrent: { true }, deferAppSync: deferAppSync, operations: operations)
             }
             await fulfillment(of: [admitted], timeout: 2)
-            if change == "readd" { _ = await service.rememberSavedContacts([key], replacing: false) }
-            if change == "identity" { await service.invalidateContactPreparation() }
+            if change == "readd" {
+                _ = await service.rememberSavedContacts([key], replacing: false)
+            }
+            if change == "identity" {
+                await service.invalidateContactPreparation()
+            }
             continuation.finish()
             let result = await cleanup.result
             let retained = await service.testContactState(publicKey: key)
@@ -1900,7 +2793,9 @@ final class PrivatePaykitServiceTests: XCTestCase {
                 try result.get()
                 XCTAssertNil(retained)
             } else {
-                if case .success = result { XCTFail("Superseded cleanup must not clear contact state") }
+                if case .success = result {
+                    XCTFail("Superseded cleanup must not clear contact state")
+                }
                 XCTAssertTrue(retained?.hasPublishedPrivatePaymentList == true)
             }
             try await service.removePublishedEndpoints(isSessionCurrent: { true }, operations: .init(
@@ -1953,10 +2848,54 @@ final class PrivatePaykitServiceTests: XCTestCase {
         XCTAssertTrue(retained?.hasPublishedPrivatePaymentList == true)
     }
 
+    func testDeferredCleanupLeavesDurableRegistryReconciliation() async throws {
+        let key = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        for sharingEnabled in [false, true] {
+            for deferAppSync in [false, true] {
+                UserDefaults.standard.removeObject(forKey: PrivatePaykitService.cacheStateKey)
+                UserDefaults.standard.set(sharingEnabled, forKey: PrivatePaykitService.publishingEnabledKey)
+                PublicPaykitService.setCleanupPending(false)
+                let service = PrivatePaykitService()
+                var contact = PrivatePaykitService.ContactState()
+                contact.hasPublishedPrivatePaymentList = true
+                await service.setTestContactState(contact, publicKey: key)
+                PrivatePaykitService.markDeletedContactCleanupPending([key])
+                var withdrawals = 0
+                var registryUpdates = 0
+                try await service.removePublishedEndpoints(deferAppSync: deferAppSync, operations: .init(
+                    linkedPeers: { [] },
+                    clearPaymentLists: { keys in
+                        XCTAssertEqual(keys, [key])
+                        withdrawals += 1
+                        return .init(
+                            queued: [], cleared: [.init(counterparty: key, outboundMessageId: 1, error: nil)],
+                            acknowledged: [],
+                            failedToQueue: [], failedToDeliver: []
+                        )
+                    },
+                    drainMessages: { _ in XCTFail("Delivered withdrawal needs no drain") },
+                    pendingDrainKeys: { _ in [] },
+                    syncApp: { registryUpdates += 1 }
+                ))
+                XCTAssertEqual(withdrawals, 1)
+                XCTAssertEqual(registryUpdates, deferAppSync ? 0 : 1)
+                XCTAssertEqual(PublicPaykitService.isCleanupPending, deferAppSync)
+                XCTAssertFalse(PrivatePaykitService.pendingDeletedContactCleanupKeys().contains(key))
+                let restored = PrivatePaykitService()
+                let retained = await restored.testContactState(publicKey: key)
+                XCTAssertFalse(retained?.hasPublishedPrivatePaymentList == true)
+                XCTAssertEqual(PublicPaykitService.isCleanupPending, deferAppSync)
+            }
+        }
+    }
+
     func testCleanupFailuresKeepRegistryReconciliationPending() async throws {
         let publicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         UserDefaults.standard.set(false, forKey: PrivatePaykitService.publishingEnabledKey)
-        for failureStage in ["lookup", "withdraw", "queue", "pending", "registry"] {
+        let cases = ["lookup", "withdraw", "queue", "pending", "cancel", "registry"].flatMap { stage in
+            (stage == "registry" ? [false] : [false, true]).map { (stage, $0) }
+        }
+        for (failureStage, deferAppSync) in cases {
             let service = PrivatePaykitService()
             var contactState = PrivatePaykitService.ContactState()
             contactState.hasPublishedPrivatePaymentList = true
@@ -1967,20 +2906,29 @@ final class PrivatePaykitServiceTests: XCTestCase {
             var registryUpdates = 0
             let operations = PrivatePaykitService.EndpointCleanupOperations(
                 linkedPeers: {
-                    if shouldFail, failureStage == "lookup" { throw PrivatePaykitError.privateUnavailable }
+                    if shouldFail, failureStage == "lookup" {
+                        throw PrivatePaykitError.privateUnavailable
+                    }
                     return []
                 },
                 clearPaymentLists: { _ in
-                    if shouldFail, failureStage == "withdraw" { throw PrivatePaykitError.privateUnavailable }
+                    if shouldFail, failureStage == "cancel" {
+                        throw CancellationError()
+                    }
+                    if shouldFail, failureStage == "withdraw" {
+                        throw PrivatePaykitError.privateUnavailable
+                    }
                     if shouldFail, failureStage == "queue" {
                         return PrivatePaymentListDeliveryReport(
                             queued: [], cleared: [],
+                            acknowledged: [],
                             failedToQueue: [PrivatePaymentListSyncChange(counterparty: publicKey, outboundMessageId: nil, error: nil)],
                             failedToDeliver: []
                         )
                     }
                     return PrivatePaymentListDeliveryReport(
                         queued: [], cleared: [.init(counterparty: publicKey, outboundMessageId: 1, error: nil)],
+                        acknowledged: [],
                         failedToQueue: [], failedToDeliver: []
                     )
                 },
@@ -1991,12 +2939,14 @@ final class PrivatePaykitServiceTests: XCTestCase {
                 pendingDrainKeys: { _ in shouldFail && failureStage == "pending" ? [publicKey] : [] },
                 syncApp: {
                     registryUpdates += 1
-                    if shouldFail, failureStage == "registry" { throw PrivatePaykitError.privateUnavailable }
+                    if shouldFail, failureStage == "registry" {
+                        throw PrivatePaykitError.privateUnavailable
+                    }
                 }
             )
 
             do {
-                try await service.removePublishedEndpoints(for: [publicKey], operations: operations)
+                try await service.removePublishedEndpoints(for: [publicKey], deferAppSync: deferAppSync, operations: operations)
                 XCTFail("Expected \(failureStage) failure")
             } catch {
                 XCTAssertTrue(PublicPaykitService.isCleanupPending)
@@ -2037,7 +2987,9 @@ final class PrivatePaykitServiceTests: XCTestCase {
         var registryUpdates = 0
         let operations = PrivatePaykitService.EndpointCleanupOperations(
             linkedPeers: {
-                if failLookup { throw PrivatePaykitError.privateUnavailable }
+                if failLookup {
+                    throw PrivatePaykitError.privateUnavailable
+                }
                 return [peer, linkingPeer, recoveringPeer]
             },
             clearPaymentLists: {
@@ -2045,6 +2997,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
                 cleared.append(contentsOf: $0)
                 return PrivatePaymentListDeliveryReport(
                     queued: [], cleared: $0.map { .init(counterparty: $0, outboundMessageId: 1, error: nil) },
+                    acknowledged: [],
                     failedToQueue: [], failedToDeliver: []
                 )
             },
@@ -2090,7 +3043,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
     func testBatchCleanupRetainsOnlyFailedContacts() async throws {
         let failed = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         let successful = "pubky5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
-        for failQueue in [true, false] {
+        for (failQueue, deferAppSync) in [true, false].flatMap({ failQueue in [false, true].map { (failQueue, $0) } }) {
             let service = PrivatePaykitService()
             var contact = PrivatePaykitService.ContactState()
             contact.hasPublishedPrivatePaymentList = true
@@ -2100,13 +3053,14 @@ final class PrivatePaykitServiceTests: XCTestCase {
             PrivatePaykitService.markDeletedContactCleanupPending([failed, successful])
             var batches = 0
             do {
-                try await service.removePublishedEndpoints(for: [failed, successful], operations: .init(
+                try await service.removePublishedEndpoints(for: [failed, successful], deferAppSync: deferAppSync, operations: .init(
                     linkedPeers: { [] },
                     clearPaymentLists: { keys in
                         batches += 1
                         XCTAssertEqual(Set(keys), [failed, successful])
                         return .init(
                             queued: [], cleared: [.init(counterparty: successful, outboundMessageId: 1, error: nil)],
+                            acknowledged: [],
                             failedToQueue: failQueue ? [.init(counterparty: failed, outboundMessageId: nil, error: nil)] : [],
                             failedToDeliver: failQueue ? [] : [.init(
                                 counterparty: failed, outboundMessageId: 2, reservationId: nil,
@@ -2160,7 +3114,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
                 },
                 syncPaymentLists: { _ in
                     XCTFail("An unsupported contact should not receive a private list")
-                    return PrivatePaymentListDeliveryReport(queued: [], cleared: [], failedToQueue: [], failedToDeliver: [])
+                    return PrivatePaymentListDeliveryReport(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
                 }
             )
 
@@ -2191,7 +3145,9 @@ final class PrivatePaykitServiceTests: XCTestCase {
             currentPublicKey: { "pubkylocal" },
             ensureLink: { _ in .linked },
             buildEndpoints: { publicKey in
-                if publicKey == failedPublicKey { throw preparationError }
+                if publicKey == failedPublicKey {
+                    throw preparationError
+                }
                 XCTAssertEqual(publicKey, successfulPublicKey)
                 return [endpoint]
             },
@@ -2200,6 +3156,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
                 return PrivatePaymentListDeliveryReport(
                     queued: [],
                     cleared: [],
+                    acknowledged: [],
                     failedToQueue: [],
                     failedToDeliver: []
                 )
@@ -2242,7 +3199,9 @@ final class PrivatePaykitServiceTests: XCTestCase {
                     )]
                 },
                 syncPaymentLists: { _ in
-                    if changesIdentity { identity = "pubkyother" }
+                    if changesIdentity {
+                        identity = "pubkyother"
+                    }
                     throw PaykitError.Transport(code: "offline", context: "Unavailable homeserver")
                 }
             )
@@ -2270,6 +3229,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
                 return PrivatePaymentListDeliveryReport(
                     queued: [],
                     cleared: [],
+                    acknowledged: [],
                     failedToQueue: [],
                     failedToDeliver: []
                 )
@@ -2286,6 +3246,729 @@ final class PrivatePaykitServiceTests: XCTestCase {
         )
 
         XCTAssertNil(error)
+    }
+
+    @MainActor
+    func testBackgroundPreparationRetainsDeferredPublicationWithoutHoldingItsLock() async throws {
+        PrivatePaykitService.setContactSharingCleanupPending(false)
+        for stage in ["availability", "identity", "peers", "publication", "failedPublicationIdentity"] {
+            let key = "pubky" + String(repeating: "y", count: 52)
+            let deferred = expectation(description: "Background \(stage) deferred")
+            var review: UUID?
+            var didDefer = false
+            var publicationFailed = false
+            var publications = 0
+            let deferOnce: (String) async throws -> Void = { currentStage in
+                if currentStage == stage, !didDefer {
+                    didDefer = true
+                    review = await MainActor.run { PaykitPaymentActivity.shared.beginReview() }
+                    deferred.fulfill()
+                    throw PaykitPaymentRequestError.operationInProgress
+                }
+            }
+            let endpoint = PublicPaykitService.Endpoint(
+                methodId: .regtestOnchainP2wpkh, value: "bcrt1qendpoint", min: nil, max: nil, rawPayload: "{}"
+            )
+            let operations = PrivatePaykitService.EndpointPublicationOperations(
+                currentPublicKey: {
+                    try await deferOnce(publicationFailed ? "failedPublicationIdentity" : "identity")
+                    return "identity"
+                },
+                ensureLink: { _ in stage == "failedPublicationIdentity" && !publicationFailed ? .linking : .linked },
+                buildEndpoints: { _ in [endpoint] },
+                syncPaymentLists: { updates in
+                    try await deferOnce("publication")
+                    if stage == "failedPublicationIdentity", !publicationFailed {
+                        publicationFailed = true
+                        throw PaykitError.Transport(code: "offline", context: "Unavailable homeserver")
+                    }
+                    XCTAssertEqual(updates.map(\.counterparty), [key])
+                    publications += 1
+                    return .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
+                },
+                linkedPeers: { try await deferOnce("peers"); return [] },
+                canPublish: { try await deferOnce("availability"); return true }
+            )
+            let service = PrivatePaykitService(publicationOperations: operations)
+            _ = await service.prepareSavedContacts([key], wallet: WalletViewModel())
+            await fulfillment(of: [deferred], timeout: 2)
+            let task = await service.preparationTask
+            defer { task?.cancel() }
+            let token = try XCTUnwrap(review)
+            defer { PaykitPaymentActivity.shared.endReview(token) }
+            // Explicit publication takes the same lock while routine preparation remains deferred.
+            let explicit = await service.syncLocalEndpointPublication(
+                for: [key], reason: "explicit", requireImmediatePublication: true, operations: operations
+            )
+            XCTAssertNil(explicit)
+            XCTAssertEqual(publications, 1)
+            PaykitPaymentActivity.shared.endReview(token)
+            await task?.value
+            XCTAssertEqual(publications, 2)
+            await service.invalidateContactPreparation()
+        }
+    }
+
+    @MainActor
+    func testUnavailablePublicationRetainsBackgroundPreparationAfterIdentityDeferral() async throws {
+        PrivatePaykitService.setContactSharingCleanupPending(false)
+        let key = "pubky" + String(repeating: "y", count: 52)
+        let deferred = expectation(description: "Unavailable publication defers its identity read")
+        var review: UUID?
+        var identityReads = 0
+        var canPublish = false
+        var publications = 0
+        let endpoint = PublicPaykitService.Endpoint(
+            methodId: .regtestOnchainP2wpkh, value: "bcrt1qendpoint", min: nil, max: nil, rawPayload: "{}"
+        )
+        let service = PrivatePaykitService(publicationOperations: .init(
+            currentPublicKey: {
+                identityReads += 1
+                if identityReads == 1 {
+                    review = await MainActor.run { PaykitPaymentActivity.shared.beginReview() }
+                    deferred.fulfill()
+                    throw PaykitPaymentRequestError.operationInProgress
+                }
+                return canPublish ? "identity" : nil
+            },
+            ensureLink: { _ in .linked },
+            buildEndpoints: { _ in [endpoint] },
+            syncPaymentLists: { updates in
+                XCTAssertEqual(updates.map(\.counterparty), [key])
+                publications += 1
+                return .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
+            },
+            canPublish: { canPublish }
+        ))
+        _ = await service.prepareSavedContacts([key], wallet: WalletViewModel())
+        await fulfillment(of: [deferred], timeout: 2)
+        let task = await service.preparationTask
+        defer { task?.cancel() }
+        let token = try XCTUnwrap(review)
+        defer { PaykitPaymentActivity.shared.endReview(token) }
+        // Explicit setup can inspect availability while automatic preparation waits for the review.
+        let explicit = await service.refreshSavedContactEndpointsReturningError(
+            for: [key], wallet: WalletViewModel(), forceRefreshLightning: false, requireImmediatePublication: true
+        )
+        guard case PrivatePaykitError.privateUnavailable? = explicit else {
+            XCTFail("Explicit unavailable publication must complete during review")
+            return
+        }
+        XCTAssertEqual(identityReads, 2)
+        XCTAssertEqual(publications, 0)
+        canPublish = true
+        PaykitPaymentActivity.shared.endReview(token)
+        await task?.value
+        XCTAssertEqual(publications, 1)
+        await service.invalidateContactPreparation()
+    }
+
+    @MainActor
+    func testUnavailablePublicationRetainsDeferredLinkBeforePruningMissingPeer() async throws {
+        PrivatePaykitService.setContactSharingCleanupPending(false)
+        UserDefaults.standard.set(true, forKey: PaykitFeatureFlags.uiEnabledKey)
+        let savedSecret = try Keychain.load(key: .pubkySecretKey)
+        addTeardownBlock {
+            if let savedSecret {
+                try Keychain.upsert(key: .pubkySecretKey, data: savedSecret)
+            } else {
+                try Keychain.delete(key: .pubkySecretKey)
+            }
+        }
+        let secret = String(repeating: "01", count: 32)
+        try Keychain.upsert(key: .pubkySecretKey, data: Data(secret.utf8))
+        let identity = try XCTUnwrap(PubkyPublicKeyFormat.normalized(PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secret)))
+        let key = "pubky" + String(repeating: "y", count: 52)
+        for outcome in ["retry", "session", "removed", "invalidated", "cancelled", "notFound"] {
+            let rejected = expectation(description: "Link admission rejected during review: \(outcome)")
+            let (resume, continuation) = AsyncStream<Void>.makeStream()
+            defer { continuation.finish() }
+            var review: UUID?
+            var sessionCurrent = true
+            var availabilityChecks = 0
+            var snapshots = 0
+            var linkAttempts = 0
+            var linked = false
+            let operations = PrivatePaykitService.PrivateMessageDrainOperations(
+                ensureLink: { _ in
+                    linkAttempts += 1
+                    if linkAttempts == 1 {
+                        review = await MainActor.run { PaykitPaymentActivity.shared.beginReview() }
+                        rejected.fulfill()
+                        for await _ in resume {}
+                        if outcome == "notFound" {
+                            throw PaykitError.NotFound(code: "not_found", context: "No App Registry")
+                        }
+                        throw PaykitPaymentRequestError.operationInProgress
+                    }
+                    linked = true
+                },
+                pendingOutbound: { [] },
+                linkedPeers: { linked ? [self.drainPeer(key)] : [] },
+                schedulingSnapshot: {
+                    snapshots += 1
+                    if linkAttempts == 1, outcome != "notFound" {
+                        XCTAssertGreaterThan(availabilityChecks, 1, "Deferral must return to preparation before a missing-peer read")
+                    }
+                    return .init(linkedPeers: linked ? [self.drainPeer(key)] : [], pendingOutboundCounterparties: [])
+                },
+                processPending: { _ in XCTFail("No outbound work exists") },
+                receive: { XCTAssertEqual($0, key) }
+            )
+            let service = PrivatePaykitService(
+                publicationOperations: .init(
+                    currentPublicKey: { identity }, ensureLink: { _ in XCTFail("Publication is unavailable"); return .unknown },
+                    buildEndpoints: { _ in XCTFail("Publication is unavailable"); return [] },
+                    syncPaymentLists: { _ in XCTFail("Publication is unavailable"); throw PrivatePaykitError.privateUnavailable },
+                    canPublish: { availabilityChecks += 1; return false }
+                ),
+                messageRetryOperations: .init(drain: { priority in
+                    XCTAssertEqual(priority, .background)
+                    return operations
+                })
+            )
+            _ = await service.prepareSavedContacts([key], wallet: WalletViewModel(), isSessionCurrent: { sessionCurrent })
+            await fulfillment(of: [rejected], timeout: 2)
+            let task = await service.preparationTask
+            defer { task?.cancel() }
+            let token = try XCTUnwrap(review)
+            defer { PaykitPaymentActivity.shared.endReview(token) }
+            XCTAssertEqual(snapshots, 1)
+            switch outcome {
+            case "session": sessionCurrent = false
+            case "removed": _ = await service.rememberSavedContacts([], replacing: true)
+            case "invalidated": await service.invalidateContactPreparation()
+            case "cancelled": task?.cancel()
+            default: break
+            }
+            // End review before the rejected SDK call unwinds, so a later read could otherwise prune the absent peer.
+            PaykitPaymentActivity.shared.endReview(token)
+            continuation.finish()
+            await task?.value
+            XCTAssertEqual(linkAttempts, outcome == "retry" ? 2 : 1, outcome)
+            XCTAssertEqual(linked, outcome == "retry", outcome)
+            XCTAssertEqual(snapshots, outcome == "retry" ? 3 : (outcome == "notFound" ? 2 : 1), outcome)
+            let retries = await service.pendingMessageDrainRetryKeys
+            XCTAssertTrue(retries.isEmpty, outcome)
+            await service.invalidateContactPreparation()
+        }
+    }
+
+    @MainActor
+    func testDeferredForcedPreparationWaitsForForegroundAfterReviewEnds() async throws {
+        PrivatePaykitService.setContactSharingCleanupPending(false)
+        let key = "pubky" + String(repeating: "y", count: 52)
+        let deferred = expectation(description: "Publication deferred for payment review")
+        let inspectedWhilePaused = expectation(description: "Availability must not be inspected while backgrounded")
+        inspectedWhilePaused.isInverted = true
+        var review: UUID?
+        var isPaused = false
+        var publicationAttempts = 0
+        let endpoint = PublicPaykitService.Endpoint(
+            methodId: .regtestOnchainP2wpkh, value: "bcrt1qendpoint", min: nil, max: nil, rawPayload: "{}"
+        )
+        let service = PrivatePaykitService(publicationOperations: .init(
+            currentPublicKey: { "identity" },
+            ensureLink: { _ in .linked },
+            buildEndpoints: { _ in [endpoint] },
+            syncPaymentLists: { _ in
+                publicationAttempts += 1
+                if publicationAttempts == 1 {
+                    review = await MainActor.run { PaykitPaymentActivity.shared.beginReview() }
+                    deferred.fulfill()
+                    throw PaykitPaymentRequestError.operationInProgress
+                }
+                return .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
+            },
+            canPublish: {
+                if isPaused {
+                    inspectedWhilePaused.fulfill()
+                }
+                return !isPaused
+            }
+        ))
+        _ = await service.rememberSavedContacts([key], replacing: true)
+        let wallet = WalletViewModel()
+        await service.scheduleContactPreparation([key], forceRefreshLightning: true) { keys, forceRefresh in
+            XCTAssertEqual(keys, [key])
+            XCTAssertTrue(forceRefresh)
+            _ = await service.refreshSavedContactEndpointsReturningError(
+                for: keys, wallet: wallet, forceRefreshLightning: forceRefresh,
+                requireImmediatePublication: false
+            )
+        }
+        await fulfillment(of: [deferred], timeout: 2)
+        let task = await service.preparationTask
+        defer { task?.cancel() }
+        let token = try XCTUnwrap(review)
+        defer { PaykitPaymentActivity.shared.endReview(token) }
+        isPaused = true
+        await service.setBackgroundWorkPaused(true)
+        PaykitPaymentActivity.shared.endReview(token)
+        await fulfillment(of: [inspectedWhilePaused], timeout: 0.1)
+        XCTAssertEqual(publicationAttempts, 1)
+        isPaused = false
+        await service.setBackgroundWorkPaused(false)
+        await task?.value
+        XCTAssertEqual(publicationAttempts, 2)
+        await service.invalidateContactPreparation()
+    }
+
+    @MainActor
+    func testDeferredForcedPreparationSurvivesReviewEndingBeforeBackgroundPause() async throws {
+        PrivatePaykitService.setContactSharingCleanupPending(false)
+        for change in [
+            "resume",
+            "reviewBeforePreparation",
+            "resumeBeforeWait",
+            "identity",
+            "session",
+            "removed",
+            "disabled",
+            "invalidated",
+            "cancelled",
+        ] {
+            let key = "pubky" + String(repeating: "y", count: 52)
+            let deferred = expectation(description: "Publication deferred for \(change)")
+            let waiting = expectation(description: "Inactive publication observed for \(change)")
+            let finished = expectation(description: "Preparation completes for \(change)")
+            var review: UUID?
+            var isActive = true
+            var sharingEnabled = true
+            var sessionCurrent = true
+            var identity = "identity"
+            var activeReads = 0
+            var publicationAttempts = 0
+            var service: PrivatePaykitService!
+            let endpoint = PublicPaykitService.Endpoint(
+                methodId: .regtestOnchainP2wpkh, value: "bcrt1qendpoint", min: nil, max: nil, rawPayload: "{}"
+            )
+            service = PrivatePaykitService(publicationOperations: .init(
+                currentPublicKey: { identity },
+                ensureLink: { _ in .linked },
+                buildEndpoints: { _ in [endpoint] },
+                syncPaymentLists: { _ in
+                    publicationAttempts += 1
+                    if publicationAttempts == 1, change != "reviewBeforePreparation" {
+                        review = await MainActor.run { PaykitPaymentActivity.shared.beginReview() }
+                        deferred.fulfill()
+                        throw PaykitPaymentRequestError.operationInProgress
+                    }
+                    return .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
+                },
+                canPublish: { isActive && sharingEnabled },
+                isApplicationActive: {
+                    activeReads += 1
+                    if activeReads == 1, change == "resumeBeforeWait" {
+                        isActive = true
+                        await service.setBackgroundWorkPaused(false)
+                        return false
+                    }
+                    if activeReads == 2 {
+                        waiting.fulfill()
+                    }
+                    return isActive
+                }
+            ))
+            _ = await service.rememberSavedContacts([key], replacing: true)
+            let wallet = WalletViewModel()
+            if change == "reviewBeforePreparation" {
+                review = PaykitPaymentActivity.shared.beginReview()
+                deferred.fulfill()
+            }
+            await service.scheduleContactPreparation([key], forceRefreshLightning: true) { keys, forceRefresh in
+                XCTAssertEqual(keys, [key])
+                XCTAssertTrue(forceRefresh)
+                _ = await service.refreshSavedContactEndpointsReturningError(
+                    for: keys, wallet: wallet, forceRefreshLightning: forceRefresh,
+                    requireImmediatePublication: false, isSessionCurrent: { sessionCurrent }
+                )
+                finished.fulfill()
+            }
+            await fulfillment(of: [deferred], timeout: 2)
+            let task = await service.preparationTask
+            defer { task?.cancel() }
+            let token = try XCTUnwrap(review)
+            defer { PaykitPaymentActivity.shared.endReview(token) }
+            isActive = false
+            PaykitPaymentActivity.shared.endReview(token)
+            await fulfillment(of: [waiting], timeout: 2)
+            try await service.withPublicationLock {}
+            switch change {
+            case "identity": identity = "other"
+            case "session": sessionCurrent = false
+            case "removed": _ = await service.rememberSavedContacts([], replacing: true)
+            case "disabled": sharingEnabled = false
+            case "invalidated": await service.invalidateContactPreparation()
+            case "cancelled": task?.cancel()
+            default: break
+            }
+            if change != "resumeBeforeWait", change != "invalidated", change != "cancelled" {
+                await service.setBackgroundWorkPaused(true)
+                isActive = true
+                await service.setBackgroundWorkPaused(false)
+            }
+            await fulfillment(of: [finished], timeout: 2)
+            await task?.value
+            XCTAssertEqual(publicationAttempts, change.hasPrefix("resume") ? 2 : 1, change)
+            let waiterCount = await service.backgroundWorkWaiters.count
+            XCTAssertEqual(waiterCount, 0, change)
+            await service.invalidateContactPreparation()
+        }
+    }
+
+    @MainActor
+    func testBackgroundDrainRetryDoesNotBurnBackoffDuringPaymentReview() async throws {
+        PrivatePaykitService.setContactSharingCleanupPending(false)
+        let key = "pubky" + String(repeating: "y", count: 52)
+        var now = Date(timeIntervalSince1970: 100)
+        var sleeps: [UInt64] = []
+        var rejectedAttempts = 0
+        let drained = expectation(description: "Retry drains once the review ends")
+        drained.assertForOverFulfill = false
+        let reject: () async throws -> Void = {
+            if PaykitPaymentActivity.shared.shouldDeferRefresh {
+                throw PaykitPaymentRequestError.operationInProgress
+            }
+        }
+        let service = PrivatePaykitService(messageRetryOperations: .init(
+            now: { now },
+            sleep: { delay in
+                sleeps.append(delay)
+                if sleeps.count >= 4 {
+                    try await Task.sleep(for: .seconds(3600))
+                }
+                now = now.addingTimeInterval(TimeInterval(delay) / 1_000_000_000)
+            },
+            currentPublicKey: { _ in "identity" },
+            drain: { _ in
+                .init(
+                    ensureLink: { _ in try await reject() },
+                    pendingOutbound: {
+                        try await reject()
+                        return []
+                    },
+                    linkedPeers: {
+                        do { try await reject() } catch { rejectedAttempts += 1; throw error }
+                        drained.fulfill()
+                        return [self.drainPeer(key)]
+                    },
+                    processPending: { _ in try await reject() },
+                    receive: { _ in try await reject() }
+                )
+            }, didLink: { _, _ in }
+        ))
+        let review = PaykitPaymentActivity.shared.beginReview()
+        defer { PaykitPaymentActivity.shared.endReview(review) }
+        _ = await service.rememberSavedContacts([key], replacing: true)
+        await service.setTestRetry(.init(nextAttemptAt: now), for: key)
+        await service.schedulePrivatePaymentRecovery(for: key)
+        try await Task.sleep(for: .milliseconds(300))
+        let duringReview = await service.pendingMessageDrainRetries[key]
+        XCTAssertLessThanOrEqual(
+            try XCTUnwrap(duringReview).nextAttemptAt,
+            now.addingTimeInterval(1),
+            "rejected \(rejectedAttempts) times, sleeps \(sleeps)"
+        )
+        PaykitPaymentActivity.shared.endReview(review)
+        await fulfillment(of: [drained], timeout: 2)
+        await service.invalidateContactPreparation()
+    }
+
+    @MainActor
+    func testDeferredDrainRetryPreservesBackoffAndCanBeInterrupted() async throws {
+        PrivatePaykitService.setContactSharingCleanupPending(false)
+        for boundary in ["identity", "snapshot", "link", "receive", "postWriteIdentity", "postWriteSnapshot", "interactive", "invalidated"] {
+            let key = "pubky" + String(repeating: "y", count: 52)
+            let now = Date(timeIntervalSince1970: 100)
+            let deferred = expectation(description: "Admission deferred at \(boundary)")
+            let completed = expectation(description: "Retry completes at \(boundary)")
+            var review: UUID?
+            var didDefer = false
+            var didReceive = false
+            var didProcess = false
+            var linked = boundary != "link" && boundary != "interactive" && boundary != "invalidated"
+            var priorities: [PaykitSdkOperationLock.Priority] = []
+            let deferAt: (String) async throws -> Void = { stage in
+                let target: String = switch boundary {
+                case "interactive", "invalidated": "link"
+                case "postWriteIdentity": didProcess ? "identity" : "postWriteIdentity"
+                case "postWriteSnapshot": didReceive ? "snapshot" : "postWriteSnapshot"
+                default: boundary
+                }
+                if stage == target, !didDefer {
+                    didDefer = true
+                    review = PaykitPaymentActivity.shared.beginReview()
+                    deferred.fulfill()
+                    throw PaykitPaymentRequestError.operationInProgress
+                }
+            }
+            let service = PrivatePaykitService(messageRetryOperations: .init(
+                now: { now },
+                sleep: { _ in
+                    XCTFail("Payment deferral must not schedule network backoff: \(boundary)")
+                    try await Task.sleep(for: .seconds(3600))
+                },
+                currentPublicKey: { _ in try await deferAt("identity"); return "identity" },
+                drain: { priority in
+                    priorities.append(priority)
+                    let peers = { [self.drainPeer(key, state: linked ? .linked : .linking)] }
+                    let pending = { didReceive || boundary == "identity" ? [] : [key] }
+                    return .init(
+                        ensureLink: { _ in try await deferAt("link"); linked = true },
+                        pendingOutbound: { pending() },
+                        linkedPeers: { peers() },
+                        schedulingSnapshot: {
+                            try await deferAt("snapshot")
+                            return .init(linkedPeers: peers(), pendingOutboundCounterparties: pending())
+                        },
+                        processPending: { _ in didProcess = true },
+                        receive: { _ in
+                            try await deferAt("receive")
+                            didReceive = true
+                        }
+                    )
+                }, didLink: { _, _ in }
+            ))
+            _ = await service.rememberSavedContacts([key], replacing: true)
+            await service.setTestRetry(
+                .init(nextAttemptAt: now, expectedIdentity: boundary == "identity" || boundary == "postWriteIdentity" ? "identity" : nil),
+                for: key
+            )
+            await service.schedulePrivatePaymentRecovery(for: key)
+            let task = await service.pendingMessageDrainRetryTask
+            await fulfillment(of: [deferred], timeout: 2)
+            let token = try XCTUnwrap(review)
+            defer { PaykitPaymentActivity.shared.endReview(token) }
+            for _ in 0 ..< 1000 {
+                if await service.pendingMessageDrainRetrySleep != nil {
+                    break
+                }
+                await Task.yield()
+            }
+            let idleWait = await service.pendingMessageDrainRetrySleep
+            XCTAssertNotNil(idleWait, boundary)
+            let retry = await service.pendingMessageDrainRetries[key]
+            XCTAssertEqual(retry?.retryIndex, 0, boundary)
+            XCTAssertEqual(retry?.nextAttemptAt, now, boundary)
+            let observer = Task { await task?.value; completed.fulfill() }
+            defer { observer.cancel() }
+            switch boundary {
+            case "interactive": await service.scheduleExplicitContactLink(publicKey: key, identity: "identity")
+            case "invalidated": await service.invalidateContactPreparation()
+            default: PaykitPaymentActivity.shared.endReview(token)
+            }
+            await fulfillment(of: [completed], timeout: 2)
+            XCTAssertEqual(didReceive, boundary != "invalidated", boundary)
+            if boundary == "interactive" {
+                XCTAssertTrue(PaykitPaymentActivity.shared.shouldDeferRefresh)
+                XCTAssertEqual(priorities.last, .interactive)
+            }
+            await service.invalidateContactPreparation()
+        }
+    }
+
+    @MainActor
+    func testCancelledDrainWorkerPreservesRetryAfterAdmissionSuspends() async throws {
+        PrivatePaykitService.setContactSharingCleanupPending(false)
+        for invalidate in [false, true] {
+            let key = "pubky" + String(repeating: "y", count: 52)
+            let now = Date(timeIntervalSince1970: 100)
+            let firstAdmission = expectation(description: "First worker awaits admission")
+            let nextAdmission = expectation(description: "Next worker awaits admission")
+            var firstContinuation: CheckedContinuation<Bool, Never>?
+            var nextContinuation: CheckedContinuation<Bool, Never>?
+            defer {
+                firstContinuation?.resume(returning: false)
+                nextContinuation?.resume(returning: false)
+            }
+            var admissionReads = 0
+            var identity = "original"
+            var received: [String] = []
+            var linked: [String] = []
+            let service = PrivatePaykitService(messageRetryOperations: .init(
+                now: { now },
+                sleep: { _ in XCTFail("Linked peer must complete without backoff"); throw CancellationError() },
+                shouldDeferRefresh: {
+                    admissionReads += 1
+                    switch admissionReads {
+                    case 1:
+                        return await withCheckedContinuation {
+                            firstContinuation = $0
+                            firstAdmission.fulfill()
+                        }
+                    case 2:
+                        return await withCheckedContinuation {
+                            nextContinuation = $0
+                            nextAdmission.fulfill()
+                        }
+                    default:
+                        return false
+                    }
+                },
+                currentPublicKey: { _ in identity },
+                drain: { priority in
+                    XCTAssertEqual(priority, .interactive)
+                    return .init(
+                        ensureLink: { _ in XCTFail("Peer is already linked") },
+                        pendingOutbound: { [] },
+                        linkedPeers: { [self.drainPeer(key)] },
+                        processPending: { _ in XCTFail("No outbound messages") },
+                        receive: { received.append($0) }
+                    )
+                },
+                didLink: { identity, _ in linked.append(identity) }
+            ))
+            _ = await service.rememberSavedContacts([key], replacing: true)
+            await service.scheduleExplicitContactLink(publicKey: key, identity: identity)
+            await fulfillment(of: [firstAdmission], timeout: 2)
+            let firstWorker = await service.pendingMessageDrainRetryTask
+            let firstTask = try XCTUnwrap(firstWorker)
+            if invalidate {
+                await service.invalidateContactPreparation()
+                identity = "replacement"
+                await service.scheduleExplicitContactLink(publicKey: key, identity: identity)
+                await fulfillment(of: [nextAdmission], timeout: 2)
+            } else {
+                firstTask.cancel()
+            }
+            let retainedRetry = await service.pendingMessageDrainRetries[key]
+            XCTAssertNotNil(retainedRetry)
+            firstContinuation?.resume(returning: false)
+            firstContinuation = nil
+            await firstTask.value
+            let afterCancellation = await service.pendingMessageDrainRetries[key]
+            XCTAssertEqual(afterCancellation?.id, retainedRetry?.id)
+            guard let retainedRetry, afterCancellation?.id == retainedRetry.id else {
+                await service.invalidateContactPreparation()
+                continue
+            }
+            XCTAssertTrue(received.isEmpty)
+            XCTAssertTrue(linked.isEmpty)
+            if !invalidate {
+                let cancelledTask = await service.pendingMessageDrainRetryTask
+                XCTAssertNil(cancelledTask)
+                await service.schedulePrivatePaymentRecovery(for: key)
+                await fulfillment(of: [nextAdmission], timeout: 2)
+            }
+            let nextTask = await service.pendingMessageDrainRetryTask
+            XCTAssertNotNil(nextTask)
+            nextContinuation?.resume(returning: false)
+            nextContinuation = nil
+            await nextTask?.value
+            XCTAssertEqual(received, [key])
+            XCTAssertEqual(linked, [identity])
+            let remaining = await service.pendingMessageDrainRetryKeys
+            XCTAssertTrue(remaining.isEmpty)
+            await service.invalidateContactPreparation()
+        }
+    }
+
+    @MainActor
+    func testPaymentReviewDoesNotDelayAnotherContactsInteractiveRetryDeadline() async {
+        PrivatePaykitService.setContactSharingCleanupPending(false)
+        let backgroundKey = "pubky" + String(repeating: "y", count: 52)
+        let foregroundKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        var now = Date(timeIntervalSince1970: 100)
+        let deadline = now.addingTimeInterval(1)
+        let received = expectation(description: "Interactive intake runs at its retry deadline during review")
+        var delays: [UInt64] = []
+        let service = PrivatePaykitService(messageRetryOperations: .init(
+            now: { now },
+            sleep: { delay in
+                delays.append(delay)
+                XCTAssertEqual(delay, 1_000_000_000)
+                now = deadline
+            },
+            currentPublicKey: { priority in XCTAssertEqual(priority, .interactive); return "identity" },
+            drain: { priority in
+                XCTAssertEqual(priority, .interactive)
+                return .init(
+                    ensureLink: { _ in XCTFail("Peer is already linked") },
+                    pendingOutbound: { [] },
+                    linkedPeers: { [self.drainPeer(foregroundKey)] },
+                    processPending: { _ in XCTFail("No outbound messages") },
+                    receive: { key in XCTAssertEqual(key, foregroundKey) }
+                )
+            },
+            didLink: { identity, key in
+                XCTAssertEqual(identity, "identity")
+                XCTAssertEqual(key, foregroundKey)
+                received.fulfill()
+            }
+        ))
+        let review = PaykitPaymentActivity.shared.beginReview()
+        defer { PaykitPaymentActivity.shared.endReview(review) }
+        _ = await service.rememberSavedContacts([backgroundKey, foregroundKey], replacing: true)
+        await service.setTestRetry(.init(nextAttemptAt: now), for: backgroundKey)
+        await service.setTestRetry(
+            .init(nextAttemptAt: deadline, foregroundUntil: now.addingTimeInterval(20), expectedIdentity: "identity"),
+            for: foregroundKey
+        )
+        await service.schedulePrivatePaymentRecovery(for: backgroundKey)
+        await fulfillment(of: [received], timeout: 2)
+        XCTAssertTrue(PaykitPaymentActivity.shared.shouldDeferRefresh)
+        XCTAssertEqual(delays, [1_000_000_000])
+        let background = await service.pendingMessageDrainRetries[backgroundKey]
+        XCTAssertEqual(background?.retryIndex, 0)
+        XCTAssertEqual(background?.nextAttemptAt, Date(timeIntervalSince1970: 100))
+        let task = await service.pendingMessageDrainRetryTask
+        await service.invalidateContactPreparation()
+        await task?.value
+    }
+
+    @MainActor
+    func testDeferredPublicationRevalidatesOwnershipAndSavedContacts() async throws {
+        PrivatePaykitService.setContactSharingCleanupPending(false)
+        for change in ["identity", "session", "generation", "removed", "disabled", "cancelled"] {
+            let key = "pubky" + String(repeating: "y", count: 52)
+            let deferred = expectation(description: "Publication deferred before \(change)")
+            var review: UUID?
+            var identity = "identity"
+            var currentSession = true
+            var canPublish = true
+            var attempts = 0
+            let endpoint = PublicPaykitService.Endpoint(
+                methodId: .regtestOnchainP2wpkh, value: "bcrt1qendpoint", min: nil, max: nil, rawPayload: "{}"
+            )
+            let service = PrivatePaykitService(publicationOperations: .init(
+                currentPublicKey: { identity },
+                ensureLink: { _ in .linked },
+                buildEndpoints: { _ in [endpoint] },
+                syncPaymentLists: { _ in
+                    attempts += 1
+                    XCTAssertEqual(attempts, 1, "Invalidated publication must never be attempted again")
+                    review = await MainActor.run { PaykitPaymentActivity.shared.beginReview() }
+                    deferred.fulfill()
+                    throw PaykitPaymentRequestError.operationInProgress
+                },
+                canPublish: { canPublish }
+            ))
+            _ = await service.prepareSavedContacts([key], wallet: WalletViewModel(), isSessionCurrent: { currentSession })
+            await fulfillment(of: [deferred], timeout: 2)
+            let task = await service.preparationTask
+            defer { task?.cancel() }
+            let token = try XCTUnwrap(review)
+            defer { PaykitPaymentActivity.shared.endReview(token) }
+            // This also proves the deferred batch released its publication lock.
+            try await service.withPublicationLock {}
+            switch change {
+            case "identity": identity = "other"
+            case "session": currentSession = false
+            case "generation": await service.beginProfileDeletion()
+            case "removed": _ = await service.rememberSavedContacts([], replacing: true)
+            case "disabled": canPublish = false
+            case "cancelled": task?.cancel()
+            default: XCTFail("Unhandled case")
+            }
+            if change == "cancelled" {
+                await task?.value
+            }
+            PaykitPaymentActivity.shared.endReview(token)
+            await task?.value
+            XCTAssertEqual(attempts, 1)
+            await service.invalidateContactPreparation()
+        }
     }
 
     func testBackgroundPreparationCoalescesRepeatedRequests() async {
@@ -2390,7 +4073,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
                 XCTAssertFalse(Task.isCancelled)
                 XCTAssertEqual(updates.map(\.counterparty), [key])
                 published = true
-                return PrivatePaymentListDeliveryReport(queued: [], cleared: [], failedToQueue: [], failedToDeliver: [])
+                return PrivatePaymentListDeliveryReport(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
             }
         )
         _ = await service.syncLocalEndpointPublication(
@@ -2414,7 +4097,10 @@ final class PrivatePaykitServiceTests: XCTestCase {
                     throw PaykitError.Transport(code: "offline", context: "Unavailable homeserver")
                 },
                 buildEndpoints: { _ in XCTFail("No prepared link"); return [] },
-                syncPaymentLists: { _ in XCTFail("No prepared link"); return .init(queued: [], cleared: [], failedToQueue: [], failedToDeliver: []) },
+                syncPaymentLists: { _ in
+                    XCTFail("No prepared link")
+                    return .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
+                },
                 linkedPeers: { reads += 1; return [] }
             )
             let task = Task {
@@ -2425,7 +4111,9 @@ final class PrivatePaykitServiceTests: XCTestCase {
             await fulfillment(of: [failed], timeout: 2)
             try await Task.sleep(for: .milliseconds(50))
             XCTAssertEqual(reads, 1)
-            if invalidate { await service.invalidateContactPreparation() }
+            if invalidate {
+                await service.invalidateContactPreparation()
+            }
             await service.setBackgroundWorkPaused(false)
             _ = await task.value
             XCTAssertEqual(reads, invalidate ? 1 : 2)
@@ -2481,7 +4169,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
                 case "invalidate": await service.invalidateContactPreparation()
                 default: task.cancel()
                 }
-                await task.value
+                _ = await task.value
                 XCTAssertEqual(events, outcome == "resume" ? order : prefix)
                 let remainingWaiters = await service.backgroundWorkWaiters.count
                 XCTAssertEqual(remainingWaiters, 0)
@@ -2572,7 +4260,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
             buildEndpoints: { _ in [endpoint] },
             syncPaymentLists: { _ in
                 publications += 1
-                return .init(queued: [], cleared: [], failedToQueue: [], failedToDeliver: [])
+                return .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
             }
         ))
         var contactState = PrivatePaykitService.ContactState()
@@ -2594,6 +4282,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
                 }
                 return .init(
                     queued: [], cleared: [.init(counterparty: publicKey, outboundMessageId: 1, error: nil)],
+                    acknowledged: [],
                     failedToQueue: [], failedToDeliver: []
                 )
             },
@@ -2609,10 +4298,11 @@ final class PrivatePaykitServiceTests: XCTestCase {
             try await ContactPaymentsService.setEnabled(
                 false, contactPublicKeys: [publicKey], canUsePrivatePayments: true,
                 operations: .init(
-                    syncPublicEndpoints: { publish, _ in
-                        XCTAssertFalse(publish)
+                    syncPublicEndpoints: { _, _ in XCTFail("Private withdrawal must not change public endpoints") },
+                    syncPrivateCapability: { enabled, _ in
+                        XCTAssertFalse(enabled)
                         XCTAssertEqual(registryUpdates, 1)
-                        XCTAssertTrue(PublicPaykitService.isCleanupPending)
+                        XCTAssertFalse(PublicPaykitService.isCleanupPending)
                     },
                     preparePrivateEndpoints: { _, _, _ in XCTFail("OFF must not publish"); return nil },
                     removePrivateEndpoints: { _ in try await service.removePublishedEndpoints(operations: cleanup) },
@@ -2622,10 +4312,10 @@ final class PrivatePaykitServiceTests: XCTestCase {
             )
         }
         await fulfillment(of: [withdrawing], timeout: 2)
-        XCTAssertFalse(defaults.bool(forKey: PublicPaykitService.publishingEnabledKey))
+        XCTAssertTrue(defaults.bool(forKey: PublicPaykitService.publishingEnabledKey))
         XCTAssertFalse(defaults.bool(forKey: PrivatePaykitService.publishingEnabledKey))
         XCTAssertTrue(defaults.bool(forKey: ContactPaymentsService.confirmedPreferenceKey))
-        XCTAssertTrue(PublicPaykitService.isCleanupPending)
+        XCTAssertFalse(PublicPaykitService.isCleanupPending)
         XCTAssertTrue(defaults.bool(forKey: PrivatePaykitService.cleanupPendingKey))
         XCTAssertEqual(PrivatePaykitService.fullCleanupReconciliationMode(), .removePublishedState)
 
@@ -2674,7 +4364,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
                     buildEndpoints: { _ in XCTFail("Cleanup invalidates preparation"); return [] },
                     syncPaymentLists: { _ in
                         XCTFail("Cleanup invalidates publication")
-                        return .init(queued: [], cleared: [], failedToQueue: [], failedToDeliver: [])
+                        return .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
                     }
                 )
             )
@@ -2715,7 +4405,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
                 buildEndpoints: { _ in XCTFail("Removed contacts must not reserve addresses"); return [] },
                 syncPaymentLists: { _ in
                     XCTFail("Removed contacts must not receive publications")
-                    return .init(queued: [], cleared: [], failedToQueue: [], failedToDeliver: [])
+                    return .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
                 }
             )
         )
@@ -2734,7 +4424,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
                 throw PaykitError.NotFound(code: "not_found", context: "No App Registry")
             },
             buildEndpoints: { _ in XCTFail("Unavailable contacts must not reserve addresses"); return [] },
-            syncPaymentLists: { _ in .init(queued: [], cleared: [], failedToQueue: [], failedToDeliver: []) }
+            syncPaymentLists: { _ in .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: []) }
         )
         for _ in 0 ..< 3 {
             _ = await service.syncLocalEndpointPublication(
@@ -2775,7 +4465,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
                     throw PaykitError.Transport(code: "offline", context: "Unavailable homeserver")
                 },
                 buildEndpoints: { _ in XCTFail("Failed links must not reserve addresses"); return [] },
-                syncPaymentLists: { _ in .init(queued: [], cleared: [], failedToQueue: [], failedToDeliver: []) },
+                syncPaymentLists: { _ in .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: []) },
                 linkedPeers: peers
             )
             _ = await service.syncLocalEndpointPublication(
@@ -2812,7 +4502,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
                 throw PaykitError.NotFound(code: "not_found", context: "No App Registry")
             },
             buildEndpoints: { _ in XCTFail("Unavailable contacts must not reserve addresses"); return [] },
-            syncPaymentLists: { _ in .init(queued: [], cleared: [], failedToQueue: [], failedToDeliver: []) }
+            syncPaymentLists: { _ in .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: []) }
         )
         let removals: [(PrivatePaykitService) async -> Void] = [
             { await $0.clearContactState(publicKey: publicKey) },
@@ -2881,5 +4571,50 @@ private extension PrivatePaykitService {
 
     func clearTestPendingMessageDrainRetries() {
         invalidateContactPreparation()
+    }
+}
+
+private extension PrivatePaykitService.ContactPaymentOperations {
+    static func testing(
+        prepareContactPayment: @escaping (String, UInt64?) async throws -> PreparedPrivateContactPayment = { _, _ in
+            PrivatePaykitServiceTests.preparedContactPayment(linkState: nil)
+        },
+        identityStatus: @escaping () async throws -> IdentityStatus? = {
+            IdentityStatus(publicKey: PrivatePaykitServiceTests.ownContactPaymentKey, capability: .privateLinkCapable)
+        },
+        linkedPeers: @escaping () async throws -> [LinkedPeerRecord] = { [] },
+        noiseKeyAuthorization: @escaping (String) async throws -> Void = { _ in throw PaykitError.NotFound(code: "not_found", context: "") },
+        isSavedContact: @escaping (String) async throws -> Bool = { _ in false },
+        beginPublicPayment: @escaping (String) async throws -> PublicPaykitPaymentLaunchResult
+    ) -> Self {
+        Self(
+            prepareContactPayment: prepareContactPayment,
+            preparePaymentRequest: { _, _, _ in throw PaykitError.Policy(code: "unexpected_request", context: "") },
+            identityStatus: identityStatus,
+            linkedPeers: linkedPeers,
+            noiseKeyAuthorization: noiseKeyAuthorization,
+            isSavedContact: isSavedContact,
+            beginPublicPayment: beginPublicPayment
+        )
+    }
+}
+
+private extension PrivatePaykitService.PrivateMessageDrainOperations {
+    init(
+        ensureLink: @escaping (String) async throws -> Void,
+        pendingOutbound: @escaping () async throws -> [String],
+        linkedPeers: @escaping () async throws -> [LinkedPeerRecord],
+        processPending: @escaping (String) async throws -> Void,
+        receive: @escaping (String) async throws -> Void
+    ) {
+        self.init(
+            ensureLink: ensureLink, pendingOutbound: pendingOutbound, linkedPeers: linkedPeers,
+            schedulingSnapshot: {
+                let peers = try await linkedPeers()
+                let pending = try await pendingOutbound()
+                return Paykit.PrivateMessageSchedulingSnapshot(linkedPeers: peers, pendingOutboundCounterparties: pending)
+            },
+            processPending: processPending, receive: receive
+        )
     }
 }

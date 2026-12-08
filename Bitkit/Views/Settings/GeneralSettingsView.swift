@@ -1,39 +1,18 @@
 import SwiftUI
 
 struct GeneralSettingsView: View {
-    @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
-    @AppStorage(ContactPaymentsService.confirmedPreferenceKey) private var hasConfirmedContactPaymentsPreference = false
-    @AppStorage(PrivatePaykitService.publishingEnabledKey) private var sharesPrivatePaykitEndpoints = false
-    @AppStorage(PublicPaykitService.publishingEnabledKey) private var sharesPublicPaykitEndpoints = false
+    @Environment(UsdtWalletManager.self) private var usdt
+    @State private var isUpdatingUsdt = false
+    @State private var isCheckingUsdt = false
+    @State private var usdtDisableBlocked = false
 
     @Environment(HwWalletManager.self) private var hwWalletManager
 
     @EnvironmentObject var app: AppViewModel
-    @EnvironmentObject var contactsManager: ContactsManager
     @EnvironmentObject var currency: CurrencyViewModel
-    @EnvironmentObject var pubkyProfile: PubkyProfileManager
     @EnvironmentObject var settings: SettingsViewModel
     @EnvironmentObject var tagManager: TagManager
-    @EnvironmentObject var wallet: WalletViewModel
     @StateObject private var languageManager = LanguageManager.shared
-    @State private var isUpdatingContactPayments = false
-    @State private var pendingContactPaymentsValue: Bool?
-
-    private var isPaykitUIActive: Bool {
-        PaykitFeatureFlags.isUIAvailable && isPaykitUIEnabled
-    }
-
-    private var contactPaymentsToggle: Binding<Bool> {
-        Binding(
-            get: {
-                pendingContactPaymentsValue ??
-                    (hasConfirmedContactPaymentsPreference && (sharesPublicPaykitEndpoints || sharesPrivatePaykitEndpoints))
-            },
-            set: { enabled in
-                Task { await updateContactPayments(enabled) }
-            }
-        )
-    }
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -101,17 +80,6 @@ struct GeneralSettingsView: View {
                 }
                 .accessibilityIdentifier("TransactionSpeedSettings")
 
-                if isPaykitUIActive, pubkyProfile.isAuthenticated {
-                    SettingsRow(
-                        title: t("profile__pay_contacts_toggle"),
-                        iconName: "list-dashes",
-                        rightIcon: nil,
-                        toggle: contactPaymentsToggle,
-                        disabled: isUpdatingContactPayments,
-                        testIdentifier: "ContactPaymentsToggle"
-                    )
-                }
-
                 NavigationLink(value: app.hasSeenQuickpayIntro ? Route.quickpay : Route.quickpayIntro) {
                     SettingsRow(
                         title: t("settings__quickpay__nav_title"),
@@ -138,46 +106,52 @@ struct GeneralSettingsView: View {
                     )
                 }
                 .accessibilityIdentifier("HardwareWalletsSettings")
+
+                if usdt.isConfigured {
+                    SettingsRow(
+                        title: t("usdt__settings_title"),
+                        iconName: "usdt-settings",
+                        rightIcon: nil,
+                        toggle: Binding(get: { settings.isUsdtEnabled || usdt.hasFundsOrPendingTransfers },
+                                        set: { enabled in Task { await updateUsdt(enabled) } }),
+                        disabled: isUpdatingUsdt || isCheckingUsdt || usdt.hasFundsOrPendingTransfers ||
+                            (settings.isUsdtEnabled && (usdt.hasProtectedFunds || usdtDisableBlocked)),
+                        testIdentifier: "UsdtSettingsToggle"
+                    )
+                }
             }
             .padding(.top, 16)
             .padding(.horizontal, 16)
             .bottomSafeAreaPadding()
         }
-        .task {
-            ContactPaymentsService.enableAllPaymentOptions()
-            guard isPaykitUIActive,
-                  pubkyProfile.isAuthenticated,
-                  !hasConfirmedContactPaymentsPreference
-            else { return }
-
-            // Leaving the screen cancels `.task`; its own task lets the first contacts load and the enable still finish
-            // unless the Pubky session ends or a newer contact payments change starts first.
-            Task { await updateContactPayments(true) }
+        .task(id: settings.isUsdtEnabled) {
+            guard settings.isUsdtEnabled else { usdtDisableBlocked = false; return }
+            isCheckingUsdt = true
+            defer { isCheckingUsdt = false }
+            do {
+                try await usdt.checkCanDisable()
+                usdtDisableBlocked = false
+            } catch UsdtWalletError.cannotDisable {
+                usdtDisableBlocked = true
+            } catch {}
         }
     }
 
-    private func updateContactPayments(_ enabled: Bool) async {
-        guard !isUpdatingContactPayments else { return }
-
-        isUpdatingContactPayments = true
-        pendingContactPaymentsValue = enabled
-        defer {
-            pendingContactPaymentsValue = nil
-            isUpdatingContactPayments = false
-        }
-
+    private func updateUsdt(_ enabled: Bool) async {
+        guard !isUpdatingUsdt else { return }
+        isUpdatingUsdt = true
+        defer { isUpdatingUsdt = false }
         do {
-            try await ContactPaymentsService.setEnabled(
-                enabled,
-                pubkyProfile: pubkyProfile,
-                contactsManager: contactsManager,
-                operations: .live(wallet: wallet)
-            )
+            if !enabled {
+                try await usdt.checkCanDisable()
+            }
+            settings.usdtPreference = enabled ? .enabled : .disabled
         } catch is CancellationError {
-            return
         } catch {
-            Logger.error("Failed to update contact payments: \(error)", context: "GeneralSettingsView")
-            app.toast(type: .error, title: t("common__error"), description: error.localizedDescription)
+            if case UsdtWalletError.cannotDisable = error {
+                usdtDisableBlocked = true
+            }
+            app.toast(type: .warning, title: t("usdt__settings_title"), description: t("usdt__disable_unavailable"))
         }
     }
 }
@@ -192,6 +166,7 @@ struct GeneralSettingsView: View {
             .environmentObject(AppViewModel())
             .environmentObject(WalletViewModel())
             .environment(HwWalletManager())
+            .environment(UsdtWalletManager())
     }
     .preferredColorScheme(.dark)
 }

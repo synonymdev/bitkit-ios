@@ -127,10 +127,12 @@ struct PubkyImage: View {
 }
 
 enum PubkyImagePolicy {
-    static let maxDownloadBytes: UInt64 = 1024 * 1024
+    /// Pubky App's image upload limit, so any avatar it accepts loads.
+    static let maxDownloadBytes: UInt64 = 5 * 1024 * 1024
     static let maxPixelSize = 512
     static let memoryCacheBytes = 32 * 1024 * 1024
-    static let diskCacheBytes = 32 * 1024 * 1024
+    /// Room for 32 avatars at `maxDownloadBytes`, since the disk cache keeps the downloaded file.
+    static let diskCacheBytes = 160 * 1024 * 1024
     /// How long an image whose fetch failed for a reason that can pass, such as a network error, is not fetched again.
     static let transientFailureTTL: TimeInterval = 60
 }
@@ -249,14 +251,7 @@ final class PubkyImageCache: @unchecked Sendable {
             diskQueue.async { [self] in
                 let path = diskPath(for: uri)
                 guard let fileSize = try? path.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                      fileSize <= maxFileBytes
-                else {
-                    try? FileManager.default.removeItem(at: path)
-                    continuation.resume(returning: nil)
-                    return
-                }
-
-                guard let diskData = try? Data(contentsOf: path),
+                      fileSize <= maxFileBytes, let diskData = try? Data(contentsOf: path),
                       let diskImage = try? PubkyImageDecoder.image(from: diskData)
                 else {
                     try? FileManager.default.removeItem(at: path)

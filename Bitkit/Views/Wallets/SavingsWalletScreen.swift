@@ -4,11 +4,12 @@ struct SavingsWalletScreen: View {
     @EnvironmentObject var activity: ActivityListViewModel
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
+    @EnvironmentObject var sheets: SheetViewModel
     @EnvironmentObject var wallet: WalletViewModel
 
     private var shouldShowOnboarding: Bool {
         let hasOnchainActivities = activity.onchainActivities?.isEmpty == false
-        return wallet.totalOnchainSats == 0 && !hasOnchainActivities
+        return wallet.totalOnchainSats == 0 && wallet.spendableOnchainBalanceSats == 0 && !hasOnchainActivities
     }
 
     /// Calculate remaining duration for force close transfers
@@ -49,11 +50,9 @@ struct SavingsWalletScreen: View {
                     }
 
                     if !shouldShowOnboarding {
-                        if !GeoService.shared.isGeoBlocked {
-                            transferButton
-                                .transition(.move(edge: .leading).combined(with: .opacity))
-                                .padding(.top, 28)
-                        }
+                        transferButton
+                            .transition(.move(edge: .leading).combined(with: .opacity))
+                            .padding(.top, 28)
 
                         ActivityList(viewType: .onchain)
 
@@ -66,12 +65,7 @@ struct SavingsWalletScreen: View {
                 .contentMargins(.bottom, ScreenLayout.bottomPaddingWithSafeArea)
                 .accessibilityIdentifier("HomeScrollView")
                 .refreshable {
-                    do {
-                        try await wallet.sync()
-                        try await activity.syncLdkNodePayments()
-                    } catch {
-                        app.toast(error)
-                    }
+                    await WalletPullRefresh.sync(wallet: wallet, activity: activity, app: app)
                 }
                 .frame(maxWidth: .infinity, minHeight: 400)
                 .transition(.move(edge: .leading).combined(with: .opacity))
@@ -123,7 +117,9 @@ struct SavingsWalletScreen: View {
                 .frame(width: 16, height: 16)
                 .foregroundColor(.white80)
         ) {
-            if app.hasSeenTransferToSpendingIntro {
+            if !SparkManager.shared.canFundFromChain {
+                sheets.showSheet(.transferUnavailable)
+            } else if app.hasSeenTransferToSpendingIntro {
                 navigation.navigate(.spendingAmount)
             } else {
                 navigation.navigate(.spendingIntro)

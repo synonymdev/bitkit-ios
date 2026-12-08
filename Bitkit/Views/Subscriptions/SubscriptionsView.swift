@@ -12,6 +12,10 @@ struct SubscriptionSheetItem: SheetItem {
         case details(PaykitSubscription)
         case cancel(PaykitSubscription)
         case payment(SendRoute)
+        case allowanceContact
+        case allowanceSet(PubkyContact)
+        case allowanceReview(PaykitAllowanceEntry)
+        case allowanceDetail(PaykitAllowanceEntry)
     }
 
     let route: Route
@@ -22,19 +26,25 @@ struct SubscriptionSheetItem: SheetItem {
 struct SubscriptionsView: View {
     private enum Tab: String, CustomStringConvertible {
         case overview
+        case allowances
         case payments
 
         var description: String {
             switch self {
             case .overview: t("subscriptions__overview")
+            case .allowances: t("subscriptions__allowances")
             case .payments: t("subscriptions__payments")
             }
         }
     }
 
+    @EnvironmentObject private var currency: CurrencyViewModel
     @EnvironmentObject private var navigation: NavigationViewModel
     @EnvironmentObject private var sheets: SheetViewModel
     @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
+    @Environment(PaykitAllowanceManager.self) private var allowances
+    @AppStorage("showDevSettings") private var showDevSettings = Env.isDebug
+    @AppStorage(PaykitFeatureFlags.allowancesEnabledKey) private var allowancesOverride: Bool?
 
     @State private var selectedTab = Tab.overview
     @State private var now = SubscriptionClock.subscriptionNow()
@@ -73,6 +83,8 @@ struct SubscriptionsView: View {
                     Group {
                         if selectedTab == .payments {
                             PaymentRequestsView()
+                        } else if selectedTab == .allowances {
+                            AllowancesTab()
                         } else if !hasVisibleSubscriptions {
                             emptyState
                         } else {
@@ -96,6 +108,11 @@ struct SubscriptionsView: View {
         .onChange(of: showPayments) { _, showPayments in
             selectedTab = showPayments ? .payments : .overview
         }
+        .onChange(of: areAllowancesEnabled) { _, enabled in
+            if !enabled, selectedTab == .allowances {
+                selectedTab = .overview
+            }
+        }
         .task(id: nextTransitionDate) {
             guard let nextTransitionDate else { return }
             do {
@@ -105,6 +122,10 @@ struct SubscriptionsView: View {
             }
             now = SubscriptionClock.subscriptionNow()
         }
+    }
+
+    private var areAllowancesEnabled: Bool {
+        PaykitFeatureFlags.areAllowancesEnabled(isDevModeEnabled: showDevSettings, override: allowancesOverride)
     }
 
     private var nextTransitionDate: Date? {
@@ -117,9 +138,10 @@ struct SubscriptionsView: View {
             SegmentedControl(
                 selectedTab: $selectedTab,
                 tabItems: [
-                    TabItem(.overview),
-                    TabItem(.payments, badge: paymentRequests.pendingRequests.count),
-                ],
+                    TabItem(Tab.overview),
+                    TabItem(Tab.allowances),
+                    TabItem(Tab.payments, badge: allowances.payable(paymentRequests.pendingRequests).count),
+                ].filter { areAllowancesEnabled || $0.tab != .allowances },
                 inactiveColor: .white.opacity(0.5)
             )
         }
@@ -148,6 +170,11 @@ struct SubscriptionsView: View {
                     sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: .create))
                 }
                 .accessibilityIdentifier("SubscriptionCreate")
+            } else if selectedTab == .allowances {
+                CustomButton(title: t("subscriptions__allowance_add")) {
+                    sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: .allowanceContact))
+                }
+                .accessibilityIdentifier("AllowanceAdd")
             } else {
                 PaymentRequestsFooterButton()
             }
@@ -180,16 +207,13 @@ struct SubscriptionsView: View {
     private var metrics: some View {
         HStack(spacing: 16) {
             SubscriptionMetric(title: t("subscriptions__monthly_cost"), icon: "calendar") {
-                MoneyText(
-                    sats: monthlyCostSats,
-                    unitType: .primary,
-                    size: .bodyMSB,
-                    symbol: true,
-                    color: .textPrimary,
-                    symbolColor: .textSecondary
-                )
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
+                let costs = subscriptionMonthlyCosts(subscriptions: paymentRequests.subscriptions, now: now)
+                if let sats = subscriptionMonthlyCostSats(amounts: costs, rate: currency.paykitRate) {
+                    MoneyText(sats: sats, size: .bodyMSB, symbol: true, fillsWidth: false)
+                        .lineLimit(1).minimumScaleFactor(0.5)
+                } else {
+                    BodyMSBText("—")
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Rectangle()
@@ -230,13 +254,31 @@ struct SubscriptionsView: View {
             }
         }
     }
-
-    private var monthlyCostSats: Int {
-        subscriptionMonthlyCostSats(subscriptions: paymentRequests.subscriptions, now: now)
-    }
 }
 
-func subscriptionMonthlyCostSats(subscriptions: [PaykitSubscription], now: Date) -> Int {
+func subscriptionPayments(subscription: PaykitSubscription, history: [PaykitPaymentRequest]) -> [PaykitPaymentRequest] {
+    subscription.isCreatedByUser
+        ? subscription.receivedPaymentRequests()
+        : history.filter { $0.belongs(to: subscription) && $0.lifecycleState == .proofSubmitted }
+}
+
+func subscriptionMonthlyCostSats(amounts: [PaykitAmount], rate: PaykitExchangeRate?, now: Date = Date()) -> Int? {
+    var total = 0
+    for amount in amounts {
+        let sats: Int? = switch amount.asset {
+        case _ where amount.atomic == 0: 0
+        case .btc: Int(exactly: amount.atomic)
+        case .usd, .usdt: usdtDisplaySats(amount: amount.value, rate: rate, now: now)
+        }
+        guard let sats else { return nil }
+        let addition = total.addingReportingOverflow(sats)
+        guard !addition.overflow else { return nil }
+        total = addition.partialValue
+    }
+    return total
+}
+
+func subscriptionMonthlyCosts(subscriptions: [PaykitSubscription], now: Date) -> [PaykitAmount] {
     let annualPeriods: (PaykitSubscriptionRecurrence.Unit) -> Decimal = { unit in
         switch unit {
         case .minute: 525_600
@@ -247,14 +289,20 @@ func subscriptionMonthlyCostSats(subscriptions: [PaykitSubscription], now: Date)
         case .year: 1
         }
     }
-    let maximum = NSDecimalNumber(value: Int.max)
-    return subscriptions.filter { $0.isPayer && $0.runsUntilPaidThrough(at: now) }.reduce(into: 0) { total, subscription in
-        var monthlyCost = Decimal(subscription.amountSats) * annualPeriods(subscription.recurrence.unit)
-            / Decimal(subscription.recurrence.every) / 12
-        var roundedMonthlyCost = Decimal()
-        NSDecimalRound(&roundedMonthlyCost, &monthlyCost, 0, .plain)
-        let number = NSDecimalNumber(decimal: roundedMonthlyCost)
-        total = total.saturatingAdd(number.compare(maximum) == .orderedDescending ? .max : number.intValue)
+    let active = subscriptions.filter { $0.isPayer && $0.runsUntilPaidThrough(at: now) }
+    let assets = Set(active.map(\.amount.asset))
+    return (assets.isEmpty ? [.btc] : PaykitAsset.allCases.filter { assets.contains($0) }).map { asset in
+        var total: UInt64 = 0
+        for subscription in active where subscription.amount.asset == asset {
+            var monthlyCost = Decimal(subscription.amount.atomic) * annualPeriods(subscription.recurrence.unit)
+                / Decimal(subscription.recurrence.every) / 12
+            var rounded = Decimal()
+            NSDecimalRound(&rounded, &monthlyCost, 0, .plain)
+            let amount = rounded > Decimal(UInt64.max) ? UInt64.max : NSDecimalNumber(decimal: rounded).uint64Value
+            let addition = total.addingReportingOverflow(amount)
+            total = addition.overflow ? .max : addition.partialValue
+        }
+        return PaykitAmount(asset: asset, atomic: total)
     }
 }
 
@@ -327,7 +375,7 @@ struct SubscriptionRow: View {
 
             Spacer(minLength: 8)
 
-            MoneyCell(sats: Int(clamping: subscription.amountSats), prefix: "", symbol: true)
+            PaykitAmountText(amount: subscription.amount)
         }
         .padding(16)
         .background(Color.gray6)
@@ -397,14 +445,7 @@ struct SubscriptionDetailView: View {
                         VStack(alignment: .leading, spacing: 16) {
                             CaptionMText(subscription.recurrence.cadenceLabel.localizedUppercase, textColor: .white64)
                             HStack(spacing: 16) {
-                                MoneyText(
-                                    sats: Int(clamping: subscription.amountSats),
-                                    unitType: .primary,
-                                    size: .display,
-                                    symbol: true,
-                                    color: .textPrimary,
-                                    symbolColor: .textSecondary
-                                )
+                                PaykitAmountText(amount: subscription.amount, size: .display)
                                 Spacer()
                                 SubscriptionAvatar(subscription: subscription, size: 48)
                             }
@@ -467,7 +508,7 @@ struct SubscriptionDetailView: View {
                 )
                 LabeledDetailCell(
                     title: t("subscriptions__payments"),
-                    value: "\(subscription.payments.count)",
+                    value: "\(subscription.paidPeriods.count)",
                     icon: "coins"
                 )
             }
@@ -500,9 +541,7 @@ struct SubscriptionDetailView: View {
 
     @ViewBuilder
     private func payments(_ subscription: PaykitSubscription) -> some View {
-        let payments = subscription.isCreatedByUser
-            ? subscription.receivedPaymentRequests()
-            : paymentRequests.historyRequests.filter { $0.belongs(to: subscription) }
+        let payments = subscriptionPayments(subscription: subscription, history: paymentRequests.historyRequests)
         if !payments.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 CaptionMText(t("subscriptions__payments").localizedUppercase, textColor: .white64)
@@ -512,7 +551,6 @@ struct SubscriptionDetailView: View {
                         titleOverride: subscription.note ?? t("subscriptions__subscription"),
                         subtitleOverride: payment.createdAt.map(Self.dateFormatter.string),
                         isHighlighted: false,
-                        showsAmountSymbol: false,
                         paymentDirection: payment.direction
                     )
                 }
@@ -551,6 +589,8 @@ struct SubscriptionDetailView: View {
 
 struct SubscriptionSheet: View {
     @EnvironmentObject private var app: AppViewModel
+    @EnvironmentObject private var contactsManager: ContactsManager
+    @EnvironmentObject private var pubkyProfile: PubkyProfileManager
     @EnvironmentObject private var sheets: SheetViewModel
     @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
     @Environment(HwWalletManager.self) private var hwWalletManager
@@ -561,6 +601,7 @@ struct SubscriptionSheet: View {
     @State private var previousRoute: SubscriptionSheetItem.Route?
     @State private var now = SubscriptionClock.subscriptionNow()
     @State private var isAccepting = false
+    @State private var isSendConfirmLocked = false
     @State private var creationDraft = PaykitSubscriptionDraft.empty
     @State private var selectedCreationTarget: PaykitPaymentRequestTarget?
 
@@ -581,10 +622,13 @@ struct SubscriptionSheet: View {
                 )
             case .createAmount:
                 SubscriptionAmountView(
-                    initialAmountSats: creationDraft.amountSats,
+                    initialAmount: creationDraft.amount,
                     onBack: { route = .create },
                     onContinue: {
-                        creationDraft.amountSats = $0
+                        if creationDraft.amount.asset != $0.asset {
+                            creationDraft.acceptedPaymentEndpointIdentifiers = nil
+                        }
+                        creationDraft.amount = $0
                         route = .create
                     }
                 )
@@ -606,13 +650,37 @@ struct SubscriptionSheet: View {
             case let .cancel(subscription):
                 cancel(subscription)
             case let .payment(sendRoute):
-                SendSheet(config: SendSheetItem(initialRoute: sendRoute), isEmbedded: true)
+                SendSheet(
+                    config: SendSheetItem(presentationID: sheets.activeSheetConfiguration?.presentationID, initialRoute: sendRoute),
+                    isEmbedded: true,
+                    onConfirmLockChange: { isSendConfirmLocked = $0 }
+                )
+            case .allowanceContact:
+                AllowanceContactView { route = .allowanceSet($0) }
+            case let .allowanceSet(contact):
+                SetAllowanceView(
+                    contact: contact,
+                    onBack: { route = .allowanceContact },
+                    onSaved: { sheets.hideSheet(reason: "Allowance proposed") }
+                )
+            case let .allowanceReview(entry):
+                AllowanceReviewView(entry: entry)
+            case let .allowanceDetail(entry):
+                AllowanceDetailView(entry: entry)
             }
         }
         .task {
             if case let .review(subscription) = route {
                 now = SubscriptionClock.subscriptionNow()
                 paymentRequests.markSubscriptionProposalPresented(subscription)
+            }
+            switch route {
+            case .create, .createRecipient:
+                await paymentRequests.refreshEligibleTargets(contactsManager: contactsManager,
+                                                             profilePublicKey: pubkyProfile.publicKey,
+                                                             isProfileSignInPending: pubkyProfile.isProfileSignInPending)
+            default:
+                break
             }
         }
         .onChange(of: route) { _, route in
@@ -639,66 +707,28 @@ struct SubscriptionSheet: View {
             }
             now = SubscriptionClock.subscriptionNow()
         }
-        .interactiveDismissDisabled(isAccepting || paymentRequests.isCreatingRequest)
+        .interactiveDismissDisabled(isAccepting || paymentRequests.isCreatingRequest || isSendConfirmLocked)
     }
 
     private func review(_ subscription: PaykitSubscription) -> some View {
-        let payOnAcceptance = subscription.paymentDueOnAcceptance(at: now, acceptedAt: Date()) != nil
-        return VStack(spacing: 0) {
-            SheetHeader(title: t("subscriptions__review_and_subscribe"))
-            SubscriptionAmountHeader(subscription: subscription)
-            SubscriptionProviderCard(subscription: subscription, showsCounterparty: true) {
+        SubscriptionReviewContent(
+            subscription: subscription,
+            now: now,
+            isLoading: isAccepting || paymentRequests.isProcessingSubscription,
+            onDetails: {
                 guard !isAccepting else { return }
                 previousRoute = route
                 route = .details(subscription)
-            }
-            .allowsHitTesting(!isAccepting)
-
-            if let period = subscription.paymentDueOnAcceptance(at: now, acceptedAt: Date())?.billingPeriod {
-                BodySText(
-                    t("subscriptions__first_period_ends", variables: ["date": period.endsAt.formatted(date: .abbreviated, time: .shortened)]),
-                    textColor: .white64
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 16)
-            }
-
-            if !subscription.recurrence.unit.isSupported {
-                BodyMText(t("subscriptions__unsupported_description"), textColor: .white64)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 16)
-            } else if subscription.hasPaymentDeadline || subscription.acceptedPaymentEndpointIdentifiers.isEmpty {
-                BodyMText(t("subscriptions__unsupported_payment_description"), textColor: .white64)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 16)
-            }
-
-            Spacer()
-            Image("subscription-clock")
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(width: 256, height: 256)
-                .accessibilityHidden(true)
-            Spacer()
-
-            if subscription.isProposalActionable(at: now) {
-                SwipeButton(
-                    title: payOnAcceptance
-                        ? t("subscriptions__swipe_to_subscribe_and_pay")
-                        : t("subscriptions__swipe_to_subscribe"),
-                    accentColor: .brandAccent,
-                    isLoading: isAccepting || paymentRequests.isProcessingSubscription
-                ) {
-                    do {
-                        try await accept(subscription)
-                    } catch {
-                        app.toast(error)
-                        throw error
-                    }
+            },
+            onSubscribe: {
+                do {
+                    try await accept(subscription)
+                } catch {
+                    app.toast(error)
+                    throw error
                 }
             }
-        }
-        .padding(.horizontal, 16)
+        )
     }
 
     private func success() -> some View {
@@ -713,7 +743,9 @@ struct SubscriptionSheet: View {
         isAccepting = true
         defer { isAccepting = false }
 
-        guard let dueRequest = try await paymentRequests.accept(subscription) else {
+        let dueRequest = try await paymentRequests.accept(subscription)
+        PushNotificationManager.shared.requestPermissionIfUndecided()
+        guard let dueRequest else {
             guard paymentRequests.subscriptions.contains(where: {
                 $0.id == subscription.id && $0.lifecycleState == .activeRecurring
             }) else {
@@ -732,7 +764,7 @@ struct SubscriptionSheet: View {
             try showInitialPaymentFailure(dueRequest, error: error)
             return
         }
-        guard case let .opened(paymentTarget, privatePaymentContext) = resolution else {
+        guard case let .opened(paymentTarget, privatePaymentContext, endpoints) = resolution else {
             try showInitialPaymentFailure(dueRequest, error: PaykitPaymentRequestError.requestUnavailable)
             return
         }
@@ -742,7 +774,7 @@ struct SubscriptionSheet: View {
             publicKey: dueRequest.counterparty,
             privatePaymentContext: privatePaymentContext,
             incomingPaymentRequest: dueRequest,
-            isInitialSubscriptionPayment: true
+            isInitialSubscriptionPayment: true, endpoints: endpoints
         )
         guard app.claimContactPaymentContext(context) else {
             throw PaykitPaymentRequestError.operationInProgress
@@ -783,8 +815,16 @@ struct SubscriptionSheet: View {
             return
         }
 
-        let sendRoute: SendRoute = app.lnurlPayData == nil ? .confirm : .lnurlPayConfirm
-        route = .payment(sendRoute)
+        if app.paykitUsesUsdt, let terms = context.initialUsdtSubscriptionPayment(),
+           let recipient = context.endpoints.first?.value
+        {
+            app.paykitPaymentTerms = terms
+            app.paykitReviewedAmount = terms.amount
+            route = .payment(.usdt(recipient: recipient, amount: terms.amount.value))
+        } else {
+            let sendRoute: SendRoute = context.requiresAssetSelection ? .amount : app.lnurlPayData == nil ? .confirm : .lnurlPayConfirm
+            route = .payment(sendRoute)
+        }
     }
 
     @MainActor
@@ -920,7 +960,9 @@ struct SubscriptionSuccessView: View {
 
     var body: some View {
         ZStack {
-            if let animation = confettiAnimation {
+            if paymentProofKind == .usdt {
+                PaymentCelebration(isOnchain: true, isReceived: false, confettiColor: .usdtAccent, isUsdt: true)
+            } else if let animation = confettiAnimation {
                 LottieView(animation: animation)
                     .playing(loopMode: .loop)
                     .scaleEffect(1.9)
@@ -944,26 +986,79 @@ struct SubscriptionSuccessView: View {
     }
 }
 
+struct SubscriptionReviewContent: View {
+    /// Figma draws the review clock at 288pt inside its 256pt slot, rotated 15 degrees and shifted 7pt left.
+    private static let clockScale: CGFloat = 288.0 / 256.0
+    private static let clockRotation = Angle.degrees(15)
+    private static let clockOffsetX: CGFloat = -7
+
+    let subscription: PaykitSubscription
+    var now = SubscriptionClock.subscriptionNow()
+    var isLoading = false
+    /// Shows the swipe as already completed, for the first payment that follows acceptance.
+    var isPaying = false
+    var onDetails: () -> Void = {}
+    var onSubscribe: () async throws -> Void = {}
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SheetHeader(title: t("subscriptions__review_and_subscribe"))
+            SubscriptionAmountHeader(subscription: subscription)
+            SubscriptionPaymentMethods(title: t("subscriptions__payment_methods"), endpoints: subscription.acceptedPaymentEndpointIdentifiers)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 24)
+            SubscriptionProviderCard(subscription: subscription, action: onDetails)
+                .allowsHitTesting(!isLoading && !isPaying)
+
+            if !subscription.recurrence.unit.isSupported {
+                BodyMText(t("subscriptions__unsupported_description"), textColor: .white64)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 16)
+            } else if subscription.acceptedPaymentEndpointIdentifiers.isEmpty {
+                BodyMText(t("subscriptions__unsupported_payment_description"), textColor: .white64)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 16)
+            }
+
+            Spacer()
+            Image("subscription-clock")
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 256, height: 256)
+                .scaleEffect(Self.clockScale)
+                .rotationEffect(Self.clockRotation)
+                .offset(x: Self.clockOffsetX)
+                .accessibilityHidden(true)
+            Spacer()
+
+            if isLoading || isPaying || subscription.isProposalActionable(at: now) {
+                SwipeButton(
+                    title: t("subscriptions__swipe_to_subscribe"),
+                    accentColor: subscription.acceptedPaymentEndpointIdentifiers == [PublicPaykitService.MethodId.usdtArbitrum.rawValue]
+                        ? .usdtAccent : .brandAccent,
+                    isLoading: isLoading || isPaying,
+                    isSubmitted: isPaying,
+                    onComplete: onSubscribe
+                )
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+}
+
 private struct SubscriptionAmountHeader: View {
     let subscription: PaykitSubscription
 
     var body: some View {
-        MoneyStack(sats: Int(clamping: subscription.amountSats), showSymbol: true)
+        PaykitAmountText(amount: subscription.amount, size: .display)
             .padding(.bottom, 20)
     }
 }
 
 private struct SubscriptionProviderCard: View {
-    @EnvironmentObject private var contactsManager: ContactsManager
-
     let subscription: PaykitSubscription
-    var showsCounterparty = false
     var subtitle: String?
     var action: (() -> Void)?
-
-    private var contact: PubkyContact? {
-        contactsManager.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, subscription.counterparty) }
-    }
 
     var body: some View {
         if let action {
@@ -984,15 +1079,6 @@ private struct SubscriptionProviderCard: View {
                     .lineLimit(1)
                 CaptionText(subtitle ?? subscription.recurrence.subscriptionFrequencyLabel, textColor: .white64)
                     .lineLimit(1)
-                if showsCounterparty {
-                    if let contact {
-                        CaptionText(contact.displayName, textColor: .white64)
-                            .lineLimit(1)
-                    }
-                    CaptionText(PubkyPublicKeyFormat.displayTruncated(subscription.counterparty), textColor: .white64)
-                        .lineLimit(1)
-                        .accessibilityIdentifier("SubscriptionCounterparty")
-                }
             }
             Spacer()
             if showsChevron {
@@ -1082,10 +1168,10 @@ extension PaykitSubscription {
                     : t("subscriptions__proposal_queued_status")
             }
             if isActive(at: now) {
-                let key = payments.count == 1
+                let key = paidPeriods.count == 1
                     ? "subscriptions__created_summary_single_payment"
                     : "subscriptions__created_summary"
-                return t(key, variables: ["count": "\(payments.count)"])
+                return t(key, variables: ["count": "\(paidPeriods.count)"])
             }
         }
         if isProposalVisible(at: now) || !recurrence.unit.isSupported {

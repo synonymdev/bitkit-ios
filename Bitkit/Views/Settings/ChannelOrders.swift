@@ -1,29 +1,6 @@
 import BitkitCore
 import SwiftUI
 
-struct CopyableText: View {
-    let text: String
-    @State private var isPressed = false
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: text.count > 20 ? 10 : 12, design: .monospaced))
-            .lineLimit(1)
-            .scaleEffect(isPressed ? 0.95 : 1.0)
-            .animation(.spring(response: 0.3, dampingFraction: 0.6), value: isPressed)
-            .onTapGesture {
-                UIPasteboard.general.string = text
-                Haptics.play(.copiedToClipboard)
-                withAnimation {
-                    isPressed = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                        isPressed = false
-                    }
-                }
-            }
-    }
-}
-
 struct OrderRow: View {
     let order: IBtOrder
 
@@ -222,22 +199,6 @@ struct OrderDetailView: View {
             Section("Timestamps") {
                 DetailRow(label: "Created", value: order.createdAt)
                 DetailRow(label: "Updated", value: order.updatedAt)
-            }
-
-            if order.state2 == .paid {
-                Button("Open Channel") {
-                    Task {
-                        Logger.info("Opening channel for order \(order.id)")
-
-                        do {
-                            try await CoreService.shared.blocktank.open(orderId: order.id)
-                            Logger.info("Channel opened for order \(order.id)")
-                        } catch {
-                            Logger.error("Error opening channel for order \(order.id): \(error)")
-                            LightningService.shared.dumpLdkLogs()
-                        }
-                    }
-                }
             }
         }
         .navigationTitle("Order Details")

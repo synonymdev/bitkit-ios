@@ -5,6 +5,8 @@ struct CreateProfileView: View {
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
+    @EnvironmentObject var contactsManager: ContactsManager
+    @EnvironmentObject var wallet: WalletViewModel
 
     @State private var derivedPublicKey: String = ""
     @State private var username: String = ""
@@ -37,6 +39,11 @@ struct CreateProfileView: View {
         .task {
             await loadInitialData()
         }
+        .onChange(of: username) { _, value in
+            if let capped = PubkyAppProfileLimits.capped(value, to: PubkyAppProfileLimits.nameLength.upperBound) {
+                username = capped
+            }
+        }
     }
 
     // MARK: - Form Content
@@ -64,7 +71,7 @@ struct CreateProfileView: View {
         ) {
             await saveProfile()
         }
-        .disabled(username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .disabled(!PubkyAppProfileLimits.isValidName(username))
         .accessibilityIdentifier("CreateProfileSave")
         .padding(.top, 16)
         .padding(.horizontal, 16)
@@ -169,12 +176,15 @@ struct CreateProfileView: View {
                 username = remote.name
                 existingProfile = remote
                 isRestoring = true
+            } else {
+                existingProfile = nil
+                isRestoring = false
             }
         } catch is CancellationError {
             return
         } catch {
             Logger.error("Failed to derive pubky keys: \(error)", context: "CreateProfileView")
-            app.toast(type: .error, title: t("profile__create_error_title"), description: error.localizedDescription)
+            app.toast(type: .error, title: t("profile__create_error_title"), description: error.profileErrorDescription)
             navigation.navigateBack()
         }
     }
@@ -187,7 +197,7 @@ struct CreateProfileView: View {
         }
 
         do {
-            let profile = try await PubkyProfileManager.resolveRemoteProfile(publicKey: publicKey)
+            let profile = try await PubkyAppProfileStore.shared.load(publicKey: publicKey)
             remoteLookupFailed = false
             return profile
         } catch PubkyServiceError.profileNotFound {
@@ -199,7 +209,7 @@ struct CreateProfileView: View {
         } catch {
             Logger.warn("Failed to look up the existing profile: \(error)", context: "CreateProfileView")
             remoteLookupFailed = true
-            app.toast(type: .error, title: t("profile__create_error_title"), description: error.localizedDescription)
+            app.toast(type: .error, title: t("profile__create_error_title"), description: error.profileErrorDescription)
             return nil
         }
     }
@@ -213,7 +223,7 @@ struct CreateProfileView: View {
         }
 
         let trimmedName = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty else { return }
+        guard PubkyAppProfileLimits.isValidName(trimmedName) else { return }
 
         isSaving = true
         defer { isSaving = false }
@@ -225,14 +235,24 @@ struct CreateProfileView: View {
                 links: existingProfile?.links ?? [],
                 tags: existingProfile?.tags ?? [],
                 existingImageUrl: existingProfile?.imageUrl,
+                baseRevision: existingProfile?.revision,
+                baseTagsUnread: existingProfile?.tagsUnread ?? false,
                 avatarImage: avatarImage
+            )
+            ContactPaymentsService.startEnablingForNewProfile(
+                pubkyProfile: pubkyProfile,
+                contactsManager: contactsManager,
+                wallet: wallet
             )
             navigation.navigate(.payContacts)
         } catch is CancellationError {
             return
+        } catch PubkyAppProfileError.changedElsewhere {
+            app.toast(type: .error, title: t("profile__create_error_title"), description: PubkyAppProfileError.changedElsewhere.localizedDescription)
+            await loadInitialData()
         } catch {
             Logger.error("Failed to save profile: \(error)", context: "CreateProfileView")
-            app.toast(type: .error, title: t("profile__create_error_title"), description: error.localizedDescription)
+            app.toast(type: .error, title: t("profile__create_error_title"), description: error.profileErrorDescription)
         }
     }
 }
@@ -251,6 +271,8 @@ struct ProfileLinkInput: Identifiable {
             .environmentObject(AppViewModel())
             .environmentObject(NavigationViewModel())
             .environmentObject(PubkyProfileManager())
+            .environmentObject(ContactsManager())
+            .environmentObject(WalletViewModel())
     }
     .preferredColorScheme(.dark)
 }

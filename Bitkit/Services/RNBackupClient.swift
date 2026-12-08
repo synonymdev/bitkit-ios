@@ -148,8 +148,10 @@ class RNBackupClient {
         var latestTimestamp: UInt64?
 
         for label in labels {
-            guard let data = try? await retrieve(label: label, fileGroup: "bitkit") else { continue }
-            guard let backup = try? JSONDecoder().decode(BackupWithMetadata.self, from: data),
+            guard let data = try? await retrieve(label: label, fileGroup: "bitkit"), let backup = try? JSONDecoder().decode(
+                      BackupWithMetadata.self,
+                      from: data
+                  ),
                   let timestamp = backup.metadata?.timestamp
             else { continue }
 

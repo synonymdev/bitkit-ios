@@ -33,10 +33,10 @@ enum SettingsBackupConfig {
         "dismissedSuggestions",
         "lastUsedTags",
         "quickPayLedger",
-        BlocktankRefundAddressStore.key,
     ]
 
     static let settingsKeyTypes: [String: SettingKeyType] = [
+        UsdtPreference.key: .string(optional: true),
         "primaryDisplay": .string(optional: true),
         "bitcoinDisplayUnit": .string(optional: true),
         "selectedCurrency": .string(optional: true),
@@ -46,6 +46,7 @@ enum SettingsBackupConfig {
         "selectedAddressType": .string(optional: true),
         "addressTypesToMonitor": .string(optional: true),
         "enableQuickpay": .bool,
+        "enableNearbyPayments": .bool,
         "showWidgets": .bool,
         "swipeBalanceToHide": .bool,
         "hideBalance": .bool,
@@ -68,6 +69,7 @@ enum SettingsBackupConfig {
         "warnWhenSendingOver100": "enableSendAmountWarning",
         "bitcoinDisplayUnit": "displayUnit",
         "enableQuickpay": "isQuickPayEnabled",
+        "enableNearbyPayments": "isNearbyPaymentsEnabled",
         "quickpayAmount": "quickPayAmount",
         "quickpayDailyLimitMultiplier": "quickPayDailyLimitMultiplier",
         "enableNotifications": "notificationsGranted",

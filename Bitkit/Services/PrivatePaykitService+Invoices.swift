@@ -72,13 +72,15 @@ extension PrivatePaykitService {
         return decodedInvoice.paymentHash.hex
     }
 
-    func hasAttemptedOutboundBolt11Payment(paymentHash: String) async -> Bool {
-        await attemptedOutboundBolt11PaymentHashes().contains(paymentHash)
+    /// Whether this wallet already tried to pay `paymentHash`, or nil when the node or Spark could not list its payments.
+    func hasAttemptedOutboundBolt11Payment(paymentHash: String) async -> Bool? {
+        guard let attempted = try? await attemptedOutboundBolt11PaymentHashes() else { return nil }
+        return attempted.contains(paymentHash)
     }
 
     @MainActor
     func walletHasUsableChannels(_ wallet: WalletViewModel) -> Bool {
-        wallet.hasUsableChannels
+        wallet.canReceiveLightning
     }
 
     @MainActor
@@ -88,12 +90,23 @@ extension PrivatePaykitService {
 
     @MainActor
     func privateEndpointPublicationUnavailabilityReason(wallet: WalletViewModel) async -> String? {
+        do {
+            return try await privateEndpointPublicationUnavailabilityReason(wallet: wallet, priority: .ordered)
+        } catch {
+            return "the Pubky session is not active"
+        }
+    }
+
+    @MainActor
+    func privateEndpointPublicationUnavailabilityReason(
+        wallet: WalletViewModel, priority: PaykitSdkOperationLock.Priority
+    ) async throws -> String? {
         guard PaykitFeatureFlags.isUIEnabled else { return "Paykit UI is disabled" }
         guard UserDefaults.standard.bool(forKey: Self.publishingEnabledKey) else { return "private publication is disabled" }
         guard UIApplication.shared.applicationState == .active else { return "the app is not active" }
         guard wallet.walletExists == true else { return "the wallet is unavailable" }
         guard wallet.nodeLifecycleState == .running else { return "the Lightning node is not running" }
-        guard let ownPublicKey = await PubkyService.currentPublicKey() else { return "the Pubky session is not active" }
+        guard let ownPublicKey = try await PubkyService.currentPublicKey(priority: priority) else { return "the Pubky session is not active" }
         guard PubkyProfileManager.hasLocalSecretKey(for: ownPublicKey) else { return "the local Pubky secret key is unavailable" }
 
         return nil
@@ -101,7 +114,7 @@ extension PrivatePaykitService {
 
     @MainActor
     func createVariableInvoice(_ wallet: WalletViewModel) async throws -> String {
-        try await wallet.createInvoice(amountSats: nil, note: "")
+        try await wallet.createInvoice(amountSats: nil, note: "", isPaykitEndpoint: true)
     }
 
     func settledPrivateInvoicePaymentHashes() async -> [String] {
@@ -116,33 +129,37 @@ extension PrivatePaykitService {
     }
 
     func receivedSettledPaymentHashes() async -> Set<String> {
-        guard let payments = await LightningService.shared.listPayments() else { return [] }
+        let payments = await LightningService.shared.listPayments() ?? []
+        let ldkHashes = payments.compactMap { payment -> String? in
+            guard payment.direction == .inbound,
+                  payment.status == .succeeded,
+                  case .bolt11 = payment.kind
+            else { return nil }
 
-        return Set(
-            payments.compactMap { payment in
-                guard payment.direction == .inbound,
-                      payment.status == .succeeded,
-                      case .bolt11 = payment.kind
-                else { return nil }
-
-                return payment.id
-            }
-        )
+            return payment.id
+        }
+        let railHashes = await ((try? LightningService.shared.channelFreeRailPayments()) ?? [])
+            .filter { $0.direction == .inbound && $0.status == .succeeded }
+            .map(\.paymentHash)
+        return Set(ldkHashes + railHashes)
     }
 
-    func attemptedOutboundBolt11PaymentHashes() async -> Set<String> {
-        guard let payments = await LightningService.shared.listPayments() else { return [] }
+    /// Throws when the node or Spark could not list its payments, so a payment either may have attempted isn't read as
+    /// never tried.
+    func attemptedOutboundBolt11PaymentHashes() async throws -> Set<String> {
+        guard let payments = await LightningService.shared.nodePayments() else { throw AppError(serviceError: .nodeNotSetup) }
+        let ldkHashes = payments.compactMap { payment -> String? in
+            guard payment.direction == .outbound,
+                  payment.status != .failed,
+                  case .bolt11 = payment.kind
+            else { return nil }
 
-        return Set(
-            payments.compactMap { payment in
-                guard payment.direction == .outbound,
-                      payment.status != .failed,
-                      case .bolt11 = payment.kind
-                else { return nil }
-
-                return payment.id
-            }
-        )
+            return payment.id
+        }
+        let railHashes = try await LightningService.shared.channelFreeRailPayments()
+            .filter { $0.direction == .outbound && $0.status != .failed }
+            .map(\.paymentHash)
+        return Set(ldkHashes + railHashes)
     }
 
     func localInvoice(for publicKey: String) -> StoredInvoice? {

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum PaymentRequestExpiration: String, CaseIterable, CustomStringConvertible, Identifiable {
     case hour
@@ -44,12 +45,21 @@ struct RequestOrPayView: View {
     @EnvironmentObject private var wallet: WalletViewModel
     @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
     @Environment(HwWalletManager.self) private var hwWalletManager
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let publicKey: String
+    let presentationID: UUID
+    let isCurrentRoute: () -> Bool
     let onRequest: (PaykitPaymentRequestTarget) -> Void
 
-    @State private var isPayLoading = false
+    private static let minIllustrationHeight: CGFloat = 72
+
+    @State private var dismissalProbe = RequestOrPayDismissalProbe()
     @State private var payTask: Task<Void, Never>?
+
+    private var isPayLoading: Bool {
+        payTask != nil
+    }
 
     private var target: PaykitPaymentRequestTarget? {
         paymentRequests.eligibleTarget(publicKey: publicKey)
@@ -64,45 +74,55 @@ struct RequestOrPayView: View {
         VStack(alignment: .leading, spacing: 0) {
             SheetHeader(title: t("wallet__payment_request_or_pay"))
 
-            Spacer()
+            // The illustration shrinks on small screens and hides when too little room is left; when the copy
+            // still does not fit, it scrolls so the actions below stay on screen.
+            ViewThatFits(in: .vertical) {
+                VStack(alignment: .leading, spacing: 0) {
+                    illustration
+                        .frame(minHeight: 0, idealHeight: 0, maxHeight: 256)
+                        .frame(maxHeight: .infinity)
+                        .layoutPriority(-1)
 
-            Image("coin-stack-4")
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(width: 256, height: 256)
-                .frame(maxWidth: .infinity)
-                .accessibilityHidden(true)
+                    introduction
+                        .fixedSize(horizontal: false, vertical: true)
+                        .layoutPriority(1)
+                }
 
-            Spacer()
+                ScrollView {
+                    introduction
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+            .frame(maxHeight: .infinity, alignment: .bottom)
 
-            DisplayText(t("wallet__payment_request_or_pay_headline"), accentColor: .purpleAccent)
-                .padding(.bottom, 8)
-            BodyMText(
-                t("wallet__payment_request_or_pay_description", variables: ["contact": contactName]),
-                textColor: .white64
-            )
-            .padding(.bottom, 24)
-
-            HStack(spacing: 16) {
+            let buttonLayout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 16))
+                : AnyLayout(HStackLayout(spacing: 16))
+            buttonLayout {
                 CustomButton(
                     title: t("common__pay"),
                     variant: .secondary,
                     icon: Image("arrow-up").resizable().frame(width: 16, height: 16),
                     isLoading: isPayLoading
                 ) {
+                    guard payTask == nil else { return }
                     let task = Task { await payContact() }
                     payTask = task
                     await task.value
+                    payTask = nil
                 }
+                .accessibilityIdentifier("RequestOrPayPay")
                 CustomButton(
                     title: t("wallet__payment_request_request"),
                     icon: Image("arrow-down").resizable().frame(width: 16, height: 16),
                     isDisabled: target == nil || isPayLoading
                 ) {
-                    if let target {
+                    if !isPayLoading, let target {
                         onRequest(target)
                     }
                 }
+                .accessibilityIdentifier("RequestOrPayRequest")
             }
         }
         .padding(.horizontal, 16)
@@ -110,26 +130,84 @@ struct RequestOrPayView: View {
         .navigationBarHidden(true)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("RequestOrPaySheet")
+        .background {
+            RequestOrPayPresentationObserver(controller: dismissalProbe)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .onDisappear {
             payTask?.cancel()
         }
     }
 
+    private var illustration: some View {
+        GeometryReader { geometry in
+            if geometry.size.height >= Self.minIllustrationHeight {
+                Image("coin-stack-4")
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var introduction: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            DisplayText(t("wallet__payment_request_or_pay_headline"), accentColor: .purpleAccent)
+                .padding(.bottom, 8)
+            BodyMText(
+                t("wallet__payment_request_or_pay_description", variables: ["contact": contactName]),
+                textColor: .white64
+            )
+        }
+        .padding(.top, 24)
+        .padding(.bottom, 24)
+    }
+
     private func payContact() async {
-        isPayLoading = true
-        defer { isPayLoading = false }
+        let isBeforeLock = app.lockCheck()
+        let presentationID = presentationID
+        let isCurrentRoute = isCurrentRoute
         await PaymentNavigationHelper.openPrivateContactPayment(
             publicKey: publicKey,
             app: app,
             currency: currency,
             settings: settings,
-            wallet: wallet,
-            alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats
-        ) { route in
-            sheets.hideSheetBeforePerforming(reason: "Opening contact payment") {
+            alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+            isCurrent: { [weak sheets, weak dismissalProbe] in
+                guard let sheets, let dismissalProbe else { return false }
+                return isBeforeLock() && isCurrentRoute() && dismissalProbe.canOpenPayment(in: sheets, presentationID: presentationID)
+            },
+            resolvePayment: { try await PrivatePaykitService.shared.beginSavedContactPayment(to: publicKey, wallet: wallet) }
+        ) { route, context in
+            let discard = { app.discardContactPaymentPreparation(id: context.id) }
+            sheets.hideSheetBeforePerforming(reason: "Opening contact payment", onDiscard: discard) {
+                guard isBeforeLock(), app.ownsContactPaymentContext(context) else {
+                    discard()
+                    return
+                }
                 sheets.showSheet(.send, data: SendConfig(view: route))
             }
         }
+    }
+}
+
+private struct RequestOrPayPresentationObserver: UIViewControllerRepresentable {
+    let controller: RequestOrPayDismissalProbe
+
+    func makeUIViewController(context _: Context) -> RequestOrPayDismissalProbe {
+        controller
+    }
+
+    func updateUIViewController(_: RequestOrPayDismissalProbe, context _: Context) {}
+}
+
+final class RequestOrPayDismissalProbe: UIViewController {
+    /// The host can already be dismissing while SwiftUI still has the sheet item and hasn't called onDisappear.
+    func canOpenPayment(in sheets: SheetViewModel, presentationID: UUID) -> Bool {
+        guard sheets.activeSheetConfiguration?.presentationID == presentationID, viewIfLoaded?.window != nil else { return false }
+        return !sequence(first: self as UIViewController, next: { $0.parent }).contains { $0.isBeingDismissed }
     }
 }
 
@@ -146,6 +224,27 @@ struct PaymentRequestRecipientView: View {
             SheetHeader(title: t("wallet__payment_request_choose_recipient"), showBackButton: true)
         } footer: {
             EmptyView()
+        }
+    }
+}
+
+/// What the recipient picker shows instead of recipients; nil when it has some to list.
+/// A failed check with a search that filtered out known recipients is a plain no-match.
+enum PaykitRecipientEmptyState: Equatable {
+    case loading
+    case failed
+    case unavailable
+    case noMatch
+
+    init?(hasRecipients: Bool, hasEligibleTargets: Bool, query: String, status: PaykitPaymentRequestTargetsStatus) {
+        if hasRecipients {
+            return nil
+        }
+        let isSearching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        switch status {
+        case .loading: self = .loading
+        case .failed: self = isSearching && hasEligibleTargets ? .noMatch : .failed
+        case .loaded: self = isSearching ? .noMatch : .unavailable
         }
     }
 }
@@ -185,22 +284,31 @@ struct PaykitRecipientPicker<Header: View, Footer: View>: View {
 
             ScrollView(showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    CaptionMText(t("contacts__nav_title").localizedUppercase, textColor: .white64)
+                    CaptionMText(t("contacts__nav_title").localizedUppercase, textColor: .white64, lineHeight: 18)
                         .padding(.bottom, 16)
                     CustomDivider()
-                    if recipientTargets.isEmpty {
-                        BodyMText(
-                            t(
-                                recipientQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    ? "wallet__payment_request_recipient_unavailable"
-                                    : "wallet__payment_request_recipient_no_match"
-                            ),
-                            textColor: .white64
-                        )
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 24)
-                        .accessibilityIdentifier("\(testIdentifierPrefix)RecipientUnavailable")
+                    switch PaykitRecipientEmptyState(
+                        hasRecipients: !recipientTargets.isEmpty,
+                        hasEligibleTargets: !paymentRequests.eligibleTargets.isEmpty,
+                        query: recipientQuery,
+                        status: paymentRequests.eligibleTargetsStatus
+                    ) {
+                    case nil:
+                        EmptyView()
+                    case .loading:
+                        ActivityIndicator(size: 32)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 24)
+                            .accessibilityIdentifier("\(testIdentifierPrefix)RecipientLoading")
+                    case .failed:
+                        emptyMessage("wallet__payment_request_recipient_failed")
+                            .accessibilityIdentifier("\(testIdentifierPrefix)RecipientFailed")
+                    case .unavailable:
+                        emptyMessage("wallet__payment_request_recipient_unavailable")
+                            .accessibilityIdentifier("\(testIdentifierPrefix)RecipientUnavailable")
+                    case .noMatch:
+                        emptyMessage("wallet__payment_request_recipient_no_match")
+                            .accessibilityIdentifier("\(testIdentifierPrefix)RecipientUnavailable")
                     }
                     ForEach(recipientTargets) { target in
                         recipientRow(target)
@@ -217,9 +325,16 @@ struct PaykitRecipientPicker<Header: View, Footer: View>: View {
         .accessibilityIdentifier(accessibilityIdentifier)
     }
 
+    private func emptyMessage(_ key: String) -> some View {
+        BodyMText(t(key), textColor: .white64)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 24)
+    }
+
     private var recipientInput: some View {
         VStack(alignment: .leading, spacing: 8) {
-            CaptionMText(t("wallet__payment_request_recipient").localizedUppercase, textColor: .white64)
+            CaptionMText(t("wallet__payment_request_recipient").localizedUppercase, textColor: .white64, lineHeight: 18)
 
             HStack(spacing: 8) {
                 TextField(
@@ -308,65 +423,151 @@ struct PaymentRequestAmountView: View {
     let onContinue: (PaykitPaymentRequestDraft) -> Void
     var onBack: (() -> Void)?
     var testIdentifierPrefix = "PaymentRequest"
+    var allowedAssets: [PaykitAsset] = [.btc, .usd]
 
     @State private var amountViewModel = AmountInputViewModel()
+    @State private var asset: PaykitAsset = .btc
+    @State private var dollarAmount = ""
+    @State private var conversionError = false
+    @State private var didLoadAmount = false
+    @State private var entryConversion = PaykitAmountEntryConversion()
+
+    private var amount: PaykitAmount? {
+        asset == .btc ? PaykitAmount(asset: .btc, atomic: amountViewModel.amountSats) : try? parsePaykitAmountInput(asset: .usd, value: dollarAmount)
+    }
+
+    private var nextAsset: PaykitAsset? {
+        allowedAssets.first { $0 != asset }
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            SheetHeader(
-                title: t("wallet__payment_request_amount"),
-                showBackButton: true,
-                action: target == nil ? nil : AnyView(targetAvatar),
-                onBack: onBack
-            )
-
-            NumberPadTextField(
-                viewModel: amountViewModel,
-                showEditButton: false,
-                isFocused: true,
-                testIdentifier: "\(testIdentifierPrefix)AmountField"
-            )
-
-            Spacer()
-
-            HStack {
-                Spacer()
-                NumberPadActionButton(
-                    text: currency.primaryDisplay == .bitcoin ? "Bitcoin" : currency.selectedCurrency,
-                    imageName: "arrow-up-down",
-                    color: .brandAccent
-                ) {
-                    withAnimation {
-                        amountViewModel.togglePrimaryDisplay(currency: currency)
-                    }
-                }
-                .accessibilityIdentifier("\(testIdentifierPrefix)AmountUnit")
-            }
-            .padding(.bottom, 12)
-
-            NumberPad(
-                type: amountViewModel.getNumberPadType(currency: currency),
-                errorKey: amountViewModel.errorKey
-            ) { key in
-                amountViewModel.handleNumberPadInput(key, currency: currency)
-            }
-
-            CustomButton(title: t("common__continue"), isDisabled: amountViewModel.amountSats == 0) {
-                onContinue(
-                    PaykitPaymentRequestDraft(
-                        amountSats: amountViewModel.amountSats,
-                        note: initialDraft.note,
-                        expiresAt: initialDraft.expiresAt
+        GeometryReader { geometry in
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 0) {
+                    SheetHeader(
+                        title: t("wallet__payment_request_amount"),
+                        showBackButton: true,
+                        action: target == nil ? nil : AnyView(targetAvatar),
+                        onBack: onBack
                     )
-                )
+
+                    ZStack(alignment: .bottomLeading) {
+                        NumberPadTextField(viewModel: amountViewModel, showEditButton: false, isFocused: true,
+                                           testIdentifier: "\(testIdentifierPrefix)AmountField")
+                            .opacity(asset == .btc ? 1 : 0)
+                            .accessibilityHidden(asset != .btc)
+                        if asset == .usd {
+                            NumberPadAmountText(value: dollarAmount.isEmpty ? "0" : dollarAmount, symbol: "$")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("\(testIdentifierPrefix)AmountField")
+                        }
+                    }
+
+                    Spacer(minLength: 12)
+
+                    amountControls(showUnit: allowedAssets.contains(.btc))
+                        .hidden()
+                        .overlay(alignment: .topTrailing) {
+                            amountControls(showUnit: asset == .btc)
+                        }
+                        .padding(.bottom, 12)
+
+                    if conversionError {
+                        BodySText(t("wallet__payment_request_rate_unavailable"), textColor: .white64)
+                    }
+                    CustomDivider()
+                        .accessibilityIdentifier("\(testIdentifierPrefix)AmountDivider")
+                    NumberPad(
+                        type: asset == .usd ? .decimal : amountViewModel.getNumberPadType(currency: currency),
+                        errorKey: amountViewModel.errorKey
+                    ) { key in
+                        entryConversion.reset()
+                        if asset == .usd {
+                            dollarAmount = NumberPadInputHandler.handleInput(
+                                key: key,
+                                current: dollarAmount,
+                                maxLength: 16,
+                                maxDecimals: 2
+                            )
+                        } else {
+                            amountViewModel.handleNumberPadInput(key, currency: currency)
+                        }
+                    }
+
+                    CustomButton(title: t("common__continue"), isDisabled: !allowedAssets.contains(asset) || (amount?.atomic ?? 0) == 0) {
+                        guard allowedAssets.contains(asset), let amount else { return }
+                        onContinue(
+                            PaykitPaymentRequestDraft(
+                                amount: amount, acceptedPaymentEndpointIdentifiers: initialDraft.acceptedPaymentEndpointIdentifiers,
+                                note: initialDraft.note,
+                                expiresAt: initialDraft.expiresAt
+                            )
+                        )
+                    }
+                    .accessibilityIdentifier("\(testIdentifierPrefix)AmountContinue")
+                }
+                .frame(minHeight: geometry.size.height, alignment: .top)
             }
-            .accessibilityIdentifier("\(testIdentifierPrefix)AmountContinue")
         }
         .padding(.horizontal, 16)
         .sheetBackground()
         .navigationBarHidden(true)
         .task {
-            amountViewModel.updateFromSats(initialDraft.amountSats, currency: currency)
+            guard !didLoadAmount else { return }
+            didLoadAmount = true
+            asset = initialDraft.amount.asset == .btc ? .btc : .usd
+            guard allowedAssets.contains(asset) else {
+                asset = allowedAssets.first ?? .btc
+                return
+            }
+            if asset == .btc {
+                amountViewModel.updateFromSats(initialDraft.amount.atomic, currency: currency)
+            } else {
+                dollarAmount = initialDraft.amount.atomic == 0 ? "" : initialDraft.amount.inputValue
+            }
+        }
+    }
+
+    private func amountControls(showUnit: Bool) -> some View {
+        HStack {
+            Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { amountActions(showUnit: showUnit) }
+                    .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .trailing, spacing: 8) { amountActions(showUnit: showUnit) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func amountActions(showUnit: Bool) -> some View {
+        NumberPadActionButton(
+            text: asset.rawValue.uppercased(),
+            imageName: nextAsset == nil ? nil : "arrow-up-down",
+            titleKerning: 1, titleLineHeight: 18, color: .brandAccent,
+            disabled: nextAsset == nil
+        ) {
+            guard let nextAsset else { return }
+            do {
+                let converted = try entryConversion.converted(amount, to: nextAsset, rate: currency.paykitRate, at: Date())
+                if nextAsset == .usd {
+                    dollarAmount = converted.atomic == 0 ? "" : converted.inputValue
+                } else {
+                    amountViewModel.updateFromSats(converted.atomic, currency: currency)
+                }
+                asset = nextAsset
+                conversionError = false
+            } catch { conversionError = true }
+        }
+        .accessibilityIdentifier("\(testIdentifierPrefix)DenominationToggle")
+        if showUnit {
+            NumberPadActionButton(
+                text: currency.primaryDisplay == .bitcoin ? "Bitcoin" : currency.selectedCurrency,
+                imageName: "arrow-up-down", color: .brandAccent
+            ) {
+                withAnimation { amountViewModel.togglePrimaryDisplay(currency: currency) }
+            }
+            .accessibilityIdentifier("\(testIdentifierPrefix)AmountUnit")
         }
     }
 
@@ -393,6 +594,8 @@ struct PaymentRequestDetailsView: View {
     let onSent: (PaykitPaymentRequest) -> Void
 
     @State private var note = ""
+    @EnvironmentObject private var wallet: WalletViewModel
+    @State private var restrictedEndpoints: [String]?
     @State private var expiration = PaymentRequestExpiration.week
     @FocusState private var isNoteFocused: Bool
 
@@ -402,21 +605,26 @@ struct PaymentRequestDetailsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SheetHeader(title: t("wallet__payment_request"), showBackButton: true)
+            SheetHeader(title: t("wallet__payment_request"), showBackButton: true,
+                        topPadding: 28, bottomPadding: 22, dragIndicatorTopPadding: 8)
 
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 32) {
                     amount
                     noteInput
                     recipient
                     expirationPicker
+                    acceptedMethods
                 }
+                .padding(.bottom, 24)
             }
 
             CustomButton(
                 title: t("wallet__payment_request_send_request"),
-                icon: Image("airplane").resizable().frame(width: 16, height: 16),
-                isLoading: paymentRequests.isCreatingRequest
+                icon: Image("paper-plane-tilt").resizable().frame(width: 16, height: 16),
+                isDisabled: selectedEnabledEndpoints.isEmpty,
+                isLoading: paymentRequests.isCreatingRequest,
+                titleKerning: 0, titleLineHeight: 20
             ) {
                 await sendRequest()
             }
@@ -424,10 +632,12 @@ struct PaymentRequestDetailsView: View {
             .accessibilityIdentifier("PaymentRequestSend")
         }
         .padding(.horizontal, 16)
-        .sheetBackground()
+        .modifier(SheetBackgroundModifier(base: .gray7, applyGradient: false))
+        .preference(key: SheetBackgroundPreferenceKey.self, value: .gray7)
         .navigationBarHidden(true)
         .interactiveDismissDisabled(paymentRequests.isCreatingRequest)
         .task {
+            restrictedEndpoints = initialDraft.acceptedPaymentEndpointIdentifiers
             note = initialDraft.note
             if initialDraft.expiresAt > Date() {
                 expiration = .closest(to: initialDraft.expiresAt, from: Date())
@@ -441,66 +651,84 @@ struct PaymentRequestDetailsView: View {
     }
 
     private var amount: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            MoneyText(
-                sats: Int(clamping: initialDraft.amountSats),
-                unitType: .secondary,
-                size: .caption,
-                symbol: true,
-                color: .white64
-            )
-            Button {
-                onEditAmount(currentDraft)
-            } label: {
-                HStack(spacing: 8) {
-                    MoneyText(
-                        sats: Int(clamping: initialDraft.amountSats),
-                        unitType: .primary,
-                        size: .display,
-                        symbol: true,
-                        color: .textPrimary,
-                        symbolColor: .textSecondary
-                    )
-                    Image("pencil")
-                        .resizable()
-                        .frame(width: 24, height: 24)
-                        .foregroundColor(.textPrimary)
+        VStack(alignment: .leading, spacing: 16) {
+            CaptionMText(t("wallet__payment_request_amount"), textColor: .white64, lineHeight: 18)
+            Button { onEditAmount(currentDraft) } label: {
+                HStack(spacing: 16) {
+                    if initialDraft.amount.asset == .btc {
+                        MoneyText(sats: Int(clamping: initialDraft.amount.atomic), unitType: .primary, size: .display,
+                                  symbol: true, color: .textPrimary, symbolColor: .textSecondary, fillsWidth: false)
+                    } else {
+                        PaykitAmountText(amount: initialDraft.amount, size: .display)
+                    }
+                    Image("pencil").resizable().frame(width: 24, height: 24).foregroundColor(.textPrimary)
                 }
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("PaymentRequestEditAmount")
+        }
+    }
+
+    private var enabledEndpoints: [String] {
+        PaykitPaymentRequestService.acceptedPaymentEndpointIdentifiers(canReceiveLightning: wallet.canReceiveLightning)
+    }
+
+    private var selectedEnabledEndpoints: [String] {
+        enabledEndpoints.filter { restrictedEndpoints?.contains($0) ?? true }
+    }
+
+    private var acceptedMethods: some View {
+        PaykitAcceptedMethods(
+            title: t("wallet__payment_request_accepted_methods"), available: enabledEndpoints,
+            selected: selectedEnabledEndpoints, identifierPrefix: "PaymentRequest"
+        ) { option in
+            let endpoints = option.endpoints(in: enabledEndpoints)
+            let selected = selectedEnabledEndpoints
+            restrictedEndpoints = endpoints.contains(where: selected.contains)
+                ? selected.filter { !endpoints.contains($0) }
+                : selected + endpoints.filter { !selected.contains($0) }
         }
     }
 
     private var noteInput: some View {
         VStack(alignment: .leading, spacing: 8) {
-            CaptionMText(t("wallet__note").localizedUppercase, textColor: .white64)
+            CaptionMText(t("wallet__note").localizedUppercase, textColor: .white64, kerning: 1, lineHeight: 18)
             NoteTextEditor(
                 text: $note,
                 placeholder: t("wallet__receive_note_placeholder"),
                 testIdentifier: "PaymentRequestNote",
-                isFocused: $isNoteFocused
+                isFocused: $isNoteFocused,
+                minHeight: 20,
+                maxHeight: 20,
+                backgroundColor: .white10,
+                textKerning: 0.4, textLineHeight: 20
             )
         }
     }
 
     private var recipient: some View {
         VStack(alignment: .leading, spacing: 8) {
-            CaptionMText(t("wallet__payment_request_recipient").localizedUppercase, textColor: .white64)
+            CaptionMText(t("wallet__payment_request_recipient").localizedUppercase, textColor: .white64, lineHeight: 18)
             HStack(spacing: 16) {
                 if let contact {
                     PubkyContactAvatar(contact: contact, size: 40)
                 } else {
                     ContactAvatarLetter(source: target.publicKey, size: 40)
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    BodyMSBText(contact?.displayName ?? PubkyPublicKeyFormat.displayTruncated(target.publicKey))
+                VStack(alignment: .leading, spacing: 0) {
+                    BodyMSBText(contact?.displayName ?? PubkyPublicKeyFormat.displayTruncated(target.publicKey),
+                                kerning: 0, lineHeight: 22)
                     if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        CaptionText(note, textColor: .white64)
+                        CaptionBText(note, textColor: .white64, kerning: 0, lineHeight: 18)
                             .lineLimit(1)
                     }
                 }
                 Spacer(minLength: 8)
-                MoneyCell(sats: Int(clamping: initialDraft.amountSats), prefix: "")
+                if initialDraft.amount.asset == .btc {
+                    MoneyCell(sats: Int(clamping: initialDraft.amount.atomic), prefix: "")
+                } else {
+                    PaykitAmountText(amount: initialDraft.amount)
+                }
             }
             .padding(16)
             .background(Color.gray6)
@@ -510,14 +738,15 @@ struct PaymentRequestDetailsView: View {
 
     private var expirationPicker: some View {
         VStack(alignment: .leading, spacing: 8) {
-            CaptionMText(t("wallet__payment_request_expires").localizedUppercase, textColor: .white64)
-            SegmentedControl(selectedTab: $expiration, tabs: PaymentRequestExpiration.allCases)
+            CaptionMText(t("wallet__payment_request_expires").localizedUppercase, textColor: .white64, lineHeight: 18)
+            SegmentedControl(selectedTab: $expiration, tabs: PaymentRequestExpiration.allCases,
+                             inactiveColor: .white.opacity(0.5), labelKerning: 0, labelLineHeight: 18)
         }
     }
 
     private var currentDraft: PaykitPaymentRequestDraft {
         PaykitPaymentRequestDraft(
-            amountSats: initialDraft.amountSats,
+            amount: initialDraft.amount, acceptedPaymentEndpointIdentifiers: restrictedEndpoints,
             note: note.trimmingCharacters(in: .whitespacesAndNewlines),
             expiresAt: expiration.date(from: Date())
         )
@@ -550,7 +779,7 @@ struct PaymentRequestSentView: View {
             Image("check")
                 .resizable()
                 .aspectRatio(contentMode: .fit)
-                .frame(width: 256, height: 256)
+                .frame(maxWidth: UIScreen.main.bounds.width * 0.8, maxHeight: UIScreen.main.bounds.width * 0.8)
                 .frame(maxWidth: .infinity)
 
             Spacer(minLength: 8)
@@ -559,14 +788,16 @@ struct PaymentRequestSentView: View {
                 .padding(.bottom, 8)
 
             BodyMText(description, textColor: .white64)
-                .padding(.bottom, 16)
+                .padding(.bottom, 32)
+
+            CaptionMText(t("wallet__payment_request_recipient").localizedUppercase, textColor: .white64, lineHeight: 18)
+                .padding(.bottom, 8)
 
             PaymentRequestCard(
                 request: request,
                 isHighlighted: false
             )
-
-            Spacer(minLength: 32)
+            .padding(.bottom, 16)
 
             CustomButton(title: t("common__ok")) {
                 sheets.hideSheet(reason: "Payment request created")

@@ -2,7 +2,7 @@ import SwiftUI
 
 struct ProfileEditFormView<Avatar: View>: View {
     enum DeleteActionStyle {
-        case buttonWithIcon
+        case buttonWithIcon(icon: String = "trash", isSystemIcon: Bool = false)
         case textOnly
     }
 
@@ -17,8 +17,16 @@ struct ProfileEditFormView<Avatar: View>: View {
     var bioLabel: String = t("profile__create_bio_label")
     let bioPlaceholder: String
     let isSaving: Bool
+    var maxLinks: Int?
+    /// Whether links must be http(s), as social v1 profiles require; contact links accept any text.
+    var webLinksOnly = false
+    /// Links pubky.app would refuse, by index, shown under each link; any of them blocks the save.
+    var linkErrors: [Int: PubkyAppLinkError] = [:]
+    /// Whether the name can be saved; contact edits accept any non-empty name.
+    var isNameValid: (String) -> Bool = { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     let footerNote: String?
     let deleteLabel: String?
+    var deleteSectionCaption: String = t("profile__edit_delete_section")
     let deleteActionStyle: DeleteActionStyle
     let onSave: () async -> Void
     let onCancel: () -> Void
@@ -49,7 +57,7 @@ struct ProfileEditFormView<Avatar: View>: View {
             }
         }
         .sheet(isPresented: $showAddLinkSheet, onDismiss: dismissKeyboard) {
-            AddLinkSheet { label, url in
+            AddLinkSheet(webLinksOnly: webLinksOnly) { label, url in
                 links.append(ProfileLinkInput(label: label, url: url))
             }
         }
@@ -153,14 +161,16 @@ struct ProfileEditFormView<Avatar: View>: View {
                 linkRow(index: index)
             }
 
-            IconActionButton(
-                icon: "link",
-                isSystemIcon: true,
-                title: t("profile__create_add_link"),
-                accessibilityId: "ProfileEditAddLink"
-            ) {
-                dismissKeyboard()
-                showAddLinkSheet = true
+            if maxLinks.map({ links.count < $0 }) ?? true {
+                IconActionButton(
+                    icon: "link",
+                    isSystemIcon: true,
+                    title: t("profile__create_add_link"),
+                    accessibilityId: "ProfileEditAddLink"
+                ) {
+                    dismissKeyboard()
+                    showAddLinkSheet = true
+                }
             }
         }
     }
@@ -211,6 +221,12 @@ struct ProfileEditFormView<Avatar: View>: View {
             .padding(16)
             .background(Color.white10)
             .cornerRadius(8)
+
+            if let linkError = linkErrors[index] {
+                BodySText(linkError.rowMessage, textColor: .redAccent)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("ProfileEditLinkError_\(index)")
+            }
         }
     }
 
@@ -218,12 +234,13 @@ struct ProfileEditFormView<Avatar: View>: View {
 
     private func deleteSection(label: String, action: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            CaptionMText(t("profile__edit_delete_section"), textColor: .white64)
+            CaptionMText(deleteSectionCaption, textColor: .white64)
 
             switch deleteActionStyle {
-            case .buttonWithIcon:
+            case let .buttonWithIcon(icon, isSystemIcon):
                 IconActionButton(
-                    icon: "trash",
+                    icon: icon,
+                    isSystemIcon: isSystemIcon,
                     title: label,
                     tint: .brandAccent,
                     accessibilityId: "ProfileEditDelete",
@@ -292,7 +309,7 @@ struct ProfileEditFormView<Avatar: View>: View {
                 await onSave()
             }
             .accessibilityIdentifier("ProfileEditSave")
-            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(!isNameValid(name) || !linkErrors.isEmpty)
         }
         .padding(.horizontal, 16)
         .padding(.top, 16)

@@ -160,7 +160,10 @@ final class PublicPaykitServiceTests: XCTestCase {
         )
         XCTAssertEqual(PublicPaykitPaymentLaunchResult.noEndpoint.contactPaymentFailureMessageKey, "slashtags__error_pay_empty_msg")
         XCTAssertEqual(PublicPaykitPaymentLaunchResult.notOpened.contactPaymentFailureMessageKey, "slashtags__error_pay_not_opened_msg")
-        XCTAssertEqual(PublicPaykitPaymentLaunchResult.privateLinkPending.contactPaymentFailureMessageKey, "slashtags__error_pay_empty_msg")
+        XCTAssertEqual(
+            PublicPaykitPaymentLaunchResult.privateLinkPending.contactPaymentFailureMessageKey,
+            "contacts__pay_private_link_pending"
+        )
         XCTAssertEqual(
             PublicPaykitPaymentLaunchResult.waitingForUpdatedPaymentList.contactPaymentFailureMessageKey,
             "slashtags__error_pay_empty_msg"
@@ -240,12 +243,29 @@ final class PublicPaykitServiceTests: XCTestCase {
     func testBuildAvailabilityMarksPublicCleanupPendingForPublishedPublicState() throws {
         try withIsolatedDefaults { defaults in
             defaults.set(true, forKey: ContactPaymentsService.confirmedPreferenceKey)
+            defaults.set(true, forKey: PublicPaykitService.publishingEnabledKey)
 
             PaykitFeatureFlags.enforceBuildAvailability(defaults: defaults, isUIEnabled: false)
 
             XCTAssertTrue(defaults.bool(forKey: PublicPaykitService.cleanupPendingKey))
             XCTAssertFalse(defaults.bool(forKey: ContactPaymentsService.confirmedPreferenceKey))
             XCTAssertFalse(defaults.bool(forKey: PublicPaykitService.publishingEnabledKey))
+        }
+    }
+
+    func testPrivateConfirmationDoesNotImplyPublishedPublicState() throws {
+        for sharesPrivateEndpoints in [false, true] {
+            try withIsolatedDefaults { defaults in
+                defaults.set(true, forKey: ContactPaymentsService.confirmedPreferenceKey)
+                defaults.set(sharesPrivateEndpoints, forKey: PrivatePaykitService.publishingEnabledKey)
+
+                XCTAssertFalse(PaykitFeatureFlags.hasPublicPublishedState(defaults: defaults))
+                PaykitFeatureFlags.enforceBuildAvailability(defaults: defaults, isUIEnabled: false)
+
+                XCTAssertFalse(defaults.bool(forKey: PublicPaykitService.cleanupPendingKey))
+                XCTAssertEqual(defaults.bool(forKey: PrivatePaykitService.cleanupPendingKey), sharesPrivateEndpoints)
+                XCTAssertFalse(defaults.bool(forKey: PublicPaykitService.publishingEnabledKey))
+            }
         }
     }
 
@@ -264,6 +284,64 @@ final class PublicPaykitServiceTests: XCTestCase {
 
                 XCTAssertEqual(PublicPaykitService.pendingReconciliationMode(defaults: defaults), expected.mode)
             }
+        }
+    }
+
+    @MainActor
+    func testRegistryReconciliationWithPublicConsentRetainsNewerInvoiceRefresh() async throws {
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: PaykitFeatureFlags.uiEnabledKey)
+        defaults.set(true, forKey: PublicPaykitService.publishingEnabledKey)
+        defaults.set(false, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
+        defaults.set(true, forKey: PublicPaykitService.lightningPaymentOptionEnabledKey)
+        defaults.set(false, forKey: PublicPaykitService.usdtPaymentOptionEnabledKey)
+        let wallet = EndpointPublicationWallet()
+        for invalidatesInvoice in [false, true] {
+            PublicPaykitService.setCleanupPending(true)
+            var appSyncs = 0
+            var published = [[PublicPaykitService.Endpoint]]()
+            try await PublicPaykitService.retryPendingEndpointReconciliation(
+                wallet: wallet, isSessionCurrent: { true }, syncApp: { appSyncs += 1 },
+                applyEndpoints: { endpoints in
+                    published.append(endpoints)
+                    if invalidatesInvoice {
+                        let revision = wallet.publicPaykitInvoiceRevision
+                        XCTAssertFalse(wallet.publicPaykitBolt11PaymentHash.isEmpty)
+                        wallet.rotatePublicPaykitInvoiceIfNeeded(paymentHash: wallet.publicPaykitBolt11PaymentHash)
+                        XCTAssertNotEqual(wallet.publicPaykitInvoiceRevision, revision)
+                    }
+                }
+            )
+            XCTAssertEqual(appSyncs, 1)
+            XCTAssertEqual(published.first?.first?.value, EndpointPublicationWallet.invoice)
+            XCTAssertEqual(PublicPaykitService.isCleanupPending, invalidatesInvoice)
+            XCTAssertTrue(defaults.bool(forKey: PublicPaykitService.publishingEnabledKey))
+        }
+    }
+
+    @MainActor
+    func testRegistryReconciliationDoesNotAcknowledgeAnEndedSessionOrChangedConsent() async throws {
+        let defaults = UserDefaults.standard
+        let wallet = WalletViewModel()
+        for changesConsent in [false, true] {
+            defaults.set(false, forKey: PublicPaykitService.publishingEnabledKey)
+            PublicPaykitService.setCleanupPending(true)
+            var isCurrent = true
+            var appSyncs = 0
+            try await PublicPaykitService.retryPendingEndpointReconciliation(
+                wallet: wallet, isSessionCurrent: { isCurrent },
+                syncApp: {
+                    appSyncs += 1
+                    if changesConsent {
+                        defaults.set(true, forKey: PublicPaykitService.publishingEnabledKey)
+                    } else {
+                        isCurrent = false
+                    }
+                },
+                applyEndpoints: { XCTAssertTrue($0.isEmpty) }
+            )
+            XCTAssertEqual(appSyncs, 1)
+            XCTAssertTrue(PublicPaykitService.isCleanupPending)
         }
     }
 
@@ -327,6 +405,32 @@ final class PublicPaykitServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testWithdrawalStopsBeforeRegistryWriteWhenTheOriginalSessionEnds() async throws {
+        for withdrawalFails in [false, true] {
+            var isCurrent = true
+            var withdrawals = 0
+            do {
+                try await PublicPaykitService.syncPublishedEndpoints(
+                    publish: false,
+                    isSessionCurrent: { isCurrent },
+                    buildEndpoints: { XCTFail("Withdrawal does not prepare endpoints"); return [] },
+                    syncApp: { XCTFail("The old change must not update the next session's registry") },
+                    applyEndpoints: { endpoints in
+                        XCTAssertTrue(endpoints.isEmpty)
+                        withdrawals += 1
+                        isCurrent = false
+                        if withdrawalFails {
+                            throw PublicPaykitError.publicationFailed
+                        }
+                    }
+                )
+                XCTFail("Expected the original session check to refuse the second write")
+            } catch PubkyServiceError.sessionNotActive {}
+            XCTAssertEqual(withdrawals, 1)
+        }
+    }
+
+    @MainActor
     func testPublicationSyncsAppWhenEndpointBuildFails() async {
         var calls: [String] = []
 
@@ -348,6 +452,105 @@ final class PublicPaykitServiceTests: XCTestCase {
         }
 
         XCTAssertEqual(calls, ["build", "app"])
+    }
+
+    @MainActor
+    func testUsdtPreparationDoesNotBlockLightningRenewalAndTracksCurrentWallet() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        UserDefaults.standard.set(true, forKey: PaykitFeatureFlags.uiEnabledKey)
+        UserDefaults.standard.set(true, forKey: ContactPaymentsService.confirmedPreferenceKey)
+        UserDefaults.standard.set(true, forKey: PublicPaykitService.publishingEnabledKey)
+        UserDefaults.standard.set(false, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
+        UserDefaults.standard.set(true, forKey: PublicPaykitService.lightningPaymentOptionEnabledKey)
+        UserDefaults.standard.set(true, forKey: PublicPaykitService.usdtPaymentOptionEnabledKey)
+        UserDefaults.standard.set(UsdtPreference.enabled.rawValue, forKey: UsdtPreference.key)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var available = false
+        var passphrase: String?
+        var cancelled = false
+        let manager = UsdtWalletManager(storageDirectory: directory, rpcUrl: nil, bundlerUrl: nil, loadCredentials: {
+            if cancelled {
+                throw CancellationError()
+            }
+            guard available else { throw PublicPaykitError.walletNotReady }
+            return ("test test test test test test test test test test test junk", passphrase)
+        })
+        let wallet = EndpointPublicationWallet(usdtWallet: manager)
+        wallet.publicPaykitBolt11 = "old-advertised-invoice"
+        wallet.publicPaykitBolt11ExpiresAt = 0
+        PublicPaykitService.setCleanupPending(false)
+        var publications = [[PublicPaykitService.Endpoint]]()
+        let publish = {
+            try await PublicPaykitService.syncCurrentPublishedEndpoints(
+                wallet: wallet, isSessionCurrent: { true }, syncApp: {},
+                applyEndpoints: { publications.append($0) }
+            )
+        }
+        try await publish()
+        XCTAssertEqual(publications.last?.map(\.methodId), [.bitcoinLightningBolt11])
+        XCTAssertEqual(publications.last?.first?.value, EndpointPublicationWallet.invoice)
+        XCTAssertTrue(PublicPaykitService.isCleanupPending)
+
+        let privateService = PrivatePaykitService()
+        let contact = "pubky" + String(repeating: "y", count: 52)
+        await privateService.setEndpointTestInvoice(
+            .init(bolt11: "expired-invoice", paymentHash: "expired-hash", expiresAt: 0), publicKey: contact
+        )
+        let firstPrivate = try await privateService.buildLocalEndpoints(for: contact, wallet: wallet)
+        XCTAssertEqual(firstPrivate.map(\.methodId), [.bitcoinLightningBolt11])
+        XCTAssertEqual(firstPrivate.first?.value, EndpointPublicationWallet.invoice)
+
+        available = true
+        try await publish()
+        XCTAssertFalse(PublicPaykitService.isCleanupPending)
+        let privateEndpoints = try await privateService.buildLocalEndpoints(for: contact, wallet: wallet)
+        XCTAssertEqual(privateEndpoints.map(\.methodId), [.bitcoinLightningBolt11, .usdtArbitrum])
+        let originalAddress = try XCTUnwrap(privateEndpoints.last?.value)
+        XCTAssertEqual(publications.last?.last?.value, originalAddress)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+
+        // Renewal uses fresh Lightning details without opening the USDT database.
+        wallet.publicPaykitBolt11 = "another-expired-invoice"
+        wallet.publicPaykitBolt11ExpiresAt = 0
+        try await publish()
+        let renewed = try await privateService.buildLocalEndpoints(for: contact, wallet: wallet, forceRefreshLightning: true)
+        XCTAssertEqual(renewed.last?.value, originalAddress)
+        XCTAssertEqual(publications.last?.first?.value, EndpointPublicationWallet.invoice)
+        XCTAssertEqual(publications.last?.last?.value, originalAddress)
+
+        passphrase = "another wallet"
+        available = false
+        try await publish()
+        let unavailable = try await privateService.buildLocalEndpoints(for: contact, wallet: wallet)
+        XCTAssertEqual(unavailable.map(\.methodId), [.bitcoinLightningBolt11])
+        XCTAssertEqual(publications.last?.map(\.methodId), [.bitcoinLightningBolt11])
+        XCTAssertTrue(PublicPaykitService.isCleanupPending)
+        available = true
+        try await publish()
+        let changed = try await privateService.buildLocalEndpoints(for: contact, wallet: wallet)
+        XCTAssertNotEqual(changed.last?.value, originalAddress)
+        XCTAssertEqual(publications.last?.last?.value, changed.last?.value)
+
+        UserDefaults.standard.set(false, forKey: PublicPaykitService.usdtPaymentOptionEnabledKey)
+        cancelled = true
+        try await publish()
+        let disabled = try await privateService.buildLocalEndpoints(for: contact, wallet: wallet)
+        XCTAssertEqual(disabled.map(\.methodId), [.bitcoinLightningBolt11])
+        XCTAssertEqual(publications.last?.map(\.methodId), [.bitcoinLightningBolt11])
+        XCTAssertFalse(PublicPaykitService.isCleanupPending)
+
+        UserDefaults.standard.set(true, forKey: PublicPaykitService.usdtPaymentOptionEnabledKey)
+        let publishedCount = publications.count
+        do {
+            try await publish()
+            XCTFail("Cancelled publication must stop")
+        } catch is CancellationError {}
+        do {
+            _ = try await privateService.buildLocalEndpoints(for: contact, wallet: wallet)
+            XCTFail("Cancelled private preparation must stop")
+        } catch is CancellationError {}
+        XCTAssertEqual(publications.count, publishedCount)
     }
 
     private func endpoint(_ methodId: PublicPaykitService.MethodId, value: String) -> PublicPaykitService.Endpoint {
@@ -376,5 +579,31 @@ final class PublicPaykitServiceTests: XCTestCase {
         defaults.removePersistentDomain(forName: suiteName)
         defer { defaults.removePersistentDomain(forName: suiteName) }
         try body(defaults)
+    }
+}
+
+@MainActor
+private final class EndpointPublicationWallet: WalletViewModel {
+    static let invoice =
+        "lnbcrt200n1p5hn4c8dqqnp4qwrgh4a03djj2sl34465uwnxhva0gtpjm4u8kvzgc5jergrkm9syypp55lwcgfpkdwuknmekjgted72n0ddl5qtaha7knk7c9n7yrjr4auassp5jgqw0a9w33e2ta4j7gyjrvsvu0lv844w895305nd8spnknq3f2hq9qyysgqcqzp2xqyz5vqrzjq29gjy9sqjrrp48tz7hj2e5vm4l2dukc4csf2mn6qm32u3hted5leapyqqqqqqqtcsqqqqlgqqqqqqgq2qd2gk64eg2kfxtdaryrlh98hvu97jdaxz2ma7aeyuy2uy9vkn9x5qft47p9taju297xnrehva20xcfml7wacuv737xv3xjjzyrtplcxqpfpu9dt"
+
+    override var hasUsableChannels: Bool {
+        true
+    }
+
+    override func createInvoice(
+        amountSats: UInt64? = nil,
+        note: String,
+        expirySecs: UInt32? = nil,
+        isPaykitEndpoint: Bool = false
+    ) async throws -> String {
+        Self.invoice
+    }
+}
+
+private extension PrivatePaykitService {
+    func setEndpointTestInvoice(_ invoice: StoredInvoice, publicKey: String) {
+        state.contacts[publicKey] = ContactState()
+        state.contacts[publicKey]?.localInvoice = invoice
     }
 }

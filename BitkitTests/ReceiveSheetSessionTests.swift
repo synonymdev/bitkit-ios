@@ -19,10 +19,15 @@ final class ReceiveSheetSessionTests: XCTestCase {
         XCTAssertNotEqual(firstID, secondID)
     }
 
-    func testPaykitRoutesDoNotRequireInvoiceRefresh() {
-        let draft = PaykitPaymentRequestDraft(amountSats: 1000, note: "Lunch", expiresAt: Date(timeIntervalSince1970: 86400))
+    func testPaykitAndUsdtRoutesDoNotRequireInvoiceRefresh() {
+        let draft = PaykitPaymentRequestDraft(
+            amount: PaykitAmount(asset: .btc, atomic: 1000),
+            note: "Lunch",
+            expiresAt: Date(timeIntervalSince1970: 86400)
+        )
         let target = PaykitPaymentRequestTarget(publicKey: "pubkycontact")
         let routes: [ReceiveRoute] = [
+            .usdt,
             .requestOrPay(publicKey: target.publicKey),
             .paymentRequestRecipient(draft),
             .paymentRequestAmount(draft, target),
@@ -37,16 +42,12 @@ final class ReceiveSheetSessionTests: XCTestCase {
 
     func testReceiveRoutesRequireInvoiceRefresh() {
         let routes: [ReceiveRoute] = [
-            .qr(cjitInvoice: nil, tab: nil),
-            .qr(cjitInvoice: "cjit-invoice", tab: .spending),
-            .qr(cjitInvoice: nil, tab: .hardware),
+            .qr(tab: nil),
+            .qr(tab: .spending),
+            .qr(tab: .hardware),
             .edit(tab: .spending, onchainOnly: false),
             .edit(tab: .hardware, onchainOnly: true),
             .tag,
-            .cjitAmount,
-            .cjitConfirm(entry: .mock(), receiveAmountSats: 1000, isAdditional: false),
-            .cjitLearnMore(entry: .mock(), receiveAmountSats: 1000, isAdditional: false),
-            .cjitGeoBlocked,
         ]
 
         for route in routes {
@@ -65,11 +66,13 @@ final class ReceiveSheetSessionTests: XCTestCase {
             proposalOutboundStatus: nil,
             proposalEventId: nil,
             proposalAppId: "bitkit",
+            proposalRecordedAt: nil,
             payerAppId: nil,
             executionClaimAppId: nil,
             terms: nil,
             acceptedEventId: nil,
             acceptedOutboundStatus: nil,
+            acceptanceRecordedAt: nil,
             rejectedEventId: nil,
             rejectedOutboundStatus: nil,
             canceledEventId: nil,

@@ -3,21 +3,27 @@ import Foundation
 // MARK: - Backup
 
 extension PrivatePaykitService {
-    func backupSnapshot() async throws -> String? {
+    func backupSnapshot() async throws -> (state: String?, sdkVersion: UInt64) {
+        let initialSdkVersion = await PaykitSdkService.shared.backupStateVersion
         guard try await PaykitSdkService.shared.currentPublicKey() != nil else {
-            return nil
+            return (nil, initialSdkVersion)
         }
-        let backup = try await Backup(
-            sdkState: PaykitSdkService.shared.exportBackupState(),
+        // Wallet backups may be required before broadcast; they cannot wait for payment to finish.
+        let exported = try await PaykitSdkService.shared.exportBackupSnapshot(priority: .interactive)
+        let backup = Backup(
+            sdkState: exported.state,
             consumedPrivatePaymentListVersions: state.contacts.compactMapValues { contactState in
                 contactState.consumedPrivatePaymentListVersion
+            },
+            consumedPrivatePaymentListOwners: state.contacts.compactMapValues { contactState in
+                contactState.consumedPrivatePaymentListVersion == nil ? nil : contactState.consumedPrivatePaymentListOwner
             }
         )
         let data = try JSONEncoder().encode(backup)
         guard let encoded = String(data: data, encoding: .utf8) else {
             throw CocoaError(.fileWriteInapplicableStringEncoding)
         }
-        return encoded
+        return (encoded, exported.version)
     }
 
     func restoreBackup(_ backup: String?) async throws {
@@ -34,6 +40,7 @@ extension PrivatePaykitService {
         if let decoded {
             for (publicKey, versions) in decoded.consumedPrivatePaymentListVersions {
                 state.contacts[publicKey, default: ContactState()].consumedPrivatePaymentListVersion = versions
+                state.contacts[publicKey]?.consumedPrivatePaymentListOwner = decoded.consumedPrivatePaymentListOwners?[publicKey]
             }
         } else {
             await PaykitSdkService.shared.clearState()
