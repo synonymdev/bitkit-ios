@@ -90,6 +90,19 @@ final class ChannelDetailsViewModelTests: XCTestCase {
         vm.linkedOrder = nil
     }
 
+    func testOrderChannelMatchesTheOrderFundingOutput() {
+        var channel = IBtChannel.mock()
+        channel.fundingTx = FundingTx(id: "fundingtxid", vout: 1)
+        let order = IBtOrder.mock(channel: channel)
+        let otherOutput = makeClosedChannel(fundingTxoTxid: "fundingtxid", fundingTxoIndex: 0)
+        let orderOutput = makeClosedChannel(fundingTxoTxid: "fundingtxid", fundingTxoIndex: 1)
+
+        let found = ChannelDetailsViewModel.orderChannel(for: order, open: [], closed: [otherOutput, orderOutput])
+
+        XCTAssertEqual(found?.fundingTxoVout, 1)
+        XCTAssertNil(ChannelDetailsViewModel.orderChannel(for: order, open: [], closed: [otherOutput]))
+    }
+
     private func makeClosedChannel(fundingTxoTxid: String, fundingTxoIndex: UInt32 = 0) -> ClosedChannelDetails {
         ClosedChannelDetails(
             channelId: "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",

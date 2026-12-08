@@ -78,7 +78,8 @@ class ChannelDetailsViewModel: ObservableObject {
         return resolveDisplayShortChannelId(channelScid: foundChannel?.shortChannelIdValue, linkedOrderScid: linkedOrderScid)
     }
 
-    /// Find a channel by ID, checking open channels, pending channels, then closed channels
+    /// Find a channel by ID, checking open channels, pending channels, then closed channels. An old transfer from a
+    /// Blocktank order links to the order id, so an id no channel has opens the channel at that order's funding output.
     func findChannel(channelId: String, wallet: WalletViewModel) async {
         // Clear any previously found channel and order to avoid returning stale data
         foundChannel = nil
@@ -107,6 +108,11 @@ class ChannelDetailsViewModel: ObservableObject {
             if let closedChannel = closedChannels.first(where: { $0.channelId == channelId }) {
                 foundChannel = closedChannel
                 linkedOrder = await findLinkedOrder(for: closedChannel)
+            } else if let order = try? await coreService.blocktank.orders(orderIds: [channelId]).first(where: { $0.id == channelId }),
+                      let orderChannel = Self.orderChannel(for: order, open: wallet.channels ?? [], closed: closedChannels)
+            {
+                foundChannel = orderChannel
+                linkedOrder = order
             } else {
                 foundChannel = nil
                 linkedOrder = nil
@@ -119,6 +125,15 @@ class ChannelDetailsViewModel: ObservableObject {
         }
 
         isLoading = false
+    }
+
+    /// The channel funded at a Blocktank order's funding output, open channels first
+    nonisolated static func orderChannel(for order: IBtOrder, open: [ChannelDisplayable], closed: [ChannelDisplayable]) -> ChannelDisplayable? {
+        guard let fundingTx = order.channel?.fundingTx else { return nil }
+        let isOrderOutput = { (channel: ChannelDisplayable) in
+            channel.displayedFundingTxoTxid == fundingTx.id && channel.fundingTxoVout.map(UInt64.init) == fundingTx.vout
+        }
+        return open.first(where: isOrderOutput) ?? closed.first(where: isOrderOutput)
     }
 
     /// Find the linked Blocktank order for a channel (works for both open and closed channels)
