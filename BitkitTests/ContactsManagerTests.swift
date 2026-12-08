@@ -12,6 +12,24 @@ final class ContactsManagerTests: XCTestCase {
         UserDefaults.standard.set(false, forKey: PaykitFeatureFlags.uiEnabledKey)
     }
 
+    func testFailedDeletionKeepsTheContactAndRepublishesItsList() async {
+        let profile = PubkyProfile(publicKey: contactProfileKey, name: "Alice", bio: "", imageUrl: nil, links: [], tags: [], status: nil)
+        for (error, republishes) in [(PubkyServiceError.withdrawalFailed, true), (.activeSubscription(endsAt: nil), false)] {
+            let manager = ContactsManager(
+                removeContactRecord: { _ in throw error },
+                forgetRemovedContacts: { _ in XCTFail("A failed deletion keeps the contact's private state") }
+            )
+            manager.contacts = [PubkyContact(publicKey: contactProfileKey, profile: profile)]
+            var restored: [String] = []
+            do {
+                try await manager.removeContact(publicKey: contactProfileKey) { restored.append($0) }
+                XCTFail("The deletion error reaches the caller")
+            } catch {}
+            XCTAssertEqual(manager.contacts.map(\.publicKey), [contactProfileKey])
+            XCTAssertEqual(restored, republishes ? [contactProfileKey] : [], "\(error)")
+        }
+    }
+
     func testRemovalDrainsOriginalContactMutationBeforeLocalCleanup() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

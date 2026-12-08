@@ -6,6 +6,7 @@ struct EditContactView: View {
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var contactsManager: ContactsManager
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
+    @EnvironmentObject var wallet: WalletViewModel
 
     let publicKey: String
 
@@ -137,7 +138,11 @@ struct EditContactView: View {
         defer { admission.release(scope) }
         guard screenSession?.owns(session, in: pubkyProfile) == true, (try? admission.validate(generation)) != nil else { return }
         do {
-            try await admission.withScope(scope) { try await contactsManager.removeContact(publicKey: publicKey) }
+            try await admission.withScope(scope) {
+                try await contactsManager.removeContact(publicKey: publicKey) { key in
+                    await PrivatePaykitService.shared.refreshSavedContactEndpoints(for: [key], wallet: wallet)
+                }
+            }
             guard screenSession?.owns(session, in: pubkyProfile) == true, (try? admission.validate(scope)) != nil, !Task.isCancelled else { return }
             app.toast(
                 type: .success,
@@ -258,6 +263,7 @@ struct ContactEditForm {
             .environmentObject(ContactsManager())
             .environment(KeyboardManager())
             .environmentObject(PubkyProfileManager())
+            .environmentObject(WalletViewModel())
     }
     .preferredColorScheme(.dark)
 }

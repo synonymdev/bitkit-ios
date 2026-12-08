@@ -1929,7 +1929,15 @@ class PubkyProfileManager: ObservableObject {
                 var remoteDeleted = false
                 if let live, live.plan.withdrawEndpoints {
                     let plan = live.plan
-                    try await validateRemoteRemovalOwner(live)
+                    do {
+                        try await validateRemoteRemovalOwner(live)
+                    } catch {
+                        // Nothing remote ran yet, so a stale owner leaves no cleanup behind.
+                        if (try? admission.abandon(scope)) == true {
+                            failedRemovalID = nil
+                        }
+                        throw error
+                    }
                     if let snapshot = plan.contactSnapshot {
                         try await plan.contacts?.validateRemovalSnapshot(snapshot)
                         if let owner = plan.owner {

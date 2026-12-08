@@ -999,13 +999,29 @@ class ContactsManager: ObservableObject {
     // MARK: - Delete Contact
 
     /// Also stops the profile lookups of the contact, the running refresh's and any a screen started.
-    func removeContact(publicKey: String) async throws {
+    func removeContact(
+        publicKey: String,
+        restorePrivateList: @escaping @MainActor (_ publicKey: String) async -> Void = { _ in }
+    ) async throws {
         try await profileAdmission.withOperation {
             let prefixedKey = ensurePubkyPrefix(publicKey)
             let removeContactRecord = removeContactRecord
 
-            try await profileAdmission.withDetached {
-                try await removeContactRecord(prefixedKey)
+            do {
+                try await profileAdmission.withDetached {
+                    try await removeContactRecord(prefixedKey)
+                }
+            } catch {
+                // The contact stays, so republish its list over the empty one a failed withdrawal leaves queued.
+                let isSubscriptionRefusal = if case PubkyServiceError.activeSubscription = error {
+                    true
+                } else {
+                    false
+                }
+                if !isSubscriptionRefusal, (try? profileAdmission.checkCurrent()) != nil {
+                    await restorePrivateList(prefixedKey)
+                }
+                throw error
             }
             try profileAdmission.checkCurrent()
             contacts.removeAll { $0.publicKey == prefixedKey }

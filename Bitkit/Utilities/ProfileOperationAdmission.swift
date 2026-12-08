@@ -41,6 +41,7 @@ final class ProfileOperationAdmission: @unchecked Sendable {
         var holders = 1
         var revoked = false
         var localOnly = false
+        var beganMarker = false
         var backgroundInitialization = false
         var acknowledged = false
         var afterTransition: [@Sendable (Scope) -> Void] = []
@@ -666,7 +667,20 @@ final class ProfileOperationAdmission: @unchecked Sendable {
             if localFailureID == id {
                 localFailureID = nil
             }
+            if pending == nil {
+                entries[scope.id]?.beganMarker = true
+            }
         }
+    }
+
+    /// Takes back the removal marker this scope's `persist` began, for a removal stopped before any remote step ran.
+    /// Returns false when the marker predates this scope, so it stays.
+    func abandon(_ scope: Scope) throws -> Bool {
+        let entry = lock.withLock { entries[scope.id] }
+        guard let entry, entry.kind == .removal, let id = entry.pendingID else { throw ProfileRemovalStore.StoreError.changed }
+        guard entry.beganMarker else { return false }
+        try store.complete(id: id, scope: .profile)
+        return true
     }
 
     func permitsRemoteCleanup(_ scope: Scope) throws -> Bool {

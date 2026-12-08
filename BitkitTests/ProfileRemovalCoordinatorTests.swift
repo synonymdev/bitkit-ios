@@ -134,6 +134,24 @@ final class ProfileRemovalCoordinatorTests: XCTestCase {
         }
     }
 
+    func testStaleGrantBeforeTheFirstRemoteStepLeavesNoPendingRemoval() async throws {
+        let manager = makeManager()
+        let confirmation = try await manager.prepareRemoval(action: .disconnect)
+        duringRevocationValidation = { [self] in
+            if try store.pending() != nil {
+                throw TestError.failure("stale-grant")
+            }
+        }
+        do {
+            _ = try await manager.confirmRemoval(confirmation)
+            XCTFail("A stale grant must stop the removal")
+        } catch TestError.failure("stale-grant") {}
+        duringRevocationValidation = nil
+        XCTAssertNil(try store.pending(), "A removal refused before any remote step leaves no pending marker")
+        XCTAssertEqual(steps, [])
+        _ = try await manager.prepareRemoval(action: .disconnect)
+    }
+
     private func record(key: String) throws -> PaykitProfileRecord? {
         profileReads += 1
         if profileAbsent {
