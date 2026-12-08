@@ -11,6 +11,16 @@ final class BackupServiceTests: XCTestCase {
         XCTAssertFalse(BackupService.isTemporaryBackupFailure(VssError.GetError(errorDetails: "undecryptable")))
     }
 
+    func testOldBlocktankInfoOnlyFillsAnEmptyCache() {
+        XCTAssertEqual(BackupService.blocktankInfoToRestore(backup: "backup", cached: nil), "backup")
+        XCTAssertNil(BackupService.blocktankInfoToRestore(backup: "backup", cached: "fetched"))
+        XCTAssertNil(BackupService.blocktankInfoToRestore(backup: String?.none, cached: nil))
+    }
+
+    func testTheLatestBackupTimeStillReadsTheOldBlocktankOrders() {
+        XCTAssertTrue(BackupService.latestBackupTimeKeys.contains(BackupService.blocktankBackupKey), "Old backups still hold the receipts")
+    }
+
     func testPublicAddressMigrationSchedulesWalletBackupOnStartup() async throws {
         let defaults = try makeIsolatedDefaults()
         defaults.set(3, forKey: AppDataMigrations.versionKey)
