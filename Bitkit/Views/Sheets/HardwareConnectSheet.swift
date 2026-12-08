@@ -215,7 +215,8 @@ private struct HardwareConnectFlow: View {
         guard let deviceId = viewModel.pairedDeviceId else { return "" }
         return hwWalletManager.wallets
             .filter { $0.deviceIds.contains(deviceId) }
-            .map { "\($0.id)\u{1}\($0.name)\u{1}\($0.balanceSats)" }
+            // The load state too: an empty wallet's first report changes nothing else, and the Paired copy waits on it.
+            .map { "\($0.id)\u{1}\($0.name)\u{1}\($0.balanceSats)\u{1}\($0.isBalanceLoaded)" }
             .joined(separator: "\u{1f}")
     }
 
