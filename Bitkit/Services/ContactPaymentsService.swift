@@ -324,12 +324,27 @@ enum ContactPaymentsService {
         contactsManager: ContactsManager,
         wallet: WalletViewModel
     ) {
-        Task { @MainActor in
-            await enableForNewProfile(
-                pubkyProfile: pubkyProfile,
-                contactsManager: contactsManager,
-                operations: .live(wallet: wallet)
-            )
+        // Called inside the profile's session transition, so it starts once that transition ends, in its own scope.
+        let admission = ProfileOperationAdmission.shared
+        do {
+            try admission.scheduleAfterTransition { scope in
+                Task { @MainActor in
+                    defer { admission.release(scope) }
+                    do {
+                        try await admission.withScope(scope) {
+                            await enableForNewProfile(
+                                pubkyProfile: pubkyProfile,
+                                contactsManager: contactsManager,
+                                operations: .live(wallet: wallet)
+                            )
+                        }
+                    } catch {
+                        Logger.debug("Contact payments setup stopped: \(error)", context: "ContactPaymentsService")
+                    }
+                }
+            }
+        } catch {
+            Logger.debug("Contact payments setup not started: \(error)", context: "ContactPaymentsService")
         }
     }
 

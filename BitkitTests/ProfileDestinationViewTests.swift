@@ -10,6 +10,12 @@ final class ProfileDestinationViewTests: XCTestCase {
             let manager = WaitingCreateProfileManager()
             let admission = ProfileOperationAdmission.shared
             let transition = try admission.reserveSessionTransition()
+            var releasedTransition = false
+            defer {
+                if !releasedTransition {
+                    admission.release(transition)
+                }
+            }
             let view = PubkyChoiceView()
                 .environmentObject(manager as PubkyProfileManager)
                 .environmentObject(AppViewModel())
@@ -23,6 +29,7 @@ final class ProfileDestinationViewTests: XCTestCase {
                 manager.publicKey = "replacement"
             }
             admission.release(transition)
+            releasedTransition = true
             if !replaceOwner {
                 await fulfillment(of: [manager.rowsLoaded], timeout: 2)
             } else {

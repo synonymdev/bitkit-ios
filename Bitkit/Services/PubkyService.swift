@@ -1085,7 +1085,7 @@ actor PaykitSdkService {
         expectedIdentity: String,
         secretKeyHex: () -> String? = { PubkyProfileManager.activeSecretKeyHex() }
     ) async throws -> PubkySessionBootstrapResult {
-        try await operationLock.withLock {
+        try await withLockedSdkOperation {
             try await Self.requireSignedInIdentity(expectedIdentity, in: handle())
             guard let secretKeyHex = secretKeyHex(),
                   PubkyPublicKeyFormat.matches(try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex), expectedIdentity)

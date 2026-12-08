@@ -151,6 +151,8 @@ class PubkyProfileManager: ObservableObject {
         var completeRevokedLocal: @MainActor (ProfileSessionRevocation) async throws -> Void
         var pause: @MainActor (UUID) async -> Void
         var resume: @MainActor (UUID) async -> Void
+        /// Deletes a pubky.app profile that has no Bitkit copy to delete with it.
+        var deletePubkyAppProfile: @Sendable (String) async throws -> Void = { _ in }
 
         @MainActor static var live: RemovalServices {
             RemovalServices(
@@ -159,7 +161,8 @@ class PubkyProfileManager: ObservableObject {
                     // A Ring identity's profile belongs to Ring, so unlinking it leaves its pubky.app profile in place.
                     try await PubkyAppProfileStore.shared.deleteProfile(
                         expectedIdentity: owner,
-                        keepPubkyAppProfile: isRingAdopted(publicKey: owner)
+                        keepPubkyAppProfile: isRingAdopted(publicKey: owner),
+                        reauthenticates: false
                     ) {
                         try await PaykitSdkService.shared.deleteConfirmedProfile(expectedIdentity: owner, expectedRevision: revision)
                     }
@@ -172,7 +175,14 @@ class PubkyProfileManager: ObservableObject {
                 completeLocal: { try await clearLocalState() },
                 completeRevokedLocal: { try await clearLocalState(forgetSessionAccess: $0.clearCredentials) },
                 pause: { await PrivatePaykitService.shared.beginProfileDeletion(id: $0) },
-                resume: { await PrivatePaykitService.shared.endProfileDeletion(id: $0) }
+                resume: { await PrivatePaykitService.shared.endProfileDeletion(id: $0) },
+                deletePubkyAppProfile: { owner in
+                    try await PubkyAppProfileStore.shared.deleteProfile(
+                        expectedIdentity: owner,
+                        keepPubkyAppProfile: isRingAdopted(publicKey: owner),
+                        reauthenticates: false
+                    ) {}
+                }
             )
         }
     }
@@ -1935,11 +1945,16 @@ class PubkyProfileManager: ObservableObject {
                         try await plan.contacts?.removeConfirmedContacts(snapshot)
                     }
                     try await validateRemoteRemovalOwner(live)
-                    if plan.confirmation.action == .deleteProfile, let record = plan.profile, let owner = plan.owner {
-                        try await removalAdmission
-                            .withDetached { [removalServices] in try await removalServices.deleteProfile(owner, record.revision) }
-                        remoteDeleted = true
-                        live.remoteProfileDeleted = true
+                    if plan.confirmation.action == .deleteProfile, let owner = plan.owner {
+                        if let record = plan.profile {
+                            try await removalAdmission
+                                .withDetached { [removalServices] in try await removalServices.deleteProfile(owner, record.revision) }
+                            remoteDeleted = true
+                            live.remoteProfileDeleted = true
+                        } else {
+                            try await removalAdmission
+                                .withDetached { [removalServices] in try await removalServices.deletePubkyAppProfile(owner) }
+                        }
                     }
                     try await validateRemoteRemovalOwner(live)
                     guard let revocation = plan.revocation else { throw RemovalError.confirmationChanged }
@@ -2560,6 +2575,9 @@ class PubkyProfileManager: ObservableObject {
         cachedProfileOwner = nil
         hasUnrestoredSession = false
         sessionRestorationDeferred = false
+        restorationNeedsUpdate = false
+        sessionRestorationNeedsUpdate = false
+        updatePromptRevision = nil
         clearAuthenticatedState(clearCachedProfile: false)
     }
 

@@ -18,6 +18,13 @@ final class ProfileOperationAdmissionTests: XCTestCase {
         }
     }
 
+    func testOnlyWorkInsideASessionTransitionSeesIt() async throws {
+        XCTAssertFalse(admission.isInSessionTransition)
+        try await admission.withOperation { XCTAssertFalse(admission.isInSessionTransition) }
+        try await admission.withSessionTransition { XCTAssertTrue(admission.isInSessionTransition) }
+        XCTAssertFalse(admission.isInSessionTransition)
+    }
+
     func testReceiptAttributionDoesNotGrantProfileAuthorityOrHideUnreadableState() async throws {
         let id = UUID()
         try store.begin(id: id)

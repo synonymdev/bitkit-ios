@@ -1448,6 +1448,7 @@ struct AppScene: View {
             }
         } catch {
             Logger.warn("Wallet backup restore could not complete: \(error)", context: "AppScene")
+            guard connectionRecovery.canReportOperationFailure() else { return }
             didWalletBackupRestoreFail = true
         }
     }

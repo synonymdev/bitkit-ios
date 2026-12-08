@@ -12,6 +12,7 @@ final class ProfileRemovalCoordinatorTests: XCTestCase {
     private var steps: [String] = []
     private var nativeRevision = "confirmed-revision"
     private var profileAbsent = false
+    private var pubkyAppDeletes: [String] = []
     private var failStep: String?
     private var cleanupCount = 0
     private var watermark = 42
@@ -75,7 +76,8 @@ final class ProfileRemovalCoordinatorTests: XCTestCase {
             },
             completeLocal: { [self] in try completeLocal() },
             completeRevokedLocal: { try await $0.clearCredentials() },
-            pause: { [self] in pauseID = $0; duringPause?() }, resume: { [self] in resumeID = $0; await duringResume?() }
+            pause: { [self] in pauseID = $0; duringPause?() }, resume: { [self] in resumeID = $0; await duringResume?() },
+            deletePubkyAppProfile: { [self] owner in await MainActor.run { pubkyAppDeletes.append(owner) } }
         )
         let manager = PubkyProfileManager(remoteProfileResolver: { key in
             PubkyProfile(publicKey: key, name: "Restored", bio: "", imageUrl: nil, links: [], tags: [], status: nil)
@@ -580,6 +582,31 @@ final class ProfileRemovalCoordinatorTests: XCTestCase {
         let result = try await manager.confirmRemoval(confirmation)
         XCTAssertFalse(result.remoteProfileDeleted)
         XCTAssertTrue(deleted.isEmpty)
+    }
+
+    func testDeleteWithoutABitkitCopyStillDeletesThePubkyAppProfile() async throws {
+        profileAbsent = true
+        let manager = makeManager()
+        let confirmation = try await manager.prepareRemoval(action: .deleteProfile, contacts: contacts())
+        _ = try await manager.confirmRemoval(confirmation)
+        XCTAssertTrue(deleted.isEmpty)
+        XCTAssertEqual(pubkyAppDeletes, [owner])
+    }
+
+    func testDisconnectForgetsAProfileThatNeedsAnUpdate() async throws {
+        let manager = makeManager()
+        manager.publicKey = nil
+        manager.authState = .idle
+        await manager.initialize { .restorationNeedsUpdate }
+        XCTAssertTrue(manager.restorationNeedsUpdate)
+
+        let confirmation = try await manager.prepareRemoval(action: .disconnect)
+        _ = try await manager.confirmRemoval(confirmation)
+
+        XCTAssertEqual(cleanupCount, 1, "The unrestored session is forgotten on this device")
+        XCTAssertFalse(steps.contains("revoke"), "A session that never restored cannot be signed out")
+        XCTAssertFalse(manager.restorationNeedsUpdate)
+        XCTAssertTrue(pubkyAppDeletes.isEmpty)
     }
 
     func testIncompletePrivateCleanupStopsContactsProfileAndLocalCleanup() async throws {

@@ -510,6 +510,12 @@ final class ProfileOperationAdmission: @unchecked Sendable {
     }
 
     /// Registration/activation may share a transition. Stable backup snapshots must still reject it.
+    /// Whether the caller runs inside a session transition, which work that outlives the caller must not keep open.
+    var isInSessionTransition: Bool {
+        guard let current = Self.current, current.admission === self else { return false }
+        return lock.withLock { entries[current.id]?.kind == .sessionTransition }
+    }
+
     func operationGeneration() throws -> Generation {
         if let current = Self.current, current.admission === self,
            let entry = lock.withLock({ entries[current.id] }), entry.kind == .sessionTransition
