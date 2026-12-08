@@ -362,6 +362,13 @@ final class HwWalletManager: Sendable {
         entries(for: walletId).first?.vendor ?? .trezor
     }
 
+    /// Whether `walletId` was added by QR code only. Such a wallet never connects: its device steps are QR
+    /// codes the user scans with the device. A wallet also paired over Bluetooth uses that link.
+    func isQrWallet(walletId: String) -> Bool {
+        let entries = entries(for: walletId)
+        return !entries.isEmpty && entries.allSatisfy(\.isQr)
+    }
+
     /// How long reaching `walletId`'s device may take before the flow gives up.
     func reconnectTimeout(walletId: String) -> Double {
         switch vendor(walletId: walletId) {
@@ -372,7 +379,10 @@ final class HwWalletManager: Sendable {
 
     /// Transport id to reach `walletId` with: the connected entry, else the most recently used one.
     private func transportDeviceId(for walletId: String) -> String? {
-        let entries = entries(for: walletId)
+        // A QR entry has no link, so a wallet also paired over Bluetooth is reached there.
+        let all = entries(for: walletId)
+        let linked = all.filter { !$0.isQr }
+        let entries = linked.isEmpty ? all : linked
         let connectedIds = [trezorSession?.connectedDeviceId, jadeSession?.connectedDeviceId].compactMap { $0 }
         if let connected = entries.first(where: { connectedIds.contains($0.id) }) {
             return connected.id
@@ -489,6 +499,10 @@ final class HwWalletManager: Sendable {
     }
 
     private func ensureConnectedLocked(walletId: String) async throws {
+        // Nothing to connect: every device step of a QR wallet is a QR code the user scans.
+        if isQrWallet(walletId: walletId) {
+            return
+        }
         if vendor(walletId: walletId) == .blockstream {
             return try await ensureJadeConnected(walletId: walletId)
         }
@@ -540,7 +554,7 @@ final class HwWalletManager: Sendable {
     }
 
     func disconnectStaleSession(walletId: String) async {
-        guard let deviceId = transportDeviceId(for: walletId) else { return }
+        guard !isQrWallet(walletId: walletId), let deviceId = transportDeviceId(for: walletId) else { return }
         if let cleanup = staleSessionCleanupTasks[deviceId] {
             await cleanup.value
             return
@@ -551,7 +565,8 @@ final class HwWalletManager: Sendable {
     /// Starts timeout recovery without blocking the current UI operation. Any subsequent connect
     /// for the same physical device waits for this task before opening a new session.
     func scheduleStaleSessionCleanup(walletId: String) {
-        guard let deviceId = transportDeviceId(for: walletId), staleSessionCleanupTasks[deviceId] == nil else { return }
+        guard !isQrWallet(walletId: walletId), let deviceId = transportDeviceId(for: walletId),
+              staleSessionCleanupTasks[deviceId] == nil else { return }
         // Captured now: a removal landing before the task runs would leave nothing to read it from.
         let vendor = vendor(walletId: walletId)
 
@@ -590,7 +605,8 @@ final class HwWalletManager: Sendable {
         // passphrase, which a warm-up has no way to ask for, and connecting without one opens the
         // standard wallet instead — a session the user did not ask for, on the device the transfer is
         // about to need. The prompt reopens it properly a moment later.
-        guard !needsPassphrase(walletId: walletId), let deviceId = transportDeviceId(for: walletId),
+        guard !needsPassphrase(walletId: walletId), !isQrWallet(walletId: walletId),
+              let deviceId = transportDeviceId(for: walletId),
               staleSessionCleanupTasks[deviceId] == nil else { return }
         // Best effort only: taking the radio from the other vendor is left to an explicit connect.
         let vendor = vendor(walletId: walletId)
@@ -705,6 +721,8 @@ final class HwWalletManager: Sendable {
     }
 
     func resetForWipe() async {
+        // First, so a hung Bluetooth teardown cannot leave a QR step open.
+        HwQrSigner.shared.cancel()
         await trezorSession?.resetForWipe()
         await jadeSession?.resetForWipe()
     }
@@ -1188,7 +1206,8 @@ final class HwWalletManager: Sendable {
                 fundingBalanceSats: fundingBalance(group: group, addressType: hwFundingDefaultAddressType),
                 deviceIds: group.ids,
                 passphraseProtected: group.devices.contains { $0.passphraseProtected },
-                vendor: device.vendor
+                vendor: device.vendor,
+                isQr: group.devices.allSatisfy(\.isQr)
             )
         }
 
@@ -1313,6 +1332,10 @@ final class HwWalletManager: Sendable {
 
     /// Displays the exact address currently shown by Bitkit on the device and rejects a mismatch.
     func verifyReceiveAddress(walletId: String, receiveAddress: HwReceiveAddress) async throws {
+        if isQrWallet(walletId: walletId) {
+            // The device searches its own accounts for a scanned address and confirms on its screen.
+            return try await HwQrSigner.shared.showAddress(receiveAddress.address)
+        }
         if vendor(walletId: walletId) == .blockstream {
             return try await verifyJadeReceiveAddress(walletId: walletId, receiveAddress: receiveAddress)
         }
@@ -1439,7 +1462,7 @@ final class HwWalletManager: Sendable {
     /// Compose the exact on-chain funding payment before prompting for the on-device signature.
     /// Requires the device to be connected (the fingerprint drives the PSBT derivation paths); the
     /// caller must ensure a Trezor is connected first (via `ensureConnected`). A Jade is connected
-    /// here, since its fingerprint is read from the live session.
+    /// here, since its fingerprint is read from the live session; a QR wallet uses the stored one.
     func composeFundingTransaction(
         walletId: String,
         address: String,
@@ -1462,6 +1485,9 @@ final class HwWalletManager: Sendable {
         guard vendor(walletId: walletId) == .blockstream else {
             return try await TrezorService.shared.getDeviceFingerprint()
         }
+        if let fingerprint = try qrMasterFingerprint(walletId: walletId) {
+            return fingerprint
+        }
         guard let jadeSession else {
             throw AppError(message: "Unavailable", debugMessage: "No Jade session for wallet '\(walletId)'")
         }
@@ -1476,6 +1502,15 @@ final class HwWalletManager: Sendable {
             }
             throw error
         }
+    }
+
+    /// The root fingerprint a QR wallet's export carried; nil for a wallet that connects.
+    private func qrMasterFingerprint(walletId: String) throws -> String? {
+        guard isQrWallet(walletId: walletId) else { return nil }
+        guard let fingerprint = entries(for: walletId).lazy.compactMap(\.masterFingerprint).first else {
+            throw AppError(message: "Unavailable", debugMessage: "QR wallet '\(walletId)' has no master fingerprint")
+        }
+        return fingerprint
     }
 
     /// Offline coin-selection for the exact funding amount; returns the mining fee only.
@@ -1569,6 +1604,22 @@ final class HwWalletManager: Sendable {
     }
 
     private func signJadeFunding(walletId: String, funding: HwFundingTransaction) async throws -> HwFundingSignedTx {
+        if isQrWallet(walletId: walletId) {
+            let signedPsbt = try await HwQrSigner.shared.signPsbt(funding.psbt)
+            // Rejects a PSBT for any other transaction, such as one signed for an earlier quote.
+            let signed: CompletedTransaction
+            do {
+                signed = try await JadeService.shared.finalizePsbt(originalPsbt: funding.psbt, signedPsbt: signedPsbt)
+            } catch {
+                throw AppError(message: t("hardware__qr_sign_error"), debugMessage: error.localizedDescription)
+            }
+            return HwFundingSignedTx(
+                serializedTx: signed.serializedTx,
+                miningFeeSats: funding.miningFeeSats,
+                feeRate: funding.feeRate,
+                totalSpent: funding.totalSpent
+            )
+        }
         guard let jadeSession else {
             throw AppError(message: "Unavailable", debugMessage: "No Jade session for wallet '\(walletId)'")
         }
@@ -1632,7 +1683,9 @@ final class HwWalletManager: Sendable {
         }
 
         var representative: HwKnownDevice {
-            devices.max(by: { $0.lastConnectedAt < $1.lastConnectedAt }) ?? devices[0]
+            // A QR entry has no link to show, so a wallet also paired over Bluetooth shows that one.
+            let linked = devices.filter { !$0.isQr }
+            return (linked.isEmpty ? devices : linked).max(by: { $0.lastConnectedAt < $1.lastConnectedAt }) ?? devices[0]
         }
     }
 

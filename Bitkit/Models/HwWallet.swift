@@ -20,12 +20,15 @@ struct HwWallet: Identifiable {
     /// (v1 funds from native-segwit; other address types are watched but not spent). Defaults to
     /// `balanceSats` when not computed separately.
     let fundingBalanceSats: UInt64
-    /// Transport-level ids this wallet is reachable over. Bluetooth-only on iOS, so effectively one.
+    /// Transport-level ids this wallet is reachable over: its Bluetooth entry, and its QR entry when the
+    /// same Jade was also added by QR code.
     let deviceIds: Set<String>
     /// Whether reaching this wallet needs a passphrase, i.e. it is a hidden wallet.
     let passphraseProtected: Bool
     /// The maker of the device holding this wallet, which decides how it is reached and signed with.
     let vendor: HwWalletVendor
+    /// Added by QR code only: never connects, and signs by QR codes, so it always reads as ready.
+    let isQr: Bool
 
     init(
         id: String,
@@ -37,7 +40,8 @@ struct HwWallet: Identifiable {
         fundingBalanceSats: UInt64? = nil,
         deviceIds: Set<String>? = nil,
         passphraseProtected: Bool = false,
-        vendor: HwWalletVendor = .trezor
+        vendor: HwWalletVendor = .trezor,
+        isQr: Bool = false
     ) {
         self.id = id
         self.walletId = walletId
@@ -49,6 +53,7 @@ struct HwWallet: Identifiable {
         self.deviceIds = deviceIds ?? [id]
         self.passphraseProtected = passphraseProtected
         self.vendor = vendor
+        self.isQr = isQr
     }
 }
 

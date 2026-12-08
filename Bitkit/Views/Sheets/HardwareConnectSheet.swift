@@ -76,6 +76,8 @@ private struct HardwareConnectFlow: View {
         .alert(bluetoothAlertTitle, isPresented: $showBluetoothAlert) {
             Button(t("common__cancel"), role: .cancel) {}
             Button(t("hardware__bluetooth_open_settings")) { openSettings() }
+            // A Jade in QR mode needs no Bluetooth.
+            Button(t("hardware__connect_qr")) { viewModel.onUseQrCode() }
         } message: {
             Text(bluetoothAlertMessage)
         }
@@ -87,7 +89,20 @@ private struct HardwareConnectFlow: View {
         case .intro:
             introStep
         case .searching:
-            HwSearchingView(errorMessage: viewModel.errorMessage, onCancel: { sheets.hideSheet() })
+            HwSearchingView(
+                errorMessage: viewModel.errorMessage,
+                onUseQrCode: viewModel.onUseQrCode,
+                onCancel: { sheets.hideSheet() }
+            )
+        case .qrScan:
+            HwQrScanView(
+                pinReply: viewModel.qrPinReply,
+                isWorking: viewModel.isConnecting,
+                errorMessage: viewModel.errorMessage,
+                onScanned: viewModel.onQrScanned,
+                onPinReplyDone: viewModel.onQrPinReplyDone,
+                onCancel: { sheets.hideSheet() }
+            )
         case .found:
             HwFoundView(
                 deviceModel: foundDeviceModel,

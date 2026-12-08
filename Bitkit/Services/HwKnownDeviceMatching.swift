@@ -34,6 +34,21 @@ enum HwKnownDeviceMatching {
         previous ?? devices.first { $0.walletKey == walletKey }
     }
 
+    /// The wallet id of a stored entry of `vendor` holding the same key as `xpubs` for an address type
+    /// both carry. A QR export carries one account and a Bluetooth connect reads them all, so the same
+    /// device adds one entry with a subset of the other's keys; sharing a key makes them one wallet.
+    static func walletIdSharingAccount(
+        in devices: [HwKnownDevice],
+        xpubs: [String: String],
+        vendor: HwWalletVendor
+    ) -> String? {
+        devices.lazy
+            .filter { $0.vendor == vendor && $0.sharesAccount(with: xpubs) }
+            .compactMap(\.resolvedWalletId)
+            .filter { !$0.isEmpty }
+            .first
+    }
+
     /// The stored list after `known` supersedes what it replaces.
     static func merged(
         _ devices: [HwKnownDevice],

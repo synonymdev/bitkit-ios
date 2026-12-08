@@ -657,7 +657,7 @@ struct SendAmountView: View {
                             if case let .hardware(walletId) = source,
                                let hardwareWallet = hwWalletManager.wallets.first(where: { $0.walletId == walletId })
                             {
-                                HwWalletConnectionIcon(isConnected: hardwareWallet.isConnected)
+                                HwWalletConnectionIcon(isConnected: hardwareWallet.isConnected, isQr: hardwareWallet.isQr)
                                     .frame(width: 16, height: 16)
                             }
                         }

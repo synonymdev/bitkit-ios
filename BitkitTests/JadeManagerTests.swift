@@ -156,6 +156,64 @@ final class JadeManagerTests: XCTestCase {
         XCTAssertEqual(saved.first?.walletId, JadeFixtures.walletId)
     }
 
+    // MARK: - QR mode
+
+    func testQrExportSharingAKeyWithAPairedJadeJoinsItsWallet() throws {
+        // A Bluetooth connect reads every account; the QR export carries one of them.
+        var paired = JadeFixtures.knownEntry()
+        paired.xpubs["taproot"] = "tpubTr"
+        store.devices = [paired]
+        let sut = makeManager()
+
+        let added = try sut.addQrDevice(export: JadeFixtures.accountExport())
+
+        XCTAssertEqual(added.id, "jade:qr:deadbeef")
+        XCTAssertTrue(added.isQr)
+        XCTAssertEqual(added.masterFingerprint, "deadbeef")
+        XCTAssertEqual(added.walletId, JadeFixtures.walletId)
+        XCTAssertEqual(store.devices.count, 2)
+    }
+
+    func testQrExportWithoutANativeSegwitAccountIsRefused() {
+        let export = JadeAccountExport(
+            masterFingerprint: "deadbeef",
+            accountIndex: 0,
+            accounts: [JadeAccount(variant: .tr, xpub: "tpubTr", derivationPath: "m/86'/1'/0'")]
+        )
+        let sut = makeManager()
+
+        XCTAssertThrowsError(try sut.addQrDevice(export: export))
+        XCTAssertTrue(store.saves.isEmpty)
+    }
+
+    func testQrExportOfAnotherNetworkIsRefused() {
+        let sut = makeManager()
+
+        XCTAssertThrowsError(try sut.addQrDevice(export: JadeFixtures.accountExport(xpub: "xpubNS")))
+        XCTAssertTrue(store.saves.isEmpty)
+    }
+
+    func testQrExportOfAnAccountOtherThanTheFirstIsRefused() {
+        let base = JadeFixtures.accountExport()
+        let export = JadeAccountExport(masterFingerprint: base.masterFingerprint, accountIndex: 1, accounts: base.accounts)
+        let sut = makeManager()
+
+        XCTAssertThrowsError(try sut.addQrDevice(export: export))
+        XCTAssertTrue(store.saves.isEmpty)
+    }
+
+    func testAQrWalletIsNeverDialled() async throws {
+        try makeManager().addQrDevice(export: JadeFixtures.accountExport())
+        let sut = makeManager()
+
+        do {
+            try await sut.connectKnownDevice(deviceId: "jade:qr:deadbeef")
+            XCTFail("A QR wallet has no link to connect over")
+        } catch {}
+
+        XCTAssertFalse(log.entries.contains { $0.hasPrefix("service.connect") })
+    }
+
     // MARK: - Known device reconnects (Android cases 7, 8 and 11-18)
 
     func testReconnectingAKnownJadeRejectsADifferentDevice() async throws {

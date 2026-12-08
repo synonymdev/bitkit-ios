@@ -86,6 +86,10 @@ protocol HwConnectServicing {
     /// is offered as a fallback so its passphrase wallets can be added after the initial pairing.
     func scanForDevices() async throws -> [HwNearbyDevice]
     func connect(to device: HwNearbyDevice) async throws -> HwConnectResult
+    /// Answers a locked Jade's QR unlock request through its PIN server; returns the reply as QR frames.
+    func qrPinReply(request: Data) async throws -> [String]
+    /// Adds the Jade whose account QR code (the CBOR of a `ur:crypto-account`) was scanned.
+    func addJadeQrDevice(cbor: Data) throws -> HwConnectResult
     /// Opens the hidden wallet the passphrase unlocks and starts watching it; returns its wallet id.
     func connectWithPassphrase(deviceId: String, passphrase: String) async throws -> String
     /// The Bitkit-side name already stored for `walletId`, or nil when it has none.
@@ -118,9 +122,14 @@ final class HwConnectViewModel {
         case passphrase
         case passphrasePaired
         case pairCode
+        case qrScan
     }
 
     static let deviceLabelMaxLength = 50
+    /// The QR code a Jade shows under Options > Wallet > Export Xpub.
+    private static let urTypeAccount = "crypto-account"
+    /// The QR code a locked Jade shows to unlock in QR mode, answered through its PIN server.
+    private static let urTypeJadePin = "jade-pin"
     private static let scanInterval: Duration = .seconds(2)
 
     // MARK: - Published state
@@ -146,6 +155,8 @@ final class HwConnectViewModel {
     private(set) var passphraseInput = ""
     private(set) var isSubmittingPassphrase = false
     private(set) var errorMessage: String?
+    /// The PIN server's reply for a Jade unlocking in QR mode, as QR frames for it to scan.
+    private(set) var qrPinReply: [String]?
 
     /// Invoked when the user taps Finish after the label is persisted, so the host can dismiss the
     /// sheet and return to Home. Set by the sheet.
@@ -208,6 +219,70 @@ final class HwConnectViewModel {
         foundDeviceModel = resolveHwWalletName(label: nil, model: device.model, vendor: device.vendor)
         errorMessage = nil
         phase = .found
+    }
+
+    // MARK: - Searching → QR scan → Paired
+
+    /// Leaves the search for a Jade in QR mode, which shows its keys as a QR code instead of connecting.
+    func onUseQrCode() {
+        searchTask?.cancel()
+        searchTask = nil
+        vendor = .blockstream
+        qrPinReply = nil
+        errorMessage = nil
+        phase = .qrScan
+    }
+
+    /// Handles a QR code the Jade showed: its unlock request, answered with the PIN server's reply for the
+    /// Jade to scan, or its account export, which adds the wallet.
+    func onQrScanned(_ payload: UrPayload) {
+        // The camera keeps reading after the export is added, which must not add it again.
+        guard phase == .qrScan, connectTask == nil, qrPinReply == nil else { return }
+        guard case let .cbor(urType, cbor) = payload, urType == Self.urTypeAccount || urType == Self.urTypeJadePin else {
+            errorMessage = t("hardware__qr_scan_error")
+            return
+        }
+        isConnecting = true
+        errorMessage = nil
+        connectTask = Task { [weak self] in
+            guard let self else { return }
+            if urType == Self.urTypeJadePin {
+                do {
+                    let reply = try await service.qrPinReply(request: cbor)
+                    if Task.isCancelled {
+                        return
+                    }
+                    isConnecting = false
+                    qrPinReply = reply
+                } catch {
+                    if Task.isCancelled {
+                        return
+                    }
+                    onQrFailed(error, message: t("hardware__qr_unlock_error"))
+                }
+            } else {
+                if Task.isCancelled {
+                    return
+                }
+                do {
+                    try onConnected(service.addJadeQrDevice(cbor: cbor))
+                } catch {
+                    onQrFailed(error, message: (error as? AppError)?.message ?? t("hardware__qr_scan_error"))
+                }
+            }
+            connectTask = nil
+        }
+    }
+
+    /// The Jade scanned the PIN server's reply and unlocked, so the next QR code is its account export.
+    func onQrPinReplyDone() {
+        qrPinReply = nil
+    }
+
+    private func onQrFailed(_ error: Error, message: String) {
+        Logger.warn("Jade QR step failed: \(error)", context: "HwConnectViewModel")
+        isConnecting = false
+        errorMessage = message
     }
 
     // MARK: - Found → Connect → Paired
@@ -441,7 +516,8 @@ final class HwConnectViewModel {
         let wasConnecting = connectTask != nil || isConnecting
         connectTask?.cancel()
         connectTask = nil
-        if wasConnecting {
+        // A QR step has no device link to release.
+        if wasConnecting, phase != .qrScan {
             if let foundDevice {
                 service.cancelPendingConnection(to: foundDevice)
             } else {

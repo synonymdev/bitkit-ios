@@ -57,6 +57,60 @@ final class HwKnownDeviceMatchingTests: XCTestCase {
         XCTAssertNil(previous)
     }
 
+    // MARK: - walletIdSharingAccount(in:xpubs:vendor:)
+
+    /// A QR export carries one account and a Bluetooth connect reads them all, so the same Jade added
+    /// both ways must land in one wallet.
+    func testQrExportSharingAKeyWithAPairedJadeJoinsItsWallet() {
+        let paired = makeDevice(
+            id: "jade:bluetooth:aabbcc",
+            xpubs: ["nativeSegwit": "zpub", "taproot": "xpubTr"],
+            walletId: "jade:abc",
+            vendor: .blockstream
+        )
+
+        let walletId = HwKnownDeviceMatching.walletIdSharingAccount(
+            in: [paired],
+            xpubs: ["nativeSegwit": "zpub"],
+            vendor: .blockstream
+        )
+
+        XCTAssertEqual(walletId, "jade:abc")
+    }
+
+    func testQrExportOfAnotherSeedSharesNoWallet() {
+        let paired = makeDevice(id: "jade:bluetooth:aabbcc", xpubs: ["nativeSegwit": "zpub"], walletId: "jade:abc", vendor: .blockstream)
+        let trezor = makeDevice(xpubs: ["nativeSegwit": "zpubOther"], walletId: "trezor:abc")
+
+        let walletId = HwKnownDeviceMatching.walletIdSharingAccount(
+            in: [paired, trezor],
+            xpubs: ["nativeSegwit": "zpubOther"],
+            vendor: .blockstream
+        )
+
+        XCTAssertNil(walletId)
+    }
+
+    func testQrEntryRoundTripsItsTransportAndFingerprint() throws {
+        let device = HwKnownDevice(
+            id: "jade:qr:e3ebcc79",
+            name: "Jade",
+            path: "jade:qr:e3ebcc79",
+            transportType: HwKnownDevice.qrTransport,
+            lastConnectedAt: Date(timeIntervalSince1970: 0),
+            xpubs: ["nativeSegwit": "zpub"],
+            walletId: "jade:abc",
+            vendor: .blockstream,
+            masterFingerprint: "e3ebcc79"
+        )
+
+        let decoded = try JSONDecoder().decode(HwKnownDevice.self, from: JSONEncoder().encode(device))
+
+        XCTAssertTrue(decoded.isQr)
+        XCTAssertEqual(decoded.masterFingerprint, "e3ebcc79")
+        XCTAssertEqual(decoded.refreshed(path: decoded.path, at: Date()).masterFingerprint, "e3ebcc79")
+    }
+
     // MARK: - named(in:previous:walletKey:)
 
     /// The wallet reappears on a fresh transport path, so nothing matches by device id, but it is

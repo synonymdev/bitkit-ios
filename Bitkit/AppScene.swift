@@ -669,7 +669,11 @@ struct AppScene: View {
             // each bumps devicesRevision on any device or connection change.
             .onChange(of: trezorManager.devicesRevision) { _, _ in pushHardwareDevices() }
             .onChange(of: jadeManager.devicesRevision) { _, _ in pushHardwareDevices() }
+            // A wallet added by QR code shows its device steps above every sheet.
+            .onChange(of: HwQrSigner.shared.request) { _, _ in updateHwQrOverlay() }
+            .onChange(of: wipeCoordinator.isGateUp) { _, _ in updateHwQrOverlay() }
             .onChange(of: isPinVerified) { _, verified in
+                updateHwQrOverlay()
                 if verified {
                     showPendingExpiryToast()
                     showPendingPaykitUpdateToast()
@@ -2206,6 +2210,12 @@ struct AppScene: View {
         else { return }
         pubkyProfile.sessionRestorationNeedsUpdate = false
         app.toast(type: .error, title: t("common__error"), description: t("profile__update_required"), interruptible: false)
+    }
+
+    /// The QR overlay has its own window above the app, so it stays hidden behind the PIN lock and the wipe gate.
+    private func updateHwQrOverlay() {
+        let isUnlocked = !settings.pinEnabled || isPinVerified
+        HwQrOverlayWindow.shared.setPresented(HwQrSigner.shared.request != nil && isUnlocked && !wipeCoordinator.isGateUp)
     }
 
     /// Waits until the app is in front and unlocked, so the toast isn't shown, and lost, behind the PIN screen.

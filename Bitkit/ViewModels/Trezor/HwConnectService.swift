@@ -1,8 +1,9 @@
 import BitkitCore
 import Foundation
 
-/// Production `HwConnectServicing` over the vendor managers. iOS is Bluetooth only, so discovery runs
-/// a Trezor scan and a Jade scan side by side. Pairing goes through `HwWalletManager`, which releases
+/// Production `HwConnectServicing` over the vendor managers. iOS connects over Bluetooth only, so
+/// discovery runs a Trezor scan and a Jade scan side by side; a Jade in QR mode is added from its scanned
+/// account QR code instead. Pairing goes through `HwWalletManager`, which releases
 /// the other vendor's session first and queues the pairing behind the other device operations.
 @MainActor
 struct HwConnectService: HwConnectServicing {
@@ -111,6 +112,29 @@ struct HwConnectService: HwConnectServicing {
             walletId: connected.walletId,
             name: Self.pairedName(
                 walletId: connected.walletId,
+                storedEntries: HwKnownDeviceStorage.loadAll(),
+                deviceDefaultName: deviceDefaultName
+            ),
+            deviceDefaultName: deviceDefaultName,
+            vendor: .blockstream
+        )
+    }
+
+    func qrPinReply(request: Data) async throws -> [String] {
+        try await ServiceQueue.background(.core) {
+            try await BitkitCore.jadeQrPinReply(request: request)
+        }
+    }
+
+    func addJadeQrDevice(cbor: Data) throws -> HwConnectResult {
+        let export = try BitkitCore.jadeParseAccountExport(cbor: cbor)
+        let known = try jadeManager.addQrDevice(export: export)
+        let deviceDefaultName = resolveHwWalletName(label: nil, model: nil, vendor: .blockstream)
+        return HwConnectResult(
+            deviceId: known.id,
+            walletId: known.resolvedWalletId,
+            name: Self.pairedName(
+                walletId: known.resolvedWalletId,
                 storedEntries: HwKnownDeviceStorage.loadAll(),
                 deviceDefaultName: deviceDefaultName
             ),

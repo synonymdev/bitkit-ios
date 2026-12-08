@@ -34,6 +34,9 @@ struct HwKnownDevice: Codable, Equatable, Identifiable {
     let vendor: HwWalletVendor
     /// The Jade's own device id (its efuse MAC), which outlives a change of Bluetooth identifier.
     var jadeDeviceId: String?
+    /// Root fingerprint read from the device's QR export. A QR wallet never connects, so composing its
+    /// PSBTs takes the key origins from here instead of asking the device.
+    var masterFingerprint: String?
     /// The stored vendor of an entry a newer build wrote for a vendor this one does not know. Such an
     /// entry belongs to no vendor's slice and is written back with its vendor unchanged, so rolling
     /// back never drops a wallet paired on the newer build.
@@ -53,7 +56,8 @@ struct HwKnownDevice: Codable, Equatable, Identifiable {
         passphraseProtected: Bool = false,
         trezorDeviceId: String? = nil,
         vendor: HwWalletVendor = .trezor,
-        jadeDeviceId: String? = nil
+        jadeDeviceId: String? = nil,
+        masterFingerprint: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -69,6 +73,7 @@ struct HwKnownDevice: Codable, Equatable, Identifiable {
         self.trezorDeviceId = trezorDeviceId
         self.vendor = vendor
         self.jadeDeviceId = jadeDeviceId
+        self.masterFingerprint = masterFingerprint
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -86,6 +91,7 @@ struct HwKnownDevice: Codable, Equatable, Identifiable {
         case trezorDeviceId
         case vendor
         case jadeDeviceId
+        case masterFingerprint
     }
 
     init(from decoder: any Decoder) throws {
@@ -103,6 +109,7 @@ struct HwKnownDevice: Codable, Equatable, Identifiable {
         passphraseProtected = try container.decodeIfPresent(Bool.self, forKey: .passphraseProtected) ?? false
         trezorDeviceId = try container.decodeIfPresent(String.self, forKey: .trezorDeviceId)
         jadeDeviceId = try container.decodeIfPresent(String.self, forKey: .jadeDeviceId)
+        masterFingerprint = try container.decodeIfPresent(String.self, forKey: .masterFingerprint)
 
         // Decoded as a string, not as the enum: an unknown value would otherwise fail the whole
         // device list, and the next write would then drop every paired wallet.
@@ -127,6 +134,7 @@ struct HwKnownDevice: Codable, Equatable, Identifiable {
         try container.encodeIfPresent(trezorDeviceId, forKey: .trezorDeviceId)
         try container.encode(unknownVendor ?? vendor.rawValue, forKey: .vendor)
         try container.encodeIfPresent(jadeDeviceId, forKey: .jadeDeviceId)
+        try container.encodeIfPresent(masterFingerprint, forKey: .masterFingerprint)
     }
 
     private static func inferredVendor(id: String, walletId: String?) -> HwWalletVendor {
@@ -136,6 +144,19 @@ struct HwKnownDevice: Codable, Equatable, Identifiable {
 }
 
 extension HwKnownDevice {
+    /// Transport of a wallet added by scanning the device's QR code; it signs by QR codes too.
+    static let qrTransport = "qr"
+
+    /// Whether this entry was added by QR code and has no link to connect over.
+    var isQr: Bool {
+        transportType == Self.qrTransport
+    }
+
+    /// Whether this entry holds the same key as `xpubs` for an address type both of them carry.
+    func sharesAccount(with xpubs: [String: String]) -> Bool {
+        xpubs.contains { self.xpubs[$0.key] == $0.value }
+    }
+
     /// Identity of the key material this entry holds: entries sharing it are the same wallet, on
     /// this device or on another transport. An entry read before any xpub was captured has no key
     /// material to compare, so it falls back to its transport id.
@@ -191,7 +212,8 @@ extension HwKnownDevice {
             passphraseProtected: passphraseProtected,
             trezorDeviceId: trezorDeviceId,
             vendor: vendor,
-            jadeDeviceId: jadeDeviceId
+            jadeDeviceId: jadeDeviceId,
+            masterFingerprint: masterFingerprint
         )
         refreshed.unknownVendor = unknownVendor
         return refreshed

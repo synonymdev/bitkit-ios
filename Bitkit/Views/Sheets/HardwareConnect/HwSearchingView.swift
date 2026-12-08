@@ -1,9 +1,11 @@
 import SwiftUI
 
 /// Searching step of the Connect Hardware flow: the dashed-ring loading animation while scanning for
-/// a nearby device, with an inline error message when a scan pass fails.
+/// a nearby device, with an inline error message when a scan pass fails. A Jade in QR mode never
+/// connects, so the step also offers adding one by its QR code.
 struct HwSearchingView: View {
     let errorMessage: String?
+    var onUseQrCode: () -> Void = {}
     let onCancel: () -> Void
 
     var body: some View {
@@ -29,10 +31,17 @@ struct HwSearchingView: View {
             HwSearchingAnimation()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            CustomButton(title: t("common__cancel"), variant: .secondary, shouldExpand: true) {
-                onCancel()
+            VStack(spacing: 16) {
+                CustomButton(title: t("hardware__connect_qr"), variant: .secondary, shouldExpand: true) {
+                    onUseQrCode()
+                }
+                .accessibilityIdentifier("HardwareWalletSearchingQr")
+
+                CustomButton(title: t("common__cancel"), variant: .secondary, shouldExpand: true) {
+                    onCancel()
+                }
+                .accessibilityIdentifier("HardwareWalletSearchingCancel")
             }
-            .accessibilityIdentifier("HardwareWalletSearchingCancel")
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
         }

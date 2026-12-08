@@ -548,6 +548,7 @@ struct ReceiveQr: View {
     /// presented sheet or a pop by swipe does not trigger `onAppear` or `onDisappear` when it changes.
     private var isQrCovered: Bool {
         !navigationPath.isEmpty || isPassphrasePromptCoveringPager || trezorManager.showPairingCode
+            || HwQrSigner.shared.request != nil
     }
 
     private func updateNearbyAdvertising() {

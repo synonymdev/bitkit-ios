@@ -245,7 +245,11 @@ struct HwFundingSigner {
     }
 
     private func signOnce(walletId: String, funding tx: HwFundingTransaction) async throws -> HwFundingSignedTx {
-        try await withTimeout(timeouts.sign) {
+        // A QR wallet signs while the user moves QR codes between phone and device, at their own pace.
+        if connecting.isQrWallet(walletId: walletId) {
+            return try await funding.signFunding(walletId: walletId, funding: tx)
+        }
+        return try await withTimeout(timeouts.sign) {
             try await funding.signFunding(walletId: walletId, funding: tx)
         }
     }
@@ -1325,6 +1329,14 @@ protocol HwTransferConnecting: Sendable {
     func needsPassphrase(walletId: String) -> Bool
     /// Reopens a hidden wallet for signing, refusing a session that resolves to a different wallet.
     func reconnectWithPassphrase(walletId: String, passphrase: String) async throws
+    /// Whether the wallet was added by QR code only, so it never connects and signs by QR codes.
+    func isQrWallet(walletId: String) -> Bool
+}
+
+extension HwTransferConnecting {
+    func isQrWallet(walletId _: String) -> Bool {
+        false
+    }
 }
 
 // MARK: - Hardware transfer capability conformances
