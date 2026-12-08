@@ -140,7 +140,7 @@ class ChannelDetailsViewModel: ObservableObject {
     func findLinkedOrder(for channel: ChannelDisplayable) async -> IBtOrder? {
         guard let orders = try? await coreService.blocktank.orders() else { return nil }
 
-        // For open channels, try matching by userChannelId first (which is set to order.id for Blocktank orders)
+        // For open channels, try matching by userChannelId first
         if let openChannel = channel as? ChannelDetails {
             if let order = orders.first(where: { $0.id == openChannel.userChannelId }) {
                 return order

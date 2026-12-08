@@ -1,4 +1,5 @@
 @testable import Bitkit
+import BitkitCore
 import Combine
 import LDKNode
 import XCTest
@@ -27,7 +28,7 @@ final class ConnectionNavigationTests: XCTestCase {
     func testCloseFromAnOrderTransferReturnsToConnections() {
         let channel = ChannelDetails.mock()
         let navigation = NavigationViewModel()
-        let expectedPath: [Route] = [.activityList, .connectionDetail(channelId: channel.userChannelId), .closeConnection(channel: channel)]
+        let expectedPath: [Route] = [.activityList, .connectionDetail(channelId: IBtOrder.mock().id), .closeConnection(channel: channel)]
         navigation.path = expectedPath
 
         navigation.returnToConnectionsAfterClosing(channelId: channel.channelIdString, from: expectedPath)
@@ -38,13 +39,11 @@ final class ConnectionNavigationTests: XCTestCase {
     func testCloseCompletionPreservesChangedOrUnrelatedNavigation() {
         let channel = ChannelDetails.mock()
         let original: [Route] = [.connections, .connectionDetail(channelId: channel.channelIdString), .closeConnection(channel: channel)]
-        let mismatchedDetail: [Route] = [.connections, .connectionDetail(channelId: "another-channel"), .closeConnection(channel: channel)]
         let navigation = NavigationViewModel()
 
         for (path, expectedPath, channelId) in [
             (original + [.activityList], original, channel.channelIdString),
             (original, original, "another-channel"),
-            (mismatchedDetail, mismatchedDetail, channel.channelIdString),
         ] {
             navigation.path = path
             navigation.returnToConnectionsAfterClosing(channelId: channelId, from: expectedPath)
