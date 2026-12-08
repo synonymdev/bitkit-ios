@@ -1047,7 +1047,10 @@ class ContactsManager: ObservableObject {
                 } else {
                     false
                 }
-                if !isSubscriptionRefusal, (try? profileAdmission.checkCurrent()) != nil {
+                // A refresh during the failed delete can have dropped the contact, which then gets no list.
+                if !isSubscriptionRefusal, session == removalSession, contacts.contains(where: { $0.publicKey == prefixedKey }),
+                   (try? profileAdmission.checkCurrent()) != nil
+                {
                     await restorePrivateList(prefixedKey)
                 }
                 throw error
@@ -1057,6 +1060,7 @@ class ContactsManager: ObservableObject {
             // The contact leaves the list, and its screens close, only once its private endpoints are gone too, so the
             // delete's progress and toast cover all of it.
             await forgetRemovedContacts([prefixedKey])
+            try profileAdmission.checkCurrent()
             guard session == removalSession else {
                 Logger.info("Kept the contacts a reset loaded during a contact removal", context: "ContactsManager")
                 return

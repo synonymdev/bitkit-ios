@@ -34,6 +34,29 @@ final class ContactsManagerTests: XCTestCase {
         }
     }
 
+    func testFailedDeletionOfAContactARefreshDroppedRepublishesNothing() async {
+        let profile = PubkyProfile(publicKey: contactProfileKey, name: "Alice", bio: "", imageUrl: nil, links: [], tags: [], status: nil)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let gate = ProfileOperationAdmission(store: ProfileRemovalStore(url: directory.appendingPathComponent("pending.json")))
+        var manager: ContactsManager!
+        manager = ContactsManager(
+            removeContactRecord: { _ in
+                await MainActor.run { manager.contacts = [] }
+                throw PubkyServiceError.withdrawalFailed
+            },
+            forgetRemovedContacts: { _ in XCTFail("A failed deletion keeps the contact's private state") },
+            profileAdmission: gate
+        )
+        manager.contacts = [PubkyContact(publicKey: contactProfileKey, profile: profile)]
+        var restored: [String] = []
+        do {
+            try await manager.removeContact(publicKey: contactProfileKey) { restored.append($0) }
+            XCTFail("The deletion error reaches the caller")
+        } catch {}
+        XCTAssertEqual(restored, [])
+    }
+
     func testRemovalDrainsOriginalContactMutationBeforeLocalCleanup() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
