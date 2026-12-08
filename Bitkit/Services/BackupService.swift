@@ -1753,6 +1753,12 @@ class BackupService {
         try await restore(paymentState, payload.paykitSdkBackupState != nil)
     }
 
+    /// The backup's info is frozen at its last upload: it only fills an empty cache, so a fresh restore keeps fee rates when
+    /// the first fetch fails, and it never replaces info already fetched.
+    static func blocktankInfoToRestore<Info>(backup: Info?, cached: Info?) -> Info? {
+        cached == nil ? backup : nil
+    }
+
     /// Backups made before Blocktank stopped selling channels hold its orders, which the app no longer backs up.
     private func restoreBlocktankOrders() async {
         do {
@@ -1761,7 +1767,11 @@ class BackupService {
 
             try await CoreService.shared.blocktank.upsertOrdersList(payload.orders)
             try await CoreService.shared.blocktank.upsertCjitEntriesList(payload.cjitEntries)
-            // The backup's info is frozen at its last upload; keep the info fetched at start.
+
+            let cachedInfo = try await CoreService.shared.blocktank.info(refresh: false)
+            if let info = Self.blocktankInfoToRestore(backup: payload.info, cached: cachedInfo) {
+                try await CoreService.shared.blocktank.setInfo(info)
+            }
 
             Logger.info("Restored \(payload.orders.count) orders, \(payload.cjitEntries.count) CJITs", context: "BackupService")
         } catch {

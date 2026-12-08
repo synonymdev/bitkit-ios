@@ -2526,6 +2526,12 @@ class BlocktankService {
         try await info(refresh: refresh)?.onchain.feeRates
     }
 
+    func setInfo(_ info: IBtInfo) async throws {
+        try await ServiceQueue.background(.core) {
+            try await upsertInfo(info: info)
+        }
+    }
+
     func orders(orderIds: [String]? = nil, filter: BtOrderState2? = nil) async throws -> [IBtOrder] {
         try await ServiceQueue.background(.core) {
             try await getOrders(orderIds: orderIds, filter: filter, refresh: false)
