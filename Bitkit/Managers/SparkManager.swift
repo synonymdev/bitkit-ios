@@ -139,7 +139,6 @@ final class SparkManager: ChannelFreeLightningRail {
     /// The connected wallet's Spark identity public key (hex), read once for cross-chain records.
     @ObservationIgnored private var identityPubkey: String?
     @ObservationIgnored private var crossChainSends = SparkCrossChainSendGuard()
-    @ObservationIgnored private var crossChainRefunds = SparkCrossChainRefunds()
 
     private init() {
         // A deposit the transfer flow sent before a relaunch shows at once, so the transfer banner opens its claim.
@@ -645,7 +644,6 @@ final class SparkManager: ChannelFreeLightningRail {
         Self.contactWithdrawalTxIds = []
         Self.pendingCrossChainSend = nil
         crossChainSends = SparkCrossChainSendGuard()
-        crossChainRefunds = SparkCrossChainRefunds()
         onStateChanged?()
         try Self.removeIfPresent(Env.sparkStorage(walletIndex: walletIndex))
         try Self.removeIfPresent(Env.sparkExitRestore(walletIndex: walletIndex))
@@ -1878,38 +1876,7 @@ final class SparkManager: ChannelFreeLightningRail {
         guard let payment = try? await requireSdk().getPayment(request: GetPaymentRequest(paymentId: paymentId)).payment,
               payment.orchestraOrder != nil
         else { return nil }
-        let record = await SparkCrossChain.record(of: payment, sourcePubkey: sparkIdentityPubkey())
-        if record?.status == .refundNeeded {
-            requestCrossChainRefund(paymentId: paymentId)
-        }
-        return record
-    }
-
-    /// Asks Spark once for the refund of a cross-chain payment waiting for one, whichever screen is open; a failed
-    /// request is made again when the payment is next recorded.
-    private func requestCrossChainRefund(paymentId: String) {
-        guard crossChainRefunds.claim(paymentId: paymentId) else { return }
-        let generation = connectGeneration
-        Task {
-            do {
-                try await refundPendingConversions()
-            } catch {
-                Logger.warn("Could not refund the pending conversion of '\(paymentId)': \(error)", context: "SparkManager")
-                if generation == connectGeneration {
-                    crossChainRefunds.failed(paymentId: paymentId)
-                }
-            }
-        }
-    }
-
-    /// Asks Spark to refund conversions whose delivery failed and that wait for a refund; throws when any refund failed.
-    func refundPendingConversions() async throws {
-        let result = try await requireSdk().refundPendingConversions()
-        Logger.info(
-            "Refunded '\(result.refunded)' pending conversions, skipped '\(result.skipped)', failed '\(result.failed)'",
-            context: "SparkManager"
-        )
-        try SparkCrossChain.checkRefunds(result)
+        return await SparkCrossChain.record(of: payment, sourcePubkey: sparkIdentityPubkey())
     }
 
     /// Settles a journaled cross-chain send from Spark's payments: its payment once listed, or, once past the expiry
@@ -2552,9 +2519,6 @@ final class SparkManager: ChannelFreeLightningRail {
         guard generation == connectGeneration, !isWiping,
               let record = SparkCrossChain.record(of: payment, sourcePubkey: sourcePubkey)
         else { return true }
-        if record.status == .refundNeeded {
-            requestCrossChainRefund(paymentId: payment.id)
-        }
         if Self.sats(payment.fees) == 0 {
             sendsRecordedWithoutFee.insert(payment.id)
         } else {

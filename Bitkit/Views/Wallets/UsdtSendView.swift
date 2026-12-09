@@ -1407,8 +1407,8 @@ struct UsdtSendView: View {
         }
     }
 
-    /// Follows a submitted Spending payment until its order completes, fails or is refunded; Spark is asked for the
-    /// refund of an order waiting for one as its payment is recorded.
+    /// Follows a submitted Spending payment until its order completes, fails or is refunded; Orchestra refunds a
+    /// failed order itself.
     private func trackSpendingPayment() async {
         guard let id = spendingPayment?.id else { return }
         if busy {

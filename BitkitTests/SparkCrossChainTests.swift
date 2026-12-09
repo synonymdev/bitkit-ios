@@ -491,28 +491,6 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertFalse(SparkCrossChainStatus.refunded.isOpen)
     }
 
-    func testAsksForEachRefundOnceAndAgainAfterAFailedRequest() {
-        var refunds = SparkCrossChainRefunds()
-
-        XCTAssertTrue(refunds.claim(paymentId: "a"))
-        XCTAssertFalse(refunds.claim(paymentId: "a"), "A refund already asked for is not asked again")
-        XCTAssertTrue(refunds.claim(paymentId: "b"), "Each payment asks for its own refund")
-        refunds.failed(paymentId: "a")
-        XCTAssertTrue(refunds.claim(paymentId: "a"), "A failed request is made again on the next record")
-        XCTAssertFalse(refunds.claim(paymentId: "b"))
-    }
-
-    func testCountsARefundPassWithFailedClawbacksAsFailed() {
-        XCTAssertNoThrow(try SparkCrossChain.checkRefunds(RefundPendingConversionsResponse(refunded: 1, skipped: 0, failed: 0)))
-        XCTAssertNoThrow(
-            try SparkCrossChain.checkRefunds(RefundPendingConversionsResponse(refunded: 0, skipped: 1, failed: 0)),
-            "A skipped refund is held back or not needed, so it is left"
-        )
-        XCTAssertThrowsError(try SparkCrossChain.checkRefunds(RefundPendingConversionsResponse(refunded: 1, skipped: 0, failed: 1))) {
-            XCTAssertEqual($0 as? SparkCrossChainError, .refundFailed)
-        }
-    }
-
     func testSyncsBeforeSettlingOnlyAnAttemptPastItsGraceEndWithNoSyncAfterIt() async {
         let attempt = SparkCrossChainAttempt(quoteId: "quote-1", recipient: Self.recipient, amountSats: 10000, startedAt: 100, earlierPaymentIds: [])
         let graceEnd = 100 + SparkCrossChainAttempt.expirySecs

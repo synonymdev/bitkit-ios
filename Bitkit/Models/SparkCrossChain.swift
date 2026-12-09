@@ -178,12 +178,6 @@ enum SparkCrossChain {
         return await !hasSynced(graceEnd)
     }
 
-    /// A refund pass with failed clawbacks returned no funds for them, so it counts as failed and is asked for again.
-    /// Skipped ones are left: Spark holds them back for a safety window, or found they executed after all.
-    nonisolated static func checkRefunds(_ result: RefundPendingConversionsResponse) throws {
-        guard result.failed == 0 else { throw SparkCrossChainError.refundFailed }
-    }
-
     /// The record of a cross-chain send kept with its activity; nil for any other payment.
     nonisolated static func record(of payment: BreezSdkSpark.Payment, sourcePubkey: String?) -> SparkCrossChainRecord? {
         guard let order = payment.orchestraOrder else { return nil }
@@ -226,8 +220,6 @@ enum SparkCrossChainError: Error, Equatable {
     case unexpectedQuote
     /// Spending has no route to the recipient on the selected network.
     case routeUnavailable
-    /// Spark could not refund a pending conversion this pass.
-    case refundFailed
     /// The send failed in a way that may have sent it; it stays journaled until Spark's payments settle it.
     case outcomeUnknown
 }
@@ -312,20 +304,6 @@ struct SparkCrossChainSendGuard {
         if mayHaveSent {
             sentQuoteIds.insert(quoteId)
         }
-    }
-}
-
-/// The cross-chain payments whose refund was asked for in this run: each once, and again after a request that failed.
-struct SparkCrossChainRefunds {
-    private(set) var requested: Set<String> = []
-
-    /// Whether to ask for the payment's refund now; true once until `failed`.
-    mutating func claim(paymentId: String) -> Bool {
-        requested.insert(paymentId).inserted
-    }
-
-    mutating func failed(paymentId: String) {
-        requested.remove(paymentId)
     }
 }
 

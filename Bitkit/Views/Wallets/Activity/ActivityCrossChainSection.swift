@@ -6,6 +6,7 @@ struct ActivityCrossChainSection: View {
     let record: SparkCrossChainRecord
     let accentColor: Color
 
+    @EnvironmentObject private var app: AppViewModel
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -29,15 +30,18 @@ struct ActivityCrossChainSection: View {
                     .accessibilityIdentifier("ActivityCrossChainStatus")
             }
             if let txHash = record.txHash {
+                // Opens the explorer where the app knows one for the network; elsewhere copies the hash.
                 Button {
                     if let url = record.explorerURL {
                         openURL(url)
+                    } else {
+                        UIPasteboard.general.string = txHash
+                        app.toast(type: .success, title: t("common__copied"), description: txHash)
                     }
                 } label: {
                     truncatedCell(title: t("usdt__destination_tx"), value: txHash, icon: "branch")
                 }
                 .buttonStyle(.plain)
-                .disabled(record.explorerURL == nil)
                 .accessibilityIdentifier("ActivityCrossChainTx")
             }
         }
