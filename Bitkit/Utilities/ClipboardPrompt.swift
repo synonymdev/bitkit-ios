@@ -52,7 +52,7 @@ enum ClipboardPromptValidator {
         ownPublicKey: String?,
         contacts: [PubkyContact],
         isUsdtEnabled: Bool = Env.isUsdtEnabled && UsdtPreference.isEnabled(),
-        decodeURI: (String) async -> Bool = { await (try? decode(invoice: $0)) != nil }
+        decodeURI: (String) async -> Bool = { await (try? ScanPaymentOperations.decodeScanned($0)) != nil }
     ) async -> Bool {
         if !isUsdtEnabled, (try? usdtParsePaymentRequest(value: uri.trimmingCharacters(in: .whitespacesAndNewlines))) != nil {
             return false

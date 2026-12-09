@@ -124,8 +124,14 @@ struct ScanPaymentState {
 struct ScanPaymentOperations {
     let state: () -> ScanPaymentState
     let canSendLightning: (_ amountSats: UInt64) -> Bool
-    var decodeInvoice: (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
+    var decodeInvoice: (String) async throws -> BitkitCore.Scanner = decodeScanned
     var canRouteThroughSpark: @MainActor () -> Bool = { PaykitRouteService.canRouteThroughSpark }
+
+    /// Decodes scanned or pasted text, refusing a request `ScannedPaymentRequest.isRefused` names.
+    static func decodeScanned(_ text: String) async throws -> BitkitCore.Scanner {
+        guard !ScannedPaymentRequest.isRefused(text) else { throw BitkitCore.DecodingError.InvalidAddress }
+        return try await decode(invoice: text)
+    }
 
     @MainActor
     static func live(lightningService: LightningService) -> ScanPaymentOperations {
