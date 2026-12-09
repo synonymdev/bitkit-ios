@@ -14,7 +14,15 @@ struct SendEnterManuallyView: View {
 
     @Binding var navigationPath: [SendRoute]
     let hwSend: HwSendCoordinator
+    /// Called when a Continue the payer left is dropped, so its sync bookkeeping does not outlive it.
+    var onAbandonedContinue: () -> Void = {}
     @FocusState private var isTextEditorFocused: Bool
+    /// This visit to the screen. Back and Enter Manually again make a new one, though the path looks the same.
+    @State private var visit = Visit()
+
+    final class Visit {
+        var isShowing = true
+    }
 
     private var manualEntryBinding: Binding<String> {
         Binding(
@@ -73,6 +81,7 @@ struct SendEnterManuallyView: View {
         .sheetBackground()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
+            visit.isShowing = true
             isTextEditorFocused = true
             if !app.manualEntryInput.isEmpty {
                 validateInput(app.manualEntryInput)
@@ -91,8 +100,14 @@ struct SendEnterManuallyView: View {
             }
         }
         .onDisappear {
+            visit.isShowing = false
             app.invalidateManualEntryValidation()
         }
+    }
+
+    /// A Continue routes only into the visit it started from, still showing with the path it saw.
+    static func continueOwnsVisit(isShowing: Bool, pathAtContinue: [SendRoute], path: [SendRoute]) -> Bool {
+        isShowing && path == pathAtContinue
     }
 
     func handleContinue() async {
@@ -125,6 +140,7 @@ struct SendEnterManuallyView: View {
         let isBeforeLock = app.lockCheck()
         // Back while the lookup runs abandons it, so its target must not open on top of the step the payer went to
         let pathAtContinue = navigationPath
+        let visit = visit
         do {
             wallet.resetSendState(speed: settings.defaultTransactionSpeed)
 
@@ -145,7 +161,11 @@ struct SendEnterManuallyView: View {
                 isCurrentScan: isBeforeLock
             )
 
-            guard isBeforeLock(), navigationPath == pathAtContinue else { return }
+            guard isBeforeLock() else { return }
+            guard Self.continueOwnsVisit(isShowing: visit.isShowing, pathAtContinue: pathAtContinue, path: navigationPath) else {
+                onAbandonedContinue()
+                return
+            }
             if let route = PaymentNavigationHelper.appropriateSendRoute(
                 app: app,
                 currency: currency,

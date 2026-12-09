@@ -2439,6 +2439,13 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.validatesOnLeavingRecipientStep(missedValidation: false, route: .confirm))
     }
 
+    func testAManualContinueRoutesOnlyIntoTheVisitItStartedFrom() {
+        XCTAssertTrue(SendEnterManuallyView.continueOwnsVisit(isShowing: true, pathAtContinue: [.manual], path: [.manual]))
+        // Back, then Enter Manually again: an equal path, but a new visit
+        XCTAssertFalse(SendEnterManuallyView.continueOwnsVisit(isShowing: false, pathAtContinue: [.manual], path: [.manual]))
+        XCTAssertFalse(SendEnterManuallyView.continueOwnsVisit(isShowing: true, pathAtContinue: [.manual], path: []))
+    }
+
     func testOnlyAScanInFlightNotesAMissedValidation() {
         XCTAssertTrue(SendSheet.notesMissedValidation(route: .manual, isScanInFlight: true))
         // A target the payer went Back from is abandoned, so a later USDT route must not validate it
