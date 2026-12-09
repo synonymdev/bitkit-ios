@@ -156,7 +156,7 @@ Test the build on TestFlight.
 
 ### Patching Issues During QA
 
-Commit the fix and increment `CURRENT_PROJECT_VERSION` for the new build. Create, verify and push the next unused signed RC tag on that commit, for example `v2.0.7-rc2`, following the same commands as RC1. Preserve the previous candidate tags. Edit the existing GitHub draft to use the new RC tag, keep the approved store notes and refresh the changelog. Archive in Xcode, upload to TestFlight, and record the new tag, commit and build number before testing it.
+Commit the fix and increment `CURRENT_PROJECT_VERSION` for the new build. Use the next unused signed RC tag for that commit, for example `v2.0.7-rc2`. Repeat only the tag creation, signature verification and tag push commands from RC1. Preserve the previous candidate tags. Edit the existing GitHub draft to use the new RC tag, keep the approved store notes and refresh the changelog. Archive in Xcode, upload to TestFlight, and record the new tag, commit and build number before testing it.
 
 ### Promote the Approved Candidate
 
