@@ -104,7 +104,7 @@ final class ClipboardPromptValidatorTests: XCTestCase {
 
     func testLocalPaymentFormatsRemainSupported() async {
         let address = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"
-        for uri in [address, "bitcoin:\(address)?amount=0.001", "LIGHTNING:\(address)", "bitkit://\(address)", "bitkit://gift-test-1000"] {
+        for uri in [address, "bitcoin:\(address)?amount=0.001", "LIGHTNING:\(address)", "bitkit://\(address)"] {
             let supported = await ClipboardPromptValidator.isSupportedURI(uri, ownPublicKey: nil, contacts: [], isUsdtEnabled: false)
             XCTAssertTrue(supported, uri)
         }
@@ -118,7 +118,7 @@ final class ClipboardPromptValidatorTests: XCTestCase {
     }
 
     func testOrdinaryUnsupportedContentRemainsRejected() async {
-        for uri in ["", "ordinary clipboard text", "https://example.com", "alice+invalid@corp.example", "Alice@corp.example", "lnurl1invalid"] {
+        for uri in ["", "ordinary clipboard text", "https://example.com", "alice+invalid@corp.example", "Alice@corp.example", "lnurl1invalid", "bitkit://gift-test-1000"] {
             let supported = await ClipboardPromptValidator.isSupportedURI(uri, ownPublicKey: nil, contacts: [], isUsdtEnabled: false)
             XCTAssertFalse(supported, uri)
         }
