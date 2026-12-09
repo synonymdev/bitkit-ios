@@ -2587,9 +2587,18 @@ final class SparkManager: ChannelFreeLightningRail {
             sendsRecordedWithoutFee.remove(payment.id)
         }
         do {
+            let activity = Self.crossChainActivityPayment(payment, record: record)
+            // An older pending view never writes a settled row back to pending.
+            if activity.status == .pending,
+               case let .lightning(stored) = try await CoreService.shared.activity.getActivity(id: payment.id), stored.status != .pending
+            {
+                unsavedPayments.remove(payment.id)
+                return true
+            }
+            guard generation == connectGeneration, !isWiping else { return true }
             // TODO(bitkit-core cross_chain): pass `record` as bitkit-core's `CrossChainTransfer` here, for
             // `LightningActivity.crossChain`, once the pin has it; until then detail screens read it from Spark.
-            try await CoreService.shared.activity.recordChannelFreeRailPayment(Self.crossChainActivityPayment(payment, record: record))
+            try await CoreService.shared.activity.recordChannelFreeRailPayment(activity)
             unsavedPayments.remove(payment.id)
             return true
         } catch {
@@ -2604,7 +2613,14 @@ final class SparkManager: ChannelFreeLightningRail {
     @discardableResult
     private func recordCrossChainSend(_ payment: Payment, attempt: SparkCrossChainAttempt) async -> Bool {
         guard payment.orchestraOrder == nil else { return await recordActivity(payment) }
+        let generation = connectGeneration
         do {
+            // A row Orchestra's order already settled never changes back to this older view.
+            if case let .lightning(stored) = try await CoreService.shared.activity.getActivity(id: payment.id), stored.status != .pending {
+                return true
+            }
+            // A wipe during the read leaves the wiped wallet's send out of the new wallet's activity, and its journal as is.
+            guard generation == connectGeneration, !isWiping else { return false }
             try await CoreService.shared.activity.recordChannelFreeRailPayment(Self.crossChainActivityPayment(payment, attempt: attempt))
             unsavedPayments.remove(payment.id)
             return true
@@ -2615,12 +2631,12 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     /// A deposit Spark lists without Orchestra's order as the payment its activity is saved from, with the journal's
-    /// payment URI as its invoice and the deposit's own status, since no delivery can be read for it.
+    /// payment URI as its invoice. It stays pending unless the deposit failed, since no delivery can be read for it.
     nonisolated static func crossChainActivityPayment(_ payment: Payment, attempt: SparkCrossChainAttempt) -> LDKNode.PaymentDetails {
         activityPayment(
             payment,
             invoice: attempt.invoice ?? SparkCrossChain.paymentURI(recipient: attempt.recipient, chainId: nil, contract: nil),
-            status: payment.status
+            status: SparkCrossChain.activityStatus(of: payment)
         )
     }
 

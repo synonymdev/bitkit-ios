@@ -452,10 +452,21 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertEqual(saved.id, deposit.id)
         XCTAssertEqual(saved.amountMsat, 10_000_000)
         XCTAssertEqual(saved.feePaidMsat, 3000)
-        XCTAssertEqual(saved.status, .succeeded)
+        XCTAssertEqual(saved.status, .pending, "Its delivery is unknown without Orchestra's order")
         XCTAssertTrue(SparkCrossChain.isRecordedFinal(deposit))
         guard case let .bolt11(_, _, _, _, bolt11) = saved.kind else { return XCTFail("Saved as a Lightning payment") }
         XCTAssertEqual(bolt11, "ethereum:0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9@42161/transfer?address=\(Self.recipient)")
+    }
+
+    func testAFailedUntaggedDepositIsSavedAsFailed() {
+        let attempt = SparkCrossChainAttempt(quoteId: "quote-1", recipient: Self.recipient, amountSats: 10000, startedAt: 100, earlierPaymentIds: [])
+        let deposit = Payment(
+            id: "8f0c1d2e-0000-4000-8000-000000000001", paymentType: .send, status: .failed, amount: 10000, fees: 3,
+            timestamp: 1_700_000_000, method: .spark,
+            details: .spark(invoiceDetails: nil, htlcDetails: nil, conversionInfo: nil), conversionDetails: nil
+        )
+
+        XCTAssertEqual(SparkManager.crossChainActivityPayment(deposit, attempt: attempt).status, .failed)
     }
 
     func testAnUntaggedDepositStillPendingIsNotFinal() {
