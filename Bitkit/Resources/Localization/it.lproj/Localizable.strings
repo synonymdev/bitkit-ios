@@ -1032,7 +1032,6 @@
 "settings__backup__status_failed" = "Backup fallito: {time}";
 "settings__backup__status_success" = "Ultimo backup: {time}";
 "settings__backup__category_connections" = "Connessioni";
-"settings__backup__category_connection_receipts" = "Ricevute di Connessione";
 "settings__backup__category_transaction_log" = "Log delle transazioni";
 "settings__backup__category_wallet" = "Potenziamenti e Trasferimenti";
 "settings__backup__category_settings" = "Impostazioni";

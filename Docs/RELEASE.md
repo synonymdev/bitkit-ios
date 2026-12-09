@@ -6,7 +6,7 @@ The release process has two paths:
 - **Automated**: Run `/release` command (Claude Code or Cursor) to handle version bump, branch, PR, tag, and draft release.
 - **Manual**: Follow the steps below.
 
-Both paths end with a manual Xcode archive + TestFlight upload (or an optional CLI equivalent).
+Use Xcode Organizer to archive each candidate and upload it to TestFlight.
 
 ---
 
@@ -20,16 +20,16 @@ git pull origin master
 git checkout -b release-2.0.7
 ```
 
-For **patch** releases, you may branch from `master` or from the previous release tag if only specific fixes are needed:
+For **patch** releases, you may branch from `master` or from the tag of the previous published GitHub release if only specific fixes are needed. Set `previous_release_tag` to that release’s actual tag:
 
 ```bash
-# From a previous tag (e.g. hotfix on top of v2.0.6)
+# Use the tag from the previous published GitHub release
 git fetch origin
-git checkout v2.0.6
+git checkout "$previous_release_tag"
 git checkout -b release-2.0.7
 
 # Cherry-pick the specific fixes needed
-git cherry-pick <commit-hash-1> <commit-hash-2> ...
+git cherry-pick -S <commit-hash-1> <commit-hash-2> ...
 ```
 
 When branching from a tag, only the cherry-picked commits will be included. The PR to `master` will still be created so version bumps and patches are merged back after release.
@@ -73,28 +73,32 @@ Commit and push:
 ```bash
 git add Bitkit.xcodeproj/project.pbxproj
 git add CHANGELOG.md changelog.d
-git commit -m "chore: version 2.0.7"
-git push -u origin release-2.0.7
+git commit -S -m "chore: version 2.0.7" &&
+  git verify-commit HEAD &&
+  git push -u origin release-2.0.7
 ```
 
 ### Create PR
 
 Create a PR from `release-2.0.7` targeting `master` with title `chore: bump version 2.0.7`. This PR stays open during QA and is merged post-release.
 
-### Create Draft GitHub Release
+### Tag the Candidate and Create the GitHub Draft
 
-Create the draft release early so auto-generated release notes are available during QA:
+Create a signed `vX.Y.Z-rc1` tag on the candidate commit. Get `previous_release_tag` from the previous published GitHub release before generating notes. An older release may still point to its RC tag.
 
 ```bash
-gh release create v2.0.7 \
-  --title "v2.0.7" \
-  --draft \
-  --generate-notes \
-  --notes-start-tag v2.0.6 \
-  --target release-2.0.7
+git tag -s v2.0.7-rc1 -m "v2.0.7-rc1" &&
+  git tag -v v2.0.7-rc1 &&
+  git push origin refs/tags/v2.0.7-rc1 &&
+  gh release create v2.0.7-rc1 \
+    --title "v2.0.7" \
+    --draft \
+    --verify-tag \
+    --generate-notes \
+    --notes-start-tag "$previous_release_tag"
 ```
 
-Send the draft link to whoever writes the user-facing release notes.
+If the signed RC tag exists only locally after an interrupted push, verify its signature and commit, and push it before creating the draft. Share the draft link for release-note review.
 
 ### Generate Store Release Notes
 
@@ -129,83 +133,42 @@ Apply the shared [store release-note checks](https://github.com/synonymdev/bitki
 
 Before archiving, make sure the Breez API key is available (ask the team for the key). Either store it in the macOS keychain item `BREEZ_API_KEY` (copy the key, then run `printf 'add-generic-password -U -a %s -s BREEZ_API_KEY -w %s\n' "$USER" "$(pbpaste)" | security -i && pbcopy </dev/null`, which passes it on stdin so it never shows in a process list; the bare `-w` prompt keeps only 128 characters), or create `Secrets.xcconfig` at the repo root with `BREEZ_API_KEY` set (copy `Secrets.xcconfig.template`). A non-empty build setting wins over the keychain item. Release builds fail at the start without either, a blank or locked keychain item included, and every build fails when a set key is not a complete certificate, so Spark can't ship switched off.
 
-### Option A: Manual (Xcode)
+Check out the tagged candidate commit before opening Xcode.
 
 1. Open `Bitkit.xcodeproj` in Xcode
 2. Select **Any iOS Device (arm64)** from the target dropdown
 3. **Product -> Archive** (wait for the build to complete)
 4. In the Archives window, select the new archive and click **Distribute App**
-5. Choose **App Store Connect** distribution
+5. Choose **Custom → App Store Connect**, clear **Manage version and build number**, and upload
 6. After upload completes, go to [App Store Connect](https://appstoreconnect.apple.com/)
 7. Select **Bitkit** app -> **TestFlight**
 8. Once the build is processed and ready, set compliance:
    - Encryption: **"Standard encryption algorithms instead of, or in addition to, using or accessing the encryption within Apple's operating system"**
    - Distribute in France: **Yes**
 
-The build is then automatically available for internal testing on TestFlight.
-
-### Option B: CLI
-
-Requires one-time setup of App Store Connect API credentials (see [CLI Prerequisites](#cli-prerequisites) below).
-
-**Archive:**
-
-```bash
-xcodebuild archive \
-  -project Bitkit.xcodeproj \
-  -scheme Bitkit \
-  -archivePath ./build/Bitkit.xcarchive \
-  -configuration Release
-```
-
-**Export and upload to TestFlight:**
-
-```bash
-xcodebuild -exportArchive \
-  -archivePath ./build/Bitkit.xcarchive \
-  -exportPath ./build/export \
-  -exportOptionsPlist ExportOptions.plist \
-  -authenticationKeyID $APPSTORE_KEY_ID \
-  -authenticationKeyIssuerID $APPSTORE_ISSUER_ID
-```
-
-The `ExportOptions.plist` includes `destination: upload`, so this single command both exports the IPA and uploads it to App Store Connect. The API key must be in `~/.appstoreconnect/private_keys/` (see [CLI Prerequisites](#cli-prerequisites)).
-
-After upload, set compliance in App Store Connect (same as manual path above).
+Verify the uploaded version and build number against the RC record and confirm the build is available to testers.
 
 ---
 
 ## 3. QA
 
-Test the build on TestFlight.
+Test the build on TestFlight. Follow the [automated verification step](../.agents/commands/release.md#5a-run-and-report-automated-verification-for-each-rc) for each candidate and record the results on the release PR.
 
 ### Patching Issues During QA
 
-If bugs are found and fixed in the release branch, you need to bump the build number, re-tag, and upload a new build to TestFlight. App Store Connect rejects duplicate build numbers, so every TestFlight upload must have a unique `CURRENT_PROJECT_VERSION`.
+Commit the fix and the incremented `CURRENT_PROJECT_VERSION` for the new build. Verify the signed commit and push the release branch to origin so the release PR includes the fixes before you tag the candidate. Use the next unused signed RC tag for that commit, for example `v2.0.7-rc2`. Repeat only the tag creation, signature verification and tag push commands from RC1. Preserve the previous candidate tags. Edit the existing GitHub draft to use the new RC tag, keep the approved store notes and refresh the changelog. Archive in Xcode, upload to TestFlight, and record the new tag, commit and build number before testing it.
 
-1. **Fix the issue** -- commit the fix to the release branch.
+### Promote the Approved Candidate
 
-2. **Bump the build number** (`CURRENT_PROJECT_VERSION` only, not `MARKETING_VERSION`):
-   ```bash
-   sed -i '' 's/CURRENT_PROJECT_VERSION = 181;/CURRENT_PROJECT_VERSION = 182;/g' Bitkit.xcodeproj/project.pbxproj
-   git add Bitkit.xcodeproj/project.pbxproj
-   git commit -m "chore: build 182"
-   git push
-   ```
+After QA approves a build, create and push the signed final tag on the exact RC commit. For example, with RC4 approved:
 
-3. **Re-tag** the release (move the tag to the latest commit on the release branch):
-   ```bash
-   git tag -d v2.0.7
-   git push origin :refs/tags/v2.0.7
-   git tag -a v2.0.7 -m "v2.0.7"
-   git push origin v2.0.7
-   ```
+```bash
+git tag -s v2.0.7 'v2.0.7-rc4^{commit}' -m "v2.0.7" &&
+  git tag -v v2.0.7 &&
+  git push origin refs/tags/v2.0.7
+```
 
-4. **Update the draft GitHub release** to regenerate notes if needed.
-
-5. **Build and upload to TestFlight again** (repeat step 2).
-
-Repeat this cycle for each round of fixes. Keep incrementing the build number each time (182, 183, ...).
+If the final tag already exists, verify its signature and confirm that it points to the approved commit. Stop on a mismatch and preserve the existing tag. If the verified final tag exists only locally after an interrupted push, push it before editing the draft. Confirm the remote final tag resolves to the approved RC commit. Edit the existing GitHub release to use the final tag, clear **Set as a pre-release** if selected, and **save as a draft**. Keep the approved release notes and assets.
 
 ---
 
@@ -216,7 +179,7 @@ Before submission or resubmission, complete the [shared store-note preflight](ht
 1. Go to [App Store Connect](https://appstoreconnect.apple.com/) -> **Apps** -> **Bitkit** -> **Distribution** tab
 2. Click **+** (top left) to create a new version (e.g. 2.0.7)
 3. Paste translated release notes from `.ai/release-notes-{version}.md` into **"What's new in this version"** for each language
-4. Under **Build**, add the latest TestFlight build
+4. Under **Build**, select the exact TestFlight build that passed QA
 5. Confirm **"Manually release this version"** is selected at the bottom
 6. **Submit for Review**
 
@@ -234,44 +197,8 @@ Apple emails when the review is approved (usually less than a day).
 ## 6. Post-Release
 
 1. **Merge the release branch** into `master` via the open PR (includes all patches and version bumps)
-2. **Publish** the draft GitHub release
+2. **Publish** the GitHub draft after the approved builds are live on all public stores in scope
 3. **Update the in-app updater**: [bitkit/releases/tag/updater](https://github.com/synonymdev/bitkit/releases/tag/updater)
-
----
-
-## CLI Prerequisites
-
-To use the CLI build and upload path, you need an App Store Connect API key.
-
-### One-Time Setup
-
-1. Go to [App Store Connect > Users and Access > Integrations > App Store Connect API](https://appstoreconnect.apple.com/access/integrations/api)
-2. Generate a new key -- only **Account Holder** or **Admin** roles can do this. App Managers and Developers need to ask an Admin to generate one and share the `.p8` file, Key ID, and Issuer ID.
-3. Download the `.p8` private key file (only available once at generation time)
-4. Place the key at:
-   ```
-   ~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8
-   ```
-5. Note your **Key ID** and **Issuer ID** from the App Store Connect page
-6. Export them as environment variables (add to your shell profile):
-   ```bash
-   export APPSTORE_KEY_ID="YOUR_KEY_ID"
-   export APPSTORE_ISSUER_ID="YOUR_ISSUER_ID"
-   ```
-
-### ExportOptions.plist
-
-The repo includes an `ExportOptions.plist` at the root. It declares the export method (`app-store-connect`), `destination: upload` (so `xcodebuild -exportArchive` uploads directly to App Store Connect), and automatic signing. No credentials are stored in this file.
-
-### Required Roles
-
-The following App Store Connect roles have permission to deliver apps:
-- Account Holder
-- Admin
-- App Manager
-- Developer
-
-See [Role Permissions](https://developer.apple.com/help/app-store-connect/reference/account-management/role-permissions) for details.
 
 ---
 
@@ -284,7 +211,6 @@ The `/release` command (available in Claude Code and Cursor via `.claude/command
 3. Creates the release branch and collects changelog fragments
 4. Bumps version
 5. Commits, pushes, and creates the version bump PR
-6. Creates tag and draft GitHub release
-7. Optionally archives and uploads to TestFlight via CLI
+6. Creates the RC tag and draft GitHub release
 
-Steps 3-6 (QA, App Store submission, release, post-release) remain manual.
+Archive and upload in Xcode Organizer, then use the QA, promotion and publication steps above.
