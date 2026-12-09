@@ -1,6 +1,10 @@
 # Receive Liquidity Behavior
 
-This document describes how the receive flow decides whether to show a normal Lightning invoice or point the user to Manual Setup. Blocktank no longer sells Lightning channels, so Bitkit creates no CJIT invoice or channel order: when Spending needs more inbound liquidity than its channels have, the flow shows the Transfer Unavailable screen, whose Continue opens Manual Setup.
+This document describes how the receive flow decides whether to show a Lightning invoice, whether Spark or the LDK node creates it, and when it points the user to Manual Setup. Blocktank no longer sells Lightning channels, so Bitkit creates no CJIT invoice or channel order: when the channels cannot take a payment, Spark receives it. When Spark is not ready and the channels cannot take the payment, the Auto and Spending tabs hide and the flow shows Savings only. See [Spark.md](Spark.md#receiving) for Spark's side.
+
+## Who creates the invoice
+
+With Spark ready, `LightningService` creates the invoice on Spark when there is no ready channel, when a fixed amount is above the ready channels' inbound capacity, or, for an invoice without an amount, when inbound capacity is `0` (a Paykit contact invoice: below 1,000,000 sats). The node creates it otherwise.
 
 ## Cases
 
@@ -20,29 +24,30 @@ This document describes how the receive flow decides whether to show a normal Li
   - Returning from the edit flow preserves the hardware receive tab when the edit originated there.
   - Editing from Savings or Auto while a hardware wallet is available still returns to the source tab, not the hardware tab.
 
-- Lightning receive unavailable because there is no ready channel or ready inbound liquidity is `0`:
-  - No Lightning invoice is created.
-  - The normal QR remains Savings/onchain only.
-  - The Spending tab shows the receive-on-spending onboarding.
-  - Tapping receive spending opens the Transfer Unavailable screen.
-  - Editing from Savings or Auto updates the receive amount and returns to the normal QR.
+- Spark ready:
+  - A Lightning invoice is always available, so Auto is available for any amount and the unified QR includes Lightning.
 
-- Ready channel, inbound liquidity greater than `0`, zero/variable amount:
+- Spark not ready, and no ready channel or ready inbound liquidity is `0`:
+  - No Lightning invoice is created.
+  - The Auto and Spending tabs hide, and a selected Auto or Spending tab moves to Savings.
+  - The QR is Savings/onchain only.
+  - Editing from Savings updates the receive amount and returns to the normal QR.
+
+- Spark not ready, ready channel, inbound liquidity greater than `0`, zero/variable amount:
   - A Lightning invoice is allowed.
   - A zero/variable Lightning invoice is allowed when inbound liquidity is greater than `0`, even though the sender could later choose an amount above the available inbound capacity.
 
-- Ready channel, fixed amount less than or equal to inbound liquidity:
+- Spark not ready, ready channel, fixed amount less than or equal to inbound liquidity:
   - A normal BOLT11 invoice is created.
   - The unified QR includes Lightning.
   - The Spending tab shows the normal Lightning invoice.
 
-- Ready channel, fixed amount greater than inbound liquidity:
+- Spark not ready, ready channel, fixed amount greater than inbound liquidity:
   - A normal Lightning invoice is not shown.
-  - Editing from Spending opens the Transfer Unavailable screen.
-  - Editing from Savings or Auto returns to the normal QR with Savings/onchain only.
+  - The Auto and Spending tabs hide, and editing returns to the normal QR with Savings/onchain only.
 
 ## Invariants
 
-- Auto tab availability and default tab selection are based on whether a normal Lightning invoice can be created for the current receive amount.
-- Ready channels alone do not imply Auto availability; fixed receive amounts must also fit within ready inbound liquidity.
+- Auto tab availability and default tab selection are based on whether a Lightning invoice can be created for the current receive amount: always while Spark is ready.
+- Without Spark, ready channels alone do not imply Auto availability; fixed receive amounts must also fit within ready inbound liquidity.
 - The receive flow makes no Blocktank request to decide any of the above.
