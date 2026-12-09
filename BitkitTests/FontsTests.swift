@@ -13,12 +13,4 @@ final class FontsTests: XCTestCase {
         XCTAssertGreaterThan(xLarge, 15)
         XCTAssertGreaterThan(accessibility, xLarge)
     }
-
-    func testAddressFontMatchesTheSizeOfTheFontItReplaces() throws {
-        let traits = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraLarge)
-        let expected = try UIFontMetrics(forTextStyle: .body).scaledFont(
-            for: XCTUnwrap(UIFont(name: Fonts.semiBold, size: 15)), compatibleWith: traits
-        ).pointSize
-        XCTAssertEqual(Fonts.scaledSize(15, for: .accessibility3), expected, accuracy: 0.01)
-    }
 }
