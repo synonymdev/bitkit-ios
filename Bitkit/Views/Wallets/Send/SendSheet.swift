@@ -94,6 +94,9 @@ final class SendPresentationState {
     var quickPaySession = 0
     let quickPayPresentationID = UUID()
     var hasValidatedAfterSync = false
+    /// The node started or Savings synced while a recipient step showed, so the target that step goes on to may have
+    /// been decided before it, and is validated when it opens.
+    var missedValidationOnRecipientStep = false
     /// A QuickPay root that waited behind the sync overlay, which then stays up until the late validation has run.
     var quickPayAwaitsValidation = false
     var incomingPaymentRequest: PaykitPaymentRequest?
@@ -211,6 +214,7 @@ final class SendPresentationState {
         ownedSendStateGeneration = app.sendStateGeneration
         isAmountReviewRequired = false
         hasValidatedAfterSync = false
+        missedValidationOnRecipientStep = false
         syncTimedOut = false
         channelWaitExpired = false
         return true
@@ -495,6 +499,11 @@ struct SendSheet: View {
         )
     }
 
+    /// A node start or Savings sync that landed on a recipient step is validated once the payer leaves it for a target.
+    static func validatesOnLeavingRecipientStep(missedValidation: Bool, route: SendRoute) -> Bool {
+        missedValidation && !isRecipientStep(route)
+    }
+
     /// The steps before a payment is decoded: choosing, scanning or typing a recipient. Nothing there needs the node,
     /// and a Lightning invoice Spark can pay must get through them, so the sync overlay waits for the next step.
     static func isRecipientStep(_ route: SendRoute) -> Bool {
@@ -687,6 +696,15 @@ struct SendSheet: View {
             if flow.noteContactPickerNavigation(oldPath: oldPath, newPath: newPath) {
                 releaseAbandonedContactSelection()
             }
+            if Self.validatesOnLeavingRecipientStep(
+                missedValidation: flow.missedValidationOnRecipientStep,
+                route: newPath.last ?? currentRoot
+            ) {
+                flow.missedValidationOnRecipientStep = false
+                guard !isPreparingRequest, app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running,
+                      !flow.hasValidatedAfterSync, !hasSubmittedPayment else { return }
+                validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
+            }
         }
         .onChange(of: app.sendStateGeneration) {
             // External links can decode while this sheet is still open; only adopt our own scans.
@@ -725,7 +743,10 @@ struct SendSheet: View {
             guard !hasSubmittedPayment else { return }
 
             // A target the payer went Back from is no longer being reviewed, so it can neither open nor close anything.
-            if state == .running, !flow.hasValidatedAfterSync, !Self.isRecipientStep(flow.navigationPath.last ?? currentRoot) {
+            guard state == .running, !flow.hasValidatedAfterSync else { return }
+            if Self.isRecipientStep(flow.navigationPath.last ?? currentRoot) {
+                flow.missedValidationOnRecipientStep = true
+            } else {
                 validatePaymentAfterSync()
             }
         }
@@ -733,8 +754,12 @@ struct SendSheet: View {
             // A Savings refusal deferred until the on-chain sync is decided now
             // A target the payer went Back from is no longer being reviewed, so it can neither open nor close anything.
             guard hasSynced, !isPreparingRequest, app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running,
-                  !flow.hasValidatedAfterSync, !hasSubmittedPayment,
-                  !Self.isRecipientStep(flow.navigationPath.last ?? currentRoot) else { return }
+                  !flow.hasValidatedAfterSync, !hasSubmittedPayment else { return }
+            // A scan or Manual Continue in flight decided its target before this sync, so it is validated when it opens.
+            guard !Self.isRecipientStep(flow.navigationPath.last ?? currentRoot) else {
+                flow.missedValidationOnRecipientStep = true
+                return
+            }
             validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
         }
         .onChange(of: wallet.hasUsableChannels) { _, hasUsable in

@@ -2431,6 +2431,14 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(SendSheet.deferredLightningAmount(requested: 5000, invoiceSats: 0, enteredSats: 200_000), 5000)
     }
 
+    func testASyncMissedOnARecipientStepIsValidatedWhenItsTargetOpens() {
+        // The first sync landed while Manual Continue was still decoding, so the target it opens is validated then.
+        XCTAssertTrue(SendSheet.validatesOnLeavingRecipientStep(missedValidation: true, route: .confirm))
+        XCTAssertTrue(SendSheet.validatesOnLeavingRecipientStep(missedValidation: true, route: .amount))
+        XCTAssertFalse(SendSheet.validatesOnLeavingRecipientStep(missedValidation: true, route: .manual))
+        XCTAssertFalse(SendSheet.validatesOnLeavingRecipientStep(missedValidation: false, route: .confirm))
+    }
+
     func testAChannelTimeoutWhoseFallbackWaitsForSavingsShowsConnectionIssues() {
         // The on-chain fallback waits for the first Savings sync, which may never land while Electrum is unreachable.
         XCTAssertTrue(SendSheet.timeoutShowsConnectionIssues(fallback: .waiting))
