@@ -437,6 +437,37 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertFalse(hold.consume(recipient: Self.recipient))
     }
 
+    func testSavesAnUntaggedDepositFromItsJournal() {
+        var attempt = SparkCrossChainAttempt(quoteId: "quote-1", recipient: Self.recipient, amountSats: 10000, startedAt: 100, earlierPaymentIds: [])
+        attempt.paymentId = "8f0c1d2e-0000-4000-8000-000000000001"
+        attempt.invoice = SparkCrossChain.paymentURI(recipient: Self.recipient, destination: .arbitrum)
+        let deposit = Payment(
+            id: "8f0c1d2e-0000-4000-8000-000000000001", paymentType: .send, status: .completed, amount: 10000, fees: 3,
+            timestamp: 1_700_000_000, method: .spark,
+            details: .spark(invoiceDetails: nil, htlcDetails: nil, conversionInfo: nil), conversionDetails: nil
+        )
+
+        let saved = SparkManager.crossChainActivityPayment(deposit, attempt: attempt)
+
+        XCTAssertEqual(saved.id, deposit.id)
+        XCTAssertEqual(saved.amountMsat, 10_000_000)
+        XCTAssertEqual(saved.feePaidMsat, 3000)
+        XCTAssertEqual(saved.status, .succeeded)
+        XCTAssertTrue(SparkCrossChain.isRecordedFinal(deposit))
+        guard case let .bolt11(_, _, _, _, bolt11) = saved.kind else { return XCTFail("Saved as a Lightning payment") }
+        XCTAssertEqual(bolt11, "ethereum:0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9@42161/transfer?address=\(Self.recipient)")
+    }
+
+    func testAnUntaggedDepositStillPendingIsNotFinal() {
+        let deposit = Payment(
+            id: "8f0c1d2e-0000-4000-8000-000000000001", paymentType: .send, status: .pending, amount: 10000, fees: 3,
+            timestamp: 1_700_000_000, method: .spark,
+            details: .spark(invoiceDetails: nil, htlcDetails: nil, conversionInfo: nil), conversionDetails: nil
+        )
+
+        XCTAssertFalse(SparkCrossChain.isRecordedFinal(deposit), "Its journal stays until the row can be saved as final")
+    }
+
     func testFindsTheAttemptsOwnSendAmongSparksPayments() {
         let attempt = SparkCrossChainAttempt(
             quoteId: "quote-1", recipient: Self.recipient.uppercased(), amountSats: 10000, startedAt: 100, earlierPaymentIds: ["old"]

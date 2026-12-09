@@ -1786,7 +1786,8 @@ final class SparkManager: ChannelFreeLightningRail {
             amountSats: quote.amountInSats,
             startedAt: UInt64(Date().timeIntervalSince1970),
             earlierPaymentIds: earlier.map(\.id),
-            paymentId: UUID().uuidString.lowercased()
+            paymentId: UUID().uuidString.lowercased(),
+            invoice: SparkCrossChain.paymentURI(recipient: quote.recipient, destination: quote.destination)
         )
         Self.pendingCrossChainSend = attempt
         mayHaveSent = true
@@ -1816,8 +1817,16 @@ final class SparkManager: ChannelFreeLightningRail {
             }
         )
         Logger.info("Sent cross-chain payment '\(payment.id)' with status '\(payment.status)'", context: "SparkManager")
-        Self.pendingCrossChainSend = nil
-        await recordActivity(payment)
+        // A row from the journal that isn't saved, or isn't final, is saved again when the journal next settles.
+        if isCurrent(), Self.pendingCrossChainSend == attempt {
+            if await recordCrossChainSend(payment, attempt: attempt), SparkCrossChain.isRecordedFinal(payment) {
+                Self.pendingCrossChainSend = nil
+            } else if isCurrent(), Self.pendingCrossChainSend == attempt {
+                var seen = attempt
+                seen.isOutcomeSeen = true
+                Self.pendingCrossChainSend = seen
+            }
+        }
         await refreshState()
         return payment
     }
@@ -1936,12 +1945,15 @@ final class SparkManager: ChannelFreeLightningRail {
         guard let settlement, generation == connectGeneration, !isWiping, Self.pendingCrossChainSend == attempt else { return }
         switch settlement {
         case let .record(payment):
+            // The journal stays until the activity is saved and stays current, so a send is never left without its row.
+            guard await recordCrossChainSend(payment, attempt: attempt), SparkCrossChain.isRecordedFinal(payment),
+                  generation == connectGeneration, !isWiping, Self.pendingCrossChainSend == attempt
+            else { return }
             // Its outcome was unknown when it was sent, so the next payment to its recipient is held once, unless it failed.
-            if SparkCrossChain.mayHaveDelivered(payment) {
+            if attempt.isOutcomeSeen != true, SparkCrossChain.mayHaveDelivered(payment) {
                 settledUnseenRecipient.hold(recipient: attempt.recipient)
             }
             Self.pendingCrossChainSend = nil
-            await recordActivity(payment)
         case .closeUnsent:
             Logger.info("Closed a cross-chain send Spark never listed", context: "SparkManager")
             Self.pendingCrossChainSend = nil
@@ -2587,24 +2599,55 @@ final class SparkManager: ChannelFreeLightningRail {
         }
     }
 
+    /// Saves the activity of a journaled send: from Orchestra's order when Spark has it, else from the journal, as when
+    /// the app was killed before the order was saved on the deposit.
+    @discardableResult
+    private func recordCrossChainSend(_ payment: Payment, attempt: SparkCrossChainAttempt) async -> Bool {
+        guard payment.orchestraOrder == nil else { return await recordActivity(payment) }
+        do {
+            try await CoreService.shared.activity.recordChannelFreeRailPayment(Self.crossChainActivityPayment(payment, attempt: attempt))
+            unsavedPayments.remove(payment.id)
+            return true
+        } catch {
+            Logger.error("Failed to record Spark cross-chain payment '\(payment.id)': \(error)", context: "SparkManager")
+            return false
+        }
+    }
+
+    /// A deposit Spark lists without Orchestra's order as the payment its activity is saved from, with the journal's
+    /// payment URI as its invoice and the deposit's own status, since no delivery can be read for it.
+    nonisolated static func crossChainActivityPayment(_ payment: Payment, attempt: SparkCrossChainAttempt) -> LDKNode.PaymentDetails {
+        activityPayment(
+            payment,
+            invoice: attempt.invoice ?? SparkCrossChain.paymentURI(recipient: attempt.recipient, chainId: nil, contract: nil),
+            status: payment.status
+        )
+    }
+
     /// A cross-chain send as the payment its Lightning activity is saved from: the Spark payment id, the sats sent to the
     /// provider as its value and Spark's fee as its fee, and the recipient's USDT payment URI as its invoice. It shows
     /// as sent once Orchestra delivered, and as failed when the order failed or was refunded, so a settled row never
     /// needs to change back.
     nonisolated static func crossChainActivityPayment(_ payment: Payment, record: SparkCrossChainRecord) -> LDKNode.PaymentDetails {
+        activityPayment(
+            payment,
+            invoice: SparkCrossChain.paymentURI(recipient: record.recipient, chainId: record.chainId, contract: record.assetContract),
+            status: SparkCrossChain.activityStatus(of: payment)
+        )
+    }
+
+    private nonisolated static func activityPayment(
+        _ payment: Payment,
+        invoice: String,
+        status: BreezSdkSpark.PaymentStatus
+    ) -> LDKNode.PaymentDetails {
         PaymentDetails(
             id: payment.id,
-            kind: .bolt11(
-                hash: payment.id,
-                preimage: nil,
-                secret: nil,
-                description: "",
-                bolt11: SparkCrossChain.paymentURI(recipient: record.recipient, chainId: record.chainId, contract: record.assetContract)
-            ),
+            kind: .bolt11(hash: payment.id, preimage: nil, secret: nil, description: "", bolt11: invoice),
             amountMsat: sats(payment.amount) * 1000,
             feePaidMsat: sats(payment.fees) * 1000,
             direction: .outbound,
-            status: ldkStatus(SparkCrossChain.activityStatus(of: payment)),
+            status: ldkStatus(status),
             latestUpdateTimestamp: payment.timestamp
         )
     }

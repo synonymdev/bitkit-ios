@@ -227,9 +227,20 @@ enum SparkCrossChain {
 
     /// The recipient as the USDT payment URI its activity keeps as the invoice: an ERC-681 token transfer when the
     /// token's contract is known, as on Android.
+    nonisolated static func paymentURI(recipient: String, destination: UsdtDestination) -> String {
+        let token = usdtToken(for: destination)
+        return paymentURI(recipient: recipient, chainId: token.map { String($0.chainId) }, contract: token?.contract)
+    }
+
     nonisolated static func paymentURI(recipient: String, chainId: String?, contract: String?) -> String {
         let chain = chainId.map { "@\($0)" } ?? ""
         return contract.map { "ethereum:\($0)\(chain)/transfer?address=\(recipient)" } ?? "ethereum:\(recipient)\(chain)"
+    }
+
+    /// Whether a send's row needs no journal to stay current: Orchestra's order keeps it current, while a row from the
+    /// journal is never written again once the journal closes, so it waits for Spark's transfer to settle.
+    nonisolated static func isRecordedFinal(_ payment: BreezSdkSpark.Payment) -> Bool {
+        payment.orchestraOrder != nil || payment.status != .pending
     }
 
     /// The activity state of a cross-chain send: failed with its payment or its order, sent once delivered, else pending.
@@ -351,6 +362,11 @@ struct SparkCrossChainAttempt: Codable, Equatable {
     var earlierPaymentIds: [String]
     /// The send's payment id: its idempotency key, which Spark uses as the deposit's transfer id.
     var paymentId: String?
+    /// The recipient's USDT payment URI, the activity's invoice when Spark lists the deposit without Orchestra's order.
+    var invoice: String?
+    /// Whether the user saw the send go out, so settling it later holds no payment to its recipient. Optional, so a
+    /// journal saved before it still decodes.
+    var isOutcomeSeen: Bool?
 
     nonisolated static let expirySecs: UInt64 = 600
 }
