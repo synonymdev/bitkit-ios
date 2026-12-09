@@ -130,8 +130,32 @@ final class SparkLightningSendTests: XCTestCase {
         XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
     }
 
+    func testARescanOfATrackedQuickpayIsNotRefusedBeforeTheNodeStarts() async throws {
+        let app = makeNodeDownApp(hasKnownChannels: false, hasOpenQuickPay: true)
+
+        try await app.handleScannedData("lnbcrt1sparkonly")
+
+        XCTAssertFalse(app.didRejectScannedPayment, "Refused a payment QuickPay is still tracking")
+        XCTAssertNotNil(app.scannedLightningInvoice)
+    }
+
+    func testAUnifiedRescanOfATrackedQuickpayKeepsItsLightningLeg() async throws {
+        let app = makeNodeDownApp(hasKnownChannels: false, hasOpenQuickPay: true)
+
+        try await app.handleScannedData(Self.unifiedUri)
+
+        XCTAssertNotNil(app.scannedLightningInvoice, "Switched a tracked QuickPay to Savings")
+    }
+
+    func testChannelsAreUnknownUntilTheNodeFirstPublishesThem() {
+        XCTAssertTrue(ScanPaymentState.mayHaveChannels(publishedChannels: nil, storedChannelCount: nil), "Fresh install or restore")
+        XCTAssertFalse(ScanPaymentState.mayHaveChannels(publishedChannels: nil, storedChannelCount: 0))
+        XCTAssertTrue(ScanPaymentState.mayHaveChannels(publishedChannels: nil, storedChannelCount: 2))
+        XCTAssertFalse(ScanPaymentState.mayHaveChannels(publishedChannels: [], storedChannelCount: 0))
+    }
+
     /// The node has not started; Spark is ready but holds less than the 100-sat invoice.
-    private func makeNodeDownApp(hasKnownChannels: Bool) -> AppViewModel {
+    private func makeNodeDownApp(hasKnownChannels: Bool, hasOpenQuickPay: Bool = false) -> AppViewModel {
         AppViewModel(
             sheetViewModel: SheetViewModel(),
             navigationViewModel: NavigationViewModel(),
@@ -155,7 +179,8 @@ final class SparkLightningSendTests: XCTestCase {
                             params: ["lightning": "lnbcrt1sparkonly"]
                         ))
                         : .lightning(invoice: self.invoice)
-                }
+                },
+                hasOpenQuickPay: { _ in hasOpenQuickPay }
             )
         )
     }

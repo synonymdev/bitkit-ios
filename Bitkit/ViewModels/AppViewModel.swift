@@ -134,6 +134,8 @@ struct ScanPaymentOperations {
     let canSendLightning: (_ amountSats: UInt64) -> Bool
     var decodeInvoice: (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
     var canRouteThroughSpark: @MainActor () -> Bool = { PaykitRouteService.canRouteThroughSpark }
+    /// A QuickPay already tracks this payment hash, so a rescan replays its status.
+    var hasOpenQuickPay: @MainActor (String) -> Bool = { QuickPayPaymentCoordinator.shared.hasOpen($0) }
 
     @MainActor
     static func live(lightningService: LightningService) -> ScanPaymentOperations {
@@ -1190,7 +1192,7 @@ extension AppViewModel {
                         if Self.onlySparkCanPayAndCannot(
                             paymentState,
                             canSendLightning: scanPaymentOperations.canSendLightning(lightningAmount)
-                        ) {
+                        ), !scanPaymentOperations.hasOpenQuickPay(lightningInvoice.paymentHash.hex) {
                             handleScannedOnchainInvoice(invoice)
                             return
                         }
@@ -1302,7 +1304,7 @@ extension AppViewModel {
             if !paymentState.isNodeRunning, Self.onlySparkCanPayAndCannot(
                 paymentState,
                 canSendLightning: scanPaymentOperations.canSendLightning(paymentAmount)
-            ) {
+            ), !scanPaymentOperations.hasOpenQuickPay(invoice.paymentHash.hex) {
                 showInsufficientSpendingToast(invoiceAmount: paymentAmount, spendingBalance: paymentState.totalLightningBalanceSats)
                 return
             }
