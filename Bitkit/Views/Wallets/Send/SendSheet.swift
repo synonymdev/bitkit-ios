@@ -955,12 +955,20 @@ struct SendSheet: View {
             && app.scannedLightningInvoice != nil
             && app.scannedOnchainInvoice != nil
 
+        var fallback: PaymentValidationResult?
         if canFallBackToOnchain {
             flow.channelWaitExpired = true
-            validatePaymentAfterSync(ignoreChannelWait: true)
-        } else {
+            fallback = validatePaymentAfterSync(ignoreChannelWait: true)
+        }
+        if Self.timeoutShowsConnectionIssues(fallback: fallback) {
             flow.syncTimedOut = true
         }
+    }
+
+    /// A timeout with no on-chain fallback shows Connection issues, and so does a fallback still waiting for the first
+    /// Savings sync, which may never land while the node cannot reach its chain source.
+    static func timeoutShowsConnectionIssues(fallback: PaymentValidationResult?) -> Bool {
+        fallback == nil || fallback == .waiting
     }
 
     private var currentOnchainBalanceSats: UInt64 {
@@ -1057,7 +1065,7 @@ struct SendSheet: View {
         sheets.hideSheet()
     }
 
-    private enum PaymentValidationResult {
+    enum PaymentValidationResult {
         case ready
         case waiting
         case failed
@@ -1067,10 +1075,11 @@ struct SendSheet: View {
     /// For lightning: falls back to onchain for unified invoices, shows error for pure lightning invoices
     /// For onchain: validates balance and shows error if insufficient
     /// Pass `ignoreChannelWait: true` to validate even while channels are unusable (sync timeout).
-    private func validatePaymentAfterSync(ignoreChannelWait: Bool = false) {
-        guard !flow.isResumingAcceptedOrdinarySend else { return }
+    @discardableResult
+    private func validatePaymentAfterSync(ignoreChannelWait: Bool = false) -> PaymentValidationResult {
+        guard !flow.isResumingAcceptedOrdinarySend else { return .ready }
         let result = performPaymentValidationAfterSync(ignoreChannelWait: ignoreChannelWait)
-        guard let route = flow.pendingEmbeddedRetryRoute else { return }
+        guard let route = flow.pendingEmbeddedRetryRoute else { return result }
 
         switch result {
         case .ready:
@@ -1081,6 +1090,7 @@ struct SendSheet: View {
         case .waiting:
             break
         }
+        return result
     }
 
     private func performPaymentValidationAfterSync(ignoreChannelWait: Bool) -> PaymentValidationResult {
