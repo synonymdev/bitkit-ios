@@ -47,7 +47,7 @@ struct HwSendSignView: View {
                         .lineLimit(1)
                     BodySSBText(invoice.address.splitIntoTwoBalancedLines, contextualAlternates: false)
                         .fixedSize(horizontal: false, vertical: true)
-                    BodySSBText(invoice.address)
+                    BodySSBText(invoice.address, contextualAlternates: false)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 // VoiceOver and the journeys read the address, not the inserted line break.
