@@ -168,7 +168,7 @@ class VssBackupClient {
     ) async throws -> Int64 {
         let handler = VssMergeBridge(key: key, merge: merge, build: build)
         let version = try await runBlocking(key: key, handler: handler) {
-            try vssPutMerged(key: key, seenVersion: seenVersion, handler: handler)
+            try vssPutMerged(key: key, seenVersion: seenVersion, seenDigest: nil, handler: handler).version
         }
         Logger.debug("VSS 'putMerged' success for '\(key)' at version: \(version)", context: "VssBackupClient")
         return version
@@ -179,7 +179,7 @@ class VssBackupClient {
     func mergeStored(key: String, seenVersion: Int64, merge: @escaping (Data) async throws -> Void) async throws -> Int64? {
         let handler = VssMergeBridge(key: key, merge: merge, build: nil)
         return try await runBlocking(key: key, handler: handler) {
-            try vssMergeStored(key: key, seenVersion: seenVersion, handler: handler)
+            try vssMergeStored(key: key, seenVersion: seenVersion, seenDigest: nil, handler: handler)?.version
         }
     }
 
