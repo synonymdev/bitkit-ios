@@ -1314,13 +1314,6 @@ extension AppViewModel {
                 return
             }
             await handlePubkyAuthApproval(sourceURI)
-        case .gift:
-            toast(
-                type: .error,
-                title: t("other__scan_err_decoding"),
-                description: t("other__scan__error__generic"),
-                accessibilityIdentifier: "InvalidAddressToast"
-            )
         default:
             Logger.warn("Unhandled invoice type: \(data)")
             toast(type: .error, title: "Unsupported", description: "This type of invoice is not supported yet")
@@ -1837,7 +1830,7 @@ extension AppViewModel {
                 }
             }
 
-        case .lnurlPay, .lnurlWithdraw, .lnurlChannel, .lnurlAuth, .nodeId, .gift:
+        case .lnurlPay, .lnurlWithdraw, .lnurlChannel, .lnurlAuth, .nodeId:
             // These types are valid if decoded successfully
             result = .valid
 

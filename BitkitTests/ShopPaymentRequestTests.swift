@@ -25,7 +25,6 @@ final class ShopPaymentRequestTests: XCTestCase {
     }
 
     func testNonPaymentScannerDataIsRejected() {
-        XCTAssertFalse(ShopPaymentRequest.isSupported(.gift(code: "gift-code", amount: 1000)))
         XCTAssertFalse(ShopPaymentRequest.isSupported(.pubkyAuth(data: "pubkyauth://example")))
     }
 
