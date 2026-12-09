@@ -532,8 +532,22 @@ struct SendSheet: View {
     private var hasSubmittedPayment: Bool {
         flow.didFinish || flow.isSubmittingPayment || PaykitPaymentActivity.shared.isActive || Self.isPastSubmission(
             flow.navigationPath.last ?? currentRoot,
-            quickPayStarted: QuickPayPaymentCoordinator.shared.isAttached(to: quickPaySessionID)
+            quickPayStarted: Self.hasQuickPayStarted(
+                sessionID: quickPaySessionID,
+                paymentHash: app.scannedLightningInvoice?.paymentHash.hex ?? ""
+            )
         )
+    }
+
+    /// A rescan of a payment QuickPay already tracks was submitted before, so no hold or late validation may hide its
+    /// status.
+    static func hasQuickPayStarted(
+        sessionID: QuickPayPaymentCoordinator.SessionID,
+        paymentHash: String,
+        coordinator: QuickPayPaymentCoordinator? = nil
+    ) -> Bool {
+        let coordinator = coordinator ?? .shared
+        return coordinator.isAttached(to: sessionID) || coordinator.hasOpen(paymentHash)
     }
 
     /// Spark becoming ready can pay it without the node, so it releases the hold like the validation would.
