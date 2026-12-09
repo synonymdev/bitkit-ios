@@ -155,6 +155,20 @@ enum SparkCrossChain {
         return settlement(of: attempt, in: payments, allowClear: synced, now: now)
     }
 
+    /// Whether to sync before settling an attempt: it is past its grace end and no sync started after that yet, so a
+    /// settle alone would keep it open.
+    nonisolated static func syncsBeforeSettling(_ attempt: SparkCrossChainAttempt, now: UInt64, hasSynced: (UInt64) async -> Bool) async -> Bool {
+        let graceEnd = attempt.startedAt + SparkCrossChainAttempt.expirySecs
+        guard now >= graceEnd else { return false }
+        return await !hasSynced(graceEnd)
+    }
+
+    /// A refund pass with failed clawbacks returned no funds for them, so it counts as failed and is asked for again.
+    /// Skipped ones are left: Spark holds them back for a safety window, or found they executed after all.
+    nonisolated static func checkRefunds(_ result: RefundPendingConversionsResponse) throws {
+        guard result.failed == 0 else { throw SparkCrossChainError.refundFailed }
+    }
+
     /// The record of a cross-chain send kept with its activity; nil for any other payment.
     nonisolated static func record(of payment: BreezSdkSpark.Payment, sourcePubkey: String?) -> SparkCrossChainRecord? {
         guard let order = payment.orchestraOrder else { return nil }
@@ -197,6 +211,8 @@ enum SparkCrossChainError: Error, Equatable {
     case unexpectedQuote
     /// Spending has no route to the recipient on the selected network.
     case routeUnavailable
+    /// Spark could not refund a pending conversion this pass.
+    case refundFailed
 }
 
 /// A cross-chain quote as the review shows it. USDT amounts are in 6 decimals.

@@ -353,22 +353,34 @@ final class SparkCrossChainTests: XCTestCase {
     func testWarnsAboutASpendingPaymentAsTheRegularSpendingSendDoes() {
         XCTAssertEqual(
             UsdtSendView.spendingWarnings(
-                amountSats: 10000, spendingBalanceSats: 100_000, isAmountOverUsdLimit: false, feeUsdt: 100_000, amountUsdt: 10_000_000
+                amountSats: 10000, spendingBalanceSats: 100_000, warnsOver100: true, feeUsdt: 100_000, amountUsdt: 10_000_000
             ),
             []
         )
         XCTAssertEqual(
             UsdtSendView.spendingWarnings(
-                amountSats: 60000, spendingBalanceSats: 100_000, isAmountOverUsdLimit: true, feeUsdt: 11_000_000, amountUsdt: 20_000_000
+                amountSats: 60000, spendingBalanceSats: 100_000, warnsOver100: true, feeUsdt: 60_000_000, amountUsdt: 100_000_001
             ),
             ["wallet__send_dialog2", "wallet__send_dialog1", "wallet__send_dialog4", "wallet__send_dialog3"]
         )
     }
 
+    func testWarnsAboutASpendingPaymentOver100InUsdtWithoutARate() {
+        let warnings = { (warnsOver100: Bool, amount: UInt64) in
+            UsdtSendView.spendingWarnings(
+                amountSats: 1000, spendingBalanceSats: 100_000, warnsOver100: warnsOver100, feeUsdt: 0, amountUsdt: amount
+            )
+        }
+
+        XCTAssertEqual(warnings(true, 100_000_001), ["wallet__send_dialog1"], "Over $100 warns")
+        XCTAssertEqual(warnings(true, 100_000_000), [], "Exactly $100 does not")
+        XCTAssertEqual(warnings(false, 200_000_000), [], "Not with the setting off")
+    }
+
     func testWarnsAboutASpendingPaymentsFeeInUsdtWithoutARate() {
         let warnings = { (fee: UInt64, amount: UInt64) in
             UsdtSendView.spendingWarnings(
-                amountSats: 1000, spendingBalanceSats: 100_000, isAmountOverUsdLimit: false, feeUsdt: fee, amountUsdt: amount
+                amountSats: 1000, spendingBalanceSats: 100_000, warnsOver100: true, feeUsdt: fee, amountUsdt: amount
             )
         }
 
@@ -452,6 +464,33 @@ final class SparkCrossChainTests: XCTestCase {
         refunds.failed(paymentId: "a")
         XCTAssertTrue(refunds.claim(paymentId: "a"), "A failed request is made again on the next record")
         XCTAssertFalse(refunds.claim(paymentId: "b"))
+    }
+
+    func testCountsARefundPassWithFailedClawbacksAsFailed() {
+        XCTAssertNoThrow(try SparkCrossChain.checkRefunds(RefundPendingConversionsResponse(refunded: 1, skipped: 0, failed: 0)))
+        XCTAssertNoThrow(
+            try SparkCrossChain.checkRefunds(RefundPendingConversionsResponse(refunded: 0, skipped: 1, failed: 0)),
+            "A skipped refund is held back or not needed, so it is left"
+        )
+        XCTAssertThrowsError(try SparkCrossChain.checkRefunds(RefundPendingConversionsResponse(refunded: 1, skipped: 0, failed: 1))) {
+            XCTAssertEqual($0 as? SparkCrossChainError, .refundFailed)
+        }
+    }
+
+    func testSyncsBeforeSettlingOnlyAnAttemptPastItsGraceEndWithNoSyncAfterIt() async {
+        let attempt = SparkCrossChainAttempt(quoteId: "quote-1", recipient: Self.recipient, amountSats: 10000, startedAt: 100, earlierPaymentIds: [])
+        let graceEnd = 100 + SparkCrossChainAttempt.expirySecs
+        var asked: [UInt64] = []
+
+        let syncs = await SparkCrossChain.syncsBeforeSettling(attempt, now: graceEnd, hasSynced: { asked.append($0); return false })
+        XCTAssertTrue(syncs)
+        XCTAssertEqual(asked, [graceEnd])
+        let syncedAlready = await SparkCrossChain.syncsBeforeSettling(attempt, now: graceEnd, hasSynced: { _ in true })
+        XCTAssertFalse(syncedAlready, "A sync past the grace end settles it already")
+        let early = await SparkCrossChain.syncsBeforeSettling(
+            attempt, now: graceEnd - 1, hasSynced: { _ in XCTFail("No sync counts before the grace end"); return false }
+        )
+        XCTAssertFalse(early, "Before the grace end a sync can't close it")
     }
 
     func testSkipsPaymentsThatAreNotCrossChain() {

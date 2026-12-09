@@ -1744,17 +1744,30 @@ final class SparkManager: ChannelFreeLightningRail {
     /// `sendPayment`, and a send that throws is looked up in Spark's payments before it counts as failed.
     func sendCrossChain(_ quote: SparkCrossChainQuote) async throws -> BreezSdkSpark.Payment {
         guard !isExiting, !isWiping else { throw ChannelFreeRailSendRefused(reason: t("wallet__payment_failed_description")) }
-        // A journaled send whose outcome is still unknown, as after a relaunch, settles before another one starts.
-        if Self.pendingCrossChainSend != nil {
-            await settleCrossChainSend()
-        }
-        guard Self.pendingCrossChainSend == nil else { throw SparkCrossChainError.alreadySending }
-        guard quote.isFresh() else { throw SparkCrossChainError.quoteExpired }
-        guard crossChainSends.claim(quoteId: quote.quoteId) else { throw SparkCrossChainError.alreadySending }
         // A wipe while this send runs moves on to another wallet: its journal, guard and activity are left alone, and
         // the send ends as cancelled.
         let generation = connectGeneration
         let isCurrent = { generation == self.connectGeneration && !self.isWiping }
+        // A journaled send whose outcome is still unknown, as after a relaunch, settles before another one starts.
+        if let pending = Self.pendingCrossChainSend {
+            // Past its grace end with no sync after it yet, as after a long background stretch, Spark syncs once here,
+            // so the send isn't held until a background sync.
+            let syncs = await SparkCrossChain.syncsBeforeSettling(
+                pending, now: UInt64(Date().timeIntervalSince1970), hasSynced: { await self.hasSynced(after: $0) }
+            )
+            if syncs, isCurrent() {
+                let synced = await (try? requireSdk().syncWallet(request: SyncWalletRequest())) != nil
+                if synced, isCurrent() {
+                    syncedThisRun = true
+                }
+            }
+            await settleCrossChainSend()
+            guard isCurrent() else { throw CancellationError() }
+            guard !isExiting else { throw ChannelFreeRailSendRefused(reason: t("wallet__payment_failed_description")) }
+        }
+        guard Self.pendingCrossChainSend == nil else { throw SparkCrossChainError.alreadySending }
+        guard quote.isFresh() else { throw SparkCrossChainError.quoteExpired }
+        guard crossChainSends.claim(quoteId: quote.quoteId) else { throw SparkCrossChainError.alreadySending }
         var mayHaveSent = false
         defer {
             if isCurrent() {
@@ -1855,7 +1868,11 @@ final class SparkManager: ChannelFreeLightningRail {
         guard let payment = try? await requireSdk().getPayment(request: GetPaymentRequest(paymentId: paymentId)).payment,
               payment.orchestraOrder != nil
         else { return nil }
-        return await SparkCrossChain.record(of: payment, sourcePubkey: sparkIdentityPubkey())
+        let record = await SparkCrossChain.record(of: payment, sourcePubkey: sparkIdentityPubkey())
+        if record?.status == .refundNeeded {
+            requestCrossChainRefund(paymentId: paymentId)
+        }
+        return record
     }
 
     /// Asks Spark once for the refund of a cross-chain payment waiting for one, whichever screen is open; a failed
@@ -1875,13 +1892,14 @@ final class SparkManager: ChannelFreeLightningRail {
         }
     }
 
-    /// Asks Spark to refund conversions whose delivery failed and that wait for a refund.
+    /// Asks Spark to refund conversions whose delivery failed and that wait for a refund; throws when any refund failed.
     func refundPendingConversions() async throws {
         let result = try await requireSdk().refundPendingConversions()
         Logger.info(
             "Refunded '\(result.refunded)' pending conversions, skipped '\(result.skipped)', failed '\(result.failed)'",
             context: "SparkManager"
         )
+        try SparkCrossChain.checkRefunds(result)
     }
 
     /// Settles a journaled cross-chain send from Spark's payments: its payment once listed, or, once past the expiry

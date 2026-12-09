@@ -1054,14 +1054,13 @@ struct UsdtSendView: View {
         return warnings
     }
 
-    /// The regular Spending send's warnings: the balance one in sats, the amount one in USD, and the fee ones in USDT,
-    /// Orchestra's fee against the USDT amount, so they never wait on a rate.
+    /// The regular Spending send's warnings: the balance one in sats, and the amount and fee ones in USDT, Orchestra's
+    /// fee against the USDT amount, so they never wait on a rate.
     private func spendingWarnings(_ quote: SparkCrossChainQuote) -> [String] {
-        let amountUsd = currency.convert(sats: quote.amountInSats, to: "USD")?.value
-        return Self.spendingWarnings(
+        Self.spendingWarnings(
             amountSats: quote.amountInSats,
             spendingBalanceSats: SparkManager.shared.balanceSats,
-            isAmountOverUsdLimit: settings.warnWhenSendingOver100 && amountUsd.map { $0 > 100 } == true,
+            warnsOver100: settings.warnWhenSendingOver100,
             feeUsdt: quote.fee,
             amountUsdt: quote.usdtAmount
         )
@@ -1070,7 +1069,7 @@ struct UsdtSendView: View {
     static func spendingWarnings(
         amountSats: UInt64,
         spendingBalanceSats: UInt64,
-        isAmountOverUsdLimit: Bool,
+        warnsOver100: Bool,
         feeUsdt: UInt64,
         amountUsdt: UInt64
     ) -> [String] {
@@ -1078,7 +1077,7 @@ struct UsdtSendView: View {
         if amountSats > spendingBalanceSats / 2 {
             warnings.append("wallet__send_dialog2")
         }
-        if isAmountOverUsdLimit {
+        if warnsOver100, amountUsdt > 100_000_000 {
             warnings.append("wallet__send_dialog1")
         }
         if feeUsdt > 10_000_000 {
@@ -1281,7 +1280,13 @@ struct UsdtSendView: View {
         maximumQuote = nil
         spendingMaximumQuote = nil
         preparedQuote = nil
-        if !isFallback {
+        if isFallback {
+            // Spending can no longer pay: a review, its Pay from maybe hidden, is never quoted again from USDT unseen,
+            // so the user continues from USDT themselves. A shown error, as a failed send's, stays.
+            if wasReviewing, error == nil {
+                error = SparkCrossChain.message(for: SparkCrossChainError.routeUnavailable)
+            }
+        } else {
             error = nil
         }
         if isMaximumAmount {
@@ -1289,7 +1294,7 @@ struct UsdtSendView: View {
             isMaximumAmount = false
             return
         }
-        guard wasReviewing, !isFallback || error == nil else { return }
+        guard wasReviewing, !isFallback else { return }
         Task { await requote() }
     }
 
