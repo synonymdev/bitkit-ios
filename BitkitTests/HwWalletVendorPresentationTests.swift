@@ -30,8 +30,8 @@ final class HwWalletVendorPresentationTests: XCTestCase {
     func testTrezorKeepsItsArtAndCopy() {
         let vendor = HwWalletVendor.trezor
 
-        XCTAssertEqual(vendor.deviceImageName, "trezor-device")
-        XCTAssertEqual(vendor.signImageName, "trezor-card")
+        XCTAssertEqual(vendor.deviceImageName, "trezor-angled")
+        XCTAssertEqual(vendor.signImageName, "trezor-angled")
         XCTAssertEqual(vendor.modelName, t("hardware__device_model_trezor"))
         XCTAssertEqual(vendor.foundHeader, t("hardware__found_header"))
         XCTAssertEqual(vendor.pairedHeader, t("hardware__paired_header"))
