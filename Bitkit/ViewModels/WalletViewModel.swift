@@ -1921,8 +1921,7 @@ class WalletViewModel: ObservableObject {
     }
 
     func isReceiveInvoiceReusable(_ invoice: String) async throws -> Bool {
-        guard canKeepInvoiceForNodeState(invoice) else { return false }
-        guard case let .lightning(decoded) = try await decode(invoice: invoice) else { return false }
+        guard canKeepInvoiceForNodeState(invoice), case let .lightning(decoded) = try await decode(invoice: invoice) else { return false }
         return !decoded.isExpired
     }
 

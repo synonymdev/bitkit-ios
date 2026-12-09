@@ -1367,7 +1367,6 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(AppViewModel.isWithdrawReceivedOnRail(withdraw(min: 0, max: 0), isRailReady: true))
     }
 
-    @MainActor
     func testWhileTheNodeIsDownOnlyTheRailsCachedInvoiceIsKept() async throws {
         let railInvoice = try await Bitkit.LightningService.shared.receive(amountSats: 1000, description: "")
         let wallet = WalletViewModel()
