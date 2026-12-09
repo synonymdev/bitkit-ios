@@ -1847,13 +1847,23 @@ final class SparkManager: ChannelFreeLightningRail {
             guard let listed else {
                 Logger.warn("Cross-chain send failed and Spark lists no payment for it: \(error)", context: "SparkManager")
                 settleLater()
-                throw error
+                throw SparkCrossChainError.outcomeUnknown
             }
             Logger.warn("Cross-chain send threw, but Spark lists its payment '\(listed.id)': \(error)", context: "SparkManager")
             payment = listed
         }
         guard isCurrent() else { throw CancellationError() }
         return payment
+    }
+
+    /// Whether a cross-chain send is in flight or journaled with an outcome still unknown after settling it, so the
+    /// USDT wallet must not pay meanwhile: the recipient could be paid twice once Orchestra delivers the first one.
+    func hasOpenCrossChainSend() async -> Bool {
+        await SparkCrossChain.hasOpenSend(
+            isSending: crossChainSends.isSending,
+            settle: { await settleCrossChainSend() },
+            isJournaled: { Self.pendingCrossChainSend != nil }
+        )
     }
 
     /// Reads a cross-chain payment again, saving its activity, for the submitted screen.

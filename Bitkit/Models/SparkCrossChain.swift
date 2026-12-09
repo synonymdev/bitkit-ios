@@ -88,7 +88,7 @@ enum SparkCrossChain {
             return refused.reason
         case SparkCrossChainError.quoteExpired:
             return t("usdt__error_quote_refreshed")
-        case SparkCrossChainError.alreadySending:
+        case SparkCrossChainError.alreadySending, SparkCrossChainError.outcomeUnknown:
             return t("usdt__error_pending")
         case UsdtError.InvalidAmount:
             return t("usdt__error_amount")
@@ -155,6 +155,21 @@ enum SparkCrossChain {
         return settlement(of: attempt, in: payments, allowClear: synced, now: now)
     }
 
+    /// Whether a cross-chain send is still open, so no other payment may start: one in flight now, or a journaled one
+    /// still unsettled after a settle, whose payment may yet reach the recipient.
+    nonisolated static func hasOpenSend(
+        isSending: Bool,
+        settle: () async -> Void,
+        isJournaled: () -> Bool
+    ) async -> Bool {
+        if isSending {
+            return true
+        }
+        guard isJournaled() else { return false }
+        await settle()
+        return isJournaled()
+    }
+
     /// Whether to sync before settling an attempt: it is past its grace end and no sync started after that yet, so a
     /// settle alone would keep it open.
     nonisolated static func syncsBeforeSettling(_ attempt: SparkCrossChainAttempt, now: UInt64, hasSynced: (UInt64) async -> Bool) async -> Bool {
@@ -213,6 +228,8 @@ enum SparkCrossChainError: Error, Equatable {
     case routeUnavailable
     /// Spark could not refund a pending conversion this pass.
     case refundFailed
+    /// The send failed in a way that may have sent it; it stays journaled until Spark's payments settle it.
+    case outcomeUnknown
 }
 
 /// A cross-chain quote as the review shows it. USDT amounts are in 6 decimals.

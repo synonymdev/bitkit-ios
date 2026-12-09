@@ -1054,27 +1054,31 @@ struct UsdtSendView: View {
         return warnings
     }
 
-    /// The regular Spending send's warnings: the balance one in sats, and the amount and fee ones in USDT, Orchestra's
-    /// fee against the USDT amount, so they never wait on a rate.
     private func spendingWarnings(_ quote: SparkCrossChainQuote) -> [String] {
-        Self.spendingWarnings(
-            amountSats: quote.amountInSats,
-            spendingBalanceSats: SparkManager.shared.balanceSats,
-            warnsOver100: settings.warnWhenSendingOver100,
+        Self.spendingWarnings(quote, spendingBalanceSats: SparkManager.shared.balanceSats, warnsOver100: settings.warnWhenSendingOver100)
+    }
+
+    /// The regular Spending send's warnings: the balance one in the sats Spending loses, transfer fee included, and the
+    /// amount and fee ones in USDT, Orchestra's fee against the USDT amount, so they never wait on a rate.
+    static func spendingWarnings(_ quote: SparkCrossChainQuote, spendingBalanceSats: UInt64, warnsOver100: Bool) -> [String] {
+        spendingWarnings(
+            debitSats: quote.totalDebitSats,
+            spendingBalanceSats: spendingBalanceSats,
+            warnsOver100: warnsOver100,
             feeUsdt: quote.fee,
             amountUsdt: quote.usdtAmount
         )
     }
 
     static func spendingWarnings(
-        amountSats: UInt64,
+        debitSats: UInt64,
         spendingBalanceSats: UInt64,
         warnsOver100: Bool,
         feeUsdt: UInt64,
         amountUsdt: UInt64
     ) -> [String] {
         var warnings: [String] = []
-        if amountSats > spendingBalanceSats / 2 {
+        if debitSats > spendingBalanceSats / 2 {
             warnings.append("wallet__send_dialog2")
         }
         if warnsOver100, amountUsdt > 100_000_000 {
@@ -1202,6 +1206,12 @@ struct UsdtSendView: View {
             if !submitted {
                 busy = false
             }
+        }
+        // A Spending send whose outcome is unknown may still reach a recipient, so no USDT payment starts meanwhile.
+        if await SparkManager.shared.hasOpenCrossChainSend() {
+            error = t("usdt__error_pending")
+            self.quote = nil
+            return
         }
         do {
             if let sendPayment {

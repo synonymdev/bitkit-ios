@@ -199,9 +199,30 @@ final class SparkCrossChainTests: XCTestCase {
             )
             XCTFail("Expected the send to fail")
         } catch {
+            XCTAssertEqual(error as? SparkCrossChainError, .outcomeUnknown, "An unknown outcome reads as a pending payment")
+            XCTAssertEqual(SparkCrossChain.message(for: error), t("usdt__error_pending"))
             XCTAssertFalse(closed)
             XCTAssertTrue(settlesLater)
         }
+    }
+
+    func testHoldsOtherPaymentsWhileACrossChainSendIsOpen() async {
+        var settled = 0
+        var journaled = true
+
+        let inFlight = await SparkCrossChain.hasOpenSend(isSending: true, settle: { settled += 1 }, isJournaled: { journaled })
+        XCTAssertTrue(inFlight, "A send in flight is open")
+        XCTAssertEqual(settled, 0, "A send in flight is never settled")
+
+        let unsettled = await SparkCrossChain.hasOpenSend(isSending: false, settle: { settled += 1 }, isJournaled: { journaled })
+        XCTAssertTrue(unsettled, "A journaled send still unsettled is open")
+        XCTAssertEqual(settled, 1)
+
+        let settledNow = await SparkCrossChain.hasOpenSend(isSending: false, settle: { journaled = false }, isJournaled: { journaled })
+        XCTAssertFalse(settledNow, "A journal the settle closes no longer holds payments")
+
+        let none = await SparkCrossChain.hasOpenSend(isSending: false, settle: { XCTFail("Nothing to settle") }, isJournaled: { false })
+        XCTAssertFalse(none)
     }
 
     @MainActor
@@ -353,22 +374,37 @@ final class SparkCrossChainTests: XCTestCase {
     func testWarnsAboutASpendingPaymentAsTheRegularSpendingSendDoes() {
         XCTAssertEqual(
             UsdtSendView.spendingWarnings(
-                amountSats: 10000, spendingBalanceSats: 100_000, warnsOver100: true, feeUsdt: 100_000, amountUsdt: 10_000_000
+                debitSats: 10000, spendingBalanceSats: 100_000, warnsOver100: true, feeUsdt: 100_000, amountUsdt: 10_000_000
             ),
             []
         )
         XCTAssertEqual(
             UsdtSendView.spendingWarnings(
-                amountSats: 60000, spendingBalanceSats: 100_000, warnsOver100: true, feeUsdt: 60_000_000, amountUsdt: 100_000_001
+                debitSats: 60000, spendingBalanceSats: 100_000, warnsOver100: true, feeUsdt: 60_000_000, amountUsdt: 100_000_001
             ),
             ["wallet__send_dialog2", "wallet__send_dialog1", "wallet__send_dialog4", "wallet__send_dialog3"]
+        )
+    }
+
+    func testWarnsAboutASpendingPaymentOverHalfTheBalanceWithItsTransferFee() throws {
+        let quote = { (transferFeeSats: UInt64) in
+            try SparkCrossChainQuote(
+                prepared: Self.prepared(amountIn: 50000, estimatedOut: 9_950_000, fee: 50000, transferFeeSats: transferFeeSats),
+                destination: .arbitrum, usdtAmount: 10_000_000, isMaximum: false
+            )
+        }
+
+        XCTAssertEqual(try UsdtSendView.spendingWarnings(quote(0), spendingBalanceSats: 100_000, warnsOver100: true), [])
+        XCTAssertEqual(
+            try UsdtSendView.spendingWarnings(quote(1), spendingBalanceSats: 100_000, warnsOver100: true), ["wallet__send_dialog2"],
+            "Half the balance plus the transfer fee is over half"
         )
     }
 
     func testWarnsAboutASpendingPaymentOver100InUsdtWithoutARate() {
         let warnings = { (warnsOver100: Bool, amount: UInt64) in
             UsdtSendView.spendingWarnings(
-                amountSats: 1000, spendingBalanceSats: 100_000, warnsOver100: warnsOver100, feeUsdt: 0, amountUsdt: amount
+                debitSats: 1000, spendingBalanceSats: 100_000, warnsOver100: warnsOver100, feeUsdt: 0, amountUsdt: amount
             )
         }
 
@@ -380,7 +416,7 @@ final class SparkCrossChainTests: XCTestCase {
     func testWarnsAboutASpendingPaymentsFeeInUsdtWithoutARate() {
         let warnings = { (fee: UInt64, amount: UInt64) in
             UsdtSendView.spendingWarnings(
-                amountSats: 1000, spendingBalanceSats: 100_000, warnsOver100: true, feeUsdt: fee, amountUsdt: amount
+                debitSats: 1000, spendingBalanceSats: 100_000, warnsOver100: true, feeUsdt: fee, amountUsdt: amount
             )
         }
 
