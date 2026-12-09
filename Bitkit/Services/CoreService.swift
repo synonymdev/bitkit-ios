@@ -1235,7 +1235,7 @@ class ActivityService {
 
         // If no direct match, check Blocktank orders for payment transactions
         do {
-            let orders = try await coreService.blocktank.orders(orderIds: nil, filter: nil, refresh: false)
+            let orders = try await coreService.blocktank.orders()
 
             // Find order with matching payment transaction
             guard let order = orders.first(where: { order in
@@ -1923,44 +1923,67 @@ class ActivityService {
         }
     }
 
-    /// Reads every pre-activity metadata row, writes the rows `merge` builds from them, and returns whether it wrote any,
-    /// all in one core-queue step, so a tag added here meanwhile is never written over from an older read.
+    /// Reads every pre-activity metadata row, writes the rows `merge` builds from them, and returns whether it changed a
+    /// row, all in one core-queue step, so a tag added here meanwhile is never written over from an older read.
+    /// `merge` gets `applyToActivity`, which puts a row's tags onto the activity that already holds its payment, as Core
+    /// does when the payment arrives, and returns whether there was one.
     func mergePreActivityMetadata(
         _ merge: @escaping (
             [BitkitCore.PreActivityMetadata],
-            (BitkitCore.PreActivityMetadata) -> Bool
-        ) -> [BitkitCore.PreActivityMetadata]
+            (BitkitCore.PreActivityMetadata) throws -> Bool
+        ) throws -> [BitkitCore.PreActivityMetadata]
     ) async throws -> Bool {
         try await ServiceQueue.background(.core) {
-            var receivedAddresses: Set<String>?
-            // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
-            let isUsed = { (row: BitkitCore.PreActivityMetadata) -> Bool in
-                guard row.walletId == WalletScope.default else { return false }
-                let ids = [row.paymentId, row.paymentHash].compactMap { $0 }
-                if ids.contains(where: { (try? getActivityById(walletId: row.walletId, activityId: $0)) != nil }) {
-                    return true
+            var receivedIds: [String: String]?
+            var applied = false
+            // Tags already put onto activities are announced even when a later write fails.
+            defer {
+                if applied {
+                    self.activitiesChangedSubject.send()
                 }
-                if let txId = row.txId, (try? BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId)) != nil {
-                    return true
-                }
-                guard row.isReceive, let address = row.address, !address.isEmpty else { return false }
-                if receivedAddresses == nil {
-                    let received = (try? getActivities(
-                        walletId: nil, filter: .onchain, txType: .received, tags: nil, search: nil,
-                        minDate: nil, maxDate: nil, limit: nil, sortDirection: nil
-                    )) ?? []
-                    receivedAddresses = Set(received.compactMap { activity -> String? in
-                        guard case let .onchain(onchain) = activity else { return nil }
-                        return "\(onchain.walletId):\(onchain.address)"
-                    })
-                }
-                return receivedAddresses?.contains("\(row.walletId):\(address)") ?? false
             }
-            let changed = try merge(BitkitCore.getAllPreActivityMetadata(), isUsed)
-            guard !changed.isEmpty else { return false }
-            try BitkitCore.upsertPreActivityMetadata(preActivityMetadata: changed)
-            self.metadataChangedSubject.send()
-            return true
+            // Lookup errors throw like a failed write, so the merge fails and runs again instead of re-adding the row.
+            let activityId = { (row: BitkitCore.PreActivityMetadata) throws -> String? in
+                if let id = try [row.paymentId, row.paymentHash].compactMap({ $0 })
+                    .first(where: { try getActivityById(walletId: row.walletId, activityId: $0) != nil })
+                {
+                    return id
+                }
+                if let txId = row.txId, let onchain = try BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId) {
+                    return onchain.id
+                }
+                guard row.isReceive, let address = row.address, !address.isEmpty else { return nil }
+                if receivedIds == nil {
+                    let received = try getActivities(
+                        walletId: WalletScope.default, filter: .onchain, txType: .received, tags: nil, search: nil,
+                        minDate: nil, maxDate: nil, limit: nil, sortDirection: nil
+                    )
+                    // Newest first, and the first kept, so a reused address maps to its latest payment that still exists.
+                    receivedIds = Dictionary(received.compactMap { activity -> (String, String)? in
+                        guard case let .onchain(onchain) = activity, onchain.doesExist else { return nil }
+                        return ("\(onchain.walletId):\(onchain.address)", onchain.id)
+                    }, uniquingKeysWith: { first, _ in first })
+                }
+                return receivedIds?["\(row.walletId):\(address)"]
+            }
+            // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
+            let applyToActivity = { (row: BitkitCore.PreActivityMetadata) throws -> Bool in
+                guard row.walletId == WalletScope.default, let id = try activityId(row) else { return false }
+                let own = try getTags(walletId: row.walletId, activityId: id)
+                let added = row.tags.filter { !own.contains($0) }
+                guard !added.isEmpty else { return true }
+                // A failed write throws and fails the whole merge, so the stored copy is merged again later.
+                try addTags(walletId: row.walletId, activityId: id, tags: added)
+                applied = true
+                return true
+            }
+            let changed = try merge(BitkitCore.getAllPreActivityMetadata(), applyToActivity)
+            if !changed.isEmpty {
+                try BitkitCore.upsertPreActivityMetadata(preActivityMetadata: changed)
+                self.metadataChangedSubject.send()
+            }
+            // Main-wallet tags put onto an activity travel in the activity backup, so only changed rows count here.
+            return !changed.isEmpty
         }
     }
 
@@ -2507,14 +2530,10 @@ private func generateTestDataSets() -> [(String, UInt64, [ActivityTemplate])] {
 
 // MARK: - Blocktank Service
 
+/// Reads the Blocktank orders saved on the device, which Blocktank no longer creates, restores old backups' orders and CJIT
+/// entries, and reads Blocktank's info for fee rates.
 class BlocktankService {
     private let coreService: CoreService
-
-    private let stateChangedSubject = PassthroughSubject<Void, Never>()
-
-    var stateChangedPublisher: AnyPublisher<Void, Never> {
-        stateChangedSubject.eraseToAnyPublisher()
-    }
 
     init(coreService: CoreService) {
         self.coreService = coreService
@@ -2530,26 +2549,15 @@ class BlocktankService {
         try await info(refresh: refresh)?.onchain.feeRates
     }
 
-    func cjitOrders(entryIds: [String]? = nil, filter: CJitStateEnum? = nil, refresh: Bool = true) async throws -> [IcJitEntry] {
+    func setInfo(_ info: IBtInfo) async throws {
         try await ServiceQueue.background(.core) {
-            try await getCjitEntries(entryIds: entryIds, filter: filter, refresh: refresh)
+            try await upsertInfo(info: info)
         }
     }
 
-    func getCjit(channel: ChannelDetails) async -> IcJitEntry? {
-        do {
-            let orders = try await cjitOrders()
-            return orders.first { order in
-                order.channelSizeSat == channel.channelValueSats && order.lspNode.pubkey == channel.counterpartyNodeId
-            }
-        } catch {
-            return nil
-        }
-    }
-
-    func orders(orderIds: [String]? = nil, filter: BtOrderState2? = nil, refresh: Bool = true) async throws -> [IBtOrder] {
+    func orders(orderIds: [String]? = nil, filter: BtOrderState2? = nil) async throws -> [IBtOrder] {
         try await ServiceQueue.background(.core) {
-            try await getOrders(orderIds: orderIds, filter: filter, refresh: refresh)
+            try await getOrders(orderIds: orderIds, filter: filter, refresh: false)
         }
     }
 
@@ -2562,104 +2570,6 @@ class BlocktankService {
     func upsertCjitEntriesList(_ cjitEntries: [IcJitEntry]) async throws {
         try await ServiceQueue.background(.core) {
             try await upsertCjitEntries(entries: cjitEntries)
-        }
-    }
-
-    func setInfo(_ info: IBtInfo) async throws {
-        try await ServiceQueue.background(.core) {
-            try await upsertInfo(info: info)
-        }
-    }
-
-    /// Notifies that blocktank state has changed (e.g., after refreshing data)
-    func notifyStateChanged() {
-        stateChangedSubject.send()
-    }
-
-    // MARK: Regtest only methods
-
-    private func executeWithRetry<T>(maxRetries: Int = 6, operation: @escaping () async throws -> T) async throws -> T {
-        var lastError: Error?
-
-        for attempt in 0 ..< maxRetries {
-            do {
-                return try await operation()
-            } catch {
-                if "\(error)".contains("401 Unauthorized") {
-                    throw AppError(
-                        message: "Blocktank regtest auth is missing or was rejected. Launch the app with BLOCKTANK_REGTEST_AUTH=user:password.",
-                        debugMessage: "\(error)",
-                        underlyingError: error
-                    )
-                }
-                lastError = error
-                Logger.warn("Regtest operation failed on attempt \(attempt + 1)/\(maxRetries): \(error)", context: "BlocktankService")
-
-                if attempt < maxRetries - 1 {
-                    let sleepDuration = UInt64(1 << attempt) // Exponential backoff: 1, 2, 4, 8, 16 seconds
-                    Logger.info("Retrying in \(sleepDuration) seconds...", context: "BlocktankService")
-                    try await Task.sleep(nanoseconds: sleepDuration * 2_000_000_000)
-                }
-            }
-        }
-
-        throw lastError ?? AppError(message: "Unknown error during retry", debugMessage: nil)
-    }
-
-    func regtestMineBlocks(_ count: UInt32 = 1) async throws {
-        guard Env.network == .regtest else {
-            throw AppError(serviceError: .regtestOnlyMethod)
-        }
-
-        try await executeWithRetry {
-            try await ServiceQueue.background(.core) {
-                try await regtestMine(count: count, auth: Env.blocktankRegtestAuth)
-            }
-        }
-    }
-
-    func regtestDepositFunds(address: String, amountSat: UInt64) async throws -> String {
-        guard Env.network == .regtest else {
-            throw AppError(serviceError: .regtestOnlyMethod)
-        }
-
-        return try await executeWithRetry {
-            try await ServiceQueue.background(.core) {
-                try await regtestDeposit(address: address, amountSat: amountSat, auth: Env.blocktankRegtestAuth)
-            }
-        }
-    }
-
-    func regtestPayInvoice(_ invoice: String, amountSat: UInt64?) async throws -> String {
-        guard Env.network == .regtest else {
-            throw AppError(serviceError: .regtestOnlyMethod)
-        }
-
-        return try await executeWithRetry {
-            try await ServiceQueue.background(.core) {
-                try await regtestPay(invoice: invoice, amountSat: amountSat, auth: Env.blocktankRegtestAuth)
-            }
-        }
-    }
-
-    func regtestRemoteCloseChannel(channel: ChannelDetails, forceCloseAfterSeconds: UInt64?) async throws -> String {
-        guard Env.network == .regtest else {
-            throw AppError(serviceError: .regtestOnlyMethod)
-        }
-
-        guard let fundingTxo = channel.fundingTxo else {
-            throw AppError(message: "Missing channel.fundingTxo", debugMessage: nil)
-        }
-
-        return try await executeWithRetry {
-            try await ServiceQueue.background(.core) {
-                try await regtestCloseChannel(
-                    fundingTxId: fundingTxo.txid,
-                    vout: fundingTxo.vout,
-                    forceCloseAfterS: forceCloseAfterSeconds,
-                    auth: Env.blocktankRegtestAuth
-                )
-            }
         }
     }
 }

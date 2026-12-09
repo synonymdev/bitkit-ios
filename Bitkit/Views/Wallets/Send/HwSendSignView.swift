@@ -39,7 +39,7 @@ struct HwSendSignView: View {
                 CaptionMText(t("hardware__send_confirm_address"))
                     .padding(.top, 40)
 
-                BodySSBText(invoice.address)
+                BodySSBText(invoice.address, contextualAlternates: false)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 8)
 

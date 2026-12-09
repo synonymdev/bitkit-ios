@@ -120,12 +120,10 @@ enum Route: Hashable {
     case devSettings
 
     // Dev settings
-    case blocktankRegtest
     case ldkDebug
     case vssDebug
     case probingTool
     case legacyRnRecovery
-    case orders
     case logs
     case trezor
 }
@@ -256,17 +254,22 @@ class NavigationViewModel: ObservableObject {
         path = remainingPath
     }
 
+    /// Lands on the Contacts overview, wherever the removed contact's screens were opened from. Routes opened on top of
+    /// them, such as adding the contact again, stay.
     func returnToContactsAfterRemoving(publicKey: String) {
-        let remainingPath = path.filter { route in
+        let showsRemovedContact: (Route) -> Bool = { route in
             switch route {
             case let .contactDetail(shownKey), let .editContact(shownKey), let .contactSaved(shownKey):
-                return !PubkyPublicKeyFormat.matches(shownKey, publicKey)
+                return PubkyPublicKeyFormat.matches(shownKey, publicKey)
             default:
-                return true
+                return false
             }
         }
-        guard remainingPath != path else { return }
-        path = remainingPath.isEmpty ? [.contacts] : remainingPath
+        guard let first = path.firstIndex(where: showsRemovedContact),
+              let last = path.lastIndex(where: showsRemovedContact)
+        else { return }
+        let contactsOverview = path[..<first].lastIndex(of: .contacts).map { Array(path[...$0]) } ?? [.contacts]
+        path = contactsOverview + path[(last + 1)...]
     }
 
     func reset() {

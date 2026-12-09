@@ -1050,7 +1050,6 @@
 "settings__backup__status_failed" = "Falha no backup: {time}";
 "settings__backup__status_success" = "Último backup: {time}";
 "settings__backup__category_connections" = "Conexões";
-"settings__backup__category_connection_receipts" = "Detalhes da Conexão";
 "settings__backup__category_transaction_log" = "Histórico de transações";
 "settings__backup__category_wallet" = "Boosts e transferências";
 "settings__backup__category_settings" = "Ajustes";
