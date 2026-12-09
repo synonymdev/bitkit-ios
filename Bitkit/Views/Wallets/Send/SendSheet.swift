@@ -1568,7 +1568,8 @@ struct SendSheet: View {
                 routingCacheResetAttempted: flow.routingCacheResetAttempted,
                 replaceQuickPay: replaceQuickPay(with:),
                 sessionID: quickPaySessionID,
-                isCurrentPresentation: { isCurrentPresentation }
+                isCurrentPresentation: { isCurrentPresentation },
+                isHeld: shouldShowSyncOverlay
             )
             .id(flow.quickPaySession)
         case .pin:

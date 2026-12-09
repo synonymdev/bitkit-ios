@@ -261,6 +261,21 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertTrue(SendQuickpay.startsAutomatically(app: app, sessionID: session, coordinator: coordinator))
     }
 
+    func testAHeldSheetKeepsANewQuickpayFromStartingButNotATrackedOne() throws {
+        let hash = "aabbccdd"
+        let rates = QuickPaySpendRates.live(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+        let coordinator = QuickPayPaymentCoordinator(store: spendStore, sendBolt11: { _ in hash }, listRows: { [] })
+        let session = QuickPayPaymentCoordinator.SessionID(presentationID: UUID(), sendStateGeneration: UUID(), attempt: 0)
+        let app = appWithInvoice(paymentHash: hash)
+
+        XCTAssertTrue(SendQuickpay.waitsForHold(isHeld: true, app: app, sessionID: session, coordinator: coordinator))
+        XCTAssertFalse(SendQuickpay.waitsForHold(isHeld: false, app: app, sessionID: session, coordinator: coordinator))
+
+        // A rescan of a payment in progress replays its status while the sheet waits.
+        XCTAssertNotNil(try spendStore.reserveBound(paymentHash: hash, amountSats: 1000, enabled: true, thresholdUsd: 5, multiplier: 5, rates: rates))
+        XCTAssertFalse(SendQuickpay.waitsForHold(isHeld: true, app: app, sessionID: session, coordinator: coordinator))
+    }
+
     func testEligibleInvoiceUsesQuickpayUnderDailyCap() {
         XCTAssertEqual(sendRoute(for: appWithEligibleInvoice), .quickpay)
     }
