@@ -170,6 +170,45 @@ final class PubkySwapsTrackerTests: XCTestCase {
         } catch PubkySwapClaimError.holdFailed {}
     }
 
+    func testARestoredSwapStopsOnceTheHoldPaymentBitkitCoreReportsFails() async throws {
+        let advance = ScriptedAdvance([.success(.awaitingLockup(confirmations: 0, required: 1))], paymentHash: "hash")
+        let tracker = makeTracker(advance, isHoldPaymentFailed: { $0 == PubkySwapHoldPayment(paymentHash: "hash", invoice: nil) })
+        _ = await tracker.adoptRestored(restored: ["swap"], known: [])
+
+        await tracker.resume()
+
+        try await waitUntilFinished(tracker, "swap")
+        XCTAssertNil(store.holdPayment(for: "swap"))
+        let calls = await advance.calls
+        XCTAssertEqual(calls, 1, "The first advance reports the hash, and the next check finds that payment failed")
+        do {
+            _ = try await tracker.awaitClaim(swapId: "swap", timeout: 1)
+            XCTFail("A swap whose hold failed is not awaited")
+        } catch PubkySwapClaimError.holdFailed {}
+    }
+
+    func testAnAdvanceKeepsTheHoldPaymentTheAppRecorded() async throws {
+        let advance = ScriptedAdvance([.success(.awaitingLockup(confirmations: 0, required: 1))], paymentHash: "hash")
+        let tracker = makeTracker(advance)
+        let hold = PubkySwapHoldPayment(paymentHash: "hash", invoice: "lnbcrt1")
+        await tracker.didCommit("swap")
+        await tracker.watchHold(hold, swapId: "swap")
+
+        await tracker.resume()
+        for _ in 0 ..< 400 {
+            if await advance.calls >= 2 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        let calls = await advance.calls
+        let recorded = store.holdPayment(for: "swap")
+        await tracker.resetForWipe()
+        XCTAssertGreaterThanOrEqual(calls, 2)
+        XCTAssertEqual(recorded, hold, "The hash bitkit-core reports does not replace the invoice the app recorded")
+    }
+
     func testDropStopsAdvancingAndForgetsTheSwap() async {
         let tracker = makeTracker(ScriptedAdvance([.success(.awaitingLockup(confirmations: 0, required: 1))]))
         await tracker.didCommit("swap")
@@ -310,18 +349,20 @@ final class PubkySwapsTrackerTests: XCTestCase {
     }
 }
 
-/// Answers each advance with the next scripted outcome, repeating the last one.
+/// Answers each advance with the next scripted outcome, repeating the last one, and the hold payment's hash if given.
 actor ScriptedAdvance {
     private let outcomes: [Result<PubkySwapRouteState, Error>]
+    private let paymentHash: String?
     private(set) var calls = 0
 
-    init(_ outcomes: [Result<PubkySwapRouteState, Error>]) {
+    init(_ outcomes: [Result<PubkySwapRouteState, Error>], paymentHash: String? = nil) {
         self.outcomes = outcomes
+        self.paymentHash = paymentHash
     }
 
-    func next() throws -> PubkySwapRouteState {
+    func next() throws -> PubkySwapAdvance {
         defer { calls += 1 }
-        return try outcomes[min(calls, outcomes.count - 1)].get()
+        return try PubkySwapAdvance(state: outcomes[min(calls, outcomes.count - 1)].get(), paymentHash: paymentHash)
     }
 }
 
@@ -336,7 +377,7 @@ actor SlowFailingAdvance {
         self.delay = delay
     }
 
-    func next() async throws -> PubkySwapRouteState {
+    func next() async throws -> PubkySwapAdvance {
         calls += 1
         inFlight += 1
         maxInFlight = max(maxInFlight, inFlight)

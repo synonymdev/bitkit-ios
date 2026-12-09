@@ -158,9 +158,10 @@ enum PubkySwapsRouteService {
         try await PubkySwapsTracker.shared.awaitClaim(swapId: swapId, timeout: claimTimeout)
     }
 
-    static func advance(swapId: String) async throws -> PubkySwapRouteState {
+    static func advance(swapId: String) async throws -> PubkySwapAdvance {
         let (mnemonic, passphrase) = try secrets()
-        return try await pubkySwapsAdvance(swapId: swapId, mnemonic: mnemonic, bip39Passphrase: passphrase).state
+        let status = try await pubkySwapsAdvance(swapId: swapId, mnemonic: mnemonic, bip39Passphrase: passphrase)
+        return PubkySwapAdvance(state: status.state, paymentHash: status.paymentHashHex)
     }
 
     static func isUnknownSwap(_ error: Error) -> Bool {
@@ -169,7 +170,8 @@ enum PubkySwapsRouteService {
     }
 
     /// Whether the hold payment failed. It goes out over the node or the channel-free rail, which shares its hash, and
-    /// the rail decides a send the node failed. While the rail can't be asked, it counts as not failed.
+    /// the rail decides a send the node failed. While the rail can't be asked, it counts as not failed. A hold payment
+    /// known only by its hash, as a restored swap's, is looked up in the rail's sends once the rail has synced.
     static func isHoldPaymentFailed(_ hold: PubkySwapHoldPayment) async -> Bool {
         let lightning = LightningService.shared
         let nodeStatus = await lightning.listPayments()?.first { payment in
@@ -183,7 +185,13 @@ enum PubkySwapsRouteService {
             return await lightning.channelFreeRailSupported() ? false : nodeStatus == .failed
         }
         do {
-            guard let railStatus = try await rail.lightningSendStatus(bolt11: hold.invoice) else { return nodeStatus == .failed }
+            guard let invoice = hold.invoice else {
+                guard await rail.hasSynced(after: nil) else { return false }
+                let sends = try await rail.lightningPayments()
+                let attempt = ChannelFreeRailPayment.latestOutboundAttempt(sends, paymentHash: hold.paymentHash)
+                return attempt.map { $0.status == .failed } ?? (nodeStatus == .failed)
+            }
+            guard let railStatus = try await rail.lightningSendStatus(bolt11: invoice) else { return nodeStatus == .failed }
             return railStatus == .failed
         } catch {
             return false

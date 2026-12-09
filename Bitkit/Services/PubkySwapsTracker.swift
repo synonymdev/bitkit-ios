@@ -1,10 +1,17 @@
 import BitkitCore
 import Foundation
 
-/// The hold payment of a committed swap: its hash, and its invoice, which the channel-free rail is asked about.
+/// The hold payment of a swap: its hash, and, for a swap this app paid, its invoice, which the channel-free rail is
+/// asked about. A restored swap has only the hash bitkit-core reports, as restore adopts only swaps the node paid.
 struct PubkySwapHoldPayment: Codable, Equatable {
     let paymentHash: String
-    let invoice: String
+    let invoice: String?
+}
+
+/// What an advance of a swap returned: its state, and the hash of its hold invoice once bitkit-core reports it.
+struct PubkySwapAdvance: Equatable {
+    let state: PubkySwapRouteState
+    var paymentHash: String?
 }
 
 /// The swaps committed or restored whose claim has not confirmed, with the hold payment of each committed one, kept
@@ -64,7 +71,7 @@ struct UnfinishedPubkySwapsStore {
 /// provider settles the hold invoice once it sees the claim, so a claim that never confirms could leave the contact
 /// unpaid.
 actor PubkySwapsTracker {
-    typealias Advance = @Sendable (_ swapId: String) async throws -> PubkySwapRouteState
+    typealias Advance = @Sendable (_ swapId: String) async throws -> PubkySwapAdvance
     typealias HoldPaymentCheck = @Sendable (PubkySwapHoldPayment) async -> Bool
 
     static let shared = PubkySwapsTracker(
@@ -123,6 +130,13 @@ actor PubkySwapsTracker {
     /// Recorded before the hold payment goes out, so a hold failing at any point stops the swap, also after a restart.
     func watchHold(_ payment: PubkySwapHoldPayment, swapId: String) {
         store.setHoldPayment(payment, for: swapId)
+    }
+
+    /// Records the hash bitkit-core reports for a tracked swap with no hold payment on record, as one a restore found,
+    /// so its hold payment failing stops it too. A hold payment the app recorded keeps its invoice.
+    private func recordHold(of swapId: String, paymentHash: String) {
+        guard !paymentHash.isEmpty, store.holdPayment(for: swapId) == nil, store.swapIds.contains(swapId) else { return }
+        store.setHoldPayment(PubkySwapHoldPayment(paymentHash: paymentHash, invoice: nil), for: swapId)
     }
 
     /// Takes up the swaps a restore found. A swap committed or dropped this session is the send flow's, so the known
@@ -263,14 +277,18 @@ actor PubkySwapsTracker {
                     throw PubkySwapClaimError.holdFailed
                 }
             }
-            var state: PubkySwapRouteState?
+            var advanced: PubkySwapAdvance?
             var advanceFailure: Error?
             do {
-                state = try await advance(swapId)
+                advanced = try await advance(swapId)
             } catch {
                 advanceFailure = error
             }
             try checkNotWiped(since: started)
+            if let paymentHash = advanced?.paymentHash {
+                recordHold(of: swapId, paymentHash: paymentHash)
+            }
+            let state = advanced?.state
             if let advanceFailure {
                 // A swap bitkit-core has no record of, as one carried over by a backup, never advances.
                 if PubkySwapsRouteService.isUnknownSwap(advanceFailure) {
