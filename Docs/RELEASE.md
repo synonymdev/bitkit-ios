@@ -152,11 +152,11 @@ Verify the uploaded version and build number against the RC record and confirm t
 
 ## 3. QA
 
-Test the build on TestFlight.
+Test the build on TestFlight. Follow the [automated verification step](../.agents/commands/release.md#5a-run-and-report-automated-verification-for-each-rc) for each candidate and record the results on the release PR.
 
 ### Patching Issues During QA
 
-Commit the fix and increment `CURRENT_PROJECT_VERSION` for the new build. Use the next unused signed RC tag for that commit, for example `v2.0.7-rc2`. Repeat only the tag creation, signature verification and tag push commands from RC1. Preserve the previous candidate tags. Edit the existing GitHub draft to use the new RC tag, keep the approved store notes and refresh the changelog. Archive in Xcode, upload to TestFlight, and record the new tag, commit and build number before testing it.
+Commit the fix and the incremented `CURRENT_PROJECT_VERSION` for the new build. Verify the signed commit and push the release branch to origin so the release PR includes the fixes before you tag the candidate. Use the next unused signed RC tag for that commit, for example `v2.0.7-rc2`. Repeat only the tag creation, signature verification and tag push commands from RC1. Preserve the previous candidate tags. Edit the existing GitHub draft to use the new RC tag, keep the approved store notes and refresh the changelog. Archive in Xcode, upload to TestFlight, and record the new tag, commit and build number before testing it.
 
 ### Promote the Approved Candidate
 

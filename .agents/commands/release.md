@@ -148,7 +148,7 @@ Store the PR URL for the summary.
 
 ### 5. Tag the Candidate and Prepare the GitHub Draft
 
-Use `v{newVersionName}-rc1` for the first candidate. For each new candidate, increment the build number and use the next unused `-rcN` tag. Record that tag as `{rcTag}` and the commit used for the build. When resuming the same candidate, verify the signature and commit of its existing tag, then reuse the tag and build number. If a candidate tag exists only locally after an interrupted push, verify its signature and commit, then push that same tag before proceeding. Preserve every published tag.
+Use `v{newVersionName}-rc1` for the first candidate. For each new candidate, increment the build number and use the next unused `-rcN` tag. Record that tag as `{rcTag}` and the commit used for the build. Before tagging a replacement, verify the signed release-branch commit and push that branch to origin so the PR includes the fixes and updated build number. When resuming the same candidate, verify the signature and commit of its existing tag, then reuse the tag and build number. If a candidate tag exists only locally after an interrupted push, verify its signature and commit, then push that same tag before proceeding. Preserve every published tag.
 
 From the candidate commit on the release branch:
 
@@ -170,6 +170,19 @@ gh release create {rcTag} \
 ```
 
 For subsequent candidates, edit the existing draft to select `{rcTag}` and save it as a draft. Preserve approved store notes and refresh the changelog for the new candidate. Before editing, verify that the release is still a draft. If the draft already points to the final tag, resume from the promotion or publication step.
+
+### 5a. Run and Report Automated Verification for Each RC
+
+Push the candidate commit to the release branch so the open release PR records the RC head and starts its PR workflows. Confirm the PR head and RC tag before collecting runs.
+
+Use the current workflow definitions to confirm the trigger, job filters and suite coverage. The 3.2.0 RC scope provides the starting list:
+
+- **PR coverage:** lint, Validate Translations, unit/UI and integration tests, local E2E (`@ios_gate`) and standard E2E Migration.
+- **Usually dispatched:** E2E Staging and local Spark regtest (`e2e-local-nightly.yml`).
+
+For every in-scope suite, find its runs for this PR and RC revision. Track existing queued, running and completed runs that cover the required suite. If the suite has no automatic run, allow normal PR scheduling and check the workflow trigger and job filters. Dispatch the missing suite on the exact RC tag or verified release branch head only when it has no matching run. A skipped job is not passing coverage. Check its skip reason and dispatch the supported equivalent if the intended tests never ran. For a failed run, inspect its job and evidence before retrying only the affected coverage. Keep the original result. For staging and Spark, use shared E2E `main` unless a specific test ref is needed, keep Slack reporting off, and record the resolved E2E revision from the run.
+
+Create or update one comment on the release PR for this RC, even if some runs are still pending. Key it by the RC tag and include the RC commit, build number, each workflow's trigger, run link, status and any relevant job or artifact links. Record skips, retries, test revisions and remaining gaps. Update that same comment as jobs finish. Preserve earlier candidates' comments and never report a skipped suite as passed.
 
 ### 6. Generate Store Release Notes
 
