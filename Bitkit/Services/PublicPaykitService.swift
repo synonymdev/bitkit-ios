@@ -338,7 +338,10 @@ enum PublicPaykitService {
             return endpoint
         }
         let skipped = paykitRouteFilterEndpoints(
-            endpoints: [BitkitCore.PaykitEndpoint(methodId: identifier, value: endpointData)],
+            endpoints: [BitkitCore.PaykitEndpoint(
+                methodId: identifier,
+                value: PaykitIssuerInterop.endpointValue(endpointData)
+            )],
             network: Env.bitkitCoreNetwork
         ).skipped.first
         let reason = skipped.map { "\($0.reason)" } ?? "unreadablePayload"
