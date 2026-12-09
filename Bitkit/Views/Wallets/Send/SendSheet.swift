@@ -499,6 +499,12 @@ struct SendSheet: View {
         )
     }
 
+    /// Only a scan in flight decided its target before the node start or sync. A target left on a recipient step was
+    /// abandoned with Back, and a later route (a USDT address) must not validate it.
+    static func notesMissedValidation(route: SendRoute, isScanInFlight: Bool) -> Bool {
+        isRecipientStep(route) && isScanInFlight
+    }
+
     /// A node start or Savings sync that landed on a recipient step is validated once the payer leaves it for a target.
     static func validatesOnLeavingRecipientStep(missedValidation: Bool, route: SendRoute) -> Bool {
         missedValidation && !isRecipientStep(route)
@@ -729,7 +735,10 @@ struct SendSheet: View {
         }
         .onChange(of: wallet.nodeLifecycleState) { _, state in
             // A scan in flight has cleared the previous target and not yet set its own, so the miss is noted first.
-            if state == .running, Self.isRecipientStep(flow.navigationPath.last ?? currentRoot) {
+            if state == .running, Self.notesMissedValidation(
+                route: flow.navigationPath.last ?? currentRoot,
+                isScanInFlight: app.isHandlingScannedData
+            ) {
                 flow.missedValidationOnRecipientStep = true
             }
             guard !isPreparingRequest else { return }
@@ -758,7 +767,9 @@ struct SendSheet: View {
             // A scan or Manual Continue in flight decided its target before this sync, and has cleared the previous
             // target meanwhile, so the miss is noted before the target checks and validated when the target opens.
             guard !Self.isRecipientStep(flow.navigationPath.last ?? currentRoot) else {
-                flow.missedValidationOnRecipientStep = true
+                if Self.notesMissedValidation(route: flow.navigationPath.last ?? currentRoot, isScanInFlight: app.isHandlingScannedData) {
+                    flow.missedValidationOnRecipientStep = true
+                }
                 return
             }
             guard !isPreparingRequest, app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running,

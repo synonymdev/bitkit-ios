@@ -2439,6 +2439,14 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.validatesOnLeavingRecipientStep(missedValidation: false, route: .confirm))
     }
 
+    func testOnlyAScanInFlightNotesAMissedValidation() {
+        XCTAssertTrue(SendSheet.notesMissedValidation(route: .manual, isScanInFlight: true))
+        // A target the payer went Back from is abandoned, so a later USDT route must not validate it
+        XCTAssertFalse(SendSheet.notesMissedValidation(route: .manual, isScanInFlight: false))
+        XCTAssertFalse(SendSheet.notesMissedValidation(route: .options, isScanInFlight: false))
+        XCTAssertFalse(SendSheet.notesMissedValidation(route: .confirm, isScanInFlight: true))
+    }
+
     func testAChannelTimeoutWhoseFallbackWaitsForSavingsShowsConnectionIssues() {
         // The on-chain fallback waits for the first Savings sync, which may never land while Electrum is unreachable.
         XCTAssertTrue(SendSheet.timeoutShowsConnectionIssues(fallback: .waiting))
