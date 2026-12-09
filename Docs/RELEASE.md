@@ -73,9 +73,9 @@ Commit and push:
 ```bash
 git add Bitkit.xcodeproj/project.pbxproj
 git add CHANGELOG.md changelog.d
-git commit -S -m "chore: version 2.0.7"
-git verify-commit HEAD
-git push -u origin release-2.0.7
+git commit -S -m "chore: version 2.0.7" &&
+  git verify-commit HEAD &&
+  git push -u origin release-2.0.7
 ```
 
 ### Create PR
@@ -87,9 +87,9 @@ Create a PR from `release-2.0.7` targeting `master` with title `chore: bump vers
 Create a signed `vX.Y.Z-rc1` tag on the candidate commit. Get `previous_release_tag` from the previous published GitHub release before generating notes. An older release may still point to its RC tag.
 
 ```bash
-git tag -s v2.0.7-rc1 -m "v2.0.7-rc1"
-git tag -v v2.0.7-rc1
-git push origin refs/tags/v2.0.7-rc1
+git tag -s v2.0.7-rc1 -m "v2.0.7-rc1" &&
+  git tag -v v2.0.7-rc1 &&
+  git push origin refs/tags/v2.0.7-rc1
 
 gh release create v2.0.7-rc1 \
   --title "v2.0.7" \
@@ -140,14 +140,14 @@ Check out the tagged candidate commit before opening Xcode.
 2. Select **Any iOS Device (arm64)** from the target dropdown
 3. **Product -> Archive** (wait for the build to complete)
 4. In the Archives window, select the new archive and click **Distribute App**
-5. Choose **TestFlight & App Store** distribution
+5. Choose **Custom → App Store Connect**, clear **Manage version and build number**, and upload
 6. After upload completes, go to [App Store Connect](https://appstoreconnect.apple.com/)
 7. Select **Bitkit** app -> **TestFlight**
 8. Once the build is processed and ready, set compliance:
    - Encryption: **"Standard encryption algorithms instead of, or in addition to, using or accessing the encryption within Apple's operating system"**
    - Distribute in France: **Yes**
 
-The build is then automatically available for internal testing on TestFlight.
+Verify the uploaded version and build number against the RC record and confirm the build is available to testers.
 
 ---
 
@@ -157,19 +157,19 @@ Test the build on TestFlight.
 
 ### Patching Issues During QA
 
-Commit the fix and increment `CURRENT_PROJECT_VERSION` for the new build. Tag the new commit with the next unused RC tag, for example `v2.0.7-rc2`. Preserve the previous candidate tags. Edit the existing GitHub draft to use the new RC tag, keep the approved store notes and refresh the changelog. Archive in Xcode, upload to TestFlight, and record the new tag, commit and build number before testing it.
+Commit the fix and increment `CURRENT_PROJECT_VERSION` for the new build. Create, verify and push the next unused signed RC tag on that commit, for example `v2.0.7-rc2`, following the same commands as RC1. Preserve the previous candidate tags. Edit the existing GitHub draft to use the new RC tag, keep the approved store notes and refresh the changelog. Archive in Xcode, upload to TestFlight, and record the new tag, commit and build number before testing it.
 
 ### Promote the Approved Candidate
 
 After QA approves a build, create and push the signed final tag on the exact RC commit. For example, with RC4 approved:
 
 ```bash
-git tag -s v2.0.7 'v2.0.7-rc4^{commit}' -m "v2.0.7"
-git tag -v v2.0.7
-git push origin refs/tags/v2.0.7
+git tag -s v2.0.7 'v2.0.7-rc4^{commit}' -m "v2.0.7" &&
+  git tag -v v2.0.7 &&
+  git push origin refs/tags/v2.0.7
 ```
 
-If the final tag already exists, confirm it points to the approved commit. Stop on a mismatch and preserve the existing tag. Edit the existing GitHub release to use the final tag, clear **Set as a pre-release** if selected, and **save as a draft**. Keep the approved release notes and assets.
+If the final tag already exists, verify its signature and confirm that it points to the approved commit. Stop on a mismatch and preserve the existing tag. Edit the existing GitHub release to use the final tag, clear **Set as a pre-release** if selected, and **save as a draft**. Keep the approved release notes and assets.
 
 ---
 
@@ -202,7 +202,6 @@ Apple emails when the review is approved (usually less than a day).
 3. **Update the in-app updater**: [bitkit/releases/tag/updater](https://github.com/synonymdev/bitkit/releases/tag/updater)
 
 ---
-
 
 ## Automation
 
