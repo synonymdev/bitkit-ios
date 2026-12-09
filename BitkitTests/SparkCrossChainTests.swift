@@ -503,6 +503,14 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertFalse(hold.consume(recipient: "0x2222222222222222222222222222222222222222"), "Another recipient isn't held")
         XCTAssertTrue(hold.consume(recipient: Self.recipient.uppercased()), "The next payment to the recipient is refused")
         XCTAssertFalse(hold.consume(recipient: Self.recipient), "The one after goes out")
+
+        // A listed send that failed, or whose order failed or was refunded, paid nobody, so it holds nothing.
+        XCTAssertTrue(SparkCrossChain.mayHaveDelivered(Self.payment(status: .pending)))
+        XCTAssertTrue(SparkCrossChain.mayHaveDelivered(Self.payment(status: .completed, conversion: .completed)))
+        XCTAssertTrue(SparkCrossChain.mayHaveDelivered(Self.payment(status: .completed, conversion: .refundNeeded)))
+        XCTAssertFalse(SparkCrossChain.mayHaveDelivered(Self.payment(status: .failed)))
+        XCTAssertFalse(SparkCrossChain.mayHaveDelivered(Self.payment(status: .completed, conversion: .failed)))
+        XCTAssertFalse(SparkCrossChain.mayHaveDelivered(Self.payment(status: .completed, conversion: .refunded)))
     }
 
     func testKeepsASettledOrderOverAnOlderPendingRead() throws {

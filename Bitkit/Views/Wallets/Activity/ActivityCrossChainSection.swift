@@ -19,7 +19,8 @@ struct ActivityCrossChainSection: View {
                                iconColor: accentColor)
             }
             HStack(alignment: .top, spacing: 16) {
-                if let received = record.receivedUsdt {
+                // A failed or refunded order delivered nothing, so it shows no amount.
+                if let received = record.receivedUsdt, record.status != .failed, record.status != .refunded {
                     UsdtDetailCell(title: t("usdt__recipient_gets"), value: (received.isEstimate ? "±" : "") + usdtExactAmount(received.amount),
                                    icon: "arrow-down-right", iconColor: accentColor)
                         .accessibilityElement(children: .contain)

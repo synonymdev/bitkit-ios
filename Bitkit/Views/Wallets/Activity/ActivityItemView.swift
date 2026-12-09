@@ -193,7 +193,8 @@ struct ActivityItemView: View {
             if let record {
                 crossChain = SparkCrossChain.latest(crossChain, fetched: record)
             }
-            guard crossChain?.status.isOpen == true else { return }
+            // Without a record yet, as on a restored activity before Spark synced, it is read again.
+            guard crossChain.map(\.status.isOpen) ?? true else { return }
             do { try await Task.sleep(for: .seconds(10)) } catch { return }
         }
     }

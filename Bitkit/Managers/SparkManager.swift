@@ -1859,6 +1859,8 @@ final class SparkManager: ChannelFreeLightningRail {
             settle: { await syncAndSettleCrossChainSend(isCurrent: isCurrent) },
             isJournaled: { Self.pendingCrossChainSend != nil }
         )
+        // A wipe meanwhile leaves the next wallet's hold alone, and this payment waits.
+        guard isCurrent() else { return true }
         return isOpen || settledUnseenRecipient.consume(recipient: recipient)
     }
 
@@ -1912,8 +1914,10 @@ final class SparkManager: ChannelFreeLightningRail {
         guard let settlement, generation == connectGeneration, !isWiping, Self.pendingCrossChainSend == attempt else { return }
         switch settlement {
         case let .record(payment):
-            // Its outcome was unknown when it was sent, so the next payment to its recipient is held once.
-            settledUnseenRecipient.hold(recipient: attempt.recipient)
+            // Its outcome was unknown when it was sent, so the next payment to its recipient is held once, unless it failed.
+            if SparkCrossChain.mayHaveDelivered(payment) {
+                settledUnseenRecipient.hold(recipient: attempt.recipient)
+            }
             Self.pendingCrossChainSend = nil
             await recordActivity(payment)
         case .closeUnsent:

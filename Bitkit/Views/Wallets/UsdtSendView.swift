@@ -902,6 +902,7 @@ struct UsdtSendView: View {
             }
         } catch { self.error = UsdtWalletManager.message(for: error); return }
         maximumQuote = nil
+        spendingMaximumQuote = nil
         isMaximumAmount = false
         recipientFocused = false
         editingAmount = true
@@ -1329,7 +1330,9 @@ struct UsdtSendView: View {
             return
         }
         requotedOnExpiry = false
-        if isMaximumAmount, let spendingMaximumQuote, spendingMaximumQuote.isFresh() {
+        if isMaximumAmount, let spendingMaximumQuote,
+           spendingMaximumQuote.matches(recipient: recipient, usdtAmount: nil, destination: destination)
+        {
             spendingQuote = spendingMaximumQuote
             return
         }

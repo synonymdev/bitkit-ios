@@ -155,6 +155,15 @@ enum SparkCrossChain {
         return settlement(of: attempt, in: payments, allowClear: synced, now: now)
     }
 
+    /// Whether a listed cross-chain send may pay its recipient: not failed, nor its order failed or refunded.
+    nonisolated static func mayHaveDelivered(_ payment: BreezSdkSpark.Payment) -> Bool {
+        guard payment.status != .failed else { return false }
+        switch payment.orchestraOrder.map({ SparkCrossChainStatus($0.status) }) {
+        case .failed, .refunded: return false
+        default: return true
+        }
+    }
+
     /// The record to show when a poll returns `fetched`: a settled order (delivered, failed or refunded) is never
     /// replaced by an older read of it that is still open.
     nonisolated static func latest(_ current: SparkCrossChainRecord?, fetched: SparkCrossChainRecord) -> SparkCrossChainRecord {
