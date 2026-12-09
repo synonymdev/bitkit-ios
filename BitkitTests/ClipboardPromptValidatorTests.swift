@@ -118,7 +118,15 @@ final class ClipboardPromptValidatorTests: XCTestCase {
     }
 
     func testOrdinaryUnsupportedContentRemainsRejected() async {
-        for uri in ["", "ordinary clipboard text", "https://example.com", "alice+invalid@corp.example", "Alice@corp.example", "lnurl1invalid", "bitkit://gift-test-1000"] {
+        for uri in [
+            "",
+            "ordinary clipboard text",
+            "https://example.com",
+            "alice+invalid@corp.example",
+            "Alice@corp.example",
+            "lnurl1invalid",
+            "bitkit://gift-test-1000",
+        ] {
             let supported = await ClipboardPromptValidator.isSupportedURI(uri, ownPublicKey: nil, contacts: [], isUsdtEnabled: false)
             XCTAssertFalse(supported, uri)
         }
