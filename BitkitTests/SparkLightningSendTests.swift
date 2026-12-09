@@ -101,6 +101,65 @@ final class SparkLightningSendTests: XCTestCase {
         XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
     }
 
+    func testAnInvoiceSparkCannotPayIsRefusedBeforeTheNodeStartsWithoutChannels() async throws {
+        let app = makeNodeDownApp(hasKnownChannels: false)
+
+        try await app.handleScannedData("lnbcrt1sparkonly")
+
+        XCTAssertTrue(app.didRejectScannedPayment, "Waited for a node that cannot pay without channels")
+        XCTAssertNil(app.scannedLightningInvoice)
+    }
+
+    func testAnInvoiceSparkCannotPayWaitsForTheNodeWhenChannelsAreKnown() async throws {
+        let app = makeNodeDownApp(hasKnownChannels: true)
+
+        try await app.handleScannedData("lnbcrt1sparkonly")
+
+        XCTAssertFalse(app.didRejectScannedPayment)
+        XCTAssertNotNil(app.scannedLightningInvoice)
+    }
+
+    func testAUnifiedInvoiceSparkCannotPayOpensSavingsBeforeTheNodeStartsWithoutChannels() async throws {
+        let app = makeNodeDownApp(hasKnownChannels: false)
+
+        try await app.handleScannedData(Self.unifiedUri)
+
+        XCTAssertFalse(app.didRejectScannedPayment)
+        XCTAssertNil(app.scannedLightningInvoice)
+        XCTAssertNotNil(app.scannedOnchainInvoice)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
+    }
+
+    /// The node has not started; Spark is ready but holds less than the 100-sat invoice.
+    private func makeNodeDownApp(hasKnownChannels: Bool) -> AppViewModel {
+        AppViewModel(
+            sheetViewModel: SheetViewModel(),
+            navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: {
+                    ScanPaymentState(
+                        isNodeRunning: false,
+                        spendableOnchainBalanceSats: 0,
+                        totalLightningBalanceSats: 50,
+                        hasChannels: false,
+                        hasUsableChannels: false,
+                        hasChannelFreeRail: true,
+                        hasKnownChannels: hasKnownChannels
+                    )
+                },
+                canSendLightning: { _ in false },
+                decodeInvoice: { uri in
+                    uri.hasPrefix("bitcoin:")
+                        ? .onChain(invoice: OnChainInvoice(
+                            address: "bcrt1q95ukqhq8q3ymg74zvzpy0n9f8ec6xq26as60u3", amountSatoshis: 0, label: nil, message: nil,
+                            params: ["lightning": "lnbcrt1sparkonly"]
+                        ))
+                        : .lightning(invoice: self.invoice)
+                }
+            )
+        )
+    }
+
     private static let fixedOnchainUri = "bitcoin:bcrt1q95ukqhq8q3ymg74zvzpy0n9f8ec6xq26as60u3"
 
     /// A running node holding 1,000 sats of Savings, no channels and no Spark, asked for 50,000 sats on-chain.

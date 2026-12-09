@@ -116,6 +116,8 @@ struct ScanPaymentState {
     let hasUsableChannels: Bool
     /// Spark sends Lightning without channels.
     var hasChannelFreeRail = false
+    /// Channels known from the last time the node ran, so a wallet without any is known before the node starts.
+    var hasKnownChannels = true
     /// What the channels can send, usable or not, so a channel whose peer is briefly offline is waited for only when it
     /// could pay.
     var channelOutboundSats: UInt64 = 0
@@ -140,6 +142,7 @@ struct ScanPaymentOperations {
                     hasChannels: channels?.isEmpty == false,
                     hasUsableChannels: channels?.contains(where: \.isUsable) == true,
                     hasChannelFreeRail: lightningService.channelFreeRail?.isReady == true,
+                    hasKnownChannels: channels?.isEmpty == false || UserDefaults.standard.integer(forKey: "channelCount") > 0,
                     channelOutboundSats: (channels ?? []).map(\.outboundCapacityMsat).reduce(0, +) / 1000
                 )
             },
@@ -1131,12 +1134,12 @@ extension AppViewModel {
                            .acceptsLightningInvoiceAmount(satoshis: lightningInvoice.amountSatoshis) != false
                     {
                         let nodeIsRunning = paymentState.isNodeRunning
+                        let lightningAmount = try contactPaymentContext?.incomingPaymentRequest?
+                            .payment(using: .bitcoinLightningBolt11).amount.atomic ?? lightningInvoice.amountSatoshis
 
                         if nodeIsRunning {
                             // Node is running → we have fresh balances; validate immediately.
                             // Prefer lightning; if insufficient or no channels/capacity, fall back to onchain.
-                            let lightningAmount = try contactPaymentContext?.incomingPaymentRequest?
-                                .payment(using: .bitcoinLightningBolt11).amount.atomic ?? lightningInvoice.amountSatoshis
                             let canSendLightning = scanPaymentOperations.canSendLightning(lightningAmount)
 
                             if canSendLightning {
@@ -1170,6 +1173,15 @@ extension AppViewModel {
                             }
 
                             // Onchain is sufficient → proceed with onchain flow, do not open lightning flow.
+                            handleScannedOnchainInvoice(invoice)
+                            return
+                        }
+
+                        // Without channels only Spark pays Lightning, and the node starting cannot change that
+                        if Self.onlySparkCanPayAndCannot(
+                            paymentState,
+                            canSendLightning: scanPaymentOperations.canSendLightning(lightningAmount)
+                        ) {
                             handleScannedOnchainInvoice(invoice)
                             return
                         }
@@ -1274,6 +1286,16 @@ extension AppViewModel {
                         return
                     }
                 }
+            }
+
+            // Without channels only Spark pays, so its refusal does not wait for the node
+            let paymentAmount = requestedAmount ?? invoice.amountSatoshis
+            if !paymentState.isNodeRunning, Self.onlySparkCanPayAndCannot(
+                paymentState,
+                canSendLightning: scanPaymentOperations.canSendLightning(paymentAmount)
+            ) {
+                showInsufficientSpendingToast(invoiceAmount: paymentAmount, spendingBalance: paymentState.totalLightningBalanceSats)
+                return
             }
 
             // Proceed with lightning payment (validation will happen in SendSheet if node not ready)
@@ -1404,6 +1426,12 @@ extension AppViewModel {
         handleScannedOnchainInvoice(OnChainInvoice(
             address: address, amountSatoshis: amount, label: nil, message: nil, params: nil
         ))
+    }
+
+    /// A wallet without channels pays Lightning only through Spark, which runs without the node. When Spark is ready and
+    /// cannot pay, waiting for the node changes nothing, so the decision is made before it starts.
+    nonisolated static func onlySparkCanPayAndCannot(_ state: ScanPaymentState, canSendLightning: Bool) -> Bool {
+        !state.isNodeRunning && state.hasChannelFreeRail && !state.hasKnownChannels && !canSendLightning
     }
 
     private func handleScannedOnchainInvoice(_ invoice: OnChainInvoice) {
