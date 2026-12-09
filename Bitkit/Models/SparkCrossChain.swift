@@ -282,6 +282,20 @@ struct SparkCrossChainSendGuard {
     }
 }
 
+/// The cross-chain payments whose refund was asked for in this run: each once, and again after a request that failed.
+struct SparkCrossChainRefunds {
+    private(set) var requested: Set<String> = []
+
+    /// Whether to ask for the payment's refund now; true once until `failed`.
+    mutating func claim(paymentId: String) -> Bool {
+        requested.insert(paymentId).inserted
+    }
+
+    mutating func failed(paymentId: String) {
+        requested.remove(paymentId)
+    }
+}
+
 /// Mirrors bitkit-core's `CrossChainTransfer`, which `LightningActivity.crossChain` takes from the next bitkit-core
 /// release. Amounts are in the asset's base units (`assetDecimals`), as decimal strings.
 struct SparkCrossChainRecord: Equatable {

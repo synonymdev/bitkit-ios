@@ -64,7 +64,6 @@ struct UsdtSendView: View {
     @State private var spendingMaximumQuote: SparkCrossChainQuote?
     @State private var spendingPayment: BreezSdkSpark.Payment?
     @State private var requotedOnExpiry = false
-    @State private var requestedRefund = false
     @FocusState private var recipientFocused: Bool
 
     init(
@@ -150,6 +149,11 @@ struct UsdtSendView: View {
 
     private var paysFromSpending: Bool {
         fundingSource == .spending
+    }
+
+    /// Spending is picked but its route is still loading, as after a network switch, so it can't quote yet.
+    private var awaitsSpendingRoute: Bool {
+        paysFromSpending && spendingRoute == nil
     }
 
     private var hasReview: Bool {
@@ -275,7 +279,7 @@ struct UsdtSendView: View {
         .onChange(of: busy) { _, isBusy in
             guard !isBusy, fallsBackToUsdt else { return }
             fallsBackToUsdt = false
-            selectFundingSource(.usdt)
+            selectFundingSource(.usdt, isFallback: true)
         }
         .task(id: "\(recipient)-\(destination)-\(editingAmount)-\(SparkManager.shared.canSendCrossChain)") {
             await loadSpendingRoute()
@@ -536,7 +540,8 @@ struct UsdtSendView: View {
                 onDeleteLongPress: { amount = ""; maximumQuote = nil; spendingMaximumQuote = nil; isMaximumAmount = false; error = nil },
                 onPress: enterAmount
             )
-            CustomButton(title: t("common__continue"), isDisabled: busy || (try? parsePaykitAmountInput(asset: .usdt, value: amount)) == nil,
+            CustomButton(title: t("common__continue"),
+                         isDisabled: busy || awaitsSpendingRoute || (try? parsePaykitAmountInput(asset: .usdt, value: amount)) == nil,
                          isLoading: busy && !preparingMaximum, titleKerning: 0, titleLineHeight: 20)
             {
                 guard !busy, !hasReview else { return }
@@ -594,7 +599,7 @@ struct UsdtSendView: View {
                     titleKerning: 1,
                     titleLineHeight: 18,
                     color: .usdtAccent,
-                    disabled: busy || isAmountFixed,
+                    disabled: busy || isAmountFixed || awaitsSpendingRoute,
                     isLoading: preparingMaximum
                 ) {
                     Task { await useMaximum() }
@@ -1259,12 +1264,14 @@ struct UsdtSendView: View {
         if busy, paysFromSpending {
             fallsBackToUsdt = true
         } else {
-            selectFundingSource(.usdt)
+            selectFundingSource(.usdt, isFallback: true)
         }
     }
 
     /// Switches the source the payment is paid from, dropping its quotes; a review is quoted again from the new source.
-    private func selectFundingSource(_ source: SendFundingSource) {
+    /// A fallback, when Spending can no longer pay, keeps an error shown, as a failed send's, and then quotes nothing
+    /// until the user tries again.
+    private func selectFundingSource(_ source: SendFundingSource, isFallback: Bool = false) {
         guard source != fundingSource, !busy, !submitted else { return }
         // A fixed amount waits on its quote, so it is quoted again from the new source as a review is.
         let wasReviewing = hasReview || (editingAmount && isAmountFixed)
@@ -1274,18 +1281,21 @@ struct UsdtSendView: View {
         maximumQuote = nil
         spendingMaximumQuote = nil
         preparedQuote = nil
-        error = nil
+        if !isFallback {
+            error = nil
+        }
         if isMaximumAmount {
             amount = ""
             isMaximumAmount = false
             return
         }
-        guard wasReviewing else { return }
+        guard wasReviewing, !isFallback || error == nil else { return }
         Task { await requote() }
     }
 
     private func requote() async {
-        guard !busy, !hasReview else { return }
+        // The user may have gone back, or paid, before this ran.
+        guard !busy, !hasReview, editingAmount, !submitted else { return }
         busy = true
         defer { busy = false }
         do {
@@ -1382,8 +1392,8 @@ struct UsdtSendView: View {
         }
     }
 
-    /// Follows a submitted Spending payment until its order completes, fails or is refunded; an order waiting for a
-    /// refund asks Spark once to refund it.
+    /// Follows a submitted Spending payment until its order completes, fails or is refunded; Spark is asked for the
+    /// refund of an order waiting for one as its payment is recorded.
     private func trackSpendingPayment() async {
         guard let id = spendingPayment?.id else { return }
         if busy {
@@ -1394,14 +1404,6 @@ struct UsdtSendView: View {
             busy = false
         }
         while !Task.isCancelled, [.bridging, .bridgeNeedsAttention].contains(submittedStatus) {
-            if submittedStatus == .bridgeNeedsAttention, !requestedRefund {
-                requestedRefund = true
-                do {
-                    try await SparkManager.shared.refundPendingConversions()
-                } catch {
-                    Logger.warn("Could not refund a pending conversion: \(error)", context: "UsdtSendView")
-                }
-            }
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
             do {
                 spendingPayment = try await SparkManager.shared.crossChainPayment(id: id)

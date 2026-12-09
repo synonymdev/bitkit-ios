@@ -139,6 +139,7 @@ final class SparkManager: ChannelFreeLightningRail {
     /// The connected wallet's Spark identity public key (hex), read once for cross-chain records.
     @ObservationIgnored private var identityPubkey: String?
     @ObservationIgnored private var crossChainSends = SparkCrossChainSendGuard()
+    @ObservationIgnored private var crossChainRefunds = SparkCrossChainRefunds()
 
     private init() {
         // A deposit the transfer flow sent before a relaunch shows at once, so the transfer banner opens its claim.
@@ -644,6 +645,7 @@ final class SparkManager: ChannelFreeLightningRail {
         Self.contactWithdrawalTxIds = []
         Self.pendingCrossChainSend = nil
         crossChainSends = SparkCrossChainSendGuard()
+        crossChainRefunds = SparkCrossChainRefunds()
         onStateChanged?()
         try Self.removeIfPresent(Env.sparkStorage(walletIndex: walletIndex))
         try Self.removeIfPresent(Env.sparkExitRestore(walletIndex: walletIndex))
@@ -1760,10 +1762,15 @@ final class SparkManager: ChannelFreeLightningRail {
             }
         }
         let sdk = try await requireSdk()
-        let earlier = try await sdk.listPayments(request: Self.recentSendsRequest).payments
-        guard generation == connectGeneration, !isWiping, Self.pendingCrossChainSend == nil else {
-            throw SparkCrossChainError.alreadySending
+        let earlier: [BreezSdkSpark.Payment]
+        do {
+            earlier = try await sdk.listPayments(request: Self.recentSendsRequest).payments
+        } catch {
+            guard isCurrent() else { throw CancellationError() }
+            throw error
         }
+        guard isCurrent() else { throw CancellationError() }
+        guard Self.pendingCrossChainSend == nil else { throw SparkCrossChainError.alreadySending }
         let attempt = SparkCrossChainAttempt(
             quoteId: quote.quoteId,
             recipient: quote.recipient,
@@ -1849,6 +1856,23 @@ final class SparkManager: ChannelFreeLightningRail {
               payment.orchestraOrder != nil
         else { return nil }
         return await SparkCrossChain.record(of: payment, sourcePubkey: sparkIdentityPubkey())
+    }
+
+    /// Asks Spark once for the refund of a cross-chain payment waiting for one, whichever screen is open; a failed
+    /// request is made again when the payment is next recorded.
+    private func requestCrossChainRefund(paymentId: String) {
+        guard crossChainRefunds.claim(paymentId: paymentId) else { return }
+        let generation = connectGeneration
+        Task {
+            do {
+                try await refundPendingConversions()
+            } catch {
+                Logger.warn("Could not refund the pending conversion of '\(paymentId)': \(error)", context: "SparkManager")
+                if generation == connectGeneration {
+                    crossChainRefunds.failed(paymentId: paymentId)
+                }
+            }
+        }
     }
 
     /// Asks Spark to refund conversions whose delivery failed and that wait for a refund.
@@ -2494,7 +2518,15 @@ final class SparkManager: ChannelFreeLightningRail {
 
     /// Records a cross-chain send as a sent Lightning activity in Spending, its delivery kept as its cross-chain record.
     private func recordCrossChainActivity(_ payment: Payment) async -> Bool {
-        guard let record = await SparkCrossChain.record(of: payment, sourcePubkey: sparkIdentityPubkey()) else { return true }
+        let generation = connectGeneration
+        let sourcePubkey = await sparkIdentityPubkey()
+        // A wipe while the identity was read leaves the wiped wallet's payment out of the new wallet's activity.
+        guard generation == connectGeneration, !isWiping,
+              let record = SparkCrossChain.record(of: payment, sourcePubkey: sourcePubkey)
+        else { return true }
+        if record.status == .refundNeeded {
+            requestCrossChainRefund(paymentId: payment.id)
+        }
         if Self.sats(payment.fees) == 0 {
             sendsRecordedWithoutFee.insert(payment.id)
         } else {

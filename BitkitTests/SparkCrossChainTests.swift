@@ -443,6 +443,17 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertFalse(SparkCrossChainStatus.refunded.isOpen)
     }
 
+    func testAsksForEachRefundOnceAndAgainAfterAFailedRequest() {
+        var refunds = SparkCrossChainRefunds()
+
+        XCTAssertTrue(refunds.claim(paymentId: "a"))
+        XCTAssertFalse(refunds.claim(paymentId: "a"), "A refund already asked for is not asked again")
+        XCTAssertTrue(refunds.claim(paymentId: "b"), "Each payment asks for its own refund")
+        refunds.failed(paymentId: "a")
+        XCTAssertTrue(refunds.claim(paymentId: "a"), "A failed request is made again on the next record")
+        XCTAssertFalse(refunds.claim(paymentId: "b"))
+    }
+
     func testSkipsPaymentsThatAreNotCrossChain() {
         let transfer = Payment(
             id: "transfer", paymentType: .send, status: .completed, amount: 1000, fees: 0, timestamp: 1, method: .spark,
