@@ -69,8 +69,10 @@ the app adds none.
 
 ## Rebuild rules
 
-The driver builds at most once per 10 minutes. It rebuilds when the SDK's check returns Redo, when a step was rejected
-3 times or its fee chain failed 3 times, when a step stays unverified, or for a fee bump. A rebuild starts a new
+The driver rebuilds when the SDK's check returns Redo, when a step was rejected 3 times or its fee chain failed 3 times,
+when a step stays unverified, or for a fee bump. Most builds wait 10 minutes after the last one (`isRebuildDue`).
+Some skip that wait: a funded fee bump, a leaf found lost or left behind, and a build once confirmed funding arrives.
+A step that stays unverified, or a pending fee bump that keeps the current generation, retries at most once per block. A rebuild starts a new
 generation, and the record is saved as rebuilding first, so an older generation is never sent again. A leaf whose
 refund input is spent in two Redo rebuilds in a row is lost (claimed by an older state) and dropped; if every leaf is
 lost, the exit fails. After 3 rebuilds that move nothing, the exit tells the user it is not moving. Leaves the SDK
