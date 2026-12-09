@@ -1281,10 +1281,94 @@ class WalletViewModel: ObservableObject {
         if !settled, nodeLifecycleState == .starting {
             throw AppError(message: "Node still starting", debugMessage: "resetNetworkGraph aborted: startup in flight")
         }
-        if lightningService.hasNode {
+        if nodeLifecycle.hasNode {
             try await stopLightningNode()
         }
         try await clearNetworkGraph()
+    }
+
+    /// Replaces the VSS scorer delete in tests, which have no VSS store.
+    var scorerCacheDeleteForTesting: (() async throws -> Void)?
+
+    /// How long the scorer delete may hold the lifecycle lock, which every start and the wipe wait on.
+    var scorerCacheDeleteTimeout: Duration = .seconds(20)
+
+    /// True while a start or stop waits for the lifecycle lock.
+    var isNodeLifecycleOperationWaiting: Bool {
+        !nodeLifecycleWaiters.isEmpty
+    }
+
+    /// No node is built, no start is building one, and no restart of the service itself is pending.
+    private var isNodeReleased: Bool {
+        guard !nodeLifecycle.hasNode, !nodeLifecycle.hasPendingRestart else { return false }
+        switch nodeLifecycleState {
+        case .stopped, .errorStarting: return true
+        case .starting, .initializing, .running, .stopping: return false
+        }
+    }
+
+    /// Deletes the scorer (`scorer`, and the external scores cache the pinned ldk-node still reads) from VSS, only while
+    /// the node is stopped and released: a node that is still built persists its scorer again, over the delete. A key
+    /// that is already missing is not an error.
+    ///
+    /// The lifecycle lock keeps `start()` from building a node until the deletes are done or `scorerCacheDeleteTimeout`
+    /// has passed, after which the lock is released and the reset fails. A restart of the service itself (a server
+    /// change in Settings, the migration cleanup, the LDK debug screen) does not take this lock: one already pending
+    /// skips the reset, but one that begins during the deletes is not held back.
+    func deleteScorerCacheWhileNodeIsReleased() async throws {
+        // Checked before the lock too, so a reset does not wait out a start in flight only to skip.
+        try requireNodeReleasedForScorerReset()
+        let delete = scorerCacheDeleteForTesting ?? { try await VssBackupClient.shared.deleteLdkScorerCache() }
+        try await withNodeLifecycleLock {
+            try requireNodeReleasedForScorerReset()
+            try await Self.run(delete, timeout: scorerCacheDeleteTimeout)
+        }
+    }
+
+    /// Returns when `operation` ends or `timeout` passes, whichever is first. An operation that timed out is cancelled
+    /// and not waited for, as a VSS call can outlive its cancellation.
+    private static func run(_ operation: @escaping () async throws -> Void, timeout: Duration) async throws {
+        final class Race {
+            var continuation: CheckedContinuation<Void, Error>?
+            var timer: Task<Void, Never>?
+
+            func settle(_ result: Result<Void, Error>) {
+                timer?.cancel()
+                continuation?.resume(with: result)
+                continuation = nil
+            }
+        }
+
+        let race = Race()
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            race.continuation = continuation
+            let work = Task { @MainActor in
+                do {
+                    try await operation()
+                    race.settle(.success(()))
+                } catch {
+                    race.settle(.failure(error))
+                }
+            }
+            race.timer = Task { @MainActor in
+                do {
+                    try await Task.sleep(for: timeout)
+                } catch {
+                    return
+                }
+                work.cancel()
+                race.settle(.failure(AppError(message: "Operation timed out", debugMessage: "Scorer cache delete timed out after \(timeout)")))
+            }
+        }
+    }
+
+    private func requireNodeReleasedForScorerReset() throws {
+        guard !isStartAdmissionClosedForWipe, !WipeCoordinator.shared.isGateUp else {
+            throw AppError(serviceError: .wipeInProgress)
+        }
+        guard isNodeReleased else {
+            throw AppError(message: "Node still running", debugMessage: "Scorer cache reset skipped: the node is not released")
+        }
     }
 
     func resetPaymentRoutingCaches() async throws {
@@ -1298,7 +1382,7 @@ class WalletViewModel: ObservableObject {
         }
 
         do {
-            try await VssBackupClient.shared.deleteLdkScorerCache()
+            try await deleteScorerCacheWhileNodeIsReleased()
         } catch {
             resetErrors.append(error)
         }
@@ -1381,7 +1465,8 @@ class WalletViewModel: ObservableObject {
 
         // Sync lifecycle state based on service status
         if let status = lightningService.status {
-            if status.isRunning && nodeLifecycleState != .running {
+            // A released node leaves its last status in the cache, which still reads as running.
+            if status.isRunning && nodeLifecycleState != .running && nodeLifecycle.hasNode {
                 nodeLifecycleState = .running
             } else if !status.isRunning && nodeLifecycleState == .running {
                 nodeLifecycleState = .stopped
