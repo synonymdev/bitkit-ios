@@ -248,9 +248,14 @@ final class BackupServiceTests: XCTestCase {
         XCTAssertTrue(BackupService.isTemporaryBackupFailure(
             VssError.UnknownError(errorDetails: "error sending request for url (https://backup.example/vss/putObjects)")
         ))
+        for path in ["getObject", "listKeyVersions"] {
+            XCTAssertTrue(BackupService.isTemporaryBackupFailure(
+                VssError.UnknownError(errorDetails: "error sending request for url (https://backup.example/vss/\(path))")
+            ))
+        }
         for details in ["invalid ciphertext", "permission denied", "HTTP status client error (401 Unauthorized)",
                         "error sending request for url (not a URL)", "prefix error sending request for url (https://example.com)",
-                        "error sending request for url (https://example.com/getObject)",
+                        "error sending request for url (https://example.com/deleteObject)",
                         "error sending request for url (file://example.com/putObjects)",
                         "error sending request for url (https:///putObjects)",
                         "error sending request for url (https://example.com/putObjects) suffix"]

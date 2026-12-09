@@ -722,7 +722,7 @@ class BackupService {
              VssError.ConnectionError, VssError.NetworkError, VssError.StoreError, VssError.PutError:
             return true
         case let VssError.UnknownError(details):
-            return isVssRequestSendFailure(details, pathSuffix: "/putObjects")
+            return isVssRequestSendFailure(details, pathSuffixes: vssBackupRequestPaths)
         case let VssError.AuthError(details):
             let prefix = "error performing external request: "
             let requestFailure = details.hasPrefix(prefix) ? String(details.dropFirst(prefix.count)) : details
@@ -735,7 +735,10 @@ class BackupService {
         }
     }
 
-    private static func isVssRequestSendFailure(_ details: String, pathSuffix: String? = nil) -> Bool {
+    /// The VSS requests a backup upload sends: the plain store, read and list calls.
+    private static let vssBackupRequestPaths = ["/putObjects", "/getObject", "/listKeyVersions"]
+
+    private static func isVssRequestSendFailure(_ details: String, pathSuffixes: [String]? = nil) -> Bool {
         let prefix = "error sending request for url ("
         let invalidHostCharacters = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
             .union(CharacterSet(charactersIn: "/%@?#\\"))
@@ -751,7 +754,7 @@ class BackupService {
         } else if host.contains(":") || host.contains("[") || host.contains("]") {
             return false
         }
-        return pathSuffix.map { url.path.hasSuffix($0) } ?? true
+        return pathSuffixes.map { $0.contains { url.path.hasSuffix($0) } } ?? true
     }
 
     func persistWalletBackup() async throws {
