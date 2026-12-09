@@ -1453,7 +1453,8 @@ class WalletViewModel: ObservableObject {
 
         // Sync lifecycle state based on service status
         if let status = lightningService.status {
-            if status.isRunning && nodeLifecycleState != .running {
+            // A released node leaves its last status in the cache, which still reads as running.
+            if status.isRunning && nodeLifecycleState != .running && nodeLifecycle.hasNode {
                 nodeLifecycleState = .running
             } else if !status.isRunning && nodeLifecycleState == .running {
                 nodeLifecycleState = .stopped

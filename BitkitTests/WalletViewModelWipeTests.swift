@@ -270,6 +270,37 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertEqual(node.events, ["stop"])
     }
 
+    func testScorerIsDeletedAfterAStopWhoseCachedStatusWasRunning() async throws {
+        // Releasing the node leaves its last status in the cache of the service the wallet reads.
+        let service = Bitkit.LightningService.shared
+        let cachedStatus = service.status
+        addTeardownBlock { @MainActor in service.setCachedStatusForTesting(cachedStatus) }
+        service.setCachedStatusForTesting(NodeStatus(
+            isRunning: true,
+            currentBestBlock: BestBlock(blockHash: String(repeating: "0", count: 64), height: 0),
+            latestLightningWalletSyncTimestamp: nil,
+            latestOnchainWalletSyncTimestamp: nil,
+            latestFeeRateCacheUpdateTimestamp: nil,
+            latestRgsSnapshotTimestamp: nil,
+            latestPathfindingScoresSyncTimestamp: nil,
+            latestNodeAnnouncementBroadcastTimestamp: nil,
+            latestChannelMonitorArchivalHeight: nil
+        ))
+        let node = FakeNodeLifecycle()
+        node.hasNode = true
+        node.isRunning = true
+        let wallet = makeWallet(node)
+        wallet.nodeLifecycleState = .running
+        let deletes = countScorerDeletes(wallet)
+
+        try await wallet.stopLightningNode()
+        XCTAssertEqual(wallet.nodeLifecycleState, .stopped)
+        try await wallet.deleteScorerCacheWhileNodeIsReleased()
+
+        XCTAssertEqual(deletes(), 1)
+        XCTAssertEqual(node.events, ["stop"])
+    }
+
     func testScorerIsDeletedAfterAFailedStartThatLeftNoNode() async throws {
         let wallet = makeWallet(FakeNodeLifecycle())
         wallet.nodeLifecycleState = .errorStarting(cause: NodeFailure())

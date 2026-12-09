@@ -2837,6 +2837,12 @@ extension LightningService {
         cachedChannels = nil
     }
 
+    /// Replaces the cached status in tests, which have no node to read one from.
+    @MainActor
+    func setCachedStatusForTesting(_ status: NodeStatus?) {
+        cachedStatus = status
+    }
+
     /// Get balance for a specific address in satoshis
     /// - Parameter address: The Bitcoin address to check
     /// - Returns: The current balance in satoshis
