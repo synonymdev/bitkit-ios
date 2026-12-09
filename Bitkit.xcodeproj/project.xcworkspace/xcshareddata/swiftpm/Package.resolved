@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/synonymdev/ldk-node",
       "state" : {
-        "revision" : "8fcc129b672f274e7385a975b67ec710bbb36464",
-        "version" : "0.7.0-rc.93"
+        "revision" : "54d4435b0a66c130464e17487597b55747659377",
+        "version" : "0.7.0-rc.94"
       }
     },
     {
