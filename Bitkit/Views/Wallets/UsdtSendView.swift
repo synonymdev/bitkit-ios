@@ -1208,7 +1208,7 @@ struct UsdtSendView: View {
             }
         }
         // A Spending send whose outcome is unknown may still reach a recipient, so no USDT payment starts meanwhile.
-        if await SparkManager.shared.hasOpenCrossChainSend() {
+        if await SparkManager.shared.hasOpenCrossChainSend(recipient: quote.recipient) {
             error = t("usdt__error_pending")
             self.quote = nil
             return
@@ -1421,11 +1421,25 @@ struct UsdtSendView: View {
         while !Task.isCancelled, [.bridging, .bridgeNeedsAttention].contains(submittedStatus) {
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
             do {
-                spendingPayment = try await SparkManager.shared.crossChainPayment(id: id)
+                let fetched = try await SparkManager.shared.crossChainPayment(id: id)
+                guard !Task.isCancelled else { return }
+                spendingPayment = Self.latestPayment(spendingPayment, fetched: fetched)
+            } catch is CancellationError {
+                return
             } catch {
                 Logger.warn("Could not read the Spending payment '\(id)': \(error)", context: "UsdtSendView")
             }
         }
+    }
+
+    /// The payment to show when a poll returns `fetched`: a settled one (delivered, failed or refunded) is never
+    /// replaced by an older read of it that is still delivering.
+    static func latestPayment(_ current: BreezSdkSpark.Payment?, fetched: BreezSdkSpark.Payment) -> BreezSdkSpark.Payment {
+        let settled: Set<UsdtTransferStatus> = [.confirmed, .failed, .bridgeRefunded]
+        guard let current, current.id == fetched.id, settled.contains(transferStatus(of: current)),
+              !settled.contains(transferStatus(of: fetched))
+        else { return fetched }
+        return current
     }
 
     private func showSpendingActivity(_ paymentId: String) async {

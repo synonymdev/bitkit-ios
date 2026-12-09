@@ -187,8 +187,11 @@ struct ActivityItemView: View {
         guard crossChainReloadKey != nil else { return }
         let paymentId = viewModel.activityId
         while !Task.isCancelled {
-            if let record = await SparkManager.shared.crossChainRecord(paymentId: paymentId) {
-                crossChain = record
+            let record = await SparkManager.shared.crossChainRecord(paymentId: paymentId)
+            // A reload replaced this task while it read, so its read may be older than the one shown.
+            guard !Task.isCancelled else { return }
+            if let record {
+                crossChain = SparkCrossChain.latest(crossChain, fetched: record)
             }
             guard crossChain?.status.isOpen == true else { return }
             do { try await Task.sleep(for: .seconds(10)) } catch { return }

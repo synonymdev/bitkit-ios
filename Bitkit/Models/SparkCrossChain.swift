@@ -155,6 +155,13 @@ enum SparkCrossChain {
         return settlement(of: attempt, in: payments, allowClear: synced, now: now)
     }
 
+    /// The record to show when a poll returns `fetched`: a settled order (delivered, failed or refunded) is never
+    /// replaced by an older read of it that is still open.
+    nonisolated static func latest(_ current: SparkCrossChainRecord?, fetched: SparkCrossChainRecord) -> SparkCrossChainRecord {
+        guard let current, current.orderId == fetched.orderId, !current.status.isOpen, fetched.status.isOpen else { return fetched }
+        return current
+    }
+
     /// Whether a cross-chain send is still open, so no other payment may start: one in flight now, or a journaled one
     /// still unsettled after a settle, whose payment may yet reach the recipient.
     nonisolated static func hasOpenSend(
@@ -304,6 +311,23 @@ struct SparkCrossChainSendGuard {
         if mayHaveSent {
             sentQuoteIds.insert(quoteId)
         }
+    }
+}
+
+/// The recipient of an outcome-unknown send that a settle found listed, after the user was told it is pending: the
+/// next payment to that recipient is refused once, so it isn't paid twice by a retry, then the hold ends.
+struct SparkCrossChainSettledHold {
+    private(set) var recipient: String?
+
+    mutating func hold(recipient: String) {
+        self.recipient = recipient
+    }
+
+    /// Whether a payment to `recipient` is refused now; true once for the held recipient, never for another.
+    mutating func consume(recipient: String) -> Bool {
+        guard let held = self.recipient, held.caseInsensitiveCompare(recipient) == .orderedSame else { return false }
+        self.recipient = nil
+        return true
     }
 }
 

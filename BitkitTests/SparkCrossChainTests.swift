@@ -491,6 +491,39 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertFalse(SparkCrossChainStatus.refunded.isOpen)
     }
 
+    func testHoldsTheNextPaymentToAnUnknownSendsRecipientOnceItIsListed() async {
+        let attempt = SparkCrossChainAttempt(quoteId: "quote-1", recipient: Self.recipient, amountSats: 10000, startedAt: 100, earlierPaymentIds: [])
+        var hold = SparkCrossChainSettledHold()
+
+        // The send's outcome was unknown; a later settle finds it listed.
+        let settlement = await SparkCrossChain.settle(attempt, now: 200, hasSynced: { _ in false }, listSends: { [Self.payment(status: .pending)] })
+        guard case .record = settlement else { return XCTFail("Expected the listed send to settle") }
+        hold.hold(recipient: attempt.recipient)
+
+        XCTAssertFalse(hold.consume(recipient: "0x2222222222222222222222222222222222222222"), "Another recipient isn't held")
+        XCTAssertTrue(hold.consume(recipient: Self.recipient.uppercased()), "The next payment to the recipient is refused")
+        XCTAssertFalse(hold.consume(recipient: Self.recipient), "The one after goes out")
+    }
+
+    func testKeepsASettledOrderOverAnOlderPendingRead() throws {
+        let pending = try XCTUnwrap(SparkCrossChain.record(of: Self.payment(status: .pending), sourcePubkey: nil))
+        let delivered = try XCTUnwrap(SparkCrossChain.record(of: Self.payment(status: .completed, conversion: .completed), sourcePubkey: nil))
+        let needsAttention = try XCTUnwrap(SparkCrossChain.record(of: Self.payment(status: .completed, conversion: .refundNeeded), sourcePubkey: nil))
+
+        XCTAssertEqual(SparkCrossChain.latest(nil, fetched: pending), pending)
+        XCTAssertEqual(SparkCrossChain.latest(pending, fetched: delivered), delivered)
+        XCTAssertEqual(SparkCrossChain.latest(delivered, fetched: pending), delivered, "A late pending read never replaces a delivered order")
+        XCTAssertEqual(SparkCrossChain.latest(needsAttention, fetched: pending), pending, "An order needing attention can still move on")
+
+        let bridging = Self.payment(status: .completed)
+        let confirmed = Self.payment(status: .completed, conversion: .completed)
+        let refunded = Self.payment(status: .completed, conversion: .refunded)
+        XCTAssertEqual(UsdtSendView.latestPayment(bridging, fetched: confirmed).id, confirmed.id)
+        XCTAssertEqual(UsdtSendView.transferStatus(of: UsdtSendView.latestPayment(confirmed, fetched: bridging)), .confirmed)
+        XCTAssertEqual(UsdtSendView.transferStatus(of: UsdtSendView.latestPayment(refunded, fetched: bridging)), .bridgeRefunded)
+        XCTAssertEqual(UsdtSendView.transferStatus(of: UsdtSendView.latestPayment(nil, fetched: bridging)), .bridging)
+    }
+
     func testSyncsBeforeSettlingOnlyAnAttemptPastItsGraceEndWithNoSyncAfterIt() async {
         let attempt = SparkCrossChainAttempt(quoteId: "quote-1", recipient: Self.recipient, amountSats: 10000, startedAt: 100, earlierPaymentIds: [])
         let graceEnd = 100 + SparkCrossChainAttempt.expirySecs
