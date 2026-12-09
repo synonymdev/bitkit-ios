@@ -2216,7 +2216,8 @@ class WalletViewModel: ObservableObject {
         totalLightningSats = 0
         maxSendLightningSats = 0
         maxSendChannelSats = -1
-        channelCount = 0
+        // Unknown until the node runs, since a restored wallet may have channels
+        UserDefaults.standard.removeObject(forKey: "channelCount")
 
         onchainAddress = ""
         invalidateReceiveInvoice()

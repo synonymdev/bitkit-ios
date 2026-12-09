@@ -121,6 +121,12 @@ struct ScanPaymentState {
     /// What the channels can send, usable or not, so a channel whose peer is briefly offline is waited for only when it
     /// could pay.
     var channelOutboundSats: UInt64 = 0
+
+    /// The stored count is written each time the node publishes its channels. Before the first such run on this
+    /// install (a fresh install or a restore) it is missing, and the wallet may still have channels.
+    static func mayHaveChannels(publishedChannels: [ChannelDetails]?, storedChannelCount: Int?) -> Bool {
+        publishedChannels?.isEmpty == false || (storedChannelCount ?? 1) > 0
+    }
 }
 
 struct ScanPaymentOperations {
@@ -142,7 +148,10 @@ struct ScanPaymentOperations {
                     hasChannels: channels?.isEmpty == false,
                     hasUsableChannels: channels?.contains(where: \.isUsable) == true,
                     hasChannelFreeRail: lightningService.channelFreeRail?.isReady == true,
-                    hasKnownChannels: channels?.isEmpty == false || UserDefaults.standard.integer(forKey: "channelCount") > 0,
+                    hasKnownChannels: ScanPaymentState.mayHaveChannels(
+                        publishedChannels: channels,
+                        storedChannelCount: UserDefaults.standard.object(forKey: "channelCount") as? Int
+                    ),
                     channelOutboundSats: (channels ?? []).map(\.outboundCapacityMsat).reduce(0, +) / 1000
                 )
             },
