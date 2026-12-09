@@ -728,6 +728,10 @@ struct SendSheet: View {
             setUpSend()
         }
         .onChange(of: wallet.nodeLifecycleState) { _, state in
+            // A scan in flight has cleared the previous target and not yet set its own, so the miss is noted first.
+            if state == .running, Self.isRecipientStep(flow.navigationPath.last ?? currentRoot) {
+                flow.missedValidationOnRecipientStep = true
+            }
             guard !isPreparingRequest else { return }
             // When the node becomes running and we have a scanned invoice, run deferred validation.
             // This covers:
@@ -743,23 +747,22 @@ struct SendSheet: View {
             guard !hasSubmittedPayment else { return }
 
             // A target the payer went Back from is no longer being reviewed, so it can neither open nor close anything.
-            guard state == .running, !flow.hasValidatedAfterSync else { return }
-            if Self.isRecipientStep(flow.navigationPath.last ?? currentRoot) {
-                flow.missedValidationOnRecipientStep = true
-            } else {
+            if state == .running, !flow.hasValidatedAfterSync, !Self.isRecipientStep(flow.navigationPath.last ?? currentRoot) {
                 validatePaymentAfterSync()
             }
         }
         .onChange(of: wallet.hasSyncedOnchainSinceStart) { _, hasSynced in
             // A Savings refusal deferred until the on-chain sync is decided now
             // A target the payer went Back from is no longer being reviewed, so it can neither open nor close anything.
-            guard hasSynced, !isPreparingRequest, app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running,
-                  !flow.hasValidatedAfterSync, !hasSubmittedPayment else { return }
-            // A scan or Manual Continue in flight decided its target before this sync, so it is validated when it opens.
+            guard hasSynced else { return }
+            // A scan or Manual Continue in flight decided its target before this sync, and has cleared the previous
+            // target meanwhile, so the miss is noted before the target checks and validated when the target opens.
             guard !Self.isRecipientStep(flow.navigationPath.last ?? currentRoot) else {
                 flow.missedValidationOnRecipientStep = true
                 return
             }
+            guard !isPreparingRequest, app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running,
+                  !flow.hasValidatedAfterSync, !hasSubmittedPayment else { return }
             validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
         }
         .onChange(of: wallet.hasUsableChannels) { _, hasUsable in
