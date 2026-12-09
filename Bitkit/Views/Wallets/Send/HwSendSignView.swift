@@ -39,9 +39,20 @@ struct HwSendSignView: View {
                 CaptionMText(t("hardware__send_confirm_address"))
                     .padding(.top, 40)
 
-                BodySSBText(invoice.address, contextualAlternates: false)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 8)
+                // The user checks this against the device screen, so it is never truncated: one line when it fits,
+                // otherwise two even halves instead of a wrap that leaves a character or two alone on line 2. At text
+                // sizes where even a half does not fit, it wraps as plain text rather than rewrapping each half.
+                ViewThatFits(in: .horizontal) {
+                    BodySSBText(invoice.address, contextualAlternates: false)
+                        .lineLimit(1)
+                    BodySSBText(invoice.address.splitIntoTwoBalancedLines, contextualAlternates: false)
+                        .fixedSize(horizontal: false, vertical: true)
+                    BodySSBText(invoice.address, contextualAlternates: false)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                // VoiceOver and the journeys read the address, not the inserted line break.
+                .accessibilityLabel(invoice.address)
+                .padding(.top, 8)
 
                 Divider()
                     .padding(.top, 16)
