@@ -80,8 +80,9 @@ final class WalletViewModelWipeTests: XCTestCase {
         _ node: FakeNodeLifecycle,
         nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout
     ) -> WalletViewModel {
-        // A start would otherwise run the one-time network graph cleanup against VSS.
-        snapshotAppDefaults("legacyNetworkGraphCleanupDone")
+        // A start would otherwise run the one-time network graph cleanup against VSS, and one that fails forgets the
+        // Electrum server the app last reached.
+        snapshotAppDefaults("legacyNetworkGraphCleanupDone", ElectrumConfigService.reachedServerKey)
         UserDefaults.standard.set(true, forKey: "legacyNetworkGraphCleanupDone")
         return WalletViewModel(
             nodeLifecycle: node,
