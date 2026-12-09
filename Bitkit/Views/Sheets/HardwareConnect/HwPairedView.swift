@@ -31,8 +31,8 @@ struct HwPairedView: View {
         t(Self.textKey(isPassphraseWallet: isPassphraseWallet, balanceSats: balanceSats, isBalanceLoaded: isBalanceLoaded))
     }
 
-    /// The found-funds copy only when there are funds, and the no-funds copy only once the balance is known: a wallet
-    /// whose watcher has not reported yet reads 0 whatever it holds, so it gets copy that it is being checked.
+    /// The found-funds copy only when there are funds, and the no-funds copy only once the balance is known: until
+    /// every account's watcher has reported, a 0 balance may still be partial, so it gets copy that it is being checked.
     static func textKey(isPassphraseWallet: Bool, balanceSats: UInt64, isBalanceLoaded: Bool = true) -> String {
         let key = isPassphraseWallet ? "hardware__passphrase_paired_text" : "hardware__paired_text"
         if balanceSats > 0 {

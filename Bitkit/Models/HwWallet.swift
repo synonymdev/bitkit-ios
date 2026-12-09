@@ -26,7 +26,7 @@ struct HwWallet: Identifiable {
     let passphraseProtected: Bool
     /// The maker of the device holding this wallet, which decides how it is reached and signed with.
     let vendor: HwWalletVendor
-    /// A watcher has reported this wallet's balance; until then `balanceSats` reads 0 whatever it holds.
+    /// Every watcher planned for this wallet has reported; until then `balanceSats` counts only the accounts that have.
     let isBalanceLoaded: Bool
 
     init(
