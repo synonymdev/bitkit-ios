@@ -243,6 +243,14 @@ final class SendConfirmationSwipeTests: XCTestCase {
         XCTAssertTrue(SendConfirmationView.canEditScannedAmount(walletToPayFrom: .onchain, lightningAmountSats: nil, onchainAmountSats: nil))
     }
 
+    func testASavingsFeeFailureBeforeTheFirstSyncWaitsForIt() {
+        // No coins before the first on-chain sync, so the failure is not shown; the sync recalculates the fee.
+        XCTAssertTrue(SendConfirmationView.defersFeeFailureUntilSync(isHardwarePayment: false, hasSyncedSavings: false))
+        XCTAssertFalse(SendConfirmationView.defersFeeFailureUntilSync(isHardwarePayment: false, hasSyncedSavings: true))
+        // A hardware wallet's coins do not depend on the node's sync.
+        XCTAssertFalse(SendConfirmationView.defersFeeFailureUntilSync(isHardwarePayment: true, hasSyncedSavings: false))
+    }
+
     func testAFailedHardwarePreviewLeavesConfirmOnlyForItsInitialSource() {
         XCTAssertTrue(SendConfirmationView.leavesConfirmAfterFeeFailure(isHardwarePayment: true, isContactPayment: false, afterFundingSwitch: false))
         // A switch to a device that cannot pay keeps Confirm, so another source can be picked.

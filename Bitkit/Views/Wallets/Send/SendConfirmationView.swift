@@ -1585,6 +1585,12 @@ struct SendConfirmationView: View {
 
     /// A hardware preview that fails leaves no fee to send with, so Confirm is left with the reason; a contact payment
     /// has its own amount review. After a funding switch Confirm stays, so another source can still be picked.
+    /// A software Savings fee fails before the first on-chain sync because the wallet has no coins yet; the sync
+    /// recalculates it, so the failure is not shown.
+    static func defersFeeFailureUntilSync(isHardwarePayment: Bool, hasSyncedSavings: Bool) -> Bool {
+        !isHardwarePayment && !hasSyncedSavings
+    }
+
     static func leavesConfirmAfterFeeFailure(isHardwarePayment: Bool, isContactPayment: Bool, afterFundingSwitch: Bool) -> Bool {
         isHardwarePayment && !isContactPayment && !afterFundingSwitch
     }
@@ -3146,6 +3152,9 @@ struct SendConfirmationView: View {
                 }
                 return
             }
+            // Savings have no coins before the first on-chain sync, which calculates the fee again when it lands.
+            guard !Self.defersFeeFailureUntilSync(isHardwarePayment: hwSend.isActive, hasSyncedSavings: wallet.hasSyncedOnchainSinceStart)
+            else { return }
             if app.contactPaymentContext?.incomingPaymentRequest != nil {
                 returnToAmountReview()
             }
