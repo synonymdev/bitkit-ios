@@ -753,6 +753,16 @@ final class HwConnectViewModelTests: XCTestCase {
         XCTAssertFalse(sut.isConnecting)
     }
 
+    func testQrCodeScannedAfterCancelAddsNothing() {
+        sut.onUseQrCode()
+        sut.reset()
+
+        sut.onQrScanned(.cbor(urType: "crypto-account", cbor: Data([2])))
+
+        XCTAssertFalse(sut.isConnecting)
+        XCTAssertEqual(service.addJadeQrDeviceCount, 0)
+    }
+
     func testQrCodeThatIsNotAJadesShowsTheScanError() {
         sut.onUseQrCode()
 

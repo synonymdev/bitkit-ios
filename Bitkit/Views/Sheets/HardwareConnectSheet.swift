@@ -69,6 +69,12 @@ private struct HardwareConnectFlow: View {
                 app.requestedHomePage = 0
             }
         }
+        .onChange(of: sheets.activeSheetConfiguration?.id) { _, id in
+            // As the sheet starts closing, before its animation ends, so a photo still being read is dropped.
+            if id != .hardwareConnect {
+                viewModel.reset()
+            }
+        }
         .onDisappear {
             viewModel.reset()
             sheets.hardwareConnectHandlesPairing = false
@@ -101,7 +107,10 @@ private struct HardwareConnectFlow: View {
                 errorMessage: viewModel.errorMessage,
                 onScanned: viewModel.onQrScanned,
                 onPinReplyDone: viewModel.onQrPinReplyDone,
-                onCancel: { sheets.hideSheet() }
+                onCancel: {
+                    viewModel.reset()
+                    sheets.hideSheet()
+                }
             )
         case .found:
             HwFoundView(

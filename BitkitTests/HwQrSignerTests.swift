@@ -11,7 +11,7 @@ final class HwQrSignerTests: XCTestCase {
         await waitForRequest(sut)
         XCTAssertEqual(sut.request, .verifyAddress("bcrt1qaddress"))
 
-        sut.complete()
+        sut.complete(requestId: sut.requestId)
         try await shown.value
         XCTAssertNil(sut.request)
     }
@@ -43,11 +43,29 @@ final class HwQrSignerTests: XCTestCase {
         let shown = Task { try await sut.showAddress("bcrt1qaddress") }
         await waitForRequest(sut)
 
-        sut.complete()
-        sut.complete()
+        let id = sut.requestId
+        sut.complete(requestId: id)
+        sut.complete(requestId: id)
 
         try await shown.value
         XCTAssertNil(sut.request)
+    }
+
+    func testAScanForAnEndedRequestLeavesTheNextOneOpen() async throws {
+        let sut = HwQrSigner()
+        let first = Task { try await sut.showAddress("first") }
+        await waitForRequest(sut)
+        let staleId = sut.requestId
+        sut.cancel()
+        _ = try? await first.value
+
+        let second = Task { try await sut.showAddress("second") }
+        await waitForRequest(sut)
+        sut.complete(requestId: staleId)
+
+        XCTAssertEqual(sut.request, .verifyAddress("second"))
+        sut.complete(requestId: sut.requestId)
+        try await second.value
     }
 
     private func waitForRequest(_ sut: HwQrSigner) async {

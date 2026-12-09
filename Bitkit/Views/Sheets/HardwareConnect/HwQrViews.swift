@@ -201,12 +201,17 @@ struct HwQrOverlay: View {
     var body: some View {
         ZStack {
             if let request = signer.request {
+                let requestId = signer.requestId
                 switch request {
                 case let .signPsbt(frames):
-                    HwQrSignContent(frames: frames, onSigned: { signer.complete($0) }, onCancel: { signer.cancel() })
-                        .id(frames)
+                    HwQrSignContent(
+                        frames: frames,
+                        onSigned: { signer.complete($0, requestId: requestId) },
+                        onCancel: { signer.cancel() }
+                    )
+                    .id(requestId)
                 case let .verifyAddress(address):
-                    HwQrAddressContent(address: address, onDone: { signer.complete() }, onCancel: { signer.cancel() })
+                    HwQrAddressContent(address: address, onDone: { signer.complete(requestId: requestId) }, onCancel: { signer.cancel() })
                 }
             }
         }

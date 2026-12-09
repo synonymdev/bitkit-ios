@@ -12,7 +12,7 @@ enum HwQrRequest: Equatable {
 
 /// Device steps for a hardware wallet added by QR code. Nothing connects: the app shows a QR code for the
 /// device to scan and, for signing, scans the device's answer back. `request` is what the overlay shows,
-/// and the overlay ends it with `complete(_:)` or `cancel()`. One request at a time.
+/// and the overlay ends it with `complete(_:requestId:)` or `cancel()`. One request at a time.
 @Observable
 @MainActor
 final class HwQrSigner {
@@ -22,6 +22,12 @@ final class HwQrSigner {
     static let psbtFragmentLength: UInt32 = 80
 
     private(set) var request: HwQrRequest?
+
+    /// Identifies the open request. The overlay passes it back on completion, so a scan that finishes
+    /// after its screen closed cannot complete a newer request.
+    var requestId: UInt64 {
+        pendingId
+    }
 
     @ObservationIgnored private var pending: CheckedContinuation<String, Error>?
     @ObservationIgnored private var pendingId: UInt64 = 0
@@ -39,8 +45,8 @@ final class HwQrSigner {
         _ = try await present(.verifyAddress(address))
     }
 
-    func complete(_ result: String = "") {
-        finish(.success(result))
+    func complete(_ result: String = "", requestId: UInt64) {
+        finish(.success(result), id: requestId)
     }
 
     /// Ends the open request, and any waiting behind it, the way declining on the device does, so callers

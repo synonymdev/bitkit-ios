@@ -168,6 +168,8 @@ final class HwConnectViewModel {
     private var labelInitialized = false
     private var searchTask: Task<Void, Never>?
     private var connectTask: Task<Void, Never>?
+    /// False once the user leaves the QR step, so a photo that finishes reading later adds nothing.
+    private var isQrStepOpen = false
 
     init(service: HwConnectServicing) {
         self.service = service
@@ -230,6 +232,7 @@ final class HwConnectViewModel {
         vendor = .blockstream
         qrPinReply = nil
         errorMessage = nil
+        isQrStepOpen = true
         phase = .qrScan
     }
 
@@ -237,7 +240,7 @@ final class HwConnectViewModel {
     /// Jade to scan, or its account export, which adds the wallet.
     func onQrScanned(_ payload: UrPayload) {
         // The camera keeps reading after the export is added, which must not add it again.
-        guard phase == .qrScan, connectTask == nil, qrPinReply == nil else { return }
+        guard isQrStepOpen, phase == .qrScan, connectTask == nil, qrPinReply == nil else { return }
         guard case let .cbor(urType, cbor) = payload, urType == Self.urTypeAccount || urType == Self.urTypeJadePin else {
             errorMessage = t("hardware__qr_scan_error")
             return
@@ -532,6 +535,7 @@ final class HwConnectViewModel {
     func reset() {
         searchTask?.cancel()
         searchTask = nil
+        isQrStepOpen = false
         cancelConnect()
         passphraseInput = ""
         isSubmittingPassphrase = false
