@@ -32,7 +32,8 @@ final class HwQrSigner {
     @ObservationIgnored private var pending: CheckedContinuation<String, Error>?
     @ObservationIgnored private var pendingId: UInt64 = 0
     @ObservationIgnored private var isBusy = false
-    @ObservationIgnored private var waiters: [CheckedContinuation<Void, Error>] = []
+    @ObservationIgnored private var waiters: [(id: UInt64, continuation: CheckedContinuation<Void, Error>)] = []
+    @ObservationIgnored private var nextWaiterId: UInt64 = 0
 
     /// Shows `psbt` as an animated QR code and returns the signed PSBT the device shows back.
     func signPsbt(_ psbt: String) async throws -> String {
@@ -54,7 +55,7 @@ final class HwQrSigner {
     func cancel() {
         let queued = waiters
         waiters = []
-        queued.forEach { $0.resume(throwing: JadeError.UserCancelled) }
+        queued.forEach { $0.continuation.resume(throwing: JadeError.UserCancelled) }
         finish(.failure(JadeError.UserCancelled))
     }
 
@@ -85,14 +86,33 @@ final class HwQrSigner {
         pending.resume(with: result)
     }
 
+    /// Waits for the open request to end. A caller cancelled while waiting stops waiting and leaves the
+    /// open request as it is.
     private func acquire() async throws {
         guard isBusy else {
             isBusy = true
             return
         }
-        try await withCheckedThrowingContinuation { continuation in
-            waiters.append(continuation)
+        nextWaiterId &+= 1
+        let id = nextWaiterId
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    waiters.append((id, continuation))
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.dropWaiter(id)
+            }
         }
+    }
+
+    private func dropWaiter(_ id: UInt64) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        waiters.remove(at: index).continuation.resume(throwing: CancellationError())
     }
 
     private func release() {
@@ -100,6 +120,6 @@ final class HwQrSigner {
             isBusy = false
             return
         }
-        waiters.removeFirst().resume()
+        waiters.removeFirst().continuation.resume()
     }
 }

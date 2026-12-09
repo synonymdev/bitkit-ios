@@ -68,6 +68,29 @@ final class HwQrSignerTests: XCTestCase {
         try await second.value
     }
 
+    func testCancellingAQueuedCallerLeavesTheOpenRequest() async throws {
+        let sut = HwQrSigner()
+        let first = Task { try await sut.showAddress("first") }
+        await waitForRequest(sut)
+        let queued = Task { try await sut.showAddress("queued") }
+        for _ in 0 ..< 20 {
+            await Task.yield()
+        }
+
+        queued.cancel()
+
+        do {
+            try await queued.value
+            XCTFail("A cancelled queued request must throw")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertEqual(sut.request, .verifyAddress("first"))
+        sut.complete(requestId: sut.requestId)
+        try await first.value
+        XCTAssertNil(sut.request)
+    }
+
     private func waitForRequest(_ sut: HwQrSigner) async {
         for _ in 0 ..< 100 where sut.request == nil {
             await Task.yield()
