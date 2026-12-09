@@ -123,6 +123,8 @@ struct SendEnterManuallyView: View {
         // A lookup (LNURL, Lightning address) can outlast a PIN lock; its result must not route, or choose QuickPay,
         // after the unlock.
         let isBeforeLock = app.lockCheck()
+        // Back while the lookup runs abandons it, so its target must not open on top of the step the payer went to
+        let pathAtContinue = navigationPath
         do {
             wallet.resetSendState(speed: settings.defaultTransactionSpeed)
 
@@ -143,7 +145,7 @@ struct SendEnterManuallyView: View {
                 isCurrentScan: isBeforeLock
             )
 
-            guard isBeforeLock() else { return }
+            guard isBeforeLock(), navigationPath == pathAtContinue else { return }
             if let route = PaymentNavigationHelper.appropriateSendRoute(
                 app: app,
                 currency: currency,
