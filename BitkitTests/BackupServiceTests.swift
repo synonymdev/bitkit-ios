@@ -111,6 +111,7 @@ final class BackupServiceTests: XCTestCase {
         let requestFailure = "error sending request for url (https://backup.example/lnurl_auth/auth)"
         for details in [requestFailure, "error performing external request: \(requestFailure)",
                         "LNURL authentication timed out", "error performing external request: LNURL authentication timed out",
+                        "error sending request", "error performing external request: error sending request",
                         "error sending request for url (http://127.0.0.1:1/custom/callback)",
                         "error sending request for url (http://[::1]:8080/auth?value=a%20b)",
                         "error sending request for url (https://xn--bcher-kva.example/auth)"]
@@ -121,6 +122,8 @@ final class BackupServiceTests: XCTestCase {
             "permission denied",
             "invalid JWT",
             "LNURL authentication timed out after retry",
+            "error sending request body",
+            "prefix error sending request",
             "HTTP status client error (401 Unauthorized)",
             "error decoding response body",
             "error performing external request: permission denied",

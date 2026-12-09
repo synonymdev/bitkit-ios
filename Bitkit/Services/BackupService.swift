@@ -726,8 +726,10 @@ class BackupService {
         case let VssError.AuthError(details):
             let prefix = "error performing external request: "
             let requestFailure = details.hasPrefix(prefix) ? String(details.dropFirst(prefix.count)) : details
-            // The VSS library gives up on LNURL-auth after its deadline; the next attempt may get through.
-            return requestFailure == "LNURL authentication timed out" || isVssRequestSendFailure(requestFailure)
+            // The VSS library gives up on LNURL-auth after its deadline; the next attempt may get through. From 0.5.26-rc12
+            // it cuts the signed callback URL out of a failed sign-in request, leaving "error sending request".
+            return requestFailure == "LNURL authentication timed out" || requestFailure == "error sending request"
+                || isVssRequestSendFailure(requestFailure)
         default:
             return false
         }

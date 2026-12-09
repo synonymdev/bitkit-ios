@@ -185,6 +185,11 @@ struct InitializingWalletView: View {
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            timer?.invalidate()
+            if !shouldStopAnimation {
+                shouldStopAnimation = true
+                Haptics.stopHaptics()
+            }
         }
     }
 }
