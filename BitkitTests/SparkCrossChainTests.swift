@@ -175,6 +175,7 @@ final class SparkCrossChainTests: XCTestCase {
         let payment = try await SparkManager.sendLookingUpOnFailure(
             send: { throw SdkError.NetworkError("timeout") },
             lookup: { listed },
+            isCurrent: { true },
             closeUnsent: { closed = true },
             settleLater: { settlesLater = true }
         )
@@ -192,6 +193,7 @@ final class SparkCrossChainTests: XCTestCase {
             _ = try await SparkManager.sendLookingUpOnFailure(
                 send: { throw SdkError.NetworkError("timeout") },
                 lookup: { nil },
+                isCurrent: { true },
                 closeUnsent: { closed = true },
                 settleLater: { settlesLater = true }
             )
@@ -210,6 +212,7 @@ final class SparkCrossChainTests: XCTestCase {
             _ = try await SparkManager.sendLookingUpOnFailure(
                 send: { throw SdkError.InsufficientFunds(tokenIdentifier: nil) },
                 lookup: { lookedUp = true; return nil },
+                isCurrent: { true },
                 closeUnsent: { closed = true },
                 settleLater: { XCTFail("A refused send has nothing to settle") }
             )
@@ -217,6 +220,51 @@ final class SparkCrossChainTests: XCTestCase {
         } catch {
             XCTAssertTrue(closed)
             XCTAssertFalse(lookedUp)
+        }
+    }
+
+    @MainActor
+    func testDropsTheOutcomeOfASendWhoseWalletWasWipedMeanwhile() async {
+        do {
+            _ = try await SparkManager.sendLookingUpOnFailure(
+                send: { Self.payment(status: .pending) },
+                lookup: { XCTFail("A sent payment needs no lookup"); return nil },
+                isCurrent: { false },
+                closeUnsent: { XCTFail("The new wallet's journal is never closed") },
+                settleLater: { XCTFail("The new wallet never settles the old send") }
+            )
+            XCTFail("Expected a sent payment to be dropped")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+
+        for sendError: Error in [SdkError.NetworkError("timeout"), SdkError.InsufficientFunds(tokenIdentifier: nil)] {
+            do {
+                _ = try await SparkManager.sendLookingUpOnFailure(
+                    send: { throw sendError },
+                    lookup: { XCTFail("The new wallet's payments are never searched"); return nil },
+                    isCurrent: { false },
+                    closeUnsent: { XCTFail("The new wallet's journal is never closed") },
+                    settleLater: { XCTFail("The new wallet never settles the old send") }
+                )
+                XCTFail("Expected the send to fail")
+            } catch {
+                XCTAssertTrue(error is CancellationError)
+            }
+        }
+
+        var current = true
+        do {
+            _ = try await SparkManager.sendLookingUpOnFailure(
+                send: { throw SdkError.NetworkError("timeout") },
+                lookup: { current = false; return Self.payment(status: .pending) },
+                isCurrent: { current },
+                closeUnsent: { XCTFail("The new wallet's journal is never closed") },
+                settleLater: { XCTFail("The new wallet never settles the old send") }
+            )
+            XCTFail("Expected a payment found after a wipe to be dropped")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
         }
     }
 
@@ -236,6 +284,43 @@ final class SparkCrossChainTests: XCTestCase {
         guard case .closeUnsent = SparkCrossChain.settlement(of: attempt, in: [], allowClear: true, now: expired) else {
             return XCTFail("Expected the attempt to close as never sent")
         }
+    }
+
+    func testClosesAnUnlistedAttemptOnlyFromAListReadAfterASyncPastItsGraceEnd() async {
+        let attempt = SparkCrossChainAttempt(quoteId: "quote-1", recipient: Self.recipient, amountSats: 10000, startedAt: 100, earlierPaymentIds: [])
+        let graceEnd = 100 + SparkCrossChainAttempt.expirySecs
+        var calls: [String] = []
+        var syncedAfter: [UInt64] = []
+
+        let closed = await SparkCrossChain.settle(
+            attempt, now: graceEnd,
+            hasSynced: { calls.append("sync"); syncedAfter.append($0); return true },
+            listSends: { calls.append("list"); return [] }
+        )
+        guard case .closeUnsent = closed else { return XCTFail("Expected the attempt to close as never sent") }
+        XCTAssertEqual(calls, ["sync", "list"], "The sync is checked before the list is read")
+        XCTAssertEqual(syncedAfter, [graceEnd], "Only a sync started past the grace end counts")
+
+        guard case .wait = await SparkCrossChain.settle(attempt, now: graceEnd, hasSynced: { _ in false }, listSends: { [] }) else {
+            return XCTFail("No sync past the grace end keeps it open")
+        }
+        guard case .wait = await SparkCrossChain.settle(
+            attempt, now: graceEnd - 1, hasSynced: { _ in XCTFail("No sync counts before the grace end"); return true }, listSends: { [] }
+        ) else {
+            return XCTFail("The send call may still run before the grace end")
+        }
+        guard case .record = await SparkCrossChain.settle(
+            attempt, now: graceEnd, hasSynced: { _ in true }, listSends: { [Self.payment(status: .pending)] }
+        ) else {
+            return XCTFail("A listed send is recorded")
+        }
+        guard case .record = await SparkCrossChain.settle(
+            attempt, now: 100, hasSynced: { _ in false }, listSends: { [Self.payment(status: .pending)] }
+        ) else {
+            return XCTFail("A listed send is recorded without a sync")
+        }
+        let unread = await SparkCrossChain.settle(attempt, now: graceEnd, hasSynced: { _ in true }, listSends: { nil })
+        XCTAssertNil(unread, "An unread list settles nothing")
     }
 
     func testFindsTheAttemptsOwnSendAmongSparksPayments() {
@@ -268,16 +353,30 @@ final class SparkCrossChainTests: XCTestCase {
     func testWarnsAboutASpendingPaymentAsTheRegularSpendingSendDoes() {
         XCTAssertEqual(
             UsdtSendView.spendingWarnings(
-                amountSats: 10000, feeSats: 100, spendingBalanceSats: 100_000, isAmountOverUsdLimit: false, isFeeOverUsdLimit: false
+                amountSats: 10000, spendingBalanceSats: 100_000, isAmountOverUsdLimit: false, feeUsdt: 100_000, amountUsdt: 10_000_000
             ),
             []
         )
         XCTAssertEqual(
             UsdtSendView.spendingWarnings(
-                amountSats: 60000, feeSats: 40000, spendingBalanceSats: 100_000, isAmountOverUsdLimit: true, isFeeOverUsdLimit: true
+                amountSats: 60000, spendingBalanceSats: 100_000, isAmountOverUsdLimit: true, feeUsdt: 11_000_000, amountUsdt: 20_000_000
             ),
             ["wallet__send_dialog2", "wallet__send_dialog1", "wallet__send_dialog4", "wallet__send_dialog3"]
         )
+    }
+
+    func testWarnsAboutASpendingPaymentsFeeInUsdtWithoutARate() {
+        let warnings = { (fee: UInt64, amount: UInt64) in
+            UsdtSendView.spendingWarnings(
+                amountSats: 1000, spendingBalanceSats: 100_000, isAmountOverUsdLimit: false, feeUsdt: fee, amountUsdt: amount
+            )
+        }
+
+        XCTAssertEqual(warnings(10_000_001, 100_000_000), ["wallet__send_dialog4"], "A fee over $10 warns")
+        XCTAssertEqual(warnings(10_000_000, 100_000_000), [], "A fee of exactly $10 does not")
+        XCTAssertEqual(warnings(500_001, 1_000_000), ["wallet__send_dialog3"], "A fee over half the amount warns")
+        XCTAssertEqual(warnings(500_000, 1_000_000), [], "A fee of half the amount does not")
+        XCTAssertEqual(warnings(0, 0), [], "No fee never warns")
     }
 
     // MARK: - Activity
@@ -334,6 +433,14 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertNil(preimage)
         XCTAssertEqual(description, "")
         XCTAssertEqual(bolt11, "ethereum:\(Self.recipient)@42161")
+    }
+
+    func testFollowsAnOrderUntilItsDeliveryOrRefundEnds() {
+        XCTAssertTrue(SparkCrossChainStatus.pending.isOpen)
+        XCTAssertTrue(SparkCrossChainStatus.refundNeeded.isOpen, "An order waiting for its refund still changes to refunded")
+        XCTAssertFalse(SparkCrossChainStatus.completed.isOpen)
+        XCTAssertFalse(SparkCrossChainStatus.failed.isOpen)
+        XCTAssertFalse(SparkCrossChainStatus.refunded.isOpen)
     }
 
     func testSkipsPaymentsThatAreNotCrossChain() {

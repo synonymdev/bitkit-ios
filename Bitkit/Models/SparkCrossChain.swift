@@ -139,6 +139,22 @@ enum SparkCrossChain {
         return allowClear && now >= attempt.startedAt + SparkCrossChainAttempt.expirySecs ? .closeUnsent : .wait
     }
 
+    /// Settles a journaled attempt from Spark's payments: records its payment once listed, and closes one Spark doesn't
+    /// list as never sent once the list follows a sync that started past the attempt's grace end (`startedAt` plus
+    /// `expirySecs`), when the send call has ended. The sync is checked before the list is read, so a sync ending
+    /// between the two never drops a listed send. Nil when the list can't be read.
+    nonisolated static func settle(
+        _ attempt: SparkCrossChainAttempt,
+        now: UInt64,
+        hasSynced: (UInt64) async -> Bool,
+        listSends: () async -> [BreezSdkSpark.Payment]?
+    ) async -> SparkCrossChainSettlement? {
+        let graceEnd = attempt.startedAt + SparkCrossChainAttempt.expirySecs
+        let synced = now >= graceEnd ? await hasSynced(graceEnd) : false
+        guard let payments = await listSends() else { return nil }
+        return settlement(of: attempt, in: payments, allowClear: synced, now: now)
+    }
+
     /// The record of a cross-chain send kept with its activity; nil for any other payment.
     nonisolated static func record(of payment: BreezSdkSpark.Payment, sourcePubkey: String?) -> SparkCrossChainRecord? {
         guard let order = payment.orchestraOrder else { return nil }
@@ -313,6 +329,11 @@ enum SparkCrossChainStatus: Equatable {
     case failed
     case refundNeeded
     case refunded
+
+    /// The order can still change: delivering, or waiting for its refund.
+    var isOpen: Bool {
+        self == .pending || self == .refundNeeded
+    }
 
     init(_ status: BreezSdkSpark.ConversionStatus) {
         switch status {

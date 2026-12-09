@@ -172,16 +172,16 @@ struct ActivityItemView: View {
         }
     }
 
-    /// Changes with the activity, so its USDT delivery is read again when it does.
+    /// Changes with the activity and once Spark is ready, so its USDT delivery is read again when either does.
     private var crossChainReloadKey: String? {
         guard case let .lightning(activity) = viewModel.activity, activity.txType == .sent, activity.invoice.hasPrefix("ethereum:") else {
             return nil
         }
-        return "\(activity.id)-\(activity.status)-\(activity.updatedAt ?? 0)"
+        return "\(activity.id)-\(activity.status)-\(activity.updatedAt ?? 0)-\(SparkManager.shared.isReady)"
     }
 
-    /// Reads the USDT delivery of a Spending payment to a USDT address, and again while it is delivering, so the
-    /// delivered amount and transaction show once they land.
+    /// Reads the USDT delivery of a Spending payment to a USDT address, and again while it is delivering or waiting for
+    /// its refund, so the delivered amount, transaction and refund show once they land.
     private func followCrossChain() async {
         // TODO(bitkit-core cross_chain): read `activity.crossChain` once the bitkit-core pin has it.
         guard crossChainReloadKey != nil else { return }
@@ -190,7 +190,7 @@ struct ActivityItemView: View {
             if let record = await SparkManager.shared.crossChainRecord(paymentId: paymentId) {
                 crossChain = record
             }
-            guard crossChain?.status == .pending else { return }
+            guard crossChain?.status.isOpen == true else { return }
             do { try await Task.sleep(for: .seconds(10)) } catch { return }
         }
     }

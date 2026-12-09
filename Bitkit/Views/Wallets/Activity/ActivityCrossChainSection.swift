@@ -12,6 +12,7 @@ struct ActivityCrossChainSection: View {
         VStack(spacing: 16) {
             HStack(alignment: .top, spacing: 16) {
                 truncatedCell(title: t("usdt__to_address"), value: record.recipient, icon: "user")
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("ActivityCrossChainRecipient")
                 UsdtDetailCell(title: t("usdt__recipient_network"), value: record.destination?.label ?? record.chain, icon: "usdt-network",
                                iconColor: accentColor)

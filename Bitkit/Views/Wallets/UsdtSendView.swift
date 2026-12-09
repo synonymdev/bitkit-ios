@@ -58,6 +58,8 @@ struct UsdtSendView: View {
     @State private var showingFundingSources = false
     /// The route Spending pays the recipient over on the selected network; nil when Spending can't pay it.
     @State private var spendingRoute: CrossChainRoutePair?
+    /// Spending became unavailable while a quote or send was busy, so the sheet switches to USDT once it ends.
+    @State private var fallsBackToUsdt = false
     @State private var spendingQuote: SparkCrossChainQuote?
     @State private var spendingMaximumQuote: SparkCrossChainQuote?
     @State private var spendingPayment: BreezSdkSpark.Payment?
@@ -270,6 +272,11 @@ struct UsdtSendView: View {
         .onChange(of: isReviewingPayment, initial: true) { _, reviewing in
             onReviewChange?(reviewing)
         }
+        .onChange(of: busy) { _, isBusy in
+            guard !isBusy, fallsBackToUsdt else { return }
+            fallsBackToUsdt = false
+            selectFundingSource(.usdt)
+        }
         .task(id: "\(recipient)-\(destination)-\(editingAmount)-\(SparkManager.shared.canSendCrossChain)") {
             await loadSpendingRoute()
         }
@@ -278,7 +285,8 @@ struct UsdtSendView: View {
                 do { destinations = try await usdt.sendDestinations() }
                 catch { Logger.warn("Could not load USDT bridge destinations", context: "UsdtSendView") }
             }
-            guard !Task.isCancelled, settings.isUsdtEnabled, !busy, !submitted, !hasReview, maximumQuote == nil,
+            // Spending may have been picked while the destinations loaded; its fixed amount is quoted from there.
+            guard !Task.isCancelled, settings.isUsdtEnabled, !busy, !submitted, !hasReview, maximumQuote == nil, !paysFromSpending,
                   editingAmount, !showingNetworks,
                   !initialRecipient.isEmpty, recipient == initialRecipient, amount == initialAmount, destination == .arbitrum,
                   (try? parsePaykitAmountInput(asset: .usdt, value: amount)) != nil else { return }
@@ -1041,28 +1049,25 @@ struct UsdtSendView: View {
         return warnings
     }
 
-    /// The regular Spending send's warnings, in sats and USD: Orchestra's fee counts at the BTC/USD rate.
+    /// The regular Spending send's warnings: the balance one in sats, the amount one in USD, and the fee ones in USDT,
+    /// Orchestra's fee against the USDT amount, so they never wait on a rate.
     private func spendingWarnings(_ quote: SparkCrossChainQuote) -> [String] {
-        let orchestraFeeSats = SparkCrossChain.sats(usdtAtomic: quote.fee, rate: currency.paykitRate) ?? 0
-        let (feeSats, overflow) = quote.sourceTransferFeeSats.addingReportingOverflow(orchestraFeeSats)
-        let fee = overflow ? UInt64.max : feeSats
         let amountUsd = currency.convert(sats: quote.amountInSats, to: "USD")?.value
-        let feeUsd = currency.convert(sats: fee, to: "USD")?.value
         return Self.spendingWarnings(
             amountSats: quote.amountInSats,
-            feeSats: fee,
             spendingBalanceSats: SparkManager.shared.balanceSats,
             isAmountOverUsdLimit: settings.warnWhenSendingOver100 && amountUsd.map { $0 > 100 } == true,
-            isFeeOverUsdLimit: feeUsd.map { $0 > 10 } == true
+            feeUsdt: quote.fee,
+            amountUsdt: quote.usdtAmount
         )
     }
 
     static func spendingWarnings(
         amountSats: UInt64,
-        feeSats: UInt64,
         spendingBalanceSats: UInt64,
         isAmountOverUsdLimit: Bool,
-        isFeeOverUsdLimit: Bool
+        feeUsdt: UInt64,
+        amountUsdt: UInt64
     ) -> [String] {
         var warnings: [String] = []
         if amountSats > spendingBalanceSats / 2 {
@@ -1071,8 +1076,11 @@ struct UsdtSendView: View {
         if isAmountOverUsdLimit {
             warnings.append("wallet__send_dialog1")
         }
-        warnings += SendConfirmationView.feeWarnings(feeSats: feeSats, amountSats: amountSats, isOverUsdLimit: isFeeOverUsdLimit).map {
-            $0 == .fee ? "wallet__send_dialog4" : "wallet__send_dialog3"
+        if feeUsdt > 10_000_000 {
+            warnings.append("wallet__send_dialog4")
+        }
+        if feeUsdt > 0, feeUsdt > amountUsdt / 2 {
+            warnings.append("wallet__send_dialog3")
         }
         return warnings
     }
@@ -1224,7 +1232,7 @@ struct UsdtSendView: View {
         guard !submitted else { return }
         guard canPayFromSpending, editingAmount, !recipient.isEmpty, SparkManager.shared.canSendCrossChain else {
             spendingRoute = nil
-            selectFundingSource(.usdt)
+            fallBackToUsdt()
             return
         }
         spendingRoute = nil
@@ -1240,6 +1248,17 @@ struct UsdtSendView: View {
         guard !Task.isCancelled, !submitted else { return }
         spendingRoute = route
         if route == nil {
+            fallBackToUsdt()
+        } else {
+            fallsBackToUsdt = false
+        }
+    }
+
+    /// Pays from USDT; while a quote or send is busy, once it ends.
+    private func fallBackToUsdt() {
+        if busy, paysFromSpending {
+            fallsBackToUsdt = true
+        } else {
             selectFundingSource(.usdt)
         }
     }
@@ -1297,21 +1316,26 @@ struct UsdtSendView: View {
     }
 
     /// Quotes the typed USDT amount from Spending, converted to sats at the rate the amount header shows; a maximum
-    /// quotes the whole sendable balance.
+    /// quotes the whole sendable balance. A quote whose route went, or that Spending stopped paying from, while it was
+    /// quoted ends as cancelled.
     private func prepareSpendingQuote(maximum: Bool) async throws -> SparkCrossChainQuote {
-        guard let spendingRoute else { throw SparkCrossChainError.routeUnavailable }
-        guard !maximum else {
-            return try await SparkManager.shared.prepareCrossChainSend(
-                recipient: recipient, route: spendingRoute, destination: destination, usdtAmount: nil, amountSats: nil
+        guard let route = spendingRoute else { throw SparkCrossChainError.routeUnavailable }
+        let prepared: SparkCrossChainQuote
+        if maximum {
+            prepared = try await SparkManager.shared.prepareCrossChainSend(
+                recipient: recipient, route: route, destination: destination, usdtAmount: nil, amountSats: nil
+            )
+        } else {
+            let usdtAmount = try usdtParseAmount(value: amount.replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: "."))
+            guard let sats = SparkCrossChain.sats(usdtAtomic: usdtAmount, rate: currency.paykitRate) else {
+                throw PaykitAmountError.rateUnavailable
+            }
+            prepared = try await SparkManager.shared.prepareCrossChainSend(
+                recipient: recipient, route: route, destination: destination, usdtAmount: usdtAmount, amountSats: sats
             )
         }
-        let usdtAmount = try usdtParseAmount(value: amount.replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: "."))
-        guard let sats = SparkCrossChain.sats(usdtAtomic: usdtAmount, rate: currency.paykitRate) else {
-            throw PaykitAmountError.rateUnavailable
-        }
-        return try await SparkManager.shared.prepareCrossChainSend(
-            recipient: recipient, route: spendingRoute, destination: destination, usdtAmount: usdtAmount, amountSats: sats
-        )
+        guard paysFromSpending, spendingRoute == route else { throw CancellationError() }
+        return prepared
     }
 
     private func sendFromSpending() async {
