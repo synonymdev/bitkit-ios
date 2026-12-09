@@ -11,7 +11,7 @@ extension BitkitCore.PaykitAmount {
 
     /// The sats this amount holds; the app quotes and routes only bitcoin, so another asset is a bug.
     var sats: UInt64 {
-        precondition(asset == Self.btcAsset, "Expected a bitcoin amount, got '\(asset)'")
+        precondition(asset == Self.btcAsset && decimals == 8, "Expected a bitcoin amount, got '\(asset)' (\(decimals))")
         return atomic
     }
 }

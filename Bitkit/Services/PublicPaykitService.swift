@@ -347,11 +347,11 @@ enum PublicPaykitService {
     }
 
     static func parseEndpoint(candidate: PublicPaymentEndpointCandidate) -> Endpoint? {
-        parseEndpoint(identifier: candidate.identifier, payload: candidate.payload)
+        parseContactEndpoint(identifier: candidate.identifier, payload: candidate.payload)
     }
 
     static func parseEndpoint(candidate: PrivatePaymentEndpointCandidate) -> Endpoint? {
-        parseEndpoint(identifier: candidate.identifier, payload: candidate.payload)
+        parseContactEndpoint(identifier: candidate.identifier, payload: candidate.payload)
     }
 
     static func serializePayload(value: String) throws -> String {
