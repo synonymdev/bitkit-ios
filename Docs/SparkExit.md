@@ -16,7 +16,7 @@ Under `Bitkit/Services/SparkExit/` unless noted:
 - `SparkExitRecord`, `SparkExitStore`, `SparkExitRecordCoder`, `SparkExitLostLeafStore`: the exit record, saved as JSON.
 - `EsploraSparkExitChain` (`SparkExitBroadcaster.swift`): chain reads and broadcasts.
 - `SparkExitFundingKey`, `SparkExitMath`, `SparkExitFundingIndexes` (`SparkExitFunding.swift`), `SparkExitFundingRelease`,
-  `SparkExitLeftoverSweep` (`SparkExitSweep.swift`), `SparkExitEarlierAddresses`: the funding key and fee math, when
+  `SparkExitLeftoverSweep` (`SparkExitSweep.swift`), `SparkExitEarlierAddressStore`: the funding key and fee math, when
   funding is let go, the leftover sweep, and earlier funding addresses to keep watching.
 - `SparkExitBackgroundRun`: the background run.
 - Screens: `Bitkit/Views/Settings/Advanced/SparkExitViews.swift` (intro, quote, funding, pay, confirm, progress and fee
@@ -30,8 +30,10 @@ Exit transactions pay their fees through CPFP children funded from a dedicated a
 `SparkManager.readsSavingsChain`, or from any other wallet; funding counts after 1 confirmation. Starting an exit
 creates a `SPARK_EXIT` transfer, settled when the exit ends or is cancelled.
 
-An exit can be cancelled only before it is built and while nothing was funded or seen at the funding address. With
-nothing there the record is deleted; coins that arrive later end the exit as cancelled and are swept back.
+An exit can be cancelled only before it is built and while nothing was funded or seen at the funding address. If
+coins reached the address by the time of the cancel, the exit ends as cancelled and they are swept back to Savings.
+Otherwise the record is deleted and the address stays watched for 28 days; a later payment to it is not swept
+automatically.
 
 ## State machine
 
@@ -53,7 +55,8 @@ Each tick, by phase:
 - Done or failed: the driver watches for late payments and sweeps leftover funding back to Savings.
 
 Each step's status comes from the SDK: confirmed, ready, waiting for dependencies, waiting for its timelock, or
-unverified. A ready step is broadcast and rebroadcast every 10 minutes until accepted. The timelocks come from the SDK;
+unverified. A ready step is broadcast on every tick until a host accepts it, then again every 10 minutes until
+it confirms. The timelocks come from the SDK;
 the app adds none.
 
 ## Broadcast and read hosts
@@ -88,7 +91,8 @@ Reminders warn when funding is still missing and before a timelock's deadline.
 exit:
 
 - Spark sends and withdrawals are refused (`SparkSpends`), and the send sheet never offers Spark.
-- Spark's part of Spending shows as zero, and Transfer to Savings sees no Spark balance.
+- The exiting leaves leave Spending (only Spark funds outside the exit stay), and Transfer to Savings sees no Spark
+  balance.
 - Leaf optimization is off, and the `SPARK_EXIT` backup uploads nothing.
 
 ## Storage

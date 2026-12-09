@@ -1,6 +1,6 @@
 # Receive Liquidity Behavior
 
-This document describes how the receive flow decides whether to show a Lightning invoice, whether Spark or the LDK node creates it, and when it points the user to Manual Setup. Blocktank no longer sells Lightning channels, so Bitkit creates no CJIT invoice or channel order: when the channels cannot take a payment, Spark receives it. Only when Spark is not ready and Spending needs more inbound liquidity than its channels have does the flow show the Transfer Unavailable screen, whose Continue opens Manual Setup. See [Spark.md](Spark.md#receiving) for Spark's side.
+This document describes how the receive flow decides whether to show a Lightning invoice, whether Spark or the LDK node creates it, and when it points the user to Manual Setup. Blocktank no longer sells Lightning channels, so Bitkit creates no CJIT invoice or channel order: when the channels cannot take a payment, Spark receives it. When Spark is not ready and the channels cannot take the payment, the Auto and Spending tabs hide and the flow shows Savings only. See [Spark.md](Spark.md#receiving) for Spark's side.
 
 ## Who creates the invoice
 
@@ -29,10 +29,9 @@ With Spark ready, `LightningService` creates the invoice on Spark when there is 
 
 - Spark not ready, and no ready channel or ready inbound liquidity is `0`:
   - No Lightning invoice is created.
-  - The normal QR remains Savings/onchain only.
-  - The Spending tab shows the receive-on-spending onboarding.
-  - Tapping receive spending opens the Transfer Unavailable screen.
-  - Editing from Savings or Auto updates the receive amount and returns to the normal QR.
+  - The Auto and Spending tabs hide, and a selected Auto or Spending tab moves to Savings.
+  - The QR is Savings/onchain only.
+  - Editing from Savings updates the receive amount and returns to the normal QR.
 
 - Spark not ready, ready channel, inbound liquidity greater than `0`, zero/variable amount:
   - A Lightning invoice is allowed.
@@ -45,8 +44,7 @@ With Spark ready, `LightningService` creates the invoice on Spark when there is 
 
 - Spark not ready, ready channel, fixed amount greater than inbound liquidity:
   - A normal Lightning invoice is not shown.
-  - Editing from Spending opens the Transfer Unavailable screen.
-  - Editing from Savings or Auto returns to the normal QR with Savings/onchain only.
+  - The Auto and Spending tabs hide, and editing returns to the normal QR with Savings/onchain only.
 
 ## Invariants
 

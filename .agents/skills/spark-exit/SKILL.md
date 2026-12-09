@@ -23,7 +23,8 @@ Read in this order:
 
 - `phase`, tagged by its name: `awaitingFunding` or `needsFunding` with `requiredSats`, `running`, `done`, or `failed`
   with its reason.
-- `funding`: the coins seen at the funding address, and the Savings payment that funded it, if any.
+- `funding`: the funding address and the confirmed coins adopted from it; `fundingPaymentTxid` holds the Savings
+  payment that funded it, if any.
 - `generation` and `recovery`: the current build. `recovery` holds the SDK's signed transactions per leaf in the SDK's
   JSON shape, the same as Android's record.
 - `broadcastLog`: one entry per transaction of the current generation, with its attempts, rejections and last outcome.
@@ -32,8 +33,8 @@ Read in this order:
 - After the end: the leftover sweep of unused fee funding back to Savings.
 
 Next to it, `spark-exit-lost-leaves.json`, `spark-exit-earlier-addresses.json` and `spark-exit-restore.json` (exit
-data staged by a restore). A `spark-exit.unreadable-*.json` copy means the record could not be decoded and was salvaged
-to rebuild from chain.
+data staged by a restore). A `spark-exit.unreadable-*.json` copy means the record could not be decoded: it was set
+aside, and salvaged to rebuild from chain when enough of it could be read (otherwise no exit record is loaded).
 
 ## 2. The chain
 

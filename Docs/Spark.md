@@ -42,8 +42,9 @@ Networks:
   stack when a debug build sets `SPARK_LOCAL_CONFIG_B64` and `SPARK_LOCAL_CHAIN_URL` with the local E2E backend.
 - Other networks have no Spark: Spending there is channels only.
 
-`SparkManager.readsSavingsChain` says whether Spark reads the same chain as Savings: on mainnet always, on regtest only
-with the local stack whose Spark and Electrum hosts match (`Env.sharesLocalSparkChain`). Transfer to Spending
+`SparkManager.readsSavingsChain` says whether Spark reads the same chain as Savings: on mainnet always, on regtest when
+Spark reads Bitkit's chain (`SPARK_CHAIN_SERVICE_URL` set), or with the local stack whose Spark and Electrum hosts
+match (`Env.sharesLocalSparkChain`). Transfer to Spending
 (`canFundFromChain`), a Spark withdrawal to Savings and exit funding from Savings need it, since they move coins between
 the two.
 
