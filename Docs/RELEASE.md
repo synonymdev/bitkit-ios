@@ -89,17 +89,16 @@ Create a signed `vX.Y.Z-rc1` tag on the candidate commit. Get `previous_release_
 ```bash
 git tag -s v2.0.7-rc1 -m "v2.0.7-rc1" &&
   git tag -v v2.0.7-rc1 &&
-  git push origin refs/tags/v2.0.7-rc1
-
-gh release create v2.0.7-rc1 \
-  --title "v2.0.7" \
-  --draft \
-  --verify-tag \
-  --generate-notes \
-  --notes-start-tag "$previous_release_tag"
+  git push origin refs/tags/v2.0.7-rc1 &&
+  gh release create v2.0.7-rc1 \
+    --title "v2.0.7" \
+    --draft \
+    --verify-tag \
+    --generate-notes \
+    --notes-start-tag "$previous_release_tag"
 ```
 
-Share the draft link for release-note review.
+If the signed RC tag exists only locally after an interrupted push, verify its signature and commit, and push it before creating the draft. Share the draft link for release-note review.
 
 ### Generate Store Release Notes
 
@@ -169,7 +168,7 @@ git tag -s v2.0.7 'v2.0.7-rc4^{commit}' -m "v2.0.7" &&
   git push origin refs/tags/v2.0.7
 ```
 
-If the final tag already exists, verify its signature and confirm that it points to the approved commit. Stop on a mismatch and preserve the existing tag. Edit the existing GitHub release to use the final tag, clear **Set as a pre-release** if selected, and **save as a draft**. Keep the approved release notes and assets.
+If the final tag already exists, verify its signature and confirm that it points to the approved commit. Stop on a mismatch and preserve the existing tag. If the verified final tag exists only locally after an interrupted push, push it before editing the draft. Confirm the remote final tag resolves to the approved RC commit. Edit the existing GitHub release to use the final tag, clear **Set as a pre-release** if selected, and **save as a draft**. Keep the approved release notes and assets.
 
 ---
 
