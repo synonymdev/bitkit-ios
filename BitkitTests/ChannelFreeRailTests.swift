@@ -1367,6 +1367,22 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(AppViewModel.isWithdrawReceivedOnRail(withdraw(min: 0, max: 0), isRailReady: true))
     }
 
+    @MainActor
+    func testWhileTheNodeIsDownOnlyTheRailsCachedInvoiceIsKept() async throws {
+        let railInvoice = try await Bitkit.LightningService.shared.receive(amountSats: 1000, description: "")
+        let wallet = WalletViewModel()
+
+        wallet.nodeLifecycleState = .starting
+        XCTAssertTrue(wallet.canKeepInvoiceForNodeState(railInvoice.uppercased()))
+        XCTAssertFalse(wallet.canKeepInvoiceForNodeState(Self.invoice))
+        wallet.nodeLifecycleState = .running
+        XCTAssertTrue(wallet.canKeepInvoiceForNodeState(Self.invoice))
+
+        Bitkit.LightningService.shared.forgetRailAttempts()
+        wallet.nodeLifecycleState = .starting
+        XCTAssertFalse(wallet.canKeepInvoiceForNodeState(railInvoice), "A wiped rail's invoices are forgotten")
+    }
+
     func testAnAmountUnderASatIsNeverInvoicedAsAmountless() {
         typealias Route = Bitkit.LightningService.ReceiveRoute
         XCTAssertEqual(Bitkit.LightningService.receiveRoute(amountMsats: 500, railTakes: true), Route.refused)

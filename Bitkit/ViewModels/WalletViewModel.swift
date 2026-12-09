@@ -1739,6 +1739,7 @@ class WalletViewModel: ObservableObject {
 
     private func hasReusablePublicPaykitInvoice() async -> Bool {
         guard !publicPaykitBolt11.isEmpty, publicPaykitBolt11ExpiresAt > Date().timeIntervalSince1970 + Self.publicPaykitInvoiceRefreshBufferSeconds,
+              canKeepInvoiceForNodeState(publicPaykitBolt11),
               case let .lightning(lightningInvoice) = try? await decode(invoice: publicPaykitBolt11) else { return false }
         return !lightningInvoice.isExpired &&
             lightningInvoice.amountSatoshis == 0 &&
@@ -1920,8 +1921,14 @@ class WalletViewModel: ObservableObject {
     }
 
     func isReceiveInvoiceReusable(_ invoice: String) async throws -> Bool {
+        guard canKeepInvoiceForNodeState(invoice) else { return false }
         guard case let .lightning(decoded) = try await decode(invoice: invoice) else { return false }
         return !decoded.isExpired
+    }
+
+    /// While the node is down only the channel-free rail's invoice can be paid, so a cached node invoice is replaced.
+    func canKeepInvoiceForNodeState(_ invoice: String) -> Bool {
+        nodeLifecycleState == .running || lightningService.isRailInvoice(invoice)
     }
 
     func syncReceivePublicPaykitEndpoints(isSessionCurrent: @escaping @MainActor () -> Bool) async throws {

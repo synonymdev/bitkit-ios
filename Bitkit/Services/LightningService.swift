@@ -1352,6 +1352,18 @@ class LightningService: NodeLifecycleService {
         )
     }
 
+    private let railInvoicesLock = NSLock()
+    private var railInvoices: Set<String> = []
+
+    private func noteRailInvoice(_ invoice: String) {
+        railInvoicesLock.withLock { _ = railInvoices.insert(invoice.lowercased()) }
+    }
+
+    /// Whether the channel-free rail made `invoice` since the app started, so it can be paid while the node is down.
+    func isRailInvoice(_ invoice: String) -> Bool {
+        railInvoicesLock.withLock { railInvoices.contains(invoice.lowercased()) }
+    }
+
     func receiveMsats(
         amountMsats: UInt64? = nil,
         description: String,
@@ -1363,7 +1375,9 @@ class LightningService: NodeLifecycleService {
             let railTakes = await shouldReceiveWithRail(rail, amountSats: amountMsats.map { ($0 + 999) / 1000 }, isPaykitEndpoint: isPaykitEndpoint)
             switch Self.receiveRoute(amountMsats: amountMsats, railTakes: railTakes) {
             case let .rail(amountSats):
-                return try await rail.receive(amountSats: amountSats, description: description, expirySecs: expirySecs)
+                let invoice = try await rail.receive(amountSats: amountSats, description: description, expirySecs: expirySecs)
+                noteRailInvoice(invoice)
+                return invoice
             case .refused:
                 throw AppError(
                     message: t("other__lnurl_withdr_error_no_capacity"),
@@ -1915,7 +1929,7 @@ class LightningService: NodeLifecycleService {
         }
     }
 
-    /// Called when the rail's wallet is wiped, as its payments go with it.
+    /// Called when the rail's wallet is wiped, as its payments and invoices go with it.
     func forgetRailAttempts() {
         eventCallbackLock.withLock {
             railAttemptsStore.removeObject(forKey: Self.uncertainRailSendsKey)
@@ -1924,6 +1938,7 @@ class LightningService: NodeLifecycleService {
             attemptRecordedAt[Self.railAttemptsKey] = nil
             railFailureCreatedAt = [:]
         }
+        railInvoicesLock.withLock { railInvoices.removeAll() }
     }
 
     /// Called when the node's wallet is wiped, as its payments go with it.
