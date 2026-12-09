@@ -725,7 +725,8 @@ class BackupService {
         case let VssError.AuthError(details):
             let prefix = "error performing external request: "
             let requestFailure = details.hasPrefix(prefix) ? String(details.dropFirst(prefix.count)) : details
-            return isVssRequestSendFailure(requestFailure)
+            // The VSS library gives up on LNURL-auth after its deadline; the next attempt may get through.
+            return requestFailure == "LNURL authentication timed out" || isVssRequestSendFailure(requestFailure)
         default:
             return false
         }
