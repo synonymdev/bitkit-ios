@@ -385,6 +385,14 @@ struct SendAmountView: View {
                 await calculateMaxSendableAmount()
             }
         }
+        .onChange(of: wallet.hasSyncedOnchainSinceStart) { _, hasSynced in
+            // A maximum taken before the first sync counted no coins
+            if Self.recalculatesMaxAfterSync(hasSynced: hasSynced, isHardwarePayment: hwSend.isActive, walletType: app.selectedWalletToPayFrom) {
+                Task {
+                    await calculateMaxSendableAmount()
+                }
+            }
+        }
         .onChange(of: wallet.selectedFeeRateSatsPerVByte) {
             // Recalculate max sendable amount when fee rate becomes available or changes
             if hwSend.isActive || app.selectedWalletToPayFrom == .onchain {
@@ -849,6 +857,10 @@ struct SendAmountView: View {
             visibilityTime: Toast.visibilityTimeShort,
             accessibilityIdentifier: "SendAmountExceededToast"
         )
+    }
+
+    static func recalculatesMaxAfterSync(hasSynced: Bool, isHardwarePayment: Bool, walletType: WalletType) -> Bool {
+        hasSynced && !isHardwarePayment && walletType == .onchain
     }
 
     private func calculateMaxSendableAmount() async {
