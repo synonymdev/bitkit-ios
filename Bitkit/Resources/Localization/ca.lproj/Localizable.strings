@@ -988,7 +988,6 @@
 "settings__backup__failed_message" = "Bitkit no ha pogut fer còpia de seguretat de les dades de la cartera. Tornant a intentar en {interval, plural, one {# minut} other {# minuts}}.";
 "settings__backup__latest" = "últimes còpies de seguretat de dades";
 "settings__backup__category_connections" = "Connexions";
-"settings__backup__category_connection_receipts" = "Rebuts de connexió";
 "settings__backup__category_transaction_log" = "Registre de transaccions";
 "settings__backup__category_wallet" = "Impulsos i transferències";
 "settings__backup__category_settings" = "Configuració";

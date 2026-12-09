@@ -18,7 +18,7 @@ final class BackupServiceTests: XCTestCase {
             await recorder.recordUpload(key: key, data: data)
         })
         service.setWiping(true)
-        for category in [BackupCategory.settings, .widgets, .activity, .blocktank] {
+        for category in [BackupCategory.settings, .widgets, .activity] {
             let outcome = await service.triggerBackup(category: category)
             XCTAssertEqual(outcome, .failed)
         }
@@ -351,6 +351,16 @@ final class BackupServiceTests: XCTestCase {
             errorDetails: "error sending request for url (https://backup.example/vss/putObjects)"
         )))
         XCTAssertFalse(BackupService.isTemporaryBackupFailure(VssError.GetError(errorDetails: "undecryptable")))
+    }
+
+    func testOldBlocktankInfoOnlyFillsAnEmptyCache() {
+        XCTAssertEqual(BackupService.blocktankInfoToRestore(backup: "backup", cached: nil), "backup")
+        XCTAssertNil(BackupService.blocktankInfoToRestore(backup: "backup", cached: "fetched"))
+        XCTAssertNil(BackupService.blocktankInfoToRestore(backup: String?.none, cached: nil))
+    }
+
+    func testTheLatestBackupTimeStillReadsTheOldBlocktankOrders() {
+        XCTAssertTrue(BackupService.latestBackupTimeKeys.contains(BackupService.blocktankBackupKey), "Old backups still hold the receipts")
     }
 
     func testPublicAddressMigrationSchedulesWalletBackupOnStartup() async throws {

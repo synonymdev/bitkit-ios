@@ -940,7 +940,6 @@
 "settings__backup__failed_title" = "Falha no Backup";
 "settings__backup__failed_message" = "A Bitkit falhou ao fazer o backup dos dados da carteira. Tentando novamente em {interval, plural, one {# minuto} other {# minutos}}.";
 "settings__backup__category_connections" = "Conexões";
-"settings__backup__category_connection_receipts" = "Detalhes da Conexão";
 "settings__backup__category_transaction_log" = "Histórico de transações";
 "settings__backup__category_wallet" = "Boosts e transferências";
 "settings__backup__category_settings" = "Ajustes";

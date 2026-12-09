@@ -892,7 +892,6 @@
 "settings__backup__failed_title" = "فشل النسخ الاحتياطي للبيانات";
 "settings__backup__failed_message" = "فشل Bitkit في عمل نسخة احتياطية لبيانات المحفظة. إعادة المحاولة خلال {interval, plural, zero {# دقيقة} one {دقيقة واحدة} two {دقيقتين} few {# دقائق} many {# دقيقة} other {# دقيقة}}.";
 "settings__backup__category_connections" = "الاتصالات";
-"settings__backup__category_connection_receipts" = "إيصالات الاتصال";
 "settings__backup__category_transaction_log" = "سجل المعاملات";
 "settings__backup__category_wallet" = "التعزيزات والتحويلات";
 "settings__backup__category_settings" = "الإعدادات";

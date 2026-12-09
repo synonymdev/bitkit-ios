@@ -1050,7 +1050,6 @@
 "settings__backup__status_failed" = "Nieudana kopia zapasowa: {time}";
 "settings__backup__status_success" = "Najnowsza kopia zapasowa: {time}";
 "settings__backup__category_connections" = "Połączenia";
-"settings__backup__category_connection_receipts" = "Potwierdzenia połączenia";
 "settings__backup__category_transaction_log" = "Log transakcji";
 "settings__backup__category_wallet" = "Przyśpieszenia i transfery";
 "settings__backup__category_settings" = "Ustawienia";

@@ -1051,7 +1051,6 @@
 "settings__backup__status_failed" = "Copia de seguridad falló: {time}";
 "settings__backup__status_success" = "Última Copia de Seguridad: {time}";
 "settings__backup__category_connections" = "Conexiones";
-"settings__backup__category_connection_receipts" = "Recibos de conexión";
 "settings__backup__category_transaction_log" = "Registro de transacciones";
 "settings__backup__category_wallet" = "Impulsos y transferencias";
 "settings__backup__category_settings" = "Ajustes";
