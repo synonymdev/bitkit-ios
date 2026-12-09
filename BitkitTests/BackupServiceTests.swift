@@ -1,10 +1,26 @@
 @testable import Bitkit
 import Combine
 import Paykit
+import VssRustClientFfi
 import XCTest
 
 @MainActor
 final class BackupServiceTests: XCTestCase {
+    func testATransportErrorIsATemporaryBackupFailureAndAnUnreadableCopyIsNot() {
+        XCTAssertTrue(BackupService.isTemporaryBackupFailure(VssError.UnknownError(errorDetails: "timeout")))
+        XCTAssertFalse(BackupService.isTemporaryBackupFailure(VssError.GetError(errorDetails: "undecryptable")))
+    }
+
+    func testOldBlocktankInfoOnlyFillsAnEmptyCache() {
+        XCTAssertEqual(BackupService.blocktankInfoToRestore(backup: "backup", cached: nil), "backup")
+        XCTAssertNil(BackupService.blocktankInfoToRestore(backup: "backup", cached: "fetched"))
+        XCTAssertNil(BackupService.blocktankInfoToRestore(backup: String?.none, cached: nil))
+    }
+
+    func testTheLatestBackupTimeStillReadsTheOldBlocktankOrders() {
+        XCTAssertTrue(BackupService.latestBackupTimeKeys.contains(BackupService.blocktankBackupKey), "Old backups still hold the receipts")
+    }
+
     func testPublicAddressMigrationSchedulesWalletBackupOnStartup() async throws {
         let defaults = try makeIsolatedDefaults()
         defaults.set(3, forKey: AppDataMigrations.versionKey)

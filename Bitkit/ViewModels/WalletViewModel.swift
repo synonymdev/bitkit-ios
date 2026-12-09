@@ -251,8 +251,8 @@ class WalletViewModel: ObservableObject {
             }
         }
 
-        // Detached, so an unreachable Blocktank never delays the start
-        Task { await connectMovedPeers() }
+        // Fee rates are read from Blocktank's info, often from the copy saved on the device
+        Task { _ = try? await coreService.blocktank.info(refresh: true) }
 
         Task { @MainActor in
             try? await refreshBip21(syncPublicPaykit: false)
@@ -261,23 +261,6 @@ class WalletViewModel: ObservableObject {
         // Always sync on start but don't need to wait for this
         Task { @MainActor in
             try? await sync()
-        }
-    }
-
-    /// Follows Blocktank nodes that moved, as the node only dials the address it saved for them.
-    private func connectMovedPeers() async {
-        var listed: [ILspNode]?
-        do {
-            listed = try await coreService.blocktank.info(refresh: true)?.nodes
-        } catch {
-            Logger.warn("Failed to fetch Blocktank nodes: \(error)", context: "WalletViewModel")
-        }
-        do {
-            let lspNodes = listed.flatMap { $0.isEmpty ? nil : $0 } ?? Env.blocktankFallbackNodes
-            try await lightningService.connectMovedPeers(lspNodes: lspNodes)
-            await syncStateAsync()
-        } catch {
-            Logger.warn("Failed to connect moved Blocktank peers: \(error)", context: "WalletViewModel")
         }
     }
 

@@ -220,7 +220,7 @@ This app integrates with:
 - **LDK Node** (Lightning Development Kit) for Lightning Network functionality
 - **BitkitCore** (Rust-based core library) for Bitcoin operations
 - **Electrum/Esplora** for blockchain data
-- **Spark** (Breez SDK) for the Spending balance. Blocktank no longer opens channels; the app only reads existing Blocktank orders and CJIT entries
+- **Spark** (Breez SDK) for the Spending balance. Blocktank no longer opens channels; the app makes no order or CJIT request and only reads the orders saved on the device. Fee rates still come from Blocktank
 
 ## Prerequisites
 
@@ -471,7 +471,6 @@ While the project is transitioning away from traditional ViewModels, these still
 - `ActivityListViewModel`: Transaction/payment history
 - `TransferViewModel`: Transfer flows (send/receive)
 - `NavigationViewModel`, `SheetViewModel`: UI navigation state
-- `BlocktankViewModel`: Reads existing Blocktank channel orders and CJIT entries
 
 **Key Directories:**
 - `Components/`: Reusable UI components (buttons, sliders, widgets)

@@ -4,7 +4,6 @@ import SwiftUI
 
 struct LightningConnectionsView: View {
     @EnvironmentObject var app: AppViewModel
-    @EnvironmentObject var blocktank: BlocktankViewModel
     @EnvironmentObject var channelDetails: ChannelDetailsViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var network: NetworkMonitor
@@ -13,7 +12,6 @@ struct LightningConnectionsView: View {
     @State private var showClosedConnections = false
     @State private var isRefreshing = false
     @State private var closedChannels: [ClosedChannelDetails] = []
-    @State private var pendingConnections: [ChannelDetails] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -250,6 +248,10 @@ struct LightningConnectionsView: View {
         wallet.totalInboundLightningSats ?? 0
     }
 
+    private var pendingConnections: [ChannelDetails] {
+        channelDetails.pendingConnections(wallet: wallet)
+    }
+
     private var openChannels: [ChannelDetails] {
         guard let channels = wallet.channels else { return [] }
         return channels.filter(\.isChannelReady)
@@ -266,26 +268,10 @@ struct LightningConnectionsView: View {
     // MARK: - Helper Methods
 
     private func loadData() async {
-        await withTaskGroup(of: Void.self) { group in
-            // Load pending connections
-            group.addTask {
-                let connections = await channelDetails.pendingConnections(wallet: wallet)
-                await MainActor.run {
-                    pendingConnections = connections
-                }
-            }
-
-            // Load closed channels
-            group.addTask {
-                do {
-                    let channels = try await CoreService.shared.activity.closedChannels()
-                    await MainActor.run {
-                        closedChannels = channels
-                    }
-                } catch {
-                    Logger.error("Failed to load closed channels: \(error)")
-                }
-            }
+        do {
+            closedChannels = try await CoreService.shared.activity.closedChannels()
+        } catch {
+            Logger.error("Failed to load closed channels: \(error)")
         }
     }
 
@@ -294,15 +280,6 @@ struct LightningConnectionsView: View {
         isRefreshing = true
 
         await withTaskGroup(of: Void.self) { group in
-            // Refresh Blocktank orders
-            group.addTask {
-                do {
-                    try await blocktank.refreshOrders()
-                } catch {
-                    Logger.error("Failed to refresh Blocktank orders: \(error)")
-                }
-            }
-
             group.addTask {
                 await SparkManager.shared.refreshState()
             }
@@ -313,18 +290,6 @@ struct LightningConnectionsView: View {
                     try await wallet.sync()
                 } catch {
                     Logger.error("Failed to sync wallet: \(error)")
-                }
-            }
-
-            // Load closed channels from bitkit-core
-            group.addTask {
-                do {
-                    let channels = try await CoreService.shared.activity.closedChannels()
-                    await MainActor.run {
-                        closedChannels = channels
-                    }
-                } catch {
-                    Logger.error("Failed to load closed channels: \(error)")
                 }
             }
         }
@@ -381,7 +346,6 @@ private struct EmptyStateView: View {
     NavigationStack {
         LightningConnectionsView()
             .environmentObject(WalletViewModel())
-            .environmentObject(BlocktankViewModel())
     }
     .preferredColorScheme(.dark)
 }
