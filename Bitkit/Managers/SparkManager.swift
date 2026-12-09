@@ -1738,11 +1738,15 @@ final class SparkManager: ChannelFreeLightningRail {
             conversionOptions: nil,
             feePolicy: amountSats == nil ? .feesIncluded : nil
         ))
-        return try SparkCrossChainQuote(prepared: prepared, destination: destination, usdtAmount: usdtAmount, isMaximum: amountSats == nil)
+        return try SparkCrossChainQuote(
+            prepared: prepared, destination: destination, usdtAmount: usdtAmount, isMaximum: amountSats == nil,
+            requestedSats: amountSats, requestedRecipient: recipient
+        )
     }
 
-    /// Sends a cross-chain quote once. Cross-chain sends take no idempotency key, so the attempt is journaled before
-    /// `sendPayment`, and a send that throws is looked up in Spark's payments before it counts as failed.
+    /// Sends a cross-chain quote once. The attempt is journaled before `sendPayment` with the send's idempotency key, which
+    /// Spark makes the deposit's payment id, and a send that throws is looked up in Spark's payments by it before it
+    /// counts as failed, so a deposit is found even when Orchestra's order was never saved on it.
     func sendCrossChain(_ quote: SparkCrossChainQuote) async throws -> BreezSdkSpark.Payment {
         guard !isExiting, !isWiping else { throw ChannelFreeRailSendRefused(reason: t("wallet__payment_failed_description")) }
         // A wipe while this send runs moves on to another wallet: its journal, guard and activity are left alone, and
@@ -1781,16 +1785,20 @@ final class SparkManager: ChannelFreeLightningRail {
             recipient: quote.recipient,
             amountSats: quote.amountInSats,
             startedAt: UInt64(Date().timeIntervalSince1970),
-            earlierPaymentIds: earlier.map(\.id)
+            earlierPaymentIds: earlier.map(\.id),
+            paymentId: UUID().uuidString.lowercased()
         )
         Self.pendingCrossChainSend = attempt
         mayHaveSent = true
         let payment = try await Self.sendLookingUpOnFailure(
             send: {
                 try await self.spends.run {
-                    try await sdk.sendPayment(request: SendPaymentRequest(prepareResponse: quote.prepared, options: nil, idempotencyKey: nil))
+                    try await sdk.sendPayment(request: SendPaymentRequest(
+                        prepareResponse: quote.prepared, options: nil, idempotencyKey: attempt.paymentId
+                    ))
                 }.payment
             },
+            quoteExpiresAt: quote.expiresAt,
             lookup: { await self.listCrossChainSends().flatMap { SparkCrossChain.matchingSend(attempt, in: $0) } },
             isCurrent: isCurrent,
             closeUnsent: {
@@ -1820,6 +1828,7 @@ final class SparkManager: ChannelFreeLightningRail {
     /// nothing closed or settled.
     static func sendLookingUpOnFailure(
         send: () async throws -> BreezSdkSpark.Payment,
+        quoteExpiresAt: Date? = nil,
         lookup: () async -> BreezSdkSpark.Payment?,
         isCurrent: () -> Bool,
         closeUnsent: () -> Void,
@@ -1830,11 +1839,23 @@ final class SparkManager: ChannelFreeLightningRail {
             payment = try await send()
         } catch {
             guard isCurrent() else { throw CancellationError() }
-            if SparkCrossChain.isRefusedBeforeSending(error) {
+            let isInvalidInput = if case SdkError.InvalidInput = error {
+                true
+            } else {
+                false
+            }
+            if SparkCrossChain.isRefusedBeforeSending(error, quoteExpiresAt: quoteExpiresAt), !isInvalidInput {
                 closeUnsent()
                 throw error
             }
             let listed = await lookup()
+            // The SDK's expiry check refused it before the deposit, which the lookup confirms: the review quotes
+            // again, as for an expiry caught here.
+            if listed == nil, isInvalidInput, SparkCrossChain.isRefusedBeforeSending(error, quoteExpiresAt: quoteExpiresAt) {
+                guard isCurrent() else { throw CancellationError() }
+                closeUnsent()
+                throw SparkCrossChainError.quoteExpired
+            }
             guard isCurrent() else { throw CancellationError() }
             guard let listed else {
                 Logger.warn("Cross-chain send failed and Spark lists no payment for it: \(error)", context: "SparkManager")
@@ -1891,8 +1912,8 @@ final class SparkManager: ChannelFreeLightningRail {
         return payment
     }
 
-    /// The cross-chain record of the activity with this Spark payment id; nil for any other payment, or once the
-    /// wallet was wiped meanwhile.
+    /// The cross-chain record of the activity with this Spark payment id, saving the activity's status as it reads it;
+    /// nil for any other payment, or once the wallet was wiped meanwhile.
     func crossChainRecord(paymentId: String) async -> SparkCrossChainRecord? {
         let generation = connectGeneration
         guard let payment = try? await requireSdk().getPayment(request: GetPaymentRequest(paymentId: paymentId)).payment,
@@ -1900,6 +1921,7 @@ final class SparkManager: ChannelFreeLightningRail {
         else { return nil }
         let sourcePubkey = await sparkIdentityPubkey()
         guard generation == connectGeneration, !isWiping else { return nil }
+        await recordActivity(payment)
         return SparkCrossChain.record(of: payment, sourcePubkey: sourcePubkey)
     }
 
@@ -2566,7 +2588,9 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     /// A cross-chain send as the payment its Lightning activity is saved from: the Spark payment id, the sats sent to the
-    /// provider as its value and Spark's fee as its fee, and the recipient's USDT payment URI as its invoice.
+    /// provider as its value and Spark's fee as its fee, and the recipient's USDT payment URI as its invoice. It shows
+    /// as sent once Orchestra delivered, and as failed when the order failed or was refunded, so a settled row never
+    /// needs to change back.
     nonisolated static func crossChainActivityPayment(_ payment: Payment, record: SparkCrossChainRecord) -> LDKNode.PaymentDetails {
         PaymentDetails(
             id: payment.id,
@@ -2575,12 +2599,12 @@ final class SparkManager: ChannelFreeLightningRail {
                 preimage: nil,
                 secret: nil,
                 description: "",
-                bolt11: SparkCrossChain.paymentURI(recipient: record.recipient, chainId: record.chainId)
+                bolt11: SparkCrossChain.paymentURI(recipient: record.recipient, chainId: record.chainId, contract: record.assetContract)
             ),
             amountMsat: sats(payment.amount) * 1000,
             feePaidMsat: sats(payment.fees) * 1000,
             direction: .outbound,
-            status: ldkStatus(payment.status),
+            status: ldkStatus(SparkCrossChain.activityStatus(of: payment)),
             latestUpdateTimestamp: payment.timestamp
         )
     }

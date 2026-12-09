@@ -2,6 +2,7 @@ import BigNumber
 @testable import Bitkit
 import BitkitCore
 import BreezSdkSpark
+import LDKNode
 import XCTest
 
 final class SparkCrossChainTests: XCTestCase {
@@ -114,6 +115,33 @@ final class SparkCrossChainTests: XCTestCase {
         )) { error in
             XCTAssertEqual(error as? SparkCrossChainError, .routeUnavailable)
         }
+    }
+
+    func testRefusesAQuoteThatTakesMoreSatsThanRequested() {
+        XCTAssertThrowsError(try SparkCrossChainQuote(
+            prepared: Self.prepared(amountIn: 3000, estimatedOut: 1_480_000, fee: 20000, transferFeeSats: 0),
+            destination: .arbitrum, usdtAmount: 1_500_000, isMaximum: false, requestedSats: 1500
+        )) { error in
+            XCTAssertEqual(error as? SparkCrossChainError, .routeUnavailable)
+        }
+        XCTAssertNoThrow(try SparkCrossChainQuote(
+            prepared: Self.prepared(amountIn: 1500, estimatedOut: 1_480_000, fee: 20000, transferFeeSats: 0),
+            destination: .arbitrum, usdtAmount: 1_500_000, isMaximum: false, requestedSats: 1500
+        ))
+    }
+
+    func testRefusesAQuoteThatDeliversFarBelowTheTypedAmount() {
+        XCTAssertThrowsError(try SparkCrossChainQuote(
+            prepared: Self.prepared(amountIn: 1500, estimatedOut: 600_000, fee: 20000, transferFeeSats: 0),
+            destination: .arbitrum, usdtAmount: 1_000_000, isMaximum: false
+        )) { error in
+            XCTAssertEqual(error as? SparkCrossChainError, .routeUnavailable)
+        }
+        // Within the fee and 1% slippage.
+        XCTAssertNoThrow(try SparkCrossChainQuote(
+            prepared: Self.prepared(amountIn: 1500, estimatedOut: 970_000, fee: 20000, transferFeeSats: 0),
+            destination: .arbitrum, usdtAmount: 1_000_000, isMaximum: false
+        ))
     }
 
     func testReadsFractionalSecondExpiries() throws {
@@ -245,6 +273,46 @@ final class SparkCrossChainTests: XCTestCase {
     }
 
     @MainActor
+    func testASendRefusedForAnExpiredQuoteClosesItsJournalAndQuotesAgain() async {
+        var closed = false
+        do {
+            _ = try await SparkManager.sendLookingUpOnFailure(
+                send: { throw SdkError.InvalidInput("Cross-chain quote has expired. Please re-prepare.") },
+                quoteExpiresAt: Date().addingTimeInterval(-1),
+                lookup: { nil },
+                isCurrent: { true },
+                closeUnsent: { closed = true },
+                settleLater: { XCTFail("A refused send has nothing to settle") }
+            )
+            XCTFail("Expected the send to fail")
+        } catch {
+            XCTAssertTrue(closed)
+            XCTAssertEqual(error as? SparkCrossChainError, .quoteExpired)
+        }
+    }
+
+    @MainActor
+    func testAnInvalidInputBeforeTheQuoteExpiresKeepsItsJournal() async {
+        var lookedUp = false
+        var settlesLater = false
+        do {
+            _ = try await SparkManager.sendLookingUpOnFailure(
+                send: { throw SdkError.InvalidInput("transfer refused") },
+                quoteExpiresAt: Date().addingTimeInterval(60),
+                lookup: { lookedUp = true; return nil },
+                isCurrent: { true },
+                closeUnsent: { XCTFail("Spark's transfer may have sent it") },
+                settleLater: { settlesLater = true }
+            )
+            XCTFail("Expected the send to fail")
+        } catch {
+            XCTAssertTrue(lookedUp)
+            XCTAssertTrue(settlesLater)
+            XCTAssertEqual(error as? SparkCrossChainError, .outcomeUnknown)
+        }
+    }
+
+    @MainActor
     func testDropsTheOutcomeOfASendWhoseWalletWasWipedMeanwhile() async {
         do {
             _ = try await SparkManager.sendLookingUpOnFailure(
@@ -342,6 +410,31 @@ final class SparkCrossChainTests: XCTestCase {
         }
         let unread = await SparkCrossChain.settle(attempt, now: graceEnd, hasSynced: { _ in true }, listSends: { nil })
         XCTAssertNil(unread, "An unread list settles nothing")
+    }
+
+    func testAnUntaggedDepositUnderTheAttemptsIdSettlesAsSentAndHoldsItsRecipientOnce() {
+        var attempt = SparkCrossChainAttempt(
+            quoteId: "quote-1", recipient: Self.recipient, amountSats: 10000, startedAt: 100, earlierPaymentIds: ["old"]
+        )
+        attempt.paymentId = "8f0c1d2e-0000-4000-8000-000000000001"
+        // The app was killed after Spark's deposit and before Orchestra's order was saved on it.
+        let deposit = Payment(
+            id: "8f0c1d2e-0000-4000-8000-000000000001", paymentType: .send, status: .completed, amount: 10000, fees: 3,
+            timestamp: 1_700_000_000, method: .spark,
+            details: .spark(invoiceDetails: nil, htlcDetails: nil, conversionInfo: nil), conversionDetails: nil
+        )
+
+        let settlement = SparkCrossChain.settlement(
+            of: attempt, in: [deposit], allowClear: true, now: 100 + SparkCrossChainAttempt.expirySecs + 1
+        )
+
+        guard case let .record(payment) = settlement else { return XCTFail("An untagged deposit must not close the journal as unsent") }
+        XCTAssertEqual(payment.id, deposit.id)
+        XCTAssertTrue(SparkCrossChain.mayHaveDelivered(payment))
+        var hold = SparkCrossChainSettledHold()
+        hold.hold(recipient: attempt.recipient)
+        XCTAssertTrue(hold.consume(recipient: Self.recipient))
+        XCTAssertFalse(hold.consume(recipient: Self.recipient))
     }
 
     func testFindsTheAttemptsOwnSendAmongSparksPayments() {
@@ -480,7 +573,29 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertEqual(hash, "spark-payment")
         XCTAssertNil(preimage)
         XCTAssertEqual(description, "")
-        XCTAssertEqual(bolt11, "ethereum:\(Self.recipient)@42161")
+        XCTAssertEqual(bolt11, "ethereum:\(Self.usdt0)@42161/transfer?address=\(Self.recipient)")
+    }
+
+    func testWritesTheActivityLinkAsAnErc681TokenTransfer() {
+        XCTAssertEqual(
+            SparkCrossChain.paymentURI(recipient: Self.recipient, chainId: "42161", contract: Self.usdt0),
+            "ethereum:0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9@42161/transfer?address=0x1111111111111111111111111111111111111111"
+        )
+        XCTAssertEqual(SparkCrossChain.paymentURI(recipient: Self.recipient, chainId: "42161", contract: nil), "ethereum:\(Self.recipient)@42161")
+    }
+
+    func testShowsACrossChainSendAsSentOnlyOnceDeliveredAndAsFailedWhenItsOrderFailsOrIsRefunded() throws {
+        let status = { (payment: BreezSdkSpark.Payment) throws -> LDKNode.PaymentStatus in
+            let record = try XCTUnwrap(SparkCrossChain.record(of: payment, sourcePubkey: nil))
+            return SparkManager.crossChainActivityPayment(payment, record: record).status
+        }
+
+        XCTAssertEqual(try status(Self.payment(status: .completed, conversion: .pending)), .pending)
+        XCTAssertEqual(try status(Self.payment(status: .completed, conversion: .completed)), .succeeded)
+        XCTAssertEqual(try status(Self.payment(status: .pending, conversion: .completed)), .pending)
+        XCTAssertEqual(try status(Self.payment(status: .completed, conversion: .refunded)), .failed)
+        XCTAssertEqual(try status(Self.payment(status: .completed, conversion: .failed)), .failed)
+        XCTAssertEqual(try status(Self.payment(status: .failed, conversion: .pending)), .failed)
     }
 
     func testFollowsAnOrderUntilItsDeliveryOrRefundEnds() {

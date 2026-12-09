@@ -99,22 +99,32 @@ enum SparkCrossChain {
         }
     }
 
-    /// Whether `sendPayment` failed before anything left the wallet, so no payment can exist for the attempt.
-    nonisolated static func isRefusedBeforeSending(_ error: Error) -> Bool {
+    /// Whether `sendPayment` failed before anything left the wallet, so no payment can exist for the attempt. Spark's
+    /// own transfer can fail with `InvalidInput` too, so it counts only as the SDK's expiry check, made before the
+    /// deposit: its message, with the quote expired on this clock.
+    nonisolated static func isRefusedBeforeSending(_ error: Error, quoteExpiresAt: Date? = nil, now: Date = Date()) -> Bool {
         switch error {
         case is ChannelFreeRailSendRefused, SdkError.CrossChainAmountOutOfRange, SdkError.CrossChainRouteUnavailable,
-             SdkError.CrossChainDisabled, SdkError.InsufficientFunds, SdkError.InvalidInput:
+             SdkError.CrossChainDisabled, SdkError.InsufficientFunds:
             true
+        case let SdkError.InvalidInput(message):
+            isExpired(quoteExpiresAt, now: now) && message.localizedCaseInsensitiveContains("quote has expired")
         default:
             false
         }
     }
 
-    /// The cross-chain send of an attempt in Spark's payments: its own payment by id once known, else a new send to the
-    /// attempt's recipient for its quote (or amount) that Spark did not list before the attempt started.
+    nonisolated static func isExpired(_ expiresAt: Date?, now: Date = Date()) -> Bool {
+        expiresAt.map { now >= $0 } ?? false
+    }
+
+    /// The cross-chain send of an attempt in Spark's payments: its own payment by id, which the send's idempotency key
+    /// fixes before it starts, so a deposit Orchestra's order was never saved on is found too; else, for a journal from
+    /// before the key, a new send to the attempt's recipient for its quote (or amount) that Spark did not list before
+    /// the attempt started.
     nonisolated static func matchingSend(_ attempt: SparkCrossChainAttempt, in payments: [BreezSdkSpark.Payment]) -> BreezSdkSpark.Payment? {
-        if let id = attempt.paymentId {
-            return payments.first { $0.id == id }
+        if let id = attempt.paymentId, let own = payments.first(where: { $0.id == id }) {
+            return own
         }
         let earlier = Set(attempt.earlierPaymentIds)
         return payments.first { payment in
@@ -215,9 +225,21 @@ enum SparkCrossChain {
         )
     }
 
-    /// The recipient as the USDT payment URI its activity keeps as the invoice.
-    nonisolated static func paymentURI(recipient: String, chainId: String?) -> String {
-        chainId.map { "ethereum:\(recipient)@\($0)" } ?? "ethereum:\(recipient)"
+    /// The recipient as the USDT payment URI its activity keeps as the invoice: an ERC-681 token transfer when the
+    /// token's contract is known, as on Android.
+    nonisolated static func paymentURI(recipient: String, chainId: String?, contract: String?) -> String {
+        let chain = chainId.map { "@\($0)" } ?? ""
+        return contract.map { "ethereum:\($0)\(chain)/transfer?address=\(recipient)" } ?? "ethereum:\(recipient)\(chain)"
+    }
+
+    /// The activity state of a cross-chain send: failed with its payment or its order, sent once delivered, else pending.
+    nonisolated static func activityStatus(of payment: BreezSdkSpark.Payment) -> BreezSdkSpark.PaymentStatus {
+        guard payment.status != .failed else { return .failed }
+        switch payment.orchestraOrder.map({ SparkCrossChainStatus($0.status) }) {
+        case .failed, .refunded: return .failed
+        case .completed: return payment.status
+        case .pending, .refundNeeded, nil: return .pending
+        }
     }
 }
 
@@ -255,22 +277,51 @@ struct SparkCrossChainQuote {
     let expiresAt: Date?
     let isMaximum: Bool
 
-    init(prepared: PrepareSendPaymentResponse, destination: UsdtDestination, usdtAmount: UInt64?, isMaximum: Bool) throws {
-        guard let terms = prepared.paymentMethod.crossChainTerms else { throw SparkCrossChainError.unexpectedQuote }
+    /// A quote for another recipient than `requestedRecipient`, or without its quote id or a readable amount, is
+    /// refused. One that isn't a maximum is refused too when it takes more than `requestedSats`, or quotes the
+    /// recipient below the typed amount less its fee and the SDK's default 1% slippage.
+    init(
+        prepared: PrepareSendPaymentResponse,
+        destination: UsdtDestination,
+        usdtAmount: UInt64?,
+        isMaximum: Bool,
+        requestedSats: UInt64? = nil,
+        requestedRecipient: String? = nil
+    ) throws {
+        guard let terms = prepared.paymentMethod.crossChainTerms, let quoteId = terms.quoteId, !quoteId.isEmpty,
+              let amountInSats = UInt64(terms.amountIn.description),
+              SparkCrossChain.usdtAtomic(terms.estimatedOut.description, decimals: UInt32(terms.route.decimals)) != nil,
+              SparkCrossChain.usdtAtomic(terms.feeAmount.description, decimals: UInt32(terms.route.decimals)) != nil
+        else { throw SparkCrossChainError.unexpectedQuote }
+        if let requestedRecipient, terms.recipientAddress.caseInsensitiveCompare(requestedRecipient) != .orderedSame {
+            throw SparkCrossChainError.routeUnavailable
+        }
         // A quote over another network's route never stands for this destination.
         guard SparkCrossChain.isRoute(terms.route, to: destination) else { throw SparkCrossChainError.routeUnavailable }
         let decimals = UInt32(terms.route.decimals)
         self.prepared = prepared
         self.destination = destination
         recipient = terms.recipientAddress
-        quoteId = terms.quoteId ?? ""
+        self.quoteId = quoteId
         estimatedOut = SparkCrossChain.usdtAtomic(terms.estimatedOut, decimals: decimals)
         fee = SparkCrossChain.usdtAtomic(terms.feeAmount, decimals: decimals, roundingUp: true)
         self.usdtAmount = isMaximum ? estimatedOut : usdtAmount ?? estimatedOut
-        amountInSats = UInt64(terms.amountIn.description) ?? 0
+        self.amountInSats = amountInSats
         sourceTransferFeeSats = terms.sourceTransferFeeSats
         expiresAt = SparkCrossChain.expiry(terms.expiresAt)
         self.isMaximum = isMaximum
+        if !isMaximum {
+            if let requestedSats, amountInSats > requestedSats {
+                throw SparkCrossChainError.routeUnavailable
+            }
+            if let usdtAmount {
+                let (withFee, feeOverflow) = estimatedOut.addingReportingOverflow(fee)
+                let (floor, slippageOverflow) = withFee.addingReportingOverflow(usdtAmount / 100)
+                if !feeOverflow, !slippageOverflow, floor < usdtAmount {
+                    throw SparkCrossChainError.routeUnavailable
+                }
+            }
+        }
     }
 
     /// What Spending pays: the sats Orchestra receives plus the Spark transfer fee.
@@ -298,6 +349,7 @@ struct SparkCrossChainAttempt: Codable, Equatable {
     let amountSats: UInt64
     let startedAt: UInt64
     var earlierPaymentIds: [String]
+    /// The send's payment id: its idempotency key, which Spark uses as the deposit's transfer id.
     var paymentId: String?
 
     nonisolated static let expirySecs: UInt64 = 600

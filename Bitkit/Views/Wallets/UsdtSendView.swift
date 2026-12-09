@@ -138,9 +138,10 @@ struct UsdtSendView: View {
         }
     }
 
-    /// Spending can pay this sheet's USDT address; never a contact payment, which settles with a USDT payment proof.
+    /// Spending can pay this sheet's USDT address; never a contact payment, which settles with a USDT payment proof, nor
+    /// a request that fixes the amount, which Orchestra's quote would deliver less its fee.
     private var canPayFromSpending: Bool {
-        paymentContext == nil && !embedded && quotePayment == nil && sendPayment == nil
+        paymentContext == nil && !embedded && quotePayment == nil && sendPayment == nil && !isAmountFixed
     }
 
     private var fundingSources: [SendFundingSource] {
@@ -281,7 +282,7 @@ struct UsdtSendView: View {
             fallsBackToUsdt = false
             selectFundingSource(.usdt, isFallback: true)
         }
-        .task(id: "\(recipient)-\(destination)-\(editingAmount)-\(SparkManager.shared.canSendCrossChain)") {
+        .task(id: "\(recipient)-\(destination)-\(editingAmount)-\(isAmountFixed)-\(SparkManager.shared.canSendCrossChain)") {
             await loadSpendingRoute()
         }
         .task(id: settings.isUsdtEnabled) {
@@ -475,12 +476,6 @@ struct UsdtSendView: View {
             PaymentReviewIllustration(swipeProgress: 0, imageSize: 329)
                 .padding(.top, 16).frame(height: 256)
             Spacer(minLength: 0)
-            if fundingSources.count > 1 {
-                SendSectionView(t("usdt__pay_from"), dividerSpacing: 15, labelKerning: 1, labelLineHeight: 18) {
-                    fundingSourceButton
-                }
-                .padding(.bottom, 16)
-            }
             if let error {
                 BodySText(error, textColor: .brandAccent).accessibilityIdentifier("UsdtError").padding(.bottom, 16)
                 CustomButton(title: t("common__try_again"), variant: .secondary, isDisabled: busy) {
@@ -908,6 +903,9 @@ struct UsdtSendView: View {
         editingAmount = true
         error = nil
         if isAmountFixed {
+            // Spending never pays a fixed amount, so it is quoted from USDT.
+            fundingSource = .usdt
+            spendingQuote = nil
             Task { await quoteFixedAmount() }
         }
     }
