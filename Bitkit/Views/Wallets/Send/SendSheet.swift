@@ -1497,7 +1497,12 @@ struct SendSheet: View {
         case .comingSoon:
             SendComingSoonView()
         case .manual:
-            SendEnterManuallyView(navigationPath: $flow.navigationPath, hwSend: hwSend)
+            SendEnterManuallyView(navigationPath: $flow.navigationPath, hwSend: hwSend, onAbandonedContinue: {
+                // A sync it noted belongs to the dropped target; a later route, such as USDT, must not validate it
+                if !app.isHandlingScannedData {
+                    flow.missedValidationOnRecipientStep = false
+                }
+            })
         case .amount:
             SendAmountView(navigationPath: flow.amountNavigationPath, hwSend: hwSend)
         case let .usdt(recipient, amount):
