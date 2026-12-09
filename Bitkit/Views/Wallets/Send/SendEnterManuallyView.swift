@@ -137,6 +137,8 @@ struct SendEnterManuallyView: View {
                 uri,
                 scope: hwSend.isActive ? .onchainPayments : .unrestricted,
                 alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+                // Manual entry admits a request before the first sync, so its Savings refusal waits for that sync too
+                hasSyncedSavings: hwSend.isActive || wallet.hasSyncedOnchainSinceStart,
                 sendPresentationID: presentationID,
                 isCurrentScan: isBeforeLock
             )

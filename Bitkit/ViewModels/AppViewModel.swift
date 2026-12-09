@@ -561,8 +561,11 @@ class AppViewModel: ObservableObject {
     }
 
     /// Validates the onchain request amount and balance, showing feedback when invalid.
-    private func validateOnchainBalance(invoiceAmount: UInt64, onchainBalance: UInt64) -> Bool {
+    /// Before the first on-chain sync the Savings balance can predate a deposit, so its refusal is left to the send
+    /// sheet, which decides it once that sync lands.
+    private func validateOnchainBalance(invoiceAmount: UInt64, onchainBalance: UInt64, hasSyncedSavings: Bool = true) -> Bool {
         guard validateIncomingOnchainPaymentRequestAmount(invoiceAmount) else { return false }
+        guard hasSyncedSavings else { return true }
         if invoiceAmount > 0 {
             guard onchainBalance >= invoiceAmount else {
                 didRejectScannedPayment = true
@@ -923,6 +926,7 @@ extension AppViewModel {
         claimedContactPaymentContext: ContactPaymentContext? = nil,
         scope: ScanHandlingScope = .unrestricted,
         alternativeOnchainBalanceSats: UInt64 = 0,
+        hasSyncedSavings: Bool = true,
         sendPresentationID: UUID? = nil,
         isCurrentScan: () -> Bool = { true }
     ) async throws {
@@ -1159,7 +1163,8 @@ extension AppViewModel {
                             )
                             guard validateOnchainBalance(
                                 invoiceAmount: requestedAmount ?? invoice.amountSatoshis,
-                                onchainBalance: onchainBalance
+                                onchainBalance: onchainBalance,
+                                hasSyncedSavings: hasSyncedSavings
                             ) else {
                                 return
                             }
@@ -1216,7 +1221,8 @@ extension AppViewModel {
                 )
                 guard validateOnchainBalance(
                     invoiceAmount: requestedAmount ?? invoice.amountSatoshis,
-                    onchainBalance: onchainBalance
+                    onchainBalance: onchainBalance,
+                    hasSyncedSavings: hasSyncedSavings
                 ) else {
                     return
                 }
