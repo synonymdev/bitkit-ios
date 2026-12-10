@@ -974,21 +974,58 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertLessThan(ContinuousClock.now - started, .seconds(blockedFor), "The start must not wait for the blocked call")
         XCTAssertEqual(node.events, ["setup", "start"])
         XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
-        XCTAssertTrue(wallet.isRoutingDataCleanupWorkOut)
+        XCTAssertTrue(WalletViewModel.isRoutingDataCleanupWorkOut)
 
         // Once the blocked call returns, late, the cleanup that was given up on deletes nothing more.
         await fulfillment(of: [vssCallReturned], timeout: 30)
-        await waitUntilRoutingDataCleanupWorkReturned(wallet)
+        await waitUntilRoutingDataCleanupWorkReturned()
         XCTAssertEqual(localDeletes, 0)
         XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
     }
 
     /// Bounded: gives up after about 10 s, and the assertion after it then fails.
-    private func waitUntilRoutingDataCleanupWorkReturned(_ wallet: WalletViewModel) async {
-        for _ in 0 ..< 1000 where wallet.isRoutingDataCleanupWorkOut {
+    private func waitUntilRoutingDataCleanupWorkReturned() async {
+        for _ in 0 ..< 1000 where WalletViewModel.isRoutingDataCleanupWorkOut {
             try? await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertFalse(wallet.isRoutingDataCleanupWorkOut)
+        XCTAssertFalse(WalletViewModel.isRoutingDataCleanupWorkOut)
+    }
+
+    func testAViewModelBuiltWhileABlockedCleanupHasNotReturnedSendsNoOther() async throws {
+        var blockedCalls = 0
+        var nextCalls = 0
+        let vssCallReturned = expectation(description: "The blocked VSS call returned")
+        let wallet = makeWalletDueForRoutingDataCleanup(FakeNodeLifecycle(), deletes: .init(
+            vssNetworkGraph: {
+                blockedCalls += 1
+                await Task.detached { blockCurrentThread(seconds: 1) }.value
+                vssCallReturned.fulfill()
+            },
+            localNetworkGraph: {},
+            vssScorer: {}
+        ))
+        wallet.routingDataCleanupTimeout = .milliseconds(50)
+        try await wallet.start()
+        try await wallet.stopLightningNode()
+
+        // The app scene builds a new view model on a session change, as after a wipe or a graph reset.
+        let nextWallet = makeWalletDueForRoutingDataCleanup(FakeNodeLifecycle(), deletes: .init(
+            vssNetworkGraph: { nextCalls += 1 },
+            localNetworkGraph: {},
+            vssScorer: {}
+        ))
+        try await nextWallet.start()
+        try await nextWallet.stopLightningNode()
+        XCTAssertEqual(nextCalls, 0)
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+
+        await fulfillment(of: [vssCallReturned], timeout: 30)
+        await waitUntilRoutingDataCleanupWorkReturned()
+        try await nextWallet.start()
+
+        XCTAssertEqual(blockedCalls, 1)
+        XCTAssertEqual(nextCalls, 1)
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
     }
 
     func testNoOtherCleanupIsSentWhileABlockedOneHasNotReturned() async throws {
@@ -1016,7 +1053,7 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
 
         await fulfillment(of: [vssCallReturned], timeout: 30)
-        await waitUntilRoutingDataCleanupWorkReturned(wallet)
+        await waitUntilRoutingDataCleanupWorkReturned()
         try await wallet.start()
 
         XCTAssertEqual(vssCalls, 2)

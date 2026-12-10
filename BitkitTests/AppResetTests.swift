@@ -50,6 +50,7 @@ final class AppResetTests: XCTestCase {
 
     func testTheKeychainStepKeepsThePinItsCounterAndTheIntent() throws {
         let kept: [KeychainEntryType] = [.securityPin, .pinFailedAttempts, .wipePending]
+        snapshotAppDefaults(WalletViewModel.routingDataCleanupDoneKey(walletIndex: 0))
         addTeardownBlock {
             for key in kept + [.bip39Mnemonic(index: 0)] {
                 try? Keychain.delete(key: key)

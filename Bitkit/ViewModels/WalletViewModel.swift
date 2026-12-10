@@ -1347,8 +1347,9 @@ class WalletViewModel: ObservableObject {
     var isNetworkConnected: @MainActor () -> Bool = { true }
 
     /// True from a cleanup's start until its work returns, which is after the start stopped waiting when a VSS call is
-    /// stuck: such a call blocks a thread of the concurrency pool, so no other is sent after it meanwhile.
-    private(set) var isRoutingDataCleanupWorkOut = false
+    /// stuck: such a call blocks a thread of the concurrency pool, so no other is sent after it meanwhile. Shared by
+    /// every instance, as the app scene builds a new view model on each session change.
+    private(set) static var isRoutingDataCleanupWorkOut = false
 
     /// Deletes the stored network graph (VSS and local cache) and the scorer in VSS, once per wallet, before the build:
     /// a built node keeps both in memory and would store the scorer again. It never fails the start, and a cleanup that
@@ -1370,10 +1371,10 @@ class WalletViewModel: ObservableObject {
             vssScorer: { try await VssBackupClient.shared.deleteLdkScorer() }
         )
         let startedAt = Date()
-        isRoutingDataCleanupWorkOut = true
+        Self.isRoutingDataCleanupWorkOut = true
         do {
-            try await Self.run(deletes.run, timeout: routingDataCleanupTimeout, name: "Routing data cleanup") { [weak self] in
-                self?.isRoutingDataCleanupWorkOut = false
+            try await Self.run(deletes.run, timeout: routingDataCleanupTimeout, name: "Routing data cleanup") {
+                Self.isRoutingDataCleanupWorkOut = false
             }
         } catch {
             Logger.warn("Routing data cleanup failed, the next start retries it: \(error)", context: "WalletViewModel")
@@ -1388,7 +1389,7 @@ class WalletViewModel: ObservableObject {
         if nodeLifecycle.hasNode {
             return "a node is still built"
         }
-        if isRoutingDataCleanupWorkOut {
+        if Self.isRoutingDataCleanupWorkOut {
             return "an earlier cleanup has not returned"
         }
         if routingDataDeletesForTesting == nil, Env.lnurlAuthServerUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
