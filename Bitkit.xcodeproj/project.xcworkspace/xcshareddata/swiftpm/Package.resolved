@@ -69,8 +69,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/synonymdev/vss-rust-client-ffi",
       "state" : {
-        "revision" : "903d2daa3adcaa48bc0a0eef7cf5e9fa0eb7b739",
-        "version" : "0.5.26-rc12"
+        "revision" : "53ae501597ad17d2d9f8391abe3102b7dae5c502",
+        "version" : "0.5.27"
       }
     }
   ],
