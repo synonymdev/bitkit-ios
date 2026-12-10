@@ -596,6 +596,24 @@ final class UsdtWalletManager {
         }
     }
 
+    /// Whether a USDT send to `recipient` is still pending in the wallet's stored history, read now so a relaunch
+    /// before the history loads still finds it: a payment from Spending to that recipient waits, as both could deliver.
+    func hasPendingSend(to recipient: String) async throws -> Bool {
+        try beginOperation(requiresNetwork: false)
+        defer { finishOperation() }
+        let wallet = try await wallet(requiresNetwork: false)
+        let history = try await ServiceQueue.background(.core, wrapErrors: false) { try wallet.history() }
+        return Self.hasPendingSend(to: recipient, in: history)
+    }
+
+    nonisolated static func hasPendingSend(to recipient: String, in transfers: [UsdtTransfer]) -> Bool {
+        // A bridging send, or one needing attention, can still deliver.
+        transfers.contains {
+            !$0.isIncoming && [.pending, .bridging, .bridgeNeedsAttention].contains($0.status)
+                && $0.recipient.caseInsensitiveCompare(recipient) == .orderedSame
+        }
+    }
+
     private func wallet(requiresNetwork: Bool = true) async throws -> UsdtWallet {
         guard !requiresNetwork || canRecoverTransfers else { throw UsdtError.BackupUnavailable }
         if requiresNetwork, !isConfigured {

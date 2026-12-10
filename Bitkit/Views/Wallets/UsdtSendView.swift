@@ -63,6 +63,8 @@ struct UsdtSendView: View {
     @State private var spendingQuote: SparkCrossChainQuote?
     @State private var spendingMaximumQuote: SparkCrossChainQuote?
     @State private var spendingPayment: BreezSdkSpark.Payment?
+    /// The recipient of a Spending send whose outcome isn't on screen yet (see `finishCrossChainSend`).
+    @State private var unfinishedSpendingRecipient: String?
     @State private var requotedOnExpiry = false
     @FocusState private var recipientFocused: Bool
 
@@ -873,6 +875,12 @@ struct UsdtSendView: View {
                 }
             }
         }
+        // The outcome is on screen now, so the journal can close or mark it seen; a kill before this keeps the retry hold.
+        .task(id: spendingPayment?.id) {
+            guard let spendingPayment, let recipient = unfinishedSpendingRecipient else { return }
+            unfinishedSpendingRecipient = nil
+            await SparkManager.shared.finishCrossChainSend(spendingPayment, recipient: recipient)
+        }
     }
 
     private func useRecipient(_ value: String) {
@@ -1376,8 +1384,22 @@ struct UsdtSendView: View {
                 busy = false
             }
         }
+        // A USDT payment to this recipient that is still pending may deliver too, so Spending doesn't pay meanwhile.
+        do {
+            if try await usdt.hasPendingSend(to: spendingQuote.recipient) {
+                error = t("usdt__error_pending")
+                self.spendingQuote = nil
+                return
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            self.error = UsdtWalletManager.message(for: error)
+            return
+        }
         do {
             spendingPayment = try await SparkManager.shared.sendCrossChain(spendingQuote)
+            unfinishedSpendingRecipient = spendingQuote.recipient
             submitted = true
         } catch is CancellationError {
         } catch SparkCrossChainError.quoteExpired where !requotedOnExpiry {

@@ -1815,18 +1815,36 @@ final class SparkManager: ChannelFreeLightningRail {
             }
         )
         Logger.info("Sent cross-chain payment '\(payment.id)' with status '\(payment.status)'", context: "SparkManager")
-        // A row from the journal that isn't saved, or isn't final, is saved again when the journal next settles.
+        // The journal stays until the sheet shows the outcome (`finishCrossChainSend`), so a kill before that settles it
+        // later with the retry hold.
         if isCurrent(), Self.pendingCrossChainSend == attempt {
-            if await recordCrossChainSend(payment, attempt: attempt), SparkCrossChain.isRecordedFinal(payment) {
-                Self.pendingCrossChainSend = nil
-            } else if isCurrent(), Self.pendingCrossChainSend == attempt {
-                var seen = attempt
-                seen.isOutcomeSeen = true
-                Self.pendingCrossChainSend = seen
-            }
+            _ = await recordCrossChainSend(payment, attempt: attempt)
         }
         await refreshState()
         return payment
+    }
+
+    /// Called once the sheet shows a cross-chain send's outcome: closes its journal when its row is saved and final, else
+    /// marks the outcome seen, so its later settle holds nothing. A settle that already closed the journal meanwhile held
+    /// the recipient, which this releases: that hold came from this send, as the send itself passed the hold.
+    func finishCrossChainSend(_ payment: BreezSdkSpark.Payment, recipient: String) async {
+        guard !isWiping else { return }
+        let generation = connectGeneration
+        if let attempt = Self.pendingCrossChainSend, attempt.paymentId == payment.id {
+            let isFinal = await recordCrossChainSend(payment, attempt: attempt) && SparkCrossChain.isRecordedFinal(payment)
+            guard generation == connectGeneration, !isWiping else { return }
+            // Read again: a settle during the write may have closed the journal, holding the recipient.
+            if var current = Self.pendingCrossChainSend, current == attempt {
+                if isFinal {
+                    Self.pendingCrossChainSend = nil
+                } else {
+                    current.isOutcomeSeen = true
+                    Self.pendingCrossChainSend = current
+                }
+                return
+            }
+        }
+        _ = Self.consumeSettledUnseenHold(recipient: recipient)
     }
 
     /// Sends, and when the send throws, closes the attempt if Spark refused it before sending, or else looks for its
@@ -1940,15 +1958,20 @@ final class SparkManager: ChannelFreeLightningRail {
         let settlement = await SparkCrossChain.settle(
             attempt, now: now, hasSynced: { await self.hasSynced(after: $0) }, listSends: { await self.listCrossChainSends() }
         )
-        guard let settlement, generation == connectGeneration, !isWiping, Self.pendingCrossChainSend == attempt else { return }
+        // The same send even if the screen marked it seen meanwhile.
+        guard let settlement, generation == connectGeneration, !isWiping,
+              Self.pendingCrossChainSend?.paymentId == attempt.paymentId, Self.pendingCrossChainSend?.quoteId == attempt.quoteId
+        else { return }
         switch settlement {
         case let .record(payment):
             // The journal stays until the activity is saved and stays current, so a send is never left without its row.
+            // Read again after the write: the screen may have marked the same send seen meanwhile.
             guard await recordCrossChainSend(payment, attempt: attempt), SparkCrossChain.isRecordedFinal(payment),
-                  generation == connectGeneration, !isWiping, Self.pendingCrossChainSend == attempt
+                  generation == connectGeneration, !isWiping, let current = Self.pendingCrossChainSend,
+                  current.paymentId == attempt.paymentId, current.quoteId == attempt.quoteId
             else { return }
             // Its outcome was unknown when it was sent, so the next payment to its recipient is held once, unless it failed.
-            if attempt.isOutcomeSeen != true, SparkCrossChain.mayHaveDelivered(payment) {
+            if current.isOutcomeSeen != true, SparkCrossChain.mayHaveDelivered(payment) {
                 var hold = Self.settledUnseenHold ?? SparkCrossChainSettledHold()
                 hold.hold(recipient: attempt.recipient)
                 Self.settledUnseenHold = hold

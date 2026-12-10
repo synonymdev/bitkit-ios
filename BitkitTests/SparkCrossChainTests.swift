@@ -459,6 +459,24 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertFalse(ActivityService.keepsUsdtSendStatus(existing: .failed, update: .pending, invoice: "lnbc1"))
     }
 
+    func testAPendingUsdtSendToTheRecipientHoldsSpending() {
+        func transfer(_ status: UsdtTransferStatus, incoming: Bool = false, recipient: String = Self.recipient) -> UsdtTransfer {
+            UsdtTransfer(
+                sender: nil, id: "t", txHash: nil, userOperationHash: nil, bridgeGuid: nil, orchestra: nil, recipient: recipient,
+                destination: .arbitrum, amount: 1, receivedAmount: 0, fee: nil, isIncoming: incoming, status: status, timestamp: 1
+            )
+        }
+        XCTAssertTrue(UsdtWalletManager.hasPendingSend(to: Self.recipient.uppercased(), in: [transfer(.pending)]))
+        XCTAssertTrue(UsdtWalletManager.hasPendingSend(to: Self.recipient, in: [transfer(.bridging)]))
+        XCTAssertTrue(UsdtWalletManager.hasPendingSend(to: Self.recipient, in: [transfer(.bridgeNeedsAttention)]))
+        XCTAssertFalse(UsdtWalletManager.hasPendingSend(to: Self.recipient, in: [transfer(.confirmed), transfer(.failed)]))
+        XCTAssertFalse(UsdtWalletManager.hasPendingSend(to: Self.recipient, in: [transfer(.pending, incoming: true)]))
+        XCTAssertFalse(UsdtWalletManager.hasPendingSend(
+            to: Self.recipient,
+            in: [transfer(.pending, recipient: "0x2222222222222222222222222222222222222222")]
+        ))
+    }
+
     func testAKeyedJournalFindsOnlyItsOwnPayment() {
         var attempt = SparkCrossChainAttempt(quoteId: "quote-1", recipient: Self.recipient, amountSats: 10000, startedAt: 100, earlierPaymentIds: [])
         attempt.paymentId = "8f0c1d2e-0000-4000-8000-000000000001"
@@ -713,7 +731,7 @@ final class SparkCrossChainTests: XCTestCase {
         let bridging = Self.payment(status: .completed)
         let confirmed = Self.payment(status: .completed, conversion: .completed)
         let refunded = Self.payment(status: .completed, conversion: .refunded)
-        XCTAssertEqual(UsdtSendView.latestPayment(bridging, fetched: confirmed).id, confirmed.id)
+        XCTAssertEqual(UsdtSendView.transferStatus(of: UsdtSendView.latestPayment(bridging, fetched: confirmed)), .confirmed)
         XCTAssertEqual(UsdtSendView.transferStatus(of: UsdtSendView.latestPayment(confirmed, fetched: bridging)), .confirmed)
         XCTAssertEqual(UsdtSendView.transferStatus(of: UsdtSendView.latestPayment(refunded, fetched: bridging)), .bridgeRefunded)
         XCTAssertEqual(UsdtSendView.transferStatus(of: UsdtSendView.latestPayment(nil, fetched: bridging)), .bridging)
