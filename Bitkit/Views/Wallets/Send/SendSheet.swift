@@ -490,6 +490,9 @@ struct SendSheet: View {
             hasOnchainInvoice: app.scannedOnchainInvoice != nil,
             paysFromSpending: app.selectedWalletToPayFrom == .lightning
         )
+        if Self.waitsForSavingsSync(route: route, paysFromSavings: !isLightningPayment, hasSynced: wallet.hasSyncedOnchainSinceStart) {
+            return true
+        }
         return Self.waitsForNode(
             isNodeRunning: wallet.nodeLifecycleState == .running,
             isLightningPayment: isLightningPayment,
@@ -557,6 +560,12 @@ struct SendSheet: View {
     ) -> Bool {
         let coordinator = coordinator ?? .shared
         return coordinator.isAttached(to: sessionID) || coordinator.hasOpen(paymentHash)
+    }
+
+    /// Savings Confirm has no coins or fee to approve before the first on-chain sync, so it waits behind the overlay,
+    /// which shows Connection issues if that sync stalls.
+    static func waitsForSavingsSync(route: SendRoute, paysFromSavings: Bool, hasSynced: Bool) -> Bool {
+        route == .confirm && paysFromSavings && !hasSynced
     }
 
     static func holdsPushedQuickPay(isWaiting: Bool, missedValidation: Bool) -> Bool {
@@ -839,7 +848,9 @@ struct SendSheet: View {
             }
 
             try? await Task.sleep(for: .seconds(Self.syncTimeoutSeconds))
-            guard !Task.isCancelled, syncTimeoutPhase.isActive, !flow.hasValidatedAfterSync else { return }
+            // A validated send still waiting for its first Savings sync times out too
+            guard !Task.isCancelled, syncTimeoutPhase.isActive,
+                  !flow.hasValidatedAfterSync || !wallet.hasSyncedOnchainSinceStart else { return }
 
             handleSyncTimeout()
         }

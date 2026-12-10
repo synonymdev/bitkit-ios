@@ -2446,6 +2446,13 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendEnterManuallyView.continueOwnsVisit(isShowing: true, pathAtContinue: [.manual], path: []))
     }
 
+    func testSavingsConfirmWaitsBehindTheOverlayUntilTheFirstSync() {
+        XCTAssertTrue(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSynced: false))
+        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSynced: true))
+        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: false, hasSynced: false))
+        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .amount, paysFromSavings: true, hasSynced: false))
+    }
+
     func testAPushedQuickpayWaitsForAMissedValidation() {
         // The node started while the scan decoded: the validation run as QuickPay opens may switch to Savings
         XCTAssertTrue(SendSheet.holdsPushedQuickPay(isWaiting: false, missedValidation: true))
