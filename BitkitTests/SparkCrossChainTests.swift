@@ -125,7 +125,12 @@ final class SparkCrossChainTests: XCTestCase {
             XCTAssertEqual(error as? SparkCrossChainError, .routeUnavailable)
         }
         XCTAssertNoThrow(try SparkCrossChainQuote(
-            prepared: Self.prepared(amountIn: 1500, estimatedOut: 1_480_000, fee: 20000, transferFeeSats: 0),
+            prepared: Self.prepared(amountIn: 1499, estimatedOut: 1_480_000, fee: 20000, transferFeeSats: 1),
+            destination: .arbitrum, usdtAmount: 1_500_000, isMaximum: false, requestedSats: 1500
+        ))
+        // A transfer fee on top of a deposit of all the sats asked spends more than asked.
+        XCTAssertThrowsError(try SparkCrossChainQuote(
+            prepared: Self.prepared(amountIn: 1500, estimatedOut: 1_480_000, fee: 20000, transferFeeSats: 1),
             destination: .arbitrum, usdtAmount: 1_500_000, isMaximum: false, requestedSats: 1500
         ))
     }

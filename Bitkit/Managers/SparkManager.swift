@@ -1717,8 +1717,9 @@ final class SparkManager: ChannelFreeLightningRail {
         return SparkCrossChain.route(in: routes, for: destination)
     }
 
-    /// Quotes `amountSats` (fees on top) to `recipient` over `route`, or, without an amount, the whole sendable balance
-    /// with the fees taken from it.
+    /// Quotes `amountSats` to `recipient` over `route`, or, without an amount, the whole sendable balance, with the fees
+    /// taken from it, so the payment never spends more: left to the SDK, a typed amount would raise the deposit by
+    /// Orchestra's fee.
     func prepareCrossChainSend(
         recipient: String,
         route: CrossChainRoutePair,
@@ -1734,7 +1735,7 @@ final class SparkManager: ChannelFreeLightningRail {
             amount: BInt(sats.description),
             tokenIdentifier: nil,
             conversionOptions: nil,
-            feePolicy: amountSats == nil ? .feesIncluded : nil
+            feePolicy: .feesIncluded
         ))
         return try SparkCrossChainQuote(
             prepared: prepared, destination: destination, usdtAmount: usdtAmount, isMaximum: amountSats == nil,

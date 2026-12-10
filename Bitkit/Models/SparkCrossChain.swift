@@ -294,7 +294,7 @@ struct SparkCrossChainQuote {
     let isMaximum: Bool
 
     /// A quote for another recipient than `requestedRecipient`, or without its quote id or a readable amount, is
-    /// refused. One that isn't a maximum is refused too when it takes more than `requestedSats`, or quotes the
+    /// refused. One that isn't a maximum is refused too when it spends more than `requestedSats`, or quotes the
     /// recipient below the typed amount less its fee and the SDK's default 1% slippage.
     init(
         prepared: PrepareSendPaymentResponse,
@@ -327,7 +327,7 @@ struct SparkCrossChainQuote {
         expiresAt = SparkCrossChain.expiry(terms.expiresAt)
         self.isMaximum = isMaximum
         if !isMaximum {
-            if let requestedSats, amountInSats > requestedSats {
+            if let requestedSats, totalDebitSats > requestedSats {
                 throw SparkCrossChainError.routeUnavailable
             }
             if let usdtAmount {
