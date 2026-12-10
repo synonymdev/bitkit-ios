@@ -2461,6 +2461,16 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.hardwareCovers(amountSats: 0, hardwareFundingSats: 500))
     }
 
+    func testAContactPaymentWaitsForSavingsOnceConfirmHasRoutedIt() {
+        let generation = UUID()
+        // Confirm still picks the source, and may move it to Spark
+        XCTAssertTrue(SendSheet.contactRoutePending(hasContactPayment: true, settledGeneration: nil, generation: generation))
+        XCTAssertTrue(SendSheet.contactRoutePending(hasContactPayment: true, settledGeneration: UUID(), generation: generation))
+        // Routed and left on Savings: the overlay and its timeout apply
+        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: true, settledGeneration: generation, generation: generation))
+        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: false, settledGeneration: nil, generation: generation))
+    }
+
     func testOnlyTheActiveQuickpayRouteMayStart() {
         XCTAssertTrue(SendSheet.isActiveQuickPayRoute(path: [.quickpay], root: .options))
         XCTAssertTrue(SendSheet.isActiveQuickPayRoute(path: [], root: .quickpay))

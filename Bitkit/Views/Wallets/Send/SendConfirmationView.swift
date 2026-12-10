@@ -30,6 +30,8 @@ struct SendConfirmationView: View {
     var isSetupPending = false
     /// Tells the sheet when a running swipe holds this screen, so its drag waits too.
     var onLockChange: (Bool) -> Void = { _ in }
+    /// The contact payment's route and funding source are settled, so the sheet may hold a Savings route for its sync.
+    var onContactRouteSettled: () -> Void = {}
 
     @State private var showDetails = false
     @State private var routedIncomingRequestId: PaykitPaymentRequest.ID?
@@ -1860,6 +1862,7 @@ struct SendConfirmationView: View {
         )
         // The first call when Confirm opens keeps a refusal too, so a request with no route offers no swipe.
         refusedRouteSource = Self.refusedRouteSource(after: outcome, on: walletType, previous: refusedRouteSource)
+        onContactRouteSettled()
         if Self.reroutePaysLnurl(
             outcome: outcome,
             walletType: app.selectedWalletToPayFrom,

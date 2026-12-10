@@ -99,6 +99,8 @@ final class SendPresentationState {
     var missedValidationOnRecipientStep = false
     /// A QuickPay root that waited behind the sync overlay, which then stays up until the late validation has run.
     var quickPayAwaitsValidation = false
+    /// The send generation whose contact payment Confirm has routed, after which a Savings route waits for its sync.
+    var contactRouteSettledGeneration: UUID?
     var incomingPaymentRequest: PaykitPaymentRequest?
     var isSubmittingPayment = false
     /// Confirm screens a running swipe holds; the sheet's drag waits for them too.
@@ -564,7 +566,8 @@ struct SendSheet: View {
 
     /// Savings Confirm has no coins or fee to approve before the first on-chain sync, so it waits behind the overlay,
     /// which shows Connection issues if that sync stalls.
-    /// A contact payment is excluded: Confirm itself picks its funding source, and Spark may pay it without Savings.
+    /// A contact payment is excluded until Confirm, which picks its funding source, has routed it: Spark may pay it
+    /// without Savings. One left on Savings then waits like any other.
     /// So is a payer with a funded hardware wallet, which Confirm's From selects without the software sync; the swipe
     /// still waits for that sync while software Savings pays.
     static func waitsForSavingsSync(
@@ -580,6 +583,10 @@ struct SendSheet: View {
     /// Only a hardware wallet that can pay the send is a way out of the software Savings wait.
     static func hardwareCovers(amountSats: UInt64, hardwareFundingSats: UInt64) -> Bool {
         amountSats > 0 && hardwareFundingSats >= amountSats
+    }
+
+    static func contactRoutePending(hasContactPayment: Bool, settledGeneration: UUID?, generation: UUID) -> Bool {
+        hasContactPayment && settledGeneration != generation
     }
 
     static func isActiveQuickPayRoute(path: [SendRoute], root: SendRoute) -> Bool {
@@ -1056,7 +1063,11 @@ struct SendSheet: View {
             route: route,
             paysFromSavings: !isLightningPayment,
             hasSynced: wallet.hasSyncedOnchainSinceStart,
-            isContactPayment: app.contactPaymentContext != nil,
+            isContactPayment: Self.contactRoutePending(
+                hasContactPayment: app.contactPaymentContext != nil,
+                settledGeneration: flow.contactRouteSettledGeneration,
+                generation: app.sendStateGeneration
+            ),
             hasHardwareFunding: Self.hardwareCovers(
                 amountSats: wallet.sendAmountSats ?? 0,
                 hardwareFundingSats: hwWalletManager.maximumFundingBalanceSats
@@ -1624,7 +1635,8 @@ struct SendSheet: View {
                 isAmountReviewRequired: $flow.isAmountReviewRequired,
                 amountIsRoot: currentRoot == .amount,
                 isSetupPending: flow.isSetupPending || flow.isFallbackFundingPending,
-                onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 }
+                onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 },
+                onContactRouteSettled: { flow.contactRouteSettledGeneration = app.sendStateGeneration }
             )
         case .hardwareSign:
             let contactContext = app.contactPaymentContext
