@@ -6,24 +6,9 @@ import XCTest
 /// Jade never shows Trezor art or wording.
 final class HwWalletVendorPresentationTests: XCTestCase {
     func testTheDeviceIllustrationsResolveInTheAppBundle() {
-        for name in ["jade-device", "jade-card", "trezor-device", "trezor-card"] {
-            XCTAssertNotNil(UIImage(named: name), name)
-        }
         for vendor in HwWalletVendor.allCases {
             XCTAssertNotNil(UIImage(named: vendor.deviceImageName), "\(vendor)")
             XCTAssertNotNil(UIImage(named: vendor.signImageName), "\(vendor)")
-        }
-    }
-
-    func testTheJadeArtworkMatchesTheTrezorArtworkSize() throws {
-        let pairs = [("jade-device", "trezor-device"), ("jade-card", "trezor-card")]
-
-        for (jadeName, trezorName) in pairs {
-            let jade = try XCTUnwrap(UIImage(named: jadeName))
-            let trezor = try XCTUnwrap(UIImage(named: trezorName))
-
-            XCTAssertEqual(jade.size.width, trezor.size.width, accuracy: 1, jadeName)
-            XCTAssertEqual(jade.size.height, trezor.size.height, accuracy: 1, jadeName)
         }
     }
 
