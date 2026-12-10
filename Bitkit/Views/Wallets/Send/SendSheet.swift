@@ -490,13 +490,7 @@ struct SendSheet: View {
             hasOnchainInvoice: app.scannedOnchainInvoice != nil,
             paysFromSpending: app.selectedWalletToPayFrom == .lightning
         )
-        if Self.waitsForSavingsSync(
-            route: route,
-            paysFromSavings: !isLightningPayment,
-            hasSynced: wallet.hasSyncedOnchainSinceStart,
-            isContactPayment: app.contactPaymentContext != nil,
-            hasHardwareFunding: hwSend.isActive || hwWalletManager.maximumFundingBalanceSats > 0
-        ) {
+        if waitsForSavingsSync(route: route, isLightningPayment: isLightningPayment) {
             return true
         }
         return Self.waitsForNode(
@@ -1048,11 +1042,30 @@ struct SendSheet: View {
         }
     }
 
+    private func waitsForSavingsSync(route: SendRoute, isLightningPayment: Bool) -> Bool {
+        Self.waitsForSavingsSync(
+            route: route,
+            paysFromSavings: !isLightningPayment,
+            hasSynced: wallet.hasSyncedOnchainSinceStart,
+            isContactPayment: app.contactPaymentContext != nil,
+            hasHardwareFunding: hwSend.isActive || hwWalletManager.maximumFundingBalanceSats > 0
+        )
+    }
+
     /// Called when the sync overlay has been visible for `syncTimeoutSeconds` without channels becoming usable.
     /// Unified invoices fall back to onchain; everything else shows the connection-issues screen
     /// (via the forced `offlineSheetOverlay`) and keeps waiting for the peer.
     private func handleSyncTimeout() {
-        let canFallBackToOnchain = wallet.nodeLifecycleState == .running
+        let isWaitingForSavings = waitsForSavingsSync(
+            route: flow.navigationPath.last ?? currentRoot,
+            isLightningPayment: Self.isLightningPayment(
+                hasLightningInvoice: app.scannedLightningInvoice != nil,
+                hasLnurlPay: app.lnurlPayData != nil,
+                hasOnchainInvoice: app.scannedOnchainInvoice != nil,
+                paysFromSpending: app.selectedWalletToPayFrom == .lightning
+            )
+        )
+        let canFallBackToOnchain = !isWaitingForSavings && wallet.nodeLifecycleState == .running
             && app.scannedLightningInvoice != nil
             && app.scannedOnchainInvoice != nil
 
@@ -1061,15 +1074,16 @@ struct SendSheet: View {
             flow.channelWaitExpired = true
             fallback = validatePaymentAfterSync(ignoreChannelWait: true)
         }
-        if Self.timeoutShowsConnectionIssues(fallback: fallback) {
+        if Self.timeoutShowsConnectionIssues(fallback: fallback, isWaitingForSavings: isWaitingForSavings) {
             flow.syncTimedOut = true
         }
     }
 
     /// A timeout with no on-chain fallback shows Connection issues, and so does a fallback still waiting for the first
     /// Savings sync, which may never land while the node cannot reach its chain source.
-    static func timeoutShowsConnectionIssues(fallback: PaymentValidationResult?) -> Bool {
-        fallback == nil || fallback == .waiting
+    /// Savings chosen for a unified invoice waits for that sync too, whatever its Lightning leg could pay.
+    static func timeoutShowsConnectionIssues(fallback: PaymentValidationResult?, isWaitingForSavings: Bool = false) -> Bool {
+        isWaitingForSavings || fallback == nil || fallback == .waiting
     }
 
     private var currentOnchainBalanceSats: UInt64 {

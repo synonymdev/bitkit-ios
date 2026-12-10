@@ -2494,6 +2494,8 @@ extension ChannelFreeRailTests {
         XCTAssertTrue(SendSheet.timeoutShowsConnectionIssues(fallback: .waiting))
         XCTAssertTrue(SendSheet.timeoutShowsConnectionIssues(fallback: nil))
         XCTAssertFalse(SendSheet.timeoutShowsConnectionIssues(fallback: .ready))
+        // A unified invoice moved to Savings: its payable Lightning leg cannot hide the Savings wait
+        XCTAssertTrue(SendSheet.timeoutShowsConnectionIssues(fallback: .ready, isWaitingForSavings: true))
         XCTAssertFalse(SendSheet.timeoutShowsConnectionIssues(fallback: .failed))
     }
 
