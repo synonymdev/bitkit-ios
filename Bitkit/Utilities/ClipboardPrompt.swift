@@ -83,25 +83,15 @@ enum ClipboardPromptValidator {
         }
         let normalized = uri.removingLightningSchemes()
         // Only recognize these shapes here: fetching remote metadata must wait for the user's OK tap.
-        if requiresNetworkResolution(normalized) {
+        if requiresNetworkResolution(uri) {
             return true
         }
         return await decodeURI(normalized)
     }
 
     private static func requiresNetworkResolution(_ uri: String) -> Bool {
-        var payload = uri.trimmingCharacters(in: .whitespacesAndNewlines)
-        if payload.hasPrefix("lightning:") {
-            payload.removeFirst("lightning:".count)
-        }
-        while payload.hasPrefix("bitkit://") {
-            payload = payload.replacingOccurrences(of: "bitkit://", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if payload.hasPrefix("lightning:") {
-                payload.removeFirst("lightning:".count)
-            }
-        }
-        payload = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The text the decoder reads, after every wrapper it strips in any case.
+        let payload = ScannedPaymentRequest.decoderInput(uri)
         // Core validates a BIP21 URI with an address locally, including any optional Lightning metadata.
         if payload.lowercased().hasPrefix("bitcoin:") {
             return false

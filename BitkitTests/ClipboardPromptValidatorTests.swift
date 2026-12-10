@@ -47,6 +47,8 @@ final class ClipboardPromptValidatorTests: XCTestCase {
             "bitkit://alice@corp.example",
             "bitkit://lightning:alice@corp.example",
             "bitkit://lightning:bitkit://alice@corp.example",
+            "Lightning:alice@corp.example",
+            "bitkit://LIGHTNING:alice@corp.example",
         ] {
             let supported = await ClipboardPromptValidator.isSupportedURI(uri, ownPublicKey: nil, contacts: [], isUsdtEnabled: false) { _ in
                 XCTFail("Must not decode a network-resolved clipboard candidate before confirmation: '\(uri)'")
