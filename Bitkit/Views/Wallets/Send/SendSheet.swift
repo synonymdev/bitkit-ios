@@ -580,9 +580,11 @@ struct SendSheet: View {
         route == .confirm && paysFromSavings && !hasSynced && !isContactPayment && !hasHardwareFunding
     }
 
-    /// Only a hardware wallet that can pay the send is a way out of the software Savings wait.
-    static func hardwareCovers(amountSats: UInt64, hardwareFundingSats: UInt64) -> Bool {
-        amountSats > 0 && hardwareFundingSats >= amountSats
+    /// Only a hardware wallet that can pay the send is a way out of the software Savings wait. Before Confirm has seeded
+    /// the amount from a fixed invoice, the invoice's own amount is the send's.
+    static func hardwareCovers(amountSats: UInt64?, invoiceAmountSats: UInt64?, hardwareFundingSats: UInt64) -> Bool {
+        let amount = amountSats ?? invoiceAmountSats ?? 0
+        return amount > 0 && hardwareFundingSats >= amount
     }
 
     static func contactRoutePending(hasContactPayment: Bool, settledGeneration: UUID?, generation: UUID) -> Bool {
@@ -1069,7 +1071,8 @@ struct SendSheet: View {
                 generation: app.sendStateGeneration
             ),
             hasHardwareFunding: Self.hardwareCovers(
-                amountSats: wallet.sendAmountSats ?? 0,
+                amountSats: wallet.sendAmountSats,
+                invoiceAmountSats: app.scannedOnchainInvoice?.amountSatoshis,
                 hardwareFundingSats: hwWalletManager.maximumFundingBalanceSats
             )
         )

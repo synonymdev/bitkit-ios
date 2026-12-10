@@ -2455,10 +2455,18 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSynced: false, isContactPayment: true))
         // A funded hardware wallet can be chosen on Confirm before the software sync
         XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSynced: false, hasHardwareFunding: true))
-        XCTAssertTrue(SendSheet.hardwareCovers(amountSats: 100_000, hardwareFundingSats: 150_000))
+        XCTAssertTrue(SendSheet.hardwareCovers(amountSats: 100_000, invoiceAmountSats: nil, hardwareFundingSats: 150_000))
         // A hardware balance short of the send is no way out, so the overlay and its timeout stay
-        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: 100_000, hardwareFundingSats: 500))
-        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: 0, hardwareFundingSats: 500))
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: 100_000, invoiceAmountSats: nil, hardwareFundingSats: 500))
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: nil, hardwareFundingSats: 500))
+    }
+
+    func testHardwareCoverReadsAFixedInvoiceBeforeConfirmSeedsTheAmount() {
+        // Manual entry and the scanner reach Confirm before it seeds the amount from the invoice
+        XCTAssertTrue(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 60000))
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 80000, hardwareFundingSats: 60000))
+        // An amount already entered wins over the invoice's
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: 80000, invoiceAmountSats: 30000, hardwareFundingSats: 60000))
     }
 
     func testAContactPaymentWaitsForSavingsOnceConfirmHasRoutedIt() {
