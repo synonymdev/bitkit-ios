@@ -745,10 +745,12 @@ enum PublicPaykitService {
         let includeOnchain = isOnchainPaymentOptionEnabled()
         let includeLightning = isLightningPaymentOptionEnabled()
 
-        if refreshIfNeeded, includeOnchain || includeLightning {
-            let isNodeReady = await wallet.waitForNodeToRun()
-            let lifecycleState = wallet.nodeLifecycleState
-            guard isNodeReady || lifecycleState == .running else {
+        // Spark makes the Lightning invoice without the node, so the node is waited for only for the on-chain address
+        // or a Lightning invoice Spark can't make.
+        if refreshIfNeeded, includeOnchain || includeLightning && !wallet.canReceiveWithSpark {
+            // Without the on-chain address, Spark connecting during the node start ends the wait
+            let isReady = includeOnchain ? await wallet.waitForNodeToRun() : await wallet.waitForNodeOrSpark()
+            guard isReady || wallet.nodeLifecycleState == .running else {
                 throw PublicPaykitError.walletNotReady
             }
         }

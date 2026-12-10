@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/synonymdev/ldk-node",
       "state" : {
-        "revision" : "e88fd6fd3c40b8fb8ba31a1ab986368e2a97894e",
-        "version" : "0.7.0-rc.92"
+        "revision" : "54d4435b0a66c130464e17487597b55747659377",
+        "version" : "0.7.0-rc.94"
       }
     },
     {
@@ -69,8 +69,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/synonymdev/vss-rust-client-ffi",
       "state" : {
-        "revision" : "4a493d33baee8e5af588ed68ce4a3fdd66d4f66f",
-        "version" : "0.5.26-rc9"
+        "revision" : "903d2daa3adcaa48bc0a0eef7cf5e9fa0eb7b739",
+        "version" : "0.5.26-rc12"
       }
     }
   ],
