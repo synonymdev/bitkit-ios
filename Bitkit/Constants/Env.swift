@@ -287,6 +287,12 @@ enum Env {
         configValue("JADE_EMULATOR_URL") ?? "127.0.0.1:30121"
     }
 
+    /// Basic auth (`user:password`) for the staging Pubky App, read only in Debug and E2E builds.
+    static var pubkyStagingAuth: String? {
+        guard isDebug || isE2E else { return nil }
+        return configValue("PUBKY_STAGING_AUTH")
+    }
+
     static var trezorElectrumUrl: String? {
         guard isDebug || isE2E else { return nil }
         return configValue("TREZOR_ELECTRUM_URL")
@@ -566,6 +572,18 @@ enum Env {
     static let blocktankSunsetUrl = "https://blog.bitkit.to/"
     static let bitrefillRef = "AL6dyZYt"
     static let btcMapUrl = "https://btcmap.org/map"
+
+    /// Pubky Market, served by the Pubky App at `/shop`.
+    static let pubkyMarketProductionUrl = "https://pubky.app/shop"
+
+    /// Pubky Market on the staging Pubky App, behind HTTP Basic auth (see `pubkyStagingAuth`).
+    static let pubkyMarketStagingUrl = "https://staging.pubky.app/shop"
+
+    /// Regtest builds open the staging Market; every other network opens production.
+    static var pubkyMarketUrl: String {
+        network == .regtest ? pubkyMarketStagingUrl : pubkyMarketProductionUrl
+    }
+
     static let helpUrl = "https://help.bitkit.to"
     static let supportApiUrl = "https://synonym.to/api/chatwoot"
 

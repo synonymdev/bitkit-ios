@@ -67,6 +67,7 @@ enum Route: Hashable {
     case shopIntro
     case shopDiscover
     case shopMain(page: String)
+    case pubkyMarket(categoryId: String?)
 
     /// Widgets
     case widgetsIntro
