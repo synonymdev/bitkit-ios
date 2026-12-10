@@ -1235,7 +1235,7 @@ class ActivityService {
 
         // If no direct match, check Blocktank orders for payment transactions
         do {
-            let orders = try await coreService.blocktank.orders(orderIds: nil, filter: nil, refresh: false)
+            let orders = try await coreService.blocktank.orders()
 
             // Find order with matching payment transaction
             guard let order = orders.first(where: { order in
@@ -1942,6 +1942,43 @@ class ActivityService {
         }
     }
 
+    /// Puts each main-wallet row's tags onto the activity that already holds its payment, matched by payment id, payment hash
+    /// or transaction id. A full restore stores activities before these rows, and Core takes a receive's row only when its
+    /// activity is first stored, so a tag held only in the metadata copy would otherwise never reach it. A matched receive's
+    /// row goes, as Core drops it; a send's row stays for the send check until the next sync takes it.
+    func copyPreActivityTagsToActivities(_ rows: [BitkitCore.PreActivityMetadata]) async throws {
+        try await ServiceQueue.background(.core) {
+            var applied = false
+            var removed = false
+            defer {
+                if applied {
+                    self.activitiesChangedSubject.send()
+                }
+                if removed {
+                    self.metadataChangedSubject.send()
+                }
+            }
+            for row in rows where row.walletId == WalletScope.default {
+                var activityId = try [row.paymentId, row.paymentHash].compactMap { $0 }
+                    .first { try getActivityById(walletId: row.walletId, activityId: $0) != nil }
+                if activityId == nil, let txId = row.txId {
+                    activityId = try BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId)?.id
+                }
+                guard let activityId else { continue }
+                let own = try getTags(walletId: row.walletId, activityId: activityId)
+                let added = row.tags.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !own.contains($0) }
+                if !added.isEmpty {
+                    try addTags(walletId: row.walletId, activityId: activityId, tags: added)
+                    applied = true
+                }
+                if row.isReceive {
+                    try BitkitCore.deletePreActivityMetadata(walletId: row.walletId, paymentId: row.paymentId)
+                    removed = true
+                }
+            }
+        }
+    }
+
     func getAllPreActivityMetadata() async throws -> [BitkitCore.PreActivityMetadata] {
         try await ServiceQueue.background(.core) {
             try BitkitCore.getAllPreActivityMetadata()
@@ -2555,14 +2592,10 @@ private func generateTestDataSets() -> [(String, UInt64, [ActivityTemplate])] {
 
 // MARK: - Blocktank Service
 
+/// Reads the Blocktank orders saved on the device, which Blocktank no longer creates, restores old backups' orders and CJIT
+/// entries, and reads Blocktank's info for fee rates.
 class BlocktankService {
     private let coreService: CoreService
-
-    private let stateChangedSubject = PassthroughSubject<Void, Never>()
-
-    var stateChangedPublisher: AnyPublisher<Void, Never> {
-        stateChangedSubject.eraseToAnyPublisher()
-    }
 
     init(coreService: CoreService) {
         self.coreService = coreService
@@ -2578,26 +2611,15 @@ class BlocktankService {
         try await info(refresh: refresh)?.onchain.feeRates
     }
 
-    func cjitOrders(entryIds: [String]? = nil, filter: CJitStateEnum? = nil, refresh: Bool = true) async throws -> [IcJitEntry] {
+    func setInfo(_ info: IBtInfo) async throws {
         try await ServiceQueue.background(.core) {
-            try await getCjitEntries(entryIds: entryIds, filter: filter, refresh: refresh)
+            try await upsertInfo(info: info)
         }
     }
 
-    func getCjit(channel: ChannelDetails) async -> IcJitEntry? {
-        do {
-            let orders = try await cjitOrders()
-            return orders.first { order in
-                order.channelSizeSat == channel.channelValueSats && order.lspNode.pubkey == channel.counterpartyNodeId
-            }
-        } catch {
-            return nil
-        }
-    }
-
-    func orders(orderIds: [String]? = nil, filter: BtOrderState2? = nil, refresh: Bool = true) async throws -> [IBtOrder] {
+    func orders(orderIds: [String]? = nil, filter: BtOrderState2? = nil) async throws -> [IBtOrder] {
         try await ServiceQueue.background(.core) {
-            try await getOrders(orderIds: orderIds, filter: filter, refresh: refresh)
+            try await getOrders(orderIds: orderIds, filter: filter, refresh: false)
         }
     }
 
@@ -2610,104 +2632,6 @@ class BlocktankService {
     func upsertCjitEntriesList(_ cjitEntries: [IcJitEntry]) async throws {
         try await ServiceQueue.background(.core) {
             try await upsertCjitEntries(entries: cjitEntries)
-        }
-    }
-
-    func setInfo(_ info: IBtInfo) async throws {
-        try await ServiceQueue.background(.core) {
-            try await upsertInfo(info: info)
-        }
-    }
-
-    /// Notifies that blocktank state has changed (e.g., after refreshing data)
-    func notifyStateChanged() {
-        stateChangedSubject.send()
-    }
-
-    // MARK: Regtest only methods
-
-    private func executeWithRetry<T>(maxRetries: Int = 6, operation: @escaping () async throws -> T) async throws -> T {
-        var lastError: Error?
-
-        for attempt in 0 ..< maxRetries {
-            do {
-                return try await operation()
-            } catch {
-                if "\(error)".contains("401 Unauthorized") {
-                    throw AppError(
-                        message: "Blocktank regtest auth is missing or was rejected. Launch the app with BLOCKTANK_REGTEST_AUTH=user:password.",
-                        debugMessage: "\(error)",
-                        underlyingError: error
-                    )
-                }
-                lastError = error
-                Logger.warn("Regtest operation failed on attempt \(attempt + 1)/\(maxRetries): \(error)", context: "BlocktankService")
-
-                if attempt < maxRetries - 1 {
-                    let sleepDuration = UInt64(1 << attempt) // Exponential backoff: 1, 2, 4, 8, 16 seconds
-                    Logger.info("Retrying in \(sleepDuration) seconds...", context: "BlocktankService")
-                    try await Task.sleep(nanoseconds: sleepDuration * 2_000_000_000)
-                }
-            }
-        }
-
-        throw lastError ?? AppError(message: "Unknown error during retry", debugMessage: nil)
-    }
-
-    func regtestMineBlocks(_ count: UInt32 = 1) async throws {
-        guard Env.network == .regtest else {
-            throw AppError(serviceError: .regtestOnlyMethod)
-        }
-
-        try await executeWithRetry {
-            try await ServiceQueue.background(.core) {
-                try await regtestMine(count: count, auth: Env.blocktankRegtestAuth)
-            }
-        }
-    }
-
-    func regtestDepositFunds(address: String, amountSat: UInt64) async throws -> String {
-        guard Env.network == .regtest else {
-            throw AppError(serviceError: .regtestOnlyMethod)
-        }
-
-        return try await executeWithRetry {
-            try await ServiceQueue.background(.core) {
-                try await regtestDeposit(address: address, amountSat: amountSat, auth: Env.blocktankRegtestAuth)
-            }
-        }
-    }
-
-    func regtestPayInvoice(_ invoice: String, amountSat: UInt64?) async throws -> String {
-        guard Env.network == .regtest else {
-            throw AppError(serviceError: .regtestOnlyMethod)
-        }
-
-        return try await executeWithRetry {
-            try await ServiceQueue.background(.core) {
-                try await regtestPay(invoice: invoice, amountSat: amountSat, auth: Env.blocktankRegtestAuth)
-            }
-        }
-    }
-
-    func regtestRemoteCloseChannel(channel: ChannelDetails, forceCloseAfterSeconds: UInt64?) async throws -> String {
-        guard Env.network == .regtest else {
-            throw AppError(serviceError: .regtestOnlyMethod)
-        }
-
-        guard let fundingTxo = channel.fundingTxo else {
-            throw AppError(message: "Missing channel.fundingTxo", debugMessage: nil)
-        }
-
-        return try await executeWithRetry {
-            try await ServiceQueue.background(.core) {
-                try await regtestCloseChannel(
-                    fundingTxId: fundingTxo.txid,
-                    vout: fundingTxo.vout,
-                    forceCloseAfterS: forceCloseAfterSeconds,
-                    auth: Env.blocktankRegtestAuth
-                )
-            }
         }
     }
 }

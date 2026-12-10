@@ -69,6 +69,8 @@
 "hardware__paired_header" = "Pareado\n<accent>Trezor</accent>";
 "hardware__paired_header_jade" = "Pareado\n<accent>Jade</accent>";
 "hardware__paired_text" = "A Bitkit encontrou fundos no seu dispositivo e os adicionou ao seu saldo.";
+"hardware__paired_text_empty" = "Seu dispositivo está pareado. Os fundos que você receber nele aparecerão no seu saldo.";
+"hardware__paired_text_loading" = "O Bitkit está verificando se há fundos nesta carteira.";
 "hardware__paired_label" = "Rotular Fundos";
 "hardware__paired_finish" = "Concluir";
 "hardware__passphrase_title" = "Frase de Acesso";
@@ -76,7 +78,10 @@
 "hardware__passphrase_header" = "Digite a <accent>frase secreta</accent>";
 "hardware__passphrase_text" = "Se você tem fundos protegidos por uma frase secreta, digite-a abaixo para adicionar esses fundos ao saldo da sua carteira também.";
 "hardware__passphrase_paired_header" = "Fundos da frase secreta <accent>encontrados</accent>";
+"hardware__passphrase_paired_header_empty" = "Carteira da frase secreta <accent>pareada</accent>";
 "hardware__passphrase_paired_text" = "A Bitkit encontrou fundos protegidos por uma frase secreta e os adicionou ao saldo da sua carteira.";
+"hardware__passphrase_paired_text_empty" = "Nenhum fundo foi encontrado com esta frase secreta ainda. Os fundos que você receber aparecerão no saldo da sua carteira.";
+"hardware__passphrase_paired_text_loading" = "O Bitkit está verificando se há fundos nesta frase secreta.";
 "hardware__passphrase_sign_text" = "Digite a frase secreta desta carteira para que seu dispositivo de hardware possa assinar a transação.";
 "hardware__passphrase_disabled" = "A proteção por frase secreta está desativada neste dispositivo de hardware. Ative-a no Trezor Suite e tente novamente.";
 "hardware__passphrase_duplicate" = "Você já está acompanhando esta carteira com frase secreta.";
@@ -1050,7 +1055,6 @@
 "settings__backup__status_failed" = "Falha no backup: {time}";
 "settings__backup__status_success" = "Último backup: {time}";
 "settings__backup__category_connections" = "Conexões";
-"settings__backup__category_connection_receipts" = "Detalhes da Conexão";
 "settings__backup__category_transaction_log" = "Histórico de transações";
 "settings__backup__category_wallet" = "Boosts e transferências";
 "settings__backup__category_settings" = "Ajustes";
