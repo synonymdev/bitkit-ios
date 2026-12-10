@@ -340,7 +340,7 @@ final class JadeManager {
             if let expected {
                 try rejectUnpairedWallet(expected: expected, fetchedXpubs: xpubs)
             }
-            return await addOrUpdateKnownDevice(device, version: version, fetchedXpubs: xpubs)
+            return addOrUpdateKnownDevice(device, version: version, fetchedXpubs: xpubs)
         }
         let entryId = JadeDeviceIdentity.deviceId(efuseMac: version.efuseMac) ?? device.path
         guard let entry = expected ?? knownDevice(entryId) else {
@@ -435,7 +435,7 @@ final class JadeManager {
         return xpubs
     }
 
-    private func addOrUpdateKnownDevice(_ device: JadeDeviceInfo, version: JadeVersionInfo, fetchedXpubs: [String: String]) async -> HwKnownDevice {
+    private func addOrUpdateKnownDevice(_ device: JadeDeviceInfo, version: JadeVersionInfo, fetchedXpubs: [String: String]) -> HwKnownDevice {
         let devices = allKnownDevices()
         let id = JadeDeviceIdentity.deviceId(efuseMac: version.efuseMac) ?? device.path
         let previous = HwKnownDeviceMatching.previous(in: devices, deviceId: id, fetchedXpubs: fetchedXpubs)
@@ -447,10 +447,13 @@ final class JadeManager {
             ?? devices.first { walletId != nil && $0.resolvedWalletId == walletId && $0.customLabel != nil }
         // A name restored from a backup, or kept when this wallet was removed, is adopted here; the
         // store masks a pending name out once a paired entry carries it, so adopting it consumes it.
-        let legacyWalletId = HwKnownDeviceMatching.legacyJadeWalletId(xpubs: xpubs, walletId: walletId, keptWalletIds: store.keptWalletIds())
+        // Checked on a Jade's first wired add, the first connect that reads every account; a reconnect has its entry.
+        let legacyWalletIds = previous == nil
+            ? HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: walletId, keptWalletIds: store.keptWalletIds())
+            : []
         let pendingNames = store.loadPendingNames()
-        let legacyName = legacyWalletId.flatMap { pendingNames[$0] }.flatMap { $0.isEmpty ? nil : $0 }
-        let pendingName = walletId.flatMap { pendingNames[$0] }.flatMap { $0.isEmpty ? nil : $0 } ?? legacyName
+        let pendingNameOf = { (id: String?) in id.flatMap { pendingNames[$0] }.flatMap { $0.isEmpty ? nil : $0 } }
+        let pendingName = pendingNameOf(walletId) ?? legacyWalletIds.lazy.compactMap(pendingNameOf).first
 
         let known = HwKnownDevice(
             id: id,
@@ -470,12 +473,18 @@ final class JadeManager {
         let updated = HwKnownDeviceMatching.merged(devices, with: known, refreshed: previous)
         store.saveAll(updated, pendingName: nil)
         setKnownDevices(updated)
-        if let legacyWalletId, let walletId {
+        if let walletId, !legacyWalletIds.isEmpty {
             // Dropped only once the entry carrying the adopted name is stored.
-            if legacyName != nil {
+            for legacyWalletId in legacyWalletIds where pendingNameOf(legacyWalletId) != nil {
                 store.setPendingName(walletId: legacyWalletId, name: nil)
             }
-            await store.moveKeptTags(fromWalletId: legacyWalletId, toWalletId: walletId)
+            // Off the connect path, which must not wait on Core or outlive a disconnect.
+            let store = store
+            Task {
+                for legacyWalletId in legacyWalletIds {
+                    await store.moveKeptTags(fromWalletId: legacyWalletId, toWalletId: walletId)
+                }
+            }
         }
         return known
     }

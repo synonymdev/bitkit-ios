@@ -149,22 +149,22 @@ final class HwKnownDeviceMatchingTests: XCTestCase {
         // The QR add took the native segwit id, which the wired connect then keeps.
         let walletId = "jade:zpub"
 
-        let legacy = HwKnownDeviceMatching.legacyJadeWalletId(xpubs: wiredXpubs, walletId: walletId, keptWalletIds: kept, derive: fakeDerive)
-        let noneKept = HwKnownDeviceMatching.legacyJadeWalletId(xpubs: wiredXpubs, walletId: walletId, keptWalletIds: [], derive: fakeDerive)
+        let legacy = HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: wiredXpubs, walletId: walletId, keptWalletIds: kept, derive: fakeDerive)
+        let noneKept = HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: wiredXpubs, walletId: walletId, keptWalletIds: [], derive: fakeDerive)
 
-        XCTAssertEqual(legacy, "jade:xpubTr+zpub")
-        XCTAssertNil(noneKept)
+        XCTAssertEqual(legacy, ["jade:xpubTr+zpub"])
+        XCTAssertTrue(noneKept.isEmpty)
     }
 
-    func testJadePairedBeforeTaprootFindsDataKeptUnderTheIdOfItsOtherAccounts() {
-        let legacy = HwKnownDeviceMatching.legacyJadeWalletId(
+    func testJadePairedBeforeTaprootFindsDataKeptUnderBothOfItsOlderIds() {
+        let legacy = HwKnownDeviceMatching.legacyJadeWalletIds(
             xpubs: ["nativeSegwit": "zpub", "nestedSegwit": "ypub", "taproot": "xpubTr"],
             walletId: "jade:zpub",
-            keptWalletIds: ["jade:ypub+zpub"],
+            keptWalletIds: ["jade:xpubTr+ypub+zpub", "jade:ypub+zpub"],
             derive: fakeDerive
         )
 
-        XCTAssertEqual(legacy, "jade:ypub+zpub")
+        XCTAssertEqual(legacy, ["jade:xpubTr+ypub+zpub", "jade:ypub+zpub"])
     }
 
     func testRemovedJadesKeptDataIsFoundAgainByAQrReAdd() {
