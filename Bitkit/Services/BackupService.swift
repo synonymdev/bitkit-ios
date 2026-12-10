@@ -115,6 +115,7 @@ class BackupService {
 
     /// The categories two devices on one wallet both write and merge: tags, notes and activities.
     static let mergedCategories: Set<BackupCategory> = [.metadata, .activity]
+    static let blocktankBackupKey = "BLOCKTANK"
     private static let mergedVersionKeyPrefix = "backupMergedVersion."
     /// How many times observing tries to merge the other device's stored copies before waiting for the next start.
     private static let startupMergeAttempts = 4
@@ -1063,18 +1064,7 @@ class BackupService {
                 await PrivatePaykitAddressReservationStore.shared.reconcileReservedIndexesWithLdk()
             }
 
-            try await performRestore(category: .blocktank) { dataBytes in
-                let payload = try JSONDecoder().decode(BlocktankBackupV1.self, from: AndroidBackupJson.normalized(dataBytes))
-
-                try await CoreService.shared.blocktank.upsertOrdersList(payload.orders)
-                try await CoreService.shared.blocktank.upsertCjitEntriesList(payload.cjitEntries)
-
-                if let info = payload.info {
-                    try await CoreService.shared.blocktank.setInfo(info)
-                }
-
-                Logger.debug("Restored \(payload.orders.count) orders, \(payload.cjitEntries.count) CJITs", context: "BackupService")
-            }
+            await restoreBlocktankOrders()
 
             await restoreSparkExit()
             markRestoreComplete(category: .sparkExit)
@@ -1207,14 +1197,6 @@ class BackupService {
             .sink { @Sendable [weak self] _ in
                 guard let self, !self.shouldSkipBackup() else { return }
                 markObservedBackupRequired(category: .metadata)
-            }
-            .store(in: &listeners)
-
-        // BLOCKTANK
-        CoreService.shared.blocktank.stateChangedPublisher
-            .sink { @Sendable [weak self] _ in
-                guard let self, !self.shouldSkipBackup() else { return }
-                markObservedBackupRequired(category: .blocktank)
             }
             .store(in: &listeners)
 
@@ -1454,11 +1436,15 @@ class BackupService {
         $0 != .lightningConnections && $0 != .usdt && $0 != .sparkExit
     }
 
+    /// The remote keys read for the latest backup time. The legacy Blocktank key stays in, so a wallet whose newest backup
+    /// holds its old orders still restores from VSS and gets them back.
+    static let latestBackupTimeKeys = latestBackupTimeCategories.map(\.rawValue) + [blocktankBackupKey]
+
     func getLatestBackupTime() async -> UInt64? {
         let timestamps = await withTaskGroup(of: UInt64?.self) { group in
-            for category in Self.latestBackupTimeCategories {
+            for key in Self.latestBackupTimeKeys {
                 group.addTask {
-                    await self.getRemoteBackupTimestamp(category: category)
+                    await self.getRemoteBackupTimestamp(key: key)
                 }
             }
 
@@ -1474,9 +1460,9 @@ class BackupService {
         return timestamps.max()
     }
 
-    private func getRemoteBackupTimestamp(category: BackupCategory) async -> UInt64? {
+    private func getRemoteBackupTimestamp(key: String) async -> UInt64? {
         do {
-            guard let item = try await vssBackupClient.getObject(key: category.rawValue) else {
+            guard let item = try await vssBackupClient.getObject(key: key) else {
                 return nil
             }
 
@@ -1491,7 +1477,7 @@ class BackupService {
             // Convert from milliseconds to seconds (matching Android behavior)
             return createdAtMillis / 1000
         } catch {
-            Logger.warn("Failed to get remote backup timestamp for \(category.rawValue): \(error)", context: "BackupService")
+            Logger.warn("Failed to get remote backup timestamp for \(key): \(error)", context: "BackupService")
             return nil
         }
     }
@@ -1688,21 +1674,6 @@ class BackupService {
                     walletKey: SparkExitFundingIndexes.walletKey(network: "\(Env.network)", walletIndex: LightningService.shared.currentWalletIndex)
                 )
             )
-            return try JSONEncoder().encode(payload)
-
-        case .blocktank:
-            let orders = try await CoreService.shared.blocktank.orders(refresh: false)
-            let cjitEntries = try await CoreService.shared.blocktank.cjitOrders(refresh: false)
-            let info = try await CoreService.shared.blocktank.info(refresh: false)
-
-            let payload = BlocktankBackupV1(
-                version: 1,
-                createdAt: UInt64(Date().timeIntervalSince1970 * 1000),
-                orders: orders,
-                cjitEntries: cjitEntries,
-                info: info
-            )
-
             return try JSONEncoder().encode(payload)
 
         case .activity:
@@ -1976,6 +1947,32 @@ class BackupService {
         try allowanceStore.setPausedAfterRestore(true)
         guard let paymentState = payload.paykitPaymentState else { return }
         try await restore(paymentState, payload.paykitSdkBackupState != nil)
+    }
+
+    /// The backup's info is frozen at its last upload: it only fills an empty cache, so a fresh restore keeps fee rates when
+    /// the first fetch fails, and it never replaces info already fetched.
+    static func blocktankInfoToRestore<Info>(backup: Info?, cached: Info?) -> Info? {
+        cached == nil ? backup : nil
+    }
+
+    /// Backups made before Blocktank stopped selling channels hold its orders, which the app no longer backs up.
+    private func restoreBlocktankOrders() async {
+        do {
+            guard let dataBytes = try await vssBackupClient.getObject(key: Self.blocktankBackupKey)?.value else { return }
+            let payload = try JSONDecoder().decode(BlocktankBackupV1.self, from: AndroidBackupJson.normalized(dataBytes))
+
+            try await CoreService.shared.blocktank.upsertOrdersList(payload.orders)
+            try await CoreService.shared.blocktank.upsertCjitEntriesList(payload.cjitEntries)
+
+            let cachedInfo = try await CoreService.shared.blocktank.info(refresh: false)
+            if let info = Self.blocktankInfoToRestore(backup: payload.info, cached: cachedInfo) {
+                try await CoreService.shared.blocktank.setInfo(info)
+            }
+
+            Logger.info("Restored \(payload.orders.count) orders, \(payload.cjitEntries.count) CJITs", context: "BackupService")
+        } catch {
+            Logger.warn("Restore error for: '\(Self.blocktankBackupKey)': \(error)", context: "BackupService")
+        }
     }
 
     func markRestoreComplete(category: BackupCategory) {

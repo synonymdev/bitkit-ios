@@ -427,7 +427,6 @@ struct AppScene: View {
     @StateObject private var sheets = SheetViewModel()
     @StateObject private var wallet: WalletViewModel
     @StateObject private var currency = CurrencyViewModel()
-    @StateObject private var blocktank = BlocktankViewModel()
     @StateObject private var activity: ActivityListViewModel
     @StateObject private var feeEstimatesManager: FeeEstimatesManager
     @StateObject private var transfer: TransferViewModel
@@ -529,7 +528,6 @@ struct AppScene: View {
         ))
         _wallet = StateObject(wrappedValue: walletVm)
         _currency = StateObject(wrappedValue: CurrencyViewModel())
-        _blocktank = StateObject(wrappedValue: BlocktankViewModel())
         _feeEstimatesManager = StateObject(wrappedValue: feeEstimatesManager)
         _activity = StateObject(wrappedValue: ActivityListViewModel(transferService: transferService))
 
@@ -720,7 +718,6 @@ struct AppScene: View {
             .environmentObject(sheets)
             .environmentObject(wallet)
             .environmentObject(currency)
-            .environmentObject(blocktank)
             .environmentObject(feeEstimatesManager)
             .environmentObject(activity)
             .environmentObject(transfer)

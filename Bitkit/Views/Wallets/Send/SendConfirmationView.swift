@@ -743,7 +743,7 @@ struct SendConfirmationView: View {
                         navigateToManual(with: invoice.address)
                     } label: {
                         SendSectionView(t("wallet__send_to")) {
-                            BodySSBText(invoice.address.ellipsis(maxLength: 18))
+                            BodySSBText(invoice.address.ellipsis(maxLength: 18), contextualAlternates: false)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                                 .frame(height: 28)

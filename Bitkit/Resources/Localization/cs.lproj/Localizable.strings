@@ -1050,7 +1050,6 @@
 "settings__backup__status_failed" = "Zálohování se nezdařilo: {time}";
 "settings__backup__status_success" = "Poslední záloha: {time}";
 "settings__backup__category_connections" = "Spojení";
-"settings__backup__category_connection_receipts" = "Potvrzení o připojení";
 "settings__backup__category_transaction_log" = "Transakční protokol";
 "settings__backup__category_wallet" = "Posílení a převody";
 "settings__backup__category_settings" = "Nastavení";

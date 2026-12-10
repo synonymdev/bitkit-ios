@@ -108,6 +108,8 @@ enum LightningPaymentRail {
 /// The node lifecycle `WalletViewModel` drives, apart from the rest of `LightningService` so its ordering can be tested.
 protocol NodeLifecycleService: AnyObject {
     var hasNode: Bool { get }
+    /// A restart asked of the service itself (a server change) has not finished; it builds a node outside the caller's lock.
+    var hasPendingRestart: Bool { get }
     func setup(walletIndex: Int, electrumServerUrl: String?, rgsServerUrl: String?, channelMigration: ChannelDataMigration?) async throws
     func start(onEvent: (@MainActor (Event) -> Void)?) async throws
     func stop(clearEventCallback: Bool) async throws
@@ -896,40 +898,6 @@ class LightningService: NodeLifecycleService {
         return peers.filter { $0.isPersisted && !busyPeerIds.contains($0.nodeId) }.map(\.nodeId)
     }
 
-    /// Returns the Blocktank nodes that are stored channel peers saved under another address.
-    static func movedPeers(peers: [PeerDetails], channels: [ChannelDetails], lspNodes: [ILspNode]) -> [LnPeer] {
-        let channelPeerIds = Set(channels.map(\.counterpartyNodeId))
-        return lspNodes.compactMap { lspNode in
-            guard channelPeerIds.contains(lspNode.pubkey),
-                  let stored = peers.first(where: { $0.isPersisted && $0.nodeId == lspNode.pubkey }),
-                  // Listed as "host:port" or "nodeId@host:port"
-                  let address = lspNode.connectionStrings.first?.split(separator: "@").last,
-                  stored.address != String(address)
-            else { return nil }
-            return try? LnPeer(connection: "\(lspNode.pubkey)@\(address)")
-        }
-    }
-
-    /// Connects channel peers that Blocktank lists at another address, which replaces the stored one.
-    func connectMovedPeers(lspNodes: [ILspNode]) async throws {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        let moved = try await ServiceQueue.background(.ldk) {
-            Self.movedPeers(peers: node.listPeers(), channels: node.listChannels(), lspNodes: lspNodes)
-        }
-        for peer in moved {
-            // The first try can join a dial of the old address already in flight, and fail with it.
-            do {
-                try await connectPeer(peer: peer)
-            } catch {
-                // connectPeer logs a second failure; the other peers are still tried
-                try? await connectPeer(peer: peer)
-            }
-        }
-    }
-
     func connectPeer(peer: LnPeer, persist: Bool = true) async throws {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
@@ -956,7 +924,7 @@ class LightningService: NodeLifecycleService {
         Logger.debug("Reconnecting to \(peers.count) peers", context: "LightningService")
         for peer in peers {
             do {
-                // A stored peer keeps its stored address: this snapshot may predate a moved peer's repair.
+                // A stored peer keeps its stored address, so reconnecting never persists it again.
                 try await ServiceQueue.background(.ldk) {
                     try node.connect(nodeId: peer.nodeId, address: peer.address, persist: !peer.isPersisted)
                 }
@@ -2783,6 +2751,10 @@ extension LightningService {
         node != nil
     }
 
+    var hasPendingRestart: Bool {
+        restartLock.withLock { pendingRestarts > 0 }
+    }
+
     /// Use cached values to avoid blocking LDK calls on main thread
     @MainActor var balances: BalanceDetails? {
         cachedBalances
@@ -2863,6 +2835,12 @@ extension LightningService {
         cachedBalances = nil
         cachedPeers = nil
         cachedChannels = nil
+    }
+
+    /// Replaces the cached status in tests, which have no node to read one from.
+    @MainActor
+    func setCachedStatusForTesting(_ status: NodeStatus?) {
+        cachedStatus = status
     }
 
     /// Get balance for a specific address in satoshis
@@ -2996,16 +2974,6 @@ extension LightningService {
             defaults.set(monitoredTypes.map(\.stringValue).joined(separator: ","), forKey: "addressTypesToMonitor")
         }
         return (selectedType, monitoredTypes)
-    }
-
-    /// Get a channel by ID from the channel cache
-    /// This is more reliable than using the cachedChannels array when handling events,
-    /// as the channelCache is updated immediately when channel events occur
-    func getChannelFromCache(channelId: ChannelId) async -> ChannelDetails? {
-        let channelIdString = channelId.description
-        return await MainActor.run {
-            channelCache[channelIdString]
-        }
     }
 
     @MainActor var channelCacheCount: Int {

@@ -933,7 +933,6 @@
 "settings__backup__failed_message" = "Το Bitkit απέτυχε να δημιουργήσει αντίγραφο δεδομένων πορτοφολιού. Επανάληψη σε {interval, plural, one {# λεπτό} other {# λεπτά}}.";
 "settings__backup__latest" = "τελευταία αντίγραφα δεδομένων";
 "settings__backup__category_connections" = "Συνδέσεις";
-"settings__backup__category_connection_receipts" = "Αποδείξεις Συνδέσεων";
 "settings__backup__category_transaction_log" = "Αρχείο Συναλλαγών";
 "settings__backup__category_wallet" = "Ενισχύσεις & Μεταφορές";
 "settings__backup__category_settings" = "Ρυθμίσεις";

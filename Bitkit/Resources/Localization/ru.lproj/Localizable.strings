@@ -1046,7 +1046,6 @@
 "settings__backup__status_failed" = "Ошибка резервного копирования: {time}";
 "settings__backup__status_success" = "Последнее Резервное Копирование: {time}";
 "settings__backup__category_connections" = "Соединения";
-"settings__backup__category_connection_receipts" = "Квитанции Соединений";
 "settings__backup__category_transaction_log" = "Журнал Транзакций";
 "settings__backup__category_wallet" = "Ускорения и Переводы";
 "settings__backup__category_settings" = "Настройки";
