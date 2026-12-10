@@ -110,30 +110,40 @@ final class BackupServiceTests: XCTestCase {
     func testReleasedVssAuthTransportIsTemporaryWithoutRetryingAuthorizationFailures() {
         let requestFailure = "error sending request for url (https://backup.example/lnurl_auth/auth)"
         for details in [requestFailure, "error performing external request: \(requestFailure)",
+                        "LNURL authentication timed out", "error performing external request: LNURL authentication timed out",
+                        "error sending request", "error performing external request: error sending request",
                         "error sending request for url (http://127.0.0.1:1/custom/callback)",
                         "error sending request for url (http://[::1]:8080/auth?value=a%20b)",
                         "error sending request for url (https://xn--bcher-kva.example/auth)"]
         {
             XCTAssertTrue(BackupService.isTemporaryBackupFailure(VssError.AuthError(errorDetails: details)), details)
         }
-        for details in ["permission denied", "invalid JWT", "HTTP status client error (401 Unauthorized)",
-                        "error decoding response body", "error performing external request: permission denied",
-                        "error performing external request: error performing external request: \(requestFailure)",
-                        "prefix \(requestFailure)", "\(requestFailure) suffix",
-                        "error sending request for url (not a URL)",
-                        "error sending request for url (file://example.com/auth)",
-                        "error sending request for url (https:///auth)",
-                        "error sending request for url (https://backup.example/auth) trailing)",
-                        "error sending request for url (https://backup.example/auth path)",
-                        "error sending request for url (https://%20/auth)",
-                        "error sending request for url (https://auth%20example.com/auth)",
-                        "error sending request for url (https://%2F/auth)",
-                        "error sending request for url (https://%3A/auth)",
-                        "error sending request for url (https://%40/auth)",
-                        "error sending request for url (https://[abc]/auth)",
-                        "error sending request for url (https://[:::]/auth)",
-                        "error sending request for url (https://host:99999/auth)"]
-        {
+        for details in [
+            "permission denied",
+            "invalid JWT",
+            "LNURL authentication timed out after retry",
+            "error sending request body",
+            "prefix error sending request",
+            "HTTP status client error (401 Unauthorized)",
+            "error decoding response body",
+            "error performing external request: permission denied",
+            "error performing external request: error performing external request: \(requestFailure)",
+            "prefix \(requestFailure)",
+            "\(requestFailure) suffix",
+            "error sending request for url (not a URL)",
+            "error sending request for url (file://example.com/auth)",
+            "error sending request for url (https:///auth)",
+            "error sending request for url (https://backup.example/auth) trailing)",
+            "error sending request for url (https://backup.example/auth path)",
+            "error sending request for url (https://%20/auth)",
+            "error sending request for url (https://auth%20example.com/auth)",
+            "error sending request for url (https://%2F/auth)",
+            "error sending request for url (https://%3A/auth)",
+            "error sending request for url (https://%40/auth)",
+            "error sending request for url (https://[abc]/auth)",
+            "error sending request for url (https://[:::]/auth)",
+            "error sending request for url (https://host:99999/auth)",
+        ] {
             XCTAssertFalse(BackupService.isTemporaryBackupFailure(VssError.AuthError(errorDetails: details)), details)
         }
         XCTAssertFalse(BackupService.isTemporaryBackupFailure(VssError.UnknownError(errorDetails: requestFailure)))
@@ -427,9 +437,14 @@ final class BackupServiceTests: XCTestCase {
         XCTAssertTrue(BackupService.isTemporaryBackupFailure(
             VssError.UnknownError(errorDetails: "error sending request for url (https://backup.example/vss/putObjects)")
         ))
+        for path in ["getObject", "listKeyVersions"] {
+            XCTAssertTrue(BackupService.isTemporaryBackupFailure(
+                VssError.UnknownError(errorDetails: "error sending request for url (https://backup.example/vss/\(path))")
+            ))
+        }
         for details in ["invalid ciphertext", "permission denied", "HTTP status client error (401 Unauthorized)",
                         "error sending request for url (not a URL)", "prefix error sending request for url (https://example.com)",
-                        "error sending request for url (https://example.com/getObject)",
+                        "error sending request for url (https://example.com/deleteObject)",
                         "error sending request for url (file://example.com/putObjects)",
                         "error sending request for url (https:///putObjects)",
                         "error sending request for url (https://example.com/putObjects) suffix"]

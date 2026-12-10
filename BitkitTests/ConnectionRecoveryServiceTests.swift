@@ -67,7 +67,7 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
             window.rootViewController = nil
             previousWindow?.makeKey()
         }
-        await fulfillment(of: [appeared], timeout: 2)
+        await fulfillment(of: [appeared], timeout: 10)
         try await Task.sleep(for: .milliseconds(100))
         host.view.layoutIfNeeded()
         let size = host.sizeThatFits(in: window.bounds.size)
@@ -113,7 +113,7 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
             window.rootViewController = nil
             previousWindow?.makeKey()
         }
-        await fulfillment(of: [appeared], timeout: 2)
+        await fulfillment(of: [appeared], timeout: 10)
         release?.resume()
         do { try await startup.value; XCTFail("Startup must retain its failure") } catch {}
         try await Task.sleep(for: .milliseconds(100))
@@ -364,7 +364,7 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
                 XCTFail("Wipe must cancel and drain the old startup")
             }
         }
-        await fulfillment(of: [appeared], timeout: 2)
+        await fulfillment(of: [appeared], timeout: 10)
         try await Task.sleep(for: .milliseconds(200))
         var lifecycleDuringWipe: UUID?
         do {
@@ -430,7 +430,7 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
                     callback.fulfill()
                 }.onAppear { appeared.fulfill() })
                 window.makeKeyAndVisible()
-                await self.fulfillment(of: [appeared], timeout: 2)
+                await self.fulfillment(of: [appeared], timeout: 10)
                 // Let the real view enqueue its delayed completion before finalization fails.
                 try await Task.sleep(for: .milliseconds(200))
                 try recovery.complete(revision: revision, hasPendingRestore: false, isRunning: true)

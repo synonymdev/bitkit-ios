@@ -723,28 +723,42 @@ class BackupService {
         }
     }
 
+    /// The Paykit state of the stored wallet backup, kept in new ones while the stored identity cannot sign in.
+    private func storedPaykitBackupState() async throws -> String? {
+        guard let data = try await vssBackupClient.getObject(key: BackupCategory.wallet.rawValue)?.value else { return nil }
+        return try JSONDecoder().decode(WalletBackupV1.self, from: data).paykitSdkBackupState
+    }
+
     static func isTemporaryBackupFailure(_ error: Error) -> Bool {
         switch error {
         case let error as AppError:
             return error.underlyingError is VssBackupClient.SetupTimeout
         case is VssMergeConflict, ConditionalWriteError.OutcomeUnknown:
             return true
+        case is WalletBackupIdentityPending:
+            return true
         case MetadataBackupError.walletTemporarilyUnavailable,
              PaykitError.ConcurrentUpdate, PaykitError.SharedStateBusy, PaykitError.Transport,
              VssError.ConnectionError, VssError.NetworkError, VssError.StoreError, VssError.PutError:
             return true
         case let VssError.UnknownError(details):
-            return isVssRequestSendFailure(details, pathSuffix: "/putObjects")
+            return isVssRequestSendFailure(details, pathSuffixes: vssBackupRequestPaths)
         case let VssError.AuthError(details):
             let prefix = "error performing external request: "
             let requestFailure = details.hasPrefix(prefix) ? String(details.dropFirst(prefix.count)) : details
-            return isVssRequestSendFailure(requestFailure)
+            // The VSS library gives up on LNURL-auth after its deadline; the next attempt may get through. From 0.5.26-rc12
+            // it cuts the signed callback URL out of a failed sign-in request, leaving "error sending request".
+            return requestFailure == "LNURL authentication timed out" || requestFailure == "error sending request"
+                || isVssRequestSendFailure(requestFailure)
         default:
             return false
         }
     }
 
-    private static func isVssRequestSendFailure(_ details: String, pathSuffix: String? = nil) -> Bool {
+    /// The VSS requests a backup upload sends: the plain store, read and list calls.
+    private static let vssBackupRequestPaths = ["/putObjects", "/getObject", "/listKeyVersions"]
+
+    private static func isVssRequestSendFailure(_ details: String, pathSuffixes: [String]? = nil) -> Bool {
         let prefix = "error sending request for url ("
         let invalidHostCharacters = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
             .union(CharacterSet(charactersIn: "/%@?#\\"))
@@ -760,7 +774,7 @@ class BackupService {
         } else if host.contains(":") || host.contains("[") || host.contains("]") {
             return false
         }
-        return pathSuffix.map { url.path.hasSuffix($0) } ?? true
+        return pathSuffixes.map { $0.contains { url.path.hasSuffix($0) } } ?? true
     }
 
     func persistWalletBackup() async throws {
@@ -1596,7 +1610,7 @@ class BackupService {
             let identity = try await PaykitSdkService.shared.backupIdentity()
             return try await changes.capture {
                 try walletRestoreGate.requireReplacementBackupAllowed()
-                let paykitBackup = try await PrivatePaykitService.shared.backupSnapshot()
+                let paykitBackup = try await PrivatePaykitService.shared.backupSnapshot(storedState: storedPaykitBackupState)
                 let transfers = try TransferStorage.shared.getAll()
                 let privatePaykitHighestReservedReceiveIndexByAddressType = await PrivatePaykitAddressReservationStore.shared.backupSnapshot()
                 let watchOnlyAccountSnapshot = try WatchOnlyAccountStore.backupSnapshot()
