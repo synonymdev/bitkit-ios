@@ -16,8 +16,11 @@ files in the `group.bitkit` App Group; `<network>` is `regtest` or `bitcoin`.
 
 ```bash
 GROUP="$(xcrun simctl get_app_container booted to.bitkit group.bitkit)"
-jq . "$GROUP/regtest/wallet0/spark-exit.json"
+jq 'del(.exitStateSnapshot, (.. | objects | .tx_hex, .cpfp_tx_hex, .txHex))' "$GROUP/<network>/wallet<N>/spark-exit.json"
 ```
+
+`wallet<N>` is the wallet index (`wallet0` for most wallets). The record holds the exit's signed transactions and the SDK's exit data; the `jq` filter drops them so they
+stay out of the output. Print the raw record only when a step's transaction itself is needed.
 
 Read in this order:
 
