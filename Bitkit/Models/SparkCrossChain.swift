@@ -396,19 +396,28 @@ struct SparkCrossChainSendGuard {
     }
 }
 
-/// The recipients of outcome-unknown sends that a settle found listed, after the user was told each is pending: the
-/// next payment to each is refused once, so it isn't paid twice by a retry, then its hold ends. Stored, so a relaunch
-/// keeps it.
+/// The outcome-unknown sends that a settle found listed, after the user was told each is pending, as the payment id of
+/// the send by its lowercase recipient: the next payment to each is refused once, so it isn't paid twice by a retry,
+/// then its hold ends. Stored, so a relaunch keeps it.
 struct SparkCrossChainSettledHold: Codable, Equatable {
-    private(set) var recipients: Set<String> = []
+    private(set) var paymentIds: [String: String] = [:]
 
-    mutating func hold(recipient: String) {
-        recipients.insert(recipient.lowercased())
+    /// Holds `recipient` for the send `paymentId`; one with no id is never released by `release`, only consumed.
+    mutating func hold(recipient: String, paymentId: String?) {
+        paymentIds[recipient.lowercased()] = paymentId ?? ""
     }
 
     /// Whether a payment to `recipient` is refused now; true once for each held recipient, never for another.
     mutating func consume(recipient: String) -> Bool {
-        recipients.remove(recipient.lowercased()) != nil
+        paymentIds.removeValue(forKey: recipient.lowercased()) != nil
+    }
+
+    /// Ends the hold on `recipient` only when the send `paymentId` set it: a later send to it may hold it since.
+    mutating func release(recipient: String, paymentId: String) {
+        let key = recipient.lowercased()
+        if paymentIds[key] == paymentId {
+            paymentIds.removeValue(forKey: key)
+        }
     }
 }
 

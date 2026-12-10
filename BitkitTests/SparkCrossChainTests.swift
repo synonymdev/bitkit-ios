@@ -432,16 +432,31 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertEqual(payment.id, deposit.id)
         XCTAssertTrue(SparkCrossChain.mayHaveDelivered(payment))
         var hold = SparkCrossChainSettledHold()
-        hold.hold(recipient: attempt.recipient)
+        hold.hold(recipient: attempt.recipient, paymentId: payment.id)
         XCTAssertTrue(hold.consume(recipient: Self.recipient))
+        XCTAssertFalse(hold.consume(recipient: Self.recipient))
+    }
+
+    func testShowingAnEarlierSendsOutcomeKeepsTheHoldALaterSendSet() {
+        var hold = SparkCrossChainSettledHold()
+        hold.hold(recipient: Self.recipient, paymentId: "first")
+        // A retry was refused once, then sent with its outcome unknown, and a settle held the recipient for it.
+        XCTAssertTrue(hold.consume(recipient: Self.recipient))
+        hold.hold(recipient: Self.recipient, paymentId: "second")
+
+        // The first send's result screen shows only now, which leaves the second send's hold.
+        hold.release(recipient: Self.recipient.uppercased(), paymentId: "first")
+        XCTAssertEqual(hold.paymentIds, [Self.recipient.lowercased(): "second"])
+
+        hold.release(recipient: Self.recipient, paymentId: "second")
         XCTAssertFalse(hold.consume(recipient: Self.recipient))
     }
 
     func testHoldsEachRecipientOnceAcrossARelaunch() throws {
         let other = "0x2222222222222222222222222222222222222222"
         var hold = SparkCrossChainSettledHold()
-        hold.hold(recipient: Self.recipient)
-        hold.hold(recipient: other)
+        hold.hold(recipient: Self.recipient, paymentId: "a")
+        hold.hold(recipient: other, paymentId: "b")
 
         // A relaunch reads the hold back from storage, so both recipients are still held.
         var restored = try JSONDecoder().decode(SparkCrossChainSettledHold.self, from: JSONEncoder().encode(hold))
@@ -702,8 +717,8 @@ final class SparkCrossChainTests: XCTestCase {
 
         // The send's outcome was unknown; a later settle finds it listed.
         let settlement = await SparkCrossChain.settle(attempt, now: 200, hasSynced: { _ in false }, listSends: { [Self.payment(status: .pending)] })
-        guard case .record = settlement else { return XCTFail("Expected the listed send to settle") }
-        hold.hold(recipient: attempt.recipient)
+        guard case let .record(listed) = settlement else { return XCTFail("Expected the listed send to settle") }
+        hold.hold(recipient: attempt.recipient, paymentId: listed.id)
 
         XCTAssertFalse(hold.consume(recipient: "0x2222222222222222222222222222222222222222"), "Another recipient isn't held")
         XCTAssertTrue(hold.consume(recipient: Self.recipient.uppercased()), "The next payment to the recipient is refused")

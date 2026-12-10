@@ -1844,7 +1844,10 @@ final class SparkManager: ChannelFreeLightningRail {
                 return
             }
         }
-        _ = Self.consumeSettledUnseenHold(recipient: recipient)
+        if var hold = Self.settledUnseenHold {
+            hold.release(recipient: recipient, paymentId: payment.id)
+            Self.settledUnseenHold = hold
+        }
     }
 
     /// Sends, and when the send throws, closes the attempt if Spark refused it before sending, or else looks for its
@@ -1975,7 +1978,7 @@ final class SparkManager: ChannelFreeLightningRail {
             // Its outcome was unknown when it was sent, so the next payment to its recipient is held once, unless it failed.
             if current.isOutcomeSeen != true, SparkCrossChain.mayHaveDelivered(payment) {
                 var hold = Self.settledUnseenHold ?? SparkCrossChainSettledHold()
-                hold.hold(recipient: attempt.recipient)
+                hold.hold(recipient: attempt.recipient, paymentId: payment.id)
                 Self.settledUnseenHold = hold
             }
             Self.pendingCrossChainSend = nil
@@ -2023,16 +2026,16 @@ final class SparkManager: ChannelFreeLightningRail {
 
     private nonisolated static let pendingCrossChainSendKey = "sparkPendingCrossChainSend"
 
-    private nonisolated static let settledUnseenHoldKey = "sparkSettledUnseenCrossChainRecipients"
+    private nonisolated static let settledUnseenHoldKey = "sparkSettledUnseenCrossChainSends"
 
-    /// The recipients of outcome-unknown sends a settle found listed, each held once (see `SparkCrossChainSettledHold`).
+    /// The outcome-unknown sends a settle found listed, each recipient held once (see `SparkCrossChainSettledHold`).
     nonisolated static var settledUnseenHold: SparkCrossChainSettledHold? {
         get {
             UserDefaults.standard.data(forKey: settledUnseenHoldKey)
                 .flatMap { try? JSONDecoder().decode(SparkCrossChainSettledHold.self, from: $0) }
         }
         set {
-            if let newValue, !newValue.recipients.isEmpty, let data = try? JSONEncoder().encode(newValue) {
+            if let newValue, !newValue.paymentIds.isEmpty, let data = try? JSONEncoder().encode(newValue) {
                 UserDefaults.standard.set(data, forKey: settledUnseenHoldKey)
             } else {
                 UserDefaults.standard.removeObject(forKey: settledUnseenHoldKey)
