@@ -19,8 +19,10 @@ GROUP="$(xcrun simctl get_app_container booted to.bitkit group.bitkit)"
 jq 'del(.exitStateSnapshot, (.. | objects | .tx_hex, .cpfp_tx_hex, .txHex))' "$GROUP/<network>/wallet<N>/spark-exit.json"
 ```
 
-`wallet<N>` is the wallet index (`wallet0` for most wallets). The record holds the exit's signed transactions and the SDK's exit data; the `jq` filter drops them so they
-stay out of the output. Print the raw record only when a step's transaction itself is needed.
+`wallet<N>` is the wallet index (`wallet0` for most wallets). The record holds the exit's signed transactions and the
+SDK's exit data; the `jq` filter drops those fields. Error text a chain host returned (`broadcastLog[].lastOutcome`,
+`leftoverSweep.rejection`) stays and can quote a submitted transaction, so read it before sharing the output. Print the
+raw record only when a step's transaction itself is needed.
 
 Read in this order:
 
