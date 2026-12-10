@@ -337,8 +337,8 @@ enum PublicPaykitService {
         if let endpoint = parseEndpoint(methodId: identifier, endpointData: endpointData) {
             // Endpoints carry a bare invoice, LNURL or address. bitkit-core decodes a `bitcoin:` URI without an
             // address as the request inside it, which the send and allowance paths do not pay, so such a value is
-            // skipped and the contact's other endpoints stay reachable.
-            guard !ScannedPaymentRequest.isAddressless(endpoint.value) else {
+            // skipped and the contact's other endpoints stay reachable, as is one it reads only through its LNURL fallback.
+            guard !ScannedPaymentRequest.isAddressless(endpoint.value), !ScannedPaymentRequest.reachesLnurlFallback(endpoint.value) else {
                 Logger.info("Skipped contact endpoint '\(identifier)': 'addresslessUri'", context: "PublicPaykitService")
                 return nil
             }

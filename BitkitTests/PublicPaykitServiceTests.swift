@@ -39,6 +39,7 @@ final class PublicPaykitServiceTests: XCTestCase {
         let savings = try [
             parse("btc-lightning-bolt11", "bitcoin:?lightning=\(invoice)&amount=0.5"),
             parse("btc-lightning-lnurl", "lightning:bitcoin:?lightning=lnurl1example"),
+            parse("btc-lightning-lnurl", "lightning: bitcoin:\(address)?lightning=lnurl1example"),
             parse("btc-regtest-p2wpkh", address),
         ].compactMap { $0 }
         XCTAssertEqual(savings.map(\.value), [address])

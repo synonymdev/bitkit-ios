@@ -133,7 +133,28 @@ enum ScannedPaymentRequest {
     nonisolated static func isRefused(_ uri: String) -> Bool {
         let request = decoderInput(uri)
         let addressless = { (text: String) in hasLiteralPrefix(text.lowercased(), bitcoinWithoutAddress) }
-        return addressless(request) && addressless(normalized(request))
+        return addressless(request) && addressless(normalized(request)) || reachesLnurlFallback(uri)
+    }
+
+    /// The text bitkit-core's decoder reads the request type from, given `text` as passed to it: it trims, drops one
+    /// `lightning:` without trimming again, and while the rest starts with `bitkit://` deletes every `bitkit://` and
+    /// starts over.
+    nonisolated static func decoderDispatchInput(_ text: String) -> String {
+        var value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if hasLiteralPrefix(value.lowercased(), "lightning:") {
+            value = droppingLiteralPrefix(value, "lightning:")
+        }
+        guard value.hasPrefix("bitkit://") else { return value }
+        return decoderDispatchInput(value.replacingOccurrences(of: "bitkit://", with: ""))
+    }
+
+    /// Whether bitkit-core reads `text`, as passed to its decoder, as a `bitcoin:` URI only through its LNURL fallback,
+    /// which resolves the URI's LNURL over the network and drops its other fields. A space after a nested wrapper
+    /// does it, as in `lightning: bitcoin:…?lightning=lnurl…`.
+    nonisolated static func reachesLnurlFallback(_ text: String) -> Bool {
+        let input = decoderDispatchInput(text)
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !hasLiteralPrefix(input.lowercased(), "bitcoin:") && hasLiteralPrefix(trimmed.lowercased(), "bitcoin:")
     }
 
     /// Whether `uri`, as the decoder receives it, is a `bitcoin:` URI without an address.

@@ -77,13 +77,14 @@ enum ClipboardPromptValidator {
             return true
         }
 
-        // Only recognize these shapes here, on the text the decoder reads after every wrapper it strips in any case:
-        // fetching remote metadata must wait for the user's OK tap.
-        let payload = ScannedPaymentRequest.decoderInput(uri)
+        // Only recognize these shapes here, on the text the decoder reads the request type from once OK hands it the
+        // stripped text: fetching remote metadata must wait for the user's OK tap.
+        let normalized = uri.removingLightningSchemes()
+        guard !ScannedPaymentRequest.isRefused(normalized) else { return false }
+        let payload = ScannedPaymentRequest.decoderDispatchInput(normalized)
         if resolvesAddresslessLnurl(payload) || requiresNetworkResolution(payload) {
             return true
         }
-        let normalized = uri.removingLightningSchemes()
         return await decodeURI(normalized)
     }
 
@@ -92,8 +93,10 @@ enum ClipboardPromptValidator {
         if payload.lowercased().hasPrefix("bitcoin:") {
             return false
         }
-        return payload.lowercased().range(of: lnurlPattern, options: .regularExpression) != nil
-            || payload.range(of: lightningAddressPattern, options: .regularExpression) != nil
+        // Core's LNURL and Lightning address checks read the text trimmed.
+        let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.lowercased().range(of: lnurlPattern, options: .regularExpression) != nil
+            || trimmed.range(of: lightningAddressPattern, options: .regularExpression) != nil
     }
 
     /// Whether bitkit-core resolves `uri`, a `bitcoin:` URI, over the network: one without an address and without a
