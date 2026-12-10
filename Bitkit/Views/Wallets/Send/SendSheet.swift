@@ -582,6 +582,10 @@ struct SendSheet: View {
         amountSats > 0 && hardwareFundingSats >= amountSats
     }
 
+    static func isActiveQuickPayRoute(path: [SendRoute], root: SendRoute) -> Bool {
+        (path.last ?? root) == .quickpay
+    }
+
     static func holdsQuickPayForValidation(_ result: PaymentValidationResult, route: SendRoute) -> Bool {
         route == .quickpay && result == .waiting
     }
@@ -1668,7 +1672,11 @@ struct SendSheet: View {
                 routingCacheResetAttempted: flow.routingCacheResetAttempted,
                 replaceQuickPay: replaceQuickPay(with:),
                 sessionID: quickPaySessionID,
-                isCurrentPresentation: { isCurrentPresentation },
+                // A validation that replaced this route while it was held leaves the screen fading out, and it must not
+                // start then
+                isCurrentPresentation: {
+                    isCurrentPresentation && Self.isActiveQuickPayRoute(path: flow.navigationPath, root: currentRoot)
+                },
                 // A node start or sync during the scan is validated as this route opens, and may pick Savings instead
                 isHeld: Self.holdsPushedQuickPay(isWaiting: shouldShowSyncOverlay, missedValidation: flow.missedValidationOnRecipientStep)
             )
