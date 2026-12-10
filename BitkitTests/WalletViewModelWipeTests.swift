@@ -81,10 +81,11 @@ final class WalletViewModelWipeTests: XCTestCase {
         _ node: FakeNodeLifecycle,
         nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout
     ) -> WalletViewModel {
-        // A start would otherwise run the one-time network graph cleanup against VSS, and one that fails forgets the
+        // A start would otherwise run the one-time routing data cleanup against VSS, and one that fails forgets the
         // Electrum server the app last reached.
-        snapshotAppDefaults("legacyNetworkGraphCleanupDone", ElectrumConfigService.reachedServerKey)
-        UserDefaults.standard.set(true, forKey: "legacyNetworkGraphCleanupDone")
+        let cleanupDoneKey = WalletViewModel.routingDataCleanupDoneKey(walletIndex: 0)
+        snapshotAppDefaults(cleanupDoneKey, ElectrumConfigService.reachedServerKey)
+        UserDefaults.standard.set(true, forKey: cleanupDoneKey)
         return WalletViewModel(
             nodeLifecycle: node,
             transferService: Bitkit.TransferService(lightningService: .shared),
@@ -800,5 +801,83 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertFalse(markedWhileStarting)
         XCTAssertFalse(markedAfterFailedStart)
         XCTAssertTrue(markedWhenAlreadyStopped)
+    }
+
+    // MARK: Routing data cleanup
+
+    private let routingDataCleanupDoneKey = WalletViewModel.routingDataCleanupDoneKey(walletIndex: 0)
+
+    /// A wallet whose one-time cleanup is still due, with `cleanup` in place of the VSS deletes.
+    private func makeWalletDueForRoutingDataCleanup(
+        _ node: FakeNodeLifecycle,
+        cleanup: @escaping () async throws -> Void
+    ) -> WalletViewModel {
+        // A started wallet goes on to refresh its cached state in the host app's preferences.
+        snapshotAppDefaultsDomain()
+        let wallet = makeWallet(node)
+        UserDefaults.standard.removeObject(forKey: routingDataCleanupDoneKey)
+        wallet.routingDataCleanupForTesting = cleanup
+        return wallet
+    }
+
+    func testRoutingDataCleanupRunsOncePerWalletBeforeTheNodeIsBuilt() async throws {
+        let node = FakeNodeLifecycle()
+        var eventsAtCleanup: [[String]] = []
+        let wallet = makeWalletDueForRoutingDataCleanup(node) { eventsAtCleanup.append(node.events) }
+
+        try await wallet.start()
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+        try await wallet.stopLightningNode()
+        try await wallet.start()
+
+        XCTAssertEqual(eventsAtCleanup, [[]], "The cleanup runs once, before the first build")
+        XCTAssertEqual(node.events, ["setup", "start", "stop", "setup", "start"])
+    }
+
+    func testAFailedRoutingDataCleanupDoesNotFailTheStartAndRunsAgainOnTheNext() async throws {
+        let node = FakeNodeLifecycle()
+        var runs = 0
+        let wallet = makeWalletDueForRoutingDataCleanup(node) {
+            runs += 1
+            if runs == 1 {
+                throw NodeFailure()
+            }
+        }
+
+        try await wallet.start()
+        XCTAssertEqual(wallet.nodeLifecycleState, .running)
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey), "A failed cleanup is not recorded as done")
+
+        try await wallet.stopLightningNode()
+        try await wallet.start()
+
+        XCTAssertEqual(runs, 2)
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+    }
+
+    func testARoutingDataCleanupThatHangsIsGivenUpOnAndTheNodeStarts() async throws {
+        let node = FakeNodeLifecycle()
+        let wallet = makeWalletDueForRoutingDataCleanup(node) { try await Task.sleep(for: .seconds(60)) }
+        wallet.routingDataCleanupTimeout = .milliseconds(50)
+
+        try await wallet.start()
+
+        XCTAssertEqual(node.events, ["setup", "start"])
+        XCTAssertEqual(wallet.nodeLifecycleState, .running)
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+    }
+
+    func testRoutingDataCleanupWaitsForAStartWithNoNodeStillBuilt() async throws {
+        let node = FakeNodeLifecycle()
+        // A built node the app stopped is not discarded by the start, and would store its scores again.
+        node.hasNode = true
+        node.isStoppedByApp = true
+        var runs = 0
+        let wallet = makeWalletDueForRoutingDataCleanup(node) { runs += 1 }
+
+        try await wallet.start()
+
+        XCTAssertEqual(runs, 0)
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
     }
 }
