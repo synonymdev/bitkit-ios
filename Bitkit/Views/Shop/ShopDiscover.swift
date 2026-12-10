@@ -16,7 +16,7 @@ struct ShopCard: Identifiable {
     let imageName: String
     let color: Color
     let destination: ShopCardDestination
-    var accessibilityIdentifier: String?
+    let accessibilityIdentifier: String
 }
 
 /// Bitrefill page of the Services card; Bitrefill has no subscriptions page, streaming is the closest.
@@ -50,9 +50,11 @@ enum ShopTab: String, CaseIterable, CustomStringConvertible {
 }
 
 struct ShopDiscover: View {
+    @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
 
     @State private var selectedTab: ShopTab = .overview
+    @State private var marketPage: PubkyMarketPage?
 
     let navTitle = t("other__shop__discover__nav_title")
 
@@ -89,35 +91,40 @@ struct ShopDiscover: View {
             description: t("other__shop__discover__gift-cards__description"),
             imageName: "gift-figure",
             color: .green24,
-            destination: .bitrefill(page: "gift-cards")
+            destination: .bitrefill(page: "gift-cards"),
+            accessibilityIdentifier: "ShopCard-giftcards"
         ),
         ShopCard(
             title: t("other__shop__discover__esims__title"),
             description: t("other__shop__discover__esims__description"),
             imageName: "globe-sphere",
             color: .yellow24,
-            destination: .bitrefill(page: "esims")
+            destination: .bitrefill(page: "esims"),
+            accessibilityIdentifier: "ShopCard-esims"
         ),
         ShopCard(
             title: t("other__shop__discover__refill__title"),
             description: t("other__shop__discover__refill__description"),
             imageName: "phone",
             color: .purple24,
-            destination: .bitrefill(page: "refill")
+            destination: .bitrefill(page: "refill"),
+            accessibilityIdentifier: "ShopCard-refill"
         ),
         ShopCard(
             title: t("other__shop__discover__travel__title"),
             description: t("other__shop__discover__travel__description"),
             imageName: "rocket2",
             color: .red24,
-            destination: .bitrefill(page: "buy/travel")
+            destination: .bitrefill(page: "buy/travel"),
+            accessibilityIdentifier: "ShopCard-travel"
         ),
         ShopCard(
             title: t("other__shop__discover__services__title"),
             description: t("other__shop__discover__services__description"),
             imageName: "subscription-clock",
             color: .blue24,
-            destination: .bitrefill(page: servicesPage)
+            destination: .bitrefill(page: servicesPage),
+            accessibilityIdentifier: "ShopCard-services"
         ),
         ShopCard(
             title: t("other__shop__discover__market__title"),
@@ -182,6 +189,16 @@ struct ShopDiscover: View {
         )
         .navigationBarHidden(true)
         .offlineOverlay(title: navTitle)
+        // A link the Market hands to Bitkit (sign-in, payment) shows its sheet under this cover; close the tab first.
+        .onChange(of: app.pendingDeepLinkURL) { _, url in
+            if url != nil {
+                marketPage = nil
+            }
+        }
+        .fullScreenCover(item: $marketPage) { page in
+            SafariView(url: page.url)
+                .ignoresSafeArea()
+        }
     }
 
     private var overviewContent: some View {
@@ -200,7 +217,7 @@ struct ShopDiscover: View {
                     accentColor: card.color,
                     onTap: { open(card.destination) }
                 )
-                .accessibilityIdentifier(card.accessibilityIdentifier ?? "ShopCard-\(card.title)")
+                .accessibilityIdentifier(card.accessibilityIdentifier)
             }
         }
         .padding(.top, 16)
@@ -223,7 +240,7 @@ struct ShopDiscover: View {
         LazyVStack(spacing: 0) {
             ForEach(PubkyMarketCategory.allCases) { category in
                 ShopCategoryRow(title: category.title, iconName: category.iconName) {
-                    navigation.navigate(.pubkyMarket(categoryId: category.categoryId))
+                    openMarket(categoryId: category.categoryId)
                 }
                 .accessibilityIdentifier("MarketCategory-\(category.rawValue)")
             }
@@ -237,8 +254,13 @@ struct ShopDiscover: View {
         case let .bitrefill(page):
             navigation.navigate(.shopMain(page: page))
         case .pubkyMarket:
-            navigation.navigate(.pubkyMarket(categoryId: nil))
+            openMarket(categoryId: nil)
         }
+    }
+
+    private func openMarket(categoryId: String?) {
+        guard let url = PubkyMarketOrigin.url(categoryId: categoryId) else { return }
+        marketPage = PubkyMarketPage(url: url)
     }
 }
 
@@ -288,6 +310,7 @@ struct ShopCategoryRow: View {
     NavigationStack {
         ShopDiscover()
             .environmentObject(NavigationViewModel())
+            .environmentObject(AppViewModel())
     }
     .preferredColorScheme(.dark)
 }

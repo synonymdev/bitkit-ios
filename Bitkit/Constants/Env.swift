@@ -287,12 +287,6 @@ enum Env {
         configValue("JADE_EMULATOR_URL") ?? "127.0.0.1:30121"
     }
 
-    /// Basic auth (`user:password`) for the staging Pubky App, read only in Debug and E2E builds.
-    static var pubkyStagingAuth: String? {
-        guard isDebug || isE2E else { return nil }
-        return configValue("PUBKY_STAGING_AUTH")
-    }
-
     static var trezorElectrumUrl: String? {
         guard isDebug || isE2E else { return nil }
         return configValue("TREZOR_ELECTRUM_URL")
@@ -576,7 +570,7 @@ enum Env {
     /// Pubky Market, served by the Pubky App at `/shop`.
     static let pubkyMarketProductionUrl = "https://pubky.app/shop"
 
-    /// Pubky Market on the staging Pubky App, behind HTTP Basic auth (see `pubkyStagingAuth`).
+    /// Pubky Market on the staging Pubky App, behind HTTP Basic auth that the browser asks for.
     static let pubkyMarketStagingUrl = "https://staging.pubky.app/shop"
 
     /// Regtest builds open the staging Market; every other network opens production.

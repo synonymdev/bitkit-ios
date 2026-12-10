@@ -688,7 +688,6 @@ struct MainNavView: View {
                 case .shopIntro: ShopIntro()
                 case .shopDiscover: ShopDiscover()
                 case let .shopMain(page): ShopMain(page: page)
-                case let .pubkyMarket(categoryId): PubkyMarket(categoryId: categoryId)
 
                 // Widgets
                 case .widgetsIntro: WidgetsIntroView()
