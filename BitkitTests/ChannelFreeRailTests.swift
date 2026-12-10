@@ -2453,6 +2453,8 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .amount, paysFromSavings: true, hasSynced: false))
         // An incoming request's Confirm picks its source itself, and may move it to Spark
         XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSynced: false, isContactPayment: true))
+        // A funded hardware wallet can be chosen on Confirm before the software sync
+        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSynced: false, hasHardwareFunding: true))
     }
 
     func testAPushedQuickpayStaysHeldWhileItsValidationWaitsForSavings() {

@@ -494,7 +494,8 @@ struct SendSheet: View {
             route: route,
             paysFromSavings: !isLightningPayment,
             hasSynced: wallet.hasSyncedOnchainSinceStart,
-            isContactPayment: app.contactPaymentContext != nil
+            isContactPayment: app.contactPaymentContext != nil,
+            hasHardwareFunding: hwSend.isActive || hwWalletManager.maximumFundingBalanceSats > 0
         ) {
             return true
         }
@@ -570,8 +571,16 @@ struct SendSheet: View {
     /// Savings Confirm has no coins or fee to approve before the first on-chain sync, so it waits behind the overlay,
     /// which shows Connection issues if that sync stalls.
     /// A contact payment is excluded: Confirm itself picks its funding source, and Spark may pay it without Savings.
-    static func waitsForSavingsSync(route: SendRoute, paysFromSavings: Bool, hasSynced: Bool, isContactPayment: Bool = false) -> Bool {
-        route == .confirm && paysFromSavings && !hasSynced && !isContactPayment
+    /// So is a payer with a funded hardware wallet, which Confirm's From selects without the software sync; the swipe
+    /// still waits for that sync while software Savings pays.
+    static func waitsForSavingsSync(
+        route: SendRoute,
+        paysFromSavings: Bool,
+        hasSynced: Bool,
+        isContactPayment: Bool = false,
+        hasHardwareFunding: Bool = false
+    ) -> Bool {
+        route == .confirm && paysFromSavings && !hasSynced && !isContactPayment && !hasHardwareFunding
     }
 
     static func holdsQuickPayForValidation(_ result: PaymentValidationResult, route: SendRoute) -> Bool {
