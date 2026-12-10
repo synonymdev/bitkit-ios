@@ -587,6 +587,18 @@ class WalletViewModel: ObservableObject {
         return invoice.lowercased()
     }
 
+    /// Waits while the node starts, until it runs or Spark can make an invoice without it.
+    func waitForNodeOrSpark(timeoutSeconds: Double = 10.0) async -> Bool {
+        let startTime = Date()
+        while nodeLifecycleState == .starting, !canReceiveWithSpark {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if Task.isCancelled || Date().timeIntervalSince(startTime) > timeoutSeconds {
+                break
+            }
+        }
+        return nodeLifecycleState == .running || canReceiveWithSpark
+    }
+
     @discardableResult
     func waitForNodeToRun(timeoutSeconds: Double = 10.0) async -> Bool {
         guard nodeLifecycleState != .running else { return true }
@@ -1590,6 +1602,12 @@ class WalletViewModel: ObservableObject {
         hasUsableChannels || SparkManager.shared.isReady
     }
 
+    /// Whether Spark can make an invoice now, which it does without the node: connected, attached as the rail and not
+    /// exiting.
+    var canReceiveWithSpark: Bool {
+        SparkManager.shared.isReceiving && LightningService.shared.channelFreeRail != nil
+    }
+
     var canCreateReceiveLightningInvoice: Bool {
         let amountSats = invoiceAmountSats > 0 ? invoiceAmountSats : nil
         return canCreateReceiveLightningInvoice(amountSats: amountSats)
@@ -1606,7 +1624,18 @@ class WalletViewModel: ObservableObject {
     @discardableResult
     func refreshReusableOnchainAddress() async throws -> String {
         let addressType = LDKNode.AddressType.fromStorage(UserDefaults.standard.string(forKey: "selectedAddressType"))
-        let address = onchainAddress
+        var address = onchainAddress
+        // The reservation check resolves addresses through the node, so while it starts an unused cached address is
+        // kept, as Spark's invoice needs no node; the refresh once the node runs checks it again. A new address comes
+        // from the node, so it is waited for, and another refresh may have set one meanwhile.
+        if nodeLifecycleState != .running {
+            if !address.isEmpty, try await !coreService.utility.isAddressUsed(address: address) {
+                return address
+            }
+            _ = await waitForNodeToRun()
+            try Task.checkCancellation()
+            address = onchainAddress
+        }
         let isUnavailable = await PrivatePaykitAddressReservationStore.shared.isUnavailableForReusableReceive(address: address)
         if address.isEmpty || isUnavailable {
             return try await PrivatePaykitAddressReservationStore.shared.nextNonReservedReceiveAddress(addressType: addressType)
@@ -1795,6 +1824,7 @@ class WalletViewModel: ObservableObject {
 
     private func hasReusablePublicPaykitInvoice() async -> Bool {
         guard !publicPaykitBolt11.isEmpty, publicPaykitBolt11ExpiresAt > Date().timeIntervalSince1970 + Self.publicPaykitInvoiceRefreshBufferSeconds,
+              canKeepInvoiceForNodeState(publicPaykitBolt11),
               case let .lightning(lightningInvoice) = try? await decode(invoice: publicPaykitBolt11) else { return false }
         return !lightningInvoice.isExpired &&
             lightningInvoice.amountSatoshis == 0 &&
@@ -1976,8 +2006,13 @@ class WalletViewModel: ObservableObject {
     }
 
     func isReceiveInvoiceReusable(_ invoice: String) async throws -> Bool {
-        guard case let .lightning(decoded) = try await decode(invoice: invoice) else { return false }
+        guard canKeepInvoiceForNodeState(invoice), case let .lightning(decoded) = try await decode(invoice: invoice) else { return false }
         return !decoded.isExpired
+    }
+
+    /// While the node is down only the channel-free rail's invoice can be paid, so a cached node invoice is replaced.
+    func canKeepInvoiceForNodeState(_ invoice: String) -> Bool {
+        nodeLifecycleState == .running || lightningService.isRailInvoice(invoice)
     }
 
     func syncReceivePublicPaykitEndpoints(isSessionCurrent: @escaping @MainActor () -> Bool) async throws {

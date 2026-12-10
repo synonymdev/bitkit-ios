@@ -187,7 +187,16 @@ class LightningService: NodeLifecycleService {
     /// Releases `node` after its native stop failed, once its event loop ended.
     private func releaseAfterFailedStop(of node: Node) async {
         await endEventLoop(of: node)
-        releaseAndUnlock(node)
+        await releaseClearingStatus(node)
+    }
+
+    /// Releases `node` and drops its last status, which would still read as running until a next node refreshes it. Both happen in
+    /// one main actor step, so a cache refresh can't write the stopped node's status back in between.
+    @MainActor
+    private func releaseClearingStatus(_ node: Node) {
+        if releaseAndUnlock(node) {
+            cachedStatus = nil
+        }
     }
 
     private let restartLock = NSLock()
@@ -754,7 +763,7 @@ class LightningService: NodeLifecycleService {
                 channelCache.removeAll()
             }
         }
-        releaseAndUnlock(node)
+        await releaseClearingStatus(node)
 
         Logger.info("Node stopped")
     }
@@ -1345,6 +1354,18 @@ class LightningService: NodeLifecycleService {
         )
     }
 
+    private let railInvoicesLock = NSLock()
+    private var railInvoices: Set<String> = []
+
+    private func noteRailInvoice(_ invoice: String) {
+        railInvoicesLock.withLock { _ = railInvoices.insert(invoice.lowercased()) }
+    }
+
+    /// Whether the channel-free rail made `invoice` since the app started, so it can be paid while the node is down.
+    func isRailInvoice(_ invoice: String) -> Bool {
+        railInvoicesLock.withLock { railInvoices.contains(invoice.lowercased()) }
+    }
+
     func receiveMsats(
         amountMsats: UInt64? = nil,
         description: String,
@@ -1356,7 +1377,9 @@ class LightningService: NodeLifecycleService {
             let railTakes = await shouldReceiveWithRail(rail, amountSats: amountMsats.map { ($0 + 999) / 1000 }, isPaykitEndpoint: isPaykitEndpoint)
             switch Self.receiveRoute(amountMsats: amountMsats, railTakes: railTakes) {
             case let .rail(amountSats):
-                return try await rail.receive(amountSats: amountSats, description: description, expirySecs: expirySecs)
+                let invoice = try await rail.receive(amountSats: amountSats, description: description, expirySecs: expirySecs)
+                noteRailInvoice(invoice)
+                return invoice
             case .refused:
                 throw AppError(
                     message: t("other__lnurl_withdr_error_no_capacity"),
@@ -1412,7 +1435,9 @@ class LightningService: NodeLifecycleService {
     @MainActor
     private func shouldReceiveWithRail(_ rail: ChannelFreeLightningRail, amountSats: UInt64?, isPaykitEndpoint: Bool) -> Bool {
         guard rail.isReady else { return false }
-        let readyChannels = (channels ?? []).filter(\.isChannelReady)
+        // Before the node runs its channels can't take an invoice, so the rail takes it whenever it can.
+        let isNodeRunning = node != nil && status?.isRunning == true
+        let readyChannels = isNodeRunning ? (channels ?? []).filter(\.isChannelReady) : []
         let inboundSats: UInt64? = readyChannels.isEmpty ? nil : readyChannels.map(\.inboundCapacityMsat).reduce(0, +) / 1000
         return Self.receivesOnRail(amountSats: amountSats, readyInboundSats: inboundSats, isPaykitEndpoint: isPaykitEndpoint)
     }
@@ -1906,7 +1931,7 @@ class LightningService: NodeLifecycleService {
         }
     }
 
-    /// Called when the rail's wallet is wiped, as its payments go with it.
+    /// Called when the rail's wallet is wiped, as its payments and invoices go with it.
     func forgetRailAttempts() {
         eventCallbackLock.withLock {
             railAttemptsStore.removeObject(forKey: Self.uncertainRailSendsKey)
@@ -1915,6 +1940,7 @@ class LightningService: NodeLifecycleService {
             attemptRecordedAt[Self.railAttemptsKey] = nil
             railFailureCreatedAt = [:]
         }
+        railInvoicesLock.withLock { railInvoices.removeAll() }
     }
 
     /// Called when the node's wallet is wiped, as its payments go with it.
@@ -2803,21 +2829,23 @@ extension LightningService {
     /// Fetches from LDK on background queue, updates cache on main actor
     func refreshCache() async {
         // Skip if node isn't set up yet - don't block on the LDK queue
-        guard node != nil else { return }
+        guard let node else { return }
 
         do {
             // Fetch all values in a single background queue call
-            let (newStatus, newBalances, newPeers, newChannels) = try await ServiceQueue.background(.ldk) { [self] in
+            let (newStatus, newBalances, newPeers, newChannels) = try await ServiceQueue.background(.ldk) {
                 (
-                    node?.status(),
-                    node?.listBalances(),
-                    node?.listPeers(),
-                    node?.listChannels()
+                    node.status(),
+                    node.listBalances(),
+                    node.listPeers(),
+                    node.listChannels()
                 )
             }
 
             // Update cache on main actor
             await MainActor.run {
+                // A node released meanwhile would put back the status its stop cleared
+                guard isConfigured(node) else { return }
                 cachedStatus = newStatus
                 cachedBalances = newBalances
                 cachedPeers = newPeers
