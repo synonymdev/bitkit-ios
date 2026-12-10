@@ -166,7 +166,8 @@ struct ProbingToolScreen: View {
     /// Decodes input; returns bolt11 and invoice amount (0 if variable). Nil if not a valid lightning invoice.
     private func decodeInvoice(_ input: String) async -> (bolt11: String, amountSatoshis: UInt64)? {
         // A `bitcoin:` URI without an address is probed as its invoice, unwrapped only when its amount agrees.
-        let trimmed = ScannedPaymentRequest.normalized(input, addresslessBolt11Only: true).removingLightningSchemes()
+        let trimmed = ScannedPaymentRequest.normalized(input.removingLightningSchemes(), addresslessBolt11Only: true)
+            .removingLightningSchemes()
         guard !trimmed.isEmpty, !ScannedPaymentRequest.isAddressless(trimmed) else { return nil }
         do {
             let data = try await decode(invoice: trimmed)

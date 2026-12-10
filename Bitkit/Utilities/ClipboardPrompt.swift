@@ -118,9 +118,11 @@ enum ClipboardPromptValidator {
             return false
         }
         let instructions = ScannedPaymentRequest.queryFields(uri).compactMap { field -> (key: String, value: String)? in
-            let parts = field.split(separator: "=", maxSplits: 1)
-            guard parts.count == 2 else { return nil }
-            return (parts[0].lowercased(), String(parts[1]))
+            // Split on the first `=` by Unicode scalar, as bitkit-core does, keeping an empty key.
+            let parts = field.unicodeScalars.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                .map { String(String.UnicodeScalarView($0)) }
+            guard parts.count == 2, !parts[1].isEmpty else { return nil }
+            return (parts[0].lowercased(), parts[1])
         }
         guard !instructions.contains(where: { ["bc", "tb", "bcrt"].contains($0.key) }) else { return false }
         return instructions.first { $0.key == "lightning" }?.value.lowercased().hasPrefix("lnurl") == true

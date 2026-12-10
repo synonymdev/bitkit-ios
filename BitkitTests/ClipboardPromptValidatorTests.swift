@@ -223,6 +223,11 @@ final class ClipboardPromptValidatorTests: XCTestCase {
             let supported = await ClipboardPromptValidator.isSupportedURI(uri, ownPublicKey: nil, contacts: [])
             XCTAssertTrue(supported, uri)
         }
+        // An empty key holds the rest of its field, so `=bc=x` is no segwit fallback.
+        let emptyKey = await ClipboardPromptValidator.isSupportedURI(
+            "bitcoin:?=bc=x&lightning=\(lnurl)", ownPublicKey: nil, contacts: []
+        )
+        XCTAssertTrue(emptyKey)
         // Two invoices are refused by the scanner, so nothing is offered.
         let refused = await ClipboardPromptValidator.isSupportedURI(
             "bitcoin:?lightning=\(lnurl)&lightning=\(lnurl)", ownPublicKey: nil, contacts: []
