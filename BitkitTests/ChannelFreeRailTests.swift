@@ -2471,6 +2471,15 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: false, settledGeneration: nil, generation: generation))
     }
 
+    func testOnlyAnIncomingRequestRoutedToAPayingSourceSettles() {
+        XCTAssertTrue(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .direct))
+        XCTAssertTrue(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .leg))
+        // A refusal must stay mounted on Confirm, where its state keeps the swipe off
+        XCTAssertFalse(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .refused))
+        XCTAssertFalse(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .stale))
+        XCTAssertFalse(SendConfirmationView.settlesContactRoute(hasRequest: false, outcome: .direct))
+    }
+
     func testOnlyTheActiveQuickpayRouteMayStart() {
         XCTAssertTrue(SendSheet.isActiveQuickPayRoute(path: [.quickpay], root: .options))
         XCTAssertTrue(SendSheet.isActiveQuickPayRoute(path: [], root: .quickpay))

@@ -1862,7 +1862,9 @@ struct SendConfirmationView: View {
         )
         // The first call when Confirm opens keeps a refusal too, so a request with no route offers no swipe.
         refusedRouteSource = Self.refusedRouteSource(after: outcome, on: walletType, previous: refusedRouteSource)
-        onContactRouteSettled()
+        if Self.settlesContactRoute(hasRequest: request != nil, outcome: outcome) {
+            onContactRouteSettled()
+        }
         if Self.reroutePaysLnurl(
             outcome: outcome,
             walletType: app.selectedWalletToPayFrom,
@@ -1882,6 +1884,13 @@ struct SendConfirmationView: View {
     /// A source the router refused on Confirm keeps the swipe off while it's selected, so nothing consumes the contact's
     /// private list for a send with nothing to pay; another source is still payable. A late outcome for a source never
     /// clears another one's refusal.
+    /// An incoming request routed to a source that may pay it is settled, and the sheet may then hold its Savings route
+    /// for the first sync. A refusal stays on Confirm, whose state keeps the swipe off, and a contact payment without a
+    /// request had its source chosen on Amount.
+    static func settlesContactRoute(hasRequest: Bool, outcome: PaykitRouteOutcome) -> Bool {
+        hasRequest && outcome != .refused && outcome != .stale
+    }
+
     static func refusedRouteSource(after outcome: PaykitRouteOutcome, on walletType: WalletType, previous: WalletType?) -> WalletType? {
         if outcome == .refused {
             return walletType
