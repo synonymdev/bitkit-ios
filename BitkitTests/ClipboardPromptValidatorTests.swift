@@ -213,6 +213,37 @@ final class ClipboardPromptValidatorTests: XCTestCase {
         XCTAssertEqual(probe.connections, 0, "BIP21 inspection must not fetch optional LNURL metadata before consent")
     }
 
+    func testAddresslessBip21WithLnurlIsOfferedWithoutNetworkRequests() async throws {
+        let probe = try ClipboardConnectionProbe()
+        defer { probe.stop() }
+        let ready = expectation(description: "loopback listener ready")
+        probe.start(ready: ready)
+        await fulfillment(of: [ready], timeout: 5)
+        let port = try XCTUnwrap(probe.port)
+        let lnurl = ClipboardLnurlEncoder.encode("http://127.0.0.1:\(port)/lnurlp")
+
+        let prefixes = [
+            "", "BITCOIN", "bitkit://", "lightning:", "bitkit://lightning:",
+            "LIGHTNING:", "lnurl:", "lightning:lightning:", "lightning: bitkit://",
+        ]
+        for prefix in prefixes {
+            let uri = prefix == "BITCOIN" ? "BITCOIN:?lightning=\(lnurl)" : "\(prefix)bitcoin:?lightning=\(lnurl)"
+            let supported = await ClipboardPromptValidator.isSupportedURI(uri, ownPublicKey: nil, contacts: [])
+            XCTAssertTrue(supported, uri)
+        }
+        // An empty key holds the rest of its field, so `=bc=x` is no segwit fallback.
+        let emptyKey = await ClipboardPromptValidator.isSupportedURI(
+            "bitcoin:?=bc=x&lightning=\(lnurl)", ownPublicKey: nil, contacts: []
+        )
+        XCTAssertTrue(emptyKey)
+        // Two invoices are refused by the scanner, so nothing is offered.
+        let refused = await ClipboardPromptValidator.isSupportedURI(
+            "bitcoin:?lightning=\(lnurl)&lightning=\(lnurl)", ownPublicKey: nil, contacts: []
+        )
+        XCTAssertFalse(refused)
+        XCTAssertEqual(probe.connections, 0, "An address-less LNURL request must not be resolved before consent")
+    }
+
     func testNonNetworkDecodeKeepsOriginalNormalizedPayload() async {
         let supported = await ClipboardPromptValidator.isSupportedURI("  LIGHTNING:lnbc-invalid  ", ownPublicKey: nil, contacts: []) {
             XCTAssertEqual($0, "lnbc-invalid")
