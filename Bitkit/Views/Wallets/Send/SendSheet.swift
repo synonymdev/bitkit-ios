@@ -471,7 +471,7 @@ struct SendSheet: View {
         }
         let route = flow.navigationPath.last ?? currentRoot
         // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
-        if Self.isRecipientStep(route) || hasSubmittedPayment {
+        if !Self.reviewsBitcoinTarget(route) || hasSubmittedPayment {
             return false
         }
         // QuickPay pays as it appears, which comes before the node-start validation can pick another route
@@ -507,11 +507,20 @@ struct SendSheet: View {
 
     /// A node start or Savings sync that landed on a recipient step is validated once the payer leaves it for a target.
     static func validatesOnLeavingRecipientStep(missedValidation: Bool, route: SendRoute) -> Bool {
-        missedValidation && !isRecipientStep(route)
+        missedValidation && reviewsBitcoinTarget(route)
     }
 
     /// The steps before a payment is decoded: choosing, scanning or typing a recipient. Nothing there needs the node,
     /// and a Lightning invoice Spark can pay must get through them, so the sync overlay waits for the next step.
+    /// Whether the route shows the scanned Bitcoin target. A standalone USDT form does not, though an abandoned Bitcoin
+    /// target can remain in app state behind it, so neither the sync wait nor a deferred validation applies there.
+    static func reviewsBitcoinTarget(_ route: SendRoute) -> Bool {
+        switch route {
+        case .usdt, .usdtAddress: return false
+        default: return !isRecipientStep(route)
+        }
+    }
+
     static func isRecipientStep(_ route: SendRoute) -> Bool {
         switch route {
         case .options, .contact, .manual, .comingSoon: return true
@@ -770,7 +779,7 @@ struct SendSheet: View {
             guard !hasSubmittedPayment else { return }
 
             // A target the payer went Back from is no longer being reviewed, so it can neither open nor close anything.
-            if state == .running, !flow.hasValidatedAfterSync, !Self.isRecipientStep(flow.navigationPath.last ?? currentRoot) {
+            if state == .running, !flow.hasValidatedAfterSync, Self.reviewsBitcoinTarget(flow.navigationPath.last ?? currentRoot) {
                 validatePaymentAfterSync()
             }
         }
@@ -786,7 +795,8 @@ struct SendSheet: View {
                 }
                 return
             }
-            guard !isPreparingRequest, app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running,
+            guard Self.reviewsBitcoinTarget(flow.navigationPath.last ?? currentRoot), !isPreparingRequest,
+                  app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running,
                   !flow.hasValidatedAfterSync, !hasSubmittedPayment else { return }
             validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
         }
@@ -807,7 +817,7 @@ struct SendSheet: View {
 
             // A target the payer went Back from is no longer being reviewed, so it can neither open nor close anything.
             if isLightningPayment, hasUsable, wallet.nodeLifecycleState == .running, !flow.hasValidatedAfterSync,
-               !hasSubmittedPayment, !Self.isRecipientStep(flow.navigationPath.last ?? currentRoot)
+               !hasSubmittedPayment, Self.reviewsBitcoinTarget(flow.navigationPath.last ?? currentRoot)
             {
                 validatePaymentAfterSync()
             }

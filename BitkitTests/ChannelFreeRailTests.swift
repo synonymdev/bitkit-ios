@@ -2446,6 +2446,16 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendEnterManuallyView.continueOwnsVisit(isShowing: true, pathAtContinue: [.manual], path: []))
     }
 
+    func testAUsdtFormIgnoresAnAbandonedBitcoinTarget() {
+        XCTAssertFalse(SendSheet.reviewsBitcoinTarget(.usdtAddress(recipient: "0xabc", amount: "")))
+        XCTAssertFalse(SendSheet.reviewsBitcoinTarget(.usdt(recipient: "0xabc", amount: "")))
+        XCTAssertFalse(SendSheet.reviewsBitcoinTarget(.manual))
+        XCTAssertTrue(SendSheet.reviewsBitcoinTarget(.confirm))
+        XCTAssertTrue(SendSheet.reviewsBitcoinTarget(.quickpay))
+        // A sync missed during a scan is not validated when a USDT form opens
+        XCTAssertFalse(SendSheet.validatesOnLeavingRecipientStep(missedValidation: true, route: .usdtAddress(recipient: "0xabc", amount: "")))
+    }
+
     func testOnlyAScanInFlightNotesAMissedValidation() {
         XCTAssertTrue(SendSheet.notesMissedValidation(route: .manual, isScanInFlight: true))
         // A target the payer went Back from is abandoned, so a later USDT route must not validate it
