@@ -108,6 +108,8 @@ enum LightningPaymentRail {
 /// The node lifecycle `WalletViewModel` drives, apart from the rest of `LightningService` so its ordering can be tested.
 protocol NodeLifecycleService: AnyObject {
     var hasNode: Bool { get }
+    /// A restart asked of the service itself (a server change) has not finished; it builds a node outside the caller's lock.
+    var hasPendingRestart: Bool { get }
     func setup(walletIndex: Int, electrumServerUrl: String?, rgsServerUrl: String?, channelMigration: ChannelDataMigration?) async throws
     func start(onEvent: ((Event) -> Void)?) async throws
     func stop(clearEventCallback: Bool) async throws
@@ -185,7 +187,16 @@ class LightningService: NodeLifecycleService {
     /// Releases `node` after its native stop failed, once its event loop ended.
     private func releaseAfterFailedStop(of node: Node) async {
         await endEventLoop(of: node)
-        releaseAndUnlock(node)
+        await releaseClearingStatus(node)
+    }
+
+    /// Releases `node` and drops its last status, which would still read as running until a next node refreshes it. Both happen in
+    /// one main actor step, so a cache refresh can't write the stopped node's status back in between.
+    @MainActor
+    private func releaseClearingStatus(_ node: Node) {
+        if releaseAndUnlock(node) {
+            cachedStatus = nil
+        }
     }
 
     private let restartLock = NSLock()
@@ -752,7 +763,7 @@ class LightningService: NodeLifecycleService {
                 channelCache.removeAll()
             }
         }
-        releaseAndUnlock(node)
+        await releaseClearingStatus(node)
 
         Logger.info("Node stopped")
     }
@@ -896,40 +907,6 @@ class LightningService: NodeLifecycleService {
         return peers.filter { $0.isPersisted && !busyPeerIds.contains($0.nodeId) }.map(\.nodeId)
     }
 
-    /// Returns the Blocktank nodes that are stored channel peers saved under another address.
-    static func movedPeers(peers: [PeerDetails], channels: [ChannelDetails], lspNodes: [ILspNode]) -> [LnPeer] {
-        let channelPeerIds = Set(channels.map(\.counterpartyNodeId))
-        return lspNodes.compactMap { lspNode in
-            guard channelPeerIds.contains(lspNode.pubkey),
-                  let stored = peers.first(where: { $0.isPersisted && $0.nodeId == lspNode.pubkey }),
-                  // Listed as "host:port" or "nodeId@host:port"
-                  let address = lspNode.connectionStrings.first?.split(separator: "@").last,
-                  stored.address != String(address)
-            else { return nil }
-            return try? LnPeer(connection: "\(lspNode.pubkey)@\(address)")
-        }
-    }
-
-    /// Connects channel peers that Blocktank lists at another address, which replaces the stored one.
-    func connectMovedPeers(lspNodes: [ILspNode]) async throws {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        let moved = try await ServiceQueue.background(.ldk) {
-            Self.movedPeers(peers: node.listPeers(), channels: node.listChannels(), lspNodes: lspNodes)
-        }
-        for peer in moved {
-            // The first try can join a dial of the old address already in flight, and fail with it.
-            do {
-                try await connectPeer(peer: peer)
-            } catch {
-                // connectPeer logs a second failure; the other peers are still tried
-                try? await connectPeer(peer: peer)
-            }
-        }
-    }
-
     func connectPeer(peer: LnPeer, persist: Bool = true) async throws {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
@@ -956,7 +933,7 @@ class LightningService: NodeLifecycleService {
         Logger.debug("Reconnecting to \(peers.count) peers", context: "LightningService")
         for peer in peers {
             do {
-                // A stored peer keeps its stored address: this snapshot may predate a moved peer's repair.
+                // A stored peer keeps its stored address, so reconnecting never persists it again.
                 try await ServiceQueue.background(.ldk) {
                     try node.connect(nodeId: peer.nodeId, address: peer.address, persist: !peer.isPersisted)
                 }
@@ -1377,6 +1354,18 @@ class LightningService: NodeLifecycleService {
         )
     }
 
+    private let railInvoicesLock = NSLock()
+    private var railInvoices: Set<String> = []
+
+    private func noteRailInvoice(_ invoice: String) {
+        railInvoicesLock.withLock { _ = railInvoices.insert(invoice.lowercased()) }
+    }
+
+    /// Whether the channel-free rail made `invoice` since the app started, so it can be paid while the node is down.
+    func isRailInvoice(_ invoice: String) -> Bool {
+        railInvoicesLock.withLock { railInvoices.contains(invoice.lowercased()) }
+    }
+
     func receiveMsats(
         amountMsats: UInt64? = nil,
         description: String,
@@ -1388,7 +1377,9 @@ class LightningService: NodeLifecycleService {
             let railTakes = await shouldReceiveWithRail(rail, amountSats: amountMsats.map { ($0 + 999) / 1000 }, isPaykitEndpoint: isPaykitEndpoint)
             switch Self.receiveRoute(amountMsats: amountMsats, railTakes: railTakes) {
             case let .rail(amountSats):
-                return try await rail.receive(amountSats: amountSats, description: description, expirySecs: expirySecs)
+                let invoice = try await rail.receive(amountSats: amountSats, description: description, expirySecs: expirySecs)
+                noteRailInvoice(invoice)
+                return invoice
             case .refused:
                 throw AppError(
                     message: t("other__lnurl_withdr_error_no_capacity"),
@@ -1444,7 +1435,9 @@ class LightningService: NodeLifecycleService {
     @MainActor
     private func shouldReceiveWithRail(_ rail: ChannelFreeLightningRail, amountSats: UInt64?, isPaykitEndpoint: Bool) -> Bool {
         guard rail.isReady else { return false }
-        let readyChannels = (channels ?? []).filter(\.isChannelReady)
+        // Before the node runs its channels can't take an invoice, so the rail takes it whenever it can.
+        let isNodeRunning = node != nil && status?.isRunning == true
+        let readyChannels = isNodeRunning ? (channels ?? []).filter(\.isChannelReady) : []
         let inboundSats: UInt64? = readyChannels.isEmpty ? nil : readyChannels.map(\.inboundCapacityMsat).reduce(0, +) / 1000
         return Self.receivesOnRail(amountSats: amountSats, readyInboundSats: inboundSats, isPaykitEndpoint: isPaykitEndpoint)
     }
@@ -1938,7 +1931,7 @@ class LightningService: NodeLifecycleService {
         }
     }
 
-    /// Called when the rail's wallet is wiped, as its payments go with it.
+    /// Called when the rail's wallet is wiped, as its payments and invoices go with it.
     func forgetRailAttempts() {
         eventCallbackLock.withLock {
             railAttemptsStore.removeObject(forKey: Self.uncertainRailSendsKey)
@@ -1947,6 +1940,7 @@ class LightningService: NodeLifecycleService {
             attemptRecordedAt[Self.railAttemptsKey] = nil
             railFailureCreatedAt = [:]
         }
+        railInvoicesLock.withLock { railInvoices.removeAll() }
     }
 
     /// Called when the node's wallet is wiped, as its payments go with it.
@@ -2783,6 +2777,10 @@ extension LightningService {
         node != nil
     }
 
+    var hasPendingRestart: Bool {
+        restartLock.withLock { pendingRestarts > 0 }
+    }
+
     /// Use cached values to avoid blocking LDK calls on main thread
     @MainActor var balances: BalanceDetails? {
         cachedBalances
@@ -2831,21 +2829,23 @@ extension LightningService {
     /// Fetches from LDK on background queue, updates cache on main actor
     func refreshCache() async {
         // Skip if node isn't set up yet - don't block on the LDK queue
-        guard node != nil else { return }
+        guard let node else { return }
 
         do {
             // Fetch all values in a single background queue call
-            let (newStatus, newBalances, newPeers, newChannels) = try await ServiceQueue.background(.ldk) { [self] in
+            let (newStatus, newBalances, newPeers, newChannels) = try await ServiceQueue.background(.ldk) {
                 (
-                    node?.status(),
-                    node?.listBalances(),
-                    node?.listPeers(),
-                    node?.listChannels()
+                    node.status(),
+                    node.listBalances(),
+                    node.listPeers(),
+                    node.listChannels()
                 )
             }
 
             // Update cache on main actor
             await MainActor.run {
+                // A node released meanwhile would put back the status its stop cleared
+                guard isConfigured(node) else { return }
                 cachedStatus = newStatus
                 cachedBalances = newBalances
                 cachedPeers = newPeers
@@ -2863,6 +2863,12 @@ extension LightningService {
         cachedBalances = nil
         cachedPeers = nil
         cachedChannels = nil
+    }
+
+    /// Replaces the cached status in tests, which have no node to read one from.
+    @MainActor
+    func setCachedStatusForTesting(_ status: NodeStatus?) {
+        cachedStatus = status
     }
 
     /// Get balance for a specific address in satoshis
@@ -2996,16 +3002,6 @@ extension LightningService {
             defaults.set(monitoredTypes.map(\.stringValue).joined(separator: ","), forKey: "addressTypesToMonitor")
         }
         return (selectedType, monitoredTypes)
-    }
-
-    /// Get a channel by ID from the channel cache
-    /// This is more reliable than using the cachedChannels array when handling events,
-    /// as the channelCache is updated immediately when channel events occur
-    func getChannelFromCache(channelId: ChannelId) async -> ChannelDetails? {
-        let channelIdString = channelId.description
-        return await MainActor.run {
-            channelCache[channelIdString]
-        }
     }
 
     @MainActor var channelCacheCount: Int {

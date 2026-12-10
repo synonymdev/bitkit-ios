@@ -106,26 +106,30 @@ struct ContactActivityView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var contactDisplayName: String {
-        if !contactName.isEmpty {
-            return contactName
-        }
-
-        return publicKey.ellipsis(maxLength: 18)
+    private var activityContact: PubkyContact {
+        Self.contactForActivity(publicKey: publicKey, savedName: contactName)
     }
 
-    private var activityContact: PubkyContact {
+    static func contactForActivity(publicKey: String, savedName: String) -> PubkyContact {
         PubkyContact(
             publicKey: publicKey,
             profile: PubkyProfile(
                 publicKey: publicKey,
-                name: contactDisplayName,
+                name: activityContactName(savedName: savedName, publicKey: publicKey),
                 bio: "",
                 imageUrl: nil,
                 links: [],
                 status: nil
             )
         )
+    }
+
+    private static func activityContactName(savedName: String, publicKey: String) -> String {
+        if !savedName.isEmpty {
+            return savedName
+        }
+
+        return PubkyPublicKeyFormat.displayTruncated(publicKey)
     }
 
     private func resolveContactName() {

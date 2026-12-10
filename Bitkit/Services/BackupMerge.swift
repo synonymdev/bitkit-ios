@@ -11,6 +11,7 @@ enum BackupMerge {
     static func mergeTagMetadata(_ stored: [BitkitCore.PreActivityMetadata], activity: ActivityService) async throws -> Bool {
         var changed = false
         var rows: [BitkitCore.PreActivityMetadata] = []
+        let stored = withoutBlankTags(stored)
         for remote in stored {
             guard remote.walletId != WalletScope.default,
                   let activityId = try await hardwareActivityId(for: remote, activity: activity)
@@ -19,7 +20,7 @@ enum BackupMerge {
                 continue
             }
             let own = try await activity.tags(forActivity: activityId, walletId: remote.walletId)
-            let added = remote.tags.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !own.contains($0) }
+            let added = remote.tags.filter { !own.contains($0) }
             guard !added.isEmpty else { continue }
             try await activity.appendTags(toActivity: activityId, added, walletId: remote.walletId)
             changed = true
@@ -75,6 +76,16 @@ enum BackupMerge {
             }
         }
         return !missing.isEmpty || !tags.isEmpty || !channels.isEmpty || noted
+    }
+
+    /// Core puts a pending row's tags onto its payment as is, and older Android builds stored empty tags, so blank tags
+    /// go before a stored row is kept, applied or restored.
+    static func withoutBlankTags(_ rows: [BitkitCore.PreActivityMetadata]) -> [BitkitCore.PreActivityMetadata] {
+        rows.map { row in
+            var row = row
+            row.tags = row.tags.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            return row
+        }
     }
 
     static func mergedTagMetadata(

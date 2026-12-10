@@ -70,6 +70,8 @@
 "hardware__paired_header" = "Trezor\n<accent>vinculado</accent>";
 "hardware__paired_header_jade" = "Jade\n<accent>vinculado</accent>";
 "hardware__paired_text" = "Bitkit encontró fondos en su dispositivo y los añadió a su saldo.";
+"hardware__paired_text_empty" = "Su dispositivo está vinculado. Los fondos que reciba en él aparecerán en su saldo.";
+"hardware__paired_text_loading" = "Bitkit está buscando fondos en esta billetera.";
 "hardware__paired_label" = "Etiquetar fondos";
 "hardware__paired_finish" = "Finalizar";
 "hardware__passphrase_title" = "Frase de acceso";
@@ -77,7 +79,10 @@
 "hardware__passphrase_header" = "Introduzca la <accent>frase de acceso</accent>";
 "hardware__passphrase_text" = "Si tiene fondos protegidos por una frase de acceso, introdúzcala abajo para añadir también esos fondos al saldo de su billetera.";
 "hardware__passphrase_paired_header" = "Frase de acceso: <accent>fondos encontrados</accent>";
+"hardware__passphrase_paired_header_empty" = "Frase de acceso: <accent>billetera vinculada</accent>";
 "hardware__passphrase_paired_text" = "Bitkit encontró fondos protegidos por una frase de acceso y los añadió al saldo de su billetera.";
+"hardware__passphrase_paired_text_empty" = "Aún no se encontraron fondos protegidos por esta frase de acceso. Los fondos que reciba en ella aparecerán en el saldo de su billetera.";
+"hardware__passphrase_paired_text_loading" = "Bitkit está buscando fondos detrás de esta frase de acceso.";
 "hardware__passphrase_sign_text" = "Introduzca la frase de acceso de esta billetera para que su dispositivo de hardware pueda firmar la transacción.";
 "hardware__passphrase_disabled" = "La protección con frase de acceso está desactivada en este dispositivo de hardware. Actívela en Trezor Suite y vuelva a intentarlo.";
 "hardware__passphrase_duplicate" = "Ya está supervisando esta billetera con frase de acceso.";
@@ -1051,7 +1056,6 @@
 "settings__backup__status_failed" = "Copia de seguridad falló: {time}";
 "settings__backup__status_success" = "Última Copia de Seguridad: {time}";
 "settings__backup__category_connections" = "Conexiones";
-"settings__backup__category_connection_receipts" = "Recibos de conexión";
 "settings__backup__category_transaction_log" = "Registro de transacciones";
 "settings__backup__category_wallet" = "Impulsos y transferencias";
 "settings__backup__category_settings" = "Ajustes";

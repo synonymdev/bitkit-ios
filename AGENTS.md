@@ -9,7 +9,7 @@ This file is symlinked for cross-agents compatibility to the following paths:
 
 Durable shared agent command specs live in `.agents/commands/`. For PR creation, follow `.agents/commands/pr.md`; `.claude/commands` is a compatibility symlink and Cursor command entries under `.cursor/commands/` resolve to the same files.
 
-Agent skills live in `.agents/skills/`, with `.claude/skills` as a compatibility symlink. For running a dev build on Spark's regtest, follow `.agents/skills/spark-regtest/SKILL.md`.
+Agent skills live in `.agents/skills/`, with `.claude/skills` as a compatibility symlink. For running a dev build on Spark's regtest, follow `.agents/skills/spark-regtest/SKILL.md`; for a regtest Lightning channel to bitkit-docker's LND, `.agents/skills/manual-channel/SKILL.md`; for reading a Spark emergency exit's state, `.agents/skills/spark-exit/SKILL.md`.
 
 ## Agent workflow
 
@@ -220,7 +220,7 @@ This app integrates with:
 - **LDK Node** (Lightning Development Kit) for Lightning Network functionality
 - **BitkitCore** (Rust-based core library) for Bitcoin operations
 - **Electrum/Esplora** for blockchain data
-- **Spark** (Breez SDK) for the Spending balance. Blocktank no longer opens channels; the app only reads existing Blocktank orders and CJIT entries
+- **Spark** (Breez SDK) for the Spending balance (see `Docs/Spark.md` and `Docs/SparkExit.md`). Blocktank no longer opens channels; the app makes no order or CJIT request and only reads the orders saved on the device. Fee rates still come from Blocktank
 
 ## Prerequisites
 
@@ -425,6 +425,7 @@ This project follows **modern SwiftUI patterns** and explicitly **AVOIDS traditi
 │              Services                           │
 │  - CoreService (BitkitCore bridge)              │
 │  - LightningService (LDK Node)                  │
+│  - SparkManager (Breez Spark SDK)               │
 │  - TransferService, CurrencyService             │
 └─────────────────┬───────────────────────────────┘
                   │
@@ -432,6 +433,7 @@ This project follows **modern SwiftUI patterns** and explicitly **AVOIDS traditi
 │         External Dependencies                   │
 │  - BitkitCore (Rust): Bitcoin operations        │
 │  - LDKNode: Lightning Network operations        │
+│  - BreezSdkSpark: the Spark Spending balance    │
 │  - Electrum/Esplora: Blockchain data            │
 └─────────────────────────────────────────────────┘
 ```
@@ -445,7 +447,7 @@ This project follows **modern SwiftUI patterns** and explicitly **AVOIDS traditi
 
 **Services Layer:**
 - `CoreService`: Bridge to BitkitCore (Rust), handles Bitcoin operations and activity storage
-- `LightningService`: Manages LDK Node lifecycle, Lightning operations, channel management
+- `LightningService`: Manages LDK Node lifecycle, Lightning operations, channel management; routes Lightning payments and invoices the channels cannot handle to Spark (`ChannelFreeLightningRail`)
 - `TransferService`: Orchestrates Bitcoin/Lightning transfers (send/receive)
 - `TransferStorage`: Persists pending transfer state
 - `CurrencyService`: Currency conversion and exchange rates
@@ -454,6 +456,8 @@ This project follows **modern SwiftUI patterns** and explicitly **AVOIDS traditi
 
 **Managers:**
 - `SessionManager`: User session state
+- `SparkManager`: the Spark wallet (Breez SDK): lifecycle, balances, invoices, sends, deposits, withdrawals and the `SPARK_EXIT` exit data (`Docs/Spark.md`)
+- `SparkExitManager`: runs the Spark emergency exit, with `SparkExitDriver` as its state machine and `SparkExitStore` for its record (`Docs/SparkExit.md`)
 - `PushNotificationManager`: Notification permission and the APNs device token
 - `WakeManager`: Registers with the wake gateway, keeps presence while the app is open, and handles background wakes.
   The notification extension decrypts and acknowledges alert wakes through the shared `Services/Wake/` files.
@@ -469,9 +473,9 @@ While the project is transitioning away from traditional ViewModels, these still
 - `AppViewModel`: App-wide state (toasts, errors)
 - `WalletViewModel`: Wallet state, balance, node lifecycle
 - `ActivityListViewModel`: Transaction/payment history
-- `TransferViewModel`: Transfer flows (send/receive)
+- `TransferViewModel`: Transfer flows (send/receive), Spark funding and Transfer to Savings
+- `SparkTransferFlow`: Transfer to Spending quote, deposit and claim
 - `NavigationViewModel`, `SheetViewModel`: UI navigation state
-- `BlocktankViewModel`: Reads existing Blocktank channel orders and CJIT entries
 
 **Key Directories:**
 - `Components/`: Reusable UI components (buttons, sliders, widgets)

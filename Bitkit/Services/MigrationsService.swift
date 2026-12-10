@@ -469,10 +469,9 @@ class MigrationsService: ObservableObject {
         set { setCodable(newValue, forKey: Self.rnPendingMetadataKey) }
     }
 
-    /// Stored Blocktank order IDs that couldn't be fetched during migration (offline) (persisted)
-    var pendingBlocktankOrderIds: [String]? {
-        get { userDefaults.stringArray(forKey: Self.rnPendingBlocktankOrderIdsKey) }
-        set { userDefaults.set(newValue, forKey: Self.rnPendingBlocktankOrderIdsKey) }
+    /// Blocktank order IDs older builds kept to fetch later. Nothing fetches them any more; one more retry pass clears them.
+    private var hasStalePendingBlocktankOrderIds: Bool {
+        userDefaults.object(forKey: Self.rnPendingBlocktankOrderIdsKey) != nil
     }
 
     /// True after we've attempted once to fetch peers from remote backup (so we don't retry every node start).
@@ -826,7 +825,7 @@ extension MigrationsService {
 
     var hasPendingMigrationRetries: Bool {
         pendingMetadata != nil || pendingRemoteActivityData != nil || pendingRemoteTransfers != nil ||
-            pendingRemoteBoosts != nil || pendingBlocktankOrderIds != nil
+            pendingRemoteBoosts != nil || hasStalePendingBlocktankOrderIds
     }
 
     private var retrySchedule: RNMigrationRetrySchedule? {
@@ -846,11 +845,6 @@ extension MigrationsService {
 
     /// Returns true if all pending migration data has been processed and cleanup can proceed
     var canCleanupAfterMigration: Bool {
-        // Don't cleanup if there's still pending Blocktank data that needs retry
-        if pendingBlocktankOrderIds != nil {
-            Logger.debug("Cannot cleanup: pending Blocktank data exists", context: "Migration")
-            return false
-        }
         if pendingRemoteTransfers != nil || pendingRemoteBoosts != nil {
             return false
         }
@@ -862,14 +856,14 @@ extension MigrationsService {
     }
 
     /// Clears all persisted pending migration data from UserDefaults
-    private func clearPendingMigrationData() {
+    func clearPendingMigrationData() {
         retrySchedule = nil
         pendingChannelMigration = nil
         pendingRemoteActivityData = nil
         pendingRemoteTransfers = nil
         pendingRemoteBoosts = nil
         pendingMetadata = nil
-        pendingBlocktankOrderIds = nil
+        userDefaults.removeObject(forKey: Self.rnPendingBlocktankOrderIdsKey)
     }
 }
 
@@ -1080,40 +1074,6 @@ extension MigrationsService {
             Logger.error("Failed to decode RN todos: \(error)", context: "Migration")
             return nil
         }
-    }
-
-    func extractRNBlocktank(from mmkvData: [String: String]) -> (orders: [String], paidOrders: [String: String])? {
-        guard let rootJson = mmkvData["persist:root"],
-              let jsonStart = rootJson.firstIndex(of: "{")
-        else { return nil }
-
-        let jsonString = String(rootJson[jsonStart...])
-        guard let data = jsonString.data(using: .utf8),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let blocktankJson = root["blocktank"] as? String,
-              let blocktankData = blocktankJson.data(using: .utf8),
-              let blocktankDict = try? JSONSerialization.jsonObject(with: blocktankData) as? [String: Any]
-        else {
-            return nil
-        }
-
-        var orderIds: [String] = []
-        var paidOrdersMap: [String: String] = [:]
-
-        if let orders = blocktankDict["orders"] as? [[String: Any]] {
-            orderIds = orders.compactMap { $0["id"] as? String }
-        }
-
-        if let paidOrders = blocktankDict["paidOrders"] as? [String: String] {
-            paidOrdersMap = paidOrders
-        }
-
-        if orderIds.isEmpty && paidOrdersMap.isEmpty {
-            return nil
-        }
-
-        Logger.debug("Extracted RN blocktank: \(orderIds.count) orders, \(paidOrdersMap.count) paid orders", context: "Migration")
-        return (orders: orderIds, paidOrders: paidOrdersMap)
     }
 
     func extractRNActivities(from mmkvData: [String: String]) -> [RNActivityItem]? {
@@ -1506,25 +1466,6 @@ extension MigrationsService {
         }
     }
 
-    func applyRNBlocktank(orderIds: [String], paidOrders: [String: String]) async {
-        let allOrderIds = Array(Set(orderIds + Array(paidOrders.keys)))
-
-        guard !allOrderIds.isEmpty else { return }
-
-        do {
-            let fetchedOrders = try await CoreService.shared.blocktank.orders(orderIds: allOrderIds, filter: nil, refresh: true)
-            if !fetchedOrders.isEmpty {
-                try await CoreService.shared.blocktank.upsertOrdersList(fetchedOrders)
-                Logger.info("Upserted \(fetchedOrders.count) Blocktank orders", context: "Migration")
-            }
-        } catch {
-            Logger.warn("Failed to fetch and upsert Blocktank orders: \(error)", context: "Migration")
-            // Store order IDs for retry after sync completes (when online)
-            pendingBlocktankOrderIds = allOrderIds
-            Logger.info("Stored \(allOrderIds.count) Blocktank order IDs for retry", context: "Migration")
-        }
-    }
-
     func migrateMMKVData() async {
         guard let mmkvData = loadRNMmkvData() else {
             Logger.debug("No MMKV data to migrate", context: "Migration")
@@ -1587,13 +1528,6 @@ extension MigrationsService {
             applyRNTodos(todos)
         } else {
             Logger.debug("No todos found in MMKV", context: "Migration")
-        }
-
-        if let blocktank = extractRNBlocktank(from: mmkvData) {
-            Logger.info("Migrating blocktank orders", context: "Migration")
-            await applyRNBlocktank(orderIds: blocktank.orders, paidOrders: blocktank.paidOrders)
-        } else {
-            Logger.debug("No blocktank data found in MMKV", context: "Migration")
         }
 
         userDefaults.set("", forKey: "onchainAddress")
@@ -1663,24 +1597,6 @@ extension MigrationsService {
         }
 
         await retryPendingMetadata(applyTags: applyTags)
-        guard isRetryCurrent(generation) else { return }
-
-        // Handle pending Blocktank orders that couldn't be fetched during migration (offline)
-        if let orderIds = pendingBlocktankOrderIds, !orderIds.isEmpty {
-            Logger.info("Retrying \(orderIds.count) pending Blocktank orders", context: "Migration")
-            do {
-                let fetchedOrders = try await CoreService.shared.blocktank.orders(orderIds: orderIds, filter: nil, refresh: true)
-                guard isRetryCurrent(generation) else { return }
-                if !fetchedOrders.isEmpty {
-                    try await CoreService.shared.blocktank.upsertOrdersList(fetchedOrders)
-                    guard isRetryCurrent(generation) else { return }
-                    Logger.info("Upserted \(fetchedOrders.count) Blocktank orders after retry", context: "Migration")
-                }
-                pendingBlocktankOrderIds = nil
-            } catch {
-                Logger.warn("Still unable to fetch Blocktank orders: \(error)", context: "Migration")
-            }
-        }
     }
 
     @MainActor
@@ -2086,7 +2002,6 @@ extension MigrationsService {
         async let activityData = RNBackupClient.shared.retrieve(label: "bitkit_lightning_activity", fileGroup: "bitkit")
         async let metadataData = RNBackupClient.shared.retrieve(label: "bitkit_metadata", fileGroup: "bitkit")
         async let walletData = RNBackupClient.shared.retrieve(label: "bitkit_wallet", fileGroup: "bitkit")
-        async let blocktankData = RNBackupClient.shared.retrieve(label: "bitkit_blocktank_orders", fileGroup: "bitkit")
 
         if let settings = try? await settingsData {
             try await applyRNRemoteSettings(settings)
@@ -2116,12 +2031,6 @@ extension MigrationsService {
             try await applyRNRemoteWallet(wallet)
         } else {
             Logger.warn("Failed to retrieve bitkit_wallet from remote backup", context: "Migration")
-        }
-
-        if let blocktank = try? await blocktankData {
-            try await applyRNRemoteBlocktank(blocktank)
-        } else {
-            Logger.warn("Failed to retrieve bitkit_blocktank_orders from remote backup", context: "Migration")
         }
 
         needsPostMigrationSync = true
@@ -2420,50 +2329,6 @@ extension MigrationsService {
             }
         } else {
             Logger.debug("No boosted transactions found in RN remote wallet backup", context: "Migration")
-        }
-    }
-
-    private func applyRNRemoteBlocktank(_ data: Data) async throws {
-        struct BlocktankOrder: Codable {
-            var id: String
-            var state: String?
-            var lspBalanceSat: UInt64?
-            var clientBalanceSat: UInt64?
-            var channelExpiryWeeks: Int?
-            var createdAt: String?
-        }
-
-        struct BlocktankBackup: Codable {
-            var orders: [BlocktankOrder]?
-        }
-
-        struct BackupEnvelope: Codable {
-            let data: BlocktankBackup
-        }
-
-        guard let json = try? JSONDecoder().decode(BackupEnvelope.self, from: data) else {
-            Logger.warn("Failed to decode RN remote blocktank backup", context: "Migration")
-            return
-        }
-
-        var orderIds: [String] = []
-
-        if let orders = json.data.orders {
-            orderIds.append(contentsOf: orders.map(\.id))
-        }
-
-        // paidOrders is a map of orderId -> txId
-        if let rawDict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let dataDict = rawDict["data"] as? [String: Any],
-           let paidOrders = dataDict["paidOrders"] as? [String: String]
-        {
-            orderIds.append(contentsOf: paidOrders.keys)
-            Logger.info("Found \(paidOrders.count) paid orders in blocktank backup", context: "Migration")
-        }
-
-        // Fetch the orders after the wallet starts (CoreService is not ready yet during restore), so they stay readable.
-        if !orderIds.isEmpty {
-            pendingBlocktankOrderIds = Array(Set((pendingBlocktankOrderIds ?? []) + orderIds))
         }
     }
 }

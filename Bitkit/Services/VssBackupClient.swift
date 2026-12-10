@@ -340,8 +340,14 @@ class VssBackupClient {
         }
     }
 
+    /// A caller that gave up cancels this, so each delete is preceded by a cancellation check: a reset that timed out
+    /// does not go on to delete under the node started after it. A delete already sent when the reset timed out can
+    /// still land after the caller released its lock; the reset reports a failure either way.
     func deleteLdkScorerCache() async throws {
+        try await awaitLdkSetup()
+        try Task.checkCancellation()
         _ = try await deleteObjectLdk(key: "scorer", namespace: .default)
+        try Task.checkCancellation()
         _ = try await deleteObjectLdk(key: "external_pathfinding_scores_cache", namespace: .default)
         Logger.info("Cleared LDK scorer cache from VSS", context: "VssBackupClient")
     }

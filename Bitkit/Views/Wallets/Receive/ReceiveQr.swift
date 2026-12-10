@@ -5,7 +5,6 @@ struct ReceiveQr: View {
 
     @EnvironmentObject private var settings: SettingsViewModel
     @EnvironmentObject private var app: AppViewModel
-    @EnvironmentObject private var blocktank: BlocktankViewModel
     @EnvironmentObject private var wallet: WalletViewModel
     @Environment(UsdtWalletManager.self) private var usdt
     @Environment(HwWalletManager.self) private var hwWalletManager
@@ -30,6 +29,7 @@ struct ReceiveQr: View {
     @State private var isVerifyingPassphrase = false
     @State private var verifyTask: Task<Void, Never>?
     @State private var passphraseTask: Task<Void, Never>?
+    @State private var sparkRefreshTask: Task<Void, Never>?
     @State private var engagedSession = HwEngagedSession()
     @State private var nearbyAdvertiser = NearbyPaymentAdvertiser()
     /// Whether the QR page is on screen. The view stays mounted as the navigation root while Edit or another route is
@@ -356,20 +356,21 @@ struct ReceiveQr: View {
             abandonHardwareVerification()
         }
         .task {
-            do {
-                try await withThrowingTaskGroup(of: Void.self) { group in
-                    group.addTask { await refreshBip21() }
-                    group.addTask { try await blocktank.refreshInfo() }
-                    try await group.waitForAll()
-                }
-            } catch {
-                app.toast(error)
-            }
+            await refreshBip21()
         }
         .onChange(of: wallet.nodeLifecycleState) { _, newState in
             // They may open this view before node has started
             if newState == .running {
                 Task {
+                    await refreshBip21()
+                }
+            }
+        }
+        .onChange(of: wallet.canReceiveWithSpark) { _, canReceive in
+            // Or before Spark connected, which makes the invoice without the node. While editing, Receive Edit makes its own.
+            if canReceive, isShown, wallet.nodeLifecycleState != .running {
+                sparkRefreshTask?.cancel()
+                sparkRefreshTask = Task {
                     await refreshBip21()
                 }
             }
@@ -390,6 +391,8 @@ struct ReceiveQr: View {
             verifyTask = nil
             passphraseTask?.cancel()
             passphraseTask = nil
+            sparkRefreshTask?.cancel()
+            sparkRefreshTask = nil
             passphraseRequest = nil
             engagedSession.release(through: hwWalletManager)
         }
@@ -713,7 +716,7 @@ struct ReceiveQr: View {
     }
 
     func refreshBip21() async {
-        guard wallet.nodeLifecycleState == .running else { return }
+        guard wallet.nodeLifecycleState == .running || wallet.canReceiveWithSpark else { return }
         invoiceRefreshFailed = false
         do {
             if needsInvoiceRefresh, let paymentId = await wallet.paymentId(), !paymentId.isEmpty {
@@ -721,7 +724,11 @@ struct ReceiveQr: View {
             }
             try await wallet.refreshBip21(forceRefreshBolt11: needsInvoiceRefresh)
             needsInvoiceRefresh = false
+        } catch is CancellationError {
+            // Left Receive
         } catch {
+            // Left Receive, with the cancelled call throwing its own error
+            guard !Task.isCancelled else { return }
             invoiceRefreshFailed = true
             app.toast(error)
         }

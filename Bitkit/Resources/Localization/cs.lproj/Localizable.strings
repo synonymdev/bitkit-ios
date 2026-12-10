@@ -69,6 +69,8 @@
 "hardware__paired_header" = "Spárován\n<accent>Trezor</accent>";
 "hardware__paired_header_jade" = "Spárován\n<accent>Jade</accent>";
 "hardware__paired_text" = "Bitkit našel na vašem zařízení prostředky a přidal je k vašemu zůstatku.";
+"hardware__paired_text_empty" = "Vaše zařízení je spárováno. Prostředky, které na něj přijmete, se zobrazí ve vašem zůstatku.";
+"hardware__paired_text_loading" = "Bitkit zjišťuje, zda jsou v této peněžence prostředky.";
 "hardware__paired_label" = "Označit prostředky";
 "hardware__paired_finish" = "Dokončit";
 "hardware__passphrase_title" = "Passphrase - přístupová fráze";
@@ -76,7 +78,10 @@
 "hardware__passphrase_header" = "Zadejte <accent>přístupovou frázi</accent>";
 "hardware__passphrase_text" = "Pokud máte prostředky chráněné přístupovou frází, zadejte ji níže a přidejte i tyto prostředky k zůstatku peněženky.";
 "hardware__passphrase_paired_header" = "Nalezeny <accent>prostředky za přístupovou frází</accent>";
+"hardware__passphrase_paired_header_empty" = "Spárována <accent>peněženka s přístupovou frází</accent>";
 "hardware__passphrase_paired_text" = "Bitkit našel prostředky chráněné přístupovou frází a přidal je k zůstatku vaší peněženky.";
+"hardware__passphrase_paired_text_empty" = "S touto přístupovou frází zatím nebyly nalezeny žádné prostředky. Prostředky, které na ni přijmete, se zobrazí v zůstatku vaší peněženky.";
+"hardware__passphrase_paired_text_loading" = "Bitkit zjišťuje, zda jsou za touto přístupovou frází prostředky.";
 "hardware__passphrase_sign_text" = "Zadejte přístupovou frázi této peněženky, aby hardwarové zařízení mohlo podepsat transakci.";
 "hardware__passphrase_disabled" = "Ochrana přístupovou frází je na tomto hardwarovém zařízení vypnutá. Zapněte ji v Trezor Suite a zkuste to znovu.";
 "hardware__passphrase_duplicate" = "Tuto peněženku s přístupovou frází už sledujete.";
@@ -1050,7 +1055,6 @@
 "settings__backup__status_failed" = "Zálohování se nezdařilo: {time}";
 "settings__backup__status_success" = "Poslední záloha: {time}";
 "settings__backup__category_connections" = "Spojení";
-"settings__backup__category_connection_receipts" = "Potvrzení o připojení";
 "settings__backup__category_transaction_log" = "Transakční protokol";
 "settings__backup__category_wallet" = "Posílení a převody";
 "settings__backup__category_settings" = "Nastavení";
