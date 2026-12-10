@@ -1306,7 +1306,7 @@ class WalletViewModel: ObservableObject {
     }
 
     /// The preference that records the routing data cleanup of the wallet at `walletIndex`. A wallet wipe clears it with
-    /// the rest of the preferences, so the wallet created or restored next gets its own cleanup.
+    /// the seed, so the wallet restored next gets its own cleanup.
     nonisolated static func routingDataCleanupDoneKey(walletIndex: Int) -> String {
         "routingDataCleanupDone.wallet\(walletIndex)"
     }
@@ -1343,26 +1343,26 @@ class WalletViewModel: ObservableObject {
     /// How long the cleanup may hold back the one start it runs before.
     var routingDataCleanupTimeout: Duration = .seconds(5)
 
-    /// Once per wallet: deletes the Lightning routing data stored while the wallet had channels, which a node without
-    /// channels never refreshes but still loads when it is built: the network graph (the copy in VSS and the local cache)
-    /// and the scorer in VSS. Nothing else is deleted. A wallet created on this device has none and is marked
-    /// done at creation.
-    ///
-    /// Runs before the build, while no node exists: a built node keeps its graph and scores in memory and would store
-    /// the scores again. It never fails the start. A cleanup that failed or timed out leaves the preference unset, so
-    /// the next start runs it again.
+    /// Set by the app scene from its network monitor.
+    var isNetworkConnected: @MainActor () -> Bool = { true }
+
+    /// True from a cleanup's start until its work returns, which is after the start stopped waiting when a VSS call is
+    /// stuck: such a call blocks a thread of the concurrency pool, so no other is sent after it meanwhile.
+    private(set) var isRoutingDataCleanupWorkOut = false
+
+    /// Deletes the stored network graph (VSS and local cache) and the scorer in VSS, once per wallet, before the build:
+    /// a built node keeps both in memory and would store the scorer again. It never fails the start, and a cleanup that
+    /// did not complete stays due for the next start.
     private func runRoutingDataCleanupIfNeeded(walletIndex: Int) async {
         let doneKey = Self.routingDataCleanupDoneKey(walletIndex: walletIndex)
         guard !UserDefaults.standard.bool(forKey: doneKey) else { return }
         // The VSS client the deletes go through is the one of wallet 0.
         guard walletIndex == 0 else { return }
-        guard !nodeLifecycle.hasNode else {
-            Logger.debug("Routing data cleanup skipped: a node is still built", context: "WalletViewModel")
+        if let reason = routingDataCleanupSkipReason() {
+            Logger.debug("Routing data cleanup skipped: \(reason)", context: "WalletViewModel")
             return
         }
 
-        // The VSS calls block the thread they run on until the library returns, which a stalled network can stretch
-        // past a minute. They run off the main actor and `run(_:timeout:name:)` does not wait for them past the timeout.
         let deletes = routingDataDeletesForTesting ?? RoutingDataDeletes(
             vssStoreUsesCurrentKeySchema: { try await VssBackupClient.shared.ldkStoreUsesCurrentKeySchema() },
             vssNetworkGraph: { try await VssBackupClient.shared.deleteLdkNetworkGraph() },
@@ -1370,8 +1370,11 @@ class WalletViewModel: ObservableObject {
             vssScorer: { try await VssBackupClient.shared.deleteLdkScorer() }
         )
         let startedAt = Date()
+        isRoutingDataCleanupWorkOut = true
         do {
-            try await Self.run(deletes.run, timeout: routingDataCleanupTimeout, name: "Routing data cleanup")
+            try await Self.run(deletes.run, timeout: routingDataCleanupTimeout, name: "Routing data cleanup") { [weak self] in
+                self?.isRoutingDataCleanupWorkOut = false
+            }
         } catch {
             Logger.warn("Routing data cleanup failed, the next start retries it: \(error)", context: "WalletViewModel")
             return
@@ -1379,6 +1382,22 @@ class WalletViewModel: ObservableObject {
         UserDefaults.standard.set(true, forKey: doneKey)
         let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
         Logger.info("Routing data cleanup done in \(elapsedMs) ms", context: "WalletViewModel")
+    }
+
+    private func routingDataCleanupSkipReason() -> String? {
+        if nodeLifecycle.hasNode {
+            return "a node is still built"
+        }
+        if isRoutingDataCleanupWorkOut {
+            return "an earlier cleanup has not returned"
+        }
+        if routingDataDeletesForTesting == nil, Env.lnurlAuthServerUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "no VSS auth server is configured"
+        }
+        if !isNetworkConnected() {
+            return "offline"
+        }
+        return nil
     }
 
     /// Manual recovery action: stop the node and clear the stored network graph. A node with a channel downloads a
@@ -1436,8 +1455,14 @@ class WalletViewModel: ObservableObject {
     }
 
     /// Returns when `operation` ends or `timeout` passes, whichever is first. An operation that timed out is cancelled
-    /// and not waited for, as a VSS call can outlive its cancellation.
-    private static func run(_ operation: @escaping () async throws -> Void, timeout: Duration, name: String) async throws {
+    /// and not waited for, as a VSS call can outlive its cancellation. `whenOperationReturns` runs once it does, however
+    /// late.
+    private static func run(
+        _ operation: @escaping () async throws -> Void,
+        timeout: Duration,
+        name: String,
+        whenOperationReturns: (@MainActor () -> Void)? = nil
+    ) async throws {
         final class Race {
             var continuation: CheckedContinuation<Void, Error>?
             var timer: Task<Void, Never>?
@@ -1455,8 +1480,10 @@ class WalletViewModel: ObservableObject {
             let work = Task { @MainActor in
                 do {
                     try await operation()
+                    whenOperationReturns?()
                     race.settle(.success(()))
                 } catch {
+                    whenOperationReturns?()
                     race.settle(.failure(error))
                 }
             }

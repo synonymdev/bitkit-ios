@@ -394,7 +394,6 @@ class VssBackupClient {
         }
     }
 
-    /// Fails when the LDK client installed last was set up for a wallet since reset, and lets the next call set up again.
     private func requireCurrentLdkClient() async throws {
         guard !ldkClientGeneration.isInstalledClientCurrent else { return }
         await ldkSetupCoordinator.reset()
@@ -410,13 +409,13 @@ class VssBackupClient {
         }
     }
 
-    /// Deletes `keys` through the LDK client, and fails if that client was replaced by another wallet's while it ran: the
-    /// deletes may then have gone to the other store, so the caller must not count them as done.
     private func deleteLdkDefaultKeys(_ keys: [String]) async throws {
         try await awaitLdkSetup()
         try await Self.deleteLdkDefaultKeys(keys) { [self] key, namespace in
             try await deleteObjectLdk(key: key, namespace: namespace)
         }
+        // Checked again: a client replaced by another wallet's meanwhile may have taken the deletes to the other store,
+        // and the caller must not count them as done.
         try await requireCurrentLdkClient()
     }
 

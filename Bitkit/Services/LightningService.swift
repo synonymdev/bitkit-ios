@@ -2750,9 +2750,6 @@ class LightningService: NodeLifecycleService {
 
     // MARK: - Configuration Helpers
 
-    /// RGS is the source that loads no gossip for a node without channels: ldk-node defers the RGS download until the
-    /// node has a channel and ignores the gossip its peers send, while a P2P source asks every peer that connects for its
-    /// graph, the peers of closed channels included.
     private func configureGossipSource(builder: Builder, rgsServerUrl: String?) {
         let rgsUrl = rgsServerUrl ?? Env.ldkRgsServerUrl
         if let rgsUrl, !rgsUrl.isEmpty {

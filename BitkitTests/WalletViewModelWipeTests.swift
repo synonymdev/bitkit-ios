@@ -955,12 +955,13 @@ final class WalletViewModelWipeTests: XCTestCase {
     func testAVssCallThatBlocksItsThreadDoesNotHoldTheStartPastTheTimeout() async throws {
         let node = FakeNodeLifecycle()
         var localDeletes = 0
-        let (vssCallReturned, returnVssCall) = AsyncStream<Void>.makeStream()
+        let blockedFor: TimeInterval = 2
+        let vssCallReturned = expectation(description: "The blocked VSS call returned")
         let wallet = makeWalletDueForRoutingDataCleanup(node, deletes: .init(
             vssNetworkGraph: {
                 // The VSS library blocks the thread it is called on and cannot be cancelled.
-                await Task.detached { blockCurrentThread(seconds: 1.5) }.value
-                returnVssCall.yield()
+                await Task.detached { blockCurrentThread(seconds: blockedFor) }.value
+                vssCallReturned.fulfill()
             },
             localNetworkGraph: { localDeletes += 1 },
             vssScorer: {}
@@ -970,18 +971,88 @@ final class WalletViewModelWipeTests: XCTestCase {
 
         try await wallet.start()
 
-        XCTAssertLessThan(ContinuousClock.now - started, .seconds(1), "The start must not wait for the blocked call")
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(blockedFor), "The start must not wait for the blocked call")
         XCTAssertEqual(node.events, ["setup", "start"])
         XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+        XCTAssertTrue(wallet.isRoutingDataCleanupWorkOut)
 
         // Once the blocked call returns, late, the cleanup that was given up on deletes nothing more.
-        for await _ in vssCallReturned {
-            break
-        }
-        for _ in 0 ..< 100 {
-            await Task.yield()
-        }
+        await fulfillment(of: [vssCallReturned], timeout: 30)
+        await waitUntilRoutingDataCleanupWorkReturned(wallet)
         XCTAssertEqual(localDeletes, 0)
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+    }
+
+    /// Bounded: gives up after about 10 s, and the assertion after it then fails.
+    private func waitUntilRoutingDataCleanupWorkReturned(_ wallet: WalletViewModel) async {
+        for _ in 0 ..< 1000 where wallet.isRoutingDataCleanupWorkOut {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(wallet.isRoutingDataCleanupWorkOut)
+    }
+
+    func testNoOtherCleanupIsSentWhileABlockedOneHasNotReturned() async throws {
+        let node = FakeNodeLifecycle()
+        var vssCalls = 0
+        let vssCallReturned = expectation(description: "The blocked VSS call returned")
+        let wallet = makeWalletDueForRoutingDataCleanup(node, deletes: .init(
+            vssNetworkGraph: {
+                vssCalls += 1
+                guard vssCalls == 1 else { return }
+                await Task.detached { blockCurrentThread(seconds: 1) }.value
+                vssCallReturned.fulfill()
+            },
+            localNetworkGraph: {},
+            vssScorer: {}
+        ))
+        wallet.routingDataCleanupTimeout = .milliseconds(50)
+
+        try await wallet.start()
+        try await wallet.stopLightningNode()
+        // A retry while the first call still blocks its thread must not park another one.
+        try await wallet.start()
+        try await wallet.stopLightningNode()
+        XCTAssertEqual(vssCalls, 1)
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+
+        await fulfillment(of: [vssCallReturned], timeout: 30)
+        await waitUntilRoutingDataCleanupWorkReturned(wallet)
+        try await wallet.start()
+
+        XCTAssertEqual(vssCalls, 2)
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+    }
+
+    func testRoutingDataCleanupIsSkippedAndNotMarkedWhileOffline() async throws {
+        var runs = 0
+        let wallet = makeWalletDueForRoutingDataCleanup(FakeNodeLifecycle()) { runs += 1 }
+        wallet.isNetworkConnected = { false }
+
+        try await wallet.start()
+        XCTAssertEqual(runs, 0)
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+
+        try await wallet.stopLightningNode()
+        wallet.isNetworkConnected = { true }
+        try await wallet.start()
+
+        XCTAssertEqual(runs, 1)
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+    }
+
+    func testTheKeychainStepOfTheWipeMakesTheCleanupDueAgain() throws {
+        snapshotAppDefaults(routingDataCleanupDoneKey)
+        let kept: [KeychainEntryType] = [.securityPin, .pinFailedAttempts, .wipePending]
+        addTeardownBlock {
+            for key in kept {
+                try? Keychain.delete(key: key)
+            }
+        }
+        UserDefaults.standard.set(true, forKey: routingDataCleanupDoneKey)
+
+        // A wipe that fails after this step never reaches the settings step, which clears every preference.
+        try AppReset.wipeKeychain()
+
         XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
     }
 

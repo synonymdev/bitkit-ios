@@ -174,6 +174,9 @@ final class AppReset: WipeStepExecutor {
     /// to clear them keeps the wipe pending without keeping a seed.
     static func wipeKeychain() throws {
         try Keychain.wipeEntireKeychain(retaining: [.securityPin, .pinFailedAttempts, .wipePending])
+        // With the seed, not only with the settings: a wipe that fails before the settings step must not leave the
+        // wiped wallet's routing data cleanup marked done for the wallet restored next.
+        UserDefaults.standard.removeObject(forKey: WalletViewModel.routingDataCleanupDoneKey(walletIndex: 0))
         try TrezorCredentialStorage.deleteAll()
     }
 
