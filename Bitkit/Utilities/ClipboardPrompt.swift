@@ -77,21 +77,17 @@ enum ClipboardPromptValidator {
             return true
         }
 
-        // Checked on the text the decoder reads, after every wrapper it strips.
-        if resolvesAddresslessLnurl(ScannedPaymentRequest.decoderInput(uri)) {
+        // Only recognize these shapes here, on the text the decoder reads after every wrapper it strips in any case:
+        // fetching remote metadata must wait for the user's OK tap.
+        let payload = ScannedPaymentRequest.decoderInput(uri)
+        if resolvesAddresslessLnurl(payload) || requiresNetworkResolution(payload) {
             return true
         }
         let normalized = uri.removingLightningSchemes()
-        // Only recognize these shapes here: fetching remote metadata must wait for the user's OK tap.
-        if requiresNetworkResolution(uri) {
-            return true
-        }
         return await decodeURI(normalized)
     }
 
-    private static func requiresNetworkResolution(_ uri: String) -> Bool {
-        // The text the decoder reads, after every wrapper it strips in any case.
-        let payload = ScannedPaymentRequest.decoderInput(uri)
+    private static func requiresNetworkResolution(_ payload: String) -> Bool {
         // Core validates a BIP21 URI with an address locally, including any optional Lightning metadata.
         if payload.lowercased().hasPrefix("bitcoin:") {
             return false
