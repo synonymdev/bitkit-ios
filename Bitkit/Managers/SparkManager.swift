@@ -1759,7 +1759,7 @@ final class SparkManager: ChannelFreeLightningRail {
         }
         guard Self.pendingCrossChainSend == nil else { throw SparkCrossChainError.alreadySending }
         // An earlier send to this recipient whose outcome the user never saw went out: this one is refused once.
-        guard !Self.consumeSettledUnseenHold(recipient: quote.recipient) else { throw SparkCrossChainError.outcomeUnknown }
+        guard !Self.consumeSettledUnseenHold(recipient: quote.recipient) else { throw SparkCrossChainError.sentEarlier }
         guard quote.isFresh() else { throw SparkCrossChainError.quoteExpired }
         guard crossChainSends.claim(quoteId: quote.quoteId) else { throw SparkCrossChainError.alreadySending }
         var mayHaveSent = false
@@ -1798,7 +1798,7 @@ final class SparkManager: ChannelFreeLightningRail {
                 }.payment
             },
             quoteExpiresAt: quote.expiresAt,
-            lookup: { await self.listCrossChainSends().flatMap { SparkCrossChain.matchingSend(attempt, in: $0) } },
+            lookup: { await self.listCrossChainSends(including: attempt.paymentId).flatMap { SparkCrossChain.matchingSend(attempt, in: $0) } },
             isCurrent: isCurrent,
             closeUnsent: {
                 Self.pendingCrossChainSend = nil
@@ -1896,8 +1896,9 @@ final class SparkManager: ChannelFreeLightningRail {
 
     /// Whether a cross-chain send is in flight or journaled with an outcome still unknown after settling it, so the
     /// USDT wallet must not pay meanwhile: the recipient could be paid twice once Orchestra delivers the first one.
-    /// An earlier send to `recipient` that a settle found listed is held once too, as in `sendCrossChain`.
-    func hasOpenCrossChainSend(recipient: String) async -> Bool {
+    /// An earlier send to `recipient` that a settle found listed is held once too, as in `sendCrossChain`. Returns why the
+    /// payment waits, or nil when it can go.
+    func crossChainSendHold(recipient: String) async -> SparkCrossChainError? {
         let generation = connectGeneration
         let isCurrent = { generation == self.connectGeneration && !self.isWiping }
         let isOpen = await SparkCrossChain.hasOpenSend(
@@ -1906,8 +1907,8 @@ final class SparkManager: ChannelFreeLightningRail {
             isJournaled: { Self.pendingCrossChainSend != nil }
         )
         // A wipe meanwhile leaves the next wallet's hold alone, and this payment waits.
-        guard isCurrent() else { return true }
-        return isOpen || Self.consumeSettledUnseenHold(recipient: recipient)
+        guard isCurrent(), !isOpen else { return .outcomeUnknown }
+        return Self.consumeSettledUnseenHold(recipient: recipient) ? .sentEarlier : nil
     }
 
     /// Settles the open journaled send, after one sync when it is past its grace end with no sync after it yet, as
@@ -1956,7 +1957,8 @@ final class SparkManager: ChannelFreeLightningRail {
         guard let attempt = Self.pendingCrossChainSend, !crossChainSends.isSending else { return }
         let generation = connectGeneration
         let settlement = await SparkCrossChain.settle(
-            attempt, now: now, hasSynced: { await self.hasSynced(after: $0) }, listSends: { await self.listCrossChainSends() }
+            attempt, now: now, hasSynced: { await self.hasSynced(after: $0) },
+            listSends: { await self.listCrossChainSends(including: attempt.paymentId) }
         )
         // The same send even if the screen marked it seen meanwhile.
         guard let settlement, generation == connectGeneration, !isWiping,
@@ -1985,8 +1987,22 @@ final class SparkManager: ChannelFreeLightningRail {
         }
     }
 
-    private func listCrossChainSends() async -> [BreezSdkSpark.Payment]? {
-        try? await requireSdk().listPayments(request: Self.recentSendsRequest).payments
+    /// The latest sends, with the payment `id` read on its own when it fell off that page, so a keyed send listed further
+    /// back is never closed as unsent.
+    private func listCrossChainSends(including id: String? = nil) async -> [BreezSdkSpark.Payment]? {
+        guard let sdk = try? await requireSdk(), let recent = try? await sdk.listPayments(request: Self.recentSendsRequest).payments
+        else { return nil }
+        guard let id, !recent.contains(where: { $0.id == id }) else { return recent }
+        do {
+            return try await recent + [sdk.getPayment(request: GetPaymentRequest(paymentId: id)).payment]
+        } catch let SdkError.StorageError(message) where message.localizedCaseInsensitiveContains("no rows") {
+            // Spark has no payment with that id: SQLite reports its empty row as a storage error.
+            return recent
+        } catch SdkError.InvalidInput {
+            return recent
+        } catch {
+            return nil
+        }
     }
 
     private nonisolated static var recentSendsRequest: ListPaymentsRequest {

@@ -18,6 +18,7 @@ struct UsdtSendView: View {
     var onBack: (() -> Void)?
     var onClose: (() -> Void)?
     @Environment(UsdtWalletManager.self) private var usdt
+    @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var contactsManager: ContactsManager
     @EnvironmentObject private var currency: CurrencyViewModel
     @EnvironmentObject private var settings: SettingsViewModel
@@ -1215,8 +1216,8 @@ struct UsdtSendView: View {
             }
         }
         // A Spending send whose outcome is unknown may still reach a recipient, so no USDT payment starts meanwhile.
-        if await SparkManager.shared.hasOpenCrossChainSend(recipient: quote.recipient) {
-            error = t("usdt__error_pending")
+        if let hold = await SparkManager.shared.crossChainSendHold(recipient: quote.recipient) {
+            error = SparkCrossChain.message(for: hold)
             self.quote = nil
             return
         }
@@ -1466,7 +1467,11 @@ struct UsdtSendView: View {
     }
 
     private func showSpendingActivity(_ paymentId: String) async {
-        guard let activity = try? await CoreService.shared.activity.getActivity(id: paymentId) else { return }
+        guard let activity = try? await CoreService.shared.activity.getActivity(id: paymentId) else {
+            // Its row saves again at the next refresh.
+            app.toast(type: .error, title: t("wallet__activity_details_unavailable"))
+            return
+        }
         navigation.navigate(.activityDetail(activity))
         if let onClose {
             onClose()

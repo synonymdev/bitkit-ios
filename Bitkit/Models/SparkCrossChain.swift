@@ -90,6 +90,8 @@ enum SparkCrossChain {
             return t("usdt__error_quote_refreshed")
         case SparkCrossChainError.alreadySending, SparkCrossChainError.outcomeUnknown:
             return t("usdt__error_pending")
+        case SparkCrossChainError.sentEarlier:
+            return t("usdt__error_sent_earlier")
         case UsdtError.InvalidAmount:
             return t("usdt__error_amount")
         case PaykitAmountError.rateUnavailable:
@@ -272,6 +274,8 @@ enum SparkCrossChainError: Error, Equatable {
     case routeUnavailable
     /// The send failed in a way that may have sent it; it stays journaled until Spark's payments settle it.
     case outcomeUnknown
+    /// An earlier send to this recipient, whose outcome the user never saw, went out: this payment is refused once.
+    case sentEarlier
 }
 
 /// A cross-chain quote as the review shows it. USDT amounts are in 6 decimals.
