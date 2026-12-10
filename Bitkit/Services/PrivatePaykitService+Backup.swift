@@ -13,7 +13,8 @@ extension PrivatePaykitService {
         isRestorationSettled: @Sendable () -> Bool = { PubkyProfileManager.isSessionRestorationSettled },
         storedState: () async throws -> String?
     ) async throws -> (state: String?, sdkVersion: UInt64) {
-        return try await profileAdmission.withOperation {
+        // The stored state is read from VSS, so it is read after the profile operation ends, never while holding it.
+        let snapshot: (state: String?, sdkVersion: UInt64, useStoredState: Bool) = try await profileAdmission.withOperation {
             let initialSdkVersion = await sdkService.backupStateVersion
             let publicKey: String?
             do {
@@ -22,14 +23,14 @@ extension PrivatePaykitService {
                 // A saved session that cannot be restored, or state saved by a newer Paykit, throws here instead of returning nil.
                 guard Self.isUnusableIdentity(error), try hasStoredIdentity() else { throw error }
                 guard isRestorationSettled() else { throw WalletBackupIdentityPending() }
-                return try await (storedState(), initialSdkVersion)
+                return (nil, initialSdkVersion, true)
             }
             guard publicKey != nil else {
-                guard try hasStoredIdentity() else { return (nil, initialSdkVersion) }
+                guard try hasStoredIdentity() else { return (nil, initialSdkVersion, false) }
                 // A nil state would clear Paykit on restore. While the identity can still sign in, wait for it; once it cannot,
                 // keep the stored Paykit state, which no Paykit operation can have changed since, and back up everything else.
                 guard isRestorationSettled() else { throw WalletBackupIdentityPending() }
-                return try await (storedState(), initialSdkVersion)
+                return (nil, initialSdkVersion, true)
             }
             // Wallet backups may be required before broadcast; they cannot wait for payment to finish.
             let exported = try await sdkService.exportBackupSnapshot(priority: .interactive)
@@ -46,8 +47,10 @@ extension PrivatePaykitService {
             guard let encoded = String(data: data, encoding: .utf8) else {
                 throw CocoaError(.fileWriteInapplicableStringEncoding)
             }
-            return (encoded, exported.version)
+            return (encoded, exported.version, false)
         }
+        guard snapshot.useStoredState else { return (snapshot.state, snapshot.sdkVersion) }
+        return try await (storedState(), snapshot.sdkVersion)
     }
 
     private static func isUnusableIdentity(_ error: Error) -> Bool {
