@@ -58,7 +58,7 @@ struct HwPairCodeView: View {
             ForEach(0 ..< codeLength, id: \.self) { index in
                 let digit = digit(at: index)
                 let centerOffset = CGFloat(codeLength - 1) / 2 - CGFloat(index)
-                DisplayText(digit ?? "•", textColor: digit != nil ? .textPrimary : .white32)
+                DisplayText(digit ?? "•", textColor: digit != nil ? .textPrimary : .white32, autoSize: false)
                     .frame(width: cellWidth)
                     .opacity(1 - progress)
                     .scaleEffect(x: 1 - 0.85 * progress, y: 1 - 0.15 * progress)

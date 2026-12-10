@@ -182,8 +182,8 @@ struct ReceiveEdit: View {
     }
 
     private func prepareLightningInvoice() async {
-        // Wait until node is running if it's in starting state
-        if await wallet.waitForNodeToRun() {
+        // Wait until the node is running if it's starting, or until Spark, which needs no node, can make the invoice
+        if await wallet.waitForNodeOrSpark() {
             do {
                 try await wallet.refreshBip21(forceRefreshBolt11: true)
                 dismiss()

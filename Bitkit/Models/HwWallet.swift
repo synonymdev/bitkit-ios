@@ -26,6 +26,8 @@ struct HwWallet: Identifiable {
     let passphraseProtected: Bool
     /// The maker of the device holding this wallet, which decides how it is reached and signed with.
     let vendor: HwWalletVendor
+    /// Every watcher planned for this wallet has reported; until then `balanceSats` counts only the accounts that have.
+    let isBalanceLoaded: Bool
 
     init(
         id: String,
@@ -37,7 +39,8 @@ struct HwWallet: Identifiable {
         fundingBalanceSats: UInt64? = nil,
         deviceIds: Set<String>? = nil,
         passphraseProtected: Bool = false,
-        vendor: HwWalletVendor = .trezor
+        vendor: HwWalletVendor = .trezor,
+        isBalanceLoaded: Bool = true
     ) {
         self.id = id
         self.walletId = walletId
@@ -49,6 +52,7 @@ struct HwWallet: Identifiable {
         self.deviceIds = deviceIds ?? [id]
         self.passphraseProtected = passphraseProtected
         self.vendor = vendor
+        self.isBalanceLoaded = isBalanceLoaded
     }
 }
 
