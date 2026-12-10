@@ -29,4 +29,13 @@ final class StringUtilitiesTests: XCTestCase {
         XCTAssertEqual("élodie  van".capitalizingFirstLetterOfEachWord, "Élodie  Van")
         XCTAssertEqual("".capitalizingFirstLetterOfEachWord, "")
     }
+
+    func testSplitIntoTwoBalancedLines() {
+        let address = "bcrt1qqypqxpq9qcrsszg2pvxq6rs0zqg3yyc5phstwt"
+        XCTAssertEqual(address.count, 44)
+        XCTAssertEqual(address.splitIntoTwoBalancedLines, "bcrt1qqypqxpq9qcrsszg2\npvxq6rs0zqg3yyc5phstwt")
+        XCTAssertEqual("abcde".splitIntoTwoBalancedLines, "abc\nde")
+        XCTAssertEqual("a".splitIntoTwoBalancedLines, "a")
+        XCTAssertEqual("".splitIntoTwoBalancedLines, "")
+    }
 }

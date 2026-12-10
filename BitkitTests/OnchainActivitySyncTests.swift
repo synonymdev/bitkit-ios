@@ -23,6 +23,17 @@ final class OnchainActivitySyncTests: XCTestCase {
         try await super.tearDown()
     }
 
+    @MainActor
+    func testAnUnusedCachedAddressIsKeptWhileTheNodeStarts() async throws {
+        let wallet = WalletViewModel()
+        wallet.nodeLifecycleState = .starting
+        wallet.onchainAddress = "bcrt1qcachedunused"
+
+        let address = try await wallet.refreshReusableOnchainAddress()
+
+        XCTAssertEqual(address, "bcrt1qcachedunused")
+    }
+
     func testAddressUsageIncludesEveryStoredBatchOutputAcrossWallets() async throws {
         let utility = Bitkit.CoreService.shared.utility
         for (index, walletId) in [WalletScope.default, "trezor:wallet"].enumerated() {

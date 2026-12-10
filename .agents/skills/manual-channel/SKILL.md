@@ -83,9 +83,14 @@ Add `--push_amt <sats>` to also give the wallet a Spending balance without spend
 - Force close from the app: stop LND (`docker compose stop lnd`) so the cooperative close fails, then close the
   connection; the Force Transfer sheet offers the force close. Then `./bitcoin-cli mine 144` for the timelock, one more
   block for the sweep, and start LND again.
-- From LND: `lncli listchannels` gives the `channel_point` (`<funding txid>:<index>`), then
-  `lncli closechannel --funding_txid <txid> --output_index <index>` (add `--force` for a force close), and mine as
-  above.
+- From LND: `listchannels` gives the `channel_point` (`<funding txid>:<index>`), then `closechannel` closes it (add
+  `--force` for a force close), and mine as above:
+
+  ```sh
+  docker compose exec -T lnd lncli --lnddir /home/lnd/.lnd --network regtest listchannels
+  docker compose exec -T lnd lncli --lnddir /home/lnd/.lnd --network regtest \
+    closechannel --funding_txid <txid> --output_index <index>
+  ```
 
 ## Reset
 
