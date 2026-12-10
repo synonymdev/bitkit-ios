@@ -577,6 +577,11 @@ struct SendSheet: View {
         route == .confirm && paysFromSavings && !hasSynced && !isContactPayment && !hasHardwareFunding
     }
 
+    /// Only a hardware wallet that can pay the send is a way out of the software Savings wait.
+    static func hardwareCovers(amountSats: UInt64, hardwareFundingSats: UInt64) -> Bool {
+        amountSats > 0 && hardwareFundingSats >= amountSats
+    }
+
     static func holdsQuickPayForValidation(_ result: PaymentValidationResult, route: SendRoute) -> Bool {
         route == .quickpay && result == .waiting
     }
@@ -1048,7 +1053,10 @@ struct SendSheet: View {
             paysFromSavings: !isLightningPayment,
             hasSynced: wallet.hasSyncedOnchainSinceStart,
             isContactPayment: app.contactPaymentContext != nil,
-            hasHardwareFunding: hwSend.isActive || hwWalletManager.maximumFundingBalanceSats > 0
+            hasHardwareFunding: Self.hardwareCovers(
+                amountSats: wallet.sendAmountSats ?? 0,
+                hardwareFundingSats: hwWalletManager.maximumFundingBalanceSats
+            )
         )
     }
 

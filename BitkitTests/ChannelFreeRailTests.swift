@@ -2455,6 +2455,10 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSynced: false, isContactPayment: true))
         // A funded hardware wallet can be chosen on Confirm before the software sync
         XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSynced: false, hasHardwareFunding: true))
+        XCTAssertTrue(SendSheet.hardwareCovers(amountSats: 100_000, hardwareFundingSats: 150_000))
+        // A hardware balance short of the send is no way out, so the overlay and its timeout stay
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: 100_000, hardwareFundingSats: 500))
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: 0, hardwareFundingSats: 500))
     }
 
     func testAPushedQuickpayStaysHeldWhileItsValidationWaitsForSavings() {
