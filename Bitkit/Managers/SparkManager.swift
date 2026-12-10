@@ -2679,6 +2679,9 @@ final class SparkManager: ChannelFreeLightningRail {
     @discardableResult
     private func recordCrossChainSend(_ payment: Payment, attempt: SparkCrossChainAttempt) async -> Bool {
         guard payment.orchestraOrder == nil else { return await recordActivity(payment) }
+        // Spark has no Orchestra order for it, as when the app stopped between the deposit and its write, and nothing
+        // else keeps its quote, so the log does, to trace its order.
+        Logger.warn("Found no Orchestra order for cross-chain send '\(payment.id)', quote '\(attempt.quoteId)'", context: "SparkManager")
         let generation = connectGeneration
         do {
             // A row Orchestra's order already settled never changes back to this older view.
