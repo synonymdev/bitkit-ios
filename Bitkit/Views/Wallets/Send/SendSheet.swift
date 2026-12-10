@@ -574,6 +574,10 @@ struct SendSheet: View {
         route == .confirm && paysFromSavings && !hasSynced && !isContactPayment
     }
 
+    static func holdsQuickPayForValidation(_ result: PaymentValidationResult, route: SendRoute) -> Bool {
+        route == .quickpay && result == .waiting
+    }
+
     static func holdsPushedQuickPay(isWaiting: Bool, missedValidation: Bool) -> Bool {
         isWaiting || missedValidation
     }
@@ -751,7 +755,11 @@ struct SendSheet: View {
                 flow.missedValidationOnRecipientStep = false
                 guard !isPreparingRequest, app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running,
                       !flow.hasValidatedAfterSync, !hasSubmittedPayment else { return }
-                validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
+                let result = validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
+                // A Savings fallback waiting for the first sync keeps the pushed QuickPay behind the overlay until then
+                if Self.holdsQuickPayForValidation(result, route: newPath.last ?? currentRoot) {
+                    flow.quickPayAwaitsValidation = true
+                }
             }
         }
         .onChange(of: app.sendStateGeneration) {

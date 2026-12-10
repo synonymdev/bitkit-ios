@@ -2455,6 +2455,13 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSynced: false, isContactPayment: true))
     }
 
+    func testAPushedQuickpayStaysHeldWhileItsValidationWaitsForSavings() {
+        // The node started during the decode with no channels and Spark short: Savings decides after its first sync
+        XCTAssertTrue(SendSheet.holdsQuickPayForValidation(.waiting, route: .quickpay))
+        XCTAssertFalse(SendSheet.holdsQuickPayForValidation(.ready, route: .quickpay))
+        XCTAssertFalse(SendSheet.holdsQuickPayForValidation(.waiting, route: .amount))
+    }
+
     func testAPushedQuickpayWaitsForAMissedValidation() {
         // The node started while the scan decoded: the validation run as QuickPay opens may switch to Savings
         XCTAssertTrue(SendSheet.holdsPushedQuickPay(isWaiting: false, missedValidation: true))
