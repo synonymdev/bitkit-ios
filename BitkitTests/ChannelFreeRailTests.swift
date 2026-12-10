@@ -2446,6 +2446,13 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendEnterManuallyView.continueOwnsVisit(isShowing: true, pathAtContinue: [.manual], path: []))
     }
 
+    func testAPushedQuickpayWaitsForAMissedValidation() {
+        // The node started while the scan decoded: the validation run as QuickPay opens may switch to Savings
+        XCTAssertTrue(SendSheet.holdsPushedQuickPay(isWaiting: false, missedValidation: true))
+        XCTAssertTrue(SendSheet.holdsPushedQuickPay(isWaiting: true, missedValidation: false))
+        XCTAssertFalse(SendSheet.holdsPushedQuickPay(isWaiting: false, missedValidation: false))
+    }
+
     func testAUsdtFormIgnoresAnAbandonedBitcoinTarget() {
         XCTAssertFalse(SendSheet.reviewsBitcoinTarget(.usdtAddress(recipient: "0xabc", amount: "")))
         XCTAssertFalse(SendSheet.reviewsBitcoinTarget(.usdt(recipient: "0xabc", amount: "")))

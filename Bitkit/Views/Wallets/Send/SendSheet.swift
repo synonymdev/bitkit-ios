@@ -559,6 +559,10 @@ struct SendSheet: View {
         return coordinator.isAttached(to: sessionID) || coordinator.hasOpen(paymentHash)
     }
 
+    static func holdsPushedQuickPay(isWaiting: Bool, missedValidation: Bool) -> Bool {
+        isWaiting || missedValidation
+    }
+
     /// Spark becoming ready can pay it without the node, so it releases the hold like the validation would.
     static func holdsQuickPay(route: SendRoute, awaitsValidation: Bool, hasValidated: Bool, sparkCanPay: Bool) -> Bool {
         route == .quickpay && awaitsValidation && !hasValidated && !sparkCanPay
@@ -1609,7 +1613,8 @@ struct SendSheet: View {
                 replaceQuickPay: replaceQuickPay(with:),
                 sessionID: quickPaySessionID,
                 isCurrentPresentation: { isCurrentPresentation },
-                isHeld: shouldShowSyncOverlay
+                // A node start or sync during the scan is validated as this route opens, and may pick Savings instead
+                isHeld: Self.holdsPushedQuickPay(isWaiting: shouldShowSyncOverlay, missedValidation: flow.missedValidationOnRecipientStep)
             )
             .id(flow.quickPaySession)
         case .pin:
