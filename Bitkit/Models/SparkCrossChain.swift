@@ -123,8 +123,9 @@ enum SparkCrossChain {
     /// before the key, a new send to the attempt's recipient for its quote (or amount) that Spark did not list before
     /// the attempt started.
     nonisolated static func matchingSend(_ attempt: SparkCrossChainAttempt, in payments: [BreezSdkSpark.Payment]) -> BreezSdkSpark.Payment? {
-        if let id = attempt.paymentId, let own = payments.first(where: { $0.id == id }) {
-            return own
+        // With the key, only its own payment is this send, so a missing one is never taken for another order.
+        if let id = attempt.paymentId {
+            return payments.first { $0.id == id }
         }
         let earlier = Set(attempt.earlierPaymentIds)
         return payments.first { payment in
@@ -391,20 +392,19 @@ struct SparkCrossChainSendGuard {
     }
 }
 
-/// The recipient of an outcome-unknown send that a settle found listed, after the user was told it is pending: the
-/// next payment to that recipient is refused once, so it isn't paid twice by a retry, then the hold ends.
-struct SparkCrossChainSettledHold {
-    private(set) var recipient: String?
+/// The recipients of outcome-unknown sends that a settle found listed, after the user was told each is pending: the
+/// next payment to each is refused once, so it isn't paid twice by a retry, then its hold ends. Stored, so a relaunch
+/// keeps it.
+struct SparkCrossChainSettledHold: Codable, Equatable {
+    private(set) var recipients: Set<String> = []
 
     mutating func hold(recipient: String) {
-        self.recipient = recipient
+        recipients.insert(recipient.lowercased())
     }
 
-    /// Whether a payment to `recipient` is refused now; true once for the held recipient, never for another.
+    /// Whether a payment to `recipient` is refused now; true once for each held recipient, never for another.
     mutating func consume(recipient: String) -> Bool {
-        guard let held = self.recipient, held.caseInsensitiveCompare(recipient) == .orderedSame else { return false }
-        self.recipient = nil
-        return true
+        recipients.remove(recipient.lowercased()) != nil
     }
 }
 

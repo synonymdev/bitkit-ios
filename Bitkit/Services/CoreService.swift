@@ -992,6 +992,13 @@ class ActivityService {
         return update == .failed && existing != .failed && isStaleRailFailure
     }
 
+    /// Whether a USDT send from Spending keeps its settled status against a pending update, so an older view read
+    /// before the settle never lands over it. A Lightning payment may retry after a failure, so this holds only for
+    /// USDT sends, whose invoice is the recipient's payment URI.
+    static func keepsUsdtSendStatus(existing: BitkitCore.PaymentState, update: BitkitCore.PaymentState, invoice: String) -> Bool {
+        existing != .pending && update == .pending && invoice.lowercased().hasPrefix("ethereum:")
+    }
+
     private func processLightningPayment(_ payment: PaymentDetails, rail: LightningPaymentRail = .ldk) async throws {
         guard case let .bolt11(_, preimage, _, description, bolt11) = payment.kind else { return }
 
@@ -1071,6 +1078,12 @@ class ActivityService {
                 try upsertActivity(activity: .lightning(ln))
                 self.updateBoostTxIdsCache(for: .lightning(ln))
                 self.activitiesChangedSubject.send()
+                return
+            }
+            // Checked on this serial write, as the reads before it can interleave with another write.
+            if case let .lightning(latest) = latestActivity,
+               Self.keepsUsdtSendStatus(existing: latest.status, update: ln.status, invoice: ln.invoice)
+            {
                 return
             }
             var updated = ln

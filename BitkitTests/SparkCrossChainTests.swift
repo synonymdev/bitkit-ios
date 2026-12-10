@@ -437,6 +437,36 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertFalse(hold.consume(recipient: Self.recipient))
     }
 
+    func testHoldsEachRecipientOnceAcrossARelaunch() throws {
+        let other = "0x2222222222222222222222222222222222222222"
+        var hold = SparkCrossChainSettledHold()
+        hold.hold(recipient: Self.recipient)
+        hold.hold(recipient: other)
+
+        // A relaunch reads the hold back from storage, so both recipients are still held.
+        var restored = try JSONDecoder().decode(SparkCrossChainSettledHold.self, from: JSONEncoder().encode(hold))
+        XCTAssertTrue(restored.consume(recipient: Self.recipient.uppercased()))
+        XCTAssertTrue(restored.consume(recipient: other))
+        XCTAssertFalse(restored.consume(recipient: Self.recipient))
+    }
+
+    func testASettledUsdtRowNeverGoesBackToPending() {
+        let uri = SparkCrossChain.paymentURI(recipient: Self.recipient, destination: .arbitrum)
+        XCTAssertTrue(ActivityService.keepsUsdtSendStatus(existing: .failed, update: .pending, invoice: uri))
+        XCTAssertTrue(ActivityService.keepsUsdtSendStatus(existing: .succeeded, update: .pending, invoice: uri))
+        XCTAssertFalse(ActivityService.keepsUsdtSendStatus(existing: .pending, update: .failed, invoice: uri))
+        // A Lightning payment may retry after a failure.
+        XCTAssertFalse(ActivityService.keepsUsdtSendStatus(existing: .failed, update: .pending, invoice: "lnbc1"))
+    }
+
+    func testAKeyedJournalFindsOnlyItsOwnPayment() {
+        var attempt = SparkCrossChainAttempt(quoteId: "quote-1", recipient: Self.recipient, amountSats: 10000, startedAt: 100, earlierPaymentIds: [])
+        attempt.paymentId = "8f0c1d2e-0000-4000-8000-000000000001"
+
+        // Another order to the same recipient for the same quote and amount is not this send.
+        XCTAssertNil(SparkCrossChain.matchingSend(attempt, in: [Self.payment(status: .completed)]))
+    }
+
     func testSavesAnUntaggedDepositFromItsJournal() {
         var attempt = SparkCrossChainAttempt(quoteId: "quote-1", recipient: Self.recipient, amountSats: 10000, startedAt: 100, earlierPaymentIds: [])
         attempt.paymentId = "8f0c1d2e-0000-4000-8000-000000000001"

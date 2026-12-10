@@ -139,8 +139,6 @@ final class SparkManager: ChannelFreeLightningRail {
     /// The connected wallet's Spark identity public key (hex), read once for cross-chain records.
     @ObservationIgnored private var identityPubkey: String?
     @ObservationIgnored private var crossChainSends = SparkCrossChainSendGuard()
-    /// The recipient of an outcome-unknown send a settle found listed, so the next payment to it is held once.
-    @ObservationIgnored private var settledUnseenRecipient = SparkCrossChainSettledHold()
 
     private init() {
         // A deposit the transfer flow sent before a relaunch shows at once, so the transfer banner opens its claim.
@@ -646,7 +644,7 @@ final class SparkManager: ChannelFreeLightningRail {
         Self.contactWithdrawalTxIds = []
         Self.pendingCrossChainSend = nil
         crossChainSends = SparkCrossChainSendGuard()
-        settledUnseenRecipient = SparkCrossChainSettledHold()
+        Self.settledUnseenHold = nil
         onStateChanged?()
         try Self.removeIfPresent(Env.sparkStorage(walletIndex: walletIndex))
         try Self.removeIfPresent(Env.sparkExitRestore(walletIndex: walletIndex))
@@ -1761,7 +1759,7 @@ final class SparkManager: ChannelFreeLightningRail {
         }
         guard Self.pendingCrossChainSend == nil else { throw SparkCrossChainError.alreadySending }
         // An earlier send to this recipient whose outcome the user never saw went out: this one is refused once.
-        guard !settledUnseenRecipient.consume(recipient: quote.recipient) else { throw SparkCrossChainError.outcomeUnknown }
+        guard !Self.consumeSettledUnseenHold(recipient: quote.recipient) else { throw SparkCrossChainError.outcomeUnknown }
         guard quote.isFresh() else { throw SparkCrossChainError.quoteExpired }
         guard crossChainSends.claim(quoteId: quote.quoteId) else { throw SparkCrossChainError.alreadySending }
         var mayHaveSent = false
@@ -1891,7 +1889,7 @@ final class SparkManager: ChannelFreeLightningRail {
         )
         // A wipe meanwhile leaves the next wallet's hold alone, and this payment waits.
         guard isCurrent() else { return true }
-        return isOpen || settledUnseenRecipient.consume(recipient: recipient)
+        return isOpen || Self.consumeSettledUnseenHold(recipient: recipient)
     }
 
     /// Settles the open journaled send, after one sync when it is past its grace end with no sync after it yet, as
@@ -1951,7 +1949,9 @@ final class SparkManager: ChannelFreeLightningRail {
             else { return }
             // Its outcome was unknown when it was sent, so the next payment to its recipient is held once, unless it failed.
             if attempt.isOutcomeSeen != true, SparkCrossChain.mayHaveDelivered(payment) {
-                settledUnseenRecipient.hold(recipient: attempt.recipient)
+                var hold = Self.settledUnseenHold ?? SparkCrossChainSettledHold()
+                hold.hold(recipient: attempt.recipient)
+                Self.settledUnseenHold = hold
             }
             Self.pendingCrossChainSend = nil
         case .closeUnsent:
@@ -1983,6 +1983,30 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     private nonisolated static let pendingCrossChainSendKey = "sparkPendingCrossChainSend"
+
+    private nonisolated static let settledUnseenHoldKey = "sparkSettledUnseenCrossChainRecipients"
+
+    /// The recipients of outcome-unknown sends a settle found listed, each held once (see `SparkCrossChainSettledHold`).
+    nonisolated static var settledUnseenHold: SparkCrossChainSettledHold? {
+        get {
+            UserDefaults.standard.data(forKey: settledUnseenHoldKey)
+                .flatMap { try? JSONDecoder().decode(SparkCrossChainSettledHold.self, from: $0) }
+        }
+        set {
+            if let newValue, !newValue.recipients.isEmpty, let data = try? JSONEncoder().encode(newValue) {
+                UserDefaults.standard.set(data, forKey: settledUnseenHoldKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: settledUnseenHoldKey)
+            }
+        }
+    }
+
+    /// Whether a payment to `recipient` is refused once for an earlier outcome-unknown send to it, ending that hold.
+    private nonisolated static func consumeSettledUnseenHold(recipient: String) -> Bool {
+        guard var hold = settledUnseenHold, hold.consume(recipient: recipient) else { return false }
+        settledUnseenHold = hold
+        return true
+    }
 
     nonisolated static var pendingCrossChainSend: SparkCrossChainAttempt? {
         get {
