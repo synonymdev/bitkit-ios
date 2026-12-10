@@ -77,6 +77,10 @@ enum ClipboardPromptValidator {
             return true
         }
 
+        // Checked on the text the decoder reads, after every wrapper it strips.
+        if resolvesAddresslessLnurl(ScannedPaymentRequest.decoderInput(uri)) {
+            return true
+        }
         let normalized = uri.removingLightningSchemes()
         // Only recognize these shapes here: fetching remote metadata must wait for the user's OK tap.
         if requiresNetworkResolution(normalized) {
@@ -98,11 +102,27 @@ enum ClipboardPromptValidator {
             }
         }
         payload = payload.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Core validates BIP21 locally, including any optional Lightning metadata.
+        // Core validates a BIP21 URI with an address locally, including any optional Lightning metadata.
         if payload.lowercased().hasPrefix("bitcoin:") {
             return false
         }
         return payload.lowercased().range(of: lnurlPattern, options: .regularExpression) != nil
             || payload.range(of: lightningAddressPattern, options: .regularExpression) != nil
+    }
+
+    /// Whether bitkit-core resolves `uri`, a `bitcoin:` URI, over the network: one without an address and without a
+    /// segwit fallback (`bc`, `tb`, `bcrt`), whose `lightning` value is an LNURL. A request the scanner refuses is left
+    /// to the decoder, which refuses it without a network call.
+    private static func resolvesAddresslessLnurl(_ uri: String) -> Bool {
+        guard ScannedPaymentRequest.hasLiteralPrefix(uri.lowercased(), "bitcoin:?"), !ScannedPaymentRequest.isRefused(uri) else {
+            return false
+        }
+        let instructions = ScannedPaymentRequest.queryFields(uri).compactMap { field -> (key: String, value: String)? in
+            let parts = field.split(separator: "=", maxSplits: 1)
+            guard parts.count == 2 else { return nil }
+            return (parts[0].lowercased(), String(parts[1]))
+        }
+        guard !instructions.contains(where: { ["bc", "tb", "bcrt"].contains($0.key) }) else { return false }
+        return instructions.first { $0.key == "lightning" }?.value.lowercased().hasPrefix("lnurl") == true
     }
 }

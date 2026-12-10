@@ -136,10 +136,15 @@ enum ScannedPaymentRequest {
         return addressless(request) && addressless(normalized(request))
     }
 
+    /// Whether `uri`, as the decoder receives it, is a `bitcoin:` URI without an address.
+    nonisolated static func isAddressless(_ uri: String) -> Bool {
+        hasLiteralPrefix(decoderInput(uri).lowercased(), bitcoinWithoutAddress)
+    }
+
     /// `uri` as the decoder receives it. The app and the decoder strip the Lightning wrappers from the front. While
     /// the text starts with `bitkit://`, the decoder deletes every `bitkit://` in it, which can turn a key into `req-`,
     /// and decodes again. Its deletion is case-sensitive, so it runs on the text as read.
-    private nonisolated static func decoderInput(_ uri: String) -> String {
+    nonisolated static func decoderInput(_ uri: String) -> String {
         var text = uri.trimmingCharacters(in: .whitespacesAndNewlines)
         while true {
             let lowercaseText = text.lowercased()
