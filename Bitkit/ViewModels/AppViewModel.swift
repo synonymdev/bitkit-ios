@@ -457,6 +457,12 @@ class AppViewModel: ObservableObject {
         if isBolt11Invoice(url) {
             return false
         }
+        // A retired gift link fails to decode, so its error toast shows without waiting for the node.
+        if url.scheme?.lowercased() == "bitkit",
+           url.host?.lowercased().hasPrefix("gift-") == true
+        {
+            return false
+        }
         return !PubkyAuthRequest.isProtocolURL(url.absoluteString.removingLightningSchemes())
     }
 
