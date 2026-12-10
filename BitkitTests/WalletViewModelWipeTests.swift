@@ -10,6 +10,11 @@ private func blockCurrentThread(seconds: TimeInterval) {
     Thread.sleep(forTimeInterval: seconds)
 }
 
+/// Blocks the calling thread the same way until the test releases it, for at most ten seconds.
+private func blockCurrentThread(until released: DispatchSemaphore) {
+    _ = released.wait(timeout: .now() + 10)
+}
+
 private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
     private let lock = NSLock()
     private var _events: [String] = []
@@ -881,6 +886,8 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertEqual(node.events, ["setup", "start"])
         XCTAssertEqual(wallet.nodeLifecycleState, .running)
         XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+        // The flag is shared by the process: the cancelled work returns before the next test starts.
+        await waitUntilRoutingDataCleanupWorkReturned()
     }
 
     func testRoutingDataCleanupWaitsForAStartWithNoNodeStillBuilt() async throws {
@@ -995,10 +1002,11 @@ final class WalletViewModelWipeTests: XCTestCase {
         var blockedCalls = 0
         var nextCalls = 0
         let vssCallReturned = expectation(description: "The blocked VSS call returned")
+        let released = DispatchSemaphore(value: 0)
         let wallet = makeWalletDueForRoutingDataCleanup(FakeNodeLifecycle(), deletes: .init(
             vssNetworkGraph: {
                 blockedCalls += 1
-                await Task.detached { blockCurrentThread(seconds: 1) }.value
+                await Task.detached { blockCurrentThread(until: released) }.value
                 vssCallReturned.fulfill()
             },
             localNetworkGraph: {},
@@ -1019,6 +1027,7 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertEqual(nextCalls, 0)
         XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
 
+        released.signal()
         await fulfillment(of: [vssCallReturned], timeout: 30)
         await waitUntilRoutingDataCleanupWorkReturned()
         try await nextWallet.start()
@@ -1032,11 +1041,12 @@ final class WalletViewModelWipeTests: XCTestCase {
         let node = FakeNodeLifecycle()
         var vssCalls = 0
         let vssCallReturned = expectation(description: "The blocked VSS call returned")
+        let released = DispatchSemaphore(value: 0)
         let wallet = makeWalletDueForRoutingDataCleanup(node, deletes: .init(
             vssNetworkGraph: {
                 vssCalls += 1
                 guard vssCalls == 1 else { return }
-                await Task.detached { blockCurrentThread(seconds: 1) }.value
+                await Task.detached { blockCurrentThread(until: released) }.value
                 vssCallReturned.fulfill()
             },
             localNetworkGraph: {},
@@ -1052,6 +1062,7 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertEqual(vssCalls, 1)
         XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
 
+        released.signal()
         await fulfillment(of: [vssCallReturned], timeout: 30)
         await waitUntilRoutingDataCleanupWorkReturned()
         try await wallet.start()
