@@ -4,6 +4,7 @@ import Foundation
 class ElectrumConfigService {
     private let defaults: UserDefaults
     private let serverKey = "electrumServer"
+    static let reachedServerKey = "electrumLastReachedServer"
 
     /// Mainnet servers Bitkit used to ship as its default. Both fail TLS now (expired and self-signed certificates),
     /// so the node never starts on them. A wallet carries one only because an older build or a SETTINGS backup
@@ -84,6 +85,22 @@ class ElectrumConfigService {
         let port = String(components[1])
 
         return ElectrumServer(host: host, portString: port, protocolType: protocolType)
+    }
+
+    /// Whether the node's last start reached the current server. App Status shows this while the node is being built,
+    /// before it has tried to connect.
+    var hasReachedCurrentServer: Bool {
+        defaults.string(forKey: Self.reachedServerKey) == getCurrentServer().fullUrl
+    }
+
+    /// Records the server a node start connected to.
+    func markServerReached(_ serverUrl: String) {
+        defaults.set(serverUrl, forKey: Self.reachedServerKey)
+    }
+
+    /// Forgets the reached server, after a start that failed once the node was built and on a wallet wipe.
+    func clearReachedServer() {
+        defaults.removeObject(forKey: Self.reachedServerKey)
     }
 
     /// Saves Electrum server configuration
