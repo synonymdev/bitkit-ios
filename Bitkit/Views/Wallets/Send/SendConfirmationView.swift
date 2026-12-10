@@ -616,7 +616,7 @@ struct SendConfirmationView: View {
                     skipNextSourceReroute = false
                 } else if Self.sourceSwitchNeedsReroute(route: app.paykitRoute, walletType: app.selectedWalletToPayFrom) {
                     Task { await routeContactPaymentOnConfirm(sourceChanged: true) }
-                } else {
+                } else if Self.keepsSettlementOnSourceSwitch(to: app.selectedWalletToPayFrom, refusedSource: refusedRouteSource) {
                     onContactSourceKeptRoute(app.selectedWalletToPayFrom)
                 }
             }
@@ -1891,6 +1891,11 @@ struct SendConfirmationView: View {
     /// An incoming request routed to a source that may pay it is settled, and the sheet may then hold its Savings route
     /// for the first sync. A refusal stays on Confirm, whose state keeps the swipe off, and a contact payment without a
     /// request had its source chosen on Amount.
+    /// A source the router refused stays unsettled, so its Confirm shows the refusal rather than waiting for a sync.
+    static func keepsSettlementOnSourceSwitch(to walletType: WalletType, refusedSource: WalletType?) -> Bool {
+        walletType != refusedSource
+    }
+
     static func settlesContactRoute(hasRequest: Bool, outcome: PaykitRouteOutcome) -> Bool {
         hasRequest && outcome != .refused && outcome != .stale
     }

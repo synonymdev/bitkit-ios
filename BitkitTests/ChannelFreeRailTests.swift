@@ -2495,6 +2495,13 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(SendSheet.settlementKeptOnSourceSwitch(stale, generation: generation, source: .onchain), stale)
     }
 
+    func testARefusedSourceNeverTakesACarriedSettlement() {
+        // Savings refused, Spending routed, then Savings again without a reroute: Savings stays unsettled
+        XCTAssertFalse(SendConfirmationView.keepsSettlementOnSourceSwitch(to: .onchain, refusedSource: .onchain))
+        XCTAssertTrue(SendConfirmationView.keepsSettlementOnSourceSwitch(to: .onchain, refusedSource: .lightning))
+        XCTAssertTrue(SendConfirmationView.keepsSettlementOnSourceSwitch(to: .onchain, refusedSource: nil))
+    }
+
     func testASpendingSettlementDoesNotHoldASavingsSelection() {
         let generation = UUID()
         let spending = SettledContactRoute(generation: generation, source: .lightning)
