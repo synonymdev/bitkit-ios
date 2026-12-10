@@ -2471,12 +2471,23 @@ extension ChannelFreeRailTests {
 
     func testAContactPaymentWaitsForSavingsOnceConfirmHasRoutedIt() {
         let generation = UUID()
+        let settled = SettledContactRoute(generation: generation, source: .onchain)
         // Confirm still picks the source, and may move it to Spark
-        XCTAssertTrue(SendSheet.contactRoutePending(hasContactPayment: true, settledGeneration: nil, generation: generation))
-        XCTAssertTrue(SendSheet.contactRoutePending(hasContactPayment: true, settledGeneration: UUID(), generation: generation))
+        XCTAssertTrue(SendSheet.contactRoutePending(hasContactPayment: true, settled: nil, generation: generation, source: .onchain))
+        XCTAssertTrue(SendSheet.contactRoutePending(
+            hasContactPayment: true, settled: SettledContactRoute(generation: UUID(), source: .onchain), generation: generation, source: .onchain
+        ))
         // Routed and left on Savings: the overlay and its timeout apply
-        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: true, settledGeneration: generation, generation: generation))
-        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: false, settledGeneration: nil, generation: generation))
+        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: true, settled: settled, generation: generation, source: .onchain))
+        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: false, settled: nil, generation: generation, source: .onchain))
+    }
+
+    func testASpendingSettlementDoesNotHoldASavingsSelection() {
+        let generation = UUID()
+        let spending = SettledContactRoute(generation: generation, source: .lightning)
+        // Savings picked after Spark routed stays on Confirm until its own route settles, so a refusal keeps From usable
+        XCTAssertTrue(SendSheet.contactRoutePending(hasContactPayment: true, settled: spending, generation: generation, source: .onchain))
+        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: true, settled: spending, generation: generation, source: .lightning))
     }
 
     func testOnlyAnIncomingRequestRoutedToAPayingSourceSettles() {
