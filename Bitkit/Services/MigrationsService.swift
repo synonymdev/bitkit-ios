@@ -709,6 +709,8 @@ extension MigrationsService {
             return
         }
         try Keychain.saveString(key: .bip39Passphrase(index: walletIndex), str: passphrase)
+        // A read since the mnemonic was saved cached the id of the mnemonic without this passphrase.
+        VssStoreIdProvider.shared.clearCache()
     }
 
     private func migratePin() throws {

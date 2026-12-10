@@ -184,4 +184,67 @@ final class VssStoreIdProviderTests: XCTestCase {
         XCTAssertEqual(wipedWalletId, "\(Env.vssStoreIdPrefix)_936d91b212c1dc5c56c6202ad4e884823c8f")
         XCTAssertNotEqual(restoredWalletId, wipedWalletId)
     }
+
+    @MainActor
+    func testTheKeychainStepOfTheWipeResetsTheVssClient() async throws {
+        let kept: [KeychainEntryType] = [.securityPin, .pinFailedAttempts, .wipePending]
+        addTeardownBlock {
+            for key in kept {
+                try? Keychain.delete(key: key)
+            }
+        }
+        // The app's own client, which its wipe resets; this file is also compiled into the test bundle.
+        let before = await Bitkit.VssBackupClient.shared.setupGeneration
+
+        try await AppReset.wipeKeychainAndResetVssClient()
+
+        let after = await Bitkit.VssBackupClient.shared.setupGeneration
+        XCTAssertEqual(after, before + 1, "A client set up for the wiped wallet since the earlier reset must not serve the next wallet")
+    }
+
+    func testRestoringAWalletForgetsAnIdCachedBeforeItsSecretsWereSaved() async throws {
+        let provider = Bitkit.VssStoreIdProvider.shared
+        addTeardownBlock {
+            for key in [KeychainEntryType.bip39Mnemonic(index: 0), .bip39Passphrase(index: 0)] {
+                try? Keychain.delete(key: key)
+            }
+            provider.clearCache()
+        }
+        // `restoreWallet` and `createNewWallet` write the address types to the host app's preferences.
+        snapshotAppDefaultsDomain()
+        try? Keychain.delete(key: .bip39Passphrase(index: 0))
+        try Keychain.upsert(key: .bip39Mnemonic(index: 0), data: Data(Self.testMnemonic.utf8))
+        provider.clearCache()
+        let staleId = try await provider.getVssStoreId(walletIndex: 0)
+        try Keychain.delete(key: .bip39Mnemonic(index: 0))
+
+        try StartupHandler.restoreWallet(
+            mnemonic: "legal winner thank year wave sausage worth useful legal winner thank yellow",
+            bip39Passphrase: "passphrase"
+        )
+        let restoredId = try await provider.getVssStoreId(walletIndex: 0)
+
+        XCTAssertNotEqual(restoredId, staleId)
+    }
+
+    func testCreatingAWalletForgetsAnIdCachedBeforeItsSecretsWereSaved() async throws {
+        let provider = Bitkit.VssStoreIdProvider.shared
+        addTeardownBlock {
+            for key in [KeychainEntryType.bip39Mnemonic(index: 0), .bip39Passphrase(index: 0)] {
+                try? Keychain.delete(key: key)
+            }
+            provider.clearCache()
+        }
+        snapshotAppDefaultsDomain()
+        try? Keychain.delete(key: .bip39Passphrase(index: 0))
+        try Keychain.upsert(key: .bip39Mnemonic(index: 0), data: Data(Self.testMnemonic.utf8))
+        provider.clearCache()
+        let staleId = try await provider.getVssStoreId(walletIndex: 0)
+        try Keychain.delete(key: .bip39Mnemonic(index: 0))
+
+        _ = try StartupHandler.createNewWallet(bip39Passphrase: nil)
+        let createdId = try await provider.getVssStoreId(walletIndex: 0)
+
+        XCTAssertNotEqual(createdId, staleId)
+    }
 }

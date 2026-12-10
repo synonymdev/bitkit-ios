@@ -2,8 +2,15 @@ import CryptoKit
 import Foundation
 import VssRustClientFfi
 
+/// A setup was still running when the client was reset, so the client it set up belongs to the wallet before the reset.
+struct VssSetupSupersededError: LocalizedError {
+    var errorDescription: String? {
+        "VSS client was reset during its setup"
+    }
+}
+
 /// Actor to coordinate VSS client setup (ensures only one setup runs at a time)
-private actor VssSetupCoordinator {
+actor VssSetupCoordinator {
     private enum SetupState {
         case idle
         case inProgress(Task<Void, Error>)
@@ -11,6 +18,8 @@ private actor VssSetupCoordinator {
     }
 
     private var state: SetupState = .idle
+    /// Raised by every reset. A setup counts only if this is unchanged since it began.
+    private(set) var generation = 0
 
     func awaitSetup(setupAction: @escaping () async throws -> Void) async throws {
         switch state {
@@ -20,7 +29,9 @@ private actor VssSetupCoordinator {
 
         case let .inProgress(existingTask):
             Logger.debug("VssSetupCoordinator: setup in progress, waiting for existing task", context: "VssBackupClient")
+            let startGeneration = generation
             try await existingTask.value
+            guard generation == startGeneration else { throw VssSetupSupersededError() }
             Logger.debug("VssSetupCoordinator: existing task completed", context: "VssBackupClient")
             return
 
@@ -30,17 +41,26 @@ private actor VssSetupCoordinator {
                 try await setupAction()
             }
             state = .inProgress(task)
+            let startGeneration = generation
 
             do {
                 try await task.value
-                state = .completed
-                Logger.debug("VssSetupCoordinator: setup completed successfully", context: "VssBackupClient")
             } catch {
-                // Reset on any error to allow retry attempts
-                state = .idle
+                // Reset on any error to allow retry attempts, unless a reset already did and a newer setup is running
+                if generation == startGeneration {
+                    state = .idle
+                }
                 Logger.debug("VssSetupCoordinator: setup failed, resetting to idle", context: "VssBackupClient")
                 throw error
             }
+            // Reset while it ran: what it set up is the previous wallet's client, so it is not marked as set up and
+            // the caller's request is not sent through it.
+            guard generation == startGeneration else {
+                Logger.debug("VssSetupCoordinator: setup finished after a reset, not marking completed", context: "VssBackupClient")
+                throw VssSetupSupersededError()
+            }
+            state = .completed
+            Logger.debug("VssSetupCoordinator: setup completed successfully", context: "VssBackupClient")
         }
     }
 
@@ -49,6 +69,7 @@ private actor VssSetupCoordinator {
         if case let .inProgress(task) = state {
             task.cancel()
         }
+        generation += 1
         state = .idle
     }
 }
@@ -75,6 +96,11 @@ class VssBackupClient {
     private var seenDigests: [String: Set<Data>] = [:]
 
     private init() {}
+
+    /// How many times the app client was reset.
+    var setupGeneration: Int {
+        get async { await setupCoordinator.generation }
+    }
 
     func reset() async {
         await setupCoordinator.reset()

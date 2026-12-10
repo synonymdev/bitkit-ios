@@ -23,6 +23,9 @@ class StartupHandler {
         UserDefaults.standard.set("nativeSegwit", forKey: "selectedAddressType")
         UserDefaults.standard.set("nativeSegwit", forKey: "addressTypesToMonitor")
 
+        // A read between the two saves above cached the id of the mnemonic without its passphrase.
+        VssStoreIdProvider.shared.clearCache()
+
         return mnemonic
     }
 
@@ -43,5 +46,8 @@ class StartupHandler {
         if let bip39Passphrase, !bip39Passphrase.isEmpty {
             try Keychain.saveString(key: .bip39Passphrase(index: walletIndex), str: bip39Passphrase)
         }
+
+        // A read between the two saves above cached the id of the mnemonic without its passphrase.
+        VssStoreIdProvider.shared.clearCache()
     }
 }
