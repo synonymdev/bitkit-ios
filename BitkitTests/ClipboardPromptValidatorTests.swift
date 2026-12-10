@@ -255,6 +255,7 @@ final class ClipboardPromptValidatorTests: XCTestCase {
             "lightning:lightning: bitcoin:\(address)?lightning=\(lnurl)&req-pop=callback",
             // The decoder strips fewer schemes than this request nests, so OK could not open it.
             "lightning:lightning:lightning:bitcoin:?lightning=\(lnurl)",
+            "lightning:lightning:lightning:\(lnurl)",
         ] {
             let supported = await ClipboardPromptValidator.isSupportedURI(uri, ownPublicKey: nil, contacts: [])
             XCTAssertFalse(supported, uri)

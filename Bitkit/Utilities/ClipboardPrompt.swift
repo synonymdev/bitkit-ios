@@ -89,14 +89,16 @@ enum ClipboardPromptValidator {
     }
 
     private static func requiresNetworkResolution(_ payload: String) -> Bool {
-        // Core validates a BIP21 URI with an address locally, including any optional Lightning metadata.
-        if payload.lowercased().hasPrefix("bitcoin:") {
+        // Core validates a BIP21 URI with an address locally, including any optional Lightning metadata, and decodes
+        // text it reads as an invoice locally.
+        let lowercased = payload.lowercased()
+        if ["bitcoin:", "lightning:", "lntb", "lnbc"].contains(where: { lowercased.hasPrefix($0) }) {
             return false
         }
-        // Core's LNURL and Lightning address checks read the text trimmed.
-        let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.lowercased().range(of: lnurlPattern, options: .regularExpression) != nil
-            || trimmed.range(of: lightningAddressPattern, options: .regularExpression) != nil
+        // Core's LNURL check reads the text trimmed, its Lightning address check as it is.
+        let trimmed = lowercased.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.range(of: lnurlPattern, options: .regularExpression) != nil
+            || payload.range(of: lightningAddressPattern, options: .regularExpression) != nil
     }
 
     /// Whether bitkit-core resolves `uri`, a `bitcoin:` URI, over the network: one without an address and without a

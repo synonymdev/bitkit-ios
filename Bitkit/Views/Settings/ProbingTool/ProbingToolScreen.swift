@@ -168,7 +168,9 @@ struct ProbingToolScreen: View {
         // A `bitcoin:` URI without an address is probed as its invoice, unwrapped only when its amount agrees.
         let trimmed = ScannedPaymentRequest.normalized(input.removingLightningSchemes(), addresslessBolt11Only: true)
             .removingLightningSchemes()
-        guard !trimmed.isEmpty, !ScannedPaymentRequest.isAddressless(trimmed) else { return nil }
+        guard !trimmed.isEmpty, !ScannedPaymentRequest.isAddressless(trimmed), !ScannedPaymentRequest.reachesLnurlFallback(trimmed) else {
+            return nil
+        }
         do {
             let data = try await decode(invoice: trimmed)
             switch data {
