@@ -82,6 +82,27 @@ enum HwKnownDeviceMatching {
         return candidates.first(where: keptWalletIds.contains) ?? candidates.first
     }
 
+    /// The all-accounts id of a Jade with `xpubs` when data is still kept under it (`keptWalletIds`) and the
+    /// wallet now has another `walletId`. A Jade first added by QR code gets its native segwit id, so a name or
+    /// tags an older version kept under the all-accounts id can be moved over only once a wired connect reads
+    /// every account. A Jade paired on firmware without taproot kept its data under the id of its other accounts,
+    /// so that id is tried too.
+    static func legacyJadeWalletId(
+        xpubs: [String: String],
+        walletId: String?,
+        keptWalletIds: Set<String>,
+        derive: ([String: String], HwWalletVendor) -> String? = { try? HwWalletId.derive(xpubs: $0, vendor: $1) }
+    ) -> String? {
+        var withoutTaproot = xpubs
+        withoutTaproot[AddressScriptType.taproot.stringValue] = nil
+        for accounts in [xpubs, withoutTaproot] where !accounts.isEmpty {
+            if let id = derive(accounts, .blockstream), !id.isEmpty, id != walletId, keptWalletIds.contains(id) {
+                return id
+            }
+        }
+        return nil
+    }
+
     /// The id a Jade of `xpubs` is added under today, from its native segwit account alone; nil for
     /// other vendors or without that account. Kept data is stored under it so either way of adding
     /// finds it.

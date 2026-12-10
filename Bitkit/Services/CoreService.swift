@@ -1917,6 +1917,61 @@ class ActivityService {
         }
     }
 
+    /// Moves every pre-activity metadata row of `fromWalletId` onto `toWalletId` in one core-queue step. A payment the
+    /// target wallet already holds gets the tags on its activity, as Core does when a payment arrives; a row the target
+    /// holds for the same payment, or for the same receive address, which Core keeps one row for, gets them added.
+    func movePreActivityMetadata(fromWalletId: String, toWalletId: String) async throws {
+        try await ServiceQueue.background(.core) {
+            let all = try BitkitCore.getAllPreActivityMetadata()
+            let moving = all.filter { $0.walletId == fromWalletId }
+            guard fromWalletId != toWalletId, !moving.isEmpty else { return }
+            let target = all.filter { $0.walletId == toWalletId }
+            let byPaymentId = Dictionary(target.map { ($0.paymentId, $0) }) { first, _ in first }
+            let byAddress = Dictionary(target.compactMap { row -> (String, BitkitCore.PreActivityMetadata)? in
+                guard row.isReceive, let address = row.address, !address.isEmpty else { return nil }
+                return (address, row)
+            }) { first, _ in first }
+            var rows: [String: BitkitCore.PreActivityMetadata] = [:]
+            var tagged = false
+            for row in moving {
+                var activityId = try [row.paymentId, row.paymentHash].compactMap { $0 }
+                    .first { try getActivityById(walletId: toWalletId, activityId: $0) != nil }
+                if activityId == nil, let txId = row.txId {
+                    activityId = try BitkitCore.getActivityByTxId(walletId: toWalletId, txId: txId)?.id
+                }
+                if let activityId {
+                    let own = try getTags(walletId: toWalletId, activityId: activityId)
+                    let added = row.tags.filter { !$0.isEmpty && !own.contains($0) }
+                    if !added.isEmpty {
+                        try addTags(walletId: toWalletId, activityId: activityId, tags: added)
+                        tagged = true
+                    }
+                    continue
+                }
+                let addressRow = row.isReceive ? row.address.flatMap { byAddress[$0] } : nil
+                var base: BitkitCore.PreActivityMetadata
+                if let own = byPaymentId[row.paymentId] ?? addressRow {
+                    base = rows[own.paymentId] ?? own
+                } else {
+                    base = rows[row.paymentId] ?? row
+                    base.walletId = toWalletId
+                }
+                base.tags += row.tags.filter { !base.tags.contains($0) }
+                rows[base.paymentId] = base
+            }
+            if !rows.isEmpty {
+                try BitkitCore.upsertPreActivityMetadata(preActivityMetadata: Array(rows.values))
+            }
+            for row in moving {
+                try BitkitCore.deletePreActivityMetadata(walletId: fromWalletId, paymentId: row.paymentId)
+            }
+            if tagged {
+                self.activitiesChangedSubject.send()
+            }
+            self.metadataChangedSubject.send()
+        }
+    }
+
     func getAllPreActivityMetadata() async throws -> [BitkitCore.PreActivityMetadata] {
         try await ServiceQueue.background(.core) {
             try BitkitCore.getAllPreActivityMetadata()

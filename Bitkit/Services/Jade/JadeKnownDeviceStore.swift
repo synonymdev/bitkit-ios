@@ -12,12 +12,16 @@ protocol JadeKnownDeviceStoring {
     func setPendingName(walletId: String, name: String?)
     /// Ids still carrying a wallet's name or tags with no entry left: a removed or restored wallet.
     func keptWalletIds() -> Set<String>
+    /// Moves the tags kept under `fromWalletId` onto `toWalletId`.
+    func moveKeptTags(fromWalletId: String, toWalletId: String) async
 }
 
 extension JadeKnownDeviceStoring {
     func keptWalletIds() -> Set<String> {
         Set(loadPendingNames().keys)
     }
+
+    func moveKeptTags(fromWalletId _: String, toWalletId _: String) async {}
 }
 
 /// The Jade slice of `HwKnownDeviceStorage`.
@@ -41,5 +45,13 @@ struct JadeKnownDeviceStore: JadeKnownDeviceStoring {
     func keptWalletIds() -> Set<String> {
         let tagged = ((try? BitkitCore.getAllPreActivityMetadata()) ?? []).map(\.walletId).filter { !$0.isEmpty }
         return Set(loadPendingNames().keys).union(tagged)
+    }
+
+    func moveKeptTags(fromWalletId: String, toWalletId: String) async {
+        do {
+            try await CoreService.shared.activity.movePreActivityMetadata(fromWalletId: fromWalletId, toWalletId: toWalletId)
+        } catch {
+            Logger.error("Failed to move kept tags to the Jade's wallet id: \(error)", context: "JadeKnownDeviceStore")
+        }
     }
 }
