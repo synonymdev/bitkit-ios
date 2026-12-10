@@ -96,7 +96,7 @@
 "hardware__qr_address_text" = "Scan this address with your Jade. It confirms on its screen that the address belongs to it.";
 "hardware__qr_pair_text" = "On your Jade, open Options, Wallet, Export Xpub, and scan the QR code it shows. If your Jade asks to unlock first, scan its unlock QR code.";
 "hardware__qr_progress" = "Scanned {percent}%";
-"hardware__qr_scan_error" = "This is not a native segwit Jade account. On your Jade, open Options, Wallet, Export Xpub, and try again.";
+"hardware__qr_scan_error" = "This is not your Jade's first native segwit account. On your Jade, open Options, Wallet, Export Xpub, and try again.";
 "hardware__qr_sign_error" = "This is not a signed transaction. Scan the QR code your Jade shows after you confirm.";
 "hardware__qr_sign_scan_button" = "Scan Signed Transaction";
 "hardware__qr_sign_scan_text" = "Scan the signed transaction QR code your Jade shows.";

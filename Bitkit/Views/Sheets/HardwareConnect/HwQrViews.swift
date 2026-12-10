@@ -295,6 +295,13 @@ private struct HwQrSignContent: View {
                     .accessibilityIdentifier("HwQrScanSigned")
 
                     HwQrUnlockButton(action: onUnlock)
+                } else {
+                    // Back to the PSBT QR code, for a Jade that has not read every frame yet; Cancel declines the send.
+                    CustomButton(title: t("common__back"), variant: .secondary, shouldExpand: true) {
+                        isScanning = false
+                        showsError = false
+                    }
+                    .accessibilityIdentifier("HwQrSignBack")
                 }
 
                 CustomButton(title: t("common__cancel"), variant: .secondary, shouldExpand: true) {
