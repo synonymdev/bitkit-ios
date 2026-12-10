@@ -29,6 +29,8 @@ struct HwWallet: Identifiable {
     let vendor: HwWalletVendor
     /// Added by QR code only: never connects, and signs by QR codes, so it always reads as ready.
     let isQr: Bool
+    /// Every watcher planned for this wallet has reported; until then `balanceSats` counts only the accounts that have.
+    let isBalanceLoaded: Bool
 
     init(
         id: String,
@@ -41,7 +43,8 @@ struct HwWallet: Identifiable {
         deviceIds: Set<String>? = nil,
         passphraseProtected: Bool = false,
         vendor: HwWalletVendor = .trezor,
-        isQr: Bool = false
+        isQr: Bool = false,
+        isBalanceLoaded: Bool = true
     ) {
         self.id = id
         self.walletId = walletId
@@ -54,6 +57,7 @@ struct HwWallet: Identifiable {
         self.passphraseProtected = passphraseProtected
         self.vendor = vendor
         self.isQr = isQr
+        self.isBalanceLoaded = isBalanceLoaded
     }
 }
 

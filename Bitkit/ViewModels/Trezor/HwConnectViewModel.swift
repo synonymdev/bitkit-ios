@@ -150,6 +150,8 @@ final class HwConnectViewModel {
     /// not lend its label to the next identity opened on the same device.
     private(set) var deviceDefaultName = ""
     private(set) var balanceSats: UInt64 = 0
+    /// Until the wallet's balance is first reported, the paired copy claims neither funds nor their absence.
+    private(set) var isBalanceLoaded = false
     private(set) var labelInput = ""
     /// Held only until the device answers; the passphrase is never persisted or logged.
     private(set) var passphraseInput = ""
@@ -328,6 +330,7 @@ final class HwConnectViewModel {
         // Until the identity resolves, the prefill is only the device's own name; let a wallet
         // emission refine it.
         labelInitialized = result.walletId != nil
+        isBalanceLoaded = false
         errorMessage = nil
         phase = .paired
     }
@@ -376,6 +379,7 @@ final class HwConnectViewModel {
         pairedWalletId = wallet.id
         deviceName = wallet.name
         balanceSats = wallet.balanceSats
+        isBalanceLoaded = wallet.isBalanceLoaded
         if !labelInitialized {
             labelInput = wallet.name
         }
@@ -469,6 +473,7 @@ final class HwConnectViewModel {
         passphraseInput = ""
         pairedWalletId = walletId
         balanceSats = 0
+        isBalanceLoaded = false
         // A brand-new identity carries no label of its own, so it shows the device's name until the
         // wallet is published and that emission refines the prefill; once it resolves the field is
         // the user's to edit. One being added back already has its name on the entry that opening it

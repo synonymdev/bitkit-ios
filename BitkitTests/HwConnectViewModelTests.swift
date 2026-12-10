@@ -311,6 +311,18 @@ final class HwConnectViewModelTests: XCTestCase {
         XCTAssertEqual(sut.deviceName, "Trezor Safe 3")
     }
 
+    func testPairedStepKnowsWhenAnEmptyWalletsBalanceIsReported() async {
+        await givenDevicePaired()
+        XCTAssertFalse(sut.isBalanceLoaded)
+
+        sut.onWalletsUpdated([makeWallet(id: standardWalletId, name: "Trezor", balance: 0, isBalanceLoaded: false)])
+        XCTAssertFalse(sut.isBalanceLoaded)
+
+        sut.onWalletsUpdated([makeWallet(id: standardWalletId, name: "Trezor", balance: 0, isBalanceLoaded: true)])
+        XCTAssertTrue(sut.isBalanceLoaded)
+        XCTAssertEqual(sut.balanceSats, 0)
+    }
+
     /// A device whose session did not resolve reports every one of its identities as connected, so
     /// adopting one would show a sibling's balance and rename it on Finish.
     func testDoesNotAdoptAnIdentityWhenTheDeviceHoldsSeveralAndTheSessionIsUnresolved() async {
@@ -910,7 +922,8 @@ final class HwConnectViewModelTests: XCTestCase {
         name: String,
         balance: UInt64,
         deviceIds: Set<String> = ["dev1"],
-        isConnected: Bool = true
+        isConnected: Bool = true,
+        isBalanceLoaded: Bool = true
     ) -> HwWallet {
         HwWallet(
             id: id,
@@ -919,7 +932,8 @@ final class HwConnectViewModelTests: XCTestCase {
             model: nil,
             isConnected: isConnected,
             balanceSats: balance,
-            deviceIds: deviceIds
+            deviceIds: deviceIds,
+            isBalanceLoaded: isBalanceLoaded
         )
     }
 
