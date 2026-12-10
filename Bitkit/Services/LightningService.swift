@@ -414,8 +414,12 @@ class LightningService: NodeLifecycleService {
             Logger.info("Using Electrum server: \(resolvedElectrumServerUrl)")
             builder.setChainSourceElectrum(serverUrl: resolvedElectrumServerUrl, config: electrumConfig)
 
-            // No external pathfinding scores source: Lightning payments go through Spark, and this node only keeps the
-            // on-chain wallet and sweeps the outputs of closed channels, neither of which picks a route.
+            // Set pathfinding scores source from external scorer
+            if let scorerUrl = Env.ldkScorerUrl {
+                Logger.info("Setting pathfinding scores source from scorer url: \(scorerUrl)")
+                builder.setPathfindingScoresSource(url: scorerUrl)
+            }
+
             builder.setScoringFeeParams(params: Self.scoringFeeParameters(config: config))
 
             // Configure gossip source from current settings
@@ -2746,9 +2750,9 @@ class LightningService: NodeLifecycleService {
 
     // MARK: - Configuration Helpers
 
-    /// RGS stays the gossip source although the node routes nothing: of the two sources ldk-node has, it is the one that
-    /// loads no gossip. ldk-node defers the RGS download until the node has a channel and ignores the gossip its peers
-    /// send, while a P2P source asks every peer that connects for its graph, the peers of closed channels included.
+    /// RGS is the source that loads no gossip for a node without channels: ldk-node defers the RGS download until the
+    /// node has a channel and ignores the gossip its peers send, while a P2P source asks every peer that connects for its
+    /// graph, the peers of closed channels included.
     private func configureGossipSource(builder: Builder, rgsServerUrl: String?) {
         let rgsUrl = rgsServerUrl ?? Env.ldkRgsServerUrl
         if let rgsUrl, !rgsUrl.isEmpty {

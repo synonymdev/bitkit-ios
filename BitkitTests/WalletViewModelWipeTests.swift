@@ -5,6 +5,11 @@ import XCTest
 
 private struct NodeFailure: Error {}
 
+/// Blocks the calling thread the way a VSS library call does: no suspension point, no cancellation.
+private func blockCurrentThread(seconds: TimeInterval) {
+    Thread.sleep(forTimeInterval: seconds)
+}
+
 private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
     private let lock = NSLock()
     private var _events: [String] = []
@@ -807,16 +812,27 @@ final class WalletViewModelWipeTests: XCTestCase {
 
     private let routingDataCleanupDoneKey = WalletViewModel.routingDataCleanupDoneKey(walletIndex: 0)
 
-    /// A wallet whose one-time cleanup is still due, with `cleanup` in place of the VSS deletes.
+    /// A wallet whose one-time cleanup is still due, with `cleanup` in place of the VSS network graph delete and the
+    /// other deletes doing nothing.
     private func makeWalletDueForRoutingDataCleanup(
         _ node: FakeNodeLifecycle,
         cleanup: @escaping () async throws -> Void
+    ) -> WalletViewModel {
+        makeWalletDueForRoutingDataCleanup(
+            node,
+            deletes: .init(vssNetworkGraph: cleanup, localNetworkGraph: {}, vssScorer: {})
+        )
+    }
+
+    private func makeWalletDueForRoutingDataCleanup(
+        _ node: FakeNodeLifecycle,
+        deletes: WalletViewModel.RoutingDataDeletes
     ) -> WalletViewModel {
         // A started wallet goes on to refresh its cached state in the host app's preferences.
         snapshotAppDefaultsDomain()
         let wallet = makeWallet(node)
         UserDefaults.standard.removeObject(forKey: routingDataCleanupDoneKey)
-        wallet.routingDataCleanupForTesting = cleanup
+        wallet.routingDataDeletesForTesting = deletes
         return wallet
     }
 
@@ -879,5 +895,170 @@ final class WalletViewModelWipeTests: XCTestCase {
 
         XCTAssertEqual(runs, 0)
         XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+    }
+
+    func testTheLocalGraphIsDeletedLastAfterTheVssDeletesReturned() async throws {
+        var order: [String] = []
+        let wallet = makeWalletDueForRoutingDataCleanup(FakeNodeLifecycle(), deletes: .init(
+            vssStoreUsesCurrentKeySchema: {
+                order.append("schema")
+                return true
+            },
+            vssNetworkGraph: {
+                // The local delete must not have run while this one is still out.
+                await Task.yield()
+                order.append("vss graph")
+            },
+            localNetworkGraph: { order.append("local graph") },
+            vssScorer: {
+                await Task.yield()
+                order.append("vss scorer")
+            }
+        ))
+
+        try await wallet.start()
+
+        XCTAssertEqual(order, ["schema", "vss graph", "vss scorer", "local graph"])
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+    }
+
+    func testAStoreOnTheFirstKeySchemaKeepsItsLocalGraphAndIsMarkedDone() async throws {
+        var deletes: [String] = []
+        let wallet = makeWalletDueForRoutingDataCleanup(FakeNodeLifecycle(), deletes: .init(
+            vssStoreUsesCurrentKeySchema: { false },
+            vssNetworkGraph: { deletes.append("vss graph") },
+            localNetworkGraph: { deletes.append("local graph") },
+            vssScorer: { deletes.append("vss scorer") }
+        ))
+
+        try await wallet.start()
+
+        XCTAssertEqual(deletes, [], "The VSS deletes cannot address this store, and without the local file the build reads its graph")
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+    }
+
+    func testASchemaCheckThatFailsDeletesNothingAndLeavesTheCleanupDue() async throws {
+        var deletes: [String] = []
+        let wallet = makeWalletDueForRoutingDataCleanup(FakeNodeLifecycle(), deletes: .init(
+            vssStoreUsesCurrentKeySchema: { throw NodeFailure() },
+            vssNetworkGraph: { deletes.append("vss graph") },
+            localNetworkGraph: { deletes.append("local graph") },
+            vssScorer: { deletes.append("vss scorer") }
+        ))
+
+        try await wallet.start()
+
+        XCTAssertEqual(deletes, [])
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+    }
+
+    func testAVssCallThatBlocksItsThreadDoesNotHoldTheStartPastTheTimeout() async throws {
+        let node = FakeNodeLifecycle()
+        var localDeletes = 0
+        let (vssCallReturned, returnVssCall) = AsyncStream<Void>.makeStream()
+        let wallet = makeWalletDueForRoutingDataCleanup(node, deletes: .init(
+            vssNetworkGraph: {
+                // The VSS library blocks the thread it is called on and cannot be cancelled.
+                await Task.detached { blockCurrentThread(seconds: 1.5) }.value
+                returnVssCall.yield()
+            },
+            localNetworkGraph: { localDeletes += 1 },
+            vssScorer: {}
+        ))
+        wallet.routingDataCleanupTimeout = .milliseconds(50)
+        let started = ContinuousClock.now
+
+        try await wallet.start()
+
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(1), "The start must not wait for the blocked call")
+        XCTAssertEqual(node.events, ["setup", "start"])
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+
+        // Once the blocked call returns, late, the cleanup that was given up on deletes nothing more.
+        for await _ in vssCallReturned {
+            break
+        }
+        for _ in 0 ..< 100 {
+            await Task.yield()
+        }
+        XCTAssertEqual(localDeletes, 0)
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+    }
+
+    func testTheLocalGraphIsKeptWhenTheVssGraphDeleteFails() async throws {
+        var localDeletes = 0
+        let wallet = makeWalletDueForRoutingDataCleanup(FakeNodeLifecycle(), deletes: .init(
+            vssNetworkGraph: { throw NodeFailure() },
+            localNetworkGraph: { localDeletes += 1 },
+            vssScorer: {}
+        ))
+
+        try await wallet.start()
+
+        XCTAssertEqual(localDeletes, 0, "Without the local file the build would read the graph still in VSS")
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+        XCTAssertEqual(wallet.nodeLifecycleState, .running)
+    }
+
+    func testAFailedScorerDeleteLeavesTheCleanupDue() async throws {
+        let wallet = makeWalletDueForRoutingDataCleanup(FakeNodeLifecycle(), deletes: .init(
+            vssNetworkGraph: {},
+            localNetworkGraph: {},
+            vssScorer: { throw NodeFailure() }
+        ))
+
+        try await wallet.start()
+
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+    }
+
+    func testRoutingDataCleanupIsSkippedAndNotMarkedForAnotherWalletIndex() async throws {
+        let node = FakeNodeLifecycle()
+        var runs = 0
+        let wallet = makeWalletDueForRoutingDataCleanup(node) { runs += 1 }
+        let otherWalletKey = WalletViewModel.routingDataCleanupDoneKey(walletIndex: 1)
+        UserDefaults.standard.removeObject(forKey: otherWalletKey)
+
+        try await wallet.start(walletIndex: 1)
+
+        XCTAssertEqual(runs, 0, "The VSS client the deletes go through is wallet 0's")
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: otherWalletKey))
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+        XCTAssertEqual(node.events, ["setup", "start"])
+    }
+
+    func testAWalletMarkedByTheFormerAppWideCleanupStillGetsThisOne() async throws {
+        var runs = 0
+        let wallet = makeWalletDueForRoutingDataCleanup(FakeNodeLifecycle()) { runs += 1 }
+        // Set by earlier versions even when their cleanup failed, and their VSS delete never matched ldk-node's object.
+        UserDefaults.standard.set(true, forKey: "legacyNetworkGraphCleanupDone")
+
+        try await wallet.start()
+
+        XCTAssertEqual(runs, 1)
+    }
+
+    func testTheCleanupIsDueAgainAfterTheWipeClearsThePreferences() throws {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(true, forKey: routingDataCleanupDoneKey)
+
+        // What the wipe's settings step does.
+        try UserDefaults.standard.removePersistentDomain(forName: XCTUnwrap(Bundle.main.bundleIdentifier))
+
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+    }
+
+    func testAWalletCreatedOnThisDeviceIsMarkedDoneAtCreation() throws {
+        // Creating a wallet also writes its address types to the host app's preferences.
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.removeObject(forKey: routingDataCleanupDoneKey)
+        addTeardownBlock {
+            try? Keychain.delete(key: .bip39Mnemonic(index: 0))
+        }
+        try? Keychain.delete(key: .bip39Mnemonic(index: 0))
+
+        _ = try StartupHandler.createNewWallet(bip39Passphrase: nil)
+
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey), "A new wallet has no stored routing data to delete")
     }
 }
