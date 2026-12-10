@@ -174,6 +174,9 @@ final class AppReset: WipeStepExecutor {
     /// to clear them keeps the wipe pending without keeping a seed.
     static func wipeKeychain() throws {
         try Keychain.wipeEntireKeychain(retaining: [.securityPin, .pinFailedAttempts, .wipePending])
+        // Again, now that the seed is gone: a read since the earlier clear cached the wiped wallet's id, which a wallet
+        // restored in this process would otherwise get.
+        VssStoreIdProvider.shared.clearCache()
         try TrezorCredentialStorage.deleteAll()
     }
 
