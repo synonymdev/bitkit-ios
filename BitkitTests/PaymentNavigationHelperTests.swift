@@ -276,6 +276,15 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertFalse(SendQuickpay.waitsForHold(isHeld: true, app: app, sessionID: session, coordinator: coordinator))
     }
 
+    func testARescanStartedThroughTheHoldOnlyReplaysItsPayment() {
+        let coordinator = QuickPayPaymentCoordinator(store: spendStore, sendBolt11: { _ in "" }, listRows: { [] })
+        let session = QuickPayPaymentCoordinator.SessionID(presentationID: UUID(), sendStateGeneration: UUID(), attempt: 0)
+        let app = appWithInvoice(paymentHash: "aabbccdd")
+
+        XCTAssertTrue(SendQuickpay.isRecoveryOnly(app: app, sessionID: session, isHeld: true, coordinator: coordinator))
+        XCTAssertFalse(SendQuickpay.isRecoveryOnly(app: app, sessionID: session, isHeld: false, coordinator: coordinator))
+    }
+
     func testATrackedQuickpayCountsAsSubmittedSoTheSheetDoesNotHideIt() throws {
         let hash = "aabbccdd"
         let rates = QuickPaySpendRates.live(CurrencyViewModel(currencyService: OfflineCurrencyService()))

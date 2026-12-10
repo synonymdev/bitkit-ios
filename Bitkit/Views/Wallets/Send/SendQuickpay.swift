@@ -63,7 +63,7 @@ struct SendQuickpay: View {
         if displayedSats == nil {
             displayedSats = app.lnurlPayData?.minSendableSat ?? app.scannedLightningInvoice?.amountSatoshis
         }
-        let recoveryOnly = Self.isRecoveryOnly(app: app, sessionID: sessionID)
+        let recoveryOnly = Self.isRecoveryOnly(app: app, sessionID: sessionID, isHeld: isHeld)
         QuickPayPaymentCoordinator.shared.pay(
             app: app,
             wallet: wallet,
@@ -110,13 +110,17 @@ struct SendQuickpay: View {
 
     /// Whether a start may only replay a tracked payment: after a lock, a new submission needs review, so a payment
     /// that is no longer tracked by the time the coordinator runs falls back to it instead of being sent.
+    /// A rescan let through the sheet's hold only to replay a tracked payment may not send a new one either, should
+    /// that payment end before the coordinator runs.
     @MainActor
     static func isRecoveryOnly(
         app: AppViewModel,
         sessionID: QuickPayPaymentCoordinator.SessionID,
+        isHeld: Bool = false,
         coordinator: QuickPayPaymentCoordinator? = nil
     ) -> Bool {
         let coordinator = coordinator ?? .shared
-        return !coordinator.isAttached(to: sessionID) && app.didLockSinceQuickPayWasChosen
+        guard !coordinator.isAttached(to: sessionID) else { return false }
+        return app.didLockSinceQuickPayWasChosen || isHeld
     }
 }
