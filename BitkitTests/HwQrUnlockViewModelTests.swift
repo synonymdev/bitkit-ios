@@ -55,7 +55,9 @@ final class HwQrUnlockViewModelTests: XCTestCase {
         var attempts = 0
         let sut = HwQrUnlockViewModel(signer: signer, fetchPinReply: { @MainActor _ in
             attempts += 1
-            if attempts == 1 { throw URLError(.notConnectedToInternet) }
+            if attempts == 1 {
+                throw URLError(.notConnectedToInternet)
+            }
             return ["ur:jade-pin/1-1/a"]
         })
         let shown = Task { try await signer.showAddress("bcrt1qaddress") }

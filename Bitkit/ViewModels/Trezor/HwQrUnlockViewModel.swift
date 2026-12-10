@@ -39,7 +39,9 @@ final class HwQrUnlockViewModel {
     func onPinRequestScanned(_ cbor: Data, requestId: UInt64) {
         // The camera or photo picker can answer after its step ended.
         guard signer.isOpen(requestId) else { return }
-        if let state, state.requestId == requestId, state.isFetching || state.reply != nil { return }
+        if let state, state.requestId == requestId, state.isFetching || state.reply != nil {
+            return
+        }
         fetchTask?.cancel()
         state = State(requestId: requestId, isFetching: true)
         fetchTask = Task { [weak self, fetchPinReply] in
