@@ -1,3 +1,4 @@
+import BitkitCore
 import Foundation
 
 /// The paired Jade entries and the pending wallet names, as `JadeManager` reads and writes them.
@@ -9,6 +10,14 @@ protocol JadeKnownDeviceStoring {
     func saveAll(_ devices: [HwKnownDevice], pendingName: PendingHwWalletName?)
     func loadPendingNames() -> [String: String]
     func setPendingName(walletId: String, name: String?)
+    /// Ids still carrying a wallet's name or tags with no entry left: a removed or restored wallet.
+    func keptWalletIds() -> Set<String>
+}
+
+extension JadeKnownDeviceStoring {
+    func keptWalletIds() -> Set<String> {
+        Set(loadPendingNames().keys)
+    }
 }
 
 /// The Jade slice of `HwKnownDeviceStorage`.
@@ -27,5 +36,10 @@ struct JadeKnownDeviceStore: JadeKnownDeviceStoring {
 
     func setPendingName(walletId: String, name: String?) {
         HwKnownDeviceStorage.setPendingName(walletId: walletId, name: name)
+    }
+
+    func keptWalletIds() -> Set<String> {
+        let tagged = ((try? BitkitCore.getAllPreActivityMetadata()) ?? []).map(\.walletId).filter { !$0.isEmpty }
+        return Set(loadPendingNames().keys).union(tagged)
     }
 }

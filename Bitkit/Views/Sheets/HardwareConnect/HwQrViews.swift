@@ -365,6 +365,8 @@ private struct HwQrUnlockContent: View {
     let onPinRequest: (Data) -> Void
     let onDone: () -> Void
 
+    @State private var showsWrongCode = false
+
     var body: some View {
         VStack(spacing: 0) {
             SheetHeader(title: t("hardware__qr_unlock_button"))
@@ -379,10 +381,17 @@ private struct HwQrUnlockContent: View {
                 } else {
                     UrFrameScanner { payload in
                         if case let .cbor(urType, cbor) = payload, urType == HwQrSigner.urTypeJadePin {
+                            showsWrongCode = false
                             onPinRequest(cbor)
+                        } else {
+                            showsWrongCode = true
                         }
                     }
                     .disabled(state.isFetching)
+
+                    if showsWrongCode {
+                        BodyMText(t("hardware__qr_unlock_wrong_code"), textColor: .redAccent)
+                    }
                 }
 
                 if state.showsError {

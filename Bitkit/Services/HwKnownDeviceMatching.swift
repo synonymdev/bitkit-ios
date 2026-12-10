@@ -34,19 +34,56 @@ enum HwKnownDeviceMatching {
         previous ?? devices.first { $0.walletKey == walletKey }
     }
 
-    /// The wallet id of a stored entry of `vendor` holding the same key as `xpubs` for an address type
-    /// both carry. A QR export carries one account and a Bluetooth connect reads them all, so the same
-    /// device adds one entry with a subset of the other's keys; sharing a key makes them one wallet.
+    /// The wallet id of a stored entry of `vendor` holding the wallet of `xpubs`. A QR export carries one
+    /// account and a Bluetooth connect reads them all, so the same device adds one entry with a subset
+    /// of the other's keys.
     static func walletIdSharingAccount(
         in devices: [HwKnownDevice],
         xpubs: [String: String],
         vendor: HwWalletVendor
     ) -> String? {
         devices.lazy
-            .filter { $0.vendor == vendor && $0.sharesAccount(with: xpubs) }
+            .filter { $0.vendor == vendor && isSameWallet($0, as: xpubs) }
             .compactMap(\.resolvedWalletId)
             .filter { !$0.isEmpty }
             .first
+    }
+
+    /// Whether `device` holds the wallet of `xpubs`. A Jade is matched on its native segwit account
+    /// alone: a QR export can list other accounts, and one key shared there must not join two wallets.
+    static func isSameWallet(_ device: HwKnownDevice, as xpubs: [String: String]) -> Bool {
+        switch device.vendor {
+        case .blockstream:
+            guard let funding = xpubs[fundingKey] else { return false }
+            return device.xpubs[fundingKey] == funding
+        case .trezor:
+            return device.sharesAccount(with: xpubs)
+        }
+    }
+
+    /// The id for a wallet no stored entry holds. `keptWalletIds` still carry a removed or restored
+    /// wallet's name or tags; a candidate among them wins, so that data comes back.
+    ///
+    /// A Jade's identity is its native segwit account: a QR export holds only that account while a
+    /// Bluetooth connect reads them all, so both must reach the same id. Before that, a Jade's id came
+    /// from all its accounts; that id stays a candidate so data kept under it is found again.
+    static func derivedWalletId(
+        xpubs: [String: String],
+        vendor: HwWalletVendor,
+        keptWalletIds: Set<String>,
+        derive: ([String: String], HwWalletVendor) -> String? = { try? HwWalletId.derive(xpubs: $0, vendor: $1) }
+    ) -> String? {
+        let fromAll = xpubs.isEmpty ? nil : derive(xpubs, vendor)
+        let fromFunding = vendor == .blockstream ? xpubs[fundingKey].flatMap { derive([fundingKey: $0], vendor) } : nil
+        var candidates: [String] = []
+        for id in [fromFunding, fromAll].compactMap({ $0 }) where !id.isEmpty && !candidates.contains(id) {
+            candidates.append(id)
+        }
+        return candidates.first(where: keptWalletIds.contains) ?? candidates.first
+    }
+
+    private static var fundingKey: String {
+        hwFundingDefaultAddressType.stringValue
     }
 
     /// The stored list after `known` supersedes what it replaces.

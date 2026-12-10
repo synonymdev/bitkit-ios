@@ -91,6 +91,58 @@ final class HwKnownDeviceMatchingTests: XCTestCase {
         XCTAssertNil(walletId)
     }
 
+    func testQrExportSharingOnlyASecondaryKeySharesNoWallet() {
+        let paired = makeDevice(
+            id: "jade:bluetooth:aabbcc",
+            xpubs: ["nativeSegwit": "zpub", "taproot": "xpubTr"],
+            walletId: "jade:abc",
+            vendor: .blockstream
+        )
+
+        let walletId = HwKnownDeviceMatching.walletIdSharingAccount(
+            in: [paired],
+            xpubs: ["nativeSegwit": "zpubOther", "taproot": "xpubTr"],
+            vendor: .blockstream
+        )
+
+        XCTAssertNil(walletId)
+    }
+
+    // MARK: - derivedWalletId(xpubs:vendor:keptWalletIds:derive:)
+
+    private let fakeDerive: ([String: String], HwWalletVendor) -> String? = { xpubs, _ in
+        "jade:" + xpubs.values.sorted().joined(separator: "+")
+    }
+
+    func testJadeDerivesOneWalletIdFromItsNativeSegwitAccountHoweverItWasAdded() {
+        let bluetooth = HwKnownDeviceMatching.derivedWalletId(
+            xpubs: ["nativeSegwit": "zpub", "taproot": "xpubTr"],
+            vendor: .blockstream,
+            keptWalletIds: [],
+            derive: fakeDerive
+        )
+        let qr = HwKnownDeviceMatching.derivedWalletId(
+            xpubs: ["nativeSegwit": "zpub"],
+            vendor: .blockstream,
+            keptWalletIds: [],
+            derive: fakeDerive
+        )
+
+        XCTAssertEqual(bluetooth, "jade:zpub")
+        XCTAssertEqual(qr, bluetooth)
+    }
+
+    func testJadeReAddedTakesTheIdItsKeptNameAndTagsWereSavedUnder() {
+        let walletId = HwKnownDeviceMatching.derivedWalletId(
+            xpubs: ["nativeSegwit": "zpub", "taproot": "xpubTr"],
+            vendor: .blockstream,
+            keptWalletIds: ["jade:xpubTr+zpub"],
+            derive: fakeDerive
+        )
+
+        XCTAssertEqual(walletId, "jade:xpubTr+zpub")
+    }
+
     func testQrEntryRoundTripsItsTransportAndFingerprint() throws {
         let device = HwKnownDevice(
             id: "jade:qr:e3ebcc79",

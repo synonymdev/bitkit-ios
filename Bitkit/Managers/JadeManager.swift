@@ -471,7 +471,7 @@ final class JadeManager {
     }
 
     /// The wallet id this identity already carries, else that of an entry sharing one of its keys (the
-    /// same Jade added by QR code and over Bluetooth), else one derived from its keys. Never the device
+    /// same Jade added by QR code and over Bluetooth), else one derived from its native segwit key. Never the device
     /// id: an id derived later would then disagree with the one stored.
     private func resolvedWalletId(previous: HwKnownDevice?, walletKey: String, xpubs: [String: String], in devices: [HwKnownDevice]) -> String? {
         if let carried = previous?.walletId ?? devices.first(where: { $0.walletKey == walletKey })?.walletId, !carried.isEmpty {
@@ -480,7 +480,7 @@ final class JadeManager {
         if let shared = HwKnownDeviceMatching.walletIdSharingAccount(in: devices, xpubs: xpubs, vendor: .blockstream) {
             return shared
         }
-        return try? HwWalletId.derive(xpubs: xpubs, vendor: .blockstream)
+        return HwKnownDeviceMatching.derivedWalletId(xpubs: xpubs, vendor: .blockstream, keptWalletIds: store.keptWalletIds())
     }
 
     private func refreshKnownDevice(_ entry: HwKnownDevice, path: String) -> HwKnownDevice {
