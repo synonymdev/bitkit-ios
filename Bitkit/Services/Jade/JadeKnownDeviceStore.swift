@@ -12,6 +12,8 @@ protocol JadeKnownDeviceStoring {
     func setPendingName(walletId: String, name: String?)
     /// Ids still carrying a wallet's name or tags with no entry left: a removed or restored wallet.
     func keptWalletIds() -> Set<String>
+    /// Ids that tag rows are kept under, read on the Core queue.
+    func taggedWalletIds() async -> Set<String>
     /// Moves the tags kept under `fromWalletId` onto `toWalletId`.
     func moveKeptTags(fromWalletId: String, toWalletId: String) async
 }
@@ -19,6 +21,10 @@ protocol JadeKnownDeviceStoring {
 extension JadeKnownDeviceStoring {
     func keptWalletIds() -> Set<String> {
         Set(loadPendingNames().keys)
+    }
+
+    func taggedWalletIds() async -> Set<String> {
+        []
     }
 
     func moveKeptTags(fromWalletId _: String, toWalletId _: String) async {}
@@ -45,6 +51,11 @@ struct JadeKnownDeviceStore: JadeKnownDeviceStoring {
     func keptWalletIds() -> Set<String> {
         let tagged = ((try? BitkitCore.getAllPreActivityMetadata()) ?? []).map(\.walletId).filter { !$0.isEmpty }
         return Set(loadPendingNames().keys).union(tagged)
+    }
+
+    func taggedWalletIds() async -> Set<String> {
+        let rows = await (try? CoreService.shared.activity.getAllPreActivityMetadata()) ?? []
+        return Set(rows.map(\.walletId).filter { !$0.isEmpty })
     }
 
     func moveKeptTags(fromWalletId: String, toWalletId: String) async {

@@ -448,10 +448,11 @@ final class JadeManager {
         // A name restored from a backup, or kept when this wallet was removed, is adopted here; the
         // store masks a pending name out once a paired entry carries it, so adopting it consumes it.
         // Checked on every wired connect, so a move that failed or an export without taproot is caught up later.
-        let legacyWalletIds = HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: walletId, keptWalletIds: store.keptWalletIds())
+        // Only names are read here: tag rows live in Core, which the connect path must not wait on.
         let pendingNames = store.loadPendingNames()
+        let legacyNameIds = HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: walletId, keptWalletIds: Set(pendingNames.keys))
         let pendingNameOf = { (id: String?) in id.flatMap { pendingNames[$0] }.flatMap { $0.isEmpty ? nil : $0 } }
-        let pendingName = pendingNameOf(walletId) ?? legacyWalletIds.lazy.compactMap(pendingNameOf).first
+        let pendingName = pendingNameOf(walletId) ?? legacyNameIds.lazy.compactMap(pendingNameOf).first
 
         let known = HwKnownDevice(
             id: id,
@@ -471,15 +472,16 @@ final class JadeManager {
         let updated = HwKnownDeviceMatching.merged(devices, with: known, refreshed: previous)
         store.saveAll(updated, pendingName: nil)
         setKnownDevices(updated)
-        if let walletId, !legacyWalletIds.isEmpty {
+        if let walletId {
             // Dropped only once the entry carrying the adopted name is stored.
-            for legacyWalletId in legacyWalletIds where pendingNameOf(legacyWalletId) != nil {
+            for legacyWalletId in legacyNameIds {
                 store.setPendingName(walletId: legacyWalletId, name: nil)
             }
             // Off the connect path, which must not wait on Core or outlive a disconnect.
             let store = store
             Task {
-                for legacyWalletId in legacyWalletIds {
+                let tagged = await store.taggedWalletIds()
+                for legacyWalletId in HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: walletId, keptWalletIds: tagged) {
                     await store.moveKeptTags(fromWalletId: legacyWalletId, toWalletId: walletId)
                 }
             }
