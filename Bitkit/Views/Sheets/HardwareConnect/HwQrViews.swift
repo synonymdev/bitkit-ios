@@ -198,20 +198,42 @@ struct HwQrScanView: View {
 struct HwQrOverlay: View {
     let signer: HwQrSigner
 
+    @State private var unlock: HwQrUnlockViewModel
+
+    init(signer: HwQrSigner) {
+        self.signer = signer
+        _unlock = State(initialValue: HwQrUnlockViewModel(signer: signer))
+    }
+
     var body: some View {
         ZStack {
             if let request = signer.request {
                 let requestId = signer.requestId
-                switch request {
-                case let .signPsbt(frames):
-                    HwQrSignContent(
-                        frames: frames,
-                        onSigned: { signer.complete($0, requestId: requestId) },
-                        onCancel: { signer.cancel() }
+                if let state = unlock.state, state.requestId == requestId {
+                    HwQrUnlockContent(
+                        state: state,
+                        onPinRequest: { unlock.onPinRequestScanned($0, requestId: requestId) },
+                        onDone: { unlock.onUnlockDone() }
                     )
-                    .id(requestId)
-                case let .verifyAddress(address):
-                    HwQrAddressContent(address: address, onDone: { signer.complete(requestId: requestId) }, onCancel: { signer.cancel() })
+                } else {
+                    switch request {
+                    case let .signPsbt(frames):
+                        HwQrSignContent(
+                            frames: frames,
+                            onSigned: { signer.complete($0, requestId: requestId) },
+                            onPinRequest: { unlock.onPinRequestScanned($0, requestId: requestId) },
+                            onUnlock: { unlock.onUnlockTapped(requestId: requestId) },
+                            onCancel: { signer.cancel() }
+                        )
+                        .id(requestId)
+                    case let .verifyAddress(address):
+                        HwQrAddressContent(
+                            address: address,
+                            onDone: { signer.complete(requestId: requestId) },
+                            onUnlock: { unlock.onUnlockTapped(requestId: requestId) },
+                            onCancel: { signer.cancel() }
+                        )
+                    }
                 }
             }
         }
@@ -225,6 +247,8 @@ struct HwQrOverlay: View {
 private struct HwQrSignContent: View {
     let frames: [String]
     let onSigned: (String) -> Void
+    let onPinRequest: (Data) -> Void
+    let onUnlock: () -> Void
     let onCancel: () -> Void
 
     @State private var isScanning = false
@@ -240,9 +264,13 @@ private struct HwQrSignContent: View {
 
                 if isScanning {
                     UrFrameScanner { payload in
-                        if case let .cryptoPsbt(psbt) = payload {
+                        switch payload {
+                        case let .cryptoPsbt(psbt):
                             onSigned(psbt)
-                        } else {
+                        // A Jade that powered off since asks to unlock before it signs.
+                        case let .cbor(urType, cbor) where urType == HwQrSigner.urTypeJadePin:
+                            onPinRequest(cbor)
+                        default:
                             showsError = true
                         }
                     }
@@ -265,6 +293,8 @@ private struct HwQrSignContent: View {
                         isScanning = true
                     }
                     .accessibilityIdentifier("HwQrScanSigned")
+
+                    HwQrUnlockButton(action: onUnlock)
                 }
 
                 CustomButton(title: t("common__cancel"), variant: .secondary, shouldExpand: true) {
@@ -281,6 +311,7 @@ private struct HwQrSignContent: View {
 private struct HwQrAddressContent: View {
     let address: String
     let onDone: () -> Void
+    let onUnlock: () -> Void
     let onCancel: () -> Void
 
     var body: some View {
@@ -304,10 +335,76 @@ private struct HwQrAddressContent: View {
                 }
                 .accessibilityIdentifier("HwQrAddressDone")
 
+                HwQrUnlockButton(action: onUnlock)
+
                 CustomButton(title: t("common__cancel"), variant: .secondary, shouldExpand: true) {
                     onCancel()
                 }
                 .accessibilityIdentifier("HwQrCancel")
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
+        }
+    }
+}
+
+private struct HwQrUnlockButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        CustomButton(title: t("hardware__qr_unlock_button"), variant: .tertiary, shouldExpand: true) {
+            action()
+        }
+        .accessibilityIdentifier("HwQrUnlock")
+    }
+}
+
+/// Unlocks a Jade that powered off: scan its unlock QR code, show the PIN server's reply, then go back.
+private struct HwQrUnlockContent: View {
+    let state: HwQrUnlockViewModel.State
+    let onPinRequest: (Data) -> Void
+    let onDone: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SheetHeader(title: t("hardware__qr_unlock_button"))
+                .padding(.horizontal, 16)
+
+            VStack(alignment: .leading, spacing: 16) {
+                BodyMText(t(state.reply != nil ? "hardware__qr_unlock_reply_text" : "hardware__qr_unlock_scan_text"))
+
+                if let reply = state.reply {
+                    AnimatedQR(frames: reply)
+                        .frame(maxWidth: .infinity)
+                } else {
+                    UrFrameScanner { payload in
+                        if case let .cbor(urType, cbor) = payload, urType == HwQrSigner.urTypeJadePin {
+                            onPinRequest(cbor)
+                        }
+                    }
+                    .disabled(state.isFetching)
+                }
+
+                if state.showsError {
+                    BodyMText(t("hardware__qr_unlock_error"), textColor: .redAccent)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
+
+            VStack(spacing: 16) {
+                if state.reply != nil {
+                    CustomButton(title: t("common__continue"), shouldExpand: true) {
+                        onDone()
+                    }
+                    .accessibilityIdentifier("HwQrUnlockDone")
+                } else {
+                    CustomButton(title: t("common__back"), variant: .secondary, shouldExpand: true) {
+                        onDone()
+                    }
+                    .accessibilityIdentifier("HwQrUnlockBack")
+                }
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 16)

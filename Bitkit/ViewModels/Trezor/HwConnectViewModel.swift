@@ -128,8 +128,6 @@ final class HwConnectViewModel {
     static let deviceLabelMaxLength = 50
     /// The QR code a Jade shows under Options > Wallet > Export Xpub.
     private static let urTypeAccount = "crypto-account"
-    /// The QR code a locked Jade shows to unlock in QR mode, answered through its PIN server.
-    private static let urTypeJadePin = "jade-pin"
     private static let scanInterval: Duration = .seconds(2)
 
     // MARK: - Published state
@@ -243,7 +241,7 @@ final class HwConnectViewModel {
     func onQrScanned(_ payload: UrPayload) {
         // The camera keeps reading after the export is added, which must not add it again.
         guard isQrStepOpen, phase == .qrScan, connectTask == nil, qrPinReply == nil else { return }
-        guard case let .cbor(urType, cbor) = payload, urType == Self.urTypeAccount || urType == Self.urTypeJadePin else {
+        guard case let .cbor(urType, cbor) = payload, urType == Self.urTypeAccount || urType == HwQrSigner.urTypeJadePin else {
             errorMessage = t("hardware__qr_scan_error")
             return
         }
@@ -251,7 +249,7 @@ final class HwConnectViewModel {
         errorMessage = nil
         connectTask = Task { [weak self] in
             guard let self else { return }
-            if urType == Self.urTypeJadePin {
+            if urType == HwQrSigner.urTypeJadePin {
                 do {
                     let reply = try await service.qrPinReply(request: cbor)
                     if Task.isCancelled {

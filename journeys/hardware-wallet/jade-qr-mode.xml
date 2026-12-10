@@ -29,7 +29,10 @@
       Open Receive (id "Receive"), choose the Jade tab (id "Tab-jade"), tap "Show Details" if the address is hidden behind it, then tap "Verify on Device" (id "HardwareVerifyAddress"). Verify a full-screen QR code (id "HwQrOverlay") of the shown address appears; scan it with the Jade's Scan QR and verify the Jade shows the same address, confirm it there, then tap "Continue" (id "HwQrAddressDone")
     </action>
     <action>
-      Send 50 000 sats from the Jade to a regtest address, swipe to pay and tap "Sign With Jade" (id "HardwareSendOpenTrezorConnect"). Verify an animated QR code (id "HwQrCode") appears, scan it with the Jade's Scan QR, check the amount and fee on the Jade and confirm
+      Restart the Jade emulator so the Jade locks again, as after a power cycle
+    </action>
+    <action>
+      Send 50 000 sats from the Jade to a regtest address, swipe to pay and tap "Sign With Jade" (id "HardwareSendOpenTrezorConnect"). Verify an animated QR code (id "HwQrCode") appears. On the Jade choose QR Mode, then QR PIN Unlock, and enter its PIN; tap "Unlock Jade" (id "HwQrUnlock"), enter the unlock QR code the Jade shows, show the app's QR code to the Jade's camera, verify the Jade unlocks, then tap "Continue" (id "HwQrUnlockDone") and verify the transaction QR code shows again. Scan it with the Jade's Scan QR, check the amount and fee on the Jade and confirm
     </action>
     <action>
       Tap "Scan Signed Transaction" (id "HwQrScanSigned"), enter the signed QR code the Jade shows and verify the send completes and appears in the activity list

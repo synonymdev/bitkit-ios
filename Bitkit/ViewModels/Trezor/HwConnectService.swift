@@ -121,6 +121,11 @@ struct HwConnectService: HwConnectServicing {
     }
 
     func qrPinReply(request: Data) async throws -> [String] {
+        try await Self.fetchQrPinReply(request: request)
+    }
+
+    /// Answers a locked Jade's QR unlock request through its PIN server; returns the reply as QR frames.
+    nonisolated static func fetchQrPinReply(request: Data) async throws -> [String] {
         try await ServiceQueue.background(.core) {
             try await BitkitCore.jadeQrPinReply(request: request)
         }

@@ -20,6 +20,8 @@ final class HwQrSigner {
 
     /// Small frames, which the Jade's camera reads quickly: about a version 6 QR code each.
     static let psbtFragmentLength: UInt32 = 80
+    /// The QR code a locked Jade shows to unlock in QR mode, answered through its PIN server.
+    static let urTypeJadePin = "jade-pin"
 
     private(set) var request: HwQrRequest?
 
@@ -27,6 +29,11 @@ final class HwQrSigner {
     /// after its screen closed cannot complete a newer request.
     var requestId: UInt64 {
         pendingId
+    }
+
+    /// Whether `requestId` names the request still showing.
+    func isOpen(_ requestId: UInt64) -> Bool {
+        request != nil && pendingId == requestId
     }
 
     @ObservationIgnored private var pending: CheckedContinuation<String, Error>?
