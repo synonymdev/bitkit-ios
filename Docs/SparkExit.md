@@ -103,7 +103,8 @@ Under `<network>/wallet<N>/` in the `group.bitkit` App Group:
 
 - `spark-exit.json`: the exit record. Its `recovery` field uses the SDK's JSON shape, the same as Android's record. An
   unreadable record is copied aside as `spark-exit.unreadable-<epoch>.json` and salvaged to rebuild from chain when
-  its network, leaves and funding can be read.
+  its network, leaves and funding can be read and the exit had not ended; otherwise the record is moved aside and no
+  exit is loaded.
 - `spark-exit-lost-leaves.json`, `spark-exit-earlier-addresses.json` and `spark-exit-restore.json` (staged exit data
   from a restore).
 
