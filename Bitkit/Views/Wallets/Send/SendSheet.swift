@@ -490,7 +490,12 @@ struct SendSheet: View {
             hasOnchainInvoice: app.scannedOnchainInvoice != nil,
             paysFromSpending: app.selectedWalletToPayFrom == .lightning
         )
-        if Self.waitsForSavingsSync(route: route, paysFromSavings: !isLightningPayment, hasSynced: wallet.hasSyncedOnchainSinceStart) {
+        if Self.waitsForSavingsSync(
+            route: route,
+            paysFromSavings: !isLightningPayment,
+            hasSynced: wallet.hasSyncedOnchainSinceStart,
+            isContactPayment: app.contactPaymentContext != nil
+        ) {
             return true
         }
         return Self.waitsForNode(
@@ -564,8 +569,9 @@ struct SendSheet: View {
 
     /// Savings Confirm has no coins or fee to approve before the first on-chain sync, so it waits behind the overlay,
     /// which shows Connection issues if that sync stalls.
-    static func waitsForSavingsSync(route: SendRoute, paysFromSavings: Bool, hasSynced: Bool) -> Bool {
-        route == .confirm && paysFromSavings && !hasSynced
+    /// A contact payment is excluded: Confirm itself picks its funding source, and Spark may pay it without Savings.
+    static func waitsForSavingsSync(route: SendRoute, paysFromSavings: Bool, hasSynced: Bool, isContactPayment: Bool = false) -> Bool {
+        route == .confirm && paysFromSavings && !hasSynced && !isContactPayment
     }
 
     static func holdsPushedQuickPay(isWaiting: Bool, missedValidation: Bool) -> Bool {
