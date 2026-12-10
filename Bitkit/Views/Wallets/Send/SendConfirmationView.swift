@@ -32,6 +32,8 @@ struct SendConfirmationView: View {
     var onLockChange: (Bool) -> Void = { _ in }
     /// The contact payment's route and funding source are settled, so the sheet may hold a Savings route for its sync.
     var onContactRouteSettled: (WalletType) -> Void = { _ in }
+    /// The source changed on Confirm without asking the router again, so the contact payment keeps its route.
+    var onContactSourceKeptRoute: (WalletType) -> Void = { _ in }
 
     @State private var showDetails = false
     @State private var routedIncomingRequestId: PaykitPaymentRequest.ID?
@@ -614,6 +616,8 @@ struct SendConfirmationView: View {
                     skipNextSourceReroute = false
                 } else if Self.sourceSwitchNeedsReroute(route: app.paykitRoute, walletType: app.selectedWalletToPayFrom) {
                     Task { await routeContactPaymentOnConfirm(sourceChanged: true) }
+                } else {
+                    onContactSourceKeptRoute(app.selectedWalletToPayFrom)
                 }
             }
             .onChange(of: navigationPath) { previous, path in

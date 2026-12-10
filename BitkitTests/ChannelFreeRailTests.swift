@@ -2482,6 +2482,19 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: false, settled: nil, generation: generation, source: .onchain))
     }
 
+    func testASourceSwitchWithoutRerouteKeepsTheSettlement() {
+        let generation = UUID()
+        let spending = SettledContactRoute(generation: generation, source: .lightning)
+        // A direct Lightning route moved to Savings is not routed again, so Savings waits for its sync like the route did
+        let kept = SendSheet.settlementKeptOnSourceSwitch(spending, generation: generation, source: .onchain)
+        XCTAssertEqual(kept, SettledContactRoute(generation: generation, source: .onchain))
+        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: true, settled: kept, generation: generation, source: .onchain))
+        // Nothing settled, or another send's settlement, stays as it was
+        XCTAssertNil(SendSheet.settlementKeptOnSourceSwitch(nil, generation: generation, source: .onchain))
+        let stale = SettledContactRoute(generation: UUID(), source: .lightning)
+        XCTAssertEqual(SendSheet.settlementKeptOnSourceSwitch(stale, generation: generation, source: .onchain), stale)
+    }
+
     func testASpendingSettlementDoesNotHoldASavingsSelection() {
         let generation = UUID()
         let spending = SettledContactRoute(generation: generation, source: .lightning)

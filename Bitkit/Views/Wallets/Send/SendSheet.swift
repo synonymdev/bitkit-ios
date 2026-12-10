@@ -598,6 +598,16 @@ struct SendSheet: View {
         hasContactPayment && settled != SettledContactRoute(generation: generation, source: source)
     }
 
+    /// A source switch the router isn't asked about keeps the route Confirm settled, so the new source is settled too.
+    static func settlementKeptOnSourceSwitch(
+        _ settled: SettledContactRoute?,
+        generation: UUID,
+        source: WalletType
+    ) -> SettledContactRoute? {
+        guard settled?.generation == generation else { return settled }
+        return SettledContactRoute(generation: generation, source: source)
+    }
+
     static func isActiveQuickPayRoute(path: [SendRoute], root: SendRoute) -> Bool {
         (path.last ?? root) == .quickpay
     }
@@ -1647,7 +1657,12 @@ struct SendSheet: View {
                 amountIsRoot: currentRoot == .amount,
                 isSetupPending: flow.isSetupPending || flow.isFallbackFundingPending,
                 onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 },
-                onContactRouteSettled: { flow.settledContactRoute = SettledContactRoute(generation: app.sendStateGeneration, source: $0) }
+                onContactRouteSettled: { flow.settledContactRoute = SettledContactRoute(generation: app.sendStateGeneration, source: $0) },
+                onContactSourceKeptRoute: {
+                    flow.settledContactRoute = Self.settlementKeptOnSourceSwitch(
+                        flow.settledContactRoute, generation: app.sendStateGeneration, source: $0
+                    )
+                }
             )
         case .hardwareSign:
             let contactContext = app.contactPaymentContext
