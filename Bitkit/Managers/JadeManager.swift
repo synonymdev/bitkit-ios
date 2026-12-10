@@ -447,10 +447,8 @@ final class JadeManager {
             ?? devices.first { walletId != nil && $0.resolvedWalletId == walletId && $0.customLabel != nil }
         // A name restored from a backup, or kept when this wallet was removed, is adopted here; the
         // store masks a pending name out once a paired entry carries it, so adopting it consumes it.
-        // Checked on a Jade's first wired add, the first connect that reads every account; a reconnect has its entry.
-        let legacyWalletIds = previous == nil
-            ? HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: walletId, keptWalletIds: store.keptWalletIds())
-            : []
+        // Checked on every wired connect, so a move that failed or an export without taproot is caught up later.
+        let legacyWalletIds = HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: walletId, keptWalletIds: store.keptWalletIds())
         let pendingNames = store.loadPendingNames()
         let pendingNameOf = { (id: String?) in id.flatMap { pendingNames[$0] }.flatMap { $0.isEmpty ? nil : $0 } }
         let pendingName = pendingNameOf(walletId) ?? legacyWalletIds.lazy.compactMap(pendingNameOf).first
