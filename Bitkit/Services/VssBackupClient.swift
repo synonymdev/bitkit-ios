@@ -49,8 +49,10 @@ actor VssSetupCoordinator {
                 // Reset on any error to allow retry attempts, unless a reset already did and a newer setup is running
                 if generation == startGeneration {
                     state = .idle
+                    Logger.debug("VssSetupCoordinator: setup failed, resetting to idle", context: "VssBackupClient")
+                } else {
+                    Logger.debug("VssSetupCoordinator: setup failed after a reset, state left as is", context: "VssBackupClient")
                 }
-                Logger.debug("VssSetupCoordinator: setup failed, resetting to idle", context: "VssBackupClient")
                 throw error
             }
             // Reset while it ran: what it set up is the previous wallet's client, so it is not marked as set up and

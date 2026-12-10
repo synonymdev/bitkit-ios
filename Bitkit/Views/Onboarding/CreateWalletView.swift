@@ -30,12 +30,14 @@ struct CreateWalletView: View {
 
             HStack(spacing: 16) {
                 CustomButton(title: t("onboarding__new_wallet")) {
-                    do {
-                        wallet.nodeLifecycleState = .initializing
-                        _ = try StartupHandler.createNewWallet(bip39Passphrase: nil)
-                        try wallet.setWalletExistsState()
-                    } catch {
-                        app.toast(error)
+                    wallet.nodeLifecycleState = .initializing
+                    Task { @MainActor in
+                        do {
+                            _ = try await StartupHandler.createNewWallet(bip39Passphrase: nil)
+                            try wallet.setWalletExistsState()
+                        } catch {
+                            app.toast(error)
+                        }
                     }
                 }
                 .accessibilityIdentifier("NewWallet")

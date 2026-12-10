@@ -633,7 +633,7 @@ class BackupService {
 
     static func isTemporaryBackupFailure(_ error: Error) -> Bool {
         switch error {
-        case is VssMergeConflict, ConditionalWriteError.OutcomeUnknown:
+        case is VssMergeConflict, is VssSetupSupersededError, ConditionalWriteError.OutcomeUnknown:
             true
         case MetadataBackupError.walletTemporarilyUnavailable,
              PaykitError.ConcurrentUpdate, PaykitError.SharedStateBusy, PaykitError.Transport,

@@ -31,12 +31,26 @@ final class VssSetupCoordinatorTests: XCTestCase {
                 }
             }
         }
+    }
 
-        func waitUntilEntered() async {
-            for await _ in entered {
-                break
+    /// Waits for the stream's first value, for at most ten seconds.
+    private func waitForFirstValue(of stream: AsyncStream<Void>, file: StaticString = #filePath, line: UInt = #line) async {
+        let arrived = await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                for await _ in stream {
+                    return true
+                }
+                return false
             }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
         }
+        XCTAssertTrue(arrived, "The setup did not start within ten seconds", file: file, line: line)
     }
 
     func testACompletedSetupIsNotRunAgain() async throws {
@@ -57,7 +71,7 @@ final class VssSetupCoordinatorTests: XCTestCase {
 
         // The wiped wallet's setup is still running when the client is reset.
         let staleSetup = Task { try await coordinator.awaitSetup(setupAction: held.action) }
-        await held.waitUntilEntered()
+        await waitForFirstValue(of: held.entered)
         await coordinator.reset()
         held.release()
 
@@ -79,7 +93,7 @@ final class VssSetupCoordinatorTests: XCTestCase {
         let held = HeldSetup(counter: setups)
 
         let first = Task { try await coordinator.awaitSetup(setupAction: held.action) }
-        await held.waitUntilEntered()
+        await waitForFirstValue(of: held.entered)
         let waiter = Task { try await coordinator.awaitSetup { await setups.increment() } }
         // Let the waiter reach the setup in progress.
         for _ in 0 ..< 100 {
@@ -109,19 +123,22 @@ final class VssSetupCoordinatorTests: XCTestCase {
         let failing = Task {
             try await coordinator.awaitSetup {
                 enter.yield()
-                for await _ in released {
-                    break
-                }
+                // Held in a task of its own: the reset cancels the setup's task, and the failure has to land after
+                // the newer setup completed.
+                await Task {
+                    for await _ in released {
+                        break
+                    }
+                }.value
                 throw SetupFailed()
             }
         }
-        for await _ in entered {
-            break
-        }
+        await waitForFirstValue(of: entered)
         await coordinator.reset()
         try await coordinator.awaitSetup { await setups.increment() }
         release.yield()
-        _ = await failing.result
+        let failingResult = await failing.result
+        XCTAssertThrowsError(try failingResult.get()) { XCTAssertTrue($0 is SetupFailed) }
 
         // The newer setup is still the completed one.
         try await coordinator.awaitSetup { await setups.increment() }

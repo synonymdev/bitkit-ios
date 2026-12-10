@@ -660,7 +660,7 @@ extension MigrationsService {
         Logger.info("Starting RN migration", context: "Migration")
 
         try migrateMnemonic(walletIndex: walletIndex)
-        try migratePassphrase(walletIndex: walletIndex)
+        try await migratePassphrase(walletIndex: walletIndex)
         try migratePin()
 
         if hasRNLdkData() {
@@ -702,15 +702,17 @@ extension MigrationsService {
         try Keychain.saveString(key: .bip39Mnemonic(index: walletIndex), str: mnemonic)
     }
 
-    private func migratePassphrase(walletIndex: Int) throws {
+    func migratePassphrase(walletIndex: Int) async throws {
         guard let passphrase = try loadStringFromRNKeychain(key: .passphrase(walletName: rnWalletName)),
               !passphrase.isEmpty
         else {
             return
         }
         try Keychain.saveString(key: .bip39Passphrase(index: walletIndex), str: passphrase)
-        // A read since the mnemonic was saved cached the id of the mnemonic without this passphrase.
+        // A read since the mnemonic was saved cached the id of the mnemonic without this passphrase, and a client set up
+        // from it is signed in to that store.
         VssStoreIdProvider.shared.clearCache()
+        await VssBackupClient.shared.reset()
     }
 
     private func migratePin() throws {

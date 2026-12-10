@@ -9,7 +9,7 @@ class StartupHandler {
     ///  - bip39Passphrase: optional bip39 passphrase
     ///  - walletIndex: wallet index, defaults to zero for first entry
     ///  - Returns: The generated mnemonic
-    static func createNewWallet(bip39Passphrase: String?, walletIndex: Int = 0) throws -> String {
+    static func createNewWallet(bip39Passphrase: String?, walletIndex: Int = 0) async throws -> String {
         let mnemonic = generateEntropyMnemonic(wordCount: .words12)
 
         try Keychain.saveString(key: .bip39Mnemonic(index: walletIndex), str: mnemonic)
@@ -23,8 +23,10 @@ class StartupHandler {
         UserDefaults.standard.set("nativeSegwit", forKey: "selectedAddressType")
         UserDefaults.standard.set("nativeSegwit", forKey: "addressTypesToMonitor")
 
-        // A read between the two saves above cached the id of the mnemonic without its passphrase.
+        // A read between the two saves above cached the id of the mnemonic without its passphrase, and a client set up
+        // from it is signed in to that store.
         VssStoreIdProvider.shared.clearCache()
+        await VssBackupClient.shared.reset()
 
         return mnemonic
     }
@@ -34,7 +36,7 @@ class StartupHandler {
     ///   - mnemonic: 12 or 24 word mnemonic
     ///   - bip39Passphrase: optional bip39 passphrase
     ///   - walletIndex: wallet index, defaults to zero for first
-    static func restoreWallet(mnemonic: String, bip39Passphrase: String?, walletIndex: Int = 0) throws {
+    static func restoreWallet(mnemonic: String, bip39Passphrase: String?, walletIndex: Int = 0) async throws {
         let words = mnemonic.split(separator: " ")
         guard words.count == 12 || words.count == 24 else {
             throw AppError(message: "Mnemonic must be either 12 or 24 words", debugMessage: nil)
@@ -47,7 +49,9 @@ class StartupHandler {
             try Keychain.saveString(key: .bip39Passphrase(index: walletIndex), str: bip39Passphrase)
         }
 
-        // A read between the two saves above cached the id of the mnemonic without its passphrase.
+        // A read between the two saves above cached the id of the mnemonic without its passphrase, and a client set up
+        // from it is signed in to that store.
         VssStoreIdProvider.shared.clearCache()
+        await VssBackupClient.shared.reset()
     }
 }

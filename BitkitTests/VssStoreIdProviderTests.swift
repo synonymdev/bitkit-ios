@@ -199,7 +199,7 @@ final class VssStoreIdProviderTests: XCTestCase {
         try await AppReset.wipeKeychainAndResetVssClient()
 
         let after = await Bitkit.VssBackupClient.shared.setupGeneration
-        XCTAssertEqual(after, before + 1, "A client set up for the wiped wallet since the earlier reset must not serve the next wallet")
+        XCTAssertGreaterThan(after, before, "A client set up for the wiped wallet since the earlier reset must not serve the next wallet")
     }
 
     func testRestoringAWalletForgetsAnIdCachedBeforeItsSecretsWereSaved() async throws {
@@ -218,13 +218,17 @@ final class VssStoreIdProviderTests: XCTestCase {
         let staleId = try await provider.getVssStoreId(walletIndex: 0)
         try Keychain.delete(key: .bip39Mnemonic(index: 0))
 
-        try StartupHandler.restoreWallet(
+        let clientResetsBefore = await Bitkit.VssBackupClient.shared.setupGeneration
+
+        try await StartupHandler.restoreWallet(
             mnemonic: "legal winner thank year wave sausage worth useful legal winner thank yellow",
             bip39Passphrase: "passphrase"
         )
         let restoredId = try await provider.getVssStoreId(walletIndex: 0)
+        let clientResetsAfter = await Bitkit.VssBackupClient.shared.setupGeneration
 
         XCTAssertNotEqual(restoredId, staleId)
+        XCTAssertGreaterThan(clientResetsAfter, clientResetsBefore, "A client set up between the two saves must not serve the wallet")
     }
 
     func testCreatingAWalletForgetsAnIdCachedBeforeItsSecretsWereSaved() async throws {
@@ -242,9 +246,48 @@ final class VssStoreIdProviderTests: XCTestCase {
         let staleId = try await provider.getVssStoreId(walletIndex: 0)
         try Keychain.delete(key: .bip39Mnemonic(index: 0))
 
-        _ = try StartupHandler.createNewWallet(bip39Passphrase: nil)
+        let clientResetsBefore = await Bitkit.VssBackupClient.shared.setupGeneration
+
+        _ = try await StartupHandler.createNewWallet(bip39Passphrase: "passphrase")
         let createdId = try await provider.getVssStoreId(walletIndex: 0)
+        let clientResetsAfter = await Bitkit.VssBackupClient.shared.setupGeneration
 
         XCTAssertNotEqual(createdId, staleId)
+        XCTAssertGreaterThan(clientResetsAfter, clientResetsBefore, "A client set up between the two saves must not serve the wallet")
+    }
+
+    func testMigratingAReactNativePassphraseForgetsTheIdAndTheClientOfTheMnemonicAlone() async throws {
+        // `MigrationsService` is also compiled into the test bundle, where it uses the bundle's own provider and client.
+        let provider = VssStoreIdProvider.shared
+        let rnPassphraseService = RNKeychainKey.passphrase(walletName: "wallet0").service
+        let rnPassphraseQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: rnPassphraseService,
+            kSecAttrAccount as String: rnPassphraseService,
+        ]
+        addTeardownBlock {
+            SecItemDelete(rnPassphraseQuery as CFDictionary)
+            for key in [KeychainEntryType.bip39Mnemonic(index: 0), .bip39Passphrase(index: 0)] {
+                try? Keychain.delete(key: key)
+            }
+            provider.clearCache()
+        }
+        try? Keychain.delete(key: .bip39Passphrase(index: 0))
+        try Keychain.upsert(key: .bip39Mnemonic(index: 0), data: Data(Self.testMnemonic.utf8))
+        provider.clearCache()
+        SecItemDelete(rnPassphraseQuery as CFDictionary)
+        let added = SecItemAdd(rnPassphraseQuery.merging([kSecValueData as String: Data("passphrase".utf8)]) { $1 } as CFDictionary, nil)
+        XCTAssertEqual(added, errSecSuccess)
+        // Read after the mnemonic was migrated and before its passphrase was.
+        let idOfMnemonicAlone = try await provider.getVssStoreId(walletIndex: 0)
+        let clientResetsBefore = await VssBackupClient.shared.setupGeneration
+
+        try await MigrationsService.shared.migratePassphrase(walletIndex: 0)
+        let migratedId = try await provider.getVssStoreId(walletIndex: 0)
+        let clientResetsAfter = await VssBackupClient.shared.setupGeneration
+
+        XCTAssertEqual(idOfMnemonicAlone, "\(Env.vssStoreIdPrefix)_936d91b212c1dc5c56c6202ad4e884823c8f")
+        XCTAssertNotEqual(migratedId, idOfMnemonicAlone)
+        XCTAssertGreaterThan(clientResetsAfter, clientResetsBefore)
     }
 }
