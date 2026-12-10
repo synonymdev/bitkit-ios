@@ -92,6 +92,26 @@ final class BackupMergeCoreTests: XCTestCase {
         XCTAssertEqual(tags, ["rent"])
     }
 
+    func testARestoredRowPutsItsTagsOntoAnActivityAlreadyRestored() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.insert(lightning(id: "ln1", message: "", status: .succeeded))
+        try await activity.insert(lightning(id: "ln2", message: "", status: .succeeded))
+        var receive = metadata(paymentId: "ln2", tags: ["salary"])
+        receive.isReceive = true
+        let rows = [metadata(paymentId: "ln1", tags: ["", "rent"]), receive, metadata(paymentId: "ln3", tags: ["gift"])]
+        try await activity.upsertPreActivityMetadata(BackupMerge.withoutBlankTags(rows))
+
+        try await activity.copyPreActivityTagsToActivities(BackupMerge.withoutBlankTags(rows))
+
+        let sent = try await activity.tags(forActivity: "ln1", walletId: WalletScope.default)
+        let received = try await activity.tags(forActivity: "ln2", walletId: WalletScope.default)
+        XCTAssertEqual(sent, ["rent"])
+        XCTAssertEqual(received, ["salary"])
+        // The send's row stays for the send check, the receive's goes as Core drops it, and an unmatched row waits.
+        let kept = try await activity.getAllPreActivityMetadata().map(\.paymentId).sorted()
+        XCTAssertEqual(kept, ["ln1", "ln3"])
+    }
+
     func testMetadataMergeUsesARowWhoseTagsTheActivityHasWithoutAddingThemAgain() async throws {
         let activity = Bitkit.CoreService.shared.activity
         try await activity.insert(lightning(id: "ln1", message: "", status: .succeeded))

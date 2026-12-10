@@ -1942,6 +1942,43 @@ class ActivityService {
         }
     }
 
+    /// Puts each main-wallet row's tags onto the activity that already holds its payment, matched by payment id, payment hash
+    /// or transaction id. A full restore stores activities before these rows, and Core takes a receive's row only when its
+    /// activity is first stored, so a tag held only in the metadata copy would otherwise never reach it. A matched receive's
+    /// row goes, as Core drops it; a send's row stays for the send check until the next sync takes it.
+    func copyPreActivityTagsToActivities(_ rows: [BitkitCore.PreActivityMetadata]) async throws {
+        try await ServiceQueue.background(.core) {
+            var applied = false
+            var removed = false
+            defer {
+                if applied {
+                    self.activitiesChangedSubject.send()
+                }
+                if removed {
+                    self.metadataChangedSubject.send()
+                }
+            }
+            for row in rows where row.walletId == WalletScope.default {
+                var activityId = try [row.paymentId, row.paymentHash].compactMap { $0 }
+                    .first { try getActivityById(walletId: row.walletId, activityId: $0) != nil }
+                if activityId == nil, let txId = row.txId {
+                    activityId = try BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId)?.id
+                }
+                guard let activityId else { continue }
+                let own = try getTags(walletId: row.walletId, activityId: activityId)
+                let added = row.tags.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !own.contains($0) }
+                if !added.isEmpty {
+                    try addTags(walletId: row.walletId, activityId: activityId, tags: added)
+                    applied = true
+                }
+                if row.isReceive {
+                    try BitkitCore.deletePreActivityMetadata(walletId: row.walletId, paymentId: row.paymentId)
+                    removed = true
+                }
+            }
+        }
+    }
+
     func getAllPreActivityMetadata() async throws -> [BitkitCore.PreActivityMetadata] {
         try await ServiceQueue.background(.core) {
             try BitkitCore.getAllPreActivityMetadata()

@@ -919,6 +919,7 @@ class BackupService {
 
                 try await restoreAppCacheData(payload.cache)
                 try await CoreService.shared.activity.upsertPreActivityMetadata(BackupMerge.withoutBlankTags(payload.tagMetadata))
+                try await CoreService.shared.activity.copyPreActivityTagsToActivities(BackupMerge.withoutBlankTags(payload.tagMetadata))
                 stateQueue.sync { setStoredTagRows(Self.tagRowIds(payload.tagMetadata)) }
 
                 if migration.changed {
