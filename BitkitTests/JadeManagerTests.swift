@@ -685,6 +685,19 @@ final class JadeManagerTests: XCTestCase {
         XCTAssertTrue(sut.knownDevices.isEmpty)
     }
 
+    func testForgettingAJadeKeptUnderItsNativeSegwitIdDropsTheNameUnderTheOlderId() async throws {
+        let sut = try await connectedManager()
+        store.pendingNames[JadeFixtures.walletId] = "Old name"
+
+        await sut.forgetWallet(
+            walletId: JadeFixtures.walletId,
+            pendingName: PendingHwWalletName(walletId: "jade:native-segwit", name: "Kept")
+        )
+
+        XCTAssertNil(store.pendingNames[JadeFixtures.walletId])
+        XCTAssertEqual(store.pendingNames["jade:native-segwit"], "Kept")
+    }
+
     func testSignPsbtCompletesTheSignedPsbtIntoATransaction() async throws {
         let sut = makeManager()
 

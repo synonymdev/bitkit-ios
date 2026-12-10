@@ -74,12 +74,24 @@ enum HwKnownDeviceMatching {
         derive: ([String: String], HwWalletVendor) -> String? = { try? HwWalletId.derive(xpubs: $0, vendor: $1) }
     ) -> String? {
         let fromAll = xpubs.isEmpty ? nil : derive(xpubs, vendor)
-        let fromFunding = vendor == .blockstream ? xpubs[fundingKey].flatMap { derive([fundingKey: $0], vendor) } : nil
+        let fromFunding = jadeFundingWalletId(xpubs: xpubs, vendor: vendor, derive: derive)
         var candidates: [String] = []
         for id in [fromFunding, fromAll].compactMap({ $0 }) where !id.isEmpty && !candidates.contains(id) {
             candidates.append(id)
         }
         return candidates.first(where: keptWalletIds.contains) ?? candidates.first
+    }
+
+    /// The id a Jade of `xpubs` is added under today, from its native segwit account alone; nil for
+    /// other vendors or without that account. Kept data is stored under it so either way of adding
+    /// finds it.
+    static func jadeFundingWalletId(
+        xpubs: [String: String],
+        vendor: HwWalletVendor,
+        derive: ([String: String], HwWalletVendor) -> String? = { try? HwWalletId.derive(xpubs: $0, vendor: $1) }
+    ) -> String? {
+        guard vendor == .blockstream, let funding = xpubs[fundingKey], let id = derive([fundingKey: funding], vendor), !id.isEmpty else { return nil }
+        return id
     }
 
     private static var fundingKey: String {

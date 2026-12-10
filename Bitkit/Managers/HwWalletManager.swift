@@ -310,12 +310,23 @@ final class HwWalletManager: Sendable {
             }
         }
 
+        // A Jade paired before its id came from its native segwit account alone is kept under that id
+        // instead, the one a QR export can reach: it holds no other account to rebuild this id.
+        let keptWalletId = entries(for: walletId).lazy
+            .compactMap { HwKnownDeviceMatching.jadeFundingWalletId(xpubs: $0.xpubs, vendor: $0.vendor) }
+            .first ?? walletId
+        keptMetadata = keptMetadata.map { metadata in
+            var moved = metadata
+            moved.walletId = keptWalletId
+            return moved
+        }
+
         // Read before the removal: without sessions the vendor comes from the entries it drops.
         let vendor = vendor(walletId: walletId)
         removeDevice(walletId: walletId, keptMetadata: keptMetadata)
         // The name rides the same store write that forgets the entries carrying it. A nil name is
         // passed deliberately when keeping nothing: it drops a name an earlier removal kept.
-        let pendingName = PendingHwWalletName(walletId: walletId, name: keptName)
+        let pendingName = PendingHwWalletName(walletId: keptWalletId, name: keptName)
         switch vendor {
         case .trezor:
             await trezorSession?.forgetWallet(walletId: walletId, pendingName: pendingName)

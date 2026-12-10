@@ -917,6 +917,11 @@ extension JadeManager: JadeSessioning {
         }
         let remaining = devices.filter { $0.resolvedWalletId != walletId }
         store.saveAll(remaining, pendingName: pendingName)
+        if let pendingName, pendingName.walletId != walletId {
+            // Kept under the id a QR export reaches: a name still pending under the older id would come
+            // back on a Bluetooth re-add, or stay in backups, after the user chose what to keep.
+            store.setPendingName(walletId: walletId, name: nil)
+        }
         setKnownDevices(remaining)
         Logger.info("Forgot Jade wallet '\(walletId)'", context: Self.logContext)
 

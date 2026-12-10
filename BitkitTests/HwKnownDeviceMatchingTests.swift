@@ -143,6 +143,28 @@ final class HwKnownDeviceMatchingTests: XCTestCase {
         XCTAssertEqual(walletId, "jade:xpubTr+zpub")
     }
 
+    func testRemovedJadesKeptDataIsFoundAgainByAQrReAdd() {
+        let keptUnder = HwKnownDeviceMatching.jadeFundingWalletId(
+            xpubs: ["nativeSegwit": "zpub", "taproot": "xpubTr"],
+            vendor: .blockstream,
+            derive: fakeDerive
+        )
+
+        let walletId = HwKnownDeviceMatching.derivedWalletId(
+            xpubs: ["nativeSegwit": "zpub"],
+            vendor: .blockstream,
+            keptWalletIds: Set([keptUnder].compactMap { $0 }),
+            derive: fakeDerive
+        )
+
+        XCTAssertEqual(keptUnder, "jade:zpub")
+        XCTAssertEqual(walletId, keptUnder)
+    }
+
+    func testOnlyAJadeKeepsItsDataUnderItsNativeSegwitAccount() {
+        XCTAssertNil(HwKnownDeviceMatching.jadeFundingWalletId(xpubs: ["nativeSegwit": "zpub"], vendor: .trezor) { _, _ in "trezor:x" })
+    }
+
     func testQrEntryRoundTripsItsTransportAndFingerprint() throws {
         let device = HwKnownDevice(
             id: "jade:qr:e3ebcc79",
