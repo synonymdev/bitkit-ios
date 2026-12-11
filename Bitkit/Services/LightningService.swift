@@ -838,8 +838,8 @@ class LightningService: NodeLifecycleService {
         Logger.info("Lightning wallet wiped")
     }
 
-    func deleteNetworkGraph() async throws {
-        let graphPath = Env.ldkStorage(walletIndex: currentWalletIndex).appendingPathComponent("network_graph_cache")
+    func deleteNetworkGraph(walletIndex: Int? = nil) async throws {
+        let graphPath = Env.ldkStorage(walletIndex: walletIndex ?? currentWalletIndex).appendingPathComponent("network_graph_cache")
         guard FileManager.default.fileExists(atPath: graphPath.path) else {
             Logger.warn("Network graph cache not found at: \(graphPath.path)")
             return
