@@ -1881,9 +1881,6 @@ struct SendConfirmationView: View {
         outcome == .direct && walletType == .lightning && hasLnurl && !hasInvoice
     }
 
-    /// A source the router refused on Confirm keeps the swipe off while it's selected, so nothing consumes the contact's
-    /// private list for a send with nothing to pay; another source is still payable. A late outcome for a source never
-    /// clears another one's refusal.
     /// An incoming request routed to a source that may pay it is settled, and the sheet may then hold its Savings route
     /// for the first sync. A refusal stays on Confirm, whose state keeps the swipe off, and a contact payment without a
     /// request had its source chosen on Amount.
@@ -1891,6 +1888,9 @@ struct SendConfirmationView: View {
         hasRequest && outcome != .refused && outcome != .stale
     }
 
+    /// A source the router refused on Confirm keeps the swipe off while it's selected, so nothing consumes the contact's
+    /// private list for a send with nothing to pay; another source is still payable. A late outcome for a source never
+    /// clears another one's refusal.
     static func refusedRouteSource(after outcome: PaykitRouteOutcome, on walletType: WalletType, previous: WalletType?) -> WalletType? {
         if outcome == .refused {
             return walletType

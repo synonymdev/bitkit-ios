@@ -580,22 +580,17 @@ struct SendSheet: View {
         route == .confirm && paysFromSavings && !hasSynced && !isContactPayment && !hasHardwareFunding
     }
 
-    /// The smallest send a hardware wallet composes: one P2WPKH input, a payment and a change output.
-    static let minimalHardwareSendVBytes: UInt64 = 141
+    /// The smallest fee any hardware send can carry: one native SegWit input with a low-R signature and one native SegWit
+    /// output, with no change, at 1 sat/vbyte (109 vbytes). A lower bound only, so From is never hidden from a wallet the
+    /// exact hardware preview can pay.
+    static let minimalHardwareSendFeeSats: UInt64 = 109
 
     /// Only a hardware wallet that can pay the send and at least the smallest fee is a way out of the software Savings
-    /// wait. The fee is that of the smallest send at the selected rate, or 1 sat/vbyte before rates load: a larger
-    /// estimate would hide From from a wallet the exact compose can pay. Before Confirm has seeded the amount from a fixed
+    /// wait; the hardware preview on Confirm decides the real fee. Before Confirm has seeded the amount from a fixed
     /// invoice, the invoice's own amount is the send's.
-    static func hardwareCovers(
-        amountSats: UInt64?,
-        invoiceAmountSats: UInt64?,
-        hardwareFundingSats: UInt64,
-        satsPerVByte: UInt64? = nil
-    ) -> Bool {
+    static func hardwareCovers(amountSats: UInt64?, invoiceAmountSats: UInt64?, hardwareFundingSats: UInt64) -> Bool {
         let amount = amountSats ?? invoiceAmountSats ?? 0
-        let minimalFee = max(satsPerVByte ?? 1, 1) * minimalHardwareSendVBytes
-        return amount > 0 && hardwareFundingSats >= amount + minimalFee
+        return amount > 0 && hardwareFundingSats >= amount + minimalHardwareSendFeeSats
     }
 
     /// A contact payment is settled only for the source Confirm routed it on; selecting another source unsettles it until
@@ -1092,8 +1087,7 @@ struct SendSheet: View {
             hasHardwareFunding: Self.hardwareCovers(
                 amountSats: wallet.sendAmountSats,
                 invoiceAmountSats: app.scannedOnchainInvoice?.amountSatoshis,
-                hardwareFundingSats: hwWalletManager.maximumFundingBalanceSats,
-                satsPerVByte: wallet.selectedFeeRateSatsPerVByte.map(UInt64.init)
+                hardwareFundingSats: hwWalletManager.maximumFundingBalanceSats
             )
         )
     }
