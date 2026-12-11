@@ -101,6 +101,9 @@ final class SendPresentationState {
     var quickPayAwaitsValidation = false
     /// The send generation and source whose contact payment Confirm has routed, after which a Savings route waits for its sync.
     var settledContactRoute: SettledContactRoute?
+    /// The hardware send whose exact preview found no wallet that can fund it before the first Savings sync, so the
+    /// Savings wait and its timeout stay for it.
+    var unfundableHardwareSend: HardwareSendProbe?
     var incomingPaymentRequest: PaykitPaymentRequest?
     var isSubmittingPayment = false
     /// Confirm screens a running swipe holds; the sheet's drag waits for them too.
@@ -884,6 +887,10 @@ struct SendSheet: View {
                 validatePaymentAfterSync()
             }
         }
+        .task(id: hardwareSendProbe) {
+            guard let probe = hardwareSendProbe else { return }
+            await previewHardwareSend(probe)
+        }
         .task(id: syncTimeoutPhase) {
             // Bound the sync overlay wait so a peer that never connects can't leave the user
             // waiting indefinitely (the onChange above only fires if channels become usable).
@@ -1085,12 +1092,56 @@ struct SendSheet: View {
                 generation: app.sendStateGeneration,
                 source: app.selectedWalletToPayFrom
             ),
-            hasHardwareFunding: Self.hardwareCovers(
-                amountSats: wallet.sendAmountSats,
-                invoiceAmountSats: app.scannedOnchainInvoice?.amountSatoshis,
-                hardwareFundingSats: hwWalletManager.maximumFundingBalanceSats
-            )
+            hasHardwareFunding: Self.hardwareFundsSend(probe: hardwareSendProbe, unfundable: flow.unfundableHardwareSend)
         )
+    }
+
+    /// The hardware send to preview while the first Savings sync is pending, once some wallet's balance clears the floor.
+    private var hardwareSendProbe: HardwareSendProbe? {
+        guard !wallet.hasSyncedOnchainSinceStart, let address = app.scannedOnchainInvoice?.address,
+              Self.hardwareCovers(
+                  amountSats: wallet.sendAmountSats,
+                  invoiceAmountSats: app.scannedOnchainInvoice?.amountSatoshis,
+                  hardwareFundingSats: hwWalletManager.maximumFundingBalanceSats
+              )
+        else { return nil }
+        return HardwareSendProbe(
+            address: address,
+            amountSats: wallet.sendAmountSats ?? app.scannedOnchainInvoice?.amountSatoshis ?? 0,
+            hardwareFundingSats: hwWalletManager.maximumFundingBalanceSats,
+            satsPerVByte: UInt64(wallet.selectedFeeRateSatsPerVByte ?? 1)
+        )
+    }
+
+    /// The floor only bounds the fee from below: a balance spread over several coins needs more. A hardware wallet is a
+    /// way out of the Savings wait until its exact preview finds that none can fund the send. A new fee rate previews
+    /// again behind the wait, which only a funded preview lifts; a new amount, address or balance starts over.
+    static func hardwareFundsSend(probe: HardwareSendProbe?, unfundable: HardwareSendProbe?) -> Bool {
+        guard let probe else { return false }
+        return unfundable.map { !probe.isSameSend(as: $0) } ?? true
+    }
+
+    /// Composes the send offline on each hardware wallet that clears the floor; when none can fund it, the Savings wait
+    /// comes back with its timeout.
+    private func previewHardwareSend(_ probe: HardwareSendProbe) async {
+        let candidates = hwWalletManager.wallets.filter {
+            Self.hardwareCovers(amountSats: probe.amountSats, invoiceAmountSats: nil, hardwareFundingSats: $0.fundingBalanceSats)
+        }
+        for candidate in candidates {
+            let fee = try? await hwWalletManager.estimateOfflineFundingMiningFee(
+                walletId: candidate.walletId,
+                address: probe.address,
+                sats: probe.amountSats,
+                satsPerVByte: probe.satsPerVByte
+            )
+            guard !Task.isCancelled else { return }
+            if fee != nil {
+                flow.unfundableHardwareSend = nil
+                return
+            }
+        }
+        Logger.info("No hardware wallet can fund \(probe.amountSats) sats before the Savings sync", context: "SendSheet")
+        flow.unfundableHardwareSend = probe
     }
 
     /// Called when the sync overlay has been visible for `syncTimeoutSeconds` without channels becoming usable.
@@ -2254,6 +2305,18 @@ private struct SendComingSoonView: View {
         }
         .sheetBackground()
         .padding(.horizontal, 16)
+    }
+}
+
+struct HardwareSendProbe: Equatable {
+    let address: String
+    let amountSats: UInt64
+    let hardwareFundingSats: UInt64
+    let satsPerVByte: UInt64
+
+    /// The same send to the same funds, whatever fee rate it was previewed at.
+    func isSameSend(as other: HardwareSendProbe) -> Bool {
+        address == other.address && amountSats == other.amountSats && hardwareFundingSats == other.hardwareFundingSats
     }
 }
 
