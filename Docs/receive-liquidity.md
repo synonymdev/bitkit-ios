@@ -4,7 +4,7 @@ This document describes how the receive flow decides whether to show a Lightning
 
 ## Who creates the invoice
 
-With Spark ready, `LightningService` creates the invoice on Spark when there is no ready channel, when a fixed amount is above the ready channels' inbound capacity, or, for an invoice without an amount, when inbound capacity is `0` (a Paykit contact invoice: below 1,000,000 sats). The node creates it otherwise.
+With Spark ready, `LightningService` creates the invoice on Spark when there is no ready channel, when a fixed amount is above the ready channels' inbound capacity, or, for an invoice without an amount, when inbound capacity is `0` (a Paykit contact invoice: below 1,000,000 sats). The node creates it otherwise. Before the node runs its channels cannot take a payment, so Spark creates the invoice whenever it is ready, and a cached invoice is reused then only if Spark made it since launch.
 
 ## Cases
 

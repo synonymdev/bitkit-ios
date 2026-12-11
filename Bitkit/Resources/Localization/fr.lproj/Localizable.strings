@@ -70,6 +70,8 @@
 "hardware__paired_header" = "<accent>Trezor</accent>\nassocié";
 "hardware__paired_header_jade" = "<accent>Jade</accent>\nassocié";
 "hardware__paired_text" = "Bitkit a trouvé des fonds sur votre appareil et les a ajoutés à votre solde.";
+"hardware__paired_text_empty" = "Votre appareil est associé. Les fonds que vous y recevez s'afficheront dans votre solde.";
+"hardware__paired_text_loading" = "Bitkit recherche des fonds sur ce portefeuille.";
 "hardware__paired_label" = "Étiqueter les fonds";
 "hardware__paired_finish" = "Terminer";
 "hardware__passphrase_title" = "Phrase secrète";
@@ -77,7 +79,10 @@
 "hardware__passphrase_header" = "Saisissez la <accent>phrase secrète</accent>";
 "hardware__passphrase_text" = "Si vous avez des fonds protégés par une phrase secrète, saisissez-la ci-dessous pour ajouter également ces fonds au solde de votre portefeuille.";
 "hardware__passphrase_paired_header" = "Phrase secrète : <accent>fonds trouvés</accent>";
+"hardware__passphrase_paired_header_empty" = "Phrase secrète : <accent>portefeuille associé</accent>";
 "hardware__passphrase_paired_text" = "Bitkit a trouvé des fonds protégés par une phrase secrète et les a ajoutés au solde de votre portefeuille.";
+"hardware__passphrase_paired_text_empty" = "Aucun fonds n'a encore été trouvé derrière cette phrase secrète. Les fonds que vous y recevez s'afficheront dans le solde de votre portefeuille.";
+"hardware__passphrase_paired_text_loading" = "Bitkit recherche des fonds derrière cette phrase secrète.";
 "hardware__passphrase_sign_text" = "Saisissez la phrase secrète de ce portefeuille pour que votre appareil matériel puisse signer la transaction.";
 "hardware__passphrase_disabled" = "La protection par phrase secrète est désactivée sur cet appareil matériel. Activez-la dans Trezor Suite, puis réessayez.";
 "hardware__passphrase_duplicate" = "Vous suivez déjà ce portefeuille à phrase secrète.";

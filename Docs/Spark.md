@@ -120,14 +120,17 @@ availability screen. On the advanced screen the user picks which channels and wh
 
 ## Paykit
 
-Contact payments go through bitkit-core's Paykit router (`PaykitRouteService`):
+Contact payments go through bitkit-core's Paykit router (`PaykitRouteService`), from the source the user selected:
 
-- The router first looks for an endpoint the contact published that the wallet can pay directly. Spark's balance
-  counts as Lightning balance, so a Lightning endpoint is paid from Spark or channels by the rule above.
-- When paying from Spending, nothing can be paid directly and the contact published an on-chain endpoint, the app
-  quotes a Spark withdrawal route (`SparkManager.withdrawalRouteLeg`: the amount plus Spark's fee plus the on-chain
-  broadcast fee) and asks the router again. Paying it withdraws from Spark to the contact's address. Paying from
-  Savings never uses Spark.
+- From Savings, the router sees only the contact's on-chain endpoints and pays one directly or not at all; it never
+  uses Spark.
+- From Spending, the router sees the Lightning balance only, so it pays a Lightning endpoint directly and no on-chain
+  endpoint. Spark's balance counts as Lightning balance, so a Lightning endpoint is paid from Spark or channels by the
+  rule above.
+- When Spending pays nothing directly and the contact published an on-chain endpoint, the app quotes a Spark
+  withdrawal route (`SparkManager.withdrawalRouteLeg`: the amount plus Spark's fee plus the on-chain broadcast fee) and
+  asks the router again, even when Savings could have paid that endpoint directly. Paying it withdraws from Spark to
+  the contact's address.
 - Only one contact withdrawal can be pending at a time.
 
 ## Activity and notifications

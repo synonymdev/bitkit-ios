@@ -116,6 +116,41 @@ class WalletViewModel: ObservableObject {
     /// How long a wipe waits for a start or stop in flight, which a hung node start could otherwise hold forever.
     nonisolated static let nodeLifecycleWipeTimeout: Duration = .seconds(30)
     private var isStartAdmissionClosedForWipe = false
+    nonisolated static let nodeStartBackgroundTaskName = "node start"
+
+    /// How long a start may take before App Status stops showing what the last start reached.
+    var nodeStartSlowAfter: Duration = .seconds(15)
+    /// Waits out `nodeStartSlowAfter`; tests pass their own.
+    var nodeStartSlowSleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    /// Set while a start has been in flight for longer than `nodeStartSlowAfter`.
+    @Published private(set) var isNodeStartSlow = false
+    private var nodeStartSlowTimer: Task<Void, Never>?
+
+    /// App Status shows this for Electrum while the node is being built, before the node has tried to connect. A build
+    /// that takes long, as a hung one does, no longer counts on the last start's result.
+    var hasReachedCurrentElectrumServer: Bool {
+        !isNodeStartSlow && electrumConfigService.hasReachedCurrentServer
+    }
+
+    private func beginNodeStartSlowTimer() {
+        endNodeStartSlowTimer()
+        nodeStartSlowTimer = Task { [weak self, nodeStartSlowAfter, nodeStartSlowSleep] in
+            do {
+                try await nodeStartSlowSleep(nodeStartSlowAfter)
+            } catch {
+                return
+            }
+            // A start that ended meanwhile cancelled this timer.
+            guard !Task.isCancelled else { return }
+            self?.isNodeStartSlow = true
+        }
+    }
+
+    private func endNodeStartSlowTimer() {
+        nodeStartSlowTimer?.cancel()
+        nodeStartSlowTimer = nil
+        isNodeStartSlow = false
+    }
 
     init(
         lightningService: LightningService = .shared,
@@ -230,7 +265,13 @@ class WalletViewModel: ObservableObject {
     }
 
     func start(walletIndex: Int = 0) async throws {
-        guard try await withNodeLifecycleLock({ try await startNode(walletIndex: walletIndex) }) else { return }
+        // A start in flight when the app leaves the foreground gets background time to finish, so it is not suspended
+        // mid-build while it holds the lifecycle lock. Past that time the app is suspended as before and the start goes on
+        // under the same lock when the app returns.
+        let didStart = try await withNodeLifecycleLock {
+            try await BackgroundTime.during(Self.nodeStartBackgroundTaskName) { try await startNode(walletIndex: walletIndex) }
+        }
+        guard didStart else { return }
         // A start that finished late does nothing more once a wipe is under way
         guard !isStartAdmissionClosedForWipe, !WipeCoordinator.shared.isGateUp else { return }
 
@@ -296,8 +337,10 @@ class WalletViewModel: ObservableObject {
         syncState()
         // Spark needs no node, so it starts alongside it and keeps running while the node stops.
         Task { await SparkManager.shared.start(walletIndex: walletIndex) }
+        let electrumServerUrl = electrumConfigService.getCurrentServer().fullUrl
+        beginNodeStartSlowTimer()
+        defer { endNodeStartSlowTimer() }
         do {
-            let electrumServerUrl = electrumConfigService.getCurrentServer().fullUrl
             let rgsServerUrl = rgsConfigService.getCurrentServerUrl()
 
             try await MigrationsService.shared.withPendingChannelMigration { migration in
@@ -428,10 +471,15 @@ class WalletViewModel: ObservableObject {
                 }
             })
         } catch {
+            // Only a build failure happens before the node connects to Electrum; any other may be Electrum's.
+            if !NodeStartFailure.isBuildFailure(error) {
+                electrumConfigService.clearReachedServer()
+            }
             nodeLifecycleState = .errorStarting(cause: error)
             throw error
         }
 
+        electrumConfigService.markServerReached(electrumServerUrl)
         nodeLifecycleState = .running
 
         syncState()
@@ -583,6 +631,18 @@ class WalletViewModel: ObservableObject {
         let finalExpirySecs = expirySecs ?? 60 * 60 * 24
         let invoice = try await lightningService.receiveMsats(amountMsats: amountMsats, description: note, expirySecs: finalExpirySecs)
         return invoice.lowercased()
+    }
+
+    /// Waits while the node starts, until it runs or Spark can make an invoice without it.
+    func waitForNodeOrSpark(timeoutSeconds: Double = 10.0) async -> Bool {
+        let startTime = Date()
+        while nodeLifecycleState == .starting, !canReceiveWithSpark {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if Task.isCancelled || Date().timeIntervalSince(startTime) > timeoutSeconds {
+                break
+            }
+        }
+        return nodeLifecycleState == .running || canReceiveWithSpark
     }
 
     @discardableResult
@@ -1588,6 +1648,12 @@ class WalletViewModel: ObservableObject {
         hasUsableChannels || SparkManager.shared.isReady
     }
 
+    /// Whether Spark can make an invoice now, which it does without the node: connected, attached as the rail and not
+    /// exiting.
+    var canReceiveWithSpark: Bool {
+        SparkManager.shared.isReceiving && LightningService.shared.channelFreeRail != nil
+    }
+
     var canCreateReceiveLightningInvoice: Bool {
         let amountSats = invoiceAmountSats > 0 ? invoiceAmountSats : nil
         return canCreateReceiveLightningInvoice(amountSats: amountSats)
@@ -1604,7 +1670,18 @@ class WalletViewModel: ObservableObject {
     @discardableResult
     func refreshReusableOnchainAddress() async throws -> String {
         let addressType = LDKNode.AddressType.fromStorage(UserDefaults.standard.string(forKey: "selectedAddressType"))
-        let address = onchainAddress
+        var address = onchainAddress
+        // The reservation check resolves addresses through the node, so while it starts an unused cached address is
+        // kept, as Spark's invoice needs no node; the refresh once the node runs checks it again. A new address comes
+        // from the node, so it is waited for, and another refresh may have set one meanwhile.
+        if nodeLifecycleState != .running {
+            if !address.isEmpty, try await !coreService.utility.isAddressUsed(address: address) {
+                return address
+            }
+            _ = await waitForNodeToRun()
+            try Task.checkCancellation()
+            address = onchainAddress
+        }
         let isUnavailable = await PrivatePaykitAddressReservationStore.shared.isUnavailableForReusableReceive(address: address)
         if address.isEmpty || isUnavailable {
             return try await PrivatePaykitAddressReservationStore.shared.nextNonReservedReceiveAddress(addressType: addressType)
@@ -1793,6 +1870,7 @@ class WalletViewModel: ObservableObject {
 
     private func hasReusablePublicPaykitInvoice() async -> Bool {
         guard !publicPaykitBolt11.isEmpty, publicPaykitBolt11ExpiresAt > Date().timeIntervalSince1970 + Self.publicPaykitInvoiceRefreshBufferSeconds,
+              canKeepInvoiceForNodeState(publicPaykitBolt11),
               case let .lightning(lightningInvoice) = try? await decode(invoice: publicPaykitBolt11) else { return false }
         return !lightningInvoice.isExpired &&
             lightningInvoice.amountSatoshis == 0 &&
@@ -1974,8 +2052,13 @@ class WalletViewModel: ObservableObject {
     }
 
     func isReceiveInvoiceReusable(_ invoice: String) async throws -> Bool {
-        guard case let .lightning(decoded) = try await decode(invoice: invoice) else { return false }
+        guard canKeepInvoiceForNodeState(invoice), case let .lightning(decoded) = try await decode(invoice: invoice) else { return false }
         return !decoded.isExpired
+    }
+
+    /// While the node is down only the channel-free rail's invoice can be paid, so a cached node invoice is replaced.
+    func canKeepInvoiceForNodeState(_ invoice: String) -> Bool {
+        nodeLifecycleState == .running || lightningService.isRailInvoice(invoice)
     }
 
     func syncReceivePublicPaykitEndpoints(isSessionCurrent: @escaping @MainActor () -> Bool) async throws {

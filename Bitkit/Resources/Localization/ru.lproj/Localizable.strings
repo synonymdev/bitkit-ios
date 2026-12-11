@@ -68,6 +68,8 @@
 "hardware__paired_header" = "Сопряжён\n<accent>Trezor</accent>";
 "hardware__paired_header_jade" = "Сопряжён\n<accent>Jade</accent>";
 "hardware__paired_text" = "Bitkit нашёл средства на вашем устройстве и добавил их к вашему балансу.";
+"hardware__paired_text_empty" = "Ваше устройство сопряжено. Средства, полученные на него, появятся в вашем балансе.";
+"hardware__paired_text_loading" = "Bitkit проверяет, есть ли средства в этом кошельке.";
 "hardware__paired_label" = "Пометить Средства";
 "hardware__paired_finish" = "Готово";
 "hardware__passphrase_title" = "Кодовая Фраза";
@@ -75,7 +77,10 @@
 "hardware__passphrase_header" = "Введите <accent>кодовую фразу</accent>";
 "hardware__passphrase_text" = "Если у вас есть средства, защищённые кодовой фразой, введите её ниже, чтобы также добавить эти средства к балансу кошелька.";
 "hardware__passphrase_paired_header" = "Кодовая фраза: <accent>средства найдены</accent>";
+"hardware__passphrase_paired_header_empty" = "Кодовая фраза: <accent>кошелёк сопряжён</accent>";
 "hardware__passphrase_paired_text" = "Bitkit нашёл средства, защищённые кодовой фразой, и добавил их к балансу вашего кошелька.";
+"hardware__passphrase_paired_text_empty" = "Средства, защищённые этой кодовой фразой, пока не найдены. Полученные средства появятся в балансе вашего кошелька.";
+"hardware__passphrase_paired_text_loading" = "Bitkit проверяет, есть ли средства за этой кодовой фразой.";
 "hardware__passphrase_sign_text" = "Введите кодовую фразу этого кошелька, чтобы аппаратное устройство могло подписать транзакцию.";
 "hardware__passphrase_disabled" = "Защита кодовой фразой отключена на этом аппаратном устройстве. Включите её в Trezor Suite и попробуйте снова.";
 "hardware__passphrase_duplicate" = "Вы уже отслеживаете этот кошелёк с кодовой фразой.";
