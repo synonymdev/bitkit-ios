@@ -18,13 +18,15 @@ final class VssSetupCoordinatorTests: XCTestCase {
         let entered: AsyncStream<Void>
         let release: () -> Void
         let action: @Sendable () async throws -> Void
+        /// How many times the action ended because its task was cancelled.
+        let cancellations = Counter()
 
-        init(counter: Counter, finishesWhenCancelled: Bool = false) {
+        init(counter: Counter, finishesWhenCancelled: Bool = false, failure: Error? = nil) {
             let (entered, enter) = AsyncStream<Void>.makeStream()
             let (released, release) = AsyncStream<Void>.makeStream()
             self.entered = entered
             self.release = { release.yield() }
-            action = {
+            action = { [cancellations] in
                 await counter.increment()
                 enter.yield()
                 if finishesWhenCancelled {
@@ -37,10 +39,34 @@ final class VssSetupCoordinatorTests: XCTestCase {
                     for await _ in released {
                         break
                     }
-                    try Task.checkCancellation()
+                    if Task.isCancelled {
+                        await cancellations.increment()
+                        throw CancellationError()
+                    }
+                }
+                if let failure {
+                    throw failure
                 }
             }
         }
+    }
+
+    /// The task's result, or nil with a failure recorded when it has none within ten seconds.
+    private func boundedResult(
+        of task: Task<Void, Error>,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async -> Result<Void, Error>? {
+        let finished = expectation(description: "The call returned")
+        Task {
+            _ = await task.result
+            finished.fulfill()
+        }
+        guard await XCTWaiter().fulfillment(of: [finished], timeout: 10) == .completed else {
+            XCTFail("The call did not return within ten seconds", file: file, line: line)
+            return nil
+        }
+        return await task.result
     }
 
     /// Waits for the stream's first value, for at most ten seconds.
@@ -112,8 +138,12 @@ final class VssSetupCoordinatorTests: XCTestCase {
         // The reset cancels the held setup, which ends with a CancellationError without being released.
         await coordinator.reset()
 
-        let ownerResult = await owner.result
-        let waiterResult = await waiter.result
+        let ownerResultInTime = await boundedResult(of: owner)
+        // Only so that a setup the reset failed to cancel ends too, and the test fails below instead of hanging.
+        held.release()
+        guard let ownerResult = ownerResultInTime, let waiterResult = await boundedResult(of: waiter) else { return }
+        let cancellations = await held.cancellations.value
+        XCTAssertEqual(cancellations, 1, "The reset must cancel the setup in flight")
         XCTAssertThrowsError(try ownerResult.get()) { XCTAssertTrue($0 is VssSetupSupersededError, "\($0)") }
         let count = await setups.value
         // A waiter that arrived only after the reset ran its own setup instead.
@@ -122,6 +152,57 @@ final class VssSetupCoordinatorTests: XCTestCase {
         } else {
             XCTAssertNoThrow(try waiterResult.get())
         }
+    }
+
+    func testASetupThatFailsWithNoResetFailsWithItsOwnErrorForItsOwnerAndItsWaiter() async throws {
+        let coordinator = VssSetupCoordinator()
+        let setups = Counter()
+        let held = HeldSetup(counter: setups, failure: SetupFailed())
+
+        let owner = Task { try await coordinator.awaitSetup(setupAction: held.action) }
+        await waitForFirstValue(of: held.entered)
+        let waiter = Task { try await coordinator.awaitSetup { await setups.increment() } }
+        // Bounded: the waiter has reached the setup in progress once the actor is free again.
+        for _ in 0 ..< 1000 {
+            await Task.yield()
+        }
+        held.release()
+
+        guard let ownerResult = await boundedResult(of: owner), let waiterResult = await boundedResult(of: waiter) else { return }
+        // A failure that is not from a reset keeps its error: reported as superseded it would be retried for ever.
+        XCTAssertThrowsError(try ownerResult.get()) { XCTAssertTrue($0 is SetupFailed, "\($0)") }
+        let countAfterFailure = await setups.value
+        // A waiter that arrived only after the failure ran its own setup instead.
+        if countAfterFailure == 1 {
+            XCTAssertThrowsError(try waiterResult.get()) { XCTAssertTrue($0 is SetupFailed, "\($0)") }
+            // The failed setup is not kept: the next call sets up again.
+            try await coordinator.awaitSetup { await setups.increment() }
+            let count = await setups.value
+            XCTAssertEqual(count, 2)
+        } else {
+            XCTAssertNoThrow(try waiterResult.get())
+        }
+    }
+
+    func testACancelledCallWithNoResetIsNotReportedAsSuperseded() async throws {
+        let coordinator = VssSetupCoordinator()
+        let setups = Counter()
+        let held = HeldSetup(counter: setups)
+
+        let owner = Task { try await coordinator.awaitSetup(setupAction: held.action) }
+        await waitForFirstValue(of: held.entered)
+        // Cancelling the caller does not cancel the setup, which other callers share.
+        owner.cancel()
+        held.release()
+
+        guard let ownerResult = await boundedResult(of: owner) else { return }
+        XCTAssertNoThrow(try ownerResult.get())
+        let cancellations = await held.cancellations.value
+        XCTAssertEqual(cancellations, 0)
+        // The setup completed, so it is not run again.
+        try await coordinator.awaitSetup { await setups.increment() }
+        let count = await setups.value
+        XCTAssertEqual(count, 1)
     }
 
     func testACallWaitingOnASetupThatAResetSupersedesFails() async throws {

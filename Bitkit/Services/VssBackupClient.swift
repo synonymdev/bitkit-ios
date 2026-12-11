@@ -2,7 +2,8 @@ import CryptoKit
 import Foundation
 import VssRustClientFfi
 
-/// A setup was still running when the client was reset, so the client it set up belongs to the wallet before the reset.
+/// A setup was still running when the client was reset. Whether it then finished, failed, or was cancelled by the reset,
+/// what it set up belongs to the wallet before the reset, and the call is to be made again.
 struct VssSetupSupersededError: LocalizedError {
     var errorDescription: String? {
         "VSS client was reset during its setup"
