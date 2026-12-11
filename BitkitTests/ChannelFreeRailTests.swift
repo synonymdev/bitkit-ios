@@ -2516,6 +2516,23 @@ extension ChannelFreeRailTests {
         XCTAssertTrue(SendConfirmationView.keepsSettlementOnSourceSwitch(to: .onchain, refusedSource: nil))
     }
 
+    func testAnUnderfundedSavingsNeverTakesACarriedSettlement() {
+        // A direct Lightning route on Spending, then Savings picked for the first time: no reroute and no refusal yet
+        XCTAssertFalse(
+            SendConfirmationView.keepsSettlementOnSourceSwitch(to: .onchain, refusedSource: nil, savingsSpendableSats: 0, amountSats: 15000)
+        )
+        XCTAssertFalse(
+            SendConfirmationView.keepsSettlementOnSourceSwitch(to: .onchain, refusedSource: nil, savingsSpendableSats: 14999, amountSats: 15000)
+        )
+        XCTAssertTrue(
+            SendConfirmationView.keepsSettlementOnSourceSwitch(to: .onchain, refusedSource: nil, savingsSpendableSats: 15000, amountSats: 15000)
+        )
+        // Spending's own balance isn't the Savings wait's concern
+        XCTAssertTrue(
+            SendConfirmationView.keepsSettlementOnSourceSwitch(to: .lightning, refusedSource: nil, savingsSpendableSats: 0, amountSats: 15000)
+        )
+    }
+
     func testASpendingSettlementDoesNotHoldASavingsSelection() {
         let generation = UUID()
         let spending = SettledContactRoute(generation: generation, source: .lightning)
