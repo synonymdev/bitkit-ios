@@ -457,6 +457,7 @@ class AppViewModel: ObservableObject {
         if isBolt11Invoice(url) {
             return false
         }
+        // A retired gift link fails to decode, so its error toast shows without waiting for the node.
         if url.scheme?.lowercased() == "bitkit",
            url.host?.lowercased().hasPrefix("gift-") == true
         {
@@ -1314,13 +1315,6 @@ extension AppViewModel {
                 return
             }
             await handlePubkyAuthApproval(sourceURI)
-        case .gift:
-            toast(
-                type: .error,
-                title: t("other__scan_err_decoding"),
-                description: t("other__scan__error__generic"),
-                accessibilityIdentifier: "InvalidAddressToast"
-            )
         default:
             Logger.warn("Unhandled invoice type: \(data)")
             toast(type: .error, title: "Unsupported", description: "This type of invoice is not supported yet")
@@ -1845,7 +1839,7 @@ extension AppViewModel {
                 }
             }
 
-        case .lnurlPay, .lnurlWithdraw, .lnurlChannel, .lnurlAuth, .nodeId, .gift:
+        case .lnurlPay, .lnurlWithdraw, .lnurlChannel, .lnurlAuth, .nodeId:
             // These types are valid if decoded successfully
             result = .valid
 
