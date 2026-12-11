@@ -1,6 +1,7 @@
 @testable import Bitkit
 import Foundation
 import LDKNode
+import Paykit
 import XCTest
 
 final class PublicPaykitServiceTests: XCTestCase {
@@ -22,6 +23,33 @@ final class PublicPaykitServiceTests: XCTestCase {
         XCTAssertEqual(endpoint?.value, "lnbc1example")
         XCTAssertEqual(endpoint?.min, "1000")
         XCTAssertEqual(endpoint?.max, "2000")
+    }
+
+    func testContactEndpointsSkipAddresslessUrisAndKeepTheOthers() throws {
+        let invoice = "lnbcrt1example"
+        let address = "bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk"
+        func parse(_ identifier: String, _ value: String) throws -> PublicPaykitService.Endpoint? {
+            try PublicPaykitService.parseContactEndpoint(
+                identifier: identifier,
+                payload: PaymentPayload(text: PublicPaykitService.serializePayload(value: value))
+            )
+        }
+
+        // A wrapped invoice whose amount the invoice does not state leaves the Savings address.
+        let savings = try [
+            parse("btc-lightning-bolt11", "bitcoin:?lightning=\(invoice)&amount=0.5"),
+            parse("btc-lightning-lnurl", "lightning:bitcoin:?lightning=lnurl1example"),
+            parse("btc-lightning-lnurl", "lightning: bitcoin:\(address)?lightning=lnurl1example"),
+            parse("btc-regtest-p2wpkh", address),
+        ].compactMap { $0 }
+        XCTAssertEqual(savings.map(\.value), [address])
+
+        // A wrapped segwit address leaves the Lightning invoice.
+        let spending = try [
+            parse("btc-regtest-p2wpkh", "BITCOIN:?bcrt=\(address)&lightning=\(invoice)"),
+            parse("btc-lightning-bolt11", invoice),
+        ].compactMap { $0 }
+        XCTAssertEqual(spending.map(\.value), [invoice])
     }
 
     func testParseEndpointRejectsRawStringPayload() {

@@ -443,7 +443,7 @@ final class VssMergeBridge: VssMergeHandler, @unchecked Sendable {
         if let error = error as? VssMergeHandlerError {
             return error
         }
-        if isMerge, error is Swift.DecodingError {
+        if isMerge, error is Swift.DecodingError || error is UnreadableStoredCopy {
             return .Undecodable(reason: String(describing: error))
         }
         return .Failed(reason: String(describing: error))
@@ -507,5 +507,13 @@ struct MergedCopy: Equatable {
 
     static func of(_ value: Data, version: Int64) -> MergedCopy {
         MergedCopy(version: version, digest: Data(SHA256.hash(data: value)))
+    }
+}
+
+/// A stored copy this build can't decode, which reads the same on every retry.
+struct UnreadableStoredCopy: Error, CustomStringConvertible {
+    let underlying: Error
+    var description: String {
+        "\(underlying)"
     }
 }

@@ -112,6 +112,127 @@ final class BackupMergeCoreTests: XCTestCase {
         XCTAssertEqual(kept, ["ln1", "ln3"])
     }
 
+    func testARestoredReceiveRowFindsTheOnlyReceiptAtItsAddressAfterIt() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.insert(receipt(id: "tx1", address: "bc1qone", timestamp: 20))
+        try await activity.insert(receipt(id: "tx2", address: "bc1qtwo", timestamp: 20))
+        try await activity.insert(receipt(id: "tx3", address: "bc1qtwo", timestamp: 30))
+        try await activity.insert(receipt(id: "tx4", address: "bc1qold", timestamp: 5))
+        let rows = [
+            receive(paymentId: "inv1", address: "bc1qone", createdAt: 10, tags: ["salary"]),
+            receive(paymentId: "inv2", address: "bc1qtwo", createdAt: 10, tags: ["gift"]),
+            receive(paymentId: "inv3", address: "bc1qold", createdAt: 10, tags: ["rent"]),
+        ]
+        try await activity.upsertPreActivityMetadata(rows)
+
+        try await activity.copyPreActivityTagsToActivities(rows)
+
+        let matched = try await activity.tags(forActivity: "tx1", walletId: WalletScope.default)
+        XCTAssertEqual(matched, ["salary"])
+        // Two receipts after the row, or only one before it, leave the row for Core to apply.
+        for id in ["tx2", "tx3", "tx4"] {
+            let tags = try await activity.tags(forActivity: id, walletId: WalletScope.default)
+            XCTAssertEqual(tags, [], id)
+        }
+        let kept = try await activity.getAllPreActivityMetadata().map(\.paymentId).sorted()
+        XCTAssertEqual(kept, ["inv2", "inv3"])
+    }
+
+    func testAMergedReceiveRowGoesOntoTheOnlyReceiptAtItsAddressAfterIt() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.insert(receipt(id: "tx1", address: "bc1qone", timestamp: 20))
+        try await activity.insert(receipt(id: "tx2", address: "bc1qtwo", timestamp: 20))
+        try await activity.insert(receipt(id: "tx3", address: "bc1qtwo", timestamp: 30))
+        try await activity.insert(receipt(id: "tx4", address: "bc1qold", timestamp: 5))
+        let rows = [
+            receive(paymentId: "inv1", address: "bc1qone", createdAt: 10, tags: ["salary"]),
+            receive(paymentId: "inv2", address: "bc1qtwo", createdAt: 10, tags: ["gift"]),
+            receive(paymentId: "inv3", address: "bc1qold", createdAt: 10, tags: ["rent"]),
+        ]
+        var used: [String] = []
+
+        _ = try await activity.mergePreActivityMetadata { _, applyToActivity in
+            used = try rows.filter(applyToActivity).map(\.paymentId)
+            return []
+        }
+
+        XCTAssertEqual(used, ["inv1"])
+        let tags = try await activity.tags(forActivity: "tx1", walletId: WalletScope.default)
+        XCTAssertEqual(tags, ["salary"])
+    }
+
+    func testAStoredReceiveRowFoldedIntoTheRowForItsAddressAddsNoActivityUpload() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.upsertPreActivityMetadata([receive(paymentId: "inv-here", address: "bc1qnext", createdAt: 1, tags: ["food"])])
+        let writes = WriteLog()
+        let store = FakeStore(mergesCopy: false)
+        let service = try mergingService(
+            stored: [receive(paymentId: "inv-there", address: "bc1qnext", createdAt: 1, tags: ["rent"])],
+            writes: writes,
+            store: store
+        )
+        _ = await service.triggerBackup(category: .metadata)
+        await writes.clear()
+        store.mergesCopy = true
+
+        let outcome = await service.triggerBackup(category: .metadata)
+
+        XCTAssertTrue(outcome == .completed)
+        let written = await writes.keys
+        XCTAssertEqual(written, [BackupCategory.metadata.rawValue])
+        let rows = try await activity.getAllPreActivityMetadata()
+        XCTAssertEqual(rows.map(\.paymentId), ["inv-here"])
+        XCTAssertEqual(rows.map(\.tags), [["food", "rent"]])
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
+    func testAMetadataWriteUploadsTheActivityBackupWhenAPaymentTakesTheRowAStoredRowFoldedInto() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.upsertPreActivityMetadata([receive(paymentId: "inv-here", address: "bc1qnext", createdAt: 1, tags: [])])
+        let writes = WriteLog()
+        let store = FakeStore(mergesCopy: false)
+        let service = try mergingService(
+            stored: [receive(paymentId: "inv-there", address: "bc1qnext", createdAt: 1, tags: ["rent"])],
+            writes: writes,
+            store: store
+        )
+        _ = await service.triggerBackup(category: .metadata)
+        await writes.clear()
+        store.mergesCopy = true
+        store.beforeMetadataBuild = { [self] in
+            try await activity.insert(lightning(id: "inv-here", message: "", status: .succeeded))
+        }
+
+        let outcome = await service.triggerBackup(category: .metadata)
+
+        XCTAssertTrue(outcome == .completed)
+        let written = await writes.keys
+        XCTAssertEqual(written, [BackupCategory.activity.rawValue, BackupCategory.metadata.rawValue])
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
+    func testTheStartupMergeMergesMetadataPastAnUnreadableActivityCopy() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        let tag = metadata(paymentId: "ln8-\(UUID().uuidString)", tags: ["rent"])
+        try await activity.insert(lightning(id: tag.paymentId, message: "", status: .succeeded))
+        let service = try mergingService(stored: [tag], writes: WriteLog(), getStoredBackup: { key in
+            if key == BackupCategory.activity.rawValue {
+                return VssItem(key: key, value: Data("not a backup".utf8), version: 1)
+            }
+            return try VssItem(key: key, value: self.metadataCopy([tag], createdAt: 3), version: 1)
+        })
+
+        let merged = await service.mergeStoredCopies(generation: 0)
+
+        XCTAssertFalse(merged)
+        let tags = try await activity.tags(forActivity: tag.paymentId, walletId: WalletScope.default)
+        XCTAssertEqual(tags, ["rent"])
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
     func testMetadataMergeUsesARowWhoseTagsTheActivityHasWithoutAddingThemAgain() async throws {
         let activity = Bitkit.CoreService.shared.activity
         try await activity.insert(lightning(id: "ln1", message: "", status: .succeeded))
@@ -459,6 +580,23 @@ final class BackupMergeCoreTests: XCTestCase {
             channelId: nil,
             createdAt: 0
         )
+    }
+
+    private func receive(paymentId: String, address: String, createdAt: UInt64, tags: [String]) -> PreActivityMetadata {
+        var row = metadata(paymentId: paymentId, tags: tags)
+        row.address = address
+        row.isReceive = true
+        row.createdAt = createdAt
+        return row
+    }
+
+    private func receipt(id: String, address: String, timestamp: UInt64) -> Activity {
+        .onchain(OnchainActivity(
+            walletId: WalletScope.default, id: id, txType: .received, txId: id, value: 1000, fee: 1, feeRate: 1,
+            address: address, confirmed: true, timestamp: timestamp, isBoosted: false, boostTxIds: [], isTransfer: false,
+            doesExist: true, confirmTimestamp: nil, channelId: nil, transferTxId: nil, contact: nil, createdAt: nil,
+            updatedAt: nil, seenAt: nil
+        ))
     }
 
     private func lightning(id: String, message: String, status: PaymentState) -> Activity {

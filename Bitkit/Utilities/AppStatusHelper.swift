@@ -51,16 +51,26 @@ struct AppStatusHelper {
     }
 
     static func bitcoinNodeStatus(from wallet: WalletViewModel, network: NetworkMonitor) -> HealthStatus {
-        let isOnline = network.isConnected
+        bitcoinNodeStatus(
+            isOnline: network.isConnected,
+            nodeState: wallet.nodeLifecycleState,
+            hasReachedElectrum: wallet.hasReachedCurrentElectrumServer
+        )
+    }
 
+    /// The node connects to Electrum only at the end of its start, so while it is being built the row keeps the result of
+    /// the last start against this server instead of showing "Connecting...".
+    nonisolated static func bitcoinNodeStatus(isOnline: Bool, nodeState: NodeLifecycleState, hasReachedElectrum: Bool) -> HealthStatus {
         guard isOnline else {
             return .error
         }
 
-        switch wallet.nodeLifecycleState {
+        switch nodeState {
         case .running:
             return .ready
-        case .starting, .initializing, .stopping, .stopped:
+        case .starting, .initializing:
+            return hasReachedElectrum ? .ready : .pending
+        case .stopping, .stopped:
             return .pending
         case .errorStarting:
             return .error
