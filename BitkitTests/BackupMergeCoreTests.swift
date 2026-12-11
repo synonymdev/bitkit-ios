@@ -556,15 +556,15 @@ final class BackupMergeCoreTests: XCTestCase {
                 if key == BackupCategory.activity.rawValue {
                     await store.afterActivityUpload()
                 }
-                return 2
+                return .of(Data(), version: 2)
             },
             // The client's version rule: a copy merges when its version is not the one this device last merged.
-            mergeStoredCopy: { key, seenVersion, merge in
+            mergeStoredCopy: { key, seen, merge in
                 guard let stored = try await getStoredBackup(key) else { return nil }
-                if stored.version != seenVersion || stored.version == 1 {
+                if stored.version != seen.version || stored.version == 1 {
                     try await merge(stored.value)
                 }
-                return stored.version
+                return .of(stored.value, version: stored.version)
             }
         )
     }
