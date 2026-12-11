@@ -1108,9 +1108,19 @@ struct SendSheet: View {
         return HardwareSendProbe(
             address: address,
             amountSats: wallet.sendAmountSats ?? app.scannedOnchainInvoice?.amountSatoshis ?? 0,
-            hardwareFundingSats: hwWalletManager.maximumFundingBalanceSats,
+            hardwareFunding: hardwareFundingState,
             satsPerVByte: UInt64(wallet.selectedFeeRateSatsPerVByte ?? 1)
         )
+    }
+
+    /// Every hardware wallet's coins, so a wallet that loads or a deposit that lands previews the send again.
+    private var hardwareFundingState: Int {
+        var hasher = Hasher()
+        for wallet in hwWalletManager.wallets.sorted(by: { $0.walletId < $1.walletId }) {
+            hasher.combine(wallet.walletId)
+            hasher.combine(hwWalletManager.fundingStateFingerprint(walletId: wallet.walletId))
+        }
+        return hasher.finalize()
     }
 
     /// The floor only bounds the fee from below: a balance spread over several coins needs more. A hardware wallet is a
@@ -2311,12 +2321,13 @@ private struct SendComingSoonView: View {
 struct HardwareSendProbe: Equatable {
     let address: String
     let amountSats: UInt64
-    let hardwareFundingSats: UInt64
+    /// The paired hardware wallets and their coins.
+    let hardwareFunding: Int
     let satsPerVByte: UInt64
 
     /// The same send to the same funds, whatever fee rate it was previewed at.
     func isSameSend(as other: HardwareSendProbe) -> Bool {
-        address == other.address && amountSats == other.amountSats && hardwareFundingSats == other.hardwareFundingSats
+        address == other.address && amountSats == other.amountSats && hardwareFunding == other.hardwareFunding
     }
 }
 

@@ -2470,18 +2470,18 @@ extension ChannelFreeRailTests {
     }
 
     func testAnUnfundableHardwarePreviewKeepsTheSavingsWait() {
-        let probe = HardwareSendProbe(address: "bcrt1q", amountSats: 30000, hardwareFundingSats: 30120, satsPerVByte: 1)
+        let probe = HardwareSendProbe(address: "bcrt1q", amountSats: 30000, hardwareFunding: 1, satsPerVByte: 1)
         // Pending or funded preview: the hardware wallet stays a way out
         XCTAssertTrue(SendSheet.hardwareFundsSend(probe: probe, unfundable: nil))
         // Two 15,060-sat coins clear the floor but can't fund 30,000 with two inputs: the wait and its timeout stay
         XCTAssertFalse(SendSheet.hardwareFundsSend(probe: probe, unfundable: probe))
         // A fee rate that loads later previews again behind the wait, so the overlay doesn't flash off
-        let loadedRate = HardwareSendProbe(address: "bcrt1q", amountSats: 30000, hardwareFundingSats: 30120, satsPerVByte: 4)
+        let loadedRate = HardwareSendProbe(address: "bcrt1q", amountSats: 30000, hardwareFunding: 1, satsPerVByte: 4)
         XCTAssertFalse(SendSheet.hardwareFundsSend(probe: loadedRate, unfundable: probe))
-        // A deposit or a new amount is a new send, so the hardware wallet is a way out again while it's previewed
-        let deposit = HardwareSendProbe(address: "bcrt1q", amountSats: 30000, hardwareFundingSats: 60120, satsPerVByte: 1)
+        // A deposit, a wallet that finishes loading or a new amount is a new send, so the hardware wallet is a way out again while it's previewed
+        let deposit = HardwareSendProbe(address: "bcrt1q", amountSats: 30000, hardwareFunding: 2, satsPerVByte: 1)
         XCTAssertTrue(SendSheet.hardwareFundsSend(probe: deposit, unfundable: probe))
-        let other = HardwareSendProbe(address: "bcrt1q", amountSats: 29000, hardwareFundingSats: 30120, satsPerVByte: 1)
+        let other = HardwareSendProbe(address: "bcrt1q", amountSats: 29000, hardwareFunding: 1, satsPerVByte: 1)
         XCTAssertTrue(SendSheet.hardwareFundsSend(probe: other, unfundable: probe))
         // Below the floor there is nothing to preview
         XCTAssertFalse(SendSheet.hardwareFundsSend(probe: nil, unfundable: nil))
