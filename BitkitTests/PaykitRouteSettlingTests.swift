@@ -37,8 +37,8 @@ final class PaykitRouteSettlingTests: XCTestCase {
                 return [ServiceRouteLeg(
                     service: SparkManager.routeService,
                     endpoint: onchain,
-                    deliveredSat: amountSats,
-                    debitSat: amountSats + 300,
+                    delivered: .sats(amountSats),
+                    debit: .sats(amountSats + 300),
                     atomicity: "trusted",
                     validUntilUnix: 0
                 )]
