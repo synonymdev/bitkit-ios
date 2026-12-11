@@ -15,25 +15,46 @@ struct ShopCard: Identifiable {
     let description: String
     let imageName: String
     let color: Color
-    let route: String
+    let destination: ShopCardDestination
+    let accessibilityIdentifier: String
+}
+
+/// Bitrefill page of the Services card; Bitrefill has no subscriptions page, streaming is the closest.
+private let servicesPage = "buy/streaming"
+
+/// Destination of a Shop Overview card.
+enum ShopCardDestination {
+    case bitrefill(page: String)
+    case pubkyMarket
 }
 
 enum ShopTab: String, CaseIterable, CustomStringConvertible {
-    case shop
+    case overview
+    case giftCards = "giftcards"
+    case market
     case map
 
     var description: String {
         switch self {
-        case .shop: t("other__shop__discover__tabs__shop")
+        case .overview: t("other__shop__discover__tabs__overview")
+        case .giftCards: t("other__shop__discover__tabs__gift_cards")
+        case .market: t("other__shop__discover__tabs__market")
         case .map: t("other__shop__discover__tabs__map")
         }
+    }
+
+    /// Shared with Android's `Tab-<enum name>` test tags.
+    var accessibilityIdentifier: String {
+        "Tab-\(rawValue)"
     }
 }
 
 struct ShopDiscover: View {
+    @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
 
-    @State private var selectedTab: ShopTab = .shop
+    @State private var selectedTab: ShopTab = .overview
+    @State private var marketPage: PubkyMarketPage?
 
     let navTitle = t("other__shop__discover__nav_title")
 
@@ -70,28 +91,48 @@ struct ShopDiscover: View {
             description: t("other__shop__discover__gift-cards__description"),
             imageName: "gift-figure",
             color: .green24,
-            route: "gift-cards"
+            destination: .bitrefill(page: "gift-cards"),
+            accessibilityIdentifier: "ShopCard-giftcards"
         ),
         ShopCard(
             title: t("other__shop__discover__esims__title"),
             description: t("other__shop__discover__esims__description"),
             imageName: "globe-sphere",
             color: .yellow24,
-            route: "esims"
+            destination: .bitrefill(page: "esims"),
+            accessibilityIdentifier: "ShopCard-esims"
         ),
         ShopCard(
             title: t("other__shop__discover__refill__title"),
             description: t("other__shop__discover__refill__description"),
             imageName: "phone",
             color: .purple24,
-            route: "refill"
+            destination: .bitrefill(page: "refill"),
+            accessibilityIdentifier: "ShopCard-refill"
         ),
         ShopCard(
             title: t("other__shop__discover__travel__title"),
             description: t("other__shop__discover__travel__description"),
             imageName: "rocket2",
             color: .red24,
-            route: "buy/travel"
+            destination: .bitrefill(page: "buy/travel"),
+            accessibilityIdentifier: "ShopCard-travel"
+        ),
+        ShopCard(
+            title: t("other__shop__discover__services__title"),
+            description: t("other__shop__discover__services__description"),
+            imageName: "subscription-clock",
+            color: .blue24,
+            destination: .bitrefill(page: servicesPage),
+            accessibilityIdentifier: "ShopCard-services"
+        ),
+        ShopCard(
+            title: t("other__shop__discover__market__title"),
+            description: t("other__shop__discover__market__description"),
+            imageName: "bag",
+            color: .pubkyGreen24,
+            destination: .pubkyMarket,
+            accessibilityIdentifier: "ShopMarketCard"
         ),
     ]
 
@@ -102,8 +143,11 @@ struct ShopDiscover: View {
                     NavigationBar(title: navTitle)
                         .padding(.horizontal, 16)
 
-                    SegmentedControl(selectedTab: $selectedTab, tabs: ShopTab.allCases)
-                        .padding(.horizontal, 16)
+                    SegmentedControl(
+                        selectedTab: $selectedTab,
+                        tabItems: ShopTab.allCases.map { TabItem($0, accessibilityIdentifier: $0.accessibilityIdentifier) }
+                    )
+                    .padding(.horizontal, 16)
                 }
                 .background(
                     ZStack {
@@ -126,67 +170,97 @@ struct ShopDiscover: View {
             content: {
                 Group {
                     switch selectedTab {
-                    case .shop:
-                        shopContent
+                    case .overview:
+                        overviewContent
+                    case .giftCards:
+                        giftCardsContent
+                    case .market:
+                        marketContent
                     case .map:
                         ShopWebView(url: Env.btcMapUrl)
                             .padding(.top, 16)
                             .padding(.horizontal, 16)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .swipeSegmentedTabs(selection: $selectedTab)
             },
             scrollModifier: ShopDiscoverScrollModifier(disableOuterScroll: selectedTab == .map)
         )
         .navigationBarHidden(true)
         .offlineOverlay(title: navTitle)
+        // A link the Market hands to Bitkit (sign-in, payment) shows its sheet under this cover; close the tab first.
+        .onChange(of: app.pendingDeepLinkURL) { _, url in
+            if url != nil {
+                marketPage = nil
+            }
+        }
+        .fullScreenCover(item: $marketPage) { page in
+            SafariView(url: page.url)
+                .ignoresSafeArea()
+        }
     }
 
-    private var shopContent: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            LazyVGrid(
-                columns: [
-                    GridItem(.flexible(), spacing: 16),
-                    GridItem(.flexible(), spacing: 16),
-                ],
-                spacing: 16
-            ) {
-                ForEach(cards) { card in
-                    SuggestionCard(
-                        title: card.title,
-                        description: card.description,
-                        imageName: card.imageName,
-                        accentColor: card.color,
-                        onTap: {
-                            navigation.navigate(.shopMain(page: card.route))
-                        }
-                    )
-                }
+    private var overviewContent: some View {
+        LazyVGrid(
+            columns: [
+                GridItem(.flexible(), spacing: 16),
+                GridItem(.flexible(), spacing: 16),
+            ],
+            spacing: 16
+        ) {
+            ForEach(cards) { card in
+                SuggestionCard(
+                    title: card.title,
+                    description: card.description,
+                    imageName: card.imageName,
+                    accentColor: card.color,
+                    onTap: { open(card.destination) }
+                )
+                .accessibilityIdentifier(card.accessibilityIdentifier)
             }
-            .padding(.bottom, 16)
+        }
+        .padding(.top, 16)
+        .padding(.horizontal, 16)
+    }
 
-            VStack {
-                CaptionMText(t("other__shop__discover__label"))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(height: 50)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.bottom, 8)
-
-            LazyVStack(spacing: 0) {
-                ForEach(categories) { category in
-                    ShopCategoryRow(
-                        title: category.title,
-                        iconName: category.iconName
-                    ) {
-                        navigation.navigate(.shopMain(page: category.route))
-                    }
+    private var giftCardsContent: some View {
+        LazyVStack(spacing: 0) {
+            ForEach(categories) { category in
+                ShopCategoryRow(title: category.title, iconName: category.iconName) {
+                    navigation.navigate(.shopMain(page: category.route))
                 }
             }
         }
         .padding(.top, 16)
         .padding(.horizontal, 16)
+    }
+
+    private var marketContent: some View {
+        LazyVStack(spacing: 0) {
+            ForEach(PubkyMarketCategory.allCases) { category in
+                ShopCategoryRow(title: category.title, iconName: category.iconName) {
+                    openMarket(categoryId: category.categoryId)
+                }
+                .accessibilityIdentifier("MarketCategory-\(category.rawValue)")
+            }
+        }
+        .padding(.top, 16)
+        .padding(.horizontal, 16)
+    }
+
+    private func open(_ destination: ShopCardDestination) {
+        switch destination {
+        case let .bitrefill(page):
+            navigation.navigate(.shopMain(page: page))
+        case .pubkyMarket:
+            openMarket(categoryId: nil)
+        }
+    }
+
+    private func openMarket(categoryId: String?) {
+        guard let url = PubkyMarketOrigin.url(categoryId: categoryId) else { return }
+        marketPage = PubkyMarketPage(url: url)
     }
 }
 
@@ -210,7 +284,7 @@ struct ShopCategoryRow: View {
         Button(action: onTap) {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    CircularIcon(icon: iconName, size: 32)
+                    CircularIcon(icon: iconName, backgroundColor: .clear, size: 32)
                         .padding(.trailing, 8)
 
                     BodyMText(title, textColor: .textPrimary)
@@ -236,6 +310,7 @@ struct ShopCategoryRow: View {
     NavigationStack {
         ShopDiscover()
             .environmentObject(NavigationViewModel())
+            .environmentObject(AppViewModel())
     }
     .preferredColorScheme(.dark)
 }
