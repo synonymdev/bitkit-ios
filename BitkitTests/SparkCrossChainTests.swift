@@ -135,6 +135,16 @@ final class SparkCrossChainTests: XCTestCase {
         ))
     }
 
+    func testASpendingDebitFitsOnlyABalanceThatCoversItAndItsTransferFee() throws {
+        let quote = try SparkCrossChainQuote(
+            prepared: Self.prepared(amountIn: 4349, estimatedOut: 1_930_000, fee: 28319, transferFeeSats: 6),
+            destination: .arbitrum, usdtAmount: 1_960_000, isMaximum: false, requestedSats: 4355
+        )
+        XCTAssertTrue(quote.fitsBalance(4355))
+        XCTAssertFalse(quote.fitsBalance(4354), "The Spark transfer fee is debited too")
+        XCTAssertFalse(quote.fitsBalance(4293))
+    }
+
     func testRefusesAQuoteThatDeliversFarBelowTheTypedAmount() {
         XCTAssertThrowsError(try SparkCrossChainQuote(
             prepared: Self.prepared(amountIn: 1500, estimatedOut: 600_000, fee: 20000, transferFeeSats: 0),

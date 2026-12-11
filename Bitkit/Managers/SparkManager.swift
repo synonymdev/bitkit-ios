@@ -1737,10 +1737,14 @@ final class SparkManager: ChannelFreeLightningRail {
             conversionOptions: nil,
             feePolicy: .feesIncluded
         ))
-        return try SparkCrossChainQuote(
+        let quote = try SparkCrossChainQuote(
             prepared: prepared, destination: destination, usdtAmount: usdtAmount, isMaximum: amountSats == nil,
             requestedSats: amountSats, requestedRecipient: recipient
         )
+        // A debit over the balance never reaches review: Spark would refuse it with an error that reads as an unknown
+        // outcome, holding every USDT payment until it settles.
+        guard quote.fitsBalance(sendableSats) else { throw SdkError.InsufficientFunds(tokenIdentifier: nil) }
+        return quote
     }
 
     /// Sends a cross-chain quote once. The attempt is journaled before `sendPayment` with the send's idempotency key, which
@@ -1779,6 +1783,8 @@ final class SparkManager: ChannelFreeLightningRail {
         }
         guard isCurrent() else { throw CancellationError() }
         guard Self.pendingCrossChainSend == nil else { throw SparkCrossChainError.alreadySending }
+        // The balance can fall after review, as from another payment: refused here, before anything is journaled.
+        guard quote.fitsBalance(sendableSats) else { throw SdkError.InsufficientFunds(tokenIdentifier: nil) }
         let attempt = SparkCrossChainAttempt(
             quoteId: quote.quoteId,
             recipient: quote.recipient,

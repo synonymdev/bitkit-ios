@@ -346,6 +346,11 @@ struct SparkCrossChainQuote {
         return overflow ? .max : total
     }
 
+    /// Whether `balanceSats` covers the Spending debit.
+    func fitsBalance(_ balanceSats: UInt64) -> Bool {
+        SparkManager.fitsBalance(amountSats: amountInSats, feeSats: sourceTransferFeeSats, balanceSats: balanceSats)
+    }
+
     /// The quote can still be sent: more than 5 seconds left, as the USDT path reuses its quotes.
     func isFresh(now: Date = Date()) -> Bool {
         expiresAt.map { $0.timeIntervalSince(now) > 5 } ?? false

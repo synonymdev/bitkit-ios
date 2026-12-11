@@ -1385,7 +1385,8 @@ struct UsdtSendView: View {
         }
         requotedOnExpiry = false
         if isMaximumAmount, let spendingMaximumQuote,
-           spendingMaximumQuote.matches(recipient: recipient, usdtAmount: nil, destination: destination)
+           spendingMaximumQuote.matches(recipient: recipient, usdtAmount: nil, destination: destination),
+           spendingMaximumQuote.fitsBalance(SparkManager.shared.sendableSats)
         {
             spendingQuote = spendingMaximumQuote
             return
@@ -1393,6 +1394,7 @@ struct UsdtSendView: View {
         let prepared = try await prepareSpendingQuote(maximum: isMaximumAmount)
         spendingQuote = prepared
         if prepared.isMaximum {
+            spendingMaximumQuote = prepared
             amount = usdtFormatAmount(amount: prepared.usdtAmount)
         }
     }
