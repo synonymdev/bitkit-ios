@@ -448,7 +448,8 @@ final class JadeManager {
         // A name restored from a backup, or kept when this wallet was removed, is adopted here; the
         // store masks a pending name out once a paired entry carries it, so adopting it consumes it.
         // Checked on every wired connect, so a move that failed or an export without taproot is caught up later.
-        // Only names are read here: tag rows live in Core, which the connect path must not wait on.
+        // Only names are read here, so a reconnect never waits on Core for tag rows; a first add reads them in
+        // `resolvedWalletId`, to find a derived id's kept tags.
         let pendingNames = store.loadPendingNames()
         let legacyNameIds = HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: walletId, keptWalletIds: Set(pendingNames.keys))
         let pendingNameOf = { (id: String?) in id.flatMap { pendingNames[$0] }.flatMap { $0.isEmpty ? nil : $0 } }
@@ -477,7 +478,7 @@ final class JadeManager {
             for legacyWalletId in legacyNameIds {
                 store.setPendingName(walletId: legacyWalletId, name: nil)
             }
-            // Off the connect path, which must not wait on Core or outlive a disconnect.
+            // Off the connect path, so the connect never waits on Core for the move or outlives a disconnect while it runs.
             let store = store
             Task {
                 let tagged = await store.taggedWalletIds()
