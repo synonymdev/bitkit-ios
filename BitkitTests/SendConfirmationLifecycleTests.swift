@@ -68,7 +68,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             endpoints: [endpoint],
             offersSparkLeg: true,
             serviceLeg: ServiceRouteLeg(
-                service: SparkManager.routeService, endpoint: endpoint, deliveredSat: 5000, debitSat: 5300,
+                service: SparkManager.routeService, endpoint: endpoint, delivered: .sats(5000), debit: .sats(5300),
                 atomicity: "trusted", validUntilUnix: 0
             )
         )

@@ -3262,8 +3262,8 @@ extension View {
     let leg = ServiceRouteLeg(
         service: SparkManager.routeService,
         endpoint: onchain,
-        deliveredSat: 20000,
-        debitSat: 22190,
+        delivered: .sats(20000),
+        debit: .sats(22190),
         atomicity: "trusted",
         validUntilUnix: 0
     )

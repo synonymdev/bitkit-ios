@@ -2619,7 +2619,7 @@ class BlocktankService {
 
     func orders(orderIds: [String]? = nil, filter: BtOrderState2? = nil) async throws -> [IBtOrder] {
         try await ServiceQueue.background(.core) {
-            try await getOrders(orderIds: orderIds, filter: filter, refresh: false)
+            try await getOrders(orderIds: orderIds, filter: filter)
         }
     }
 

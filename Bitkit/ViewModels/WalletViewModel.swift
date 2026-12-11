@@ -116,6 +116,41 @@ class WalletViewModel: ObservableObject {
     /// How long a wipe waits for a start or stop in flight, which a hung node start could otherwise hold forever.
     nonisolated static let nodeLifecycleWipeTimeout: Duration = .seconds(30)
     private var isStartAdmissionClosedForWipe = false
+    nonisolated static let nodeStartBackgroundTaskName = "node start"
+
+    /// How long a start may take before App Status stops showing what the last start reached.
+    var nodeStartSlowAfter: Duration = .seconds(15)
+    /// Waits out `nodeStartSlowAfter`; tests pass their own.
+    var nodeStartSlowSleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    /// Set while a start has been in flight for longer than `nodeStartSlowAfter`.
+    @Published private(set) var isNodeStartSlow = false
+    private var nodeStartSlowTimer: Task<Void, Never>?
+
+    /// App Status shows this for Electrum while the node is being built, before the node has tried to connect. A build
+    /// that takes long, as a hung one does, no longer counts on the last start's result.
+    var hasReachedCurrentElectrumServer: Bool {
+        !isNodeStartSlow && electrumConfigService.hasReachedCurrentServer
+    }
+
+    private func beginNodeStartSlowTimer() {
+        endNodeStartSlowTimer()
+        nodeStartSlowTimer = Task { [weak self, nodeStartSlowAfter, nodeStartSlowSleep] in
+            do {
+                try await nodeStartSlowSleep(nodeStartSlowAfter)
+            } catch {
+                return
+            }
+            // A start that ended meanwhile cancelled this timer.
+            guard !Task.isCancelled else { return }
+            self?.isNodeStartSlow = true
+        }
+    }
+
+    private func endNodeStartSlowTimer() {
+        nodeStartSlowTimer?.cancel()
+        nodeStartSlowTimer = nil
+        isNodeStartSlow = false
+    }
 
     init(
         lightningService: LightningService = .shared,
@@ -230,7 +265,13 @@ class WalletViewModel: ObservableObject {
     }
 
     func start(walletIndex: Int = 0) async throws {
-        guard try await withNodeLifecycleLock({ try await startNode(walletIndex: walletIndex) }) else { return }
+        // A start in flight when the app leaves the foreground gets background time to finish, so it is not suspended
+        // mid-build while it holds the lifecycle lock. Past that time the app is suspended as before and the start goes on
+        // under the same lock when the app returns.
+        let didStart = try await withNodeLifecycleLock {
+            try await BackgroundTime.during(Self.nodeStartBackgroundTaskName) { try await startNode(walletIndex: walletIndex) }
+        }
+        guard didStart else { return }
         // A start that finished late does nothing more once a wipe is under way
         guard !isStartAdmissionClosedForWipe, !WipeCoordinator.shared.isGateUp else { return }
 
@@ -296,8 +337,10 @@ class WalletViewModel: ObservableObject {
         syncState()
         // Spark needs no node, so it starts alongside it and keeps running while the node stops.
         Task { await SparkManager.shared.start(walletIndex: walletIndex) }
+        let electrumServerUrl = electrumConfigService.getCurrentServer().fullUrl
+        beginNodeStartSlowTimer()
+        defer { endNodeStartSlowTimer() }
         do {
-            let electrumServerUrl = electrumConfigService.getCurrentServer().fullUrl
             let rgsServerUrl = rgsConfigService.getCurrentServerUrl()
 
             try await MigrationsService.shared.withPendingChannelMigration { migration in
@@ -430,10 +473,15 @@ class WalletViewModel: ObservableObject {
                 }
             })
         } catch {
+            // Only a build failure happens before the node connects to Electrum; any other may be Electrum's.
+            if !NodeStartFailure.isBuildFailure(error) {
+                electrumConfigService.clearReachedServer()
+            }
             nodeLifecycleState = .errorStarting(cause: error)
             throw error
         }
 
+        electrumConfigService.markServerReached(electrumServerUrl)
         nodeLifecycleState = .running
 
         syncState()
