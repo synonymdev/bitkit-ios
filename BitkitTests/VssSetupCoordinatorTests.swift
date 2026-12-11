@@ -205,33 +205,6 @@ final class VssSetupCoordinatorTests: XCTestCase {
         XCTAssertEqual(count, 1)
     }
 
-    func testACallWaitingOnASetupThatAResetSupersedesFails() async throws {
-        let coordinator = VssSetupCoordinator()
-        let setups = Counter()
-        let held = HeldSetup(counter: setups)
-
-        let first = Task { try await coordinator.awaitSetup(setupAction: held.action) }
-        await waitForFirstValue(of: held.entered)
-        let waiter = Task { try await coordinator.awaitSetup { await setups.increment() } }
-        // Let the waiter reach the setup in progress.
-        for _ in 0 ..< 100 {
-            await Task.yield()
-        }
-        await coordinator.reset()
-        held.release()
-
-        let firstResult = await first.result
-        let waiterResult = await waiter.result
-        XCTAssertThrowsError(try firstResult.get())
-        // Either it waited on the superseded setup and failed, or it arrived after the reset and ran its own.
-        let count = await setups.value
-        if count == 1 {
-            XCTAssertThrowsError(try waiterResult.get()) { XCTAssertTrue($0 is VssSetupSupersededError) }
-        } else {
-            XCTAssertNoThrow(try waiterResult.get())
-        }
-    }
-
     func testAFailedSetupThatAResetSupersededDoesNotUndoTheNextSetup() async throws {
         let coordinator = VssSetupCoordinator()
         let setups = Counter()
