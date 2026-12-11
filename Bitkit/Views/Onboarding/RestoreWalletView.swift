@@ -13,6 +13,7 @@ struct RestoreWalletView: View {
     @State private var words: [String] = Array(repeating: "", count: 12)
     @State private var bip39Passphrase = ""
     @State private var showingPassphrase = false
+    @State private var isRestoringWallet = false
     @State private var firstFieldText: String = ""
     @FocusState private var focusedField: Int?
     @FocusState private var isPassphraseFocused: Bool
@@ -235,9 +236,10 @@ struct RestoreWalletView: View {
 
             CustomButton(
                 title: showingPassphrase ? t("onboarding__restore_wallet") : t("onboarding__restore"),
-                isDisabled: !isValidMnemonic
+                isDisabled: !isValidMnemonic,
+                isLoading: isRestoringWallet
             ) {
-                restoreWallet()
+                await restoreWallet()
             }
             .accessibilityIdentifier("RestoreButton")
         }
@@ -265,7 +267,9 @@ struct RestoreWalletView: View {
         }
     }
 
-    private func restoreWallet() {
+    private func restoreWallet() async {
+        guard !isRestoringWallet else { return }
+        isRestoringWallet = true
         wallet.nodeLifecycleState = .initializing
         wallet.isRestoringWallet = true
 
@@ -283,18 +287,17 @@ struct RestoreWalletView: View {
         // When restoring a wallet, monitor all address types to catch any existing funds
         SettingsViewModel.shared.monitorAllAddressTypes()
 
-        Task { @MainActor in
-            do {
-                _ = try await StartupHandler.restoreWallet(mnemonic: bip39Mnemonic, bip39Passphrase: bip39Passphrase)
-                try wallet.setWalletExistsState()
-            } catch {
-                // The node never started, so no sync will lift the hold. Left in place it would silence
-                // every later on-chain receive, across retries and relaunches. #588
-                SettingsViewModel.shared.pendingRestoreActivitySeenSince = 0
-                LightningService.shared.clearSparkRestore()
-                BackupService.shared.setRestoring(false)
-                app.toast(error)
-            }
+        do {
+            _ = try await StartupHandler.restoreWallet(mnemonic: bip39Mnemonic, bip39Passphrase: bip39Passphrase)
+            try wallet.setWalletExistsState()
+        } catch {
+            isRestoringWallet = false
+            // The node never started, so no sync will lift the hold. Left in place it would silence
+            // every later on-chain receive, across retries and relaunches. #588
+            SettingsViewModel.shared.pendingRestoreActivitySeenSince = 0
+            LightningService.shared.clearSparkRestore()
+            BackupService.shared.setRestoring(false)
+            app.toast(error)
         }
     }
 

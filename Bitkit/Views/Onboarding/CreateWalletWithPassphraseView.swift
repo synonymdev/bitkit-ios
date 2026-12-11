@@ -6,6 +6,7 @@ struct CreateWalletWithPassphraseView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var bip39Passphrase: String = ""
+    @State private var isCreatingWallet = false
     @FocusState private var isTextFieldFocused: Bool
 
     var isValidPassphrase: Bool {
@@ -42,8 +43,12 @@ struct CreateWalletWithPassphraseView: View {
                             .padding(.bottom, 28)
                             .accessibilityIdentifier("PassphraseInput")
 
-                        CustomButton(title: t("onboarding__create_new_wallet"), isDisabled: !isValidPassphrase) {
-                            createWallet()
+                        CustomButton(
+                            title: t("onboarding__create_new_wallet"),
+                            isDisabled: !isValidPassphrase,
+                            isLoading: isCreatingWallet
+                        ) {
+                            await createWallet()
                         }
                         .buttonBottomPadding(isFocused: isTextFieldFocused)
                         .accessibilityIdentifier("CreateNewWallet")
@@ -59,16 +64,17 @@ struct CreateWalletWithPassphraseView: View {
         .padding(.horizontal, 16)
     }
 
-    private func createWallet() {
+    private func createWallet() async {
+        guard !isCreatingWallet else { return }
+        isCreatingWallet = true
         wallet.nodeLifecycleState = .initializing
-        Task { @MainActor in
-            do {
-                _ = try await StartupHandler.createNewWallet(bip39Passphrase: bip39Passphrase)
-                try wallet.setWalletExistsState()
-            } catch {
-                Haptics.notify(.error)
-                app.toast(error)
-            }
+        do {
+            _ = try await StartupHandler.createNewWallet(bip39Passphrase: bip39Passphrase)
+            try wallet.setWalletExistsState()
+        } catch {
+            isCreatingWallet = false
+            Haptics.notify(.error)
+            app.toast(error)
         }
     }
 }

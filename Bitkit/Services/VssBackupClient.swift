@@ -30,7 +30,13 @@ actor VssSetupCoordinator {
         case let .inProgress(existingTask):
             Logger.debug("VssSetupCoordinator: setup in progress, waiting for existing task", context: "VssBackupClient")
             let startGeneration = generation
-            try await existingTask.value
+            do {
+                try await existingTask.value
+            } catch {
+                // A reset cancels the setup, which then fails with a cancellation the caller would not retry.
+                guard generation == startGeneration else { throw VssSetupSupersededError() }
+                throw error
+            }
             guard generation == startGeneration else { throw VssSetupSupersededError() }
             Logger.debug("VssSetupCoordinator: existing task completed", context: "VssBackupClient")
             return
@@ -46,13 +52,15 @@ actor VssSetupCoordinator {
             do {
                 try await task.value
             } catch {
-                // Reset on any error to allow retry attempts, unless a reset already did and a newer setup is running
-                if generation == startGeneration {
-                    state = .idle
-                    Logger.debug("VssSetupCoordinator: setup failed, resetting to idle", context: "VssBackupClient")
-                } else {
+                // A reset already made way for a newer setup. It cancelled this one, which fails with a cancellation
+                // the caller would not retry.
+                guard generation == startGeneration else {
                     Logger.debug("VssSetupCoordinator: setup failed after a reset, state left as is", context: "VssBackupClient")
+                    throw VssSetupSupersededError()
                 }
+                // Reset on any error to allow retry attempts
+                state = .idle
+                Logger.debug("VssSetupCoordinator: setup failed, resetting to idle", context: "VssBackupClient")
                 throw error
             }
             // Reset while it ran: what it set up is the previous wallet's client, so it is not marked as set up and
@@ -145,6 +153,9 @@ class VssBackupClient {
                 )
                 Logger.info("VSS client setup with server: '\(vssUrl)'", context: "VssBackupClient")
             }
+        } catch is CancellationError {
+            Logger.debug("VSS client setup cancelled", context: "VssBackupClient")
+            throw CancellationError()
         } catch {
             Logger.error("VSS client setup error: \(error)", context: "VssBackupClient")
             throw error
@@ -169,6 +180,9 @@ class VssBackupClient {
                 )
                 Logger.info("VSS LDK client setup with server: '\(params.vssUrl)'", context: "VssBackupClient")
             }
+        } catch is CancellationError {
+            Logger.debug("VSS LDK client setup cancelled", context: "VssBackupClient")
+            throw CancellationError()
         } catch {
             Logger.error("VSS LDK client setup error: \(error)", context: "VssBackupClient")
             throw error
