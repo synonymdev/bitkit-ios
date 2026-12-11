@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import VssRustClientFfi
 
@@ -91,10 +90,7 @@ struct VssMergeConflict: LocalizedError {
 }
 
 class VssBackupClient {
-    private static let mergeAttempts = 5
-    /// The version an unconditional write resets a key to. An app version from before conditional writes stores that way,
-    /// so a copy at this version may hold another device's data even when this device last saw it.
-    static let legacyVersion: Int64 = 1
+    private static let mergeQueue = DispatchQueue(label: "vss-merge", qos: .userInitiated, attributes: .concurrent)
 
     static let shared = VssBackupClient()
 
@@ -111,8 +107,6 @@ class VssBackupClient {
     static let ldkScorerKeys = [ldkScorerKey, "external_pathfinding_scores_cache"]
     /// Written by ldk-node to a store that uses its current (V1) key schema; a store from before has none.
     static let ldkSchemaVersionKey = "vss_schema_version"
-    private let seenLock = NSLock()
-    private var seenDigests: [String: Set<Data>] = [:]
 
     private init() {}
 
@@ -120,7 +114,6 @@ class VssBackupClient {
         await setupCoordinator.reset()
         await ldkSetupCoordinator.reset()
         ldkClientGeneration.reset()
-        seenLock.withLock { seenDigests.removeAll() }
     }
 
     /// Returns LNURL-auth params when configured. Callers fail closed if this returns nil.
@@ -208,79 +201,77 @@ class VssBackupClient {
         }
     }
 
-    /// Uploads `key` only over the stored copy it has just checked, so a copy another device on the same wallet stored in
-    /// the meantime is never replaced unseen. Each try lists the stored version and, unless it is still at `seenVersion`
-    /// (the version this device last wrote or merged), downloads the copy and hands it to `merge` to fold into local
-    /// state first; then it stores what `build` returns over that version. A copy stored in between starts the next try.
-    /// A copy this build cannot read or decode is written over, so it never blocks the upload. Returns the version stored.
+    /// Uploads `key` only over the stored copy it has just read, so a copy another device on the same wallet stored in
+    /// the meantime is never replaced unseen. The client lists the stored version and, unless it is `seenVersion` (the
+    /// version this device last wrote or merged), hands a copy this device has not seen to `merge` to fold into local
+    /// state first; then it stores what `build` returns over that copy's version, retrying on a concurrent write. A copy
+    /// this build cannot read or decode is written over, so it never blocks the upload. Returns the version stored.
     func putMerged(
         key: String,
         seenVersion: Int64,
-        merge: (Data) async throws -> Void,
-        build: () async throws -> Data
+        merge: @escaping (Data) async throws -> Void,
+        build: @escaping () async throws -> Data
     ) async throws -> Int64 {
+        let handler = VssMergeBridge(key: key, merge: merge, build: build)
+        let version = try await runBlocking(key: key, handler: handler) {
+            try vssPutMerged(key: key, seenVersion: seenVersion, seenDigest: nil, handler: handler).version
+        }
+        Logger.debug("VSS 'putMerged' success for '\(key)' at version: \(version)", context: "VssBackupClient")
+        return version
+    }
+
+    /// Hands a stored copy of `key` this device has not seen to `merge`, without writing. Returns the stored version to
+    /// save as the next `seenVersion`, or nil when nothing new is stored.
+    func mergeStored(key: String, seenVersion: Int64, merge: @escaping (Data) async throws -> Void) async throws -> Int64? {
+        let handler = VssMergeBridge(key: key, merge: merge, build: nil)
+        return try await runBlocking(key: key, handler: handler) {
+            try vssMergeStored(key: key, seenVersion: seenVersion, seenDigest: nil, handler: handler)?.version
+        }
+    }
+
+    /// Records `value` as a copy of `key` this device holds, such as one it restored, so later merges skip it.
+    func markSeen(key: String, value: Data) {
+        do {
+            try vssMarkSeen(key: key, value: value)
+        } catch {
+            Logger.warn("VSS 'markSeen' error for '\(key)': \(error)", context: "VssBackupClient")
+        }
+    }
+
+    /// Runs a blocking merge call on its own thread, never on the cooperative pool its handler's closures run on. The
+    /// merge queue is concurrent: a handler may start another merge (the metadata merge backs up activities).
+    private func runBlocking<T>(key: String, handler: VssMergeBridge, _ call: @escaping () throws -> T) async throws -> T {
         try await awaitSetup()
-        for attempt in 1 ... Self.mergeAttempts {
-            let listed = try await storedVersion(key: key)
-            let stored = if let listed, Self.isNewVersion(listed, seen: seenVersion) {
-                try await readStored(key: key, listed: listed)
-            } else {
-                listed.map { (version: $0, value: Data?.none) }
-            }
-            let isOwnCopy = stored?.value.map { isSeen(key: key, value: $0) } ?? false
-            if let value = stored?.value, !isOwnCopy {
-                do {
-                    try await merge(value)
-                    markSeen(key: key, value: value)
-                } catch where error is DecodingError || error is UnreadableStoredCopy {
-                    Logger.warn("Replacing stored '\(key)' that this build cannot decode", context: "VssBackupClient")
+        // A task cancelled already starts no network call.
+        try Task.checkCancellation()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                Self.mergeQueue.async {
+                    do {
+                        try continuation.resume(returning: call())
+                    } catch let error as VssMergeError {
+                        continuation.resume(throwing: Self.mergeFailure(error, key: key, handlerFailure: handler.failure))
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
                 }
             }
-            let item = try await ConditionalKeyValue(key: key, value: build(), expectedVersion: stored?.version ?? 0)
-            markSeen(key: key, value: item.value)
-            do {
-                let version = try await vssPutConditional(items: [item]).first?.version ?? item.expectedVersion + 1
-                Logger.debug("VSS 'putMerged' success for '\(key)' at version: \(version)", context: "VssBackupClient")
-                return version
-            } catch ConditionalWriteError.Conflict {
-                Logger.debug("Retrying VSS 'putMerged' for '\(key)' after a concurrent write (\(attempt))", context: "VssBackupClient")
-            }
-        }
-        throw VssMergeConflict(key: key)
-    }
-
-    /// Whether `value` is a copy of `key` this device wrote, merged or restored since setup, so merging it again would
-    /// only undo what changed here since.
-    func isSeen(key: String, value: Data) -> Bool {
-        let digest = Data(SHA256.hash(data: value))
-        return seenLock.withLock { seenDigests[key]?.contains(digest) ?? false }
-    }
-
-    func markSeen(key: String, value: Data) {
-        let digest = Data(SHA256.hash(data: value))
-        _ = seenLock.withLock { seenDigests[key, default: []].insert(digest) }
-    }
-
-    /// The version to replace was listed before this read, so a copy another device writes meanwhile is either read and
-    /// merged or makes the conditional write conflict, never replaced unread.
-    private func readStored(key: String, listed: Int64) async throws -> (version: Int64, value: Data?)? {
-        do {
-            return try await vssGet(key: key).map { (version: $0.version, value: $0.value) }
-        } catch VssError.GetError {
-            Logger.warn("Replacing stored '\(key)' that this build cannot read", context: "VssBackupClient")
-            return (version: listed, value: nil)
+        } onCancel: {
+            handler.cancel()
         }
     }
 
-    /// The version stored for `key`, or nil when nothing is stored, without downloading the value.
-    func storedVersion(key: String) async throws -> Int64? {
-        try await awaitSetup()
-        return try await vssListKeys(prefix: key).first { $0.key == key }?.version
-    }
-
-    /// Whether a copy stored at `stored` may hold changes this device has not seen at `seen`.
-    static func isNewVersion(_ stored: Int64, seen: Int64) -> Bool {
-        stored != seen || stored == legacyVersion
+    /// The error a merge call reports to its caller: the handler's own error when the handler stopped it, so callers
+    /// classify it as they would the error itself.
+    static func mergeFailure(_ error: VssMergeError, key: String, handlerFailure: Error?) -> Error {
+        switch error {
+        case .Handler:
+            handlerFailure ?? error
+        case .Conflict:
+            VssMergeConflict(key: key)
+        default:
+            error
+        }
     }
 
     func getObject(key: String) async throws -> VssItem? {
@@ -479,6 +470,119 @@ class VssBackupClient {
             group.cancelAll()
             return result
         }
+    }
+}
+
+/// Runs a merge's async closures for the client's blocking merge loop, which calls it from a thread outside the
+/// cooperative pool. Keeps the last error a closure threw, so the caller sees that error rather than the client's.
+final class VssMergeBridge: VssMergeHandler, @unchecked Sendable {
+    private let key: String
+    private let mergeClosure: (Data) async throws -> Void
+    private let buildClosure: (() async throws -> Data)?
+    private let lock = NSLock()
+    private var isCancelled = false
+    private var running: Task<Void, Never>?
+    private var lastFailure: Error?
+
+    init(key: String, merge: @escaping (Data) async throws -> Void, build: (() async throws -> Data)?) {
+        self.key = key
+        mergeClosure = merge
+        buildClosure = build
+    }
+
+    var failure: Error? {
+        lock.withLock { lastFailure }
+    }
+
+    func cancel() {
+        lock.withLock {
+            isCancelled = true
+            running?.cancel()
+        }
+    }
+
+    func merge(stored: Data) throws {
+        do {
+            try run { [mergeClosure] in try await mergeClosure(stored) }
+        } catch {
+            let handlerError = Self.handlerError(for: error, isMerge: true)
+            if case .Undecodable = handlerError {
+                Logger.warn("This build cannot decode stored '\(key)'", context: "VssBackupClient")
+            }
+            throw handlerError
+        }
+    }
+
+    func build() throws -> Data {
+        do {
+            guard let buildClosure else {
+                throw remember(VssMergeHandlerError.Failed(reason: "Nothing to build for '\(key)'"))
+            }
+            return try run(buildClosure)
+        } catch {
+            throw Self.handlerError(for: error, isMerge: false)
+        }
+    }
+
+    /// A merge that fails to decode the stored copy means this build cannot read it, so the client writes over it; any
+    /// other failure stops the write.
+    static func handlerError(for error: Error, isMerge: Bool) -> VssMergeHandlerError {
+        if let error = error as? VssMergeHandlerError {
+            return error
+        }
+        if isMerge, error is Swift.DecodingError || error is UnreadableStoredCopy {
+            return .Undecodable(reason: String(describing: error))
+        }
+        return .Failed(reason: String(describing: error))
+    }
+
+    /// Runs `operation` in a task and waits for it; the caller's thread is the client's, not one from the pool.
+    private func run<T>(_ operation: @escaping () async throws -> T) throws -> T {
+        let result = ResultBox<T>()
+        let done = DispatchSemaphore(value: 0)
+        try lock.withLock {
+            guard !isCancelled else {
+                lastFailure = CancellationError()
+                throw CancellationError()
+            }
+            running = Task {
+                do {
+                    try await result.set(.success(operation()))
+                } catch {
+                    result.set(.failure(error))
+                }
+                done.signal()
+            }
+        }
+        done.wait()
+        lock.withLock { running = nil }
+        switch result.value {
+        case let .success(value):
+            return value
+        case let .failure(error):
+            throw remember(error)
+        case nil:
+            throw remember(VssMergeHandlerError.Failed(reason: "No result for '\(key)'"))
+        }
+    }
+
+    @discardableResult
+    private func remember(_ error: Error) -> Error {
+        lock.withLock { lastFailure = error }
+        return error
+    }
+}
+
+private final class ResultBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Result<T, Error>?
+
+    var value: Result<T, Error>? {
+        lock.withLock { stored }
+    }
+
+    func set(_ result: Result<T, Error>) {
+        lock.withLock { stored = result }
     }
 }
 

@@ -112,42 +112,52 @@ final class BackupMergeCoreTests: XCTestCase {
         XCTAssertEqual(kept, ["ln1", "ln3"])
     }
 
-    func testARestoredReceiveRowFindsTheOnlyReceiptAtItsAddressAfterIt() async throws {
+    func testARestoredReceiveRowFindsTheOnlyReceiptAtItsAddress() async throws {
         let activity = Bitkit.CoreService.shared.activity
         try await activity.insert(receipt(id: "tx1", address: "bc1qone", timestamp: 20))
         try await activity.insert(receipt(id: "tx2", address: "bc1qtwo", timestamp: 20))
         try await activity.insert(receipt(id: "tx3", address: "bc1qtwo", timestamp: 30))
-        try await activity.insert(receipt(id: "tx4", address: "bc1qold", timestamp: 5))
+        // A confirmed receipt can carry its block's time, earlier than the request.
+        try await activity.insert(receipt(id: "tx4", address: "bc1qblock", timestamp: 5))
+        try await activity.insert(receipt(id: "tx5", address: "bc1qandroid", timestamp: 1_700_000_100))
         let rows = [
             receive(paymentId: "inv1", address: "bc1qone", createdAt: 10, tags: ["salary"]),
             receive(paymentId: "inv2", address: "bc1qtwo", createdAt: 10, tags: ["gift"]),
-            receive(paymentId: "inv3", address: "bc1qold", createdAt: 10, tags: ["rent"]),
+            receive(paymentId: "inv3", address: "bc1qblock", createdAt: 10, tags: ["rent"]),
+            // Android writes a row's time in milliseconds.
+            receive(paymentId: "inv4", address: "bc1qandroid", createdAt: 1_700_000_000_000, tags: ["food"]),
         ]
         try await activity.upsertPreActivityMetadata(rows)
 
         try await activity.copyPreActivityTagsToActivities(rows)
 
-        let matched = try await activity.tags(forActivity: "tx1", walletId: WalletScope.default)
-        XCTAssertEqual(matched, ["salary"])
-        // Two receipts after the row, or only one before it, leave the row for Core to apply.
-        for id in ["tx2", "tx3", "tx4"] {
+        for (id, tags) in [("tx1", ["salary"]), ("tx4", ["rent"]), ("tx5", ["food"])] {
+            let matched = try await activity.tags(forActivity: id, walletId: WalletScope.default)
+            XCTAssertEqual(matched, tags, id)
+        }
+        // Two receipts at one address leave the row for Core to apply.
+        for id in ["tx2", "tx3"] {
             let tags = try await activity.tags(forActivity: id, walletId: WalletScope.default)
             XCTAssertEqual(tags, [], id)
         }
         let kept = try await activity.getAllPreActivityMetadata().map(\.paymentId).sorted()
-        XCTAssertEqual(kept, ["inv2", "inv3"])
+        XCTAssertEqual(kept, ["inv2"])
     }
 
-    func testAMergedReceiveRowGoesOntoTheOnlyReceiptAtItsAddressAfterIt() async throws {
+    func testAMergedReceiveRowGoesOntoTheOnlyReceiptAtItsAddress() async throws {
         let activity = Bitkit.CoreService.shared.activity
         try await activity.insert(receipt(id: "tx1", address: "bc1qone", timestamp: 20))
         try await activity.insert(receipt(id: "tx2", address: "bc1qtwo", timestamp: 20))
         try await activity.insert(receipt(id: "tx3", address: "bc1qtwo", timestamp: 30))
-        try await activity.insert(receipt(id: "tx4", address: "bc1qold", timestamp: 5))
+        // A confirmed receipt can carry its block's time, earlier than the request.
+        try await activity.insert(receipt(id: "tx4", address: "bc1qblock", timestamp: 5))
+        try await activity.insert(receipt(id: "tx5", address: "bc1qandroid", timestamp: 1_700_000_100))
         let rows = [
             receive(paymentId: "inv1", address: "bc1qone", createdAt: 10, tags: ["salary"]),
             receive(paymentId: "inv2", address: "bc1qtwo", createdAt: 10, tags: ["gift"]),
-            receive(paymentId: "inv3", address: "bc1qold", createdAt: 10, tags: ["rent"]),
+            receive(paymentId: "inv3", address: "bc1qblock", createdAt: 10, tags: ["rent"]),
+            // Android writes a row's time in milliseconds.
+            receive(paymentId: "inv4", address: "bc1qandroid", createdAt: 1_700_000_000_000, tags: ["food"]),
         ]
         var used: [String] = []
 
@@ -156,7 +166,7 @@ final class BackupMergeCoreTests: XCTestCase {
             return []
         }
 
-        XCTAssertEqual(used, ["inv1"])
+        XCTAssertEqual(used, ["inv1", "inv3", "inv4"])
         let tags = try await activity.tags(forActivity: "tx1", walletId: WalletScope.default)
         XCTAssertEqual(tags, ["salary"])
     }
@@ -439,6 +449,31 @@ final class BackupMergeCoreTests: XCTestCase {
         XCTAssertEqual(snapshot.stored.map(\.paymentId), ["ln1"])
     }
 
+    func testAStartupMergeHoldsTheStoredCopysRowsWhileTheHeldRowsAreUnknown() async throws {
+        let row = metadata(paymentId: "ln8-\(UUID().uuidString)", tags: ["rent"])
+        let writes = WriteLog()
+        let copy = try metadataCopy([row], createdAt: 3)
+        let service = try mergingService(stored: [], writes: writes, store: FakeStore(mergesCopy: false), getStoredBackup: { key in
+            key == BackupCategory.metadata.rawValue ? VssItem(key: key, value: copy, version: 1) : nil
+        })
+        _ = await service.mergeStoredCopies(generation: 0)
+
+        let outcome = await service.triggerBackup(category: .metadata)
+
+        XCTAssertTrue(outcome == .completed)
+        let written = await writes.keys
+        XCTAssertEqual(written, [BackupCategory.metadata.rawValue])
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
+    func testHardwareWalletTagRowsAreNeverHeld() {
+        var hardware = metadata(paymentId: "hw1", tags: ["food"])
+        hardware.walletId = "jade:wallet"
+
+        XCTAssertEqual(BackupService.tagRowIds([metadata(paymentId: "ln1", tags: ["rent"]), hardware]), ["\(WalletScope.default)/ln1"])
+    }
+
     func testTheActivityBackupSnapshotHoldsOnlyTheMainWallet() async throws {
         let activity = Bitkit.CoreService.shared.activity
         let hardware = "jade:wallet"
@@ -475,8 +510,6 @@ final class BackupMergeCoreTests: XCTestCase {
                 return VssItem(key: key, value: value, version: version)
             }
             return try VssItem(key: key, value: self.metadataCopy([tag], createdAt: 3), version: 1)
-        }, getStoredVersion: { key in
-            key == BackupCategory.activity.rawValue ? await reads.nextVersion() : 1
         })
 
         let merged = await service.mergeStoredCopies(generation: 0)
@@ -496,8 +529,7 @@ final class BackupMergeCoreTests: XCTestCase {
         stored: [PreActivityMetadata],
         writes: WriteLog,
         store: FakeStore = FakeStore(),
-        getStoredBackup: @escaping (String) async throws -> VssItem? = { _ in nil },
-        getStoredVersion: ((String) async throws -> Int64?)? = nil
+        getStoredBackup: @escaping (String) async throws -> VssItem? = { _ in nil }
     ) throws -> BackupService {
         let copy = try metadataCopy(stored, createdAt: 1)
         return try BackupService(
@@ -526,8 +558,14 @@ final class BackupMergeCoreTests: XCTestCase {
                 }
                 return 2
             },
-            getStoredBackup: getStoredBackup,
-            getStoredVersion: getStoredVersion ?? { try await getStoredBackup($0)?.version }
+            // The client's version rule: a copy merges when its version is not the one this device last merged.
+            mergeStoredCopy: { key, seenVersion, merge in
+                guard let stored = try await getStoredBackup(key) else { return nil }
+                if stored.version != seenVersion || stored.version == 1 {
+                    try await merge(stored.value)
+                }
+                return stored.version
+            }
         )
     }
 
@@ -536,24 +574,6 @@ final class BackupMergeCoreTests: XCTestCase {
         return try JSONEncoder().encode(MetadataBackupV1(
             version: 1, createdAt: createdAt, tagMetadata: rows, cache: cache, pubkySession: nil, pubkyContactProfileOverrides: nil
         ))
-    }
-
-    func testAStoredVersionIsNewUnlessThisDeviceSawItOrItIsVersionOne() {
-        XCTAssertFalse(VssBackupClient.isNewVersion(5, seen: 5))
-        XCTAssertTrue(VssBackupClient.isNewVersion(6, seen: 5))
-        XCTAssertTrue(VssBackupClient.isNewVersion(1, seen: 1))
-    }
-
-    func testASeenCopyIsKnownUntilReset() async {
-        let client = VssBackupClient.shared
-        let copy = Data("tags:a".utf8)
-        client.markSeen(key: "TEST_SEEN", value: copy)
-
-        XCTAssertTrue(client.isSeen(key: "TEST_SEEN", value: copy))
-        XCTAssertFalse(client.isSeen(key: "TEST_SEEN", value: Data("tags:b".utf8)))
-        XCTAssertFalse(client.isSeen(key: "OTHER", value: copy))
-        await client.reset()
-        XCTAssertFalse(client.isSeen(key: "TEST_SEEN", value: copy))
     }
 
     private func metadata(paymentId: String, tags: [String]) -> PreActivityMetadata {
@@ -643,10 +663,6 @@ private actor ActivityReads {
 
     init(copies: [Data]) {
         self.copies = copies
-    }
-
-    func nextVersion() -> Int64 {
-        version + 1
     }
 
     func next() -> (Data, Int64) {
