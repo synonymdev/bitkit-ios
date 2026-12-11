@@ -113,7 +113,7 @@ struct LnurlPayConfirm: View {
 
             VStack(alignment: .leading) {
                 MoneyStack(
-                    sats: Int(wallet.sendAmountSats ?? lnurlPayData.minSendableSat),
+                    sats: Int(wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? lnurlPayData.minSendableSat),
                     showSymbol: true,
                     testIdPrefix: "ReviewAmount"
                 )
@@ -253,7 +253,7 @@ struct LnurlPayConfirm: View {
         // Check if we need to show warning for amounts over $100 USD
         if settings.warnWhenSendingOver100 {
             let sats: UInt64 = if let invoice = app.scannedLightningInvoice {
-                wallet.sendAmountSats ?? invoice.amountSatoshis
+                wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? invoice.amountSatoshis
             } else {
                 0
             }
@@ -307,7 +307,7 @@ struct LnurlPayConfirm: View {
             throw NSError(domain: "LNURL", code: -1, userInfo: [NSLocalizedDescriptionKey: "Missing LNURL pay data"])
         }
 
-        let reviewedAmount = wallet.sendAmountSats ?? lnurlPayData.minSendableSat
+        let reviewedAmount = wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? lnurlPayData.minSendableSat
         guard lnurlPayData.accepts(amountSats: reviewedAmount) else {
             throw PaykitPaymentRequestError.amountMismatch
         }
@@ -447,7 +447,7 @@ struct LnurlPayConfirm: View {
             throw PaykitPaymentRequestError.requestExpired
         }
         guard app.ownsContactPaymentContext(context) else { throw PaykitPaymentRequestError.requestUnavailable }
-        guard let amountSats = wallet.sendAmountSats,
+        guard let amountSats = wallet.sendAmountSats(forSend: app.sendStateGeneration),
               request.acceptsPaymentAmount(amountSats, method: .bitcoinLightningLnurl, paymentTerms: app.paykitPaymentTerms),
               request.acceptsLightningInvoiceAmount(milliSatoshis: amountMsats, paymentTerms: app.paykitPaymentTerms)
         else {

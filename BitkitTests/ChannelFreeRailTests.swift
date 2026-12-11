@@ -2671,6 +2671,26 @@ extension ChannelFreeRailTests {
         XCTAssertNil(wallet.sendAmountDraftGeneration)
     }
 
+    func testAnotherSendsDraftIsNotTheReviewedAmount() {
+        let wallet = WalletViewModel()
+        let unified = UUID()
+        let lnurl = UUID()
+        // A funding switch on an amountless unified request saved 5,000 sats
+        wallet.sendAmountSats = 5000
+        wallet.sendAmountDraftGeneration = unified
+        XCTAssertEqual(wallet.sendAmountSats(forSend: unified), 5000)
+        // A fixed LNURL request scanned next opens its review without Amount, so it falls back to its own amount
+        XCTAssertNil(wallet.sendAmountSats(forSend: lnurl))
+        // An amount set for the new send replaces the draft and reads as that send's
+        wallet.setSendAmount(1000, forSend: lnurl)
+        XCTAssertNil(wallet.sendAmountDraftGeneration)
+        XCTAssertEqual(wallet.sendAmountSats(forSend: lnurl), 1000)
+        // Within the draft's own send, setting an amount keeps the draft's tag
+        wallet.sendAmountDraftGeneration = lnurl
+        wallet.setSendAmount(1200, forSend: lnurl)
+        XCTAssertEqual(wallet.sendAmountDraftGeneration, lnurl)
+    }
+
     func testARetryRunsTheNodeStartValidationItSkipped() {
         // The node started while the first attempt was in flight, so its validation never ran
         XCTAssertTrue(SendSheet.revalidatesRetry(

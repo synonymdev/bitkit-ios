@@ -2075,6 +2075,23 @@ class WalletViewModel: ObservableObject {
     /// amount no longer replaces it. See `SendAmountView.keepsDraft`.
     var sendAmountDraftGeneration: UUID?
 
+    /// The amount of the send `generation`. A draft that another send's funding switch saved is not its amount: a recipient
+    /// that opens its review without Amount, such as a fixed LNURL request, falls back to its own amount.
+    func sendAmountSats(forSend generation: UUID) -> UInt64? {
+        if let draftGeneration = sendAmountDraftGeneration, draftGeneration != generation {
+            return nil
+        }
+        return sendAmountSats
+    }
+
+    /// Sets the amount of the send `generation`, dropping a draft another send left so the amount reads as this send's.
+    func setSendAmount(_ amountSats: UInt64?, forSend generation: UUID) {
+        if let draftGeneration = sendAmountDraftGeneration, draftGeneration != generation {
+            sendAmountDraftGeneration = nil
+        }
+        sendAmountSats = amountSats
+    }
+
     func restoreScannedSendAmount(_ amountSats: UInt64) {
         if sendAmountSats != amountSats {
             selectedUtxos = nil
