@@ -59,15 +59,18 @@ struct HwFoundView: View {
                 }
                 .accessibilityIdentifier("HardwareWalletFoundCancel")
 
-                CustomButton(
-                    title: t("common__connect"),
-                    isDisabled: isConnecting,
-                    isLoading: isConnecting,
-                    shouldExpand: true
-                ) {
-                    onConnect()
+                if isConnecting {
+                    // As on Android: a bare spinner in the Connect slot while connecting and while a
+                    // Jade waits for its PIN, instead of a greyed button.
+                    ActivityIndicator(size: CustomButton.Size.large.height / 2)
+                        .frame(maxWidth: .infinity, minHeight: CustomButton.Size.large.height)
+                        .accessibilityIdentifier("HardwareWalletFoundConnect")
+                } else {
+                    CustomButton(title: t("common__connect"), shouldExpand: true) {
+                        onConnect()
+                    }
+                    .accessibilityIdentifier("HardwareWalletFoundConnect")
                 }
-                .accessibilityIdentifier("HardwareWalletFoundConnect")
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 16)

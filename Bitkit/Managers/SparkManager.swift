@@ -1179,8 +1179,8 @@ final class SparkManager: ChannelFreeLightningRail {
         return ServiceRouteLeg(
             service: routeService,
             endpoint: endpoint,
-            deliveredSat: amountSats,
-            debitSat: debitSats,
+            delivered: .sats(amountSats),
+            debit: .sats(debitSats),
             atomicity: routeAtomicity,
             validUntilUnix: validUntilUnix
         )

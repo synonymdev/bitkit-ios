@@ -121,6 +121,8 @@
 "hardware__paired_header" = "Emparelhado\n<accent>Trezor</accent>";
 "hardware__paired_header_jade" = "Emparelhado\n<accent>Jade</accent>";
 "hardware__paired_text" = "A Bitkit encontrou fundos no seu dispositivo e adicionou-os ao seu saldo.";
+"hardware__paired_text_empty" = "O seu dispositivo está emparelhado. Os fundos que receber nele aparecerão no seu saldo.";
+"hardware__paired_text_loading" = "O Bitkit está a verificar se há fundos nesta carteira.";
 "hardware__paired_label" = "Identificar fundos";
 "hardware__paired_finish" = "Concluir";
 "hardware__passphrase_title" = "Frase de Acesso";
@@ -128,7 +130,10 @@
 "hardware__passphrase_header" = "Introduza a <accent>frase de acesso</accent>";
 "hardware__passphrase_text" = "Se tiver fundos protegidos por uma frase de acesso, introduza-a abaixo para adicionar também esses fundos ao saldo da sua carteira.";
 "hardware__passphrase_paired_header" = "Frase de acesso: <accent>fundos encontrados</accent>";
+"hardware__passphrase_paired_header_empty" = "Frase de acesso: <accent>carteira emparelhada</accent>";
 "hardware__passphrase_paired_text" = "A Bitkit encontrou fundos protegidos por uma frase de acesso e adicionou-os ao saldo da sua carteira.";
+"hardware__passphrase_paired_text_empty" = "Ainda não foram encontrados fundos protegidos por esta frase de acesso. Os fundos que receber aparecerão no saldo da sua carteira.";
+"hardware__passphrase_paired_text_loading" = "O Bitkit está a verificar se há fundos nesta frase de acesso.";
 "hardware__passphrase_sign_text" = "Introduza a frase de acesso desta carteira para que o dispositivo de hardware possa assinar a transação.";
 "hardware__passphrase_disabled" = "A proteção por frase de acesso está desativada neste dispositivo de hardware. Ative-a no Trezor Suite e tente novamente.";
 "hardware__passphrase_duplicate" = "Já está a acompanhar esta carteira com frase de acesso.";

@@ -69,6 +69,8 @@
 "hardware__paired_header" = "Gekoppeld:\n<accent>Trezor</accent>";
 "hardware__paired_header_jade" = "Gekoppeld:\n<accent>Jade</accent>";
 "hardware__paired_text" = "Bitkit heeft geld op uw apparaat gevonden en dit aan uw saldo toegevoegd.";
+"hardware__paired_text_empty" = "Uw apparaat is gekoppeld. Geld dat u erop ontvangt, verschijnt in uw saldo.";
+"hardware__paired_text_loading" = "Bitkit controleert deze wallet op geld.";
 "hardware__paired_label" = "Geld labelen";
 "hardware__paired_finish" = "Voltooien";
 "hardware__passphrase_title" = "Wachtwoordzin";
@@ -76,7 +78,10 @@
 "hardware__passphrase_header" = "Voer <accent>wachtwoordzin</accent> in";
 "hardware__passphrase_text" = "Als u geld hebt dat met een wachtwoordzin is beveiligd, voer die dan hieronder in om dit geld ook aan uw walletsaldo toe te voegen.";
 "hardware__passphrase_paired_header" = "Wachtwoordzin: <accent>geld gevonden</accent>";
+"hardware__passphrase_paired_header_empty" = "Wachtwoordzin: <accent>wallet gekoppeld</accent>";
 "hardware__passphrase_paired_text" = "Bitkit heeft geld achter een wachtwoordzin gevonden en dit aan uw walletsaldo toegevoegd.";
+"hardware__passphrase_paired_text_empty" = "Achter deze wachtwoordzin is nog geen geld gevonden. Geld dat u erop ontvangt, verschijnt in uw walletsaldo.";
+"hardware__passphrase_paired_text_loading" = "Bitkit controleert deze wachtwoordzin op geld.";
 "hardware__passphrase_sign_text" = "Voer de wachtwoordzin van deze wallet in, zodat uw hardwareapparaat de transactie kan ondertekenen.";
 "hardware__passphrase_disabled" = "Wachtwoordzinbeveiliging staat uit op dit hardwareapparaat. Schakel deze in via Trezor Suite en probeer het opnieuw.";
 "hardware__passphrase_duplicate" = "U volgt deze wachtwoordzin-wallet al.";

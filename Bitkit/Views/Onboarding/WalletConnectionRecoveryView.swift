@@ -2,7 +2,8 @@ import SwiftUI
 
 struct WalletConnectionRecoveryView: View {
     let onBack: () -> Void
-    let onRetry: () async -> Void
+    /// Returns a failure to show in place of the node start message, such as a backup restore error.
+    let onRetry: () async -> String?
     @ObservedObject var recovery = ConnectionRecoveryService.shared
     @State private var editor: ConnectionRecoveryService.Editor
     @State private var electrum = ""
@@ -12,7 +13,7 @@ struct WalletConnectionRecoveryView: View {
     @State private var work: Task<Void, Never>?
 
     init(editor: ConnectionRecoveryService.Editor, onBack: @escaping () -> Void,
-         onRetry: @escaping () async -> Void, recovery: ConnectionRecoveryService)
+         onRetry: @escaping () async -> String?, recovery: ConnectionRecoveryService)
     {
         self.onBack = onBack
         self.onRetry = onRetry
@@ -75,9 +76,9 @@ struct WalletConnectionRecoveryView: View {
                             let editor = editor
                             saved = false
                             error = nil
-                            await onRetry()
+                            let failure = await onRetry()
                             guard !Task.isCancelled, recovery.isCurrent(editor) else { return }
-                            error = t("other__lnurl_ln_error_msg")
+                            error = failure ?? t("other__lnurl_ln_error_msg")
                         }
                     }.accessibilityIdentifier("RecoveryRetry")
                 }

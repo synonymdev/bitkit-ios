@@ -914,6 +914,11 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
             await beforeNodeReady?()
             return true
         }
+
+        override func waitForNodeOrSpark(timeoutSeconds: Double = 10.0) async -> Bool {
+            await beforeNodeReady?()
+            return true
+        }
     }
 
     private func onchainReceivedEvent(address: String) -> LDKNode.Event {

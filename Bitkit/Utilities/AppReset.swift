@@ -199,6 +199,7 @@ final class AppReset: WipeStepExecutor {
             if let bundleID = Bundle.main.bundleIdentifier {
                 UserDefaults.standard.removePersistentDomain(forName: bundleID)
             }
+            ElectrumConfigService().clearReachedServer()
             try await WatchOnlyAccountManager.shared.clear()
             // Singleton retains stale @AppStorage values after removePersistentDomain
             SettingsViewModel.shared.resetToDefaults()

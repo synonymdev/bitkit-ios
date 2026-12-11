@@ -1643,6 +1643,10 @@ private final class GatedReceiveWallet: WalletViewModel {
         true
     }
 
+    override func waitForNodeOrSpark(timeoutSeconds: Double = 10.0) async -> Bool {
+        true
+    }
+
     override func publishPublicPaykitEndpoints(refreshIfNeeded: Bool, isSessionCurrent: @escaping @MainActor () -> Bool) async throws {
         guard isSessionCurrent() else { return }
         guard let applyPublicEndpoints else {

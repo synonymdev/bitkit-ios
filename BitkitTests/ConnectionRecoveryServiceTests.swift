@@ -58,7 +58,7 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         window.overrideUserInterfaceStyle = .dark
         let appeared = expectation(description: "Editor appears in the test window")
-        let host = UIHostingController(rootView: WalletConnectionRecoveryView(editor: editor, onBack: {}, onRetry: {}, recovery: service)
+        let host = UIHostingController(rootView: WalletConnectionRecoveryView(editor: editor, onBack: {}, onRetry: { nil }, recovery: service)
             .onAppear { appeared.fulfill() })
         window.rootViewController = host
         window.makeKeyAndVisible()
@@ -104,7 +104,7 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
         }
         await fulfillment(of: [entered], timeout: 2)
         let appeared = expectation(description: "Editor is presented during startup")
-        let host = UIHostingController(rootView: WalletConnectionRecoveryView(editor: editor, onBack: {}, onRetry: {}, recovery: service)
+        let host = UIHostingController(rootView: WalletConnectionRecoveryView(editor: editor, onBack: {}, onRetry: { nil }, recovery: service)
             .onAppear { appeared.fulfill() })
         window.rootViewController = host
         window.makeKeyAndVisible()
