@@ -6,10 +6,9 @@ import Foundation
 enum BackupMerge {
     /// Adds the stored entries missing here, and adds the stored tags to an entry both hold. Returns whether anything
     /// changed, and, for each stored row whose tags went into a row under another payment id for the same receive
-    /// address, that row's `<walletId>/<paymentId>` keyed by the stored row's. Tags for an activity this device already holds go onto the activity
-    /// itself: a
-    /// hardware activity's because the backup takes an activity's tags over its stored row, a main-wallet one's because
-    /// Core drops a row once its payment arrives.
+    /// address, that row's `<walletId>/<paymentId>` keyed by the stored row's. Tags for an activity this device already
+    /// holds go onto the activity itself: a hardware activity's because the backup takes an activity's tags over its
+    /// stored row, a main-wallet one's because Core drops a row once its payment arrives.
     static func mergeTagMetadata(
         _ stored: [BitkitCore.PreActivityMetadata],
         activity: ActivityService

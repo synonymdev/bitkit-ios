@@ -112,42 +112,52 @@ final class BackupMergeCoreTests: XCTestCase {
         XCTAssertEqual(kept, ["ln1", "ln3"])
     }
 
-    func testARestoredReceiveRowFindsTheOnlyReceiptAtItsAddressAfterIt() async throws {
+    func testARestoredReceiveRowFindsTheOnlyReceiptAtItsAddress() async throws {
         let activity = Bitkit.CoreService.shared.activity
         try await activity.insert(receipt(id: "tx1", address: "bc1qone", timestamp: 20))
         try await activity.insert(receipt(id: "tx2", address: "bc1qtwo", timestamp: 20))
         try await activity.insert(receipt(id: "tx3", address: "bc1qtwo", timestamp: 30))
-        try await activity.insert(receipt(id: "tx4", address: "bc1qold", timestamp: 5))
+        // A confirmed receipt can carry its block's time, earlier than the request.
+        try await activity.insert(receipt(id: "tx4", address: "bc1qblock", timestamp: 5))
+        try await activity.insert(receipt(id: "tx5", address: "bc1qandroid", timestamp: 1_700_000_100))
         let rows = [
             receive(paymentId: "inv1", address: "bc1qone", createdAt: 10, tags: ["salary"]),
             receive(paymentId: "inv2", address: "bc1qtwo", createdAt: 10, tags: ["gift"]),
-            receive(paymentId: "inv3", address: "bc1qold", createdAt: 10, tags: ["rent"]),
+            receive(paymentId: "inv3", address: "bc1qblock", createdAt: 10, tags: ["rent"]),
+            // Android writes a row's time in milliseconds.
+            receive(paymentId: "inv4", address: "bc1qandroid", createdAt: 1_700_000_000_000, tags: ["food"]),
         ]
         try await activity.upsertPreActivityMetadata(rows)
 
         try await activity.copyPreActivityTagsToActivities(rows)
 
-        let matched = try await activity.tags(forActivity: "tx1", walletId: WalletScope.default)
-        XCTAssertEqual(matched, ["salary"])
-        // Two receipts after the row, or only one before it, leave the row for Core to apply.
-        for id in ["tx2", "tx3", "tx4"] {
+        for (id, tags) in [("tx1", ["salary"]), ("tx4", ["rent"]), ("tx5", ["food"])] {
+            let matched = try await activity.tags(forActivity: id, walletId: WalletScope.default)
+            XCTAssertEqual(matched, tags, id)
+        }
+        // Two receipts at one address leave the row for Core to apply.
+        for id in ["tx2", "tx3"] {
             let tags = try await activity.tags(forActivity: id, walletId: WalletScope.default)
             XCTAssertEqual(tags, [], id)
         }
         let kept = try await activity.getAllPreActivityMetadata().map(\.paymentId).sorted()
-        XCTAssertEqual(kept, ["inv2", "inv3"])
+        XCTAssertEqual(kept, ["inv2"])
     }
 
-    func testAMergedReceiveRowGoesOntoTheOnlyReceiptAtItsAddressAfterIt() async throws {
+    func testAMergedReceiveRowGoesOntoTheOnlyReceiptAtItsAddress() async throws {
         let activity = Bitkit.CoreService.shared.activity
         try await activity.insert(receipt(id: "tx1", address: "bc1qone", timestamp: 20))
         try await activity.insert(receipt(id: "tx2", address: "bc1qtwo", timestamp: 20))
         try await activity.insert(receipt(id: "tx3", address: "bc1qtwo", timestamp: 30))
-        try await activity.insert(receipt(id: "tx4", address: "bc1qold", timestamp: 5))
+        // A confirmed receipt can carry its block's time, earlier than the request.
+        try await activity.insert(receipt(id: "tx4", address: "bc1qblock", timestamp: 5))
+        try await activity.insert(receipt(id: "tx5", address: "bc1qandroid", timestamp: 1_700_000_100))
         let rows = [
             receive(paymentId: "inv1", address: "bc1qone", createdAt: 10, tags: ["salary"]),
             receive(paymentId: "inv2", address: "bc1qtwo", createdAt: 10, tags: ["gift"]),
-            receive(paymentId: "inv3", address: "bc1qold", createdAt: 10, tags: ["rent"]),
+            receive(paymentId: "inv3", address: "bc1qblock", createdAt: 10, tags: ["rent"]),
+            // Android writes a row's time in milliseconds.
+            receive(paymentId: "inv4", address: "bc1qandroid", createdAt: 1_700_000_000_000, tags: ["food"]),
         ]
         var used: [String] = []
 
@@ -156,7 +166,7 @@ final class BackupMergeCoreTests: XCTestCase {
             return []
         }
 
-        XCTAssertEqual(used, ["inv1"])
+        XCTAssertEqual(used, ["inv1", "inv3", "inv4"])
         let tags = try await activity.tags(forActivity: "tx1", walletId: WalletScope.default)
         XCTAssertEqual(tags, ["salary"])
     }
