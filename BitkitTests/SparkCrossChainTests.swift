@@ -794,6 +794,18 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertNil(SparkManager.pendingCrossChainSend)
     }
 
+    func testAPaymentUsdtCantQuoteGoesOnFromSpendingUnlessUsdtWasPicked() {
+        let tooLittleUsdt = UsdtError.InsufficientBalance
+        XCTAssertTrue(UsdtSendView.fallsBackToSpending(tooLittleUsdt, offersSpending: true, isSourcePicked: false))
+        XCTAssertFalse(
+            UsdtSendView.fallsBackToSpending(tooLittleUsdt, offersSpending: true, isSourcePicked: true),
+            "A USDT the user picked keeps its error"
+        )
+        XCTAssertFalse(UsdtSendView.fallsBackToSpending(tooLittleUsdt, offersSpending: false, isSourcePicked: false), "Only where Spending can pay")
+        XCTAssertFalse(UsdtSendView.fallsBackToSpending(UsdtWalletError.selfSend, offersSpending: true, isSourcePicked: false))
+        XCTAssertFalse(UsdtSendView.fallsBackToSpending(CancellationError(), offersSpending: true, isSourcePicked: false))
+    }
+
     func testSyncsBeforeSettlingOnlyAnAttemptPastItsGraceEndWithNoSyncAfterIt() async {
         let attempt = SparkCrossChainAttempt(quoteId: "quote-1", recipient: Self.recipient, amountSats: 10000, startedAt: 100, earlierPaymentIds: [])
         let graceEnd = 100 + SparkCrossChainAttempt.expirySecs

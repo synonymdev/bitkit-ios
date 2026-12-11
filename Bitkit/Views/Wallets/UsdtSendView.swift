@@ -56,6 +56,8 @@ struct UsdtSendView: View {
     @State private var pinContinuation: CheckedContinuation<Bool, Never>?
     @State private var swipeProgress: CGFloat = 0
     @State private var fundingSource: SendFundingSource = .usdt
+    /// The user picked USDT in Pay from, so it keeps its own error instead of going on from Spending.
+    @State private var isSourcePicked = false
     @State private var showingFundingSources = false
     /// The route Spending pays the recipient over on the selected network; nil when Spending can't pay it.
     @State private var spendingRoute: CrossChainRoutePair?
@@ -153,6 +155,25 @@ struct UsdtSendView: View {
 
     private var paysFromSpending: Bool {
         fundingSource == .spending
+    }
+
+    /// Whether a payment USDT failed to quote, as with too little USDT, goes on from Spending: only where Spending can
+    /// pay, never for a payment to the wallet's own address, and with a typed amount only when the user didn't pick USDT.
+    nonisolated static func fallsBackToSpending(_ error: Error, offersSpending: Bool, isSourcePicked: Bool) -> Bool {
+        guard offersSpending, !isSourcePicked, !(error is CancellationError) else { return false }
+        return (error as? UsdtWalletError).map { $0 != .selfSend } ?? true
+    }
+
+    /// Goes on from Spending after USDT failed to quote, dropping the USDT quotes. The amount shown is quoted as typed,
+    /// so a USDT maximum that failed to quote again never becomes the whole Spending balance.
+    private func continueFromSpending() async throws {
+        fundingSource = .spending
+        isMaximumAmount = false
+        quote = nil
+        maximumQuote = nil
+        preparedQuote = nil
+        error = nil
+        try await prepareReview()
     }
 
     /// Spending is picked but its route is still loading, as after a network switch, so it can't quote yet.
@@ -550,17 +571,25 @@ struct UsdtSendView: View {
                 do {
                     if paysFromSpending {
                         try await prepareReview()
-                    } else if let maximumQuote {
-                        let fresh = maximumQuote.expiresAt > UInt64(Date().timeIntervalSince1970) + 5
-                        let prepared: UsdtQuote = if fresh {
-                            maximumQuote
-                        } else {
-                            try await usdt.quoteMaximum(recipient: recipient, destination: destination)
-                        }
-                        quote = prepared
-                        amount = usdtFormatAmount(amount: prepared.amount)
                     } else {
-                        quote = try await prepareQuote()
+                        do {
+                            if let maximumQuote {
+                                let fresh = maximumQuote.expiresAt > UInt64(Date().timeIntervalSince1970) + 5
+                                let prepared: UsdtQuote = if fresh {
+                                    maximumQuote
+                                } else {
+                                    try await usdt.quoteMaximum(recipient: recipient, destination: destination)
+                                }
+                                quote = prepared
+                                amount = usdtFormatAmount(amount: prepared.amount)
+                            } else {
+                                quote = try await prepareQuote()
+                            }
+                        } catch where Self.fallsBackToSpending(
+                            error, offersSpending: fundingSources.contains(.spending), isSourcePicked: isSourcePicked
+                        ) {
+                            try await continueFromSpending()
+                        }
                     }
                     showDetails = false
                     confirmedWarnings = []
@@ -817,6 +846,7 @@ struct UsdtSendView: View {
                 selected: fundingSource
             ) { source in
                 showingFundingSources = false
+                isSourcePicked = source == .usdt
                 selectFundingSource(source)
             }
             .presentationCompactAdaptation(.popover)
@@ -1004,10 +1034,22 @@ struct UsdtSendView: View {
                 isMaximumAmount = true
                 amount = usdtFormatAmount(amount: prepared.usdtAmount)
             } else {
-                let prepared = try await usdt.quoteMaximum(recipient: recipient, destination: destination)
-                maximumQuote = prepared
-                isMaximumAmount = true
-                amount = usdtFormatAmount(amount: prepared.amount)
+                do {
+                    let prepared = try await usdt.quoteMaximum(recipient: recipient, destination: destination)
+                    maximumQuote = prepared
+                    isMaximumAmount = true
+                    amount = usdtFormatAmount(amount: prepared.amount)
+                } catch where Self.fallsBackToSpending(error, offersSpending: fundingSources.contains(.spending), isSourcePicked: false) {
+                    // As with a typed amount, Max goes on from Spending when USDT can't quote it.
+                    fundingSource = .spending
+                    isSourcePicked = false
+                    maximumQuote = nil
+                    isMaximumAmount = false
+                    let prepared = try await prepareSpendingQuote(maximum: true)
+                    spendingMaximumQuote = prepared
+                    isMaximumAmount = true
+                    amount = usdtFormatAmount(amount: prepared.usdtAmount)
+                }
             }
         } catch is CancellationError {
         } catch { self.error = quoteErrorMessage(error) }
