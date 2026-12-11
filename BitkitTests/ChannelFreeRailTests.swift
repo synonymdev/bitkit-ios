@@ -2469,6 +2469,20 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.hardwareCovers(amountSats: 80000, invoiceAmountSats: 30000, hardwareFundingSats: 60000))
     }
 
+    func testHardwareCoverLeavesRoomForTheFee() {
+        // A balance equal to the invoice can't pay its fee, so the Savings wait and its timeout stay
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 30000, satsPerVByte: 1))
+        // The smallest send's fee, 141 vbytes, at the selected rate: 30,141 covers it at 1 sat/vbyte, one sat less does not
+        XCTAssertTrue(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 30141, satsPerVByte: 1))
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 30140, satsPerVByte: 1))
+        // A high rate must not hide a wallet that can pay: 20 sat/vbyte needs 2,820 sats above the send
+        XCTAssertTrue(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 34000, satsPerVByte: 20))
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 32819, satsPerVByte: 20))
+        // Before fee rates load, 1 sat/vbyte
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 30100))
+        XCTAssertTrue(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 60000))
+    }
+
     func testAContactPaymentWaitsForSavingsOnceConfirmHasRoutedIt() {
         let generation = UUID()
         let settled = SettledContactRoute(generation: generation, source: .onchain)

@@ -580,11 +580,22 @@ struct SendSheet: View {
         route == .confirm && paysFromSavings && !hasSynced && !isContactPayment && !hasHardwareFunding
     }
 
-    /// Only a hardware wallet that can pay the send is a way out of the software Savings wait. Before Confirm has seeded
-    /// the amount from a fixed invoice, the invoice's own amount is the send's.
-    static func hardwareCovers(amountSats: UInt64?, invoiceAmountSats: UInt64?, hardwareFundingSats: UInt64) -> Bool {
+    /// The smallest send a hardware wallet composes: one P2WPKH input, a payment and a change output.
+    static let minimalHardwareSendVBytes: UInt64 = 141
+
+    /// Only a hardware wallet that can pay the send and at least the smallest fee is a way out of the software Savings
+    /// wait. The fee is that of the smallest send at the selected rate, or 1 sat/vbyte before rates load: a larger
+    /// estimate would hide From from a wallet the exact compose can pay. Before Confirm has seeded the amount from a fixed
+    /// invoice, the invoice's own amount is the send's.
+    static func hardwareCovers(
+        amountSats: UInt64?,
+        invoiceAmountSats: UInt64?,
+        hardwareFundingSats: UInt64,
+        satsPerVByte: UInt64? = nil
+    ) -> Bool {
         let amount = amountSats ?? invoiceAmountSats ?? 0
-        return amount > 0 && hardwareFundingSats >= amount
+        let minimalFee = max(satsPerVByte ?? 1, 1) * minimalHardwareSendVBytes
+        return amount > 0 && hardwareFundingSats >= amount + minimalFee
     }
 
     /// A contact payment is settled only for the source Confirm routed it on; selecting another source unsettles it until
@@ -1091,7 +1102,8 @@ struct SendSheet: View {
             hasHardwareFunding: Self.hardwareCovers(
                 amountSats: wallet.sendAmountSats,
                 invoiceAmountSats: app.scannedOnchainInvoice?.amountSatoshis,
-                hardwareFundingSats: hwWalletManager.maximumFundingBalanceSats
+                hardwareFundingSats: hwWalletManager.maximumFundingBalanceSats,
+                satsPerVByte: wallet.selectedFeeRateSatsPerVByte.map(UInt64.init)
             )
         )
     }
