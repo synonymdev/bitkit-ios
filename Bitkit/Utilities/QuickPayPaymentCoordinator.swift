@@ -280,13 +280,13 @@ final class QuickPayPaymentCoordinator {
         var bolt11: String?
         do {
             if let lnurlPayData = app.lnurlPayData {
-                wallet.sendAmountSats = lnurlPayData.minSendableSat
+                wallet.setSendAmount(lnurlPayData.minSendableSat, forSend: app.sendStateGeneration)
                 bolt11 = try await LnurlHelper.fetchLnurlInvoice(
                     data: lnurlPayData,
                     amountMsats: lnurlPayData.callbackAmountMsats()
                 )
             } else if let scannedInvoice = app.scannedLightningInvoice {
-                wallet.sendAmountSats = scannedInvoice.amountSatoshis
+                wallet.setSendAmount(scannedInvoice.amountSatoshis, forSend: app.sendStateGeneration)
                 bolt11 = scannedInvoice.bolt11
             }
         } catch {

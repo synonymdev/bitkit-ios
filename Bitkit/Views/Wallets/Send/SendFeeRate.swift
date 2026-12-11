@@ -143,7 +143,7 @@ struct SendFeeRate: View {
             satsPerVByte: UInt64(feeRate)
         )
         if wallet.isMaxAmountSend {
-            wallet.sendAmountSats = hwSend.availableSats
+            wallet.setSendAmount(hwSend.availableSats, forSend: app.sendStateGeneration)
         }
     }
 

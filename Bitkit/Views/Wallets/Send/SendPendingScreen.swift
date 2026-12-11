@@ -712,10 +712,10 @@ struct SendPendingScreen: View {
         if resolution.success {
             Task { @MainActor in
                 if retryRoute == .quickpay, let feePaidSats = resolution.feePaidSats, let amountSats = wallet.sendAmountSats {
-                    wallet.sendAmountSats = QuickPayLimits.amountWithFeeSats(
+                    wallet.setSendAmount(QuickPayLimits.amountWithFeeSats(
                         amountSats: amountSats,
                         feePaidSats: feePaidSats
-                    )
+                    ), forSend: app.sendStateGeneration)
                 }
                 await applyPendingContactContextIfNeeded()
                 navigationPath.append(.success(paymentId: paymentHash))

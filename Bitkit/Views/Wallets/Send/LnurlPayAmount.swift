@@ -123,7 +123,7 @@ struct LnurlPayAmount: View {
             return
         }
 
-        wallet.sendAmountSats = amount
+        wallet.setSendAmount(amount, forSend: app.sendStateGeneration)
         navigationPath.append(.lnurlPayConfirm)
     }
 }

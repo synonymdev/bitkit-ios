@@ -293,14 +293,14 @@ struct SendConfirmationView: View {
     @MainActor
     private func ensureSendAmountFromScannedInvoicesIfNeeded() {
         if app.contactPaymentContext?.incomingPaymentRequest == nil, let amount = app.fixedLightningAmountSats {
-            wallet.sendAmountSats = amount
+            wallet.setSendAmount(amount, forSend: app.sendStateGeneration)
             return
         }
         guard wallet.sendAmountSats == nil || wallet.sendAmountSats == 0 else { return }
         if let invoice = app.scannedOnchainInvoice, invoice.amountSatoshis > 0 {
-            wallet.sendAmountSats = invoice.amountSatoshis
+            wallet.setSendAmount(invoice.amountSatoshis, forSend: app.sendStateGeneration)
         } else if let lightning = app.scannedLightningInvoice, lightning.amountSatoshis > 0 {
-            wallet.sendAmountSats = lightning.amountSatoshis
+            wallet.setSendAmount(lightning.amountSatoshis, forSend: app.sendStateGeneration)
         }
     }
 
@@ -1363,7 +1363,7 @@ struct SendConfirmationView: View {
         do {
             guard let earlierSentSats = try Self.earlierLightningSendSats(earlierSend, bolt11: invoice.bolt11) else { return false }
             Logger.info("Showed the earlier send of '\(paymentHash)' for paying it again", context: "SendConfirmationView")
-            wallet.sendAmountSats = earlierSentSats
+            wallet.setSendAmount(earlierSentSats, forSend: app.sendStateGeneration)
             navigationPath.append(.success(paymentId: paymentHash))
         } catch {
             navigationPath.append(.failure(SendFailureContext(
@@ -2123,7 +2123,7 @@ struct SendConfirmationView: View {
             if app.selectedWalletToPayFrom == .lightning, let invoice = app.scannedLightningInvoice {
                 let amount = wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? invoice.amountSatoshis
                 // Set the amount for other screens
-                wallet.sendAmountSats = amount
+                wallet.setSendAmount(amount, forSend: app.sendStateGeneration)
 
                 // Create pre-activity metadata for tags and activity address
                 let paymentHash = invoice.paymentHash.hex
@@ -2219,7 +2219,7 @@ struct SendConfirmationView: View {
                 }
             } else if app.selectedWalletToPayFrom == .onchain, let invoice = app.scannedOnchainInvoice {
                 let amount = wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? invoice.amountSatoshis
-                wallet.sendAmountSats = amount
+                wallet.setSendAmount(amount, forSend: app.sendStateGeneration)
                 let reapproval = feeReapproval.flatMap {
                     $0.covers(address: invoice.address, amountSats: amount, feeRate: wallet.selectedFeeRateSatsPerVByte, utxos: wallet.selectedUtxos)
                         ? $0 : nil
@@ -2359,7 +2359,7 @@ struct SendConfirmationView: View {
                 }
 
                 // The accepted attempt owns the original amount and metadata during local resume.
-                wallet.sendAmountSats = savedActivity?.value ?? amount
+                wallet.setSendAmount(savedActivity?.value ?? amount, forSend: app.sendStateGeneration)
 
                 Logger.info("Onchain send result txid: \(txid)")
 
@@ -2532,7 +2532,7 @@ struct SendConfirmationView: View {
         feeReapproval = reapproval
         transactionFee = Int(clamping: reapproval.miningFeeSats)
         if wallet.sendAmountSats != reapproval.recipientAmountSats {
-            wallet.sendAmountSats = reapproval.recipientAmountSats
+            wallet.setSendAmount(reapproval.recipientAmountSats, forSend: app.sendStateGeneration)
         }
         showDetails = true
         app.toast(
@@ -2801,7 +2801,7 @@ struct SendConfirmationView: View {
         {
             app.paykitPaymentTerms = terms
             app.paykitReviewedAmount = terms.amount
-            wallet.sendAmountSats = terms.amount.atomic
+            wallet.setSendAmount(terms.amount.atomic, forSend: app.sendStateGeneration)
         }
         guard let terms, terms == app.paykitPaymentTerms, terms.isValid(at: Date()), meetsMinimum else {
             returnToAmountReview()
