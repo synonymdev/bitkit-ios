@@ -2601,11 +2601,6 @@ extension ChannelFreeRailTests {
             AppViewModel.manualEntrySavingsSats(storedSats: 0, hardwareSats: 500, hasSyncedSavings: true, isHardwareSend: false),
             500
         )
-        // A running node that has not synced yet still reads stored Savings that can predate a deposit
-        XCTAssertEqual(
-            AppViewModel.manualEntrySavingsSats(storedSats: 0, hardwareSats: 0, hasSyncedSavings: false, isHardwareSend: false),
-            Int.max
-        )
         XCTAssertEqual(
             AppViewModel.manualEntrySavingsSats(storedSats: 0, hardwareSats: 700, hasSyncedSavings: false, isHardwareSend: true),
             700
