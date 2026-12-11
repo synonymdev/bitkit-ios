@@ -642,9 +642,9 @@ final class SparkManager: ChannelFreeLightningRail {
         SparkSendAttempts.clear()
         Self.pendingContactWithdrawal = nil
         Self.contactWithdrawalTxIds = []
-        Self.pendingCrossChainSend = nil
+        try Self.removeIfPresent(Self.pendingCrossChainSendUrl)
         crossChainSends = SparkCrossChainSendGuard()
-        Self.settledUnseenHold = nil
+        try Self.removeIfPresent(Self.settledUnseenHoldUrl)
         onStateChanged?()
         try Self.removeIfPresent(Env.sparkStorage(walletIndex: walletIndex))
         try Self.removeIfPresent(Env.sparkExitRestore(walletIndex: walletIndex))
@@ -1788,7 +1788,7 @@ final class SparkManager: ChannelFreeLightningRail {
             paymentId: UUID().uuidString.lowercased(),
             invoice: SparkCrossChain.paymentURI(recipient: quote.recipient, destination: quote.destination)
         )
-        Self.pendingCrossChainSend = attempt
+        try Self.writePendingCrossChainSend(attempt)
         mayHaveSent = true
         let payment = try await Self.sendLookingUpOnFailure(
             send: {
@@ -1980,7 +1980,13 @@ final class SparkManager: ChannelFreeLightningRail {
             if current.isOutcomeSeen != true, SparkCrossChain.mayHaveDelivered(payment) {
                 var hold = Self.settledUnseenHold ?? SparkCrossChainSettledHold()
                 hold.hold(recipient: attempt.recipient, paymentId: payment.id)
-                Self.settledUnseenHold = hold
+                // Without the hold on disk the journal stays, so a later settle holds the recipient instead.
+                do {
+                    try Self.writeCrossChainState(hold, to: Self.settledUnseenHoldUrl)
+                } catch {
+                    Logger.error("Failed to hold the recipient of cross-chain send '\(payment.id)': \(error)", context: "SparkManager")
+                    return
+                }
             }
             Self.pendingCrossChainSend = nil
         case .closeUnsent:
@@ -2025,21 +2031,35 @@ final class SparkManager: ChannelFreeLightningRail {
         return info.identityPubkey
     }
 
-    private nonisolated static let pendingCrossChainSendKey = "sparkPendingCrossChainSend"
+    /// The cross-chain send's journal and the holds a settle leaves are files, each written atomically: on disk once
+    /// the write returns, so they survive iOS terminating the app right after Spark takes a deposit, which a
+    /// `UserDefaults` write, saved to disk later, may not.
+    private nonisolated static let pendingCrossChainSendUrl = crossChainStateUrl("spark-pending-cross-chain-send.json")
+    private nonisolated static let settledUnseenHoldUrl = crossChainStateUrl("spark-settled-unseen-cross-chain-sends.json")
 
-    private nonisolated static let settledUnseenHoldKey = "sparkSettledUnseenCrossChainSends"
+    private nonisolated static func crossChainStateUrl(_ name: String) -> URL {
+        Env.appStorageUrl.appendingPathComponent(Env.networkName).appendingPathComponent(name)
+    }
+
+    private nonisolated static func readCrossChainState<T: Decodable>(_ url: URL) -> T? {
+        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
+    }
+
+    /// Writes `value` to `url`, or removes the file when it is nil.
+    private nonisolated static func writeCrossChainState(_ value: (some Encodable)?, to url: URL) throws {
+        guard let value else { return try removeIfPresent(url) }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(value).write(to: url, options: .atomic)
+    }
 
     /// The outcome-unknown sends a settle found listed, each recipient held once (see `SparkCrossChainSettledHold`).
     nonisolated static var settledUnseenHold: SparkCrossChainSettledHold? {
-        get {
-            UserDefaults.standard.data(forKey: settledUnseenHoldKey)
-                .flatMap { try? JSONDecoder().decode(SparkCrossChainSettledHold.self, from: $0) }
-        }
+        get { readCrossChainState(settledUnseenHoldUrl) }
         set {
-            if let newValue, !newValue.paymentIds.isEmpty, let data = try? JSONEncoder().encode(newValue) {
-                UserDefaults.standard.set(data, forKey: settledUnseenHoldKey)
-            } else {
-                UserDefaults.standard.removeObject(forKey: settledUnseenHoldKey)
+            do {
+                try writeCrossChainState(newValue.flatMap { $0.paymentIds.isEmpty ? nil : $0 }, to: settledUnseenHoldUrl)
+            } catch {
+                Logger.error("Failed to update the cross-chain send hold: \(error)", context: "SparkManager")
             }
         }
     }
@@ -2052,17 +2072,19 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     nonisolated static var pendingCrossChainSend: SparkCrossChainAttempt? {
-        get {
-            UserDefaults.standard.data(forKey: pendingCrossChainSendKey)
-                .flatMap { try? JSONDecoder().decode(SparkCrossChainAttempt.self, from: $0) }
-        }
+        get { readCrossChainState(pendingCrossChainSendUrl) }
         set {
-            if let newValue, let data = try? JSONEncoder().encode(newValue) {
-                UserDefaults.standard.set(data, forKey: pendingCrossChainSendKey)
-            } else {
-                UserDefaults.standard.removeObject(forKey: pendingCrossChainSendKey)
+            do {
+                try writeCrossChainState(newValue, to: pendingCrossChainSendUrl)
+            } catch {
+                Logger.error("Failed to update the cross-chain send journal: \(error)", context: "SparkManager")
             }
         }
+    }
+
+    /// Writes the journal of a send about to go out, throwing when it isn't on disk so the send never starts without it.
+    nonisolated static func writePendingCrossChainSend(_ attempt: SparkCrossChainAttempt) throws {
+        try writeCrossChainState(attempt, to: pendingCrossChainSendUrl)
     }
 
     // MARK: Private

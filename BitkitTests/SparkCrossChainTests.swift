@@ -782,6 +782,18 @@ final class SparkCrossChainTests: XCTestCase {
         )
     }
 
+    func testKeepsTheSendJournalInAFileUntilItCloses() throws {
+        let earlier = SparkManager.pendingCrossChainSend
+        defer { SparkManager.pendingCrossChainSend = earlier }
+        let attempt = SparkCrossChainAttempt(quoteId: "quote-1", recipient: Self.recipient, amountSats: 10000, startedAt: 100, earlierPaymentIds: [])
+
+        try SparkManager.writePendingCrossChainSend(attempt)
+        XCTAssertEqual(SparkManager.pendingCrossChainSend?.quoteId, "quote-1")
+
+        SparkManager.pendingCrossChainSend = nil
+        XCTAssertNil(SparkManager.pendingCrossChainSend)
+    }
+
     func testSyncsBeforeSettlingOnlyAnAttemptPastItsGraceEndWithNoSyncAfterIt() async {
         let attempt = SparkCrossChainAttempt(quoteId: "quote-1", recipient: Self.recipient, amountSats: 10000, startedAt: 100, earlierPaymentIds: [])
         let graceEnd = 100 + SparkCrossChainAttempt.expirySecs
