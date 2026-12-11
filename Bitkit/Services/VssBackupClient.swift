@@ -52,6 +52,35 @@ private actor VssSetupCoordinator {
     }
 }
 
+/// Tells whether the LDK VSS client installed last belongs to the wallet in use.
+///
+/// The client is one per process and a setup cannot be stopped once it called into the library, so a setup begun for a
+/// wallet since wiped can finish late and install that wallet's client over the current one. Every reset raises the
+/// generation; a client counts as current only when the setup that installed it began in the current generation.
+final class LdkVssClientGeneration: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generation = 0
+    private var installedBy: Int?
+
+    /// Call when a setup begins, before it reads the wallet's secrets.
+    func beginSetup() -> Int {
+        lock.withLock { generation }
+    }
+
+    /// Call when the setup begun at `setupGeneration` has installed its client.
+    func didInstallClient(setupGeneration: Int) {
+        lock.withLock { installedBy = setupGeneration }
+    }
+
+    func reset() {
+        lock.withLock { generation += 1 }
+    }
+
+    var isInstalledClientCurrent: Bool {
+        lock.withLock { installedBy == generation }
+    }
+}
+
 struct VssMergeConflict: LocalizedError {
     let key: String
 
@@ -67,12 +96,24 @@ class VssBackupClient {
 
     private let setupCoordinator = VssSetupCoordinator()
     private let ldkSetupCoordinator = VssSetupCoordinator()
+    private let ldkClientGeneration = LdkVssClientGeneration()
+
+    /// ldk-node's network graph object, in its default namespace.
+    static let ldkNetworkGraphKey = "network_graph"
+    /// ldk-node's scorer, in its default namespace.
+    static let ldkScorerKey = "scorer"
+    /// The scorer and the external scores cache earlier versions stored, which the manual reset deletes. The one-time
+    /// cleanup leaves the cache to ldk-node, which removes it itself after a start.
+    static let ldkScorerKeys = [ldkScorerKey, "external_pathfinding_scores_cache"]
+    /// Written by ldk-node to a store that uses its current (V1) key schema; a store from before has none.
+    static let ldkSchemaVersionKey = "vss_schema_version"
 
     private init() {}
 
     func reset() async {
         await setupCoordinator.reset()
         await ldkSetupCoordinator.reset()
+        ldkClientGeneration.reset()
     }
 
     /// Returns LNURL-auth params when configured. Callers fail closed if this returns nil.
@@ -116,8 +157,11 @@ class VssBackupClient {
         }
     }
 
-    /// Lazily initializes the LDK VSS client (used only by the debug screen). Only runs when lnurl auth is configured.
+    /// Lazily initializes the LDK VSS client, which the routing data deletes and the debug screen use. Only runs when
+    /// lnurl auth is configured.
     private func setupLdk(walletIndex: Int = 0) async throws {
+        let setupGeneration = ldkClientGeneration.beginSetup()
+        let startedAt = Date()
         guard let params = try await getLnurlAuthParams(walletIndex: walletIndex) else {
             throw CustomServiceError.vssAuthRequired
         }
@@ -132,7 +176,9 @@ class VssBackupClient {
                     lnurlAuthServerUrl: params.lnurlAuthServerUrl,
                     keyDomain: Env.lnurlAuthKeyDomain
                 )
-                Logger.info("VSS LDK client setup with server: '\(params.vssUrl)'", context: "VssBackupClient")
+                self.ldkClientGeneration.didInstallClient(setupGeneration: setupGeneration)
+                let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
+                Logger.info("VSS LDK client setup with server: '\(params.vssUrl)' in \(elapsedMs) ms", context: "VssBackupClient")
             }
         } catch {
             Logger.error("VSS LDK client setup error: \(error)", context: "VssBackupClient")
@@ -288,7 +334,7 @@ class VssBackupClient {
         }
     }
 
-    // MARK: - LDK namespace keys (for debug; requires FFI with LdkNamespace support)
+    // MARK: - LDK namespace keys (requires FFI with LdkNamespace support)
 
     private static let ldkNamespacesForList: [LdkNamespace] = [
         .default,
@@ -329,6 +375,7 @@ class VssBackupClient {
     /// Deletes a single LDK key by key and namespace.
     func deleteObjectLdk(key: String, namespace: LdkNamespace) async throws -> Bool {
         try await awaitLdkSetup()
+        try await requireCurrentLdkClient()
         Logger.debug("VSS 'deleteObjectLdk' call for '\(key)'", context: "VssBackupClient")
         do {
             let wasDeleted = try await vssLdkDelete(key: key, namespace: namespace)
@@ -340,15 +387,58 @@ class VssBackupClient {
         }
     }
 
+    private func requireCurrentLdkClient() async throws {
+        guard !ldkClientGeneration.isInstalledClientCurrent else { return }
+        await ldkSetupCoordinator.reset()
+        throw AppError(message: "VSS client changed", debugMessage: "The LDK VSS client belongs to a wallet since reset")
+    }
+
+    /// Deletes `keys` of ldk-node's default namespace in order, and nothing else. A caller that gave up cancels this, so
+    /// each delete is preceded by a cancellation check.
+    static func deleteLdkDefaultKeys(_ keys: [String], delete: (String, LdkNamespace) async throws -> Bool) async throws {
+        for key in keys {
+            try Task.checkCancellation()
+            _ = try await delete(key, .default)
+        }
+    }
+
+    private func deleteLdkDefaultKeys(_ keys: [String]) async throws {
+        try await awaitLdkSetup()
+        try await Self.deleteLdkDefaultKeys(keys) { [self] key, namespace in
+            try await deleteObjectLdk(key: key, namespace: namespace)
+        }
+        // Checked again: a client replaced by another wallet's meanwhile may have taken the deletes to the other store,
+        // and the caller must not count them as done.
+        try await requireCurrentLdkClient()
+    }
+
+    /// Deletes the network graph ldk-node stored in VSS and nothing else. A key that is already missing is not an error.
+    func deleteLdkNetworkGraph() async throws {
+        try await deleteLdkDefaultKeys([Self.ldkNetworkGraphKey])
+        Logger.info("Cleared LDK network graph from VSS", context: "VssBackupClient")
+    }
+
+    /// Whether ldk-node's store uses the key schema the LDK client addresses (V1). ldk-node writes `vss_schema_version`
+    /// to such a store only; in a store from before (V0) the client's keys match nothing, so its deletes remove nothing
+    /// and still report success.
+    func ldkStoreUsesCurrentKeySchema() async throws -> Bool {
+        try await awaitLdkSetup()
+        try await requireCurrentLdkClient()
+        try Task.checkCancellation()
+        return try await getObjectLdk(key: Self.ldkSchemaVersionKey, namespace: .default) != nil
+    }
+
+    /// Deletes ldk-node's scorer in VSS and nothing else. A key that is already missing is not an error.
+    func deleteLdkScorer() async throws {
+        try await deleteLdkDefaultKeys([Self.ldkScorerKey])
+        Logger.info("Cleared LDK scorer from VSS", context: "VssBackupClient")
+    }
+
     /// A caller that gave up cancels this, so each delete is preceded by a cancellation check: a reset that timed out
     /// does not go on to delete under the node started after it. A delete already sent when the reset timed out can
     /// still land after the caller released its lock; the reset reports a failure either way.
     func deleteLdkScorerCache() async throws {
-        try await awaitLdkSetup()
-        try Task.checkCancellation()
-        _ = try await deleteObjectLdk(key: "scorer", namespace: .default)
-        try Task.checkCancellation()
-        _ = try await deleteObjectLdk(key: "external_pathfinding_scores_cache", namespace: .default)
+        try await deleteLdkDefaultKeys(Self.ldkScorerKeys)
         Logger.info("Cleared LDK scorer cache from VSS", context: "VssBackupClient")
     }
 
@@ -358,7 +448,7 @@ class VssBackupClient {
         }
     }
 
-    /// Lazily sets up the LDK client when first needed (debug screen). Independent of the app client.
+    /// Lazily sets up the LDK client when first needed. Independent of the app client.
     private func awaitLdkSetup() async throws {
         try await ldkSetupCoordinator.awaitSetup { [self] in
             try await setupLdk()
