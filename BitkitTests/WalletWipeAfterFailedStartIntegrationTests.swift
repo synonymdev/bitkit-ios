@@ -56,8 +56,8 @@ final class WalletWipeAfterFailedStartIntegrationTests: XCTestCase {
         try skipIfNotRegtest()
         // Creating the wallet and wiping it write the address types and cached balances to the host app's preferences.
         snapshotAppDefaultsDomain()
-        // A start would otherwise run the one-time network graph cleanup against VSS.
-        UserDefaults.standard.set(true, forKey: "legacyNetworkGraphCleanupDone")
+        // A start would otherwise run the one-time routing data cleanup against VSS.
+        UserDefaults.standard.set(true, forKey: WalletViewModel.routingDataCleanupDoneKey(walletIndex: 0))
         try Keychain.wipeEntireKeychain()
     }
 
