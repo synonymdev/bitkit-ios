@@ -590,7 +590,8 @@ struct SendSheet: View {
     /// invoice, the invoice's own amount is the send's.
     static func hardwareCovers(amountSats: UInt64?, invoiceAmountSats: UInt64?, hardwareFundingSats: UInt64) -> Bool {
         let amount = amountSats ?? invoiceAmountSats ?? 0
-        return amount > 0 && hardwareFundingSats >= amount + minimalHardwareSendFeeSats
+        // Subtract rather than add: a scanned amount can sit at UInt64's bound, and adding the fee would trap
+        return amount > 0 && hardwareFundingSats >= amount && hardwareFundingSats - amount >= minimalHardwareSendFeeSats
     }
 
     /// A contact payment is settled only for the source Confirm routed it on; selecting another source unsettles it until

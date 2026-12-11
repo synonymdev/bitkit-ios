@@ -2469,6 +2469,13 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.hardwareCovers(amountSats: 80000, invoiceAmountSats: 30000, hardwareFundingSats: 60000))
     }
 
+    func testHardwareCoverSurvivesAnAmountAtTheUInt64Bound() {
+        // A scanned BIP21 amount near UInt64.max must not overflow when the fee is weighed
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: .max, hardwareFundingSats: 60000))
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: .max - 50, hardwareFundingSats: .max))
+        XCTAssertTrue(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: .max - 110, hardwareFundingSats: .max))
+    }
+
     func testHardwareCoverLeavesRoomForTheFee() {
         // A balance equal to the invoice can't pay any fee, so the Savings wait and its timeout stay
         XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 30000))
