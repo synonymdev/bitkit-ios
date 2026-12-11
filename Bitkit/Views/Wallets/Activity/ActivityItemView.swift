@@ -20,6 +20,8 @@ struct ActivityItemView: View {
     @State private var isCpfpChild: Bool = false
     /// Spark sent this transaction, so LDK holds no input of it to boost.
     @State private var isSparkWithdrawal = false
+    /// The USDT delivery of a Spending payment to a USDT address.
+    @State private var crossChain: SparkCrossChainRecord?
 
     private var isPaykitUIActive: Bool {
         PaykitFeatureFlags.isUIAvailable && isPaykitUIEnabled
@@ -170,6 +172,36 @@ struct ActivityItemView: View {
         }
     }
 
+    /// Changes with the activity and once Spark is ready, so its USDT delivery is read again when either does.
+    private var crossChainReloadKey: String? {
+        guard case let .lightning(activity) = viewModel.activity, activity.txType == .sent, activity.invoice.hasPrefix("ethereum:") else {
+            return nil
+        }
+        return "\(activity.id)-\(activity.status)-\(activity.updatedAt ?? 0)-\(SparkManager.shared.isReady)"
+    }
+
+    /// Reads the USDT delivery of a Spending payment to a USDT address, and again while it is delivering or waiting for
+    /// its refund, so the delivered amount, transaction and refund show once they land. The record stored on the
+    /// activity shows when Spark has none, as before Spark is ready or once it no longer lists the order.
+    private func followCrossChain() async {
+        guard crossChainReloadKey != nil else { return }
+        if case let .lightning(activity) = viewModel.activity, let stored = activity.crossChain {
+            crossChain = SparkCrossChain.latest(crossChain, fetched: SparkCrossChainRecord(stored))
+        }
+        let paymentId = viewModel.activityId
+        while !Task.isCancelled {
+            let record = await SparkManager.shared.crossChainRecord(paymentId: paymentId)
+            // A reload replaced this task while it read, so its read may be older than the one shown.
+            guard !Task.isCancelled else { return }
+            if let record {
+                crossChain = SparkCrossChain.latest(crossChain, fetched: record)
+            }
+            // Without a record yet, as on a restored activity before Spark synced, it is read again.
+            guard crossChain.map(\.status.isOpen) ?? true else { return }
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+        }
+    }
+
     private func loadBoostTxDoesExist() async {
         guard case let .onchain(activity) = viewModel.activity else { return }
 
@@ -227,6 +259,9 @@ struct ActivityItemView: View {
                     statusSection
                     timestampSection
                     feeSection
+                    if let crossChain {
+                        ActivityCrossChainSection(record: crossChain, accentColor: accentColor)
+                    }
                     contactTagsSection
                     note
                     buttons
@@ -253,6 +288,9 @@ struct ActivityItemView: View {
                     await viewModel.refreshActivity()
                 }
             }
+        }
+        .task(id: crossChainReloadKey) {
+            await followCrossChain()
         }
         .task {
             // Check if this is a CPFP child transaction

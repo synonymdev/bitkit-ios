@@ -38,8 +38,9 @@ struct ActivityExplorerView: View {
         return activity
     }
 
+    /// A payment to a USDT address has no payment hash: its id is Spark's deposit id.
     private var paymentHash: String? {
-        guard case let .lightning(activity) = item else { return nil }
+        guard case let .lightning(activity) = item, !activity.invoice.lowercased().hasPrefix("ethereum:") else { return nil }
         return activity.id
     }
 
