@@ -178,9 +178,11 @@ class BackupService {
     private let waitForForegroundRecoveryTimeout: () async throws -> Void
     private static let backupStatusesKey = "backupStatuses"
     private var backupVersions: [BackupCategory: UInt64] = [:]
-    /// Every tag row id a merged metadata copy added, in order, for this process; on `stateQueue`. A build keeps the rows
-    /// a merge added while it ran, which its snapshot may lack.
+    /// Every tag row id a merged metadata copy added while a metadata build ran, in order; on `stateQueue`. A build keeps
+    /// the rows a merge added while it ran, which its snapshot may lack. Emptied once no metadata build runs.
     private var mergedTagRowLog: [String] = []
+    /// Metadata builds running now; on `stateQueue`.
+    private var metadataBuildsRunning = 0
 
     private let statusUpdateQueue = DispatchQueue(label: "backup-service-status-update", qos: .userInitiated)
     private let stateQueue = DispatchQueue(label: "backup-service-state", qos: .userInitiated)
@@ -576,7 +578,22 @@ class BackupService {
                         }
                         _ = try await mergeStored(category: category, data: $0)
                     }, { [self] in
-                        let mergedSince = stateQueue.sync { mergedTagRowLog.count }
+                        let mergedSince = stateQueue.sync {
+                            if category == .metadata {
+                                metadataBuildsRunning += 1
+                            }
+                            return mergedTagRowLog.count
+                        }
+                        defer {
+                            if category == .metadata {
+                                stateQueue.sync {
+                                    metadataBuildsRunning -= 1
+                                    if metadataBuildsRunning == 0 {
+                                        mergedTagRowLog.removeAll()
+                                    }
+                                }
+                            }
+                        }
                         let data = try await build()
                         if category == .metadata {
                             try await keepDroppedTagRowsBackedUp(snapshot: data, mergedSince: mergedSince)
@@ -919,7 +936,12 @@ class BackupService {
 
                 try await restoreAppCacheData(payload.cache)
                 try await CoreService.shared.activity.upsertPreActivityMetadata(BackupMerge.withoutBlankTags(payload.tagMetadata))
-                try await CoreService.shared.activity.copyPreActivityTagsToActivities(BackupMerge.withoutBlankTags(payload.tagMetadata))
+                // Core and the next payment sync also apply these rows, so a failed copy leaves the rest of the restore to run.
+                do {
+                    try await CoreService.shared.activity.copyPreActivityTagsToActivities(BackupMerge.withoutBlankTags(payload.tagMetadata))
+                } catch {
+                    Logger.warn("Failed to copy restored tags to activities: \(error)", context: "BackupService")
+                }
                 stateQueue.sync { setStoredTagRows(Self.tagRowIds(payload.tagMetadata)) }
 
                 if migration.changed {
@@ -1593,6 +1615,7 @@ class BackupService {
     func mergeStoredCopies(generation: UInt64) async -> Bool {
         guard putMerged != nil else { return true }
         let isCurrent = { [self] in !Task.isCancelled && stateQueue.sync { observationGeneration == generation } }
+        var unreadable = false
         // Activities first, so a stored tag row finds its activity here, and again last: another device writes activities
         // before metadata, so a metadata copy read here may belong with activities stored after the first read.
         for category in [BackupCategory.activity, .metadata, .activity] {
@@ -1618,11 +1641,13 @@ class BackupService {
                 Logger.info("Merged stored '\(category.rawValue)' at version \(stored.version)", context: "BackupService")
             } catch {
                 Logger.warn("Failed to merge stored '\(category.rawValue)': \(error)", context: "BackupService")
-                // Metadata waits for its activities, so its tag rows find them.
-                return false
+                // An activity copy that can't be read stays unreadable on every retry, so metadata merges without it;
+                // otherwise metadata waits for its activities, so its tag rows find them.
+                guard error is UnreadableStoredCopy else { return false }
+                unreadable = true
             }
         }
-        return true
+        return !unreadable
     }
 
     /// Uploads the activity backup before a metadata write drops a tag row the stored copy holds: a payment may have
@@ -1674,16 +1699,22 @@ class BackupService {
                 "tagMetadata": migrateBackupPreActivityMetadataJson,
             ])
             let payload = try JSONDecoder().decode(MetadataBackupV1.self, from: migration.data)
-            let changed = try await BackupMerge.mergeTagMetadata(payload.tagMetadata, activity: CoreService.shared.activity)
-            // Noted once the tags are here, so a build that sees a row gone uploads activities that hold its tags.
-            addStoredTagRows(Self.tagRowIds(payload.tagMetadata))
-            return changed
+            let merged = try await BackupMerge.mergeTagMetadata(payload.tagMetadata, activity: CoreService.shared.activity)
+            // Noted once the tags are here, so a build that sees a row gone uploads activities that hold its tags. A row
+            // folded into this device's row for its address is held by that row, so its own id needs no activity upload.
+            addStoredTagRows(Self.tagRowIds(payload.tagMetadata).subtracting(merged.folded))
+            return merged.changed
         case .activity:
             let migration = BackupFieldMigration.apply(data, fieldMigrations: [
                 "activities": migrateBackupActivitiesJson,
                 "activityTags": migrateBackupActivityTagsJson,
             ])
-            let payload = try JSONDecoder().decode(ActivityBackupV1.self, from: AndroidBackupJson.normalized(migration.data))
+            let payload: ActivityBackupV1
+            do {
+                payload = try JSONDecoder().decode(ActivityBackupV1.self, from: AndroidBackupJson.normalized(migration.data))
+            } catch {
+                throw UnreadableStoredCopy(underlying: error)
+            }
             return try await BackupMerge.mergeActivities(payload, activity: CoreService.shared.activity)
         default:
             return false
@@ -1718,7 +1749,9 @@ class BackupService {
     /// running meanwhile.
     private func addStoredTagRows(_ rows: Set<String>) {
         stateQueue.sync {
-            mergedTagRowLog.append(contentsOf: rows)
+            if metadataBuildsRunning > 0 {
+                mergedTagRowLog.append(contentsOf: rows)
+            }
             guard let stored = storedTagRows() else { return }
             setStoredTagRows(stored.union(rows))
         }
@@ -2072,5 +2105,13 @@ struct SparkExitBackupMark {
         guard let version, version != markedVersion else { return false }
         markedVersion = version
         return true
+    }
+}
+
+/// A stored activity copy that can't be decoded, which reads the same on every retry.
+private struct UnreadableStoredCopy: Error, CustomStringConvertible {
+    let underlying: Error
+    var description: String {
+        "\(underlying)"
     }
 }

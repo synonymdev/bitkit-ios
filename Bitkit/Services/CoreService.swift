@@ -1943,9 +1943,10 @@ class ActivityService {
     }
 
     /// Puts each main-wallet row's tags onto the activity that already holds its payment, matched by payment id, payment hash
-    /// or transaction id. A full restore stores activities before these rows, and Core takes a receive's row only when its
-    /// activity is first stored, so a tag held only in the metadata copy would otherwise never reach it. A matched receive's
-    /// row goes, as Core drops it; a send's row stays for the send check until the next sync takes it.
+    /// or transaction id, and a receive row by its address when exactly one on-chain receipt there came after the row was
+    /// made. A full restore stores activities before these rows, and Core takes a receive's row only when its activity is
+    /// first stored, so a tag held only in the metadata copy would otherwise never reach it. A matched receive's row goes,
+    /// as Core drops it; a send's row stays for the send check until the next sync takes it.
     func copyPreActivityTagsToActivities(_ rows: [BitkitCore.PreActivityMetadata]) async throws {
         try await ServiceQueue.background(.core) {
             var applied = false
@@ -1958,11 +1959,28 @@ class ActivityService {
                     self.metadataChangedSubject.send()
                 }
             }
+            var receipts: [OnchainActivity]?
             for row in rows where row.walletId == WalletScope.default {
                 var activityId = try [row.paymentId, row.paymentHash].compactMap { $0 }
                     .first { try getActivityById(walletId: row.walletId, activityId: $0) != nil }
                 if activityId == nil, let txId = row.txId {
                     activityId = try BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId)?.id
+                }
+                if activityId == nil, row.isReceive, let address = row.address, !address.isEmpty {
+                    if receipts == nil {
+                        receipts = try getActivities(
+                            walletId: WalletScope.default, filter: .onchain, txType: .received, tags: nil, search: nil,
+                            minDate: nil, maxDate: nil, limit: nil, sortDirection: nil
+                        ).compactMap { activity in
+                            guard case let .onchain(onchain) = activity, onchain.doesExist else { return nil }
+                            return onchain
+                        }
+                    }
+                    // A reused address may hold receipts from before this row, which belong to earlier requests.
+                    let matches = receipts?.filter { $0.address == address && $0.timestamp >= row.createdAt } ?? []
+                    if matches.count == 1 {
+                        activityId = matches[0].id
+                    }
                 }
                 guard let activityId else { continue }
                 let own = try getTags(walletId: row.walletId, activityId: activityId)
