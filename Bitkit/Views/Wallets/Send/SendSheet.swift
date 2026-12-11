@@ -1097,8 +1097,10 @@ struct SendSheet: View {
     }
 
     /// The hardware send to preview while the first Savings sync is pending, once some wallet's balance clears the floor.
+    /// A selected hardware wallet previews its own fee and lifts the wait, and a Spending payment never waits for Savings.
     private var hardwareSendProbe: HardwareSendProbe? {
-        guard !wallet.hasSyncedOnchainSinceStart, let address = app.scannedOnchainInvoice?.address,
+        guard !wallet.hasSyncedOnchainSinceStart, !hwSend.isActive, app.selectedWalletToPayFrom != .lightning,
+              let address = app.scannedOnchainInvoice?.address,
               Self.hardwareCovers(
                   amountSats: wallet.sendAmountSats,
                   invoiceAmountSats: app.scannedOnchainInvoice?.amountSatoshis,
