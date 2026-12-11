@@ -836,17 +836,18 @@ final class WalletViewModelWipeTests: XCTestCase {
     ) -> WalletViewModel {
         // A started wallet goes on to refresh its cached state in the host app's preferences.
         snapshotAppDefaultsDomain()
+        WalletViewModel.forgetRoutingDataCleanupFailureOfThisLaunch()
         let wallet = makeWallet(node)
         UserDefaults.standard.removeObject(forKey: routingDataCleanupDoneKey)
         UserDefaults.standard.removeObject(forKey: routingDataCleanupAttemptsKey)
         wallet.routingDataDeletesForTesting = deletes
-        addTeardownBlock { @MainActor in WalletViewModel.didRoutingDataCleanupFailThisLaunch = false }
+        addTeardownBlock { @MainActor in WalletViewModel.forgetRoutingDataCleanupFailureOfThisLaunch() }
         return wallet
     }
 
     /// A failed attempt is retried only by a later launch of the app.
     private func simulateRelaunch() {
-        WalletViewModel.didRoutingDataCleanupFailThisLaunch = false
+        WalletViewModel.forgetRoutingDataCleanupFailureOfThisLaunch()
     }
 
     func testAStartAfterAFailedAttemptOfTheSameLaunchSkipsTheCleanupWithoutCounting() async throws {
@@ -876,24 +877,35 @@ final class WalletViewModelWipeTests: XCTestCase {
     }
 
     func testTheTwoVssDeletesAreSentTogether() async throws {
+        let (graphStarted, graphDidStart) = AsyncStream<Void>.makeStream()
         let (scorerStarted, scorerDidStart) = AsyncStream<Void>.makeStream()
         var graphSawScorerStart = false
+        var scorerSawGraphStart = false
+        // Each delete waits for the other to start. Run in sequence, in either order, the first one waits until the
+        // cleanup times out, which ends its stream without a value.
         let wallet = makeWalletDueForRoutingDataCleanup(FakeNodeLifecycle(), deletes: .init(
             vssNetworkGraph: {
-                // Ends without a value when the cleanup times out, which is the case when the deletes run in sequence.
+                graphDidStart.yield()
                 for await _ in scorerStarted {
                     graphSawScorerStart = true
                     break
                 }
             },
             localNetworkGraph: {},
-            vssScorer: { scorerDidStart.yield() }
+            vssScorer: {
+                scorerDidStart.yield()
+                for await _ in graphStarted {
+                    scorerSawGraphStart = true
+                    break
+                }
+            }
         ))
         wallet.routingDataCleanupTimeout = .seconds(10)
 
         try await wallet.start()
 
         XCTAssertTrue(graphSawScorerStart, "The graph delete must still be out when the scorer delete starts")
+        XCTAssertTrue(scorerSawGraphStart, "The scorer delete must still be out when the graph delete starts")
         XCTAssertTrue(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
     }
 
@@ -1249,6 +1261,32 @@ final class WalletViewModelWipeTests: XCTestCase {
 
         XCTAssertNil(UserDefaults.standard.object(forKey: routingDataCleanupAttemptsKey))
         XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+    }
+
+    func testTheKeychainStepOfTheWipeLetsTheNextWalletOfTheSameLaunchRunItsCleanup() async throws {
+        let kept: [KeychainEntryType] = [.securityPin, .pinFailedAttempts, .wipePending]
+        addTeardownBlock {
+            for key in kept {
+                try? Keychain.delete(key: key)
+            }
+        }
+        var runs = 0
+        let wallet = makeWalletDueForRoutingDataCleanup(FakeNodeLifecycle()) {
+            runs += 1
+            if runs == 1 {
+                throw NodeFailure()
+            }
+        }
+        try await wallet.start()
+        try await wallet.stopLightningNode()
+        XCTAssertTrue(WalletViewModel.didRoutingDataCleanupFailThisLaunch)
+
+        try AppReset.wipeKeychain()
+        // The wallet restored next, in the same launch.
+        try await wallet.start()
+
+        XCTAssertEqual(runs, 2)
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
     }
 
     func testTheKeychainStepOfTheWipeMakesTheCleanupDueAgain() throws {

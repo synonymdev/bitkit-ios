@@ -1362,7 +1362,12 @@ class WalletViewModel: ObservableObject {
 
     /// True once an attempt of this launch failed or timed out. Later starts of the launch then skip the cleanup, so
     /// that retries during one outage neither wait for the timeout again nor use up the attempts.
-    static var didRoutingDataCleanupFailThisLaunch = false
+    private(set) static var didRoutingDataCleanupFailThisLaunch = false
+
+    /// For a wipe: the wallet restored next in the same launch still gets its cleanup.
+    static func forgetRoutingDataCleanupFailureOfThisLaunch() {
+        didRoutingDataCleanupFailThisLaunch = false
+    }
 
     /// Deletes the stored network graph (VSS and local cache) and the scorer in VSS, once per wallet, before the build:
     /// a built node keeps both in memory and would store the scorer again. It never fails the start. A cleanup that
