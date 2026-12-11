@@ -2663,9 +2663,7 @@ final class SparkManager: ChannelFreeLightningRail {
                 return true
             }
             guard generation == connectGeneration, !isWiping else { return true }
-            // TODO(bitkit-core cross_chain): pass `record` as bitkit-core's `CrossChainTransfer` here, for
-            // `LightningActivity.crossChain`, once the pin has it; until then detail screens read it from Spark.
-            try await CoreService.shared.activity.recordChannelFreeRailPayment(activity)
+            try await CoreService.shared.activity.recordChannelFreeRailPayment(activity, crossChain: record.transfer)
             unsavedPayments.remove(payment.id)
             return true
         } catch {

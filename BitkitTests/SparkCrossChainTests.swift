@@ -757,6 +757,31 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertEqual(UsdtSendView.transferStatus(of: UsdtSendView.latestPayment(nil, fetched: bridging)), .bridging)
     }
 
+    func testStoresOrchestrasRecordOnTheActivityAndKeepsASettledOne() throws {
+        let pending = try XCTUnwrap(SparkCrossChain.record(of: Self.payment(status: .pending), sourcePubkey: "02ab"))
+        let delivered = try XCTUnwrap(SparkCrossChain.record(of: Self.payment(status: .completed, conversion: .completed), sourcePubkey: nil))
+
+        // The record goes into bitkit-core's type and back unchanged.
+        XCTAssertEqual(SparkCrossChainRecord(pending.transfer), pending)
+        XCTAssertEqual(SparkCrossChainRecord(delivered.transfer), delivered)
+
+        // A write without a record keeps the stored one, as a later Lightning update of the row does.
+        XCTAssertEqual(ActivityService.storedCrossChain(nil, over: pending.transfer).map(SparkCrossChainRecord.init), pending)
+        XCTAssertNil(ActivityService.storedCrossChain(nil, over: nil))
+        XCTAssertEqual(ActivityService.storedCrossChain(pending.transfer, over: nil).map(SparkCrossChainRecord.init), pending)
+
+        // The delivery replaces the pending record and keeps its source key, which the later read lacks.
+        let stored = try XCTUnwrap(ActivityService.storedCrossChain(delivered.transfer, over: pending.transfer))
+        XCTAssertEqual(stored.status, .completed)
+        XCTAssertEqual(stored.sourcePubkey, "02ab")
+
+        // An older pending read never takes a settled delivery back.
+        XCTAssertEqual(
+            ActivityService.storedCrossChain(pending.transfer, over: stored).map(SparkCrossChainRecord.init),
+            SparkCrossChainRecord(stored)
+        )
+    }
+
     func testSyncsBeforeSettlingOnlyAnAttemptPastItsGraceEndWithNoSyncAfterIt() async {
         let attempt = SparkCrossChainAttempt(quoteId: "quote-1", recipient: Self.recipient, amountSats: 10000, startedAt: 100, earlierPaymentIds: [])
         let graceEnd = 100 + SparkCrossChainAttempt.expirySecs

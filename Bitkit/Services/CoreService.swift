@@ -972,10 +972,10 @@ class ActivityService {
     }
 
     /// Records a Lightning payment the channel-free rail sent or received the way an LDK payment is recorded, so it keeps
-    /// its Paykit contact and seen state across syncs.
-    func recordChannelFreeRailPayment(_ payment: PaymentDetails) async throws {
+    /// its Paykit contact and seen state across syncs. A USDT send passes Orchestra's record of its delivery.
+    func recordChannelFreeRailPayment(_ payment: PaymentDetails, crossChain: CrossChainTransfer? = nil) async throws {
         try await ServiceQueue.background(.core) {
-            try await self.processLightningPayment(payment, rail: .channelFree)
+            try await self.processLightningPayment(payment, rail: .channelFree, crossChain: crossChain)
         }
     }
 
@@ -999,7 +999,26 @@ class ActivityService {
         existing != .pending && update == .pending && invoice.lowercased().hasPrefix("ethereum:")
     }
 
-    private func processLightningPayment(_ payment: PaymentDetails, rail: LightningPaymentRail = .ldk) async throws {
+    /// Saves a Lightning payment's activity. An update without a cross-chain record keeps the one stored, so a USDT
+    /// send's delivery stays on its row.
+    /// The cross-chain record to keep on an activity written with `update`: the stored one when there is no update or
+    /// the update is an older open read of a settled order, else the update, keeping the stored source key it lacks.
+    static func storedCrossChain(_ update: CrossChainTransfer?, over existing: CrossChainTransfer?) -> CrossChainTransfer? {
+        guard var update else { return existing }
+        guard let existing else { return update }
+        let isOpen: (CrossChainTransferStatus) -> Bool = { $0 == .pending || $0 == .refundNeeded }
+        if existing.orderId == update.orderId, !isOpen(existing.status), isOpen(update.status) {
+            return existing
+        }
+        update.sourcePubkey = update.sourcePubkey ?? existing.sourcePubkey
+        return update
+    }
+
+    private func processLightningPayment(
+        _ payment: PaymentDetails,
+        rail: LightningPaymentRail = .ldk,
+        crossChain: CrossChainTransfer? = nil
+    ) async throws {
         guard case let .bolt11(_, preimage, _, description, bolt11) = payment.kind else { return }
 
         // Skip pending inbound payments - just means they created an invoice
@@ -1029,9 +1048,12 @@ class ActivityService {
             return
         }
 
-        // Skip if existing activity has newer timestamp, unless payment status is changing
+        // Skip if existing activity has newer timestamp, unless payment status or a USDT send's delivery is changing
         if let existing = existingLightning, let existingUpdatedAt = existing.updatedAt {
             let statusChanging = existing.status != state
+            // Seeing a row moves its `updatedAt` past Spark's payment time, so an order turning to refund-needed would
+            // otherwise never reach the stored record.
+            let crossChainChanging = Self.storedCrossChain(crossChain, over: existing.crossChain) != existing.crossChain
             let needsPrivateContactAttribution = existing.contact == nil && payment.direction == .inbound
             // Spark dates each attempt at its start: of two failed attempts, the later one's amount, fee and time stay.
             let isRailFailureOverFailure = rail == .channelFree && state == .failed && existing.status == .failed
@@ -1039,7 +1061,9 @@ class ActivityService {
                 return
             }
             let isLaterRailFailure = isRailFailureOverFailure && paymentTimestamp > existing.timestamp
-            if existingUpdatedAt > paymentTimestamp && !statusChanging && !needsPrivateContactAttribution && !isLaterRailFailure {
+            if existingUpdatedAt > paymentTimestamp && !statusChanging && !crossChainChanging && !needsPrivateContactAttribution &&
+                !isLaterRailFailure
+            {
                 return
             }
         }
@@ -1055,7 +1079,7 @@ class ActivityService {
             )
         }
 
-        let ln = LightningActivity(
+        var ln = LightningActivity(
             walletId: WalletScope.default,
             id: payment.id,
             txType: payment.direction == .outbound ? .sent : .received,
@@ -1071,6 +1095,7 @@ class ActivityService {
             updatedAt: paymentTimestamp,
             seenAt: existingLightning?.seenAt
         )
+        ln.crossChain = Self.storedCrossChain(crossChain, over: existingLightning?.crossChain)
 
         try await ServiceQueue.background(.core) {
             let latestActivity = try getActivityById(walletId: ln.walletId, activityId: payment.id)
@@ -1087,6 +1112,9 @@ class ActivityService {
                 return
             }
             var updated = ln
+            if case let .lightning(latest) = latestActivity {
+                updated.crossChain = Self.storedCrossChain(crossChain, over: latest.crossChain)
+            }
             if case let .lightning(latest) = latestActivity, latest.contact != existingLightning?.contact {
                 updated.contact = latest.contact
             }

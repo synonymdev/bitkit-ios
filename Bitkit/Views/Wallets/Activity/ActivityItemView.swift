@@ -181,10 +181,13 @@ struct ActivityItemView: View {
     }
 
     /// Reads the USDT delivery of a Spending payment to a USDT address, and again while it is delivering or waiting for
-    /// its refund, so the delivered amount, transaction and refund show once they land.
+    /// its refund, so the delivered amount, transaction and refund show once they land. The record stored on the
+    /// activity shows when Spark has none, as before Spark is ready or once it no longer lists the order.
     private func followCrossChain() async {
-        // TODO(bitkit-core cross_chain): read `activity.crossChain` once the bitkit-core pin has it.
         guard crossChainReloadKey != nil else { return }
+        if case let .lightning(activity) = viewModel.activity, let stored = activity.crossChain {
+            crossChain = SparkCrossChain.latest(crossChain, fetched: SparkCrossChainRecord(stored))
+        }
         let paymentId = viewModel.activityId
         while !Task.isCancelled {
             let record = await SparkManager.shared.crossChainRecord(paymentId: paymentId)

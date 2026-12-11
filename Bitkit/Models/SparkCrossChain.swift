@@ -421,8 +421,8 @@ struct SparkCrossChainSettledHold: Codable, Equatable {
     }
 }
 
-/// Mirrors bitkit-core's `CrossChainTransfer`, which `LightningActivity.crossChain` takes from the next bitkit-core
-/// release. Amounts are in the asset's base units (`assetDecimals`), as decimal strings.
+/// Orchestra's record of a cross-chain send, as bitkit-core's `CrossChainTransfer` stores it on the activity
+/// (`LightningActivity.crossChain`). Amounts are in the asset's base units (`assetDecimals`), as decimal strings.
 struct SparkCrossChainRecord: Equatable {
     let provider: String
     let orderId: String
@@ -461,6 +461,47 @@ struct SparkCrossChainRecord: Equatable {
     }
 }
 
+extension SparkCrossChainRecord {
+    nonisolated init(_ transfer: CrossChainTransfer) {
+        self.init(
+            provider: transfer.provider,
+            orderId: transfer.orderId,
+            quoteId: transfer.quoteId,
+            sourcePubkey: transfer.sourcePubkey,
+            chain: transfer.chain,
+            chainId: transfer.chainId,
+            asset: transfer.asset,
+            assetDecimals: transfer.assetDecimals,
+            assetContract: transfer.assetContract,
+            recipient: transfer.recipient,
+            estimatedAmount: transfer.estimatedAmount,
+            deliveredAmount: transfer.deliveredAmount,
+            txHash: transfer.txHash,
+            status: SparkCrossChainStatus(transfer.status)
+        )
+    }
+
+    /// The record as bitkit-core stores it on the activity.
+    nonisolated var transfer: CrossChainTransfer {
+        CrossChainTransfer(
+            provider: provider,
+            orderId: orderId,
+            quoteId: quoteId,
+            sourcePubkey: sourcePubkey,
+            chain: chain,
+            chainId: chainId,
+            asset: asset,
+            assetDecimals: assetDecimals,
+            assetContract: assetContract,
+            recipient: recipient,
+            estimatedAmount: estimatedAmount,
+            deliveredAmount: deliveredAmount,
+            txHash: txHash,
+            status: status.transferStatus
+        )
+    }
+}
+
 /// Mirrors bitkit-core's `CrossChainTransferStatus`.
 enum SparkCrossChainStatus: Equatable {
     case pending
@@ -481,6 +522,26 @@ enum SparkCrossChainStatus: Equatable {
         case .failed: self = .failed
         case .refundNeeded: self = .refundNeeded
         case .refunded: self = .refunded
+        }
+    }
+
+    nonisolated init(_ status: CrossChainTransferStatus) {
+        switch status {
+        case .pending: self = .pending
+        case .completed: self = .completed
+        case .failed: self = .failed
+        case .refundNeeded: self = .refundNeeded
+        case .refunded: self = .refunded
+        }
+    }
+
+    nonisolated var transferStatus: CrossChainTransferStatus {
+        switch self {
+        case .pending: .pending
+        case .completed: .completed
+        case .failed: .failed
+        case .refundNeeded: .refundNeeded
+        case .refunded: .refunded
         }
     }
 }
