@@ -580,10 +580,10 @@ struct SendSheet: View {
         route == .confirm && paysFromSavings && !hasSynced && !isContactPayment && !hasHardwareFunding
     }
 
-    /// The smallest fee any hardware send can carry: one native SegWit input with a low-R signature and one native SegWit
-    /// output, with no change, at 1 sat/vbyte (109 vbytes). A lower bound only, so From is never hidden from a wallet the
-    /// exact hardware preview can pay.
-    static let minimalHardwareSendFeeSats: UInt64 = 109
+    /// The smallest fee a hardware send composes: one native SegWit input and one native SegWit output, with no change,
+    /// at 1 sat/vbyte (110 vbytes, as the hardware compose sizes it). A lower bound only, so From is never hidden from a
+    /// wallet the exact hardware preview can pay.
+    static let minimalHardwareSendFeeSats: UInt64 = 110
 
     /// Only a hardware wallet that can pay the send and at least the smallest fee is a way out of the software Savings
     /// wait; the hardware preview on Confirm decides the real fee. Before Confirm has seeded the amount from a fixed

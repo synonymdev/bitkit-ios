@@ -2472,9 +2472,10 @@ extension ChannelFreeRailTests {
     func testHardwareCoverLeavesRoomForTheFee() {
         // A balance equal to the invoice can't pay any fee, so the Savings wait and its timeout stay
         XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 30000))
-        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 30108))
+        // 109 sats left can't pay the 110 a no-change hardware send needs, so the wait stays
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 30109))
         // A 30,120-sat balance in one coin pays 30,000 with no change at 1 sat/vbyte (fee 120), so From must stay reachable
-        XCTAssertTrue(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 30109))
+        XCTAssertTrue(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 30110))
         XCTAssertTrue(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 30120))
     }
 
