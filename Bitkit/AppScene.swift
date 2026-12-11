@@ -462,6 +462,8 @@ struct AppScene: View {
     @State private var walletIsInitializing: Bool? = nil
     @State private var isWalletBackupRestoreRunning = false
     @State private var didWalletBackupRestoreFail = false
+    /// Why the last backup restore failed, shown on the connection recovery screen after its retry.
+    @State private var restoreFailureMessage: String?
     @ObservedObject private var connectionRecovery = ConnectionRecoveryService.shared
     @State private var connectionEditor: ConnectionRecoveryService.Editor?
     @State private var isPinVerified: Bool = false
@@ -1073,9 +1075,15 @@ struct AppScene: View {
     @ViewBuilder
     private var initializingContent: some View {
         if didWalletBackupRestoreFail {
-            WalletRestoreError(onRetry: retryWalletStart, onConnectionSettings: connectionRecovery.isBusy ? nil : openConnectionRecovery)
+            WalletRestoreError(
+                onRetry: { _ = await retryWalletStart() },
+                onConnectionSettings: connectionRecovery.isBusy ? nil : openConnectionRecovery
+            )
         } else if case .errorStarting = wallet.nodeLifecycleState {
-            WalletRestoreError(onRetry: retryWalletStart, onConnectionSettings: connectionRecovery.isBusy ? nil : openConnectionRecovery)
+            WalletRestoreError(
+                onRetry: { _ = await retryWalletStart() },
+                onConnectionSettings: connectionRecovery.isBusy ? nil : openConnectionRecovery
+            )
         } else {
             let initializationLifecycle = connectionRecovery.lifecycleID
             InitializingWalletView(nodeLifecycleState: $wallet.nodeLifecycleState) {
@@ -1382,6 +1390,7 @@ struct AppScene: View {
         isWalletBackupRestoreRunning = true
         walletIsInitializing = true
         didWalletBackupRestoreFail = false
+        restoreFailureMessage = nil
         defer { isWalletBackupRestoreRunning = false }
 
         let didRestore: Bool = if BackupService.shared.hasPendingWalletRestore() {
@@ -1394,11 +1403,13 @@ struct AppScene: View {
         } catch {
             guard connectionRecovery.canReportOperationFailure() else { return }
             didWalletBackupRestoreFail = true
+            restoreFailureMessage = AppViewModel.toastDescription(for: error)
             app.toast(error)
             return
         }
         guard didRestore else {
             didWalletBackupRestoreFail = true
+            restoreFailureMessage = restoreFailureMessage ?? t("onboarding__restore_error_description")
             return
         }
 
@@ -1439,8 +1450,10 @@ struct AppScene: View {
         }
     }
 
-    private func retryWalletStart() async {
+    /// Returns why a backup restore failed, so the recovery screen shows that rather than the node start failure.
+    private func retryWalletStart() async -> String? {
         let lifecycle = connectionRecovery.lifecycleID
+        restoreFailureMessage = nil
         do {
             try await connectionRecovery.perform(cancelsWithCaller: false) {
                 do {
@@ -1472,15 +1485,16 @@ struct AppScene: View {
                 }
             }
         } catch ConnectionRecoveryService.AdmissionError.busy {
-            return
+            return nil
         } catch {
-            guard !Task.isCancelled, connectionRecovery.isCurrentLifecycle(lifecycle) else { return }
+            guard !Task.isCancelled, connectionRecovery.isCurrentLifecycle(lifecycle) else { return nil }
             walletIsInitializing = true
             didWalletBackupRestoreFail = true
             Logger.error("Failed to start wallet on retry", context: "AppScene")
             app.toast(error)
             Haptics.notify(.error)
         }
+        return restoreFailureMessage
     }
 
     private func retryPendingWalletRestoreIfNeeded() -> Bool {
@@ -1548,6 +1562,7 @@ struct AppScene: View {
                 return true
             } catch {
                 guard connectionRecovery.canReportOperationFailure() else { return false }
+                restoreFailureMessage = AppViewModel.toastDescription(for: error)
                 app.toast(error)
                 return false
             }
@@ -1562,6 +1577,7 @@ struct AppScene: View {
             return true
         } catch {
             guard connectionRecovery.canReportOperationFailure() else { return false }
+            restoreFailureMessage = AppViewModel.toastDescription(for: error)
             app.toast(error)
             return false
         }
