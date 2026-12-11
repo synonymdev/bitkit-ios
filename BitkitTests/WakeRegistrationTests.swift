@@ -52,6 +52,30 @@ final class WakeRegistrationPolicyTests: XCTestCase {
         XCTAssertFalse(WakeRegistrationPolicy.allowsRegistration(authorizationStatus: .authorized, notificationsEnabled: true, isE2E: true))
     }
 
+    func testTurningNotificationsOffInBitkitOrInIOSIsAnOptOut() {
+        XCTAssertTrue(WakeRegistrationPolicy.isOptedOut(authorizationStatus: .authorized, notificationsEnabled: false, isE2E: false))
+        for status: UNAuthorizationStatus in [.notDetermined, .denied, .provisional, .ephemeral] {
+            XCTAssertTrue(
+                WakeRegistrationPolicy.isOptedOut(authorizationStatus: status, notificationsEnabled: true, isE2E: false),
+                "\(status.rawValue)"
+            )
+        }
+        // The state after a reinstall. This covers the policy check only: `OrphanedKeychainGuard` wipes the wake credentials
+        // before they can unregister the old install, so its registration stays on the gateway.
+        XCTAssertTrue(WakeRegistrationPolicy.isOptedOut(authorizationStatus: .notDetermined, notificationsEnabled: false, isE2E: false))
+        XCTAssertFalse(WakeRegistrationPolicy.isOptedOut(authorizationStatus: .authorized, notificationsEnabled: true, isE2E: false))
+    }
+
+    func testAnOptOutIsNotKnownBeforeIOSReportsTheStatus() {
+        for enabled in [true, false] {
+            XCTAssertFalse(WakeRegistrationPolicy.allowsRegistration(authorizationStatus: nil, notificationsEnabled: enabled, isE2E: false))
+            XCTAssertFalse(
+                WakeRegistrationPolicy.isOptedOut(authorizationStatus: nil, notificationsEnabled: enabled, isE2E: false),
+                "Each launch starts here, and would otherwise unregister and register again"
+            )
+        }
+    }
+
     func testWakesAreOffWithoutAGateway() {
         // Unit tests run on regtest but never reach the staging gateway.
         XCTAssertNil(Env.wakeGatewayUrl)
@@ -70,7 +94,7 @@ final class WakeRegistrationPolicyTests: XCTestCase {
             isNodeReady: true, pushToken: "00ff", authorizationStatus: .authorized, notificationsEnabled: true, pubkyPublicKey: nil
         )
 
-        let result = await WakeManager.shared.registerIfAllowed(inputs)
+        let result = await WakeManager.shared.syncRegistration(inputs)
 
         XCTAssertEqual(result, .notConfigured)
     }
@@ -631,5 +655,32 @@ final class WalletLaunchPolicyTests: XCTestCase {
         XCTAssertEqual(retry(true, true, .background), .running, "A restore already running is left to finish")
         XCTAssertEqual(retry(false, false, .background), PendingRestoreRetry.none)
         XCTAssertEqual(retry(false, false, .active), PendingRestoreRetry.none)
+    }
+}
+
+final class NotificationSettingChangeTests: XCTestCase {
+    private func change(
+        _ previous: UNAuthorizationStatus?,
+        _ status: UNAuthorizationStatus?,
+        _ isEnabled: Bool
+    ) -> AppScene.NotificationSettingChange? {
+        AppScene.notificationSettingChange(from: previous, to: status, isEnabled: isEnabled)
+    }
+
+    func testALaunchAppliesOnlyARevokeMadeWhileBitkitWasNotRunning() {
+        XCTAssertEqual(change(nil, .denied, true), .disable, "Revoked in iOS Settings while Bitkit was not running")
+        XCTAssertNil(change(nil, .denied, false))
+        XCTAssertNil(change(nil, .authorized, false), "An in-app opt-out survives a cold launch")
+        XCTAssertNil(change(nil, .authorized, true))
+        XCTAssertNil(change(nil, .notDetermined, true))
+        XCTAssertNil(change(nil, nil, true))
+    }
+
+    func testAPermissionChangeAfterLaunchFollowsIOS() {
+        XCTAssertEqual(change(.denied, .authorized, false), .enable)
+        XCTAssertEqual(change(.authorized, .denied, true), .disable)
+        XCTAssertEqual(change(.notDetermined, .denied, true), .disable)
+        XCTAssertNil(change(.denied, .denied, true), "A repeated status is not a change")
+        XCTAssertNil(change(.authorized, .authorized, false), "An in-app opt-out survives a foreground return")
     }
 }
