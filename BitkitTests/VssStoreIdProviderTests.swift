@@ -257,6 +257,8 @@ final class VssStoreIdProviderTests: XCTestCase {
     }
 
     func testMigratingAReactNativePassphraseForgetsTheIdAndTheClientOfTheMnemonicAlone() async throws {
+        // Replaces and removes the React Native wallet's own passphrase entry, which a wallet awaiting migration needs.
+        try skipUnlessDestructiveTestsEnabled()
         // `MigrationsService` is also compiled into the test bundle, where it uses the bundle's own provider and client.
         let provider = VssStoreIdProvider.shared
         let rnPassphraseService = RNKeychainKey.passphrase(walletName: "wallet0").service

@@ -216,6 +216,7 @@ jobs:
             -only-testing:BitkitTests/UtxoSelectionTests \
             -only-testing:BitkitTests/AddressTypeIntegrationTests \
             -only-testing:BitkitTests/RNMigrationCleanupTests \
+            -only-testing:BitkitTests/VssStoreIdProviderTests/testMigratingAReactNativePassphraseForgetsTheIdAndTheClientOfTheMnemonicAlone \
             | xcbeautify --report junit
           echo "✅ Integration tests completed at $(date)"
 
