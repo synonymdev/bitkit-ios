@@ -77,36 +77,27 @@ enum ClipboardPromptValidator {
             return true
         }
 
-        // Checked on the text the decoder reads, after every wrapper it strips.
-        if resolvesAddresslessLnurl(ScannedPaymentRequest.decoderInput(uri)) {
-            return true
-        }
+        // Only recognize these shapes here, on the text the decoder reads the request type from once OK hands it the
+        // stripped text: fetching remote metadata must wait for the user's OK tap.
         let normalized = uri.removingLightningSchemes()
-        // Only recognize these shapes here: fetching remote metadata must wait for the user's OK tap.
-        if requiresNetworkResolution(normalized) {
+        guard !ScannedPaymentRequest.isRefused(normalized) else { return false }
+        let payload = ScannedPaymentRequest.decoderDispatchInput(normalized)
+        if resolvesAddresslessLnurl(payload) || requiresNetworkResolution(payload) {
             return true
         }
         return await decodeURI(normalized)
     }
 
-    private static func requiresNetworkResolution(_ uri: String) -> Bool {
-        var payload = uri.trimmingCharacters(in: .whitespacesAndNewlines)
-        if payload.hasPrefix("lightning:") {
-            payload.removeFirst("lightning:".count)
-        }
-        while payload.hasPrefix("bitkit://") {
-            payload = payload.replacingOccurrences(of: "bitkit://", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if payload.hasPrefix("lightning:") {
-                payload.removeFirst("lightning:".count)
-            }
-        }
-        payload = payload.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Core validates a BIP21 URI with an address locally, including any optional Lightning metadata.
-        if payload.lowercased().hasPrefix("bitcoin:") {
+    private static func requiresNetworkResolution(_ payload: String) -> Bool {
+        // Core validates a BIP21 URI with an address locally, including any optional Lightning metadata, and decodes
+        // text it reads as an invoice locally.
+        let lowercased = payload.lowercased()
+        if ["bitcoin:", "lightning:", "lntb", "lnbc"].contains(where: { lowercased.hasPrefix($0) }) {
             return false
         }
-        return payload.lowercased().range(of: lnurlPattern, options: .regularExpression) != nil
+        // Core's LNURL check reads the text trimmed, its Lightning address check as it is.
+        let trimmed = lowercased.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.range(of: lnurlPattern, options: .regularExpression) != nil
             || payload.range(of: lightningAddressPattern, options: .regularExpression) != nil
     }
 

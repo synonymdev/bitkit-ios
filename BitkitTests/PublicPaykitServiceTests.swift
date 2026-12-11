@@ -39,6 +39,7 @@ final class PublicPaykitServiceTests: XCTestCase {
         let savings = try [
             parse("btc-lightning-bolt11", "bitcoin:?lightning=\(invoice)&amount=0.5"),
             parse("btc-lightning-lnurl", "lightning:bitcoin:?lightning=lnurl1example"),
+            parse("btc-lightning-lnurl", "lightning: bitcoin:\(address)?lightning=lnurl1example"),
             parse("btc-regtest-p2wpkh", address),
         ].compactMap { $0 }
         XCTAssertEqual(savings.map(\.value), [address])
@@ -580,6 +581,93 @@ final class PublicPaykitServiceTests: XCTestCase {
         XCTAssertEqual(publications.count, publishedCount)
     }
 
+    @MainActor
+    func testRefreshPublishesSparkInvoiceWithoutWaitingForTheNode() async throws {
+        setLightningOnlyPublication()
+        let wallet = NodeStartingWallet()
+        wallet.isSparkReady = true
+        var publications = [[PublicPaykitService.Endpoint]]()
+
+        try await PublicPaykitService.syncPublishedEndpoints(
+            wallet: wallet, publish: true, isSessionCurrent: { true }, syncApp: {},
+            applyEndpoints: { publications.append($0) }
+        )
+
+        XCTAssertEqual(wallet.nodeWaits, 0)
+        XCTAssertEqual(publications.last?.map(\.methodId), [.bitcoinLightningBolt11])
+    }
+
+    @MainActor
+    func testRefreshWaitsForTheNodeWhenSparkCannotReceive() async {
+        setLightningOnlyPublication()
+        let wallet = NodeStartingWallet()
+
+        do {
+            try await PublicPaykitService.syncPublishedEndpoints(
+                wallet: wallet, publish: true, isSessionCurrent: { true }, syncApp: {},
+                applyEndpoints: { _ in XCTFail("Nothing is published before the node runs") }
+            )
+            XCTFail("Expected the node wait to fail")
+        } catch {
+            guard case PublicPaykitError.walletNotReady = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+
+        XCTAssertEqual(wallet.nodeWaits, 1)
+    }
+
+    @MainActor
+    func testRefreshPublishesOnceSparkConnectsDuringTheNodeWait() async throws {
+        setLightningOnlyPublication()
+        let wallet = NodeStartingWallet()
+        wallet.sparkConnectsDuringWait = true
+        var publications = [[PublicPaykitService.Endpoint]]()
+
+        try await PublicPaykitService.syncPublishedEndpoints(
+            wallet: wallet, publish: true, isSessionCurrent: { true }, syncApp: {},
+            applyEndpoints: { publications.append($0) }
+        )
+
+        XCTAssertEqual(wallet.nodeWaits, 1)
+        XCTAssertEqual(publications.last?.map(\.methodId), [.bitcoinLightningBolt11])
+    }
+
+    @MainActor
+    func testTheNodeWaitEndsOnceSparkCanReceive() async {
+        let wallet = SparkReceivingWallet()
+        wallet.nodeLifecycleState = .starting
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            wallet.isSparkReady = true
+        }
+        let start = Date()
+
+        let isReady = await wallet.waitForNodeOrSpark(timeoutSeconds: 10)
+
+        XCTAssertTrue(isReady)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+    }
+
+    @MainActor
+    func testTheNodeWaitTimesOutWhileSparkCannotReceive() async {
+        let wallet = SparkReceivingWallet()
+        wallet.nodeLifecycleState = .starting
+
+        let isReady = await wallet.waitForNodeOrSpark(timeoutSeconds: 0)
+
+        XCTAssertFalse(isReady)
+    }
+
+    private func setLightningOnlyPublication() {
+        UserDefaults.standard.set(true, forKey: PaykitFeatureFlags.uiEnabledKey)
+        UserDefaults.standard.set(true, forKey: ContactPaymentsService.confirmedPreferenceKey)
+        UserDefaults.standard.set(true, forKey: PublicPaykitService.publishingEnabledKey)
+        UserDefaults.standard.set(false, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
+        UserDefaults.standard.set(true, forKey: PublicPaykitService.lightningPaymentOptionEnabledKey)
+        UserDefaults.standard.set(false, forKey: PublicPaykitService.usdtPaymentOptionEnabledKey)
+    }
+
     private func endpoint(_ methodId: PublicPaykitService.MethodId, value: String) -> PublicPaykitService.Endpoint {
         PublicPaykitService.Endpoint(
             methodId: methodId,
@@ -625,6 +713,51 @@ private final class EndpointPublicationWallet: WalletViewModel {
         isPaykitEndpoint: Bool = false
     ) async throws -> String {
         Self.invoice
+    }
+}
+
+@MainActor
+private final class NodeStartingWallet: WalletViewModel {
+    var isSparkReady = false
+    private(set) var nodeWaits = 0
+
+    override var canReceiveWithSpark: Bool {
+        isSparkReady
+    }
+
+    override var canReceiveLightning: Bool {
+        isSparkReady
+    }
+
+    var sparkConnectsDuringWait = false
+
+    override func waitForNodeToRun(timeoutSeconds: Double = 10.0) async -> Bool {
+        nodeWaits += 1
+        return false
+    }
+
+    override func waitForNodeOrSpark(timeoutSeconds: Double = 10.0) async -> Bool {
+        nodeWaits += 1
+        isSparkReady = sparkConnectsDuringWait
+        return isSparkReady
+    }
+
+    override func createInvoice(
+        amountSats: UInt64? = nil,
+        note: String,
+        expirySecs: UInt32? = nil,
+        isPaykitEndpoint: Bool = false
+    ) async throws -> String {
+        EndpointPublicationWallet.invoice
+    }
+}
+
+@MainActor
+private final class SparkReceivingWallet: WalletViewModel {
+    var isSparkReady = false
+
+    override var canReceiveWithSpark: Bool {
+        isSparkReady
     }
 }
 

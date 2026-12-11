@@ -47,6 +47,8 @@ final class ClipboardPromptValidatorTests: XCTestCase {
             "bitkit://alice@corp.example",
             "bitkit://lightning:alice@corp.example",
             "bitkit://lightning:bitkit://alice@corp.example",
+            "Lightning:alice@corp.example",
+            "bitkit://LIGHTNING:alice@corp.example",
         ] {
             let supported = await ClipboardPromptValidator.isSupportedURI(uri, ownPublicKey: nil, contacts: [], isUsdtEnabled: false) { _ in
                 XCTFail("Must not decode a network-resolved clipboard candidate before confirmation: '\(uri)'")
@@ -242,6 +244,40 @@ final class ClipboardPromptValidatorTests: XCTestCase {
         )
         XCTAssertFalse(refused)
         XCTAssertEqual(probe.connections, 0, "An address-less LNURL request must not be resolved before consent")
+    }
+
+    func testNestedWrapperRequestsTheDecoderReadsDifferentlyAreNotOffered() async throws {
+        let probe = try ClipboardConnectionProbe()
+        defer { probe.stop() }
+        let ready = expectation(description: "loopback listener ready")
+        probe.start(ready: ready)
+        await fulfillment(of: [ready], timeout: 5)
+        let port = try XCTUnwrap(probe.port)
+        let lnurl = ClipboardLnurlEncoder.encode("http://127.0.0.1:\(port)/lnurlp")
+        let address = "bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk"
+
+        for uri in [
+            // A space after the inner scheme sends the decoder to its LNURL fallback.
+            "lightning:lightning: bitcoin:\(address)?lightning=\(lnurl)",
+            "lightning:lightning: bitcoin:?bcrt=\(address)&lightning=\(lnurl)",
+            "lightning:lightning: bitcoin:\(address)?lightning=\(lnurl)&req-pop=callback",
+            // The decoder strips fewer schemes than this request nests, so OK could not open it.
+            "lightning:lightning:lightning:bitcoin:?lightning=\(lnurl)",
+            "lightning:lightning:lightning:\(lnurl)",
+        ] {
+            let supported = await ClipboardPromptValidator.isSupportedURI(uri, ownPublicKey: nil, contacts: [])
+            XCTAssertFalse(supported, uri)
+        }
+        XCTAssertEqual(probe.connections, 0, "A request the decoder reads differently must not be resolved before consent")
+    }
+
+    func testScannerRefusesRequestsTheDecoderReadsOnlyThroughItsLnurlFallback() {
+        let address = "bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk"
+        let request = "bitcoin:\(address)?lightning=lnurl1example&req-pop=callback"
+        XCTAssertTrue(ScannedPaymentRequest.isRefused("lightning: \(request)"))
+        XCTAssertTrue(ScannedPaymentRequest.isRefused("bitkit://lightning: \(request)"))
+        XCTAssertFalse(ScannedPaymentRequest.reachesLnurlFallback(" \(request)"))
+        XCTAssertFalse(ScannedPaymentRequest.reachesLnurlFallback("lightning:\(request)"))
     }
 
     func testNonNetworkDecodeKeepsOriginalNormalizedPayload() async {
