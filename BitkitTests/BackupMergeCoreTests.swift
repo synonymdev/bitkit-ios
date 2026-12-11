@@ -164,6 +164,32 @@ final class BackupMergeCoreTests: XCTestCase {
         await service.stopObservingBackups()
     }
 
+    func testAMetadataWriteUploadsTheActivityBackupWhenAPaymentTakesTheRowAStoredRowFoldedInto() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.upsertPreActivityMetadata([receive(paymentId: "inv-here", address: "bc1qnext", createdAt: 1, tags: [])])
+        let writes = WriteLog()
+        let store = FakeStore(mergesCopy: false)
+        let service = try mergingService(
+            stored: [receive(paymentId: "inv-there", address: "bc1qnext", createdAt: 1, tags: ["rent"])],
+            writes: writes,
+            store: store
+        )
+        _ = await service.triggerBackup(category: .metadata)
+        await writes.clear()
+        store.mergesCopy = true
+        store.beforeMetadataBuild = { [self] in
+            try await activity.insert(lightning(id: "inv-here", message: "", status: .succeeded))
+        }
+
+        let outcome = await service.triggerBackup(category: .metadata)
+
+        XCTAssertTrue(outcome == .completed)
+        let written = await writes.keys
+        XCTAssertEqual(written, [BackupCategory.activity.rawValue, BackupCategory.metadata.rawValue])
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
     func testTheStartupMergeMergesMetadataPastAnUnreadableActivityCopy() async throws {
         let activity = Bitkit.CoreService.shared.activity
         let tag = metadata(paymentId: "ln8-\(UUID().uuidString)", tags: ["rent"])

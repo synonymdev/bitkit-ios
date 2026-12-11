@@ -1698,11 +1698,17 @@ class BackupService {
             let migration = BackupFieldMigration.apply(data, fieldMigrations: [
                 "tagMetadata": migrateBackupPreActivityMetadataJson,
             ])
-            let payload = try JSONDecoder().decode(MetadataBackupV1.self, from: migration.data)
+            let payload: MetadataBackupV1
+            do {
+                payload = try JSONDecoder().decode(MetadataBackupV1.self, from: migration.data)
+            } catch {
+                throw UnreadableStoredCopy(underlying: error)
+            }
             let merged = try await BackupMerge.mergeTagMetadata(payload.tagMetadata, activity: CoreService.shared.activity)
             // Noted once the tags are here, so a build that sees a row gone uploads activities that hold its tags. A row
-            // folded into this device's row for its address is held by that row, so its own id needs no activity upload.
-            addStoredTagRows(Self.tagRowIds(payload.tagMetadata).subtracting(merged.folded))
+            // folded into this device's row for its address counts as that row, which now holds its tags.
+            let rows = Self.tagRowIds(payload.tagMetadata)
+            addStoredTagRows(Set(rows.map { merged.folded[$0] ?? $0 }))
             return merged.changed
         case .activity:
             let migration = BackupFieldMigration.apply(data, fieldMigrations: [
@@ -2105,13 +2111,5 @@ struct SparkExitBackupMark {
         guard let version, version != markedVersion else { return false }
         markedVersion = version
         return true
-    }
-}
-
-/// A stored activity copy that can't be decoded, which reads the same on every retry.
-private struct UnreadableStoredCopy: Error, CustomStringConvertible {
-    let underlying: Error
-    var description: String {
-        "\(underlying)"
     }
 }

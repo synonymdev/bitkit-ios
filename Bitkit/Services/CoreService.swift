@@ -1966,21 +1966,11 @@ class ActivityService {
                 if activityId == nil, let txId = row.txId {
                     activityId = try BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId)?.id
                 }
-                if activityId == nil, row.isReceive, let address = row.address, !address.isEmpty {
+                if activityId == nil, row.isReceive {
                     if receipts == nil {
-                        receipts = try getActivities(
-                            walletId: WalletScope.default, filter: .onchain, txType: .received, tags: nil, search: nil,
-                            minDate: nil, maxDate: nil, limit: nil, sortDirection: nil
-                        ).compactMap { activity in
-                            guard case let .onchain(onchain) = activity, onchain.doesExist else { return nil }
-                            return onchain
-                        }
+                        receipts = try Self.onchainReceipts()
                     }
-                    // A reused address may hold receipts from before this row, which belong to earlier requests.
-                    let matches = receipts?.filter { $0.address == address && $0.timestamp >= row.createdAt } ?? []
-                    if matches.count == 1 {
-                        activityId = matches[0].id
-                    }
+                    activityId = Self.onlyReceiptAfter(row, in: receipts ?? [])
                 }
                 guard let activityId else { continue }
                 let own = try getTags(walletId: row.walletId, activityId: activityId)
@@ -1995,6 +1985,26 @@ class ActivityService {
                 }
             }
         }
+    }
+
+    /// The main wallet's on-chain receipts that still exist. Call on the core queue.
+    private static func onchainReceipts() throws -> [OnchainActivity] {
+        try getActivities(
+            walletId: WalletScope.default, filter: .onchain, txType: .received, tags: nil, search: nil,
+            minDate: nil, maxDate: nil, limit: nil, sortDirection: nil
+        ).compactMap { activity in
+            guard case let .onchain(onchain) = activity, onchain.doesExist else { return nil }
+            return onchain
+        }
+    }
+
+    /// The id of the one main-wallet receipt at a receive row's address that came after the row was made. A reused address
+    /// may also hold receipts from before the row, which belong to earlier requests, and with two after it the row's
+    /// payment is unknown.
+    private static func onlyReceiptAfter(_ row: BitkitCore.PreActivityMetadata, in receipts: [OnchainActivity]) -> String? {
+        guard row.walletId == WalletScope.default, let address = row.address, !address.isEmpty else { return nil }
+        let matches = receipts.filter { $0.address == address && $0.timestamp >= row.createdAt }
+        return matches.count == 1 ? matches[0].id : nil
     }
 
     func getAllPreActivityMetadata() async throws -> [BitkitCore.PreActivityMetadata] {
@@ -2014,7 +2024,7 @@ class ActivityService {
         ) throws -> [BitkitCore.PreActivityMetadata]
     ) async throws -> Bool {
         try await ServiceQueue.background(.core) {
-            var receivedIds: [String: String]?
+            var receipts: [OnchainActivity]?
             var applied = false
             // Tags already put onto activities are announced even when a later write fails.
             defer {
@@ -2032,19 +2042,11 @@ class ActivityService {
                 if let txId = row.txId, let onchain = try BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId) {
                     return onchain.id
                 }
-                guard row.isReceive, let address = row.address, !address.isEmpty else { return nil }
-                if receivedIds == nil {
-                    let received = try getActivities(
-                        walletId: WalletScope.default, filter: .onchain, txType: .received, tags: nil, search: nil,
-                        minDate: nil, maxDate: nil, limit: nil, sortDirection: nil
-                    )
-                    // Newest first, and the first kept, so a reused address maps to its latest payment that still exists.
-                    receivedIds = Dictionary(received.compactMap { activity -> (String, String)? in
-                        guard case let .onchain(onchain) = activity, onchain.doesExist else { return nil }
-                        return ("\(onchain.walletId):\(onchain.address)", onchain.id)
-                    }, uniquingKeysWith: { first, _ in first })
+                guard row.isReceive else { return nil }
+                if receipts == nil {
+                    receipts = try Self.onchainReceipts()
                 }
-                return receivedIds?["\(row.walletId):\(address)"]
+                return Self.onlyReceiptAfter(row, in: receipts ?? [])
             }
             // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
             let applyToActivity = { (row: BitkitCore.PreActivityMetadata) throws -> Bool in
