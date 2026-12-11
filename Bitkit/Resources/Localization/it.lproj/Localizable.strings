@@ -68,6 +68,8 @@
 "hardware__paired_header" = "Associato\n<accent>Trezor</accent>";
 "hardware__paired_header_jade" = "Associato\n<accent>Jade</accent>";
 "hardware__paired_text" = "Bitkit ha trovato fondi sul tuo dispositivo e li ha aggiunti al tuo saldo.";
+"hardware__paired_text_empty" = "Il tuo dispositivo è associato. I fondi che ricevi su di esso appariranno nel tuo saldo.";
+"hardware__paired_text_loading" = "Bitkit sta cercando fondi in questo wallet.";
 "hardware__paired_label" = "Etichetta Fondi";
 "hardware__paired_finish" = "Fine";
 "hardware__passphrase_title" = "Passphrase";
@@ -75,7 +77,10 @@
 "hardware__passphrase_header" = "Inserisci la <accent>passphrase</accent>";
 "hardware__passphrase_text" = "Se hai fondi protetti da una passphrase, inseriscila qui sotto per aggiungere anche questi fondi al saldo del tuo wallet.";
 "hardware__passphrase_paired_header" = "Passphrase: <accent>fondi trovati</accent>";
+"hardware__passphrase_paired_header_empty" = "Passphrase: <accent>wallet associato</accent>";
 "hardware__passphrase_paired_text" = "Bitkit ha trovato fondi protetti da passphrase e li ha aggiunti al saldo del tuo wallet.";
+"hardware__passphrase_paired_text_empty" = "Nessun fondo trovato per ora con questa passphrase. I fondi che ricevi appariranno nel saldo del tuo wallet.";
+"hardware__passphrase_paired_text_loading" = "Bitkit sta cercando fondi dietro questa passphrase.";
 "hardware__passphrase_sign_text" = "Inserisci la passphrase di questo wallet affinché il tuo dispositivo hardware possa firmare la transazione.";
 "hardware__passphrase_disabled" = "La protezione con passphrase è disattivata su questo dispositivo hardware. Attivala in Trezor Suite, poi riprova.";
 "hardware__passphrase_duplicate" = "Stai già monitorando questo wallet con passphrase.";
@@ -1032,7 +1037,6 @@
 "settings__backup__status_failed" = "Backup fallito: {time}";
 "settings__backup__status_success" = "Ultimo backup: {time}";
 "settings__backup__category_connections" = "Connessioni";
-"settings__backup__category_connection_receipts" = "Ricevute di Connessione";
 "settings__backup__category_transaction_log" = "Log delle transazioni";
 "settings__backup__category_wallet" = "Potenziamenti e Trasferimenti";
 "settings__backup__category_settings" = "Impostazioni";

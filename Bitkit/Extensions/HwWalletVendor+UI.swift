@@ -5,7 +5,7 @@ extension HwWalletVendor {
     /// The device illustration shown when pairing and viewing a hardware wallet.
     var deviceImageName: String {
         switch self {
-        case .trezor: "trezor-device"
+        case .trezor: "trezor-angled"
         case .blockstream: "jade-device"
         }
     }
@@ -13,7 +13,7 @@ extension HwWalletVendor {
     /// The illustration shown while the device signs a transaction.
     var signImageName: String {
         switch self {
-        case .trezor: "trezor-card"
+        case .trezor: "trezor-angled"
         case .blockstream: "jade-card"
         }
     }

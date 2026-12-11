@@ -25,6 +25,14 @@ enum PaykitIssuerInterop {
         }
     }
 
+    static func endpointValue(_ endpointData: String) -> String {
+        guard let data = endpointData.data(using: .utf8),
+              let payloadObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let value = payloadObject["value"] as? String
+        else { return endpointData }
+        return value
+    }
+
     static func parseEndpointPayload(_ endpointData: String) -> EndpointPayload? {
         let trimmedPayload = endpointData.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPayload.isEmpty,

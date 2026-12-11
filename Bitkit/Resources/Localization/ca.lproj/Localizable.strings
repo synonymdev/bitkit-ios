@@ -69,6 +69,8 @@
 "hardware__paired_header" = "Trezor\n<accent>vinculat</accent>";
 "hardware__paired_header_jade" = "Jade\n<accent>vinculat</accent>";
 "hardware__paired_text" = "Bitkit ha trobat fons al teu dispositiu i els ha afegit al teu saldo.";
+"hardware__paired_text_empty" = "El teu dispositiu està vinculat. Els fons que hi rebis es mostraran al teu saldo.";
+"hardware__paired_text_loading" = "Bitkit està comprovant si aquesta cartera té fons.";
 "hardware__paired_label" = "Etiquetar fons";
 "hardware__paired_finish" = "Finalitzar";
 "hardware__passphrase_title" = "Frase de pas";
@@ -76,7 +78,10 @@
 "hardware__passphrase_header" = "Introdueix la <accent>frase de pas</accent>";
 "hardware__passphrase_text" = "Si tens fons protegits amb una frase de pas, introdueix-la a continuació per afegir també aquests fons al saldo de la teva cartera.";
 "hardware__passphrase_paired_header" = "Fons amb frase de pas <accent>trobats</accent>";
+"hardware__passphrase_paired_header_empty" = "Cartera amb frase de pas <accent>vinculada</accent>";
 "hardware__passphrase_paired_text" = "Bitkit ha trobat fons protegits amb una frase de pas i els ha afegit al saldo de la teva cartera.";
+"hardware__passphrase_paired_text_empty" = "Encara no s'han trobat fons protegits amb aquesta frase de pas. Els fons que hi rebis es mostraran al saldo de la teva cartera.";
+"hardware__passphrase_paired_text_loading" = "Bitkit està comprovant si hi ha fons darrere d'aquesta frase de pas.";
 "hardware__passphrase_sign_text" = "Introdueix la frase de pas d'aquesta cartera perquè el teu dispositiu de maquinari pugui signar la transacció.";
 "hardware__passphrase_disabled" = "La protecció amb frase de pas està desactivada en aquest dispositiu de maquinari. Activa-la a Trezor Suite i torna-ho a provar.";
 "hardware__passphrase_duplicate" = "Ja estàs supervisant aquesta cartera amb frase de pas.";
@@ -988,7 +993,6 @@
 "settings__backup__failed_message" = "Bitkit no ha pogut fer còpia de seguretat de les dades de la cartera. Tornant a intentar en {interval, plural, one {# minut} other {# minuts}}.";
 "settings__backup__latest" = "últimes còpies de seguretat de dades";
 "settings__backup__category_connections" = "Connexions";
-"settings__backup__category_connection_receipts" = "Rebuts de connexió";
 "settings__backup__category_transaction_log" = "Registre de transaccions";
 "settings__backup__category_wallet" = "Impulsos i transferències";
 "settings__backup__category_settings" = "Configuració";

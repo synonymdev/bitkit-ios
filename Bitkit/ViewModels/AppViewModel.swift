@@ -124,8 +124,14 @@ struct ScanPaymentState {
 struct ScanPaymentOperations {
     let state: () -> ScanPaymentState
     let canSendLightning: (_ amountSats: UInt64) -> Bool
-    var decodeInvoice: (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
+    var decodeInvoice: (String) async throws -> BitkitCore.Scanner = decodeScanned
     var canRouteThroughSpark: @MainActor () -> Bool = { PaykitRouteService.canRouteThroughSpark }
+
+    /// Decodes scanned or pasted text, refusing a request `ScannedPaymentRequest.isRefused` names.
+    static func decodeScanned(_ text: String) async throws -> BitkitCore.Scanner {
+        guard !ScannedPaymentRequest.isRefused(text) else { throw BitkitCore.DecodingError.InvalidAddress }
+        return try await decode(invoice: text)
+    }
 
     @MainActor
     static func live(lightningService: LightningService) -> ScanPaymentOperations {
@@ -451,6 +457,7 @@ class AppViewModel: ObservableObject {
         if isBolt11Invoice(url) {
             return false
         }
+        // A retired gift link fails to decode, so its error toast shows without waiting for the node.
         if url.scheme?.lowercased() == "bitkit",
            url.host?.lowercased().hasPrefix("gift-") == true
         {
@@ -1308,13 +1315,6 @@ extension AppViewModel {
                 return
             }
             await handlePubkyAuthApproval(sourceURI)
-        case .gift:
-            toast(
-                type: .error,
-                title: t("other__scan_err_decoding"),
-                description: t("other__scan__error__generic"),
-                accessibilityIdentifier: "InvalidAddressToast"
-            )
         default:
             Logger.warn("Unhandled invoice type: \(data)")
             toast(type: .error, title: "Unsupported", description: "This type of invoice is not supported yet")
@@ -1439,8 +1439,16 @@ extension AppViewModel {
         lnurlPayData = data
     }
 
+    /// Whether the channel-free rail takes an LNURL withdrawal without the node: it receives any whole-sat amount of at
+    /// least a sat, so a withdrawal under a sat, or a fixed amount with a part of a sat, waits for the node's channels.
+    static func isWithdrawReceivedOnRail(_ data: LnurlWithdrawData, isRailReady: Bool) -> Bool {
+        isRailReady && data.maxWithdrawable >= Env.msatsPerSat
+            && (!data.isFixedAmount || data.maxWithdrawable % Env.msatsPerSat == 0)
+    }
+
     private func handleLnurlWithdraw(_ data: LnurlWithdrawData) {
-        guard lightningService.status?.isRunning == true else {
+        let isRailReady = lightningService.channelFreeRail?.isReady == true && !SparkManager.shared.isExiting
+        guard lightningService.status?.isRunning == true || Self.isWithdrawReceivedOnRail(data, isRailReady: isRailReady) else {
             toast(type: .error, title: "Lightning not running", description: "Please try again later.")
             return
         }
@@ -1831,7 +1839,7 @@ extension AppViewModel {
                 }
             }
 
-        case .lnurlPay, .lnurlWithdraw, .lnurlChannel, .lnurlAuth, .nodeId, .gift:
+        case .lnurlPay, .lnurlWithdraw, .lnurlChannel, .lnurlAuth, .nodeId:
             // These types are valid if decoded successfully
             result = .valid
 
@@ -2102,58 +2110,16 @@ extension AppViewModel {
         case .channelPending(channelId: _, userChannelId: _, formerTemporaryChannelId: _, counterpartyNodeId: _, fundingTxo: _):
             // Only relevant for channels to external nodes
             break
-        case .channelReady(let channelId, userChannelId: _, counterpartyNodeId: _, fundingTxo: _):
+        case .channelReady(channelId: _, userChannelId: _, counterpartyNodeId: _, fundingTxo: _):
             _ = Task {
-                // Use channelCache instead of cachedChannels array, as it's updated immediately
-                if let channel = await lightningService.getChannelFromCache(channelId: channelId) {
-                    let cjitOrder = await CoreService.shared.blocktank.getCjit(channel: channel)
-                    if cjitOrder != nil {
-                        let amount = channel.balanceOnCloseSats
-                        let now = UInt64(Date().timeIntervalSince1970)
-
-                        let ln = LightningActivity(
-                            walletId: WalletScope.default,
-                            id: channel.fundingTxo?.txid ?? "",
-                            txType: .received,
-                            status: .succeeded,
-                            value: amount,
-                            fee: 0,
-                            invoice: cjitOrder?.invoice.request ?? "",
-                            message: "",
-                            timestamp: now,
-                            preimage: nil,
-                            contact: nil,
-                            createdAt: now,
-                            updatedAt: nil,
-                            seenAt: nil
-                        )
-
-                        try await CoreService.shared.activity.insert(.lightning(ln))
-
-                        // Show receivedTx sheet for CJIT payment
-                        await MainActor.run {
-                            sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .lightning, sats: amount))
-                        }
-                    } else if await shouldShowFirstChannelReadyToast() {
-                        toast(
-                            type: .lightning,
-                            title: t("lightning__channel_opened_title"),
-                            description: t("lightning__channel_opened_msg"),
-                            visibilityTime: 5.0,
-                            accessibilityIdentifier: "SpendingBalanceReadyToast"
-                        )
-                    }
-                } else {
-                    Logger.warn("Channel not found in cache: \(channelId)")
-                    if await shouldShowFirstChannelReadyToast() {
-                        toast(
-                            type: .lightning,
-                            title: t("lightning__channel_opened_title"),
-                            description: t("lightning__channel_opened_msg"),
-                            visibilityTime: 5.0,
-                            accessibilityIdentifier: "SpendingBalanceReadyToast"
-                        )
-                    }
+                if await shouldShowFirstChannelReadyToast() {
+                    toast(
+                        type: .lightning,
+                        title: t("lightning__channel_opened_title"),
+                        description: t("lightning__channel_opened_msg"),
+                        visibilityTime: 5.0,
+                        accessibilityIdentifier: "SpendingBalanceReadyToast"
+                    )
                 }
             }
         case .channelClosed(channelId: _, userChannelId: _, counterpartyNodeId: _, reason: _):

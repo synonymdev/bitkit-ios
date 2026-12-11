@@ -341,8 +341,8 @@ struct UsdtActivityAmountHeader: View {
             HStack(spacing: 16) {
                 HStack(spacing: 6) {
                     DisplayText("<accent>\(isIncoming ? "+" : "-")</accent>",
-                                accentColor: .textSecondary, accentFont: Fonts.extraBold, fillsWidth: false, lineHeight: 44)
-                    DisplayText(displayedAmount, lineHeight: 44).lineLimit(1).minimumScaleFactor(0.5)
+                                accentColor: .textSecondary, accentFont: Fonts.extraBold, fillsWidth: false, lineHeight: 44, autoSize: false)
+                    DisplayText(displayedAmount, lineHeight: 44, autoSize: false).lineLimit(1).minimumScaleFactor(0.5)
                 }
                 CircularIcon(icon: isIncoming ? "arrow-down" : "arrow-up", iconColor: .usdtAccent,
                              backgroundColor: .usdtAccent.opacity(0.16), size: 48)

@@ -162,11 +162,11 @@ class VssBackupClient {
         }
     }
 
-    /// Uploads `key` only over the stored copy it has just read, so a copy another device on the same wallet stored in
-    /// the meantime is never replaced unseen. Each try reads the stored copy and, unless it is still at `seenVersion`
-    /// (the version this device last wrote or merged), hands it to `merge` to fold into local state first; then it stores
-    /// what `build` returns over that copy's version. A copy stored in between starts the next try. A copy this build
-    /// cannot read or decode is written over, so it never blocks the upload. Returns the version stored.
+    /// Uploads `key` only over the stored copy it has just checked, so a copy another device on the same wallet stored in
+    /// the meantime is never replaced unseen. Each try lists the stored version and, unless it is still at `seenVersion`
+    /// (the version this device last wrote or merged), downloads the copy and hands it to `merge` to fold into local
+    /// state first; then it stores what `build` returns over that version. A copy stored in between starts the next try.
+    /// A copy this build cannot read or decode is written over, so it never blocks the upload. Returns the version stored.
     func putMerged(
         key: String,
         seenVersion: Int64,
@@ -175,9 +175,14 @@ class VssBackupClient {
     ) async throws -> Int64 {
         try await awaitSetup()
         for attempt in 1 ... Self.mergeAttempts {
-            let stored = try await readStored(key: key)
+            let listed = try await storedVersion(key: key)
+            let stored = if let listed, Self.isNewVersion(listed, seen: seenVersion) {
+                try await readStored(key: key, listed: listed)
+            } else {
+                listed.map { (version: $0, value: Data?.none) }
+            }
             let isOwnCopy = stored?.value.map { isSeen(key: key, value: $0) } ?? false
-            if let stored, let value = stored.value, !isOwnCopy, stored.version != seenVersion || stored.version == Self.legacyVersion {
+            if let value = stored?.value, !isOwnCopy {
                 do {
                     try await merge(value)
                     markSeen(key: key, value: value)
@@ -210,20 +215,26 @@ class VssBackupClient {
         _ = seenLock.withLock { seenDigests[key, default: []].insert(digest) }
     }
 
-    private func readStored(key: String) async throws -> (version: Int64, value: Data?)? {
+    /// The version to replace was listed before this read, so a copy another device writes meanwhile is either read and
+    /// merged or makes the conditional write conflict, never replaced unread.
+    private func readStored(key: String, listed: Int64) async throws -> (version: Int64, value: Data?)? {
         do {
             return try await vssGet(key: key).map { (version: $0.version, value: $0.value) }
         } catch VssError.GetError {
-            // The version to replace is listed before a second read, so a copy another device writes meanwhile is
-            // either read and merged or makes the conditional write conflict, never replaced unread.
-            let listed = try await vssListKeys(prefix: key).first { $0.key == key }?.version
-            do {
-                return try await vssGet(key: key).map { (version: $0.version, value: $0.value) }
-            } catch VssError.GetError {
-                Logger.warn("Replacing stored '\(key)' that this build cannot read", context: "VssBackupClient")
-                return listed.map { (version: $0, value: nil) }
-            }
+            Logger.warn("Replacing stored '\(key)' that this build cannot read", context: "VssBackupClient")
+            return (version: listed, value: nil)
         }
+    }
+
+    /// The version stored for `key`, or nil when nothing is stored, without downloading the value.
+    func storedVersion(key: String) async throws -> Int64? {
+        try await awaitSetup()
+        return try await vssListKeys(prefix: key).first { $0.key == key }?.version
+    }
+
+    /// Whether a copy stored at `stored` may hold changes this device has not seen at `seen`.
+    static func isNewVersion(_ stored: Int64, seen: Int64) -> Bool {
+        stored != seen || stored == legacyVersion
     }
 
     func getObject(key: String) async throws -> VssItem? {
@@ -338,8 +349,14 @@ class VssBackupClient {
         }
     }
 
+    /// A caller that gave up cancels this, so each delete is preceded by a cancellation check: a reset that timed out
+    /// does not go on to delete under the node started after it. A delete already sent when the reset timed out can
+    /// still land after the caller released its lock; the reset reports a failure either way.
     func deleteLdkScorerCache() async throws {
+        try await awaitLdkSetup()
+        try Task.checkCancellation()
         _ = try await deleteObjectLdk(key: "scorer", namespace: .default)
+        try Task.checkCancellation()
         _ = try await deleteObjectLdk(key: "external_pathfinding_scores_cache", namespace: .default)
         Logger.info("Cleared LDK scorer cache from VSS", context: "VssBackupClient")
     }

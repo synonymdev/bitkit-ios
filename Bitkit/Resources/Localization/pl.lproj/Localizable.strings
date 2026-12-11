@@ -69,6 +69,8 @@
 "hardware__paired_header" = "Sparowano\n<accent>Trezor</accent>";
 "hardware__paired_header_jade" = "Sparowano\n<accent>Jade</accent>";
 "hardware__paired_text" = "Bitkit znalazł środki na Twoim urządzeniu i dodał je do Twojego salda.";
+"hardware__paired_text_empty" = "Twoje urządzenie jest sparowane. Środki, które na nie otrzymasz, pojawią się w Twoim saldzie.";
+"hardware__paired_text_loading" = "Bitkit sprawdza, czy w tym portfelu są środki.";
 "hardware__paired_label" = "Oznacz środki";
 "hardware__paired_finish" = "Zakończ";
 "hardware__passphrase_title" = "Hasło";
@@ -76,7 +78,10 @@
 "hardware__passphrase_header" = "Wprowadź <accent>hasło</accent>";
 "hardware__passphrase_text" = "Jeśli masz środki chronione hasłem, wprowadź je poniżej, aby również dodać te środki do salda portfela.";
 "hardware__passphrase_paired_header" = "Hasło: <accent>znaleziono środki</accent>";
+"hardware__passphrase_paired_header_empty" = "Hasło: <accent>portfel sparowany</accent>";
 "hardware__passphrase_paired_text" = "Bitkit znalazł środki chronione hasłem i dodał je do salda Twojego portfela.";
+"hardware__passphrase_paired_text_empty" = "Nie znaleziono jeszcze środków chronionych tym hasłem. Środki, które otrzymasz, pojawią się w saldzie Twojego portfela.";
+"hardware__passphrase_paired_text_loading" = "Bitkit sprawdza, czy za tym hasłem są środki.";
 "hardware__passphrase_sign_text" = "Wprowadź hasło tego portfela, aby urządzenie sprzętowe mogło podpisać transakcję.";
 "hardware__passphrase_disabled" = "Ochrona hasłem jest wyłączona na tym urządzeniu sprzętowym. Włącz ją w Trezor Suite, a następnie spróbuj ponownie.";
 "hardware__passphrase_duplicate" = "Już obserwujesz ten portfel z hasłem.";
@@ -1050,7 +1055,6 @@
 "settings__backup__status_failed" = "Nieudana kopia zapasowa: {time}";
 "settings__backup__status_success" = "Najnowsza kopia zapasowa: {time}";
 "settings__backup__category_connections" = "Połączenia";
-"settings__backup__category_connection_receipts" = "Potwierdzenia połączenia";
 "settings__backup__category_transaction_log" = "Log transakcji";
 "settings__backup__category_wallet" = "Przyśpieszenia i transfery";
 "settings__backup__category_settings" = "Ustawienia";

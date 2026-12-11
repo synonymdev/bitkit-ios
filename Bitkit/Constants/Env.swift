@@ -287,12 +287,6 @@ enum Env {
         configValue("JADE_EMULATOR_URL") ?? "127.0.0.1:30121"
     }
 
-    /// Basic auth (`user:password`) for Blocktank's regtest routes, read only in Debug and E2E builds.
-    static var blocktankRegtestAuth: String? {
-        guard isDebug || isE2E else { return nil }
-        return configValue("BLOCKTANK_REGTEST_AUTH")
-    }
-
     static var trezorElectrumUrl: String? {
         guard isDebug || isE2E else { return nil }
         return configValue("TREZOR_ELECTRUM_URL")
@@ -393,27 +387,11 @@ enum Env {
         }
     }
 
-    /// Blocktank's nodes, used when its API, which is going away, can't be reached.
-    static var blocktankFallbackNodes: [ILspNode] {
-        guard network == .bitcoin else { return [] }
-        return [
-            ("039b8b4dd1d88c2c5db374290cda397a8f5d79f312d6ea5d5bfdfc7c6ff363eae3", "34.65.111.104:9735"),
-            ("03816141f1dce7782ec32b66a300783b1d436b19777e7c686ed00115bd4b88ff4b", "34.65.191.64:9735"),
-            ("02a371038863605300d0b3fc9de0cf5ccb57728b7f8906535709a831b16e311187", "34.65.127.202:9735"),
-        ].map { ILspNode(alias: "", pubkey: $0.0, connectionStrings: [$0.1], readonly: nil) }
-    }
-
-    static var blocktankBaseUrl: String {
-        switch network {
-        case .bitcoin: "https://api1.blocktank.to"
-        default: "https://api.stag0.blocktank.to"
-        }
-    }
-
+    /// Fee rates base; bitkit-core appends `/info`.
     static var blocktankClientServer: String {
         switch network {
-        case .bitcoin: "\(blocktankBaseUrl)/api"
-        default: "\(blocktankBaseUrl)/blocktank/api/v2"
+        case .bitcoin: "https://api1.blocktank.to/api"
+        default: "https://bitkit.stag0.blocktank.to/rates"
         }
     }
 
@@ -438,16 +416,14 @@ enum Env {
     static var btcRatesServer: String {
         switch network {
         case .bitcoin: "https://api1.blocktank.to/api/fx/rates/btc"
-        case .signet: "https://bitkit.stag0.blocktank.to/fx/rates/btc"
-        case .testnet: "https://bitkit.stag0.blocktank.to/fx/rates/btc"
-        case .regtest: "https://bitkit.stag0.blocktank.to/fx/rates/btc"
+        case .signet: "https://bitkit.stag0.blocktank.to/rates/fx/rates/btc"
+        case .testnet: "https://bitkit.stag0.blocktank.to/rates/fx/rates/btc"
+        case .regtest: "https://bitkit.stag0.blocktank.to/rates/fx/rates/btc"
         }
     }
 
     static let fxRateRefreshInterval: TimeInterval = 2 * 60 // 2 minutes
     static let fxRateStaleThreshold: TimeInterval = 10 * 60 // After this we notify the user that the rates are stale due to a failed refresh
-
-    static let blocktankOrderRefreshInterval: TimeInterval = 2 * 60 // 2 minutes
 
     static var vssStoreIdPrefix: String {
         "bitkit_v1_\(networkName)"

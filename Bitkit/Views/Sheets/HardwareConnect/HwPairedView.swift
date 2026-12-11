@@ -7,6 +7,7 @@ import SwiftUI
 struct HwPairedView: View {
     let deviceName: String
     let balanceSats: UInt64
+    var isBalanceLoaded = true
     @Binding var labelText: String
     let onPassphrase: () -> Void
     let onFinish: () -> Void
@@ -18,11 +19,26 @@ struct HwPairedView: View {
     private let coinsWidthRatio: CGFloat = 256.0 / 375.0
 
     private var header: String {
-        isPassphraseWallet ? t("hardware__passphrase_paired_header") : vendor.pairedHeader
+        isPassphraseWallet ? t(Self.passphraseHeaderKey(balanceSats: balanceSats)) : vendor.pairedHeader
+    }
+
+    /// "Funds found" only when there are funds: an empty passphrase wallet is just paired.
+    static func passphraseHeaderKey(balanceSats: UInt64) -> String {
+        balanceSats == 0 ? "hardware__passphrase_paired_header_empty" : "hardware__passphrase_paired_header"
     }
 
     private var text: String {
-        isPassphraseWallet ? t("hardware__passphrase_paired_text") : t("hardware__paired_text")
+        t(Self.textKey(isPassphraseWallet: isPassphraseWallet, balanceSats: balanceSats, isBalanceLoaded: isBalanceLoaded))
+    }
+
+    /// The found-funds copy only when there are funds, and the no-funds copy only once the balance is known: until
+    /// every account's watcher has reported, a 0 balance may still be partial, so it gets copy that it is being checked.
+    static func textKey(isPassphraseWallet: Bool, balanceSats: UInt64, isBalanceLoaded: Bool = true) -> String {
+        let key = isPassphraseWallet ? "hardware__passphrase_paired_text" : "hardware__paired_text"
+        if balanceSats > 0 {
+            return key
+        }
+        return isBalanceLoaded ? "\(key)_empty" : "\(key)_loading"
     }
 
     private var screenIdentifier: String {

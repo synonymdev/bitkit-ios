@@ -70,6 +70,8 @@
 "hardware__paired_header" = "Paired\n<accent>Trezor</accent>";
 "hardware__paired_header_jade" = "Paired\n<accent>Jade</accent>";
 "hardware__paired_text" = "Bitkit found funds on your device and added these to your balance.";
+"hardware__paired_text_empty" = "Your device is paired. Funds you receive on it will show in your balance.";
+"hardware__paired_text_loading" = "Bitkit is checking this wallet for funds.";
 "hardware__paired_label" = "Label Funds";
 "hardware__paired_finish" = "Finish";
 "hardware__passphrase_title" = "Passphrase";
@@ -77,7 +79,10 @@
 "hardware__passphrase_header" = "Enter <accent>passphrase</accent>";
 "hardware__passphrase_text" = "If you have funds protected by a passphrase, enter it below to add these funds to your wallet balance as well.";
 "hardware__passphrase_paired_header" = "Passphrase <accent>funds found</accent>";
+"hardware__passphrase_paired_header_empty" = "Passphrase <accent>wallet paired</accent>";
 "hardware__passphrase_paired_text" = "Bitkit found funds behind a passphrase, and added these to your wallet balance.";
+"hardware__passphrase_paired_text_empty" = "No funds were found behind this passphrase yet. Funds you receive on it will show in your wallet balance.";
+"hardware__passphrase_paired_text_loading" = "Bitkit is checking this passphrase for funds.";
 "hardware__passphrase_sign_text" = "Enter the passphrase of this wallet so your hardware device can sign the transaction.";
 "hardware__passphrase_disabled" = "Passphrase protection is turned off on this hardware device. Enable it in Trezor Suite, then try again.";
 "hardware__passphrase_duplicate" = "You are already watching this passphrase wallet.";
@@ -1027,7 +1032,6 @@
 "settings__backup__status_failed" = "Failed Backup: {time}";
 "settings__backup__status_success" = "Latest Backup: {time}";
 "settings__backup__category_connections" = "Connections";
-"settings__backup__category_connection_receipts" = "Connection Receipts";
 "settings__backup__category_transaction_log" = "Transaction Log";
 "settings__backup__category_wallet" = "Boosts & Transfers";
 "settings__backup__category_settings" = "Settings";
