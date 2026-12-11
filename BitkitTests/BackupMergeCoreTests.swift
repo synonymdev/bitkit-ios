@@ -138,6 +138,29 @@ final class BackupMergeCoreTests: XCTestCase {
         XCTAssertEqual(kept, ["inv2", "inv3"])
     }
 
+    func testAMergedReceiveRowGoesOntoTheOnlyReceiptAtItsAddressAfterIt() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.insert(receipt(id: "tx1", address: "bc1qone", timestamp: 20))
+        try await activity.insert(receipt(id: "tx2", address: "bc1qtwo", timestamp: 20))
+        try await activity.insert(receipt(id: "tx3", address: "bc1qtwo", timestamp: 30))
+        try await activity.insert(receipt(id: "tx4", address: "bc1qold", timestamp: 5))
+        let rows = [
+            receive(paymentId: "inv1", address: "bc1qone", createdAt: 10, tags: ["salary"]),
+            receive(paymentId: "inv2", address: "bc1qtwo", createdAt: 10, tags: ["gift"]),
+            receive(paymentId: "inv3", address: "bc1qold", createdAt: 10, tags: ["rent"]),
+        ]
+        var used: [String] = []
+
+        _ = try await activity.mergePreActivityMetadata { _, applyToActivity in
+            used = try rows.filter(applyToActivity).map(\.paymentId)
+            return []
+        }
+
+        XCTAssertEqual(used, ["inv1"])
+        let tags = try await activity.tags(forActivity: "tx1", walletId: WalletScope.default)
+        XCTAssertEqual(tags, ["salary"])
+    }
+
     func testAStoredReceiveRowFoldedIntoTheRowForItsAddressAddsNoActivityUpload() async throws {
         let activity = Bitkit.CoreService.shared.activity
         try await activity.upsertPreActivityMetadata([receive(paymentId: "inv-here", address: "bc1qnext", createdAt: 1, tags: ["food"])])

@@ -1641,10 +1641,14 @@ class BackupService {
                 Logger.info("Merged stored '\(category.rawValue)' at version \(stored.version)", context: "BackupService")
             } catch {
                 Logger.warn("Failed to merge stored '\(category.rawValue)': \(error)", context: "BackupService")
-                // An activity copy that can't be read stays unreadable on every retry, so metadata merges without it;
+                // A copy that can't be read or decoded stays so on every retry, so the other category merges without it;
                 // otherwise metadata waits for its activities, so its tag rows find them.
-                guard error is UnreadableStoredCopy else { return false }
-                unreadable = true
+                switch error {
+                case is UnreadableStoredCopy, VssError.GetError:
+                    unreadable = true
+                default:
+                    return false
+                }
             }
         }
         return !unreadable
