@@ -840,7 +840,79 @@ final class WalletViewModelWipeTests: XCTestCase {
         UserDefaults.standard.removeObject(forKey: routingDataCleanupDoneKey)
         UserDefaults.standard.removeObject(forKey: routingDataCleanupAttemptsKey)
         wallet.routingDataDeletesForTesting = deletes
+        addTeardownBlock { @MainActor in WalletViewModel.didRoutingDataCleanupFailThisLaunch = false }
         return wallet
+    }
+
+    /// A failed attempt is retried only by a later launch of the app.
+    private func simulateRelaunch() {
+        WalletViewModel.didRoutingDataCleanupFailThisLaunch = false
+    }
+
+    func testAStartAfterAFailedAttemptOfTheSameLaunchSkipsTheCleanupWithoutCounting() async throws {
+        var runs = 0
+        let wallet = makeWalletDueForRoutingDataCleanup(FakeNodeLifecycle()) {
+            runs += 1
+            throw NodeFailure()
+        }
+
+        try await wallet.start()
+        try await wallet.stopLightningNode()
+        XCTAssertEqual(UserDefaults.standard.integer(forKey: routingDataCleanupAttemptsKey), 1)
+        // Retries of the same session: pull to refresh, the Retry buttons.
+        for _ in 1 ... 3 {
+            try await wallet.start()
+            try await wallet.stopLightningNode()
+        }
+
+        XCTAssertEqual(runs, 1)
+        XCTAssertEqual(UserDefaults.standard.integer(forKey: routingDataCleanupAttemptsKey), 1)
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+
+        simulateRelaunch()
+        try await wallet.start()
+        XCTAssertEqual(runs, 2)
+        XCTAssertEqual(UserDefaults.standard.integer(forKey: routingDataCleanupAttemptsKey), 2)
+    }
+
+    func testTheTwoVssDeletesAreSentTogether() async throws {
+        let (scorerStarted, scorerDidStart) = AsyncStream<Void>.makeStream()
+        var graphSawScorerStart = false
+        let wallet = makeWalletDueForRoutingDataCleanup(FakeNodeLifecycle(), deletes: .init(
+            vssNetworkGraph: {
+                // Ends without a value when the cleanup times out, which is the case when the deletes run in sequence.
+                for await _ in scorerStarted {
+                    graphSawScorerStart = true
+                    break
+                }
+            },
+            localNetworkGraph: {},
+            vssScorer: { scorerDidStart.yield() }
+        ))
+        wallet.routingDataCleanupTimeout = .seconds(10)
+
+        try await wallet.start()
+
+        XCTAssertTrue(graphSawScorerStart, "The graph delete must still be out when the scorer delete starts")
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+    }
+
+    func testAScorerDeleteThatHangsIsGivenUpOnAndItsWorkReturns() async throws {
+        let node = FakeNodeLifecycle()
+        var localDeletes = 0
+        let wallet = makeWalletDueForRoutingDataCleanup(node, deletes: .init(
+            vssNetworkGraph: {},
+            localNetworkGraph: { localDeletes += 1 },
+            vssScorer: { try await Task.sleep(for: .seconds(60)) }
+        ))
+        wallet.routingDataCleanupTimeout = .milliseconds(50)
+
+        try await wallet.start()
+
+        XCTAssertEqual(node.events, ["setup", "start"])
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+        await waitUntilRoutingDataCleanupWorkReturned()
+        XCTAssertEqual(localDeletes, 0)
     }
 
     func testRoutingDataCleanupRunsOncePerWalletBeforeTheNodeIsBuilt() async throws {
@@ -872,6 +944,7 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey), "A failed cleanup is not recorded as done")
 
         try await wallet.stopLightningNode()
+        simulateRelaunch()
         try await wallet.start()
 
         XCTAssertEqual(runs, 2)
@@ -1021,6 +1094,8 @@ final class WalletViewModelWipeTests: XCTestCase {
         wallet.routingDataCleanupTimeout = .milliseconds(50)
         try await wallet.start()
         try await wallet.stopLightningNode()
+        // So that only the work still out holds the next cleanup back.
+        simulateRelaunch()
 
         // The app scene builds a new view model on a session change, as after a wipe or a graph reset.
         let nextWallet = makeWalletDueForRoutingDataCleanup(FakeNodeLifecycle(), deletes: .init(
@@ -1036,6 +1111,7 @@ final class WalletViewModelWipeTests: XCTestCase {
         released.signal()
         await fulfillment(of: [vssCallReturned], timeout: 30)
         await waitUntilRoutingDataCleanupWorkReturned()
+        simulateRelaunch()
         try await nextWallet.start()
 
         XCTAssertEqual(blockedCalls, 1)
@@ -1062,6 +1138,8 @@ final class WalletViewModelWipeTests: XCTestCase {
 
         try await wallet.start()
         try await wallet.stopLightningNode()
+        // So that only the work still out holds the next cleanup back.
+        simulateRelaunch()
         // A retry while the first call still blocks its thread must not park another one.
         try await wallet.start()
         try await wallet.stopLightningNode()
@@ -1071,6 +1149,7 @@ final class WalletViewModelWipeTests: XCTestCase {
         released.signal()
         await fulfillment(of: [vssCallReturned], timeout: 30)
         await waitUntilRoutingDataCleanupWorkReturned()
+        simulateRelaunch()
         try await wallet.start()
 
         XCTAssertEqual(vssCalls, 2)
@@ -1105,6 +1184,7 @@ final class WalletViewModelWipeTests: XCTestCase {
         for attempt in 1 ... 2 {
             try await wallet.start()
             try await wallet.stopLightningNode()
+            simulateRelaunch()
             XCTAssertEqual(UserDefaults.standard.integer(forKey: routingDataCleanupAttemptsKey), attempt)
             XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
         }
@@ -1131,6 +1211,7 @@ final class WalletViewModelWipeTests: XCTestCase {
             try await wallet.start()
             try await wallet.stopLightningNode()
             await waitUntilRoutingDataCleanupWorkReturned()
+            simulateRelaunch()
         }
 
         XCTAssertEqual(runs, 3)
@@ -1150,6 +1231,7 @@ final class WalletViewModelWipeTests: XCTestCase {
         try await wallet.start()
         try await wallet.stopLightningNode()
         XCTAssertEqual(UserDefaults.standard.integer(forKey: routingDataCleanupAttemptsKey), 1)
+        simulateRelaunch()
         try await wallet.start()
 
         XCTAssertTrue(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))

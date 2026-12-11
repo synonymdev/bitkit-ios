@@ -1360,9 +1360,13 @@ class WalletViewModel: ObservableObject {
     /// every instance, as the app scene builds a new view model on each session change.
     private(set) static var isRoutingDataCleanupWorkOut = false
 
+    /// True once an attempt of this launch failed or timed out. Later starts of the launch then skip the cleanup, so
+    /// that retries during one outage neither wait for the timeout again nor use up the attempts.
+    static var didRoutingDataCleanupFailThisLaunch = false
+
     /// Deletes the stored network graph (VSS and local cache) and the scorer in VSS, once per wallet, before the build:
     /// a built node keeps both in memory and would store the scorer again. It never fails the start. A cleanup that
-    /// did not complete stays due for the next start, up to `routingDataCleanupMaxAttempts` attempts.
+    /// did not complete stays due for the next launch, up to `routingDataCleanupMaxAttempts` attempts.
     private func runRoutingDataCleanupIfNeeded(walletIndex: Int) async {
         let doneKey = Self.routingDataCleanupDoneKey(walletIndex: walletIndex)
         guard !UserDefaults.standard.bool(forKey: doneKey) else { return }
@@ -1386,6 +1390,7 @@ class WalletViewModel: ObservableObject {
                 Self.isRoutingDataCleanupWorkOut = false
             }
         } catch {
+            Self.didRoutingDataCleanupFailThisLaunch = true
             let attemptsKey = Self.routingDataCleanupAttemptsKey(walletIndex: walletIndex)
             let attempts = UserDefaults.standard.integer(forKey: attemptsKey) + 1
             guard attempts < Self.routingDataCleanupMaxAttempts else {
@@ -1395,7 +1400,7 @@ class WalletViewModel: ObservableObject {
                 return
             }
             UserDefaults.standard.set(attempts, forKey: attemptsKey)
-            Logger.warn("Routing data cleanup failed (attempt \(attempts)), the next start retries it: \(error)", context: "WalletViewModel")
+            Logger.warn("Routing data cleanup failed (attempt \(attempts)), the next launch retries it: \(error)", context: "WalletViewModel")
             return
         }
         UserDefaults.standard.set(true, forKey: doneKey)
@@ -1410,6 +1415,9 @@ class WalletViewModel: ObservableObject {
         }
         if Self.isRoutingDataCleanupWorkOut {
             return "an earlier cleanup has not returned"
+        }
+        if Self.didRoutingDataCleanupFailThisLaunch {
+            return "it already failed since the app was launched"
         }
         if routingDataDeletesForTesting == nil, Env.lnurlAuthServerUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "no VSS auth server is configured"
