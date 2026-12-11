@@ -297,6 +297,8 @@ class ScannerManager: ObservableObject {
                 uri,
                 scope: scope,
                 alternativeOnchainBalanceSats: hwWalletManager?.maximumFundingBalanceSats ?? 0,
+                // As in manual entry, the Send sheet decides a Savings refusal once the first sync lands
+                hasSyncedSavings: scope == .onchainPayments || wallet?.hasSyncedOnchainSinceStart != false,
                 sendPresentationID: sheets?.activeSheetConfiguration?.presentationID,
                 isCurrentScan: isCurrent
             )

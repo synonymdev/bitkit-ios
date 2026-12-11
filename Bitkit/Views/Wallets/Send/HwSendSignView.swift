@@ -31,7 +31,7 @@ struct HwSendSignView: View {
 
             if let invoice = app.scannedOnchainInvoice {
                 MoneyStack(
-                    sats: Int(wallet.sendAmountSats ?? invoice.amountSatoshis),
+                    sats: Int(wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? invoice.amountSatoshis),
                     showSymbol: true,
                     testIdPrefix: "HardwareSendSignAmount"
                 )

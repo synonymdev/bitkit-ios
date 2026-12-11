@@ -15,6 +15,8 @@ class WalletViewModel: ObservableObject {
     @AppStorage("totalOnchainSats") var totalOnchainSats: Int = 0 // The total balance of our on-chain wallet
     @AppStorage("totalLightningSats") var totalLightningSats: Int = 0 // Combined LN
     @AppStorage("spendableOnchainBalanceSats") var spendableOnchainBalanceSats: Int = 0 // The spendable balance of our on-chain wallet
+    /// Last reported channel limit, seeded from the legacy Spending limit before the first separate snapshot.
+    @AppStorage("maxSendChannelSats") private var maxSendChannelSats: Int = -1
     @AppStorage("maxSendLightningSats") var maxSendLightningSats: Int = 0 // Maximum amount that can be sent via lightning (outbound capacity)
     @AppStorage("channelFundableBalanceSats") var channelFundableBalanceSats: Int = 0 // Balance usable for channel funding (excludes Legacy UTXOs)
 
@@ -71,7 +73,16 @@ class WalletViewModel: ObservableObject {
     var invoiceAmountSats: UInt64 = 0
     var invoiceNote: String = ""
 
-    @Published var nodeLifecycleState: NodeLifecycleState = .stopped
+    @Published var nodeLifecycleState: NodeLifecycleState = .stopped {
+        didSet {
+            if nodeLifecycleState != .running {
+                hasSyncedOnchainSinceStart = false
+            }
+        }
+    }
+
+    /// Until the node's on-chain wallet syncs after it starts, its Savings balance can predate a deposit.
+    @Published var hasSyncedOnchainSinceStart = false
     @Published var nodeStatus: NodeStatus?
     @Published var nodeId: String?
     @Published var balanceDetails: BalanceDetails?
@@ -456,6 +467,10 @@ class WalletViewModel: ObservableObject {
                         let isSessionCurrent = self.publicPaykitPublicationAdmission()
                         Task {
                             await self.refreshAndSyncState()
+                            // Only once the refresh has published the synced Savings balance
+                            if syncType == .onchainWallet, self.nodeLifecycleState == .running {
+                                self.hasSyncedOnchainSinceStart = true
+                            }
                             await self.refreshPublicPaykitAddressIfNeeded(isSessionCurrent: isSessionCurrent)
                         }
 
@@ -1685,6 +1700,17 @@ class WalletViewModel: ObservableObject {
     }
 
     func updateBalanceState() async {
+        if nodeLifecycleState != .running {
+            // The cache refresh waits on the LDK queue, which a node start holds: Spark's part of the limit is
+            // published first, so Amount does not cap a Spark payment at a stale Spending limit meanwhile
+            let spark = SparkManager.shared
+            maxSendLightningSats = Self.maxSendLightningWithoutNode(
+                channelSats: &maxSendChannelSats,
+                currentSats: maxSendLightningSats,
+                sparkSendableSats: spark.sendableSats,
+                isExiting: spark.isExiting
+            )
+        }
         // Ensure we have fresh data from LDK before computing balance
         await lightningService.refreshCache()
 
@@ -1710,6 +1736,7 @@ class WalletViewModel: ObservableObject {
             totalLightningSats = Int(state.totalLightningSats + sparkBalanceSats)
             totalBalanceSats = Int(state.totalBalanceSats + sparkBalanceSats + spark.pendingDepositSats)
             // A payment goes over one rail, so the larger of the two balances caps it.
+            maxSendChannelSats = Int(state.maxSendLightningSats)
             maxSendLightningSats = Int(max(state.maxSendLightningSats, spark.isExiting ? 0 : spark.sendableSats))
 
             // Update channel fundable balance (excludes Legacy UTXOs and accounts for funding tx fee)
@@ -1731,7 +1758,28 @@ class WalletViewModel: ObservableObject {
             forceCloseClaimableAtHeight = forceCloseTransfer?.claimableAtHeight
         } catch {
             Logger.error("Failed to update balance state: \(error)", context: "WalletViewModel")
+            let spark = SparkManager.shared
+            maxSendLightningSats = Self.maxSendLightningWithoutNode(
+                channelSats: &maxSendChannelSats,
+                currentSats: maxSendLightningSats,
+                sparkSendableSats: spark.sendableSats,
+                isExiting: spark.isExiting
+            )
         }
+    }
+
+    /// The node's balances are unknown until it runs, so its channels count as last reported and Spark as it is now.
+    /// Before the channels were ever stored apart, the stored limit stands in for them.
+    nonisolated static func maxSendLightningWithoutNode(
+        channelSats: inout Int,
+        currentSats: Int,
+        sparkSendableSats: UInt64,
+        isExiting: Bool
+    ) -> Int {
+        if channelSats < 0 {
+            channelSats = currentSats
+        }
+        return max(channelSats, isExiting ? 0 : Int(sparkSendableSats))
     }
 
     var totalInboundLightningSats: UInt64? {
@@ -2297,6 +2345,27 @@ class WalletViewModel: ObservableObject {
 
     /// Amount restores the scanned amount over an edited one; coins and a Max choice made for the edit no longer fit,
     /// and a Confirm opened directly from the scan keeps them unless they are cleared here.
+    /// The send whose funding switch saved the typed amount, an explicit clear too: within that send, a scanned BIP21
+    /// amount no longer replaces it. See `SendAmountView.keepsDraft`.
+    var sendAmountDraftGeneration: UUID?
+
+    /// The amount of the send `generation`. A draft that another send's funding switch saved is not its amount: a recipient
+    /// that opens its review without Amount, such as a fixed LNURL request, falls back to its own amount.
+    func sendAmountSats(forSend generation: UUID) -> UInt64? {
+        if let draftGeneration = sendAmountDraftGeneration, draftGeneration != generation {
+            return nil
+        }
+        return sendAmountSats
+    }
+
+    /// Sets the amount of the send `generation`, dropping a draft another send left so the amount reads as this send's.
+    func setSendAmount(_ amountSats: UInt64?, forSend generation: UUID) {
+        if let draftGeneration = sendAmountDraftGeneration, draftGeneration != generation {
+            sendAmountDraftGeneration = nil
+        }
+        sendAmountSats = amountSats
+    }
+
     func restoreScannedSendAmount(_ amountSats: UInt64) {
         if sendAmountSats != amountSats {
             selectedUtxos = nil
@@ -2322,6 +2391,7 @@ class WalletViewModel: ObservableObject {
     func resetSendState(speed: TransactionSpeed) {
         feeRateChoice = nil
         sendAmountSats = nil
+        sendAmountDraftGeneration = nil
         selectedFeeRateSatsPerVByte = nil
         feeRateLoadFailed = false
         selectedUtxos = nil
@@ -2436,7 +2506,9 @@ class WalletViewModel: ObservableObject {
         totalOnchainSats = 0
         totalLightningSats = 0
         maxSendLightningSats = 0
-        channelCount = 0
+        maxSendChannelSats = -1
+        // Unknown until the node runs, since a restored wallet may have channels
+        UserDefaults.standard.removeObject(forKey: "channelCount")
 
         onchainAddress = ""
         invalidateReceiveInvoice()

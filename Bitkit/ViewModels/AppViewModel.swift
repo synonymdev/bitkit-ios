@@ -116,9 +116,17 @@ struct ScanPaymentState {
     let hasUsableChannels: Bool
     /// Spark sends Lightning without channels.
     var hasChannelFreeRail = false
+    /// Channels known from the last time the node ran, so a wallet without any is known before the node starts.
+    var hasKnownChannels = true
     /// What the channels can send, usable or not, so a channel whose peer is briefly offline is waited for only when it
     /// could pay.
     var channelOutboundSats: UInt64 = 0
+
+    /// The stored count is written each time the node publishes its channels. Before the first such run on this
+    /// install (a fresh install or a restore) it is missing, and the wallet may still have channels.
+    static func mayHaveChannels(publishedChannels: [ChannelDetails]?, storedChannelCount: Int?) -> Bool {
+        publishedChannels?.isEmpty == false || (storedChannelCount ?? 1) > 0
+    }
 }
 
 struct ScanPaymentOperations {
@@ -126,6 +134,8 @@ struct ScanPaymentOperations {
     let canSendLightning: (_ amountSats: UInt64) -> Bool
     var decodeInvoice: (String) async throws -> BitkitCore.Scanner = decodeScanned
     var canRouteThroughSpark: @MainActor () -> Bool = { PaykitRouteService.canRouteThroughSpark }
+    /// A QuickPay already tracks this payment hash, so a rescan replays its status.
+    var hasOpenQuickPay: @MainActor (String) -> Bool = { QuickPayPaymentCoordinator.shared.hasOpen($0) }
 
     /// Decodes scanned or pasted text, refusing a request `ScannedPaymentRequest.isRefused` names.
     static func decodeScanned(_ text: String) async throws -> BitkitCore.Scanner {
@@ -146,6 +156,10 @@ struct ScanPaymentOperations {
                     hasChannels: channels?.isEmpty == false,
                     hasUsableChannels: channels?.contains(where: \.isUsable) == true,
                     hasChannelFreeRail: lightningService.channelFreeRail?.isReady == true,
+                    hasKnownChannels: ScanPaymentState.mayHaveChannels(
+                        publishedChannels: channels,
+                        storedChannelCount: UserDefaults.standard.object(forKey: "channelCount") as? Int
+                    ),
                     channelOutboundSats: (channels ?? []).map(\.outboundCapacityMsat).reduce(0, +) / 1000
                 )
             },
@@ -568,8 +582,11 @@ class AppViewModel: ObservableObject {
     }
 
     /// Validates the onchain request amount and balance, showing feedback when invalid.
-    private func validateOnchainBalance(invoiceAmount: UInt64, onchainBalance: UInt64) -> Bool {
+    /// Before the first on-chain sync the Savings balance can predate a deposit, so its refusal is left to the send
+    /// sheet, which decides it once that sync lands.
+    private func validateOnchainBalance(invoiceAmount: UInt64, onchainBalance: UInt64, hasSyncedSavings: Bool = true) -> Bool {
         guard validateIncomingOnchainPaymentRequestAmount(invoiceAmount) else { return false }
+        guard hasSyncedSavings else { return true }
         if invoiceAmount > 0 {
             guard onchainBalance >= invoiceAmount else {
                 didRejectScannedPayment = true
@@ -930,6 +947,7 @@ extension AppViewModel {
         claimedContactPaymentContext: ContactPaymentContext? = nil,
         scope: ScanHandlingScope = .unrestricted,
         alternativeOnchainBalanceSats: UInt64 = 0,
+        hasSyncedSavings: Bool = true,
         sendPresentationID: UUID? = nil,
         isCurrentScan: () -> Bool = { true }
     ) async throws {
@@ -1134,12 +1152,12 @@ extension AppViewModel {
                            .acceptsLightningInvoiceAmount(satoshis: lightningInvoice.amountSatoshis) != false
                     {
                         let nodeIsRunning = paymentState.isNodeRunning
+                        let lightningAmount = try contactPaymentContext?.incomingPaymentRequest?
+                            .payment(using: .bitcoinLightningBolt11).amount.atomic ?? lightningInvoice.amountSatoshis
 
                         if nodeIsRunning {
                             // Node is running → we have fresh balances; validate immediately.
                             // Prefer lightning; if insufficient or no channels/capacity, fall back to onchain.
-                            let lightningAmount = try contactPaymentContext?.incomingPaymentRequest?
-                                .payment(using: .bitcoinLightningBolt11).amount.atomic ?? lightningInvoice.amountSatoshis
                             let canSendLightning = scanPaymentOperations.canSendLightning(lightningAmount)
 
                             if canSendLightning {
@@ -1166,12 +1184,22 @@ extension AppViewModel {
                             )
                             guard validateOnchainBalance(
                                 invoiceAmount: requestedAmount ?? invoice.amountSatoshis,
-                                onchainBalance: onchainBalance
+                                onchainBalance: onchainBalance,
+                                hasSyncedSavings: hasSyncedSavings
                             ) else {
                                 return
                             }
 
                             // Onchain is sufficient → proceed with onchain flow, do not open lightning flow.
+                            handleScannedOnchainInvoice(invoice)
+                            return
+                        }
+
+                        // Without channels only Spark pays Lightning, and the node starting cannot change that
+                        if Self.onlySparkCanPayAndCannot(
+                            paymentState,
+                            canSendLightning: scanPaymentOperations.canSendLightning(lightningAmount)
+                        ), !scanPaymentOperations.hasOpenQuickPay(lightningInvoice.paymentHash.hex) {
                             handleScannedOnchainInvoice(invoice)
                             return
                         }
@@ -1223,7 +1251,8 @@ extension AppViewModel {
                 )
                 guard validateOnchainBalance(
                     invoiceAmount: requestedAmount ?? invoice.amountSatoshis,
-                    onchainBalance: onchainBalance
+                    onchainBalance: onchainBalance,
+                    hasSyncedSavings: hasSyncedSavings
                 ) else {
                     return
                 }
@@ -1275,6 +1304,16 @@ extension AppViewModel {
                         return
                     }
                 }
+            }
+
+            // Without channels only Spark pays, so its refusal does not wait for the node
+            let paymentAmount = requestedAmount ?? invoice.amountSatoshis
+            if !paymentState.isNodeRunning, Self.onlySparkCanPayAndCannot(
+                paymentState,
+                canSendLightning: scanPaymentOperations.canSendLightning(paymentAmount)
+            ), !scanPaymentOperations.hasOpenQuickPay(invoice.paymentHash.hex) {
+                showInsufficientSpendingToast(invoiceAmount: paymentAmount, spendingBalance: paymentState.totalLightningBalanceSats)
+                return
             }
 
             // Proceed with lightning payment (validation will happen in SendSheet if node not ready)
@@ -1398,6 +1437,12 @@ extension AppViewModel {
         handleScannedOnchainInvoice(OnChainInvoice(
             address: address, amountSatoshis: amount, label: nil, message: nil, params: nil
         ))
+    }
+
+    /// A wallet without channels pays Lightning only through Spark, which runs without the node. When Spark is ready and
+    /// cannot pay, waiting for the node changes nothing, so the decision is made before it starts.
+    nonisolated static func onlySparkCanPayAndCannot(_ state: ScanPaymentState, canSendLightning: Bool) -> Bool {
+        !state.isNodeRunning && state.hasChannelFreeRail && !state.hasKnownChannels && !canSendLightning
     }
 
     private func handleScannedOnchainInvoice(_ invoice: OnChainInvoice) {
@@ -1691,6 +1736,18 @@ extension AppViewModel {
         manualEntryInput = ""
         isManualEntryInputValid = false
         manualEntryValidationResult = .empty
+    }
+
+    /// Savings stored from the last run can predate a deposit, so until the node's first on-chain sync manual entry does
+    /// not refuse an address on it: Continue checks Savings after that sync. A hardware send reads its own balance.
+    nonisolated static func manualEntrySavingsSats(
+        storedSats: Int,
+        hardwareSats: Int,
+        hasSyncedSavings: Bool,
+        isHardwareSend: Bool
+    ) -> Int {
+        guard hasSyncedSavings || isHardwareSend else { return Int.max }
+        return max(storedSats, hardwareSats)
     }
 
     /// Queue validation with debounce

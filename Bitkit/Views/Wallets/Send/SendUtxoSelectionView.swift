@@ -19,7 +19,7 @@ struct SendUtxoSelectionView: View {
     }
 
     private var totalRequiredSats: UInt64 {
-        wallet.sendAmountSats ?? 0
+        wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? 0
     }
 
     var body: some View {

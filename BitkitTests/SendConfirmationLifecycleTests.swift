@@ -1370,6 +1370,8 @@ private final class ControlledSendWallet: WalletViewModel {
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager()
         )
+        // These lifecycles run after the first on-chain sync; before it, Confirm defers a Savings fee failure to the sync
+        hasSyncedOnchainSinceStart = true
     }
 
     override func setFeeRate(speed: TransactionSpeed, isCurrentSend: () -> Bool = { true }) async throws {

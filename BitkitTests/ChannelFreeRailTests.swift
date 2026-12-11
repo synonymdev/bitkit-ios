@@ -2407,6 +2407,383 @@ extension ChannelFreeRailTests {
         ))
     }
 
+    func testTheSendSheetNeverWaitsForTheNodeBeforeARecipientIsDecoded() {
+        for route in [SendRoute.options, .contact, .manual, .comingSoon] {
+            XCTAssertTrue(SendSheet.isRecipientStep(route), "\(route)")
+        }
+        for route in [SendRoute.amount, .confirm, .quickpay, .lnurlPayAmount] {
+            XCTAssertFalse(SendSheet.isRecipientStep(route), "\(route)")
+        }
+    }
+
+    func testALateNodeStartLeavesASubmittedSendAlone() {
+        XCTAssertTrue(SendSheet.isPastReview(.success(paymentId: "id")))
+        XCTAssertTrue(SendSheet.isPastReview(.quickpay))
+        XCTAssertFalse(SendSheet.isPastReview(.amount))
+        XCTAssertFalse(SendSheet.isPastReview(.confirm))
+        XCTAssertFalse(SendSheet.isPastSubmission(.quickpay, quickPayStarted: false))
+        XCTAssertTrue(SendSheet.isPastSubmission(.quickpay, quickPayStarted: true))
+        XCTAssertTrue(SendSheet.isPastSubmission(.success(paymentId: "id"), quickPayStarted: false))
+        XCTAssertFalse(SendSheet.isPastSubmission(.confirm, quickPayStarted: false))
+    }
+
+    func testSparkLiftsAStaleSendLimitBeforeTheNodeRuns() {
+        var channels = -1
+        var spending = 1000
+        func refresh(_ spark: UInt64, exiting: Bool = false) {
+            spending = WalletViewModel.maxSendLightningWithoutNode(
+                channelSats: &channels, currentSats: spending, sparkSendableSats: spark, isExiting: exiting
+            )
+        }
+        refresh(9000)
+        XCTAssertEqual(spending, 9000)
+        XCTAssertEqual(channels, 1000)
+        refresh(2000)
+        XCTAssertEqual(spending, 2000)
+        refresh(2000, exiting: true)
+        XCTAssertEqual(spending, 1000)
+        channels = 0
+        refresh(0)
+        XCTAssertEqual(spending, 0)
+    }
+
+    func testQuickPayRetryStartsWithAFreshValidationHold() {
+        let flow = SendPresentationState(initialRoute: .quickpay)
+        flow.quickPayAwaitsValidation = true
+        flow.hasValidatedAfterSync = true
+        flow.beginQuickPayRetry()
+        XCTAssertEqual(flow.quickPaySession, 1)
+        XCTAssertFalse(flow.quickPayAwaitsValidation)
+        XCTAssertFalse(flow.hasValidatedAfterSync)
+    }
+
+    func testDeferredValidationChecksTheEnteredAmountOfAnAmountlessInvoice() {
+        XCTAssertEqual(SendSheet.deferredLightningAmount(requested: nil, invoiceSats: 0, enteredSats: 200_000), 200_000)
+        XCTAssertEqual(SendSheet.deferredLightningAmount(requested: nil, invoiceSats: 0, enteredSats: nil), 0)
+        XCTAssertEqual(SendSheet.deferredLightningAmount(requested: nil, invoiceSats: 1000, enteredSats: 200_000), 1000)
+        XCTAssertEqual(SendSheet.deferredLightningAmount(requested: 5000, invoiceSats: 0, enteredSats: 200_000), 5000)
+    }
+
+    func testASyncMissedOnARecipientStepIsValidatedWhenItsTargetOpens() {
+        // The first sync landed while Manual Continue was still decoding, so the target it opens is validated then.
+        XCTAssertTrue(SendSheet.validatesOnLeavingRecipientStep(missedValidation: true, route: .confirm))
+        XCTAssertTrue(SendSheet.validatesOnLeavingRecipientStep(missedValidation: true, route: .amount))
+        XCTAssertFalse(SendSheet.validatesOnLeavingRecipientStep(missedValidation: true, route: .manual))
+        XCTAssertFalse(SendSheet.validatesOnLeavingRecipientStep(missedValidation: false, route: .confirm))
+    }
+
+    func testAManualContinueRoutesOnlyIntoTheVisitItStartedFrom() {
+        XCTAssertTrue(SendEnterManuallyView.continueOwnsVisit(isShowing: true, pathAtContinue: [.manual], path: [.manual]))
+        // Back, then Enter Manually again: an equal path, but a new visit
+        XCTAssertFalse(SendEnterManuallyView.continueOwnsVisit(isShowing: false, pathAtContinue: [.manual], path: [.manual]))
+        XCTAssertFalse(SendEnterManuallyView.continueOwnsVisit(isShowing: true, pathAtContinue: [.manual], path: []))
+    }
+
+    func testSavingsConfirmWaitsBehindTheOverlayUntilTheFirstSync() {
+        XCTAssertTrue(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSynced: false))
+        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSynced: true))
+        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: false, hasSynced: false))
+        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .amount, paysFromSavings: true, hasSynced: false))
+        // An incoming request's Confirm picks its source itself, and may move it to Spark
+        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSynced: false, isContactPayment: true))
+        // A funded hardware wallet can be chosen on Confirm before the software sync
+        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSynced: false, hasHardwareFunding: true))
+        XCTAssertTrue(SendSheet.hardwareCovers(amountSats: 100_000, invoiceAmountSats: nil, hardwareFundingSats: 150_000))
+        // A hardware balance short of the send is no way out, so the overlay and its timeout stay
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: 100_000, invoiceAmountSats: nil, hardwareFundingSats: 500))
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: nil, hardwareFundingSats: 500))
+    }
+
+    func testHardwareCoverReadsAFixedInvoiceBeforeConfirmSeedsTheAmount() {
+        // Manual entry and the scanner reach Confirm before it seeds the amount from the invoice
+        XCTAssertTrue(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 60000))
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 80000, hardwareFundingSats: 60000))
+        // An amount already entered wins over the invoice's
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: 80000, invoiceAmountSats: 30000, hardwareFundingSats: 60000))
+    }
+
+    func testAnUnfundableHardwarePreviewKeepsTheSavingsWait() {
+        let probe = HardwareSendProbe(address: "bcrt1q", amountSats: 30000, hardwareFunding: 1, satsPerVByte: 1)
+        // Pending or funded preview: the hardware wallet stays a way out
+        XCTAssertTrue(SendSheet.hardwareFundsSend(probe: probe, unfundable: nil))
+        // Two 15,060-sat coins clear the floor but can't fund 30,000 with two inputs: the wait and its timeout stay
+        XCTAssertFalse(SendSheet.hardwareFundsSend(probe: probe, unfundable: probe))
+        // A fee rate that loads later previews again behind the wait, so the overlay doesn't flash off
+        let loadedRate = HardwareSendProbe(address: "bcrt1q", amountSats: 30000, hardwareFunding: 1, satsPerVByte: 4)
+        XCTAssertFalse(SendSheet.hardwareFundsSend(probe: loadedRate, unfundable: probe))
+        // A deposit, a wallet that finishes loading or a new amount is a new send, so the hardware wallet is a way out again while it's previewed
+        let deposit = HardwareSendProbe(address: "bcrt1q", amountSats: 30000, hardwareFunding: 2, satsPerVByte: 1)
+        XCTAssertTrue(SendSheet.hardwareFundsSend(probe: deposit, unfundable: probe))
+        let other = HardwareSendProbe(address: "bcrt1q", amountSats: 29000, hardwareFunding: 1, satsPerVByte: 1)
+        XCTAssertTrue(SendSheet.hardwareFundsSend(probe: other, unfundable: probe))
+        // Below the floor there is nothing to preview
+        XCTAssertFalse(SendSheet.hardwareFundsSend(probe: nil, unfundable: nil))
+    }
+
+    func testHardwareCoverSurvivesAnAmountAtTheUInt64Bound() {
+        // A scanned BIP21 amount near UInt64.max must not overflow when the fee is weighed
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: .max, hardwareFundingSats: 60000))
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: .max - 50, hardwareFundingSats: .max))
+        XCTAssertTrue(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: .max - 110, hardwareFundingSats: .max))
+    }
+
+    func testHardwareCoverLeavesRoomForTheFee() {
+        // A balance equal to the invoice can't pay any fee, so the Savings wait and its timeout stay
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 30000))
+        // 109 sats left can't pay the 110 a no-change hardware send needs, so the wait stays
+        XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 30109))
+        // A 30,120-sat balance in one coin pays 30,000 with no change at 1 sat/vbyte (fee 120), so From must stay reachable
+        XCTAssertTrue(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 30110))
+        XCTAssertTrue(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 30120))
+    }
+
+    func testAContactPaymentWaitsForSavingsOnceConfirmHasRoutedIt() {
+        let generation = UUID()
+        let settled = SettledContactRoute(generation: generation, source: .onchain)
+        // Confirm still picks the source, and may move it to Spark
+        XCTAssertTrue(SendSheet.contactRoutePending(hasContactPayment: true, settled: nil, generation: generation, source: .onchain))
+        XCTAssertTrue(SendSheet.contactRoutePending(
+            hasContactPayment: true, settled: SettledContactRoute(generation: UUID(), source: .onchain), generation: generation, source: .onchain
+        ))
+        // Routed and left on Savings: the overlay and its timeout apply
+        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: true, settled: settled, generation: generation, source: .onchain))
+        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: false, settled: nil, generation: generation, source: .onchain))
+    }
+
+    func testASpendingSettlementDoesNotHoldASavingsSelection() {
+        let generation = UUID()
+        let spending = SettledContactRoute(generation: generation, source: .lightning)
+        // Savings picked after Spark or a direct Lightning route stays on Confirm until its own route settles: a stored
+        // balance can't vouch for Savings before the first sync, so From stays usable
+        XCTAssertTrue(SendSheet.contactRoutePending(hasContactPayment: true, settled: spending, generation: generation, source: .onchain))
+        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: true, settled: spending, generation: generation, source: .lightning))
+    }
+
+    func testOnlyAnIncomingRequestRoutedToAPayingSourceSettles() {
+        XCTAssertTrue(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .direct))
+        XCTAssertTrue(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .leg))
+        // A refusal must stay mounted on Confirm, where its state keeps the swipe off
+        XCTAssertFalse(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .refused))
+        XCTAssertFalse(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .stale))
+        XCTAssertFalse(SendConfirmationView.settlesContactRoute(hasRequest: false, outcome: .direct))
+    }
+
+    func testOnlyTheActiveQuickpayRouteMayStart() {
+        XCTAssertTrue(SendSheet.isActiveQuickPayRoute(path: [.quickpay], root: .options))
+        XCTAssertTrue(SendSheet.isActiveQuickPayRoute(path: [], root: .quickpay))
+        // Validation replaced it with Savings Amount; the departing screen sees its hold released afterwards
+        XCTAssertFalse(SendSheet.isActiveQuickPayRoute(path: [.amount], root: .options))
+        XCTAssertFalse(SendSheet.isActiveQuickPayRoute(path: [], root: .amount))
+    }
+
+    func testAPushedQuickpayStaysHeldWhileItsValidationWaitsForSavings() {
+        // The node started during the decode with no channels and Spark short: Savings decides after its first sync
+        XCTAssertTrue(SendSheet.holdsQuickPayForValidation(.waiting, route: .quickpay))
+        XCTAssertFalse(SendSheet.holdsQuickPayForValidation(.ready, route: .quickpay))
+        XCTAssertFalse(SendSheet.holdsQuickPayForValidation(.waiting, route: .amount))
+    }
+
+    func testAPushedQuickpayWaitsForAMissedValidation() {
+        // The node started while the scan decoded: the validation run as QuickPay opens may switch to Savings
+        XCTAssertTrue(SendSheet.holdsPushedQuickPay(isWaiting: false, missedValidation: true))
+        XCTAssertTrue(SendSheet.holdsPushedQuickPay(isWaiting: true, missedValidation: false))
+        XCTAssertFalse(SendSheet.holdsPushedQuickPay(isWaiting: false, missedValidation: false))
+    }
+
+    func testAUsdtFormIgnoresAnAbandonedBitcoinTarget() {
+        XCTAssertFalse(SendSheet.reviewsBitcoinTarget(.usdtAddress(recipient: "0xabc", amount: "")))
+        XCTAssertFalse(SendSheet.reviewsBitcoinTarget(.usdt(recipient: "0xabc", amount: "")))
+        XCTAssertFalse(SendSheet.reviewsBitcoinTarget(.manual))
+        XCTAssertTrue(SendSheet.reviewsBitcoinTarget(.confirm))
+        XCTAssertTrue(SendSheet.reviewsBitcoinTarget(.quickpay))
+        // A sync missed during a scan is not validated when a USDT form opens
+        XCTAssertFalse(SendSheet.validatesOnLeavingRecipientStep(missedValidation: true, route: .usdtAddress(recipient: "0xabc", amount: "")))
+    }
+
+    func testOnlyAScanInFlightNotesAMissedValidation() {
+        XCTAssertTrue(SendSheet.notesMissedValidation(route: .manual, isScanInFlight: true))
+        // A target the payer went Back from is abandoned, so a later USDT route must not validate it
+        XCTAssertFalse(SendSheet.notesMissedValidation(route: .manual, isScanInFlight: false))
+        XCTAssertFalse(SendSheet.notesMissedValidation(route: .options, isScanInFlight: false))
+        XCTAssertFalse(SendSheet.notesMissedValidation(route: .confirm, isScanInFlight: true))
+    }
+
+    func testAChannelTimeoutWhoseFallbackWaitsForSavingsShowsConnectionIssues() {
+        // The on-chain fallback waits for the first Savings sync, which may never land while Electrum is unreachable.
+        XCTAssertTrue(SendSheet.timeoutShowsConnectionIssues(fallback: .waiting))
+        XCTAssertTrue(SendSheet.timeoutShowsConnectionIssues(fallback: nil))
+        XCTAssertFalse(SendSheet.timeoutShowsConnectionIssues(fallback: .ready))
+        // A unified invoice moved to Savings: its payable Lightning leg cannot hide the Savings wait
+        XCTAssertTrue(SendSheet.timeoutShowsConnectionIssues(fallback: .ready, isWaitingForSavings: true))
+        XCTAssertFalse(SendSheet.timeoutShowsConnectionIssues(fallback: .failed))
+    }
+
+    func testASavingsRefusalWaitsForTheFirstOnchainSync() {
+        XCTAssertTrue(SendSheet.defersSavingsRefusal(invoiceAmount: 10000, onchainBalance: 0, hasSyncedOnchain: false))
+        XCTAssertTrue(SendSheet.defersSavingsRefusal(invoiceAmount: 0, onchainBalance: 0, hasSyncedOnchain: false))
+        XCTAssertFalse(SendSheet.defersSavingsRefusal(invoiceAmount: 10000, onchainBalance: 20000, hasSyncedOnchain: false))
+        XCTAssertFalse(SendSheet.defersSavingsRefusal(invoiceAmount: 10000, onchainBalance: 0, hasSyncedOnchain: true))
+    }
+
+    func testManualEntryDoesNotRefuseOnSavingsStoredWhileTheNodeIsDown() {
+        XCTAssertEqual(
+            AppViewModel.manualEntrySavingsSats(storedSats: 0, hardwareSats: 0, hasSyncedSavings: false, isHardwareSend: false),
+            Int.max
+        )
+        XCTAssertEqual(
+            AppViewModel.manualEntrySavingsSats(storedSats: 0, hardwareSats: 500, hasSyncedSavings: true, isHardwareSend: false),
+            500
+        )
+        XCTAssertEqual(
+            AppViewModel.manualEntrySavingsSats(storedSats: 0, hardwareSats: 700, hasSyncedSavings: false, isHardwareSend: true),
+            700
+        )
+    }
+
+    func testSparkPaysAUnifiedInvoiceOnlyFromSpending() {
+        XCTAssertTrue(SendSheet.spendingPays(hasOnchainInvoice: false, paysFromSpending: false))
+        XCTAssertTrue(SendSheet.spendingPays(hasOnchainInvoice: true, paysFromSpending: true))
+        XCTAssertFalse(SendSheet.spendingPays(hasOnchainInvoice: true, paysFromSpending: false))
+    }
+
+    func testAUnifiedInvoicePaidFromSavingsIsNoLightningPayment() {
+        XCTAssertFalse(SendSheet.isLightningPayment(
+            hasLightningInvoice: true, hasLnurlPay: false, hasOnchainInvoice: true, paysFromSpending: false
+        ))
+        XCTAssertTrue(SendSheet.isLightningPayment(
+            hasLightningInvoice: true, hasLnurlPay: false, hasOnchainInvoice: true, paysFromSpending: true
+        ))
+        XCTAssertTrue(SendSheet.isLightningPayment(
+            hasLightningInvoice: true, hasLnurlPay: false, hasOnchainInvoice: false, paysFromSpending: false
+        ))
+        XCTAssertFalse(SendSheet.isLightningPayment(
+            hasLightningInvoice: false, hasLnurlPay: true, hasOnchainInvoice: true, paysFromSpending: false
+        ))
+        XCTAssertTrue(SendSheet.isLightningPayment(
+            hasLightningInvoice: false, hasLnurlPay: true, hasOnchainInvoice: false, paysFromSpending: false
+        ))
+        XCTAssertFalse(SendSheet.waitsForNode(
+            isNodeRunning: true,
+            isLightningPayment: SendSheet.isLightningPayment(
+                hasLightningInvoice: true, hasLnurlPay: false, hasOnchainInvoice: true, paysFromSpending: false
+            ),
+            hasAnyChannels: true,
+            hasUsableChannels: false,
+            sparkCanPay: false
+        ))
+    }
+
+    func testAFundingSwitchKeepsTheTypedBitcoinAmount() {
+        XCTAssertEqual(SendAmountView.draftToKeep(amountSats: 12345, usesUsdt: false), 12345)
+        XCTAssertEqual(SendAmountView.draftToKeep(amountSats: 0, usesUsdt: false), 0)
+        XCTAssertNil(SendAmountView.draftToKeep(amountSats: 12345, usesUsdt: true))
+    }
+
+    func testSparkAdmitsAFixedInvoiceOnItsOwnAmount() {
+        XCTAssertEqual(SendSheet.sparkAdmissionAmount(invoiceSats: 5000, enteredSats: 1000), 5000)
+        XCTAssertEqual(SendSheet.sparkAdmissionAmount(invoiceSats: 0, enteredSats: 1000), 1000)
+        XCTAssertEqual(SendSheet.sparkAdmissionAmount(invoiceSats: 0, enteredSats: nil), 0)
+    }
+
+    func testASavedDraftBelongsToTheSendThatSavedIt() {
+        let send = UUID()
+        XCTAssertTrue(SendAmountView.keepsDraft(draftGeneration: send, sendGeneration: send))
+        XCTAssertFalse(SendAmountView.keepsDraft(draftGeneration: send, sendGeneration: UUID()))
+        XCTAssertFalse(SendAmountView.keepsDraft(draftGeneration: nil, sendGeneration: send))
+    }
+
+    func testResettingTheSendDropsItsSavedDraft() {
+        let wallet = WalletViewModel()
+        wallet.sendAmountDraftGeneration = UUID()
+        wallet.resetSendState(speed: .normal)
+        XCTAssertNil(wallet.sendAmountDraftGeneration)
+    }
+
+    func testAnotherSendsDraftIsNotTheReviewedAmount() {
+        let wallet = WalletViewModel()
+        let unified = UUID()
+        let lnurl = UUID()
+        // A funding switch on an amountless unified request saved 5,000 sats
+        wallet.sendAmountSats = 5000
+        wallet.sendAmountDraftGeneration = unified
+        XCTAssertEqual(wallet.sendAmountSats(forSend: unified), 5000)
+        // A fixed LNURL request scanned next opens its review without Amount, so it falls back to its own amount
+        XCTAssertNil(wallet.sendAmountSats(forSend: lnurl))
+        // An amount set for the new send replaces the draft and reads as that send's
+        wallet.setSendAmount(1000, forSend: lnurl)
+        XCTAssertNil(wallet.sendAmountDraftGeneration)
+        XCTAssertEqual(wallet.sendAmountSats(forSend: lnurl), 1000)
+        // Within the draft's own send, setting an amount keeps the draft's tag
+        wallet.sendAmountDraftGeneration = lnurl
+        wallet.setSendAmount(1200, forSend: lnurl)
+        XCTAssertEqual(wallet.sendAmountDraftGeneration, lnurl)
+    }
+
+    func testARetryRunsTheNodeStartValidationItSkipped() {
+        // The node started while the first attempt was in flight, so its validation never ran
+        XCTAssertTrue(SendSheet.revalidatesRetry(
+            hasScannedInvoice: true,
+            isNodeRunning: true,
+            hasValidated: false,
+            isWaiting: false,
+            sparkCanPay: false
+        ))
+        // Spark pays the retry itself
+        XCTAssertFalse(SendSheet.revalidatesRetry(
+            hasScannedInvoice: true,
+            isNodeRunning: true,
+            hasValidated: false,
+            isWaiting: false,
+            sparkCanPay: true
+        ))
+        // Already validated, or still waiting for the node, which validates when it is ready
+        XCTAssertFalse(SendSheet.revalidatesRetry(
+            hasScannedInvoice: true,
+            isNodeRunning: true,
+            hasValidated: true,
+            isWaiting: false,
+            sparkCanPay: false
+        ))
+        XCTAssertFalse(SendSheet.revalidatesRetry(
+            hasScannedInvoice: true,
+            isNodeRunning: false,
+            hasValidated: false,
+            isWaiting: true,
+            sparkCanPay: false
+        ))
+        XCTAssertFalse(SendSheet.revalidatesRetry(
+            hasScannedInvoice: true,
+            isNodeRunning: true,
+            hasValidated: false,
+            isWaiting: true,
+            sparkCanPay: false
+        ))
+        XCTAssertFalse(SendSheet.revalidatesRetry(
+            hasScannedInvoice: false,
+            isNodeRunning: true,
+            hasValidated: false,
+            isWaiting: false,
+            sparkCanPay: false
+        ))
+    }
+
+    func testAQuickPayThatWaitedForTheNodeStaysHeldUntilValidated() {
+        XCTAssertTrue(SendSheet.holdsQuickPay(route: .quickpay, awaitsValidation: true, hasValidated: false, sparkCanPay: false))
+        XCTAssertFalse(SendSheet.holdsQuickPay(route: .quickpay, awaitsValidation: true, hasValidated: true, sparkCanPay: false))
+        // Opened with the node ready, QuickPay never waited and pays at once
+        XCTAssertFalse(SendSheet.holdsQuickPay(route: .quickpay, awaitsValidation: false, hasValidated: false, sparkCanPay: false))
+        XCTAssertFalse(SendSheet.holdsQuickPay(route: .amount, awaitsValidation: true, hasValidated: false, sparkCanPay: false))
+        // Spark ready while the node still starts pays without it
+        XCTAssertFalse(SendSheet.holdsQuickPay(route: .quickpay, awaitsValidation: true, hasValidated: false, sparkCanPay: true))
+    }
+
+    func testSparkTakesTheAmountOfAnAmountlessInvoiceOnly() {
+        XCTAssertTrue(SendSheet.sparkTakesAmount(invoiceSats: 0, isReady: true, balanceSats: 100_000))
+        XCTAssertFalse(SendSheet.sparkTakesAmount(invoiceSats: 1000, isReady: true, balanceSats: 100_000))
+        XCTAssertFalse(SendSheet.sparkTakesAmount(invoiceSats: 0, isReady: false, balanceSats: 100_000))
+        XCTAssertFalse(SendSheet.sparkTakesAmount(invoiceSats: 0, isReady: true, balanceSats: 0))
+    }
+
     func testInsufficientFundsInsideTheSparkSendIsARefusal() {
         let failure = Bitkit.SparkManager.sendPaymentFailure(SdkError.InsufficientFunds(tokenIdentifier: nil))
 

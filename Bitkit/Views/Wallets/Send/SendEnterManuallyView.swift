@@ -14,7 +14,15 @@ struct SendEnterManuallyView: View {
 
     @Binding var navigationPath: [SendRoute]
     let hwSend: HwSendCoordinator
+    /// Called when a Continue the payer left is dropped, so its sync bookkeeping does not outlive it.
+    var onAbandonedContinue: () -> Void = {}
     @FocusState private var isTextEditorFocused: Bool
+    /// This visit to the screen. Back and Enter Manually again make a new one, though the path looks the same.
+    @State private var visit = Visit()
+
+    final class Visit {
+        var isShowing = true
+    }
 
     private var manualEntryBinding: Binding<String> {
         Binding(
@@ -29,9 +37,11 @@ struct SendEnterManuallyView: View {
     private func validateInput(_ input: String) {
         app.validateManualEntryInput(
             input,
-            savingsBalanceSats: max(
-                wallet.spendableOnchainBalanceSats,
-                Int(clamping: hwWalletManager.maximumFundingBalanceSats)
+            savingsBalanceSats: AppViewModel.manualEntrySavingsSats(
+                storedSats: wallet.spendableOnchainBalanceSats,
+                hardwareSats: Int(clamping: hwWalletManager.maximumFundingBalanceSats),
+                hasSyncedSavings: wallet.hasSyncedOnchainSinceStart,
+                isHardwareSend: hwSend.isActive
             ),
             spendingBalanceSats: wallet.maxSendLightningSats,
             scope: hwSend.isActive ? .onchainPayments : .unrestricted
@@ -71,14 +81,33 @@ struct SendEnterManuallyView: View {
         .sheetBackground()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
+            visit.isShowing = true
             isTextEditorFocused = true
             if !app.manualEntryInput.isEmpty {
                 validateInput(app.manualEntryInput)
             }
         }
+        .onChange(of: wallet.maxSendLightningSats) {
+            // A rising Spending limit, such as Spark becoming ready during startup, can make the typed invoice payable
+            if !app.manualEntryInput.isEmpty {
+                validateInput(app.manualEntryInput)
+            }
+        }
+        .onChange(of: wallet.hasSyncedOnchainSinceStart) {
+            // Savings are checked from the first on-chain sync on
+            if !app.manualEntryInput.isEmpty {
+                validateInput(app.manualEntryInput)
+            }
+        }
         .onDisappear {
+            visit.isShowing = false
             app.invalidateManualEntryValidation()
         }
+    }
+
+    /// A Continue routes only into the visit it started from, still showing with the path it saw.
+    static func continueOwnsVisit(isShowing: Bool, pathAtContinue: [SendRoute], path: [SendRoute]) -> Bool {
+        isShowing && path == pathAtContinue
     }
 
     func handleContinue() async {
@@ -109,6 +138,9 @@ struct SendEnterManuallyView: View {
         // A lookup (LNURL, Lightning address) can outlast a PIN lock; its result must not route, or choose QuickPay,
         // after the unlock.
         let isBeforeLock = app.lockCheck()
+        // Back while the lookup runs abandons it, so its target must not open on top of the step the payer went to
+        let pathAtContinue = navigationPath
+        let visit = visit
         do {
             wallet.resetSendState(speed: settings.defaultTransactionSpeed)
 
@@ -123,11 +155,17 @@ struct SendEnterManuallyView: View {
                 uri,
                 scope: hwSend.isActive ? .onchainPayments : .unrestricted,
                 alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+                // Manual entry admits a request before the first sync, so its Savings refusal waits for that sync too
+                hasSyncedSavings: hwSend.isActive || wallet.hasSyncedOnchainSinceStart,
                 sendPresentationID: presentationID,
                 isCurrentScan: isBeforeLock
             )
 
             guard isBeforeLock() else { return }
+            guard Self.continueOwnsVisit(isShowing: visit.isShowing, pathAtContinue: pathAtContinue, path: navigationPath) else {
+                onAbandonedContinue()
+                return
+            }
             if let route = PaymentNavigationHelper.appropriateSendRoute(
                 app: app,
                 currency: currency,

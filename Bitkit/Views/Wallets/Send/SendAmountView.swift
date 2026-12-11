@@ -318,8 +318,20 @@ struct SendAmountView: View {
                 selectFundingSource(firstSource)
             }
 
+            if let draftGeneration = wallet.sendAmountDraftGeneration, draftGeneration != app.sendStateGeneration {
+                // A draft another send saved is not this send's amount
+                wallet.sendAmountDraftGeneration = nil
+                wallet.sendAmountSats = nil
+            }
+
             if app.contactPaymentContext?.incomingPaymentRequest == nil {
-                if let invoice = app.scannedOnchainInvoice, invoice.amountSatoshis > 0 {
+                if Self.keepsDraft(draftGeneration: wallet.sendAmountDraftGeneration, sendGeneration: app.sendStateGeneration) {
+                    // A draft saved by a funding switch outlives the view, a cleared one too; a scanned amount was only
+                    // its prefill
+                    if let draft = wallet.sendAmountSats, draft > 0 {
+                        amountViewModel.updateFromSats(draft, currency: currency)
+                    }
+                } else if let invoice = app.scannedOnchainInvoice, invoice.amountSatoshis > 0 {
                     // Set the amount to the scanned onchain invoice amount if it exists
                     amountViewModel.updateFromSats(invoice.amountSatoshis, currency: currency)
                     wallet.restoreScannedSendAmount(invoice.amountSatoshis)
@@ -328,7 +340,7 @@ struct SendAmountView: View {
                           wallet.sendAmountSats == nil || wallet.sendAmountSats == 0
                 {
                     amountViewModel.updateFromSats(lightningInvoice.amountSatoshis, currency: currency)
-                    wallet.sendAmountSats = lightningInvoice.amountSatoshis
+                    wallet.setSendAmount(lightningInvoice.amountSatoshis, forSend: app.sendStateGeneration)
                 } else if let existingAmount = wallet.sendAmountSats, existingAmount > 0 {
                     amountViewModel.updateFromSats(existingAmount, currency: currency)
                 }
@@ -371,6 +383,14 @@ struct SendAmountView: View {
         .onChange(of: hwSend.walletId) {
             Task {
                 await calculateMaxSendableAmount()
+            }
+        }
+        .onChange(of: wallet.hasSyncedOnchainSinceStart) { _, hasSynced in
+            // A maximum taken before the first sync counted no coins
+            if Self.recalculatesMaxAfterSync(hasSynced: hasSynced, isHardwarePayment: hwSend.isActive, walletType: app.selectedWalletToPayFrom) {
+                Task {
+                    await calculateMaxSendableAmount()
+                }
             }
         }
         .onChange(of: wallet.selectedFeeRateSatsPerVByte) {
@@ -418,7 +438,7 @@ struct SendAmountView: View {
                 navigationPath.append(.usdt(recipient: recipient, amount: amount.inputValue))
                 return
             }
-            wallet.sendAmountSats = amountSats
+            wallet.setSendAmount(amountSats, forSend: app.sendStateGeneration)
             wallet.isMaxAmountSend = isMaxAmountSend
 
             if hwSend.isActive {
@@ -768,8 +788,24 @@ struct SendAmountView: View {
                 showsLoading: true
             )
         }
+        // Switching to Savings before the node runs swaps Amount for the sync screen, which drops this view's draft
+        if let draft = Self.draftToKeep(amountSats: amountSats, usesUsdt: app.paykitUsesUsdt) {
+            wallet.sendAmountSats = draft > 0 ? draft : nil
+            wallet.sendAmountDraftGeneration = app.sendStateGeneration
+        }
         Self.selectWallet(of: source, app: app)
         updateFixedLightningAmount()
+    }
+
+    /// The typed bitcoin amount to keep across a funding-source switch, which can replace this view before Continue.
+    static func draftToKeep(amountSats: UInt64, usesUsdt: Bool) -> UInt64? {
+        usesUsdt ? nil : amountSats
+    }
+
+    /// Whether Amount restores the draft a funding switch saved: only within the send that saved it, so another
+    /// recipient scanned after Back gets its own amount.
+    static func keepsDraft(draftGeneration: UUID?, sendGeneration: UUID) -> Bool {
+        draftGeneration == sendGeneration
     }
 
     /// Points the send at the wallet `source` pays from. A hardware wallet skips the router on Continue, so a Spark leg
@@ -791,7 +827,7 @@ struct SendAmountView: View {
     private func updateFixedLightningAmount() {
         guard app.contactPaymentContext?.incomingPaymentRequest == nil, let amount = app.fixedLightningAmountSats else { return }
         amountViewModel.updateFromSats(amount, currency: currency)
-        wallet.sendAmountSats = amount
+        wallet.setSendAmount(amount, forSend: app.sendStateGeneration)
     }
 
     private func updateRequestAmount() {
@@ -821,6 +857,10 @@ struct SendAmountView: View {
             visibilityTime: Toast.visibilityTimeShort,
             accessibilityIdentifier: "SendAmountExceededToast"
         )
+    }
+
+    static func recalculatesMaxAfterSync(hasSynced: Bool, isHardwarePayment: Bool, walletType: WalletType) -> Bool {
+        hasSynced && !isHardwarePayment && walletType == .onchain
     }
 
     private func calculateMaxSendableAmount() async {

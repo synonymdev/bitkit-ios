@@ -243,6 +243,32 @@ final class SendConfirmationSwipeTests: XCTestCase {
         XCTAssertTrue(SendConfirmationView.canEditScannedAmount(walletToPayFrom: .onchain, lightningAmountSats: nil, onchainAmountSats: nil))
     }
 
+    func testASavingsFeeFailureBeforeTheFirstSyncWaitsForIt() {
+        // No coins before the first on-chain sync, so the failure is not shown; the sync recalculates the fee.
+        XCTAssertTrue(SendConfirmationView.defersFeeFailureUntilSync(isHardwarePayment: false, hasSyncedSavings: false))
+        XCTAssertFalse(SendConfirmationView.defersFeeFailureUntilSync(isHardwarePayment: false, hasSyncedSavings: true))
+        // A hardware wallet's coins do not depend on the node's sync.
+        XCTAssertFalse(SendConfirmationView.defersFeeFailureUntilSync(isHardwarePayment: true, hasSyncedSavings: false))
+    }
+
+    func testAmountRecalculatesTheSavingsMaximumOnTheFirstSync() {
+        XCTAssertTrue(SendAmountView.recalculatesMaxAfterSync(hasSynced: true, isHardwarePayment: false, walletType: .onchain))
+        XCTAssertFalse(SendAmountView.recalculatesMaxAfterSync(hasSynced: true, isHardwarePayment: true, walletType: .onchain))
+        XCTAssertFalse(SendAmountView.recalculatesMaxAfterSync(hasSynced: true, isHardwarePayment: false, walletType: .lightning))
+        XCTAssertFalse(SendAmountView.recalculatesMaxAfterSync(hasSynced: false, isHardwarePayment: false, walletType: .onchain))
+    }
+
+    func testSavingsSwipeWaitsForTheFirstSync() {
+        // The fee is deferred until the first sync, so the payer cannot approve a send without one
+        XCTAssertTrue(SendConfirmationView.isSwipeDisabled(
+            walletType: .onchain, isHardwarePayment: false, isHardwareConfirmationUnavailable: false, feeRate: 2,
+            isAwaitingSavingsSync: true
+        ))
+        XCTAssertFalse(SendConfirmationView.isSwipeDisabled(
+            walletType: .onchain, isHardwarePayment: false, isHardwareConfirmationUnavailable: false, feeRate: 2
+        ))
+    }
+
     func testAFailedHardwarePreviewLeavesConfirmOnlyForItsInitialSource() {
         XCTAssertTrue(SendConfirmationView.leavesConfirmAfterFeeFailure(isHardwarePayment: true, isContactPayment: false, afterFundingSwitch: false))
         // A switch to a device that cannot pay keeps Confirm, so another source can be picked.
