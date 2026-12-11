@@ -1329,13 +1329,22 @@ class WalletViewModel: ObservableObject {
                 return
             }
             try Task.checkCancellation()
-            try await vssNetworkGraph()
-            try Task.checkCancellation()
-            try await vssScorer()
+            // The two VSS deletes are independent requests, sent together. Either failing fails the cleanup.
+            async let graphDeleted: Void = vssNetworkGraph()
+            async let scorerDeleted: Void = vssScorer()
+            _ = try await (graphDeleted, scorerDeleted)
             try Task.checkCancellation()
             try await localNetworkGraph()
         }
     }
+
+    nonisolated static func routingDataCleanupAttemptsKey(walletIndex: Int) -> String {
+        "routingDataCleanupAttempts.wallet\(walletIndex)"
+    }
+
+    /// A cleanup that failed or timed out this many times is given up on: a VSS server that stays slow would otherwise
+    /// hold back every start by the timeout.
+    static let routingDataCleanupMaxAttempts = 3
 
     /// Replaces the routing data deletes in tests, which have no VSS store.
     var routingDataDeletesForTesting: RoutingDataDeletes?
@@ -1352,8 +1361,8 @@ class WalletViewModel: ObservableObject {
     private(set) static var isRoutingDataCleanupWorkOut = false
 
     /// Deletes the stored network graph (VSS and local cache) and the scorer in VSS, once per wallet, before the build:
-    /// a built node keeps both in memory and would store the scorer again. It never fails the start, and a cleanup that
-    /// did not complete stays due for the next start.
+    /// a built node keeps both in memory and would store the scorer again. It never fails the start. A cleanup that
+    /// did not complete stays due for the next start, up to `routingDataCleanupMaxAttempts` attempts.
     private func runRoutingDataCleanupIfNeeded(walletIndex: Int) async {
         let doneKey = Self.routingDataCleanupDoneKey(walletIndex: walletIndex)
         guard !UserDefaults.standard.bool(forKey: doneKey) else { return }
@@ -1377,10 +1386,20 @@ class WalletViewModel: ObservableObject {
                 Self.isRoutingDataCleanupWorkOut = false
             }
         } catch {
-            Logger.warn("Routing data cleanup failed, the next start retries it: \(error)", context: "WalletViewModel")
+            let attemptsKey = Self.routingDataCleanupAttemptsKey(walletIndex: walletIndex)
+            let attempts = UserDefaults.standard.integer(forKey: attemptsKey) + 1
+            guard attempts < Self.routingDataCleanupMaxAttempts else {
+                UserDefaults.standard.set(true, forKey: doneKey)
+                UserDefaults.standard.removeObject(forKey: attemptsKey)
+                Logger.warn("Routing data cleanup given up after \(attempts) attempts, the stored data stays: \(error)", context: "WalletViewModel")
+                return
+            }
+            UserDefaults.standard.set(attempts, forKey: attemptsKey)
+            Logger.warn("Routing data cleanup failed (attempt \(attempts)), the next start retries it: \(error)", context: "WalletViewModel")
             return
         }
         UserDefaults.standard.set(true, forKey: doneKey)
+        UserDefaults.standard.removeObject(forKey: Self.routingDataCleanupAttemptsKey(walletIndex: walletIndex))
         let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
         Logger.info("Routing data cleanup done in \(elapsedMs) ms", context: "WalletViewModel")
     }

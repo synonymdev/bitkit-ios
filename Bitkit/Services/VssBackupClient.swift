@@ -168,6 +168,7 @@ class VssBackupClient {
     /// lnurl auth is configured.
     private func setupLdk(walletIndex: Int = 0) async throws {
         let setupGeneration = ldkClientGeneration.beginSetup()
+        let startedAt = Date()
         guard let params = try await getLnurlAuthParams(walletIndex: walletIndex) else {
             throw CustomServiceError.vssAuthRequired
         }
@@ -183,7 +184,8 @@ class VssBackupClient {
                     keyDomain: Env.lnurlAuthKeyDomain
                 )
                 self.ldkClientGeneration.didInstallClient(setupGeneration: setupGeneration)
-                Logger.info("VSS LDK client setup with server: '\(params.vssUrl)'", context: "VssBackupClient")
+                let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
+                Logger.info("VSS LDK client setup with server: '\(params.vssUrl)' in \(elapsedMs) ms", context: "VssBackupClient")
             }
         } catch {
             Logger.error("VSS LDK client setup error: \(error)", context: "VssBackupClient")

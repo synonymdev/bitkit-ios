@@ -816,6 +816,7 @@ final class WalletViewModelWipeTests: XCTestCase {
     // MARK: Routing data cleanup
 
     private let routingDataCleanupDoneKey = WalletViewModel.routingDataCleanupDoneKey(walletIndex: 0)
+    private let routingDataCleanupAttemptsKey = WalletViewModel.routingDataCleanupAttemptsKey(walletIndex: 0)
 
     /// A wallet whose one-time cleanup is still due, with `cleanup` in place of the VSS network graph delete and the
     /// other deletes doing nothing.
@@ -837,6 +838,7 @@ final class WalletViewModelWipeTests: XCTestCase {
         snapshotAppDefaultsDomain()
         let wallet = makeWallet(node)
         UserDefaults.standard.removeObject(forKey: routingDataCleanupDoneKey)
+        UserDefaults.standard.removeObject(forKey: routingDataCleanupAttemptsKey)
         wallet.routingDataDeletesForTesting = deletes
         return wallet
     }
@@ -925,7 +927,11 @@ final class WalletViewModelWipeTests: XCTestCase {
 
         try await wallet.start()
 
-        XCTAssertEqual(order, ["schema", "vss graph", "vss scorer", "local graph"])
+        // The two VSS deletes are sent together, in no set order.
+        XCTAssertEqual(order.first, "schema")
+        XCTAssertEqual(Set(order.dropFirst().prefix(2)), ["vss graph", "vss scorer"])
+        XCTAssertEqual(order.last, "local graph")
+        XCTAssertEqual(order.count, 4)
         XCTAssertTrue(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
     }
 
@@ -1088,8 +1094,83 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertTrue(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
     }
 
+    func testACleanupThatKeepsFailingIsGivenUpAfterThreeAttempts() async throws {
+        let node = FakeNodeLifecycle()
+        var runs = 0
+        let wallet = makeWalletDueForRoutingDataCleanup(node) {
+            runs += 1
+            throw NodeFailure()
+        }
+
+        for attempt in 1 ... 2 {
+            try await wallet.start()
+            try await wallet.stopLightningNode()
+            XCTAssertEqual(UserDefaults.standard.integer(forKey: routingDataCleanupAttemptsKey), attempt)
+            XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+        }
+        try await wallet.start()
+        try await wallet.stopLightningNode()
+        XCTAssertEqual(runs, 3)
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey), "The third failure gives the cleanup up")
+        XCTAssertNil(UserDefaults.standard.object(forKey: routingDataCleanupAttemptsKey))
+
+        try await wallet.start()
+        XCTAssertEqual(runs, 3, "A cleanup given up on does not hold back later starts")
+    }
+
+    func testACleanupThatKeepsTimingOutIsGivenUpAfterThreeAttempts() async throws {
+        let node = FakeNodeLifecycle()
+        var runs = 0
+        let wallet = makeWalletDueForRoutingDataCleanup(node) {
+            runs += 1
+            try await Task.sleep(for: .seconds(60))
+        }
+        wallet.routingDataCleanupTimeout = .milliseconds(50)
+
+        for _ in 1 ... 4 {
+            try await wallet.start()
+            try await wallet.stopLightningNode()
+            await waitUntilRoutingDataCleanupWorkReturned()
+        }
+
+        XCTAssertEqual(runs, 3)
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+    }
+
+    func testACleanupThatSucceedsForgetsItsFailedAttempts() async throws {
+        let node = FakeNodeLifecycle()
+        var runs = 0
+        let wallet = makeWalletDueForRoutingDataCleanup(node) {
+            runs += 1
+            if runs == 1 {
+                throw NodeFailure()
+            }
+        }
+
+        try await wallet.start()
+        try await wallet.stopLightningNode()
+        XCTAssertEqual(UserDefaults.standard.integer(forKey: routingDataCleanupAttemptsKey), 1)
+        try await wallet.start()
+
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+        XCTAssertNil(UserDefaults.standard.object(forKey: routingDataCleanupAttemptsKey))
+    }
+
+    func testASkippedCleanupIsNotCountedAsAnAttempt() async throws {
+        let wallet = makeWalletDueForRoutingDataCleanup(FakeNodeLifecycle()) {}
+        wallet.isNetworkConnected = { false }
+
+        for _ in 1 ... 4 {
+            try await wallet.start()
+            try await wallet.stopLightningNode()
+        }
+
+        XCTAssertNil(UserDefaults.standard.object(forKey: routingDataCleanupAttemptsKey))
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+    }
+
     func testTheKeychainStepOfTheWipeMakesTheCleanupDueAgain() throws {
-        snapshotAppDefaults(routingDataCleanupDoneKey)
+        snapshotAppDefaults(routingDataCleanupDoneKey, routingDataCleanupAttemptsKey)
         let kept: [KeychainEntryType] = [.securityPin, .pinFailedAttempts, .wipePending]
         addTeardownBlock {
             for key in kept {
@@ -1097,11 +1178,13 @@ final class WalletViewModelWipeTests: XCTestCase {
             }
         }
         UserDefaults.standard.set(true, forKey: routingDataCleanupDoneKey)
+        UserDefaults.standard.set(2, forKey: routingDataCleanupAttemptsKey)
 
         // A wipe that fails after this step never reaches the settings step, which clears every preference.
         try AppReset.wipeKeychain()
 
         XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
+        XCTAssertNil(UserDefaults.standard.object(forKey: routingDataCleanupAttemptsKey), "The next wallet starts with all its attempts")
     }
 
     func testTheLocalGraphIsKeptWhenTheVssGraphDeleteFails() async throws {
