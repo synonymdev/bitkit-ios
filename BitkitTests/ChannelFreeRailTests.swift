@@ -2496,47 +2496,11 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: false, settled: nil, generation: generation, source: .onchain))
     }
 
-    func testASourceSwitchWithoutRerouteKeepsTheSettlement() {
-        let generation = UUID()
-        let spending = SettledContactRoute(generation: generation, source: .lightning)
-        // A direct Lightning route moved to Savings is not routed again, so Savings waits for its sync like the route did
-        let kept = SendSheet.settlementKeptOnSourceSwitch(spending, generation: generation, source: .onchain)
-        XCTAssertEqual(kept, SettledContactRoute(generation: generation, source: .onchain))
-        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: true, settled: kept, generation: generation, source: .onchain))
-        // Nothing settled, or another send's settlement, stays as it was
-        XCTAssertNil(SendSheet.settlementKeptOnSourceSwitch(nil, generation: generation, source: .onchain))
-        let stale = SettledContactRoute(generation: UUID(), source: .lightning)
-        XCTAssertEqual(SendSheet.settlementKeptOnSourceSwitch(stale, generation: generation, source: .onchain), stale)
-    }
-
-    func testARefusedSourceNeverTakesACarriedSettlement() {
-        // Savings refused, Spending routed, then Savings again without a reroute: Savings stays unsettled
-        XCTAssertFalse(SendConfirmationView.keepsSettlementOnSourceSwitch(to: .onchain, refusedSource: .onchain))
-        XCTAssertTrue(SendConfirmationView.keepsSettlementOnSourceSwitch(to: .onchain, refusedSource: .lightning))
-        XCTAssertTrue(SendConfirmationView.keepsSettlementOnSourceSwitch(to: .onchain, refusedSource: nil))
-    }
-
-    func testAnUnderfundedSavingsNeverTakesACarriedSettlement() {
-        // A direct Lightning route on Spending, then Savings picked for the first time: no reroute and no refusal yet
-        XCTAssertFalse(
-            SendConfirmationView.keepsSettlementOnSourceSwitch(to: .onchain, refusedSource: nil, savingsSpendableSats: 0, amountSats: 15000)
-        )
-        XCTAssertFalse(
-            SendConfirmationView.keepsSettlementOnSourceSwitch(to: .onchain, refusedSource: nil, savingsSpendableSats: 14999, amountSats: 15000)
-        )
-        XCTAssertTrue(
-            SendConfirmationView.keepsSettlementOnSourceSwitch(to: .onchain, refusedSource: nil, savingsSpendableSats: 15000, amountSats: 15000)
-        )
-        // Spending's own balance isn't the Savings wait's concern
-        XCTAssertTrue(
-            SendConfirmationView.keepsSettlementOnSourceSwitch(to: .lightning, refusedSource: nil, savingsSpendableSats: 0, amountSats: 15000)
-        )
-    }
-
     func testASpendingSettlementDoesNotHoldASavingsSelection() {
         let generation = UUID()
         let spending = SettledContactRoute(generation: generation, source: .lightning)
-        // Savings picked after Spark routed stays on Confirm until its own route settles, so a refusal keeps From usable
+        // Savings picked after Spark or a direct Lightning route stays on Confirm until its own route settles: a stored
+        // balance can't vouch for Savings before the first sync, so From stays usable
         XCTAssertTrue(SendSheet.contactRoutePending(hasContactPayment: true, settled: spending, generation: generation, source: .onchain))
         XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: true, settled: spending, generation: generation, source: .lightning))
     }

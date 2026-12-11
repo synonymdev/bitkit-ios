@@ -32,8 +32,6 @@ struct SendConfirmationView: View {
     var onLockChange: (Bool) -> Void = { _ in }
     /// The contact payment's route and funding source are settled, so the sheet may hold a Savings route for its sync.
     var onContactRouteSettled: (WalletType) -> Void = { _ in }
-    /// The source changed on Confirm without asking the router again, so the contact payment keeps its route.
-    var onContactSourceKeptRoute: (WalletType) -> Void = { _ in }
 
     @State private var showDetails = false
     @State private var routedIncomingRequestId: PaykitPaymentRequest.ID?
@@ -173,17 +171,6 @@ struct SendConfirmationView: View {
             return .brandAccent
         }
         return .textSecondary
-    }
-
-    /// The amount the router weighs for a contact payment: the request's own, or the entered one without a request.
-    private var contactSendAmountSats: UInt64 {
-        if let request = app.contactPaymentContext?.incomingPaymentRequest {
-            let amount = app.paykitPaymentTerms?.amount ?? request.amount
-            if amount.asset == .btc {
-                return amount.atomic
-            }
-        }
-        return wallet.sendAmountSats ?? app.scannedOnchainInvoice?.amountSatoshis ?? 0
     }
 
     private var fundingSources: [SendFundingSource] {
@@ -627,13 +614,6 @@ struct SendConfirmationView: View {
                     skipNextSourceReroute = false
                 } else if Self.sourceSwitchNeedsReroute(route: app.paykitRoute, walletType: app.selectedWalletToPayFrom) {
                     Task { await routeContactPaymentOnConfirm(sourceChanged: true) }
-                } else if Self.keepsSettlementOnSourceSwitch(
-                    to: app.selectedWalletToPayFrom,
-                    refusedSource: refusedRouteSource,
-                    savingsSpendableSats: UInt64(max(0, wallet.spendableOnchainBalanceSats)),
-                    amountSats: contactSendAmountSats
-                ) {
-                    onContactSourceKeptRoute(app.selectedWalletToPayFrom)
                 }
             }
             .onChange(of: navigationPath) { previous, path in
@@ -1907,17 +1887,6 @@ struct SendConfirmationView: View {
     /// An incoming request routed to a source that may pay it is settled, and the sheet may then hold its Savings route
     /// for the first sync. A refusal stays on Confirm, whose state keeps the swipe off, and a contact payment without a
     /// request had its source chosen on Amount.
-    /// A source the router refused stays unsettled, so its Confirm shows the refusal rather than waiting for a sync. So
-    /// does Savings when its spendable balance, the one the router would weigh, can't cover the send: From stays on Confirm.
-    static func keepsSettlementOnSourceSwitch(
-        to walletType: WalletType,
-        refusedSource: WalletType?,
-        savingsSpendableSats: UInt64 = .max,
-        amountSats: UInt64 = 0
-    ) -> Bool {
-        walletType != refusedSource && (walletType != .onchain || savingsSpendableSats >= amountSats)
-    }
-
     static func settlesContactRoute(hasRequest: Bool, outcome: PaykitRouteOutcome) -> Bool {
         hasRequest && outcome != .refused && outcome != .stale
     }
