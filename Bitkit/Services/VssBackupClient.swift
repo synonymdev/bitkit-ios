@@ -440,7 +440,7 @@ final class VssMergeBridge: VssMergeHandler, @unchecked Sendable {
         if let error = error as? VssMergeHandlerError {
             return error
         }
-        if isMerge, error is Swift.DecodingError {
+        if isMerge, error is Swift.DecodingError || error is UnreadableStoredCopy {
             return .Undecodable(reason: String(describing: error))
         }
         return .Failed(reason: String(describing: error))
@@ -493,5 +493,13 @@ private final class ResultBox<T>: @unchecked Sendable {
 
     func set(_ result: Result<T, Error>) {
         lock.withLock { stored = result }
+    }
+}
+
+/// A stored copy this build can't decode, which reads the same on every retry.
+struct UnreadableStoredCopy: Error, CustomStringConvertible {
+    let underlying: Error
+    var description: String {
+        "\(underlying)"
     }
 }

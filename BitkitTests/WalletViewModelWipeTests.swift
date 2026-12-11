@@ -1,5 +1,6 @@
 @testable import Bitkit
 import LDKNode
+import UIKit
 import XCTest
 
 private struct NodeFailure: Error {}
@@ -80,8 +81,9 @@ final class WalletViewModelWipeTests: XCTestCase {
         _ node: FakeNodeLifecycle,
         nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout
     ) -> WalletViewModel {
-        // A start would otherwise run the one-time network graph cleanup against VSS.
-        snapshotAppDefaults("legacyNetworkGraphCleanupDone")
+        // A start would otherwise run the one-time network graph cleanup against VSS, and one that fails forgets the
+        // Electrum server the app last reached.
+        snapshotAppDefaults("legacyNetworkGraphCleanupDone", ElectrumConfigService.reachedServerKey)
         UserDefaults.standard.set(true, forKey: "legacyNetworkGraphCleanupDone")
         return WalletViewModel(
             nodeLifecycle: node,
@@ -244,6 +246,264 @@ final class WalletViewModelWipeTests: XCTestCase {
 
         XCTAssertEqual(node.events, ["discard", "setup", "start"])
         XCTAssertEqual(wallet.nodeLifecycleState, .running)
+    }
+
+    // MARK: Start
+
+    /// Stands in for the system's background tasks, which the app sets on `BackgroundTime` at launch.
+    private final class FakeBackgroundTasks: @unchecked Sendable {
+        private let lock = NSLock()
+        private var nextIdentifier = 1
+        private var identifiers: [String: UIBackgroundTaskIdentifier] = [:]
+        private var beginCounts: [String: Int] = [:]
+        private var endedIdentifiers: Set<UIBackgroundTaskIdentifier> = []
+
+        func begin(name: String) -> UIBackgroundTaskIdentifier {
+            lock.withLock {
+                let identifier = UIBackgroundTaskIdentifier(rawValue: nextIdentifier)
+                nextIdentifier += 1
+                identifiers[name] = identifier
+                beginCounts[name, default: 0] += 1
+                return identifier
+            }
+        }
+
+        func end(_ identifier: UIBackgroundTaskIdentifier) {
+            lock.withLock { _ = endedIdentifiers.insert(identifier) }
+        }
+
+        func beginCount(_ name: String) -> Int {
+            lock.withLock { beginCounts[name, default: 0] }
+        }
+
+        /// Nil before a task with this name began.
+        func isRunning(_ name: String) -> Bool? {
+            lock.withLock { identifiers[name].map { !endedIdentifiers.contains($0) } }
+        }
+    }
+
+    private func installFakeBackgroundTasks() -> FakeBackgroundTasks {
+        let tasks = FakeBackgroundTasks()
+        let (begin, end) = (Bitkit.BackgroundTime.beginTask, Bitkit.BackgroundTime.endTask)
+        addTeardownBlock {
+            Bitkit.BackgroundTime.beginTask = begin
+            Bitkit.BackgroundTime.endTask = end
+        }
+        Bitkit.BackgroundTime.beginTask = { name, _ in tasks.begin(name: name) }
+        Bitkit.BackgroundTime.endTask = { tasks.end($0) }
+        return tasks
+    }
+
+    func testAStartInFlightHoldsBackgroundTimeUntilItSettles() async throws {
+        // A started wallet goes on to refresh its cached state in the host app's preferences.
+        snapshotAppDefaultsDomain()
+        let tasks = installFakeBackgroundTasks()
+        let node = FakeNodeLifecycle()
+        let (setupEntered, enterSetup) = AsyncStream<Void>.makeStream()
+        let (setupReleased, releaseSetup) = AsyncStream<Void>.makeStream()
+        node.duringSetup = {
+            enterSetup.yield()
+            for await _ in setupReleased {
+                break
+            }
+        }
+        let wallet = makeWallet(node)
+        XCTAssertNil(tasks.isRunning(WalletViewModel.nodeStartBackgroundTaskName))
+
+        let start = Task { try await wallet.start() }
+        for await _ in setupEntered {
+            break
+        }
+        XCTAssertEqual(tasks.isRunning(WalletViewModel.nodeStartBackgroundTaskName), true)
+
+        releaseSetup.yield()
+        try await start.value
+        XCTAssertEqual(tasks.isRunning(WalletViewModel.nodeStartBackgroundTaskName), false)
+        XCTAssertEqual(wallet.nodeLifecycleState, .running)
+    }
+
+    func testBackgroundTimeBeginsOnlyOnceAStartHoldsTheLifecycleLock() async throws {
+        // A started wallet goes on to refresh its cached state in the host app's preferences.
+        snapshotAppDefaultsDomain()
+        let tasks = installFakeBackgroundTasks()
+        let node = FakeNodeLifecycle()
+        let (setupEntered, enterSetup) = AsyncStream<Void>.makeStream()
+        let (setupReleased, releaseSetup) = AsyncStream<Void>.makeStream()
+        node.duringSetup = {
+            enterSetup.yield()
+            for await _ in setupReleased {
+                break
+            }
+        }
+        let wallet = makeWallet(node)
+        let first = Task { try await wallet.start() }
+        for await _ in setupEntered {
+            break
+        }
+
+        // Waits for the lock the first start holds.
+        let second = Task { try await wallet.start() }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(tasks.beginCount(WalletViewModel.nodeStartBackgroundTaskName), 1)
+
+        releaseSetup.yield()
+        try await first.value
+        try await second.value
+        XCTAssertEqual(tasks.beginCount(WalletViewModel.nodeStartBackgroundTaskName), 2)
+        XCTAssertEqual(tasks.isRunning(WalletViewModel.nodeStartBackgroundTaskName), false)
+        XCTAssertEqual(node.events, ["setup", "start"])
+    }
+
+    func testAFailedStartEndsItsBackgroundTime() async {
+        let tasks = installFakeBackgroundTasks()
+        let node = FakeNodeLifecycle()
+        node.startError = NodeFailure()
+        let wallet = makeWallet(node)
+
+        await assertThrowsAsync { try await wallet.start() }
+
+        XCTAssertEqual(tasks.isRunning(WalletViewModel.nodeStartBackgroundTaskName), false)
+        XCTAssertEqual(wallet.nodeLifecycleState, .errorStarting(cause: NodeFailure()))
+    }
+
+    func testAStartRemembersTheElectrumServerItReached() async throws {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.removeObject(forKey: ElectrumConfigService.reachedServerKey)
+        let wallet = makeWallet(FakeNodeLifecycle())
+        XCTAssertFalse(wallet.hasReachedCurrentElectrumServer)
+
+        try await wallet.start()
+
+        XCTAssertTrue(wallet.hasReachedCurrentElectrumServer)
+    }
+
+    func testAStartThatFailedOnceTheNodeWasBuiltForgetsTheElectrumServer() async throws {
+        let failures: [Error] = [NodeError.ConnectionFailed(message: "Failed to connect to Electrum server"), NodeFailure()]
+        for failure in failures {
+            snapshotAppDefaultsDomain()
+            let node = FakeNodeLifecycle()
+            let wallet = makeWallet(node)
+            try await wallet.start()
+            try await wallet.stopLightningNode()
+            XCTAssertTrue(wallet.hasReachedCurrentElectrumServer)
+
+            node.startError = failure
+            await assertThrowsAsync { try await wallet.start() }
+
+            XCTAssertFalse(wallet.hasReachedCurrentElectrumServer, "\(failure)")
+        }
+    }
+
+    func testABuildThatFailedBeforeConnectingKeepsTheElectrumServer() async throws {
+        snapshotAppDefaultsDomain()
+        let node = FakeNodeLifecycle()
+        let wallet = makeWallet(node)
+        try await wallet.start()
+        try await wallet.stopLightningNode()
+
+        node.startError = BuildError.ReadFailed(message: "")
+        await assertThrowsAsync { try await wallet.start() }
+
+        XCTAssertTrue(wallet.hasReachedCurrentElectrumServer)
+    }
+
+    /// Stands in for the slow-start timer's wait, which lasts until the test ends it and ignores cancellation.
+    @MainActor
+    private final class HeldSleep {
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        var isWaiting: Bool {
+            !waiters.isEmpty
+        }
+
+        func sleep(_: Duration) async throws {
+            await withCheckedContinuation { waiters.append($0) }
+        }
+
+        func release() {
+            waiters.forEach { $0.resume() }
+            waiters.removeAll()
+        }
+    }
+
+    /// Fails instead of hanging when `condition` never holds.
+    private func waitUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
+        for _ in 0 ..< 10000 where !condition() {
+            await Task.yield()
+        }
+        XCTAssertTrue(condition(), "Timed out waiting", file: file, line: line)
+    }
+
+    /// A wallet that reached its Electrum server, with a start held in setup and the slow-start timer in its wait.
+    private func startHeldInSetup(_ node: FakeNodeLifecycle, _ sleep: HeldSleep) async throws
+        -> (wallet: WalletViewModel, start: Task<Void, Error>, releaseSetup: () -> Void)
+    {
+        let wallet = makeWallet(node)
+        try await wallet.start()
+        try await wallet.stopLightningNode()
+        let (setupEntered, enterSetup) = AsyncStream<Void>.makeStream()
+        let (setupReleased, releaseSetup) = AsyncStream<Void>.makeStream()
+        node.duringSetup = {
+            enterSetup.yield()
+            for await _ in setupReleased {
+                break
+            }
+        }
+        wallet.nodeStartSlowSleep = sleep.sleep
+
+        let start = Task { try await wallet.start() }
+        for await _ in setupEntered {
+            break
+        }
+        await waitUntil { sleep.isWaiting }
+        return (wallet, start, { releaseSetup.yield() })
+    }
+
+    func testAStartThatTakesLongStopsCountingOnTheLastStartsElectrumResult() async throws {
+        snapshotAppDefaultsDomain()
+        let sleep = HeldSleep()
+        let (wallet, start, releaseSetup) = try await startHeldInSetup(FakeNodeLifecycle(), sleep)
+        XCTAssertTrue(wallet.hasReachedCurrentElectrumServer, "A start that just began shows the last result")
+
+        sleep.release()
+        await waitUntil { wallet.isNodeStartSlow }
+        XCTAssertFalse(wallet.hasReachedCurrentElectrumServer)
+
+        releaseSetup()
+        try await start.value
+        XCTAssertFalse(wallet.isNodeStartSlow)
+        XCTAssertTrue(wallet.hasReachedCurrentElectrumServer)
+    }
+
+    func testAFailedStartClearsTheSlowStartFlag() async throws {
+        snapshotAppDefaultsDomain()
+        let node = FakeNodeLifecycle()
+        let sleep = HeldSleep()
+        let (wallet, start, releaseSetup) = try await startHeldInSetup(node, sleep)
+        sleep.release()
+        await waitUntil { wallet.isNodeStartSlow }
+
+        node.startError = NodeFailure()
+        releaseSetup()
+        await assertThrowsAsync { try await start.value }
+
+        XCTAssertFalse(wallet.isNodeStartSlow)
+    }
+
+    func testASlowStartTimerThatOutlivesItsStartDoesNotSetTheFlag() async throws {
+        snapshotAppDefaultsDomain()
+        let sleep = HeldSleep()
+        let (wallet, start, releaseSetup) = try await startHeldInSetup(FakeNodeLifecycle(), sleep)
+
+        releaseSetup()
+        try await start.value
+        // The timer's wait ends only now, after its start did.
+        sleep.release()
+        for _ in 0 ..< 100 {
+            await Task.yield()
+        }
+
+        XCTAssertFalse(wallet.isNodeStartSlow)
+        XCTAssertTrue(wallet.hasReachedCurrentElectrumServer)
     }
 
     // MARK: Scorer reset
