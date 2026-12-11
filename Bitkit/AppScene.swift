@@ -1451,10 +1451,11 @@ struct AppScene: View {
                 app.toast(operationError)
                 return
             }
-            didWalletBackupRestoreFail = !didRestore
+            // A successful import keeps a failure the wallet start that follows it reported.
             if didRestore {
                 restorePubkySwaps()
             } else {
+                didWalletBackupRestoreFail = true
                 restoreFailureMessage = restoreFailureMessage ?? t("onboarding__restore_error_description")
             }
         } catch {
