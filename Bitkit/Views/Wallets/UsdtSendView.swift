@@ -158,7 +158,7 @@ struct UsdtSendView: View {
     }
 
     /// Whether a payment USDT failed to quote, as with too little USDT, goes on from Spending: only where Spending can
-    /// pay, never for a payment to the wallet's own address, and with a typed amount only when the user didn't pick USDT.
+    /// pay, never for a payment to the wallet's own address, and only when the user didn't pick USDT.
     nonisolated static func fallsBackToSpending(_ error: Error, offersSpending: Bool, isSourcePicked: Bool) -> Bool {
         guard offersSpending, !isSourcePicked, !(error is CancellationError) else { return false }
         return (error as? UsdtWalletError).map { $0 != .selfSend } ?? true
@@ -664,6 +664,10 @@ struct UsdtSendView: View {
                         UsdtAmountHeader(amount: usdtFormatAmount(amount: amount), displayAmount: usdtExactAmount(amount))
                             .contentShape(Rectangle()).onTapGesture(perform: goBack)
                             .allowsHitTesting(!busy && !embedded && !isAmountFixed)
+                        if !showDetails, fundingSources.count > 1 || paysFromSpending {
+                            // As on Android, the wallet paying shows before the swipe, as after USDT falls back to Spending.
+                            fundingSourceButton.frame(maxWidth: .infinity, alignment: .trailing).padding(.top, 16)
+                        }
                         Spacer().frame(height: 24)
                         if showDetails {
                             details()
@@ -1039,10 +1043,11 @@ struct UsdtSendView: View {
                     maximumQuote = prepared
                     isMaximumAmount = true
                     amount = usdtFormatAmount(amount: prepared.amount)
-                } catch where Self.fallsBackToSpending(error, offersSpending: fundingSources.contains(.spending), isSourcePicked: false) {
-                    // As with a typed amount, Max goes on from Spending when USDT can't quote it.
+                } catch where Self.fallsBackToSpending(
+                    error, offersSpending: fundingSources.contains(.spending), isSourcePicked: isSourcePicked
+                ) {
+                    // As with a typed amount, Max goes on from Spending when USDT can't quote it, unless USDT was picked.
                     fundingSource = .spending
-                    isSourcePicked = false
                     maximumQuote = nil
                     isMaximumAmount = false
                     let prepared = try await prepareSpendingQuote(maximum: true)
