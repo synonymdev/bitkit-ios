@@ -124,8 +124,14 @@ struct ScanPaymentState {
 struct ScanPaymentOperations {
     let state: () -> ScanPaymentState
     let canSendLightning: (_ amountSats: UInt64) -> Bool
-    var decodeInvoice: (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
+    var decodeInvoice: (String) async throws -> BitkitCore.Scanner = decodeScanned
     var canRouteThroughSpark: @MainActor () -> Bool = { PaykitRouteService.canRouteThroughSpark }
+
+    /// Decodes scanned or pasted text, refusing a request `ScannedPaymentRequest.isRefused` names.
+    static func decodeScanned(_ text: String) async throws -> BitkitCore.Scanner {
+        guard !ScannedPaymentRequest.isRefused(text) else { throw BitkitCore.DecodingError.InvalidAddress }
+        return try await decode(invoice: text)
+    }
 
     @MainActor
     static func live(lightningService: LightningService) -> ScanPaymentOperations {
@@ -1439,8 +1445,16 @@ extension AppViewModel {
         lnurlPayData = data
     }
 
+    /// Whether the channel-free rail takes an LNURL withdrawal without the node: it receives any whole-sat amount of at
+    /// least a sat, so a withdrawal under a sat, or a fixed amount with a part of a sat, waits for the node's channels.
+    static func isWithdrawReceivedOnRail(_ data: LnurlWithdrawData, isRailReady: Bool) -> Bool {
+        isRailReady && data.maxWithdrawable >= Env.msatsPerSat
+            && (!data.isFixedAmount || data.maxWithdrawable % Env.msatsPerSat == 0)
+    }
+
     private func handleLnurlWithdraw(_ data: LnurlWithdrawData) {
-        guard lightningService.status?.isRunning == true else {
+        let isRailReady = lightningService.channelFreeRail?.isReady == true && !SparkManager.shared.isExiting
+        guard lightningService.status?.isRunning == true || Self.isWithdrawReceivedOnRail(data, isRailReady: isRailReady) else {
             toast(type: .error, title: "Lightning not running", description: "Please try again later.")
             return
         }

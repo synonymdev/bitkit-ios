@@ -15,8 +15,17 @@ struct DisplayText: View {
     var fillsWidth: Bool
     var kerning: CGFloat
     var lineHeight: CGFloat?
+    var autoSize: Bool
+    var minFontSize: CGFloat
+    var preserveLineBreaks: Bool
 
-    private let fontSize: CGFloat = 44
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.locale) private var locale
+    @Environment(\.lineLimit) private var lineLimit
+    @State private var availableWidth: CGFloat?
+    @State private var cachedFontSize: CGFloat = DisplayAutoSize.maxFontSize
+
+    private let maxFontSize: CGFloat = DisplayAutoSize.maxFontSize
 
     init(
         _ text: String,
@@ -26,7 +35,10 @@ struct DisplayText: View {
         accentAction: (() -> Void)? = nil,
         fillsWidth: Bool = true,
         kerning: CGFloat = -1,
-        lineHeight: CGFloat? = nil
+        lineHeight: CGFloat? = nil,
+        autoSize: Bool = true,
+        minFontSize: CGFloat = DisplayAutoSize.minFontSize,
+        preserveLineBreaks: Bool = true
     ) {
         self.text = text
         self.textColor = textColor
@@ -36,9 +48,53 @@ struct DisplayText: View {
         self.fillsWidth = fillsWidth
         self.kerning = kerning
         self.lineHeight = lineHeight
+        self.autoSize = autoSize
+        self.minFontSize = minFontSize
+        self.preserveLineBreaks = preserveLineBreaks
+    }
+
+    private var canAutoSize: Bool {
+        autoSize && fillsWidth && minFontSize < maxFontSize
+    }
+
+    private var autoSizeKey: DisplayAutoSizeKey {
+        DisplayAutoSizeKey(
+            text: text,
+            availableWidth: availableWidth,
+            minFontSize: minFontSize,
+            kerning: kerning,
+            lineLimit: lineLimit,
+            preserveLineBreaks: preserveLineBreaks,
+            dynamicTypeSize: dynamicTypeSize,
+            localeIdentifier: locale.identifier,
+            canAutoSize: canAutoSize
+        )
+    }
+
+    private func recomputeFontSize() {
+        guard canAutoSize, let availableWidth, availableWidth > 0 else {
+            cachedFontSize = maxFontSize
+            return
+        }
+        cachedFontSize = DisplayAutoSize.resolveFontSize(
+            for: text,
+            availableWidth: availableWidth,
+            minFontSize: minFontSize,
+            maxFontSize: maxFontSize,
+            kerning: kerning,
+            maxLines: lineLimit,
+            preserveLineBreaks: preserveLineBreaks,
+            dynamicTypeSize: dynamicTypeSize,
+            locale: locale
+        )
     }
 
     var body: some View {
+        let fontSize = canAutoSize ? cachedFontSize : maxFontSize
+        let scale = maxFontSize > 0 ? fontSize / maxFontSize : 1
+        let resolvedKerning = canAutoSize ? kerning * scale : kerning
+        let resolvedLineHeight = lineHeight.map { canAutoSize ? $0 * scale : $0 }
+
         AccentedText(
             text,
             font: Fonts.black(size: fontSize),
@@ -47,14 +103,285 @@ struct DisplayText: View {
             accentFont: accentFont?(fontSize),
             accentAction: accentAction
         )
-        .kerning(kerning)
-        .environment(\._lineHeightMultiple, lineHeight.map {
+        .kerning(resolvedKerning)
+        .environment(\._lineHeightMultiple, resolvedLineHeight.map {
             $0 / (UIFont(name: Fonts.black, size: fontSize)?.lineHeight ?? fontSize)
         } ?? 0.83)
         .textCase(.uppercase)
-        .padding(.bottom, -9)
+        .padding(.bottom, -9 * scale)
         .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            guard canAutoSize, newWidth > 0 else { return }
+            if abs((availableWidth ?? 0) - newWidth) > 0.5 {
+                availableWidth = newWidth
+                recomputeFontSize()
+            }
+        }
+        .onChange(of: autoSizeKey) {
+            recomputeFontSize()
+        }
+    }
+}
+
+private struct DisplayAutoSizeKey: Equatable {
+    let text: String
+    let availableWidth: CGFloat?
+    let minFontSize: CGFloat
+    let kerning: CGFloat
+    let lineLimit: Int?
+    let preserveLineBreaks: Bool
+    let dynamicTypeSize: DynamicTypeSize
+    let localeIdentifier: String
+    let canAutoSize: Bool
+}
+
+enum DisplayAutoSize {
+    static let maxFontSize: CGFloat = 44
+    static let minFontSize: CGFloat = 20
+    static let stepSize: CGFloat = 1
+
+    static func stripAccentTags(from text: String) -> String {
+        text
+            .replacingOccurrences(of: "<accent>", with: "")
+            .replacingOccurrences(of: "</accent>", with: "")
+    }
+
+    static func resolveTargetMaxLines(
+        for text: String,
+        maxLines: Int?,
+        preserveLineBreaks: Bool = true
+    ) -> Int? {
+        guard preserveLineBreaks else { return maxLines }
+        let explicitLines = text.filter { $0 == "\n" }.count + 1
+        guard explicitLines > 1 else { return maxLines }
+        if let maxLines {
+            return min(maxLines, explicitLines)
+        }
+        return explicitLines
+    }
+
+    static func findFontSize(
+        minValue: CGFloat,
+        maxValue: CGFloat,
+        stepValue: CGFloat = stepSize,
+        fits: (CGFloat) -> Bool
+    ) -> CGFloat {
+        if stepValue <= 0 || minValue >= maxValue {
+            return maxValue
+        }
+        if fits(maxValue) {
+            return maxValue
+        }
+
+        let maxSteps = Int(floor((maxValue - minValue) / stepValue))
+        if maxSteps <= 0 {
+            return minValue
+        }
+
+        var low = 0
+        var high = (minValue + CGFloat(maxSteps) * stepValue >= maxValue) ? maxSteps - 1 : maxSteps
+        var best = 0
+        while low <= high {
+            let mid = (low + high) / 2
+            if fits(minValue + CGFloat(mid) * stepValue) {
+                best = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return minValue + CGFloat(best) * stepValue
+    }
+
+    static func resolveFontSize(
+        for text: String,
+        availableWidth: CGFloat,
+        minFontSize: CGFloat = minFontSize,
+        maxFontSize: CGFloat = maxFontSize,
+        stepSize: CGFloat = stepSize,
+        kerning: CGFloat = -1,
+        maxLines: Int? = nil,
+        preserveLineBreaks: Bool = true,
+        dynamicTypeSize: DynamicTypeSize = .large,
+        locale: Locale = .current
+    ) -> CGFloat {
+        guard availableWidth > 0, availableWidth.isFinite else { return maxFontSize }
+        let uppercased = stripAccentTags(from: text).uppercased(with: locale)
+        guard !uppercased.isEmpty else { return maxFontSize }
+
+        let targetMaxLines = resolveTargetMaxLines(
+            for: uppercased,
+            maxLines: maxLines,
+            preserveLineBreaks: preserveLineBreaks
+        )
+        let measurementWidth = max(1, availableWidth - 1)
+        let traitCollection = UITraitCollection(preferredContentSizeCategory: clampedContentSizeCategory(for: dynamicTypeSize))
+        var tokenizer: CFStringTokenizer?
+
+        return findFontSize(minValue: minFontSize, maxValue: maxFontSize, stepValue: stepSize) { candidate in
+            let scaledKerning = maxFontSize > 0 ? kerning * (candidate / maxFontSize) : kerning
+            let baseFont = UIFont(name: Fonts.black, size: candidate)
+                ?? UIFont.systemFont(ofSize: candidate, weight: .black)
+            let scaledFont = UIFontMetrics.default.scaledFont(for: baseFont, compatibleWith: traitCollection)
+            let layout = measureLayout(
+                for: uppercased,
+                font: scaledFont,
+                kerning: scaledKerning,
+                width: measurementWidth
+            )
+            return doesLayoutFit(
+                text: uppercased,
+                lineStarts: layout.lineStarts,
+                maxUsedWidth: layout.maxUsedWidth,
+                availableWidth: measurementWidth,
+                targetMaxLines: targetMaxLines,
+                locale: locale,
+                tokenizer: &tokenizer
+            )
+        }
+    }
+
+    static func doesLayoutFit(
+        text: String,
+        lineStarts: [Int],
+        maxUsedWidth: CGFloat,
+        availableWidth: CGFloat,
+        targetMaxLines: Int?,
+        locale: Locale = .current,
+        tokenizer: inout CFStringTokenizer?
+    ) -> Bool {
+        if maxUsedWidth > availableWidth + 0.5 {
+            return false
+        }
+        if let targetMaxLines, lineStarts.count > targetMaxLines {
+            return false
+        }
+        return !hasMidWordWrap(in: text, lineStarts: lineStarts, locale: locale, tokenizer: &tokenizer)
+    }
+
+    static func hasMidWordWrap(
+        in text: String,
+        lineStarts: [Int],
+        locale: Locale = .current
+    ) -> Bool {
+        var tokenizer: CFStringTokenizer?
+        return hasMidWordWrap(in: text, lineStarts: lineStarts, locale: locale, tokenizer: &tokenizer)
+    }
+
+    private static func hasMidWordWrap(
+        in text: String,
+        lineStarts: [Int],
+        locale: Locale,
+        tokenizer: inout CFStringTokenizer?
+    ) -> Bool {
+        guard lineStarts.count > 1, !text.isEmpty else { return false }
+        let utf16 = text.utf16
+        let utf16Length = utf16.count
+
+        for start in lineStarts.dropFirst() {
+            guard start > 0, start < utf16Length else { continue }
+            let utf16Index = utf16.index(utf16.startIndex, offsetBy: start)
+            guard let scalarIndex = utf16Index.samePosition(in: text.unicodeScalars),
+                  scalarIndex > text.unicodeScalars.startIndex,
+                  scalarIndex < text.unicodeScalars.endIndex
+            else {
+                return true
+            }
+            let prevScalar = text.unicodeScalars[text.unicodeScalars.index(before: scalarIndex)]
+            let currScalar = text.unicodeScalars[scalarIndex]
+            guard CharacterSet.alphanumerics.contains(prevScalar),
+                  CharacterSet.alphanumerics.contains(currScalar)
+            else {
+                continue
+            }
+            if isCJKBreakable(prevScalar) || isCJKBreakable(currScalar) {
+                continue
+            }
+            let activeTokenizer = tokenizer ?? CFStringTokenizerCreate(
+                kCFAllocatorDefault,
+                text as CFString,
+                CFRange(location: 0, length: utf16Length),
+                kCFStringTokenizerUnitLineBreak,
+                locale as CFLocale
+            )
+            tokenizer = activeTokenizer
+            guard let activeTokenizer else { return true }
+            let tokenType = CFStringTokenizerGoToTokenAtIndex(activeTokenizer, start)
+            if tokenType.isEmpty {
+                return true
+            }
+            let tokenRange = CFStringTokenizerGetCurrentTokenRange(activeTokenizer)
+            if tokenRange.location != start {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func measureLayout(
+        for text: String,
+        font: UIFont,
+        kerning: CGFloat,
+        width: CGFloat
+    ) -> (lineStarts: [Int], maxUsedWidth: CGFloat) {
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.lineBreakMode = .byWordWrapping
+
+        let attributed = NSAttributedString(
+            string: text,
+            attributes: [
+                .font: font,
+                .kern: kerning,
+                .paragraphStyle: paragraphStyle,
+            ]
+        )
+        let textStorage = NSTextStorage(attributedString: attributed)
+        let layoutManager = NSLayoutManager()
+        let textContainer = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        textContainer.lineFragmentPadding = 0
+        textContainer.lineBreakMode = .byWordWrapping
+        textContainer.maximumNumberOfLines = 0
+        layoutManager.addTextContainer(textContainer)
+        textStorage.addLayoutManager(layoutManager)
+
+        let glyphRange = layoutManager.glyphRange(for: textContainer)
+        var lineStarts: [Int] = []
+        var maxUsedWidth: CGFloat = 0
+        layoutManager.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedRect, _, lineGlyphRange, _ in
+            let charRange = layoutManager.characterRange(forGlyphRange: lineGlyphRange, actualGlyphRange: nil)
+            lineStarts.append(charRange.location)
+            maxUsedWidth = max(maxUsedWidth, usedRect.width)
+        }
+        return (lineStarts, maxUsedWidth)
+    }
+
+    private static func isCJKBreakable(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar.properties.isIdeographic {
+            return true
+        }
+        switch scalar.value {
+        case 0x3040 ... 0x309F,
+             0x30A0 ... 0x30FF,
+             0x31F0 ... 0x31FF,
+             0xFF65 ... 0xFF9F:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func clampedContentSizeCategory(for dynamicTypeSize: DynamicTypeSize) -> UIContentSizeCategory {
+        switch dynamicTypeSize {
+        case .xSmall: .extraSmall
+        case .small: .small
+        case .medium: .medium
+        case .large: .large
+        case .xLarge: .extraLarge
+        default: .extraExtraLarge
+        }
     }
 }
 
@@ -330,6 +657,9 @@ struct BodySText: View {
     var accentAction: (() -> Void)?
     var kerning: CGFloat
     var lineHeight: CGFloat?
+    /// Off for addresses, whose x between digits would otherwise draw as ×.
+    var contextualAlternates = true
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private let fontSize: CGFloat = 15
 
@@ -340,7 +670,8 @@ struct BodySText: View {
         accentFont: ((CGFloat) -> Font)? = nil,
         accentAction: (() -> Void)? = nil,
         kerning: CGFloat = 0.4,
-        lineHeight: CGFloat? = nil
+        lineHeight: CGFloat? = nil,
+        contextualAlternates: Bool = true
     ) {
         self.text = text
         self.textColor = textColor
@@ -349,12 +680,15 @@ struct BodySText: View {
         self.accentAction = accentAction
         self.kerning = kerning
         self.lineHeight = lineHeight
+        self.contextualAlternates = contextualAlternates
     }
 
     var body: some View {
         AccentedText(
             text,
-            font: Fonts.regular(size: fontSize),
+            font: contextualAlternates
+                ? Fonts.regular(size: fontSize)
+                : Fonts.withoutContextualAlternates(Fonts.regular, size: fontSize, dynamicTypeSize: dynamicTypeSize),
             fontColor: textColor,
             accentColor: accentColor,
             accentFont: accentFont?(fontSize),
@@ -376,6 +710,9 @@ struct BodySSBText: View {
     var kerning: CGFloat
 
     var lineHeight: CGFloat?
+    /// Off for addresses, whose x between digits would otherwise draw as ×.
+    var contextualAlternates = true
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private let fontSize: CGFloat = 15
 
@@ -386,9 +723,11 @@ struct BodySSBText: View {
         accentFont: ((CGFloat) -> Font)? = nil,
         accentAction: (() -> Void)? = nil,
         kerning: CGFloat = 0.4,
-        lineHeight: CGFloat? = nil
+        lineHeight: CGFloat? = nil,
+        contextualAlternates: Bool = true
     ) {
         self.lineHeight = lineHeight
+        self.contextualAlternates = contextualAlternates
         self.text = text
         self.kerning = kerning
         self.textColor = textColor
@@ -400,7 +739,9 @@ struct BodySSBText: View {
     var body: some View {
         AccentedText(
             text,
-            font: Fonts.semiBold(size: fontSize),
+            font: contextualAlternates
+                ? Fonts.semiBold(size: fontSize)
+                : Fonts.withoutContextualAlternates(Fonts.semiBold, size: fontSize, dynamicTypeSize: dynamicTypeSize),
             fontColor: textColor,
             accentColor: accentColor,
             accentFont: accentFont?(fontSize),

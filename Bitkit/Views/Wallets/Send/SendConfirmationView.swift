@@ -743,7 +743,7 @@ struct SendConfirmationView: View {
                         navigateToManual(with: invoice.address)
                     } label: {
                         SendSectionView(t("wallet__send_to")) {
-                            BodySSBText(invoice.address.ellipsis(maxLength: 18))
+                            BodySSBText(invoice.address.ellipsis(maxLength: 18), contextualAlternates: false)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                                 .frame(height: 28)
@@ -3262,8 +3262,8 @@ extension View {
     let leg = ServiceRouteLeg(
         service: SparkManager.routeService,
         endpoint: onchain,
-        deliveredSat: 20000,
-        debitSat: 22190,
+        delivered: .sats(20000),
+        debit: .sats(22190),
         atomicity: "trusted",
         validUntilUnix: 0
     )
