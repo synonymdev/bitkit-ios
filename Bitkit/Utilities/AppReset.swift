@@ -104,7 +104,7 @@ final class AppReset: WipeStepExecutor {
             await PubkyProfileManager.clearLocalState()
             await PrivatePaykitAddressReservationStore.shared.clear()
         case .wipeKeychain:
-            try Self.wipeKeychain()
+            try await Self.wipeKeychainAndResetVssClient()
             PaykitUsdtPaymentService.shared.resetForWipe()
             PaykitReceiptService.shared.resetForWipe()
         case .resetSettings:
@@ -174,7 +174,18 @@ final class AppReset: WipeStepExecutor {
     /// to clear them keeps the wipe pending without keeping a seed.
     static func wipeKeychain() throws {
         try Keychain.wipeEntireKeychain(retaining: [.securityPin, .pinFailedAttempts, .wipePending])
+        // Again, now that the seed is gone: a read since the earlier clear cached the wiped wallet's id, which a wallet
+        // restored in this process would otherwise get.
+        VssStoreIdProvider.shared.clearCache()
         try TrezorCredentialStorage.deleteAll()
+    }
+
+    /// The keychain step also resets the VSS client again. A VSS call since the wipe's earlier reset set the client up
+    /// for the wallet being wiped, and a wallet created next in this process, which resets nothing, would back up
+    /// through it into the wiped wallet's store.
+    static func wipeKeychainAndResetVssClient() async throws {
+        try wipeKeychain()
+        await VssBackupClient.shared.reset()
     }
 
     private static func wipeLogs() throws {

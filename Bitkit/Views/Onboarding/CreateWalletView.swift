@@ -3,6 +3,7 @@ import SwiftUI
 struct CreateWalletView: View {
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var wallet: WalletViewModel
+    @State private var isCreatingWallet = false
 
     var body: some View {
         VStack {
@@ -29,12 +30,15 @@ struct CreateWalletView: View {
             Spacer(minLength: 32)
 
             HStack(spacing: 16) {
-                CustomButton(title: t("onboarding__new_wallet")) {
+                CustomButton(title: t("onboarding__new_wallet"), isLoading: isCreatingWallet) {
+                    guard !isCreatingWallet else { return }
+                    isCreatingWallet = true
+                    wallet.nodeLifecycleState = .initializing
                     do {
-                        wallet.nodeLifecycleState = .initializing
-                        _ = try StartupHandler.createNewWallet(bip39Passphrase: nil)
+                        _ = try await StartupHandler.createNewWallet(bip39Passphrase: nil)
                         try wallet.setWalletExistsState()
                     } catch {
+                        isCreatingWallet = false
                         app.toast(error)
                     }
                 }

@@ -13,6 +13,7 @@ struct RestoreWalletView: View {
     @State private var words: [String] = Array(repeating: "", count: 12)
     @State private var bip39Passphrase = ""
     @State private var showingPassphrase = false
+    @State private var isRestoringWallet = false
     @State private var firstFieldText: String = ""
     @FocusState private var focusedField: Int?
     @FocusState private var isPassphraseFocused: Bool
@@ -235,9 +236,10 @@ struct RestoreWalletView: View {
 
             CustomButton(
                 title: showingPassphrase ? t("onboarding__restore_wallet") : t("onboarding__restore"),
-                isDisabled: !isValidMnemonic
+                isDisabled: !isValidMnemonic,
+                isLoading: isRestoringWallet
             ) {
-                restoreWallet()
+                await restoreWallet()
             }
             .accessibilityIdentifier("RestoreButton")
         }
@@ -265,28 +267,31 @@ struct RestoreWalletView: View {
         }
     }
 
-    private func restoreWallet() {
+    private func restoreWallet() async {
+        guard !isRestoringWallet else { return }
+        isRestoringWallet = true
+        wallet.nodeLifecycleState = .initializing
+        wallet.isRestoringWallet = true
+
+        // Prevent settings changes from triggering backups before the actual restore runs
+        BackupService.shared.setRestoring(true)
+
+        // Suppress "Received" sheets for the historical txs the restore replays. Set here, before
+        // the node is started, because startup sync begins as soon as the wallet exists - setting
+        // it on the Get Started tap left a window where replayed txs could still pop a sheet. #588
+        SettingsViewModel.shared.pendingRestoreActivitySeenSince = UInt64(Date().timeIntervalSince1970)
+        SettingsViewModel.shared.restoreSyncedBlockHeight = 0
+        // No backup keeps which invoices Spark paid, so node sends of older invoices wait for Spark's list.
+        LightningService.shared.markSparkHistoryUnseeded()
+
+        // When restoring a wallet, monitor all address types to catch any existing funds
+        SettingsViewModel.shared.monitorAllAddressTypes()
+
         do {
-            wallet.nodeLifecycleState = .initializing
-            wallet.isRestoringWallet = true
-
-            // Prevent settings changes from triggering backups before the actual restore runs
-            BackupService.shared.setRestoring(true)
-
-            // Suppress "Received" sheets for the historical txs the restore replays. Set here, before
-            // the node is started, because startup sync begins as soon as the wallet exists - setting
-            // it on the Get Started tap left a window where replayed txs could still pop a sheet. #588
-            SettingsViewModel.shared.pendingRestoreActivitySeenSince = UInt64(Date().timeIntervalSince1970)
-            SettingsViewModel.shared.restoreSyncedBlockHeight = 0
-            // No backup keeps which invoices Spark paid, so node sends of older invoices wait for Spark's list.
-            LightningService.shared.markSparkHistoryUnseeded()
-
-            // When restoring a wallet, monitor all address types to catch any existing funds
-            SettingsViewModel.shared.monitorAllAddressTypes()
-
-            _ = try StartupHandler.restoreWallet(mnemonic: bip39Mnemonic, bip39Passphrase: bip39Passphrase)
+            _ = try await StartupHandler.restoreWallet(mnemonic: bip39Mnemonic, bip39Passphrase: bip39Passphrase)
             try wallet.setWalletExistsState()
         } catch {
+            isRestoringWallet = false
             // The node never started, so no sync will lift the hold. Left in place it would silence
             // every later on-chain receive, across retries and relaunches. #588
             SettingsViewModel.shared.pendingRestoreActivitySeenSince = 0
