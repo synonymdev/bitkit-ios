@@ -75,10 +75,9 @@ enum PaykitRouteService {
         switch source {
         case .spending:
             PaykitRouteRequest(
-                amountSat: amountSats,
+                amount: .sats(amountSats),
                 contactEndpoints: route.endpoints.filter { !$0.isLnurl || route.lnurl?.accepts(amountSats: amountSats) != false },
-                lightningSpendableSat: lightningSpendableSats,
-                onchainSpendableSat: 0,
+                balances: PaykitBalance.sats(lightning: lightningSpendableSats, onchain: 0, network: Env.bitkitCoreNetwork),
                 serviceLegs: serviceLegs,
                 // Only bitkit-core's Pubky Swaps route reads these, and the app never asks it, so no swap comes back.
                 providers: [],
@@ -86,10 +85,9 @@ enum PaykitRouteService {
             )
         case .savings:
             PaykitRouteRequest(
-                amountSat: amountSats,
+                amount: .sats(amountSats),
                 contactEndpoints: route.onchainEndpoints,
-                lightningSpendableSat: 0,
-                onchainSpendableSat: onchainSpendableSats,
+                balances: PaykitBalance.sats(lightning: 0, onchain: onchainSpendableSats, network: Env.bitkitCoreNetwork),
                 serviceLegs: [],
                 providers: [],
                 feeRateSatVb: 0
