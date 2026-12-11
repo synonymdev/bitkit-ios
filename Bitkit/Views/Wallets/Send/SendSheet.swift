@@ -1136,6 +1136,15 @@ struct SendSheet: View {
     /// Composes the send offline on each hardware wallet that clears the floor; when none can fund it, the Savings wait
     /// comes back with its timeout.
     private func previewHardwareSend(_ probe: HardwareSendProbe) async {
+        // A signed transaction kept from an earlier attempt retries without composing, even at a fee rate a new one can't meet
+        for hardwareWallet in hwWalletManager.wallets {
+            let retained = await hwSend.hasRetainedSend(walletId: hardwareWallet.walletId, address: probe.address, sats: probe.amountSats)
+            guard !Task.isCancelled else { return }
+            if retained {
+                flow.unfundableHardwareSend = nil
+                return
+            }
+        }
         let candidates = hwWalletManager.wallets.filter {
             Self.hardwareCovers(amountSats: probe.amountSats, invoiceAmountSats: nil, hardwareFundingSats: $0.fundingBalanceSats)
         }

@@ -909,6 +909,14 @@ final class HwSendCoordinator {
         return pendingPayment.request.isSamePayment(address: address, sats: sats) ? .retry(pendingPayment.signedTx) : .blocking
     }
 
+    /// Whether a wallet keeps a signed transaction for this payment that its review retries without composing anew, as
+    /// `retainedSendStatus` reads it: an observed or refused record asks to sign again instead. Asks about any wallet, so the
+    /// send sheet can tell before one is selected.
+    func hasRetainedSend(walletId: String, address: String, sats: UInt64) async -> Bool {
+        guard let retained = await (try? retainedSends.record(walletId: walletId)) ?? nil else { return false }
+        return retained.isSamePayment(address: address, sats: sats) && !retained.observed && !retained.retryWasRefused
+    }
+
     /// The bytes `signAndBroadcast` would rebroadcast for this payment from the sign screen. Unlike `retainedSendStatus`, which
     /// decides what the review warns about, this ignores `observed` and `retryWasRefused`: a Retry skips the review and always
     /// reuses the same bytes, so it needs no current fee rate and must keep reading Retry. A payment holding consent signs anew.
