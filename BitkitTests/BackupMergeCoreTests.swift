@@ -59,6 +59,24 @@ final class BackupMergeCoreTests: XCTestCase {
         XCTAssertEqual(rows.map(\.tags), [["food", "rent"]])
     }
 
+    func testMovingKeptJadeTagsDropsBlankTags() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.insert(lightning(id: "ln1", message: "", status: .succeeded))
+        var paid = metadata(paymentId: "ln1", tags: ["food", " "])
+        paid.walletId = "jade:legacy"
+        var pending = metadata(paymentId: "p2", tags: ["rent", ""])
+        pending.walletId = "jade:legacy"
+        try await activity.upsertPreActivityMetadata([paid, pending])
+
+        try await activity.movePreActivityMetadata(fromWalletId: "jade:legacy", toWalletId: WalletScope.default)
+
+        let activityTags = try await activity.tags(forActivity: "ln1")
+        XCTAssertEqual(activityTags, ["food"])
+        let rows = try await activity.getAllPreActivityMetadata()
+        XCTAssertEqual(rows.map(\.walletId), [WalletScope.default])
+        XCTAssertEqual(rows.map(\.tags), [["rent"]])
+    }
+
     func testInsertMissingKeepsARowStoredMeanwhile() async throws {
         let activity = Bitkit.CoreService.shared.activity
         try await activity.insert(lightning(id: "ln1", message: "", status: .succeeded))

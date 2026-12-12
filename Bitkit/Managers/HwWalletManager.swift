@@ -318,6 +318,7 @@ final class HwWalletManager: Sendable {
         keptMetadata = keptMetadata.map { metadata in
             var moved = metadata
             moved.walletId = keptWalletId
+            moved.tags = moved.tags.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             return moved
         }
 

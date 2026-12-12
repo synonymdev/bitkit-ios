@@ -93,6 +93,7 @@ final class HwWalletManagerTests: XCTestCase {
     }
 
     private var coreOps: [CoreOp] = []
+    private var writtenTags: [[String]] = []
 
     /// The activity sets handed to core, oldest first — most assertions only care about these.
     private var persisted: [[Activity]] {
@@ -110,6 +111,7 @@ final class HwWalletManagerTests: XCTestCase {
         tagMetadataReadError = nil
         tagMetadataWriteError = nil
         coreOps = []
+        writtenTags = []
     }
 
     // MARK: - Factories
@@ -172,6 +174,7 @@ final class HwWalletManagerTests: XCTestCase {
             },
             writeTagMetadata: { [weak self] records in
                 self?.coreOps.append(.upsert(records.map(\.paymentId)))
+                self?.writtenTags += records.map(\.tags)
                 if let error = self?.tagMetadataWriteError {
                     throw error
                 }
@@ -1391,6 +1394,21 @@ final class HwWalletManagerTests: XCTestCase {
         await vm.drainPendingPersists()
 
         XCTAssertEqual(coreOps, [.delete(walletId), .upsert(["p1"])])
+    }
+
+    func testRemovingAWalletKeepingItsDataDropsBlankTags() async throws {
+        let xpubs = ["nativeSegwit": "z"]
+        let walletId = try HwWalletId.derive(xpubs: xpubs)
+        var row = makeTagMetadata(walletId: walletId, paymentId: "p1")
+        row.tags = ["coffee", " ", ""]
+        tagMetadataByWallet[walletId] = [row]
+        let vm = makeViewModel(monitored: ["nativeSegwit"])
+        vm.updateDevices(knownDevices: [makeDevice(id: "dev1", xpubs: xpubs)], connectedDeviceId: nil)
+
+        try await vm.removeWallet(walletId: walletId, keepBackupData: true)
+        await vm.drainPendingPersists()
+
+        XCTAssertEqual(writtenTags, [["coffee"]])
     }
 
     /// The push that follows `forgetWallet` used to delete the wallet's activities a second time,

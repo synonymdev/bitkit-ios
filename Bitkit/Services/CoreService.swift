@@ -1960,7 +1960,8 @@ class ActivityService {
                     self.activitiesChangedSubject.send()
                 }
             }
-            for row in moving {
+            for var row in moving {
+                row.tags = row.tags.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                 var activityId = try [row.paymentId, row.paymentHash].compactMap { $0 }
                     .first { try getActivityById(walletId: toWalletId, activityId: $0) != nil }
                 if activityId == nil, let txId = row.txId {
@@ -1968,7 +1969,7 @@ class ActivityService {
                 }
                 if let activityId {
                     let own = try getTags(walletId: toWalletId, activityId: activityId)
-                    let added = row.tags.filter { !$0.isEmpty && !own.contains($0) }
+                    let added = row.tags.filter { !own.contains($0) }
                     if !added.isEmpty {
                         try addTags(walletId: toWalletId, activityId: activityId, tags: added)
                         tagged = true
