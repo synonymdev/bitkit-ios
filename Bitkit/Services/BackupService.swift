@@ -638,7 +638,7 @@ class BackupService {
                         if isScheduled, shouldSkipBackup(category: category) {
                             throw CancellationError()
                         }
-                        _ = try await mergeStored(category: category, data: $0)
+                        _ = try await mergeStored(category: category, data: $0, wipeGeneration: wipeGeneration)
                     }, { [self] in
                         let mergedSince = stateQueue.sync {
                             if category == .metadata {
@@ -658,7 +658,7 @@ class BackupService {
                         }
                         let data = try await build()
                         if category == .metadata {
-                            try await keepDroppedTagRowsBackedUp(snapshot: data, mergedSince: mergedSince)
+                            try await keepDroppedTagRowsBackedUp(snapshot: data, mergedSince: mergedSince, wipeGeneration: wipeGeneration)
                             // The activity upload can outlast a wipe, restore or pending wallet backup starting.
                             try requireWipeGeneration(wipeGeneration)
                             if isScheduled, shouldSkipBackup(category: category) {
@@ -1795,7 +1795,7 @@ class BackupService {
                 if !VssBackupClient.shared.isSeen(key: category.rawValue, value: stored.value) {
                     // No activity upload here: a metadata copy's rows join the stored tag rows as it merges, so the next
                     // metadata write uploads the activities before it drops a row this moved onto one.
-                    let changed = try await mergeStored(category: category, data: stored.value)
+                    let changed = try await mergeStored(category: category, data: stored.value, wipeGeneration: wipeGeneration)
                     guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
                     if changed {
                         markBackupRequired(category: category)
@@ -1828,26 +1828,33 @@ class BackupService {
     /// device's own copy from here on, even when the write's reply is lost, and every row it drops is in the activity
     /// backup that just completed. Rows a merge added since `mergedSince`, the log's count before the snapshot, stay in
     /// the set, as the copy they came from may be the one this write replaces.
-    private func keepDroppedTagRowsBackedUp(snapshot: Data, mergedSince: Int) async throws {
+    /// A wipe since `wipeGeneration` stops it before it uploads or keeps the retiring wallet's rows.
+    private func keepDroppedTagRowsBackedUp(snapshot: Data, mergedSince: Int, wipeGeneration: UInt64) async throws {
         let rows = try Self.tagRowIds(JSONDecoder().decode(MetadataTagRows.self, from: snapshot).tagMetadata)
         let stored = stateQueue.sync { storedTagRows() }
         if stored.map({ !$0.isSubset(of: rows) }) ?? true {
-            try await backUpMovedTags()
+            try await backUpMovedTags(wipeGeneration: wipeGeneration)
         }
-        stateQueue.sync { setStoredTagRows(rows.union(mergedTagRowLog[mergedSince...])) }
+        try stateQueue.sync {
+            guard !isWiping, self.wipeGeneration == wipeGeneration else { throw CancellationError() }
+            setStoredTagRows(rows.union(mergedTagRowLog[mergedSince...]))
+        }
     }
 
     /// Uploads an activity backup that starts now, so it holds every tag a payment took off a row before now.
-    private func backUpMovedTags() async throws {
+    private func backUpMovedTags(wipeGeneration: UInt64) async throws {
         try Task.checkCancellation()
+        try requireWipeGeneration(wipeGeneration)
         var outcome = await triggerBackup(category: .activity, isScheduled: true)
         // One already running may have read the tags before they moved, so a fresh one follows it.
         if outcome == .busy {
             _ = await triggerBackup(category: .activity, isScheduled: true, waitForExisting: true)
             try Task.checkCancellation()
+            try requireWipeGeneration(wipeGeneration)
             outcome = await triggerBackup(category: .activity, isScheduled: true, waitForExisting: true)
         }
         try Task.checkCancellation()
+        try requireWipeGeneration(wipeGeneration)
         switch outcome {
         case .completed:
             return
@@ -1864,7 +1871,7 @@ class BackupService {
 
     /// Merges a stored copy of `category` into local state without replacing anything here. Returns whether anything
     /// changed.
-    private func mergeStored(category: BackupCategory, data: Data) async throws -> Bool {
+    private func mergeStored(category: BackupCategory, data: Data, wipeGeneration: UInt64) async throws -> Bool {
         switch category {
         case .metadata:
             let migration = BackupFieldMigration.apply(data, fieldMigrations: [
@@ -1880,7 +1887,7 @@ class BackupService {
             // Noted once the tags are here, so a build that sees a row gone uploads activities that hold its tags. A row
             // folded into this device's row for its address counts as that row, which now holds its tags.
             let rows = Self.tagRowIds(payload.tagMetadata)
-            addStoredTagRows(Set(rows.map { merged.folded[$0] ?? $0 }))
+            try addStoredTagRows(Set(rows.map { merged.folded[$0] ?? $0 }), wipeGeneration: wipeGeneration)
             return merged.changed
         case .activity:
             let migration = BackupFieldMigration.apply(data, fieldMigrations: [
@@ -1925,8 +1932,9 @@ class BackupService {
 
     /// Adds rows the stored metadata copy now holds; a set still unknown stays unknown, but the log keeps them for a build
     /// running meanwhile.
-    private func addStoredTagRows(_ rows: Set<String>) {
-        stateQueue.sync {
+    private func addStoredTagRows(_ rows: Set<String>, wipeGeneration: UInt64) throws {
+        try stateQueue.sync {
+            guard !isWiping, self.wipeGeneration == wipeGeneration else { throw CancellationError() }
             if metadataBuildsRunning > 0 {
                 mergedTagRowLog.append(contentsOf: rows)
             }
