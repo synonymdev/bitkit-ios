@@ -1844,28 +1844,53 @@ class ActivityService {
     /// Tags for the normal Bitkit wallet only. Watch-only hardware wallets are re-derived from the
     /// device on pairing, so their activities are left out of the backup payload — and a tag whose
     /// activity is missing would fail core's foreign key on restore. Their tags travel in the
-    /// metadata backup instead, see `getHardwareTagsAsPreActivityMetadata`.
+    /// metadata backup instead, see `tagMetadataSnapshot`.
     func getAllActivitiesTags() async throws -> [ActivityTags] {
         try await ServiceQueue.background(.core) {
             try BitkitCore.getAllActivitiesTags().filter { $0.walletId == WalletScope.default }
         }
     }
 
-    /// Tags on watch-only hardware activities, shaped as `PreActivityMetadata` for the metadata
-    /// backup — see `HwActivityTagBackup` for why they cannot ride the activity backup.
-    func getHardwareTagsAsPreActivityMetadata() async throws -> [BitkitCore.PreActivityMetadata] {
-        try await ServiceQueue.background(.core) { () throws -> [BitkitCore.PreActivityMetadata] in
-            // The wrapper above is filtered to the default wallet; this needs its inverse, and
-            // calling the wrapper from here would re-enter the core queue.
-            let hardwareTags = try BitkitCore.getAllActivitiesTags().filter { $0.walletId != WalletScope.default }
-            guard !hardwareTags.isEmpty else { return [] }
-
-            let activities = try Set(hardwareTags.map(\.walletId)).sorted().flatMap { walletId in
-                try Self.storedOnchainActivities(walletId: walletId)
-            }
-
-            return HwActivityTagBackup.preActivityMetadata(activities: activities, tags: hardwareTags)
+    /// The main wallet's activities, their tags and the closed channels in one core-queue step, so a payment stored in
+    /// between can't leave the backup a tag for an activity it lacks, which would fail restoring every tag.
+    func activityBackupSnapshot() async throws -> (activities: [Activity], tags: [ActivityTags], closedChannels: [ClosedChannelDetails]) {
+        try await ServiceQueue.background(.core) {
+            let activities = try getActivities(
+                walletId: WalletScope.default,
+                filter: nil,
+                txType: nil,
+                tags: nil,
+                search: nil,
+                minDate: nil,
+                maxDate: nil,
+                limit: nil,
+                sortDirection: nil
+            )
+            let tags = try BitkitCore.getAllActivitiesTags().filter { $0.walletId == WalletScope.default }
+            return try (activities, tags, getAllClosedChannels(sortDirection: .asc))
         }
+    }
+
+    /// The hardware tags, shaped as `PreActivityMetadata` for the metadata backup (see `HwActivityTagBackup` for why they
+    /// cannot ride the activity backup), and the stored tag rows, read in one core-queue block so a hardware snapshot
+    /// that moves a row onto its activity lands before or after both reads, never between them.
+    func tagMetadataSnapshot() async throws -> (hardware: [BitkitCore.PreActivityMetadata], stored: [BitkitCore.PreActivityMetadata]) {
+        try await ServiceQueue.background(.core) {
+            try (Self.hardwareTagsAsPreActivityMetadata(), BitkitCore.getAllPreActivityMetadata())
+        }
+    }
+
+    private static func hardwareTagsAsPreActivityMetadata() throws -> [BitkitCore.PreActivityMetadata] {
+        // The wrapper above is filtered to the default wallet; this needs its inverse, and
+        // calling the wrapper from here would re-enter the core queue.
+        let hardwareTags = try BitkitCore.getAllActivitiesTags().filter { $0.walletId != WalletScope.default }
+        guard !hardwareTags.isEmpty else { return [] }
+
+        let activities = try Set(hardwareTags.map(\.walletId)).sorted().flatMap { walletId in
+            try storedOnchainActivities(walletId: walletId)
+        }
+
+        return HwActivityTagBackup.preActivityMetadata(activities: activities, tags: hardwareTags)
     }
 
     /// The slice of the metadata backup's tag data that belongs to `walletId`, built the same way the
@@ -1977,6 +2002,71 @@ class ActivityService {
         }
     }
 
+    /// Puts each main-wallet row's tags onto the activity that already holds its payment, matched by payment id, payment hash
+    /// or transaction id, and a receive row by its address when exactly one on-chain receipt there came after the row was
+    /// made. A full restore stores activities before these rows, and Core takes a receive's row only when its activity is
+    /// first stored, so a tag held only in the metadata copy would otherwise never reach it. A matched receive's row goes,
+    /// as Core drops it; a send's row stays for the send check until the next sync takes it.
+    func copyPreActivityTagsToActivities(_ rows: [BitkitCore.PreActivityMetadata]) async throws {
+        try await ServiceQueue.background(.core) {
+            var applied = false
+            var removed = false
+            defer {
+                if applied {
+                    self.activitiesChangedSubject.send()
+                }
+                if removed {
+                    self.metadataChangedSubject.send()
+                }
+            }
+            var receipts: [OnchainActivity]?
+            for row in rows where row.walletId == WalletScope.default {
+                var activityId = try [row.paymentId, row.paymentHash].compactMap { $0 }
+                    .first { try getActivityById(walletId: row.walletId, activityId: $0) != nil }
+                if activityId == nil, let txId = row.txId {
+                    activityId = try BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId)?.id
+                }
+                if activityId == nil, row.isReceive {
+                    if receipts == nil {
+                        receipts = try Self.onchainReceipts()
+                    }
+                    activityId = Self.onlyReceiptAfter(row, in: receipts ?? [])
+                }
+                guard let activityId else { continue }
+                let own = try getTags(walletId: row.walletId, activityId: activityId)
+                let added = row.tags.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !own.contains($0) }
+                if !added.isEmpty {
+                    try addTags(walletId: row.walletId, activityId: activityId, tags: added)
+                    applied = true
+                }
+                if row.isReceive {
+                    try BitkitCore.deletePreActivityMetadata(walletId: row.walletId, paymentId: row.paymentId)
+                    removed = true
+                }
+            }
+        }
+    }
+
+    /// The main wallet's on-chain receipts that still exist. Call on the core queue.
+    private static func onchainReceipts() throws -> [OnchainActivity] {
+        try getActivities(
+            walletId: WalletScope.default, filter: .onchain, txType: .received, tags: nil, search: nil,
+            minDate: nil, maxDate: nil, limit: nil, sortDirection: nil
+        ).compactMap { activity in
+            guard case let .onchain(onchain) = activity, onchain.doesExist else { return nil }
+            return onchain
+        }
+    }
+
+    /// The id of the one main-wallet receipt at a receive row's address that came after the row was made. A reused address
+    /// may also hold receipts from before the row, which belong to earlier requests, and with two after it the row's
+    /// payment is unknown.
+    private static func onlyReceiptAfter(_ row: BitkitCore.PreActivityMetadata, in receipts: [OnchainActivity]) -> String? {
+        guard row.walletId == WalletScope.default, let address = row.address, !address.isEmpty else { return nil }
+        let matches = receipts.filter { $0.address == address && $0.timestamp >= row.createdAt }
+        return matches.count == 1 ? matches[0].id : nil
+    }
+
     func getAllPreActivityMetadata() async throws -> [BitkitCore.PreActivityMetadata] {
         try await ServiceQueue.background(.core) {
             try BitkitCore.getAllPreActivityMetadata()
@@ -1994,7 +2084,7 @@ class ActivityService {
         ) throws -> [BitkitCore.PreActivityMetadata]
     ) async throws -> Bool {
         try await ServiceQueue.background(.core) {
-            var receivedIds: [String: String]?
+            var receipts: [OnchainActivity]?
             var applied = false
             // Tags already put onto activities are announced even when a later write fails.
             defer {
@@ -2012,25 +2102,17 @@ class ActivityService {
                 if let txId = row.txId, let onchain = try BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId) {
                     return onchain.id
                 }
-                guard row.isReceive, let address = row.address, !address.isEmpty else { return nil }
-                if receivedIds == nil {
-                    let received = try getActivities(
-                        walletId: WalletScope.default, filter: .onchain, txType: .received, tags: nil, search: nil,
-                        minDate: nil, maxDate: nil, limit: nil, sortDirection: nil
-                    )
-                    // Newest first, and the first kept, so a reused address maps to its latest payment that still exists.
-                    receivedIds = Dictionary(received.compactMap { activity -> (String, String)? in
-                        guard case let .onchain(onchain) = activity, onchain.doesExist else { return nil }
-                        return ("\(onchain.walletId):\(onchain.address)", onchain.id)
-                    }, uniquingKeysWith: { first, _ in first })
+                guard row.isReceive else { return nil }
+                if receipts == nil {
+                    receipts = try Self.onchainReceipts()
                 }
-                return receivedIds?["\(row.walletId):\(address)"]
+                return Self.onlyReceiptAfter(row, in: receipts ?? [])
             }
             // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
             let applyToActivity = { (row: BitkitCore.PreActivityMetadata) throws -> Bool in
                 guard row.walletId == WalletScope.default, let id = try activityId(row) else { return false }
                 let own = try getTags(walletId: row.walletId, activityId: id)
-                let added = row.tags.filter { !own.contains($0) }
+                let added = row.tags.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !own.contains($0) }
                 guard !added.isEmpty else { return true }
                 // A failed write throws and fails the whole merge, so the stored copy is merged again later.
                 try addTags(walletId: row.walletId, activityId: id, tags: added)

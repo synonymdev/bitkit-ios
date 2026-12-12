@@ -286,7 +286,7 @@ class VssBackupClient {
                     do {
                         try await merge(value)
                         markSeen(key: key, value: value)
-                    } catch is DecodingError {
+                    } catch where error is DecodingError || error is UnreadableStoredCopy {
                         Logger.warn("Replacing stored '\(key)' that this build cannot decode", context: "VssBackupClient")
                     }
                 }
@@ -524,5 +524,13 @@ class VssBackupClient {
             group.cancelAll()
             return result
         }
+    }
+}
+
+/// A stored copy this build can't decode, which reads the same on every retry.
+struct UnreadableStoredCopy: Error, CustomStringConvertible {
+    let underlying: Error
+    var description: String {
+        "\(underlying)"
     }
 }
