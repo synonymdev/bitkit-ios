@@ -271,6 +271,9 @@ final class JadeManager {
             guard let entry = knownDevice(deviceId) else {
                 throw AppError(message: "Reconnect Hardware Device", debugMessage: "Unknown Jade '\(deviceId)'")
             }
+            guard !entry.isQr else {
+                throw AppError(message: "Reconnect Hardware Device", debugMessage: "A Jade added by QR code has no link to connect over")
+            }
             let candidate = await knownDeviceCandidate(for: entry)
             try requireCurrent(epoch)
             let session = try await connectDevice(candidate, unlock: unlock, expected: entry, epoch: epoch)
@@ -438,11 +441,19 @@ final class JadeManager {
         let previous = HwKnownDeviceMatching.previous(in: devices, deviceId: id, fetchedXpubs: fetchedXpubs)
         let xpubs = (previous?.xpubs ?? [:]).merging(fetchedXpubs) { _, fetched in fetched }
         let walletKey = HwKnownDevice.walletKey(for: xpubs, fallback: id)
-        let named = HwKnownDeviceMatching.named(in: devices, previous: previous, walletKey: walletKey)
         let walletId = resolvedWalletId(previous: previous, walletKey: walletKey, xpubs: xpubs, in: devices)
+        // A name given to the same wallet added by QR code carries over.
+        let named = HwKnownDeviceMatching.named(in: devices, previous: previous, walletKey: walletKey)
+            ?? devices.first { walletId != nil && $0.resolvedWalletId == walletId && $0.customLabel != nil }
         // A name restored from a backup, or kept when this wallet was removed, is adopted here; the
         // store masks a pending name out once a paired entry carries it, so adopting it consumes it.
-        let pendingName = walletId.flatMap { store.loadPendingNames()[$0] }.flatMap { $0.isEmpty ? nil : $0 }
+        // Checked on every wired connect, so a move that failed or an export without taproot is caught up later.
+        // Only names are read here, so a reconnect never waits on Core for tag rows; a first add reads them in
+        // `resolvedWalletId`, to find a derived id's kept tags.
+        let pendingNames = store.loadPendingNames()
+        let legacyNameIds = HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: walletId, keptWalletIds: Set(pendingNames.keys))
+        let pendingNameOf = { (id: String?) in id.flatMap { pendingNames[$0] }.flatMap { $0.isEmpty ? nil : $0 } }
+        let pendingName = pendingNameOf(walletId) ?? legacyNameIds.lazy.compactMap(pendingNameOf).first
 
         let known = HwKnownDevice(
             id: id,
@@ -462,16 +473,34 @@ final class JadeManager {
         let updated = HwKnownDeviceMatching.merged(devices, with: known, refreshed: previous)
         store.saveAll(updated, pendingName: nil)
         setKnownDevices(updated)
+        if let walletId {
+            // Dropped only once the entry carrying the adopted name is stored.
+            for legacyWalletId in legacyNameIds {
+                store.setPendingName(walletId: legacyWalletId, name: nil)
+            }
+            // Off the connect path, so the connect never waits on Core for the move or outlives a disconnect while it runs.
+            let store = store
+            Task {
+                let tagged = await store.taggedWalletIds()
+                for legacyWalletId in HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: walletId, keptWalletIds: tagged) {
+                    await store.moveKeptTags(fromWalletId: legacyWalletId, toWalletId: walletId)
+                }
+            }
+        }
         return known
     }
 
-    /// The wallet id this identity already carries, else one derived from its keys. Never the device
+    /// The wallet id this identity already carries, else that of an entry sharing one of its keys (the
+    /// same Jade added by QR code and over Bluetooth), else one derived from its native segwit key. Never the device
     /// id: an id derived later would then disagree with the one stored.
     private func resolvedWalletId(previous: HwKnownDevice?, walletKey: String, xpubs: [String: String], in devices: [HwKnownDevice]) -> String? {
         if let carried = previous?.walletId ?? devices.first(where: { $0.walletKey == walletKey })?.walletId, !carried.isEmpty {
             return carried
         }
-        return try? HwWalletId.derive(xpubs: xpubs, vendor: .blockstream)
+        if let shared = HwKnownDeviceMatching.walletIdSharingAccount(in: devices, xpubs: xpubs, vendor: .blockstream) {
+            return shared
+        }
+        return HwKnownDeviceMatching.derivedWalletId(xpubs: xpubs, vendor: .blockstream, keptWalletIds: store.keptWalletIds())
     }
 
     private func refreshKnownDevice(_ entry: HwKnownDevice, path: String) -> HwKnownDevice {
@@ -530,6 +559,59 @@ final class JadeManager {
             return await service.listDevices()
         }
         return try await service.scan(timeoutMs: JadeService.scanTimeoutMs)
+    }
+
+    // MARK: - QR mode
+
+    /// Adds the account a Jade showed as its xpub QR code. The wallet never connects: it is watched from
+    /// the key, and signs by QR codes. Sharing a key with a Jade paired over Bluetooth makes it that
+    /// wallet, so the same Jade is never listed twice.
+    @discardableResult
+    func addQrDevice(export: JadeAccountExport) throws -> HwKnownDevice {
+        var xpubs: [String: String] = [:]
+        for account in export.accounts {
+            xpubs[AddressScriptType(jadeVariant: account.variant).stringValue] = account.xpub
+        }
+        guard xpubs[hwFundingDefaultAddressType.stringValue] != nil else {
+            throw AppError(message: t("hardware__qr_scan_error"), debugMessage: "The Jade QR export holds no native segwit account")
+        }
+        // Sending composes for the first account only, so the Jade could not sign for another one.
+        guard export.accountIndex == 0 else {
+            throw AppError(message: t("hardware__qr_scan_error"), debugMessage: "The Jade QR export is for account \(export.accountIndex)")
+        }
+        let expectedPrefix = network() == .bitcoin ? "xpub" : "tpub"
+        guard xpubs.values.allSatisfy({ $0.hasPrefix(expectedPrefix) }) else {
+            throw AppError(message: t("hardware__jade_network_mismatch"), debugMessage: "The Jade QR export is for another network")
+        }
+        let devices = allKnownDevices()
+        let id = "\(HwWalletVendor.blockstream.deviceType):qr:\(export.masterFingerprint)"
+        let walletKey = HwKnownDevice.walletKey(for: xpubs, fallback: id)
+        let previous = devices.first { $0.id == id && $0.walletKey == walletKey }
+        let walletId = resolvedWalletId(previous: previous, walletKey: walletKey, xpubs: xpubs, in: devices)
+        let named = HwKnownDeviceMatching.named(in: devices, previous: previous, walletKey: walletKey)
+            ?? devices.first { walletId != nil && $0.resolvedWalletId == walletId && $0.customLabel != nil }
+        let pendingName = walletId.flatMap { store.loadPendingNames()[$0] }.flatMap { $0.isEmpty ? nil : $0 }
+
+        let known = HwKnownDevice(
+            id: id,
+            name: JadeDeviceIdentity.defaultName,
+            path: id,
+            transportType: HwKnownDevice.qrTransport,
+            label: nil,
+            model: nil,
+            lastConnectedAt: now(),
+            xpubs: xpubs,
+            customLabel: named?.customLabel ?? pendingName,
+            walletId: walletId,
+            passphraseProtected: false,
+            vendor: .blockstream,
+            masterFingerprint: export.masterFingerprint
+        )
+        let updated = HwKnownDeviceMatching.merged(devices, with: known, refreshed: previous)
+        store.saveAll(updated, pendingName: nil)
+        setKnownDevices(updated)
+        Logger.info("Added Jade wallet '\(walletId ?? id)' by QR code", context: Self.logContext)
+        return known
     }
 
     // MARK: - Teardown
@@ -855,6 +937,11 @@ extension JadeManager: JadeSessioning {
         }
         let remaining = devices.filter { $0.resolvedWalletId != walletId }
         store.saveAll(remaining, pendingName: pendingName)
+        if let pendingName, pendingName.walletId != walletId {
+            // Kept under the id a QR export reaches: a name still pending under the older id would come
+            // back on a Bluetooth re-add, or stay in backups, after the user chose what to keep.
+            store.setPendingName(walletId: walletId, name: nil)
+        }
         setKnownDevices(remaining)
         Logger.info("Forgot Jade wallet '\(walletId)'", context: Self.logContext)
 

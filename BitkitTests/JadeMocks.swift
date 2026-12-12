@@ -175,7 +175,7 @@ enum JadeFixtures {
     static let blePath = "ble:6B7A9B16-C81C-4A4B-9B11-000000000001"
     static let stalePath = "ble:6B7A9B16-C81C-4A4B-9B11-000000000002"
     static let readvertisedPath = "ble:56C4BFB3-9E75-4A4B-9B11-000000000003"
-    static let xpub = "zpubNS"
+    static let xpub = "tpubNS"
 
     static func version(_ state: JadeState, efuseMac: String? = efuseMac) -> JadeVersionInfo {
         JadeVersionInfo(

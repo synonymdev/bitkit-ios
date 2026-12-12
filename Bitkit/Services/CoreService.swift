@@ -1942,6 +1942,55 @@ class ActivityService {
         }
     }
 
+    /// Moves every pre-activity metadata row of `fromWalletId` onto `toWalletId` in one core-queue step. A payment the
+    /// target wallet already holds gets the tags on its activity, as Core does when a payment arrives; a row the target
+    /// holds for the same payment gets them added. Hardware wallet rows are kept per payment, never per address.
+    func movePreActivityMetadata(fromWalletId: String, toWalletId: String) async throws {
+        try await ServiceQueue.background(.core) {
+            let all = try BitkitCore.getAllPreActivityMetadata()
+            let moving = all.filter { $0.walletId == fromWalletId }
+            guard fromWalletId != toWalletId, !moving.isEmpty else { return }
+            let target = all.filter { $0.walletId == toWalletId }
+            let byPaymentId = Dictionary(target.map { ($0.paymentId, $0) }) { first, _ in first }
+            var rows: [String: BitkitCore.PreActivityMetadata] = [:]
+            var tagged = false
+            // Tags already put onto activities are announced even when a later write fails.
+            defer {
+                if tagged {
+                    self.activitiesChangedSubject.send()
+                }
+            }
+            for var row in moving {
+                row.tags = row.tags.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                var activityId = try [row.paymentId, row.paymentHash].compactMap { $0 }
+                    .first { try getActivityById(walletId: toWalletId, activityId: $0) != nil }
+                if activityId == nil, let txId = row.txId {
+                    activityId = try BitkitCore.getActivityByTxId(walletId: toWalletId, txId: txId)?.id
+                }
+                if let activityId {
+                    let own = try getTags(walletId: toWalletId, activityId: activityId)
+                    let added = row.tags.filter { !own.contains($0) }
+                    if !added.isEmpty {
+                        try addTags(walletId: toWalletId, activityId: activityId, tags: added)
+                        tagged = true
+                    }
+                    continue
+                }
+                var base = rows[row.paymentId] ?? byPaymentId[row.paymentId] ?? row
+                base.walletId = toWalletId
+                base.tags += row.tags.filter { !base.tags.contains($0) }
+                rows[base.paymentId] = base
+            }
+            if !rows.isEmpty {
+                try BitkitCore.upsertPreActivityMetadata(preActivityMetadata: Array(rows.values))
+            }
+            for row in moving {
+                try BitkitCore.deletePreActivityMetadata(walletId: fromWalletId, paymentId: row.paymentId)
+            }
+            self.metadataChangedSubject.send()
+        }
+    }
+
     /// Puts each main-wallet row's tags onto the activity that already holds its payment, matched by payment id, payment hash
     /// or transaction id, and a receive row by its address when exactly one on-chain receipt there came after the row was
     /// made. A full restore stores activities before these rows, and Core takes a receive's row only when its activity is

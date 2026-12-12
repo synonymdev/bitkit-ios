@@ -719,6 +719,71 @@ final class HwConnectViewModelTests: XCTestCase {
         XCTAssertTrue(jadeLog.contains("transport.disconnect:\(JadeFixtures.blePath)"))
     }
 
+    // MARK: - QR mode
+
+    func testScannedJadeUnlockRequestShowsThePinServerReplyUntilTheJadeTakesIt() async {
+        service.qrPinReplyResult = .success(["ur:jade-pin/1-2/a", "ur:jade-pin/2-2/b"])
+        sut.onUseQrCode()
+
+        sut.onQrScanned(.cbor(urType: "jade-pin", cbor: Data([1])))
+        await waitUntil { self.sut.qrPinReply != nil }
+        XCTAssertEqual(sut.qrPinReply, ["ur:jade-pin/1-2/a", "ur:jade-pin/2-2/b"])
+        XCTAssertFalse(sut.isConnecting)
+
+        sut.onQrScanned(.cbor(urType: "crypto-account", cbor: Data([2])))
+        XCTAssertEqual(service.addJadeQrDeviceCount, 0)
+
+        sut.onQrPinReplyDone()
+        XCTAssertNil(sut.qrPinReply)
+    }
+
+    func testScannedJadeAccountExportAddsTheJade() async {
+        service.addJadeQrDeviceResult = .success(
+            HwConnectResult(deviceId: "jade:abc", walletId: "jade:abc", name: "Jade", vendor: .blockstream)
+        )
+        sut.onUseQrCode()
+
+        sut.onQrScanned(.cbor(urType: "crypto-account", cbor: Data([2])))
+
+        await waitUntil { self.sut.phase == .paired }
+        XCTAssertEqual(sut.phase, .paired)
+        XCTAssertEqual(sut.vendor, .blockstream)
+        XCTAssertEqual(sut.pairedWalletId, "jade:abc")
+    }
+
+    func testRefusedJadeExportShowsItsMessage() async {
+        service.addJadeQrDeviceResult = .failure(
+            Bitkit.AppError(message: "Your Jade is set up for a different Bitcoin network.", debugMessage: nil)
+        )
+        sut.onUseQrCode()
+
+        sut.onQrScanned(.cbor(urType: "crypto-account", cbor: Data([2])))
+
+        await waitUntil { self.sut.errorMessage != nil }
+        XCTAssertEqual(sut.errorMessage, "Your Jade is set up for a different Bitcoin network.")
+        XCTAssertEqual(sut.phase, .qrScan)
+        XCTAssertFalse(sut.isConnecting)
+    }
+
+    func testQrCodeScannedAfterCancelAddsNothing() {
+        sut.onUseQrCode()
+        sut.reset()
+
+        sut.onQrScanned(.cbor(urType: "crypto-account", cbor: Data([2])))
+
+        XCTAssertFalse(sut.isConnecting)
+        XCTAssertEqual(service.addJadeQrDeviceCount, 0)
+    }
+
+    func testQrCodeThatIsNotAJadesShowsTheScanError() {
+        sut.onUseQrCode()
+
+        sut.onQrScanned(.cryptoPsbt(psbt: "cHNidP8="))
+
+        XCTAssertEqual(sut.errorMessage, t("hardware__qr_scan_error"))
+        XCTAssertEqual(service.addJadeQrDeviceCount, 0)
+    }
+
     // MARK: - Helpers
 
     private func makeJadeManager(knownDevices: [HwKnownDevice] = []) -> JadeManager {
@@ -893,6 +958,8 @@ private final class FakeHwConnectService: HwConnectServicing {
     var connectGate: AsyncGate?
     var passphraseResult: Result<String, Error> = .failure(TestError.stub)
     var storedNames: [String: String] = [:]
+    var qrPinReplyResult: Result<[String], Error> = .failure(TestError.stub)
+    var addJadeQrDeviceResult: Result<HwConnectResult, Error> = .failure(TestError.stub)
 
     private(set) var scanCount = 0
     private(set) var connectedDevices: [HwNearbyDevice] = []
@@ -900,6 +967,7 @@ private final class FakeHwConnectService: HwConnectServicing {
     private(set) var setLabelCalls: [(walletId: String, label: String)] = []
     private(set) var cancelPairingCount = 0
     private(set) var cancelledConnections: [HwNearbyDevice] = []
+    private(set) var addJadeQrDeviceCount = 0
 
     func scanForDevices() async throws -> [HwNearbyDevice] {
         scanCount += 1
@@ -913,6 +981,15 @@ private final class FakeHwConnectService: HwConnectServicing {
         connectedDevices.append(device)
         await connectGate?.wait()
         return try connectResult.get()
+    }
+
+    func qrPinReply(request _: Data) async throws -> [String] {
+        try qrPinReplyResult.get()
+    }
+
+    func addJadeQrDevice(cbor _: Data) throws -> HwConnectResult {
+        addJadeQrDeviceCount += 1
+        return try addJadeQrDeviceResult.get()
     }
 
     func connectWithPassphrase(deviceId: String, passphrase: String) async throws -> String {
