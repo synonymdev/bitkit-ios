@@ -81,7 +81,6 @@ class WalletViewModel: ObservableObject {
     private(set) var watchSendContinuations: [String: CheckedContinuation<SettledLightningPayment, Error>] = [:]
     private var probeOutcomes: [PaymentId: ProbeOutcome] = [:]
 
-    @AppStorage("legacyNetworkGraphCleanupDone") private var legacyNetworkGraphCleanupDone = false
     @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
     @AppStorage(PublicPaykitService.publishingEnabledKey) private var sharesPublicPaykitEndpoints = false
 
@@ -351,9 +350,8 @@ class WalletViewModel: ObservableObject {
                     )
                 }
 
-                await runLegacyNetworkGraphCleanupIfNeeded()
-
                 await nodeLifecycle.discardStoppedNode()
+                await runRoutingDataCleanupIfNeeded(walletIndex: walletIndex)
                 try await nodeLifecycle.setup(
                     walletIndex: walletIndex,
                     electrumServerUrl: electrumServerUrl,
@@ -1307,20 +1305,136 @@ class WalletViewModel: ObservableObject {
         syncState()
     }
 
-    /// One-time cleanup: remove network graph data from VSS and local cache.
-    private func runLegacyNetworkGraphCleanupIfNeeded() async {
-        guard !legacyNetworkGraphCleanupDone else { return }
-        Logger.info("Running legacy network graph cleanup", context: "WalletViewModel")
-        do {
-            try await clearNetworkGraph()
-        } catch {
-            Logger.debug("Legacy network graph cleanup: \(error)", context: "WalletViewModel")
-        }
-        legacyNetworkGraphCleanupDone = true
+    /// The preference that records the routing data cleanup of the wallet at `walletIndex`. A wallet wipe clears it with
+    /// the seed, so the wallet restored next gets its own cleanup.
+    nonisolated static func routingDataCleanupDoneKey(walletIndex: Int) -> String {
+        "routingDataCleanupDone.wallet\(walletIndex)"
     }
 
-    /// Manual recovery action: stop the node and clear the cached network graph so a fresh full
-    /// snapshot is downloaded on the next startup. Non-destructive to funds. Propagates failures
+    /// The steps the routing data cleanup is made of.
+    struct RoutingDataDeletes {
+        /// False for a store on ldk-node's first key schema, which the VSS deletes cannot address.
+        var vssStoreUsesCurrentKeySchema: () async throws -> Bool = { true }
+        var vssNetworkGraph: () async throws -> Void
+        var localNetworkGraph: () async throws -> Void
+        var vssScorer: () async throws -> Void
+
+        /// The local graph cache goes last, and only once the VSS deletes returned: without the local file the build
+        /// reads the graph from VSS, so a local delete beside a VSS one that failed, or that could not address the
+        /// store's keys, would make every build download the copy it did not read before. A caller that gave up
+        /// cancels this, and each step is preceded by a cancellation check.
+        func run() async throws {
+            guard try await vssStoreUsesCurrentKeySchema() else {
+                Logger.info("Routing data cleanup: the VSS store predates the current key schema, nothing deleted", context: "WalletViewModel")
+                return
+            }
+            try Task.checkCancellation()
+            // The two VSS deletes are independent requests, sent together. Either failing fails the cleanup.
+            async let graphDeleted: Void = vssNetworkGraph()
+            async let scorerDeleted: Void = vssScorer()
+            _ = try await (graphDeleted, scorerDeleted)
+            try Task.checkCancellation()
+            try await localNetworkGraph()
+        }
+    }
+
+    nonisolated static func routingDataCleanupAttemptsKey(walletIndex: Int) -> String {
+        "routingDataCleanupAttempts.wallet\(walletIndex)"
+    }
+
+    /// A cleanup that failed or timed out this many times is given up on: a VSS server that stays slow would otherwise
+    /// hold back every start by the timeout.
+    static let routingDataCleanupMaxAttempts = 3
+
+    /// Replaces the routing data deletes in tests, which have no VSS store.
+    var routingDataDeletesForTesting: RoutingDataDeletes?
+
+    /// How long the cleanup may hold back the one start it runs before.
+    var routingDataCleanupTimeout: Duration = .seconds(5)
+
+    /// Set by the app scene from its network monitor.
+    var isNetworkConnected: @MainActor () -> Bool = { true }
+
+    /// True from a cleanup's start until its work returns, which is after the start stopped waiting when a VSS call is
+    /// stuck: such a call blocks a thread of the concurrency pool, so no other is sent after it meanwhile. Shared by
+    /// every instance, as the app scene builds a new view model on each session change.
+    private(set) static var isRoutingDataCleanupWorkOut = false
+
+    /// True once an attempt of this launch failed or timed out. Later starts of the launch then skip the cleanup, so
+    /// that retries during one outage neither wait for the timeout again nor use up the attempts.
+    private(set) static var didRoutingDataCleanupFailThisLaunch = false
+
+    /// For a wipe: the wallet restored next in the same launch still gets its cleanup.
+    static func forgetRoutingDataCleanupFailureOfThisLaunch() {
+        didRoutingDataCleanupFailThisLaunch = false
+    }
+
+    /// Deletes the stored network graph (VSS and local cache) and the scorer in VSS, once per wallet, before the build:
+    /// a built node keeps both in memory and would store the scorer again. It never fails the start. A cleanup that
+    /// did not complete stays due for the next launch, up to `routingDataCleanupMaxAttempts` attempts.
+    private func runRoutingDataCleanupIfNeeded(walletIndex: Int) async {
+        let doneKey = Self.routingDataCleanupDoneKey(walletIndex: walletIndex)
+        guard !UserDefaults.standard.bool(forKey: doneKey) else { return }
+        // The VSS client the deletes go through is the one of wallet 0.
+        guard walletIndex == 0 else { return }
+        if let reason = routingDataCleanupSkipReason() {
+            Logger.debug("Routing data cleanup skipped: \(reason)", context: "WalletViewModel")
+            return
+        }
+
+        let deletes = routingDataDeletesForTesting ?? RoutingDataDeletes(
+            vssStoreUsesCurrentKeySchema: { try await VssBackupClient.shared.ldkStoreUsesCurrentKeySchema() },
+            vssNetworkGraph: { try await VssBackupClient.shared.deleteLdkNetworkGraph() },
+            localNetworkGraph: { [lightningService] in try await lightningService.deleteNetworkGraph(walletIndex: walletIndex) },
+            vssScorer: { try await VssBackupClient.shared.deleteLdkScorer() }
+        )
+        let startedAt = Date()
+        Self.isRoutingDataCleanupWorkOut = true
+        do {
+            try await Self.run(deletes.run, timeout: routingDataCleanupTimeout, name: "Routing data cleanup") {
+                Self.isRoutingDataCleanupWorkOut = false
+            }
+        } catch {
+            Self.didRoutingDataCleanupFailThisLaunch = true
+            let attemptsKey = Self.routingDataCleanupAttemptsKey(walletIndex: walletIndex)
+            let attempts = UserDefaults.standard.integer(forKey: attemptsKey) + 1
+            guard attempts < Self.routingDataCleanupMaxAttempts else {
+                UserDefaults.standard.set(true, forKey: doneKey)
+                UserDefaults.standard.removeObject(forKey: attemptsKey)
+                Logger.warn("Routing data cleanup given up after \(attempts) attempts, the stored data stays: \(error)", context: "WalletViewModel")
+                return
+            }
+            UserDefaults.standard.set(attempts, forKey: attemptsKey)
+            Logger.warn("Routing data cleanup failed (attempt \(attempts)), the next launch retries it: \(error)", context: "WalletViewModel")
+            return
+        }
+        UserDefaults.standard.set(true, forKey: doneKey)
+        UserDefaults.standard.removeObject(forKey: Self.routingDataCleanupAttemptsKey(walletIndex: walletIndex))
+        let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
+        Logger.info("Routing data cleanup done in \(elapsedMs) ms", context: "WalletViewModel")
+    }
+
+    private func routingDataCleanupSkipReason() -> String? {
+        if nodeLifecycle.hasNode {
+            return "a node is still built"
+        }
+        if Self.isRoutingDataCleanupWorkOut {
+            return "an earlier cleanup has not returned"
+        }
+        if Self.didRoutingDataCleanupFailThisLaunch {
+            return "it already failed since the app was launched"
+        }
+        if routingDataDeletesForTesting == nil, Env.lnurlAuthServerUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "no VSS auth server is configured"
+        }
+        if !isNetworkConnected() {
+            return "offline"
+        }
+        return nil
+    }
+
+    /// Manual recovery action: stop the node and clear the stored network graph. A node with a channel downloads a
+    /// fresh full snapshot after the next startup; one without leaves the graph empty. Non-destructive to funds. Propagates failures
     /// since a reset that leaves the graph in VSS is ineffective. Caller should restart afterwards.
     func resetNetworkGraph() async throws {
         Logger.warn("Resetting network graph (manual)", context: "WalletViewModel")
@@ -1369,13 +1483,19 @@ class WalletViewModel: ObservableObject {
         let delete = scorerCacheDeleteForTesting ?? { try await VssBackupClient.shared.deleteLdkScorerCache() }
         try await withNodeLifecycleLock {
             try requireNodeReleasedForScorerReset()
-            try await Self.run(delete, timeout: scorerCacheDeleteTimeout)
+            try await Self.run(delete, timeout: scorerCacheDeleteTimeout, name: "Scorer cache delete")
         }
     }
 
     /// Returns when `operation` ends or `timeout` passes, whichever is first. An operation that timed out is cancelled
-    /// and not waited for, as a VSS call can outlive its cancellation.
-    private static func run(_ operation: @escaping () async throws -> Void, timeout: Duration) async throws {
+    /// and not waited for, as a VSS call can outlive its cancellation. `whenOperationReturns` runs once it does, however
+    /// late.
+    private static func run(
+        _ operation: @escaping () async throws -> Void,
+        timeout: Duration,
+        name: String,
+        whenOperationReturns: (@MainActor () -> Void)? = nil
+    ) async throws {
         final class Race {
             var continuation: CheckedContinuation<Void, Error>?
             var timer: Task<Void, Never>?
@@ -1393,8 +1513,10 @@ class WalletViewModel: ObservableObject {
             let work = Task { @MainActor in
                 do {
                     try await operation()
+                    whenOperationReturns?()
                     race.settle(.success(()))
                 } catch {
+                    whenOperationReturns?()
                     race.settle(.failure(error))
                 }
             }
@@ -1405,7 +1527,7 @@ class WalletViewModel: ObservableObject {
                     return
                 }
                 work.cancel()
-                race.settle(.failure(AppError(message: "Operation timed out", debugMessage: "Scorer cache delete timed out after \(timeout)")))
+                race.settle(.failure(AppError(message: "Operation timed out", debugMessage: "\(name) timed out after \(timeout)")))
             }
         }
     }
@@ -1472,12 +1594,13 @@ class WalletViewModel: ObservableObject {
         )
     }
 
-    /// Clears the cached Lightning network graph: the local cache file and the VSS backup copy.
-    /// Shared by the legacy one-time startup cleanup, the manual recovery reset, and the LDK debug screen.
+    /// Clears the stored Lightning network graph: the copy ldk-node kept in VSS before it had the local cache, which it
+    /// still reads at build when the local file is missing, and then the local cache file. The VSS copy is ldk-node's
+    /// own object, so it is deleted through the LDK client; the app client derives other keys and cannot address it.
+    /// Used by the manual recovery reset and the LDK debug screen.
     func clearNetworkGraph() async throws {
+        try await VssBackupClient.shared.deleteLdkNetworkGraph()
         try await lightningService.deleteNetworkGraph()
-        _ = try await VssBackupClient.shared.deleteKey("network_graph")
-        Logger.info("Cleared network graph from VSS", context: "WalletViewModel")
     }
 
     /// Refreshes cache and syncs all UI state including balance
