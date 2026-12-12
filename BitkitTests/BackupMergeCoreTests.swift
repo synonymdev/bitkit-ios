@@ -414,9 +414,29 @@ final class BackupMergeCoreTests: XCTestCase {
 
         let outcome = await service.triggerBackup(category: .metadata)
 
-        XCTAssertTrue(outcome == .busy)
+        // A run a wipe stops ends as failed, without reporting a backup failure.
+        XCTAssertEqual(outcome, .failed)
         let written = await writes.keys
         XCTAssertEqual(written, [BackupCategory.activity.rawValue])
+        await service.stopObservingBackups()
+    }
+
+    func testAMetadataWriteKeepsNoTagRowsForAWipeThatEndsDuringItsActivityUpload() async throws {
+        let writes = WriteLog()
+        let store = FakeStore(mergesCopy: false)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "BackupMergeCoreTests-\(UUID().uuidString)"))
+        let service = try mergingService(stored: [], writes: writes, store: store, defaults: defaults)
+        store.afterActivityUpload = {
+            service.setWiping(true)
+            service.setWiping(false)
+        }
+
+        let outcome = await service.triggerBackup(category: .metadata)
+
+        XCTAssertEqual(outcome, .failed)
+        let written = await writes.keys
+        XCTAssertEqual(written, [BackupCategory.activity.rawValue])
+        XCTAssertNil(defaults.object(forKey: "backupStoredTagRows"), "The retiring wallet's tag rows must not be kept")
         await service.stopObservingBackups()
     }
 
@@ -497,11 +517,12 @@ final class BackupMergeCoreTests: XCTestCase {
         writes: WriteLog,
         store: FakeStore = FakeStore(),
         getStoredBackup: @escaping (String) async throws -> VssItem? = { _ in nil },
-        getStoredVersion: ((String) async throws -> Int64?)? = nil
+        getStoredVersion: ((String) async throws -> Int64?)? = nil,
+        defaults: UserDefaults? = nil
     ) throws -> BackupService {
         let copy = try metadataCopy(stored, createdAt: 1)
         return try BackupService(
-            defaults: XCTUnwrap(UserDefaults(suiteName: "BackupMergeCoreTests-\(UUID().uuidString)")),
+            defaults: defaults ?? XCTUnwrap(UserDefaults(suiteName: "BackupMergeCoreTests-\(UUID().uuidString)")),
             backupData: { [self] category in
                 guard category == .metadata else { return Data() }
                 let snapshot = try await metadataCopy(Bitkit.CoreService.shared.activity.getAllPreActivityMetadata(), createdAt: 2)

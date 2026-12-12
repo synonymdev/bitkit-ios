@@ -1,15 +1,37 @@
 import Foundation
+import enum Paykit.PaykitError
+
+/// The stored identity is still signing in, so the wallet backup waits for it.
+struct WalletBackupIdentityPending: Error {}
 
 // MARK: - Backup
 
 extension PrivatePaykitService {
-    func backupSnapshot() async throws -> (state: String?, sdkVersion: UInt64) {
-        let initialSdkVersion = await PaykitSdkService.shared.backupStateVersion
-        guard try await PaykitSdkService.shared.currentPublicKey() != nil else {
-            return (nil, initialSdkVersion)
+    func backupSnapshot(
+        sdkService: PaykitSdkService = .shared,
+        hasStoredIdentity: @Sendable () throws -> Bool = { try PubkyProfileManager.hasStoredIdentityForBackup() },
+        isRestorationSettled: @Sendable () -> Bool = { PubkyProfileManager.isSessionRestorationSettled },
+        storedState: () async throws -> String?
+    ) async throws -> (state: String?, sdkVersion: UInt64) {
+        let initialSdkVersion = await sdkService.backupStateVersion
+        let publicKey: String?
+        do {
+            publicKey = try await sdkService.currentPublicKey()
+        } catch {
+            // A saved session that cannot be restored, or state saved by a newer Paykit, throws here instead of returning nil.
+            guard Self.isUnusableIdentity(error), try hasStoredIdentity() else { throw error }
+            guard isRestorationSettled() else { throw WalletBackupIdentityPending() }
+            return try await (storedState(), initialSdkVersion)
+        }
+        guard publicKey != nil else {
+            guard try hasStoredIdentity() else { return (nil, initialSdkVersion) }
+            // A nil state would clear Paykit on restore. While the identity can still sign in, wait for it; once it cannot,
+            // keep the stored Paykit state, which no Paykit operation can have changed since, and back up everything else.
+            guard isRestorationSettled() else { throw WalletBackupIdentityPending() }
+            return try await (storedState(), initialSdkVersion)
         }
         // Wallet backups may be required before broadcast; they cannot wait for payment to finish.
-        let exported = try await PaykitSdkService.shared.exportBackupSnapshot(priority: .interactive)
+        let exported = try await sdkService.exportBackupSnapshot(priority: .interactive)
         let backup = Backup(
             sdkState: exported.state,
             consumedPrivatePaymentListVersions: state.contacts.compactMapValues { contactState in
@@ -24,6 +46,13 @@ extension PrivatePaykitService {
             throw CocoaError(.fileWriteInapplicableStringEncoding)
         }
         return (encoded, exported.version)
+    }
+
+    private static func isUnusableIdentity(_ error: Error) -> Bool {
+        if case PaykitError.Identity = error {
+            return true
+        }
+        return error.isPaykitStateFromNewerVersion()
     }
 
     func restoreBackup(_ backup: String?) async throws {
