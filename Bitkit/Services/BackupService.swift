@@ -92,6 +92,11 @@ struct WalletBackupRestoreGate {
     }
 }
 
+/// The tag rows of a metadata backup, read without the rest of it.
+private struct MetadataTagRows: Decodable {
+    let tagMetadata: [PreActivityMetadata]
+}
+
 class BackupService {
     static let shared = BackupService(putMerged: { key, seenVersion, merge, build in
         try await VssBackupClient.shared.putMerged(key: key, seenVersion: seenVersion, merge: merge, build: build)
@@ -104,6 +109,9 @@ class BackupService {
     static let mergedCategories: Set<BackupCategory> = [.metadata, .activity]
     static let blocktankBackupKey = "BLOCKTANK"
     private static let mergedVersionKeyPrefix = "backupMergedVersion."
+    /// The tag rows the stored metadata copy holds, as `tagRowIds` gives them, kept next to its merged version. Absent
+    /// while unknown: before the first metadata write after an update, and after a wipe.
+    private static let storedTagRowsKey = "backupStoredTagRows"
     /// How many times observing tries to merge the other device's stored copies before waiting for the next start.
     private static let startupMergeAttempts = 4
     /// The first wait before a failed startup merge is retried, in nanoseconds; each later wait doubles it.
@@ -113,6 +121,8 @@ class BackupService {
         case deferred
         case walletBackupFailed
         case walletTemporarilyUnavailable
+        case activityBackupFailed
+        case activityTemporarilyUnavailable
     }
 
     enum BackupOutcome {
@@ -170,12 +180,19 @@ class BackupService {
     private let isSparkExitActive: () async -> Bool
     private let uploadBackup: (String, Data) async throws -> Void
     private let putMerged: PutMerged?
+    private let getStoredBackup: (String) async throws -> VssItem?
+    private let getStoredVersion: (String) async throws -> Int64?
     private let waitForBackupDelay: () async throws -> Void
     private let waitForTemporaryFailureDelay: (UInt64) async throws -> Void
     private let waitForScheduledBackupCompletion: (BackupCategory, BackupOutcome) async -> Void
     private let waitForForegroundRecoveryTimeout: () async throws -> Void
     private static let backupStatusesKey = "backupStatuses"
     private var backupVersions: [BackupCategory: UInt64] = [:]
+    /// Every tag row id a merged metadata copy added while a metadata build ran, in order; on `stateQueue`. A build keeps
+    /// the rows a merge added while it ran, which its snapshot may lack. Emptied once no metadata build runs.
+    private var mergedTagRowLog: [String] = []
+    /// Metadata builds running now; on `stateQueue`.
+    private var metadataBuildsRunning = 0
 
     private let statusUpdateQueue = DispatchQueue(label: "backup-service-status-update", qos: .userInitiated)
     private let stateQueue = DispatchQueue(label: "backup-service-state", qos: .userInitiated)
@@ -207,6 +224,8 @@ class BackupService {
             _ = try await VssBackupClient.shared.putObject(key: key, data: data)
         },
         putMerged: PutMerged? = nil,
+        getStoredBackup: @escaping (String) async throws -> VssItem? = { try await VssBackupClient.shared.getObject(key: $0) },
+        getStoredVersion: @escaping (String) async throws -> Int64? = { try await VssBackupClient.shared.storedVersion(key: $0) },
         waitForBackupDelay: @escaping () async throws -> Void = {
             try await Task.sleep(nanoseconds: 5_000_000_000)
         },
@@ -240,6 +259,8 @@ class BackupService {
         self.restoreExitBackup = restoreExitBackup
         self.isSparkExitActive = isSparkExitActive
         self.putMerged = putMerged
+        self.getStoredBackup = getStoredBackup
+        self.getStoredVersion = getStoredVersion
         self.fetchBackup = fetchBackup
         self.connectionRecovery = connectionRecovery
         self.backupData = backupData
@@ -599,13 +620,14 @@ class BackupService {
                 }
                 let build = { [self] () async throws -> Data in
                     let data = try await getBackupDataBytes(category: category)
-                    if category == .metadata {
-                        try requireMetadataBackupReady()
-                    }
                     try Task.checkCancellation()
                     try requireWipeGeneration(wipeGeneration)
+                    // A scheduled write stops for a wipe or restore before the metadata check would defer and retry it.
                     if isScheduled, shouldSkipBackup(category: category) {
                         throw CancellationError()
+                    }
+                    if category == .metadata {
+                        try requireMetadataBackupReady()
                     }
                     return data
                 }
@@ -617,7 +639,35 @@ class BackupService {
                             throw CancellationError()
                         }
                         _ = try await mergeStored(category: category, data: $0)
-                    }, build)
+                    }, { [self] in
+                        let mergedSince = stateQueue.sync {
+                            if category == .metadata {
+                                metadataBuildsRunning += 1
+                            }
+                            return mergedTagRowLog.count
+                        }
+                        defer {
+                            if category == .metadata {
+                                stateQueue.sync {
+                                    metadataBuildsRunning -= 1
+                                    if metadataBuildsRunning == 0 {
+                                        mergedTagRowLog.removeAll()
+                                    }
+                                }
+                            }
+                        }
+                        let data = try await build()
+                        if category == .metadata {
+                            try await keepDroppedTagRowsBackedUp(snapshot: data, mergedSince: mergedSince)
+                            // The activity upload can outlast a wipe, restore or pending wallet backup starting.
+                            try requireWipeGeneration(wipeGeneration)
+                            if isScheduled, shouldSkipBackup(category: category) {
+                                throw CancellationError()
+                            }
+                            try requireMetadataBackupReady()
+                        }
+                        return data
+                    })
                     try requireWipeGeneration(wipeGeneration)
                     setMergedVersion(version, category: category)
                 } else {
@@ -647,7 +697,10 @@ class BackupService {
             updateBackupStatus(category: category) { status in
                 BackupItemStatus(synced: status.synced, required: status.required, running: false)
             }
-            if case MetadataBackupError.deferred = error {
+            if case MetadataBackupError.activityTemporarilyUnavailable = error {
+                outcome = .temporarilyUnavailable
+                Logger.warn("Metadata backup deferred until the activity backup holds the merged tags", context: "BackupService")
+            } else if case MetadataBackupError.deferred = error {
                 outcome = .busy
                 Logger.debug("Metadata backup deferred until wallet restoration and backup complete", context: "BackupService")
             } else if error is SparkExitBackupError {
@@ -1020,7 +1073,14 @@ class BackupService {
                 let payload = try JSONDecoder().decode(MetadataBackupV1.self, from: migration.data)
 
                 try await restoreAppCacheData(payload.cache)
-                try await CoreService.shared.activity.upsertPreActivityMetadata(payload.tagMetadata)
+                try await CoreService.shared.activity.upsertPreActivityMetadata(BackupMerge.withoutBlankTags(payload.tagMetadata))
+                // Core and the next payment sync also apply these rows, so a failed copy leaves the rest of the restore to run.
+                do {
+                    try await CoreService.shared.activity.copyPreActivityTagsToActivities(BackupMerge.withoutBlankTags(payload.tagMetadata))
+                } catch {
+                    Logger.warn("Failed to copy restored tags to activities: \(error)", context: "BackupService")
+                }
+                stateQueue.sync { setStoredTagRows(Self.tagRowIds(payload.tagMetadata)) }
 
                 if migration.changed {
                     categoriesNeedingRewrite.insert(.metadata)
@@ -1630,8 +1690,7 @@ class BackupService {
             // Neither read may fall back to an empty list: this envelope is the only copy of the
             // tags, so uploading a partial payload would replace the stored ones. Throwing here
             // leaves the previous upload intact until a retry succeeds.
-            let hardwareTagMetadata = try await CoreService.shared.activity.getHardwareTagsAsPreActivityMetadata()
-            let storedPreActivityMetadata = try await CoreService.shared.activity.getAllPreActivityMetadata()
+            let (hardwareTagMetadata, storedPreActivityMetadata) = try await CoreService.shared.activity.tagMetadataSnapshot()
 
             // Hardware-derived records first: Core swallows attach failures, so a stored row can
             // outlive the activity it was meant for and hold tags the user has since edited. Live
@@ -1665,9 +1724,7 @@ class BackupService {
             return try JSONEncoder().encode(payload)
 
         case .activity:
-            let activities = try await CoreService.shared.activity.get()
-            let closedChannels = try await CoreService.shared.activity.closedChannels()
-            let activityTags = try await CoreService.shared.activity.getAllActivitiesTags()
+            let (activities, activityTags, closedChannels) = try await CoreService.shared.activity.activityBackupSnapshot()
 
             let payload = ActivityBackupV1(
                 version: 1,
@@ -1716,24 +1773,28 @@ class BackupService {
     }
 
     /// Returns false when a category failed to merge, so the caller can try again.
-    private func mergeStoredCopies(generation: UInt64) async -> Bool {
+    func mergeStoredCopies(generation: UInt64) async -> Bool {
         guard putMerged != nil, let wipeGeneration = try? captureWipeGeneration() else { return true }
         let isCurrent = { [self] in
             !Task.isCancelled && stateQueue.sync {
                 schedulingGeneration == generation && !isWiping && self.wipeGeneration == wipeGeneration
             }
         }
-        var merged = true
-        for category in [BackupCategory.metadata, .activity] {
+        var unreadable = false
+        // Activities first, so a stored tag row finds its activity here, and again last: another device writes activities
+        // before metadata, so a metadata copy read here may belong with activities stored after the first read.
+        for category in [BackupCategory.activity, .metadata, .activity] {
             guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
             do {
                 // Listing the version first skips downloading a copy this device already holds.
-                guard let listed = try await VssBackupClient.shared.storedVersion(key: category.rawValue),
+                guard let listed = try await getStoredVersion(category.rawValue),
                       VssBackupClient.isNewVersion(listed, seen: mergedVersion(category)),
-                      let stored = try await VssBackupClient.shared.getObject(key: category.rawValue)
+                      let stored = try await getStoredBackup(category.rawValue)
                 else { continue }
                 guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
                 if !VssBackupClient.shared.isSeen(key: category.rawValue, value: stored.value) {
+                    // No activity upload here: a metadata copy's rows join the stored tag rows as it merges, so the next
+                    // metadata write uploads the activities before it drops a row this moved onto one.
                     let changed = try await mergeStored(category: category, data: stored.value)
                     guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
                     if changed {
@@ -1748,10 +1809,57 @@ class BackupService {
                 return true
             } catch {
                 Logger.warn("Failed to merge stored '\(category.rawValue)': \(error)", context: "BackupService")
-                merged = false
+                // A copy that can't be read or decoded stays so on every retry, so the other category merges without it;
+                // otherwise metadata waits for its activities, so its tag rows find them.
+                switch error {
+                case is UnreadableStoredCopy, VssError.GetError:
+                    unreadable = true
+                default:
+                    return false
+                }
             }
         }
-        return merged
+        return !unreadable
+    }
+
+    /// Uploads the activity backup before a metadata write drops a tag row the stored copy holds: a payment may have
+    /// taken the row's tags onto its activity, which only the activity backup then carries. A failed upload fails the
+    /// write and keeps the set. The snapshot's rows then replace the set before the write: the snapshot counts as this
+    /// device's own copy from here on, even when the write's reply is lost, and every row it drops is in the activity
+    /// backup that just completed. Rows a merge added since `mergedSince`, the log's count before the snapshot, stay in
+    /// the set, as the copy they came from may be the one this write replaces.
+    private func keepDroppedTagRowsBackedUp(snapshot: Data, mergedSince: Int) async throws {
+        let rows = try Self.tagRowIds(JSONDecoder().decode(MetadataTagRows.self, from: snapshot).tagMetadata)
+        let stored = stateQueue.sync { storedTagRows() }
+        if stored.map({ !$0.isSubset(of: rows) }) ?? true {
+            try await backUpMovedTags()
+        }
+        stateQueue.sync { setStoredTagRows(rows.union(mergedTagRowLog[mergedSince...])) }
+    }
+
+    /// Uploads an activity backup that starts now, so it holds every tag a payment took off a row before now.
+    private func backUpMovedTags() async throws {
+        try Task.checkCancellation()
+        var outcome = await triggerBackup(category: .activity, isScheduled: true)
+        // One already running may have read the tags before they moved, so a fresh one follows it.
+        if outcome == .busy {
+            _ = await triggerBackup(category: .activity, isScheduled: true, waitForExisting: true)
+            try Task.checkCancellation()
+            outcome = await triggerBackup(category: .activity, isScheduled: true, waitForExisting: true)
+        }
+        try Task.checkCancellation()
+        switch outcome {
+        case .completed:
+            return
+        case .temporarilyUnavailable, .busy, .snapshotChanged:
+            throw MetadataBackupError.activityTemporarilyUnavailable
+        case .failed, .walletDependencyFailed:
+            // A wipe or restore stops the activity upload; the metadata write stops with it rather than report a failure.
+            if shouldSkipBackup() {
+                throw CancellationError()
+            }
+            throw MetadataBackupError.activityBackupFailed
+        }
     }
 
     /// Merges a stored copy of `category` into local state without replacing anything here. Returns whether anything
@@ -1762,14 +1870,29 @@ class BackupService {
             let migration = BackupFieldMigration.apply(data, fieldMigrations: [
                 "tagMetadata": migrateBackupPreActivityMetadataJson,
             ])
-            let payload = try JSONDecoder().decode(MetadataBackupV1.self, from: migration.data)
-            return try await BackupMerge.mergeTagMetadata(payload.tagMetadata, activity: CoreService.shared.activity)
+            let payload: MetadataBackupV1
+            do {
+                payload = try JSONDecoder().decode(MetadataBackupV1.self, from: migration.data)
+            } catch {
+                throw UnreadableStoredCopy(underlying: error)
+            }
+            let merged = try await BackupMerge.mergeTagMetadata(payload.tagMetadata, activity: CoreService.shared.activity)
+            // Noted once the tags are here, so a build that sees a row gone uploads activities that hold its tags. A row
+            // folded into this device's row for its address counts as that row, which now holds its tags.
+            let rows = Self.tagRowIds(payload.tagMetadata)
+            addStoredTagRows(Set(rows.map { merged.folded[$0] ?? $0 }))
+            return merged.changed
         case .activity:
             let migration = BackupFieldMigration.apply(data, fieldMigrations: [
                 "activities": migrateBackupActivitiesJson,
                 "activityTags": migrateBackupActivityTagsJson,
             ])
-            let payload = try JSONDecoder().decode(ActivityBackupV1.self, from: AndroidBackupJson.normalized(migration.data))
+            let payload: ActivityBackupV1
+            do {
+                payload = try JSONDecoder().decode(ActivityBackupV1.self, from: AndroidBackupJson.normalized(migration.data))
+            } catch {
+                throw UnreadableStoredCopy(underlying: error)
+            }
             return try await BackupMerge.mergeActivities(payload, activity: CoreService.shared.activity)
         default:
             return false
@@ -1782,6 +1905,34 @@ class BackupService {
 
     private func setMergedVersion(_ version: Int64, category: BackupCategory) {
         defaults.set(NSNumber(value: version), forKey: Self.mergedVersionKeyPrefix + category.rawValue)
+    }
+
+    /// `<walletId>/<paymentId>` of each row with a tag, its key in Core: only a tag can move onto an activity.
+    static func tagRowIds(_ rows: [PreActivityMetadata]) -> Set<String> {
+        Set(rows.filter { $0.tags.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
+            .map { $0.walletId + "/" + $0.paymentId })
+    }
+
+    /// Call on `stateQueue`.
+    private func storedTagRows() -> Set<String>? {
+        defaults.stringArray(forKey: Self.storedTagRowsKey).map(Set.init)
+    }
+
+    /// Call on `stateQueue`.
+    private func setStoredTagRows(_ rows: Set<String>) {
+        defaults.set(rows.sorted(), forKey: Self.storedTagRowsKey)
+    }
+
+    /// Adds rows the stored metadata copy now holds; a set still unknown stays unknown, but the log keeps them for a build
+    /// running meanwhile.
+    private func addStoredTagRows(_ rows: Set<String>) {
+        stateQueue.sync {
+            if metadataBuildsRunning > 0 {
+                mergedTagRowLog.append(contentsOf: rows)
+            }
+            guard let stored = storedTagRows() else { return }
+            setStoredTagRows(stored.union(rows))
+        }
     }
 
     /// Restores the Spark exit data backup. Until that succeeds, or the backup is found absent (not just unreadable), the
