@@ -674,13 +674,19 @@ class BackupService {
                                 }
                             }
                         }
+                        // Taken before the snapshot, so a profile removal or session change during the activity upload
+                        // below stops the write instead of uploading the profile it removed.
+                        let profileGeneration = category == .metadata ? try profileAdmission.snapshot() : nil
                         let data = try await build()
                         if category == .metadata {
                             try await keepDroppedTagRowsBackedUp(snapshot: data, mergedSince: mergedSince, wipeGeneration: wipeGeneration)
-                            // The activity upload can outlast a wipe, restore or pending wallet backup starting.
+                            // The activity upload can outlast a wipe, restore, profile change or pending wallet backup starting.
                             try requireWipeGeneration(wipeGeneration)
                             if isScheduled, shouldSkipBackup(category: category) {
                                 throw CancellationError()
+                            }
+                            if let profileGeneration {
+                                try profileAdmission.validate(profileGeneration)
                             }
                             try requireMetadataBackupReady()
                         }
