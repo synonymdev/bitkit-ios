@@ -68,6 +68,7 @@ final class PaykitAllowanceManager {
 
     @ObservationIgnored private let sdk: any PaykitAllowanceSdkHandling
     @ObservationIgnored private let executor: PaykitAllowanceExecutor
+    @ObservationIgnored private let profileAdmission: ProfileOperationAdmission
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let payableNow: @MainActor ([PaykitPaymentRequest]) -> [PaykitPaymentRequest]
     @ObservationIgnored private var identity: String?
@@ -109,11 +110,13 @@ final class PaykitAllowanceManager {
     init(
         sdk: any PaykitAllowanceSdkHandling = PaykitSdkService.shared,
         executor: PaykitAllowanceExecutor = .shared,
+        profileAdmission: ProfileOperationAdmission = .shared,
         now: @escaping () -> Date = { Date() },
         payableNow: @escaping @MainActor ([PaykitPaymentRequest]) -> [PaykitPaymentRequest] = PaykitAllowanceManager.payableNow
     ) {
         self.sdk = sdk
         self.executor = executor
+        self.profileAdmission = profileAdmission
         self.now = now
         self.payableNow = payableNow
     }
@@ -184,8 +187,14 @@ final class PaykitAllowanceManager {
 
     /// Settles open attempts again, for the ones the node could not answer for before it was running.
     func recoverOpenAttempts() async {
-        guard let identity = await executor.activeIdentity else { return }
-        await executor.recover(identity: identity)
+        do {
+            try await profileAdmission.withOperation {
+                guard let identity = await executor.activeIdentity else { return }
+                await executor.recover(identity: identity)
+            }
+        } catch {
+            Logger.debug("Allowance recovery stopped: \(error)", context: "PaykitAllowance")
+        }
     }
 
     func deactivate() {
@@ -202,14 +211,30 @@ final class PaykitAllowanceManager {
         let recordsIdentity = identity ?? self.identity
         clear()
         let pauseActivation = activation
+
+        // Recovery can suspend outside SDK calls, so removal must drain the whole task.
+        let admission = profileAdmission
+        let scope: ProfileOperationAdmission.Scope
+        do { scope = try admission.capture() }
+        catch {
+            Logger.debug("Allowance recovery was not admitted: \(error)", context: "PaykitAllowance")
+            return
+        }
         Task {
-            await executor.pause(identity: identity)
-            let fallbackIdentity = await executor.activeIdentity
-            guard let recordsIdentity = recordsIdentity ?? fallbackIdentity else { return }
-            let state = await executor.localState(identity: recordsIdentity)
-            guard activation == pauseActivation else { return }
-            pausedIdentity = recordsIdentity
-            localState = state
+            defer { admission.release(scope) }
+            do {
+                try await admission.withScope(scope, revokeOnCancellation: false) {
+                    await executor.pause(identity: identity)
+                    let fallbackIdentity = await executor.activeIdentity
+                    guard let recordsIdentity = recordsIdentity ?? fallbackIdentity else { return }
+                    let state = await executor.localState(identity: recordsIdentity)
+                    guard activation == pauseActivation else { return }
+                    pausedIdentity = recordsIdentity
+                    localState = state
+                }
+            } catch {
+                Logger.debug("Allowance recovery stopped: \(error)", context: "PaykitAllowance")
+            }
         }
     }
 

@@ -67,9 +67,15 @@ class SheetViewModel: ObservableObject {
         }
     }
 
+    var onSendRequested: ((SendPresentationState, UUID) -> Void)?
+
     @Published var hardwareConnectHandlesPairing = false
     @Published private(set) var isReplacingSheet = false
-    @Published private(set) var replacingSheetID: SheetID?
+    @Published private var pendingSheet: SheetConfiguration?
+    var replacingSheetID: SheetID? {
+        pendingSheet?.id
+    }
+
     /// Deferred replacements that have not run yet, by id. An owner can cancel its own with `cancelReplacement`.
     private var pendingReplacements: Set<Int> = []
     private var nextReplacementID = 0
@@ -78,7 +84,7 @@ class SheetViewModel: ObservableObject {
     private(set) var latestReplacementID: Int?
 
     var isPubkyAuthApprovalShownOrPending: Bool {
-        activeSheetConfiguration?.id == .pubkyAuthApproval || replacingSheetID == .pubkyAuthApproval
+        activeSheetConfiguration?.id == .pubkyAuthApproval || pendingSheet?.id == .pubkyAuthApproval
     }
 
     /// Shows a sheet. When another sheet is open, it closes first and the new one opens after a delay; the new one opens
@@ -88,27 +94,42 @@ class SheetViewModel: ObservableObject {
             Logger.debug("Skipping received-transaction sheet while send is active", context: "SheetViewModel")
             return
         }
+        let configuration = SheetConfiguration(id: id, data: data)
+        var replacement: Int?
         if isAnySheetOpen {
             // If any other sheet is open, close it and delay before showing the new sheet
             // to prevent the new sheet from closing immediately (bug)
             isReplacingSheet = true
-            replacingSheetID = id
+            pendingSheet = configuration
             hideSheet()
-            let replacement = beginReplacement()
+            replacement = beginReplacement()
+        }
 
+        let ordinarySend = id == .send && (data as? SendConfig)?.preparation == nil
+        if ordinarySend, let state = configuration.sendState {
+            onSendRequested?(state, configuration.presentationID)
+        }
+
+        if let replacement {
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.replacementDelaySeconds) { [weak self] in
                 guard let self else { return }
-                isReplacingSheet = false
-                if replacingSheetID == id {
-                    replacingSheetID = nil
+                // An earlier Send must not replace a newer payment after the dismiss animation.
+                if ordinarySend, pendingSheet?.presentationID != configuration.presentationID {
+                    pendingReplacements.remove(replacement)
+                    return
                 }
-                guard pendingReplacements.remove(replacement) != nil else { return }
+                let isPending = pendingReplacements.remove(replacement) != nil
+                if pendingSheet?.presentationID == configuration.presentationID {
+                    pendingSheet = nil
+                }
+                isReplacingSheet = false
+                guard isPending else { return }
                 guard isCurrent() else {
                     Logger.debug("Dropped sheet \(id.rawValue): its route is no longer current", context: "SheetViewModel")
                     return
                 }
                 Logger.debug("Showing sheet \(id.rawValue) after delay", context: "SheetViewModel")
-                activeSheetConfiguration = SheetConfiguration(id: id, data: data)
+                activeSheetConfiguration = configuration
                 playHaptics(for: id)
 
                 // Notify timed sheet manager
@@ -117,10 +138,13 @@ class SheetViewModel: ObservableObject {
                 }
             }
         } else {
+            if id == .send, pendingSheet?.id == .send {
+                pendingSheet = nil
+            }
             isReplacingSheet = false
             // If no sheet is open, show the new sheet immediately
             Logger.debug("Showing sheet \(id.rawValue)", context: "SheetViewModel")
-            activeSheetConfiguration = SheetConfiguration(id: id, data: data)
+            activeSheetConfiguration = configuration
             playHaptics(for: id)
 
             // Notify timed sheet manager
