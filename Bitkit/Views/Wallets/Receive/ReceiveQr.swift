@@ -355,7 +355,8 @@ struct ReceiveQr: View {
             guard previousAddress != nil else { return }
             abandonHardwareVerification()
         }
-        .task {
+        .task(id: isShown ? wallet.receiveAddressTypeRefreshID : nil) {
+            guard isShown else { return }
             await refreshBip21()
         }
         .onChange(of: wallet.nodeLifecycleState) { _, newState in
@@ -573,6 +574,9 @@ struct ReceiveQr: View {
     }
 
     private func receiveUnavailable(for tab: ReceiveTab) -> Bool {
+        if tab != .hardware, wallet.isReceiveAddressTypeRefreshPending {
+            return true
+        }
         guard tab == .unified || tab == .spending else { return false }
         return wallet.isReceiveInvoiceUpdating || wallet.receiveInvoiceError != nil ||
             (tab == .unified && !wallet.hasCoherentReceiveInvoice) ||
@@ -592,7 +596,7 @@ struct ReceiveQr: View {
             }
             QrArea(
                 uri: "", imageAsset: nil, accentColor: tab == .spending ? .purpleAccent : .brandAccent,
-                onEdit: editRoute(for: tab).map { route in
+                onEdit: (wallet.isReceiveAddressTypeRefreshPending ? nil : editRoute(for: tab)).map { route in
                     { navigationPath.append(route) }
                 }
             )
@@ -716,19 +720,29 @@ struct ReceiveQr: View {
     }
 
     func refreshBip21() async {
-        guard wallet.nodeLifecycleState == .running || wallet.canReceiveWithSpark else { return }
+        guard let addressTypeRefreshID = wallet.receiveAddressTypeRefreshID,
+              wallet.nodeLifecycleState == .running || wallet.canReceiveWithSpark
+        else { return }
+
+        func isCurrent() -> Bool {
+            !Task.isCancelled && wallet.receiveAddressTypeRefreshID == addressTypeRefreshID
+        }
+
+        guard isCurrent() else { return }
         invoiceRefreshFailed = false
         do {
             if needsInvoiceRefresh, let paymentId = await wallet.paymentId(), !paymentId.isEmpty {
+                guard isCurrent() else { return }
                 try? await CoreService.shared.activity.resetPreActivityMetadataTags(paymentId: paymentId)
             }
+            guard isCurrent() else { return }
             try await wallet.refreshBip21(forceRefreshBolt11: needsInvoiceRefresh)
+            guard isCurrent() else { return }
             needsInvoiceRefresh = false
         } catch is CancellationError {
-            // Left Receive
+            return
         } catch {
-            // Left Receive, with the cancelled call throwing its own error
-            guard !Task.isCancelled else { return }
+            guard isCurrent() else { return }
             invoiceRefreshFailed = true
             app.toast(error)
         }

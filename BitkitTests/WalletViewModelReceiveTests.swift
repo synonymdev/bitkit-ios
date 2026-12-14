@@ -185,10 +185,12 @@ final class WalletViewModelReceiveTests: XCTestCase {
         snapshotAppDefaultsDomain()
         UserDefaults.standard.set("nativeSegwit", forKey: "selectedAddressType")
         let wallet = ReceiveWalletSpy()
+        let previousRequest = "bitcoin:old-address?amount=0.00000123&lightning=old-invoice"
         wallet.onchainAddress = "old-address"
-        wallet.bolt11 = ""
-        wallet.bip21 = ""
+        wallet.bolt11 = "old-invoice"
+        wallet.bip21 = previousRequest
         wallet.nodeLifecycleState = .running
+        let previousRefreshID = wallet.receiveAddressTypeRefreshID
         let hash = ReceiveGate("Old address hash lookup")
         wallet.beforeFirstHashResolution = { await hash.wait() }
         let older = Task { try await wallet.refreshBip21(syncPublicPaykit: false) }
@@ -202,12 +204,20 @@ final class WalletViewModelReceiveTests: XCTestCase {
         UserDefaults.standard.set("taproot", forKey: "selectedAddressType")
         try await wallet.refreshBip21(syncPublicPaykit: false)
         XCTAssertEqual(wallet.metadataPersistenceCount, 0)
-        XCTAssertTrue(wallet.bip21.isEmpty)
+        XCTAssertEqual(wallet.bip21, previousRequest)
+        XCTAssertTrue(wallet.isReceiveAddressTypeRefreshPending)
+        XCTAssertNil(wallet.receiveAddressTypeRefreshID)
 
         wallet.onchainAddress = "new-address"
         wallet.bip21 = "bitcoin:new-address"
         wallet.setReceiveAddressTypeChanging(false)
+        let newRefreshID = try XCTUnwrap(wallet.receiveAddressTypeRefreshID)
+        XCTAssertNotEqual(newRefreshID, previousRefreshID)
+        XCTAssertTrue(wallet.isReceiveAddressTypeRefreshPending, "Settings only wrote a Bitcoin address")
         try await wallet.refreshBip21(syncPublicPaykit: false)
+        XCTAssertEqual(wallet.receiveAddressTypeRefreshID, newRefreshID, "Publishing must not restart the QR task")
+        XCTAssertFalse(wallet.isReceiveAddressTypeRefreshPending)
+        XCTAssertTrue(wallet.bolt11.isEmpty, "Do not retain the old amount-bearing Lightning invoice")
         hash.release()
         try await older.value
 
@@ -215,6 +225,31 @@ final class WalletViewModelReceiveTests: XCTestCase {
         XCTAssertEqual(wallet.bip21, "bitcoin:new-address")
         XCTAssertEqual(wallet.metadataPersistenceCount, 1)
         XCTAssertNil(wallet.receiveInvoiceError)
+    }
+
+    func testAddressTypeRollbackStillRequiresARequestWithTheCurrentAmount() async throws {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set("nativeSegwit", forKey: "selectedAddressType")
+        let wallet = ReceiveWalletSpy()
+        wallet.onchainAddress = "previous-address"
+        wallet.bip21 = "bitcoin:previous-address?amount=0.00000123"
+        wallet.bolt11 = ""
+        wallet.nodeLifecycleState = .running
+        let previousRefreshID = wallet.receiveAddressTypeRefreshID
+
+        wallet.setReceiveAddressTypeChanging(true)
+        UserDefaults.standard.set("taproot", forKey: "selectedAddressType")
+        UserDefaults.standard.set("nativeSegwit", forKey: "selectedAddressType")
+        wallet.setReceiveAddressTypeChanging(false)
+
+        XCTAssertTrue(wallet.isReceiveAddressTypeRefreshPending)
+        let retryRefreshID = try XCTUnwrap(wallet.receiveAddressTypeRefreshID)
+        XCTAssertNotEqual(retryRefreshID, previousRefreshID, "Rollback must also restart the QR task")
+        try await wallet.refreshBip21(syncPublicPaykit: false)
+
+        XCTAssertFalse(wallet.isReceiveAddressTypeRefreshPending)
+        XCTAssertEqual(wallet.bip21, "bitcoin:previous-address")
+        XCTAssertEqual(wallet.receiveAddressTypeRefreshID, retryRefreshID)
     }
 
     func testRetiredWalletSessionCannotCommitAddressOrQueuedMetadata() async throws {

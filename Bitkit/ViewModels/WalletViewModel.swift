@@ -32,8 +32,14 @@ class WalletViewModel: ObservableObject {
     }
 
     private let receiveSessionIsCurrent: OSAllocatedUnfairLock<Bool>
-    private var isChangingReceiveAddressType = false
+    @Published private var receiveAddressTypeChange = ReceiveAddressTypeChange.ready(UUID())
     private var pendingReceiveAddress: ReceiveAddressAllocation?
+
+    private enum ReceiveAddressTypeChange {
+        case ready(UUID)
+        case changing
+        case awaitingRequest(UUID)
+    }
 
     private struct ReceiveAddressAllocation {
         let id: UUID
@@ -1818,15 +1824,33 @@ class WalletViewModel: ObservableObject {
         LDKNode.AddressType.fromStorage(UserDefaults.standard.string(forKey: "selectedAddressType"))
     }
 
+    var receiveAddressTypeRefreshID: UUID? {
+        switch receiveAddressTypeChange {
+        case let .ready(id), let .awaitingRequest(id):
+            id
+        case .changing:
+            nil
+        }
+    }
+
+    var isReceiveAddressTypeRefreshPending: Bool {
+        if case .ready = receiveAddressTypeChange {
+            return false
+        }
+        return true
+    }
+
     private var isReceiveWorkAvailable: Bool {
-        receiveSessionIsCurrent.withLock { $0 } && !isChangingReceiveAddressType &&
+        receiveSessionIsCurrent.withLock { $0 } && receiveAddressTypeRefreshID != nil &&
             !isStartAdmissionClosedForWipe && !WipeCoordinator.shared.isGateUp
     }
 
     func setReceiveAddressTypeChanging(_ changing: Bool) {
-        isChangingReceiveAddressType = changing
         if changing {
+            receiveAddressTypeChange = .changing
             invalidateReceiveAddressWork()
+        } else if case .changing = receiveAddressTypeChange {
+            receiveAddressTypeChange = .awaitingRequest(UUID())
         }
     }
 
@@ -2257,6 +2281,10 @@ class WalletViewModel: ObservableObject {
             pendingReceiveAddress = nil
             bolt11 = invoice
             bip21 = components.string ?? ""
+            if case let .awaitingRequest(id) = receiveAddressTypeChange {
+                // This completes the QR task without changing its identity.
+                receiveAddressTypeChange = .ready(id)
+            }
             receiveCommitID = UUID()
             isReceiveInvoiceUpdating = false
 
