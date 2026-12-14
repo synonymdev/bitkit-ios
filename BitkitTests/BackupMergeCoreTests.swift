@@ -29,11 +29,11 @@ final class BackupMergeCoreTests: XCTestCase {
         let paymentId = "receive-tag-reset"
         try await activity.addPreActivityMetadata(receive(paymentId: paymentId, address: "bc1qtest", createdAt: 1, tags: ["existing"]))
 
-        try await activity.resetPreActivityMetadataTags(paymentId: paymentId, isCurrent: { false })
+        try await activity.mutateReceiveMetadataTags(paymentId: nil, address: "bc1qtest", mutation: .reset, isCurrent: { false })
         let retained = try await activity.getPreActivityMetadata(searchKey: paymentId)
         XCTAssertEqual(retained?.tags, ["existing"])
 
-        try await activity.resetPreActivityMetadataTags(paymentId: paymentId, isCurrent: { true })
+        try await activity.mutateReceiveMetadataTags(paymentId: nil, address: "bc1qtest", mutation: .reset, isCurrent: { true })
         let reset = try await activity.getPreActivityMetadata(searchKey: paymentId)
         XCTAssertEqual(reset?.tags, [])
     }

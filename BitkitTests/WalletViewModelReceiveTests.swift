@@ -327,7 +327,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
         wallet.nodeLifecycleState = .running
         let reset = ReceiveGate("QR tag reset reached the write boundary")
         wallet.beforeFirstMetadataTagReset = { await reset.wait() }
-        let refresh = Task { try await wallet.refreshBip21(syncPublicPaykit: false, resetTags: true) }
+        let refresh = Task { try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, resetTags: true) }
         defer {
             reset.release()
             refresh.cancel()
@@ -337,12 +337,39 @@ final class WalletViewModelReceiveTests: XCTestCase {
         refresh.cancel()
         reset.release()
         do {
-            try await refresh.value
+            _ = try await refresh.value
             XCTFail("Expected cancellation")
         } catch is CancellationError {}
 
         XCTAssertEqual(wallet.metadataTagResetCount, 0)
-        try await wallet.refreshBip21(syncPublicPaykit: false, resetTags: true)
+        try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, resetTags: true)
+        XCTAssertEqual(wallet.metadataTagResetCount, 1)
+    }
+
+    func testSupersededQrRefreshReportsThatItDidNotPublish() async throws {
+        snapshotAppDefaultsDomain()
+        let wallet = ReceiveWalletSpy()
+        wallet.onchainAddress = "cached-address"
+        wallet.bolt11 = ""
+        wallet.bip21 = "bitcoin:cached-address"
+        wallet.nodeLifecycleState = .running
+        let reset = ReceiveGate("QR tag reset reached the write boundary")
+        wallet.beforeFirstMetadataTagReset = { await reset.wait() }
+        let opening = Task { try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, resetTags: true) }
+        defer {
+            reset.release()
+            opening.cancel()
+        }
+
+        await fulfillment(of: [reset.started], timeout: 5)
+        try await wallet.refreshBip21(syncPublicPaykit: false)
+        reset.release()
+        let supersededResult = try await opening.value
+        XCTAssertFalse(supersededResult, "A QR task must retain its pending reset when a competing refresh publishes")
+        XCTAssertEqual(wallet.metadataTagResetCount, 0)
+
+        let currentResult = try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, resetTags: true)
+        XCTAssertTrue(currentResult)
         XCTAssertEqual(wallet.metadataTagResetCount, 1)
     }
 
@@ -511,7 +538,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
             return nil
         }
 
-        override func resetReceiveInvoiceTags(paymentId: String, isCurrent: @escaping @Sendable () -> Bool) async {
+        override func resetReceiveInvoiceTags(paymentId: String?, address: String, isCurrent: @escaping @Sendable () -> Bool) async {
             let beforeReset = beforeFirstMetadataTagReset
             beforeFirstMetadataTagReset = nil
             await beforeReset?()

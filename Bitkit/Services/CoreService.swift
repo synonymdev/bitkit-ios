@@ -1875,8 +1875,11 @@ class ActivityService {
         }
     }
 
-    func mutateReceiveMetadataTags(paymentId: String?, address: String, mutation: ReceiveTagMutation) async throws {
+    func mutateReceiveMetadataTags(
+        paymentId: String?, address: String, mutation: ReceiveTagMutation, isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws {
         try await ServiceQueue.background(.core) {
+            guard isCurrent() else { return }
             var metadata: BitkitCore.PreActivityMetadata?
             if let paymentId, !paymentId.isEmpty {
                 metadata = try BitkitCore.getPreActivityMetadata(walletId: WalletScope.default, searchKey: paymentId, searchByAddress: false)
@@ -1888,6 +1891,7 @@ class ActivityService {
                 message: "Receive metadata not available",
                 debugMessage: "No metadata for the committed receive invoice or address"
             ) }
+            guard isCurrent() else { return }
             switch mutation {
             case let .add(tags):
                 try BitkitCore.addPreActivityMetadataTags(walletId: WalletScope.default, paymentId: metadata.paymentId, tags: tags)
@@ -1923,14 +1927,6 @@ class ActivityService {
     func deletePreActivityMetadata(paymentId: String) async throws {
         try await ServiceQueue.background(.core) {
             try BitkitCore.deletePreActivityMetadata(walletId: WalletScope.default, paymentId: paymentId)
-            self.metadataChangedSubject.send()
-        }
-    }
-
-    func resetPreActivityMetadataTags(paymentId: String, isCurrent: @escaping @Sendable () -> Bool) async throws {
-        try await ServiceQueue.background(.core) {
-            guard isCurrent() else { return }
-            try BitkitCore.resetPreActivityMetadataTags(walletId: WalletScope.default, paymentId: paymentId)
             self.metadataChangedSubject.send()
         }
     }

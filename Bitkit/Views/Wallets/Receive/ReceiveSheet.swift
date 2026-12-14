@@ -12,11 +12,11 @@ enum ReceiveRoute: Hashable {
     case paymentRequestDetails(PaykitPaymentRequestDraft, PaykitPaymentRequestTarget)
     case paymentRequestSent(PaykitPaymentRequest)
 
-    var requiresInvoiceRefresh: Bool {
+    var needsStandaloneInvoiceRefresh: Bool {
         switch self {
-        case .qr, .edit, .tag:
+        case .edit, .tag:
             return true
-        case .usdt, .requestOrPay, .paymentRequestRecipient, .paymentRequestAmount, .paymentRequestDetails, .paymentRequestSent:
+        case .qr, .usdt, .requestOrPay, .paymentRequestRecipient, .paymentRequestAmount, .paymentRequestDetails, .paymentRequestSent:
             return false
         }
     }
@@ -58,6 +58,7 @@ struct ReceiveSheet: View {
     @State private var navigationPath: [ReceiveRoute] = []
     @State private var isUsdtSelected: Bool?
     @State private var paymentRequestPickerOpenCount = 0
+    @State private var presentationIsReady = false
 
     private var usesUsdtHeader: Bool {
         switch navigationPath.last ?? config.initialRoute {
@@ -99,12 +100,14 @@ struct ReceiveSheet: View {
             if case .paymentRequestRecipient = config.initialRoute {
                 paymentRequestPickerOpenCount += 1
             }
-            guard config.initialRoute.requiresInvoiceRefresh else { return }
-            Task {
-                // Reset tags for current payment ID before refreshing
-                try? await wallet.mutateReceiveTags(.reset)
-                try? await wallet.refreshBip21(forceRefreshBolt11: true)
-            }
+            presentationIsReady = true
+        }
+        .task(id: presentationIsReady ? config.id : nil) {
+            guard presentationIsReady, config.initialRoute.needsStandaloneInvoiceRefresh else { return }
+            try? await wallet.refreshReceiveRequest(forceRefreshBolt11: true, resetTags: true)
+        }
+        .onDisappear {
+            presentationIsReady = false
         }
     }
 
@@ -123,13 +126,16 @@ struct ReceiveSheet: View {
     private func viewForRoute(_ route: ReceiveRoute) -> some View {
         switch route {
         case .usdt:
-            ReceiveQr(navigationPath: $navigationPath, tab: .usdt, hardwareWalletId: config.hardwareWalletId,
-                      onUsdtSelectionChange: { isUsdtSelected = $0 })
+            ReceiveQr(
+                navigationPath: $navigationPath, tab: .usdt, hardwareWalletId: config.hardwareWalletId,
+                presentationIsReady: presentationIsReady, onUsdtSelectionChange: { isUsdtSelected = $0 }
+            )
         case let .qr(tab):
             ReceiveQr(
                 navigationPath: $navigationPath,
                 tab: tab,
                 hardwareWalletId: config.hardwareWalletId,
+                presentationIsReady: presentationIsReady,
                 onUsdtSelectionChange: { isUsdtSelected = $0 }
             )
         case let .edit(tab, onchainOnly):

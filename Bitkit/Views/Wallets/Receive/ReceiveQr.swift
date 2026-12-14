@@ -12,10 +12,12 @@ struct ReceiveQr: View {
     @Binding var navigationPath: [ReceiveRoute]
     let tab: ReceiveTab?
     let hardwareWalletId: String?
+    let presentationIsReady: Bool
     let onUsdtSelectionChange: ((Bool) -> Void)?
 
-    @State private var needsInvoiceRefresh: Bool
+    @State private var needsInvoiceRefresh = true
     @State private var invoiceRefreshFailed = false
+    @State private var refreshAttempt = 0
     @State private var selectedTab: ReceiveTab
     @State private var showDetails = false
     @State private var hasAppliedDefaultTab = false
@@ -29,7 +31,6 @@ struct ReceiveQr: View {
     @State private var isVerifyingPassphrase = false
     @State private var verifyTask: Task<Void, Never>?
     @State private var passphraseTask: Task<Void, Never>?
-    @State private var sparkRefreshTask: Task<Void, Never>?
     @State private var engagedSession = HwEngagedSession()
     @State private var nearbyAdvertiser = NearbyPaymentAdvertiser()
     /// Whether the QR page is on screen. The view stays mounted as the navigation root while Edit or another route is
@@ -43,11 +44,13 @@ struct ReceiveQr: View {
         navigationPath: Binding<[ReceiveRoute]>,
         tab: ReceiveTab? = nil,
         hardwareWalletId: String? = nil,
+        presentationIsReady: Bool,
         onUsdtSelectionChange: ((Bool) -> Void)? = nil
     ) {
         _navigationPath = navigationPath
         self.tab = tab
         self.hardwareWalletId = hardwareWalletId
+        self.presentationIsReady = presentationIsReady
         self.onUsdtSelectionChange = onUsdtSelectionChange
 
         // Default to unified tab if available, otherwise use provided tab or savings
@@ -57,7 +60,6 @@ struct ReceiveQr: View {
             // We'll set this in onAppear since we need access to wallet.channelCount
             .savings
         }
-        _needsInvoiceRefresh = State(initialValue: tab == .usdt)
         _selectedTab = State(initialValue: defaultTab)
         _hasAppliedDefaultTab = State(initialValue: tab != nil)
     }
@@ -355,26 +357,9 @@ struct ReceiveQr: View {
             guard previousAddress != nil else { return }
             abandonHardwareVerification()
         }
-        .task(id: isShown ? wallet.receiveAddressTypeRefreshID : nil) {
-            guard isShown else { return }
-            await refreshBip21()
-        }
-        .onChange(of: wallet.nodeLifecycleState) { _, newState in
-            // They may open this view before node has started
-            if newState == .running {
-                Task {
-                    await refreshBip21()
-                }
-            }
-        }
-        .onChange(of: wallet.canReceiveWithSpark) { _, canReceive in
-            // Or before Spark connected, which makes the invoice without the node. While editing, Receive Edit makes its own.
-            if canReceive, isShown, wallet.nodeLifecycleState != .running {
-                sparkRefreshTask?.cancel()
-                sparkRefreshTask = Task {
-                    await refreshBip21()
-                }
-            }
+        .task(id: refreshTrigger) {
+            guard let refreshTrigger else { return }
+            await refreshBip21(for: refreshTrigger)
         }
         .onChange(of: wallet.bolt11) { _, bolt11 in
             // Without a Lightning invoice the Auto and Spending tabs hide, so their selection goes to Savings.
@@ -392,8 +377,6 @@ struct ReceiveQr: View {
             verifyTask = nil
             passphraseTask?.cancel()
             passphraseTask = nil
-            sparkRefreshTask?.cancel()
-            sparkRefreshTask = nil
             passphraseRequest = nil
             engagedSession.release(through: hwWalletManager)
         }
@@ -447,7 +430,7 @@ struct ReceiveQr: View {
                         BodyMText(t("wallet__refresh_error_msg"), textColor: .textSecondary)
                             .multilineTextAlignment(.center)
                         CustomButton(title: t("common__try_again"), variant: .tertiary) {
-                            await refreshBip21()
+                            refreshAttempt += 1
                         }
                         .accessibilityIdentifier("ReceiveInvoiceRetry")
                     }
@@ -590,7 +573,7 @@ struct ReceiveQr: View {
                 BodyMText(error, textColor: .textSecondary)
                     .multilineTextAlignment(.center)
                 CustomButton(title: t("common__try_again"), variant: .tertiary) {
-                    await refreshBip21()
+                    refreshAttempt += 1
                 }
                 .accessibilityIdentifier("ReceiveRetry")
             }
@@ -719,21 +702,37 @@ struct ReceiveQr: View {
         let offset: (x: CGFloat, y: CGFloat)
     }
 
-    func refreshBip21() async {
-        guard let addressTypeRefreshID = wallet.receiveAddressTypeRefreshID,
-              wallet.nodeLifecycleState == .running || wallet.canReceiveWithSpark
-        else { return }
+    private struct RefreshTrigger: Equatable {
+        let addressTypeChangeID: UUID
+        let isNodeRunning: Bool
+        let attempt: Int
+    }
 
+    private var refreshTrigger: RefreshTrigger? {
+        let isNodeRunning = wallet.nodeLifecycleState == .running
+        guard presentationIsReady, isShown, selectedTab != .usdt,
+              isNodeRunning || wallet.canReceiveWithSpark, let id = wallet.receiveAddressTypeRefreshID
+        else { return nil }
+        return RefreshTrigger(addressTypeChangeID: id, isNodeRunning: isNodeRunning, attempt: refreshAttempt)
+    }
+
+    private func refreshBip21(for trigger: RefreshTrigger) async {
         func isCurrent() -> Bool {
-            !Task.isCancelled && wallet.receiveAddressTypeRefreshID == addressTypeRefreshID
+            !Task.isCancelled && refreshTrigger == trigger && wallet.isReceiveWorkAvailable
         }
 
         guard isCurrent() else { return }
         invoiceRefreshFailed = false
         do {
-            try await wallet.refreshBip21(forceRefreshBolt11: needsInvoiceRefresh, resetTags: needsInvoiceRefresh)
-            guard isCurrent() else { return }
-            needsInvoiceRefresh = false
+            let startsNewRequest = needsInvoiceRefresh
+            repeat {
+                let published = try await wallet.refreshReceiveRequest(forceRefreshBolt11: startsNewRequest, resetTags: startsNewRequest)
+                guard isCurrent() else { return }
+                if published {
+                    needsInvoiceRefresh = false
+                    return
+                }
+            } while startsNewRequest
         } catch is CancellationError {
             return
         } catch {

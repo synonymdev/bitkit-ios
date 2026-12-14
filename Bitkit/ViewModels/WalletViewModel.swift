@@ -1840,7 +1840,7 @@ class WalletViewModel: ObservableObject {
         return true
     }
 
-    private var isReceiveWorkAvailable: Bool {
+    var isReceiveWorkAvailable: Bool {
         receiveSessionIsCurrent.withLock { $0 } && receiveAddressTypeRefreshID != nil &&
             !isStartAdmissionClosedForWipe && !WipeCoordinator.shared.isGateUp
     }
@@ -2188,10 +2188,16 @@ class WalletViewModel: ObservableObject {
         try? await syncReceivePublicPaykitEndpoints(isSessionCurrent: isSessionCurrent)
     }
 
-    func refreshBip21(
-        forceRefreshBolt11: Bool = false, syncPublicPaykit: Bool = true, reportsError: Bool = true, resetTags: Bool = false
-    ) async throws {
-        guard isReceiveWorkAvailable else { return }
+    func refreshBip21(forceRefreshBolt11: Bool = false, syncPublicPaykit: Bool = true, reportsError: Bool = true) async throws {
+        _ = try await refreshReceiveRequest(forceRefreshBolt11: forceRefreshBolt11, syncPublicPaykit: syncPublicPaykit, reportsError: reportsError)
+    }
+
+    @discardableResult
+    func refreshReceiveRequest(
+        forceRefreshBolt11: Bool, syncPublicPaykit: Bool = true, reportsError: Bool = true, resetTags: Bool = false
+    ) async throws -> Bool {
+        try Task.checkCancellation()
+        guard isReceiveWorkAvailable else { return false }
         let isSessionCurrent = publicPaykitPublicationAdmission()
         let addressType = receiveAddressType
         let storedAddressType = UserDefaults.standard.string(forKey: "selectedAddressType")
@@ -2226,16 +2232,16 @@ class WalletViewModel: ObservableObject {
         do {
             let oldPaymentId = await paymentId()
             var tagsToMigrate: [String] = []
-            if let oldPaymentId, !oldPaymentId.isEmpty {
-                if resetTags {
-                    try Task.checkCancellation()
-                    guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return }
-                    await withTaskCancellationHandler {
-                        await resetReceiveInvoiceTags(paymentId: oldPaymentId, isCurrent: canPersistMetadata)
-                    } onCancel: {
-                        metadataCancelled.withLock { $0 = true }
-                    }
+            if resetTags {
+                try Task.checkCancellation()
+                guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
+                await withTaskCancellationHandler {
+                    await resetReceiveInvoiceTags(paymentId: oldPaymentId, address: committedAddress, isCurrent: canPersistMetadata)
+                } onCancel: {
+                    metadataCancelled.withLock { $0 = true }
                 }
+            }
+            if let oldPaymentId, !oldPaymentId.isEmpty {
                 if let tags = await receiveInvoiceTags(paymentId: oldPaymentId) {
                     tagsToMigrate = tags
                 } else if !committedAddress.isEmpty {
@@ -2244,10 +2250,10 @@ class WalletViewModel: ObservableObject {
             }
 
             try Task.checkCancellation()
-            guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return }
+            guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
             let address = try await refreshReusableOnchainAddress()
             try Task.checkCancellation()
-            guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return }
+            guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
             var invoice = ""
             if canCreateReceiveLightningInvoice(amountSats: amountSats) {
                 if forceRefreshBolt11 || wasUpdating || !hasMatchingInputs || cachedInvoice.isEmpty {
@@ -2275,10 +2281,11 @@ class WalletViewModel: ObservableObject {
             components.queryItems = query.isEmpty ? nil : query
 
             try Task.checkCancellation()
-            guard isReceiveRefreshCurrent(refreshID, addressType: addressType), invoice != cachedInvoice || bolt11 == cachedInvoice else { return }
+            guard isReceiveRefreshCurrent(refreshID, addressType: addressType),
+                  invoice != cachedInvoice || bolt11 == cachedInvoice else { return false }
             let hash = await receiveInvoicePaymentHash(invoice: invoice)
             try Task.checkCancellation()
-            guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return }
+            guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
             await withTaskCancellationHandler {
                 await persistPreActivityMetadata(
                     paymentId: hash ?? address, paymentHash: hash, address: address, tags: tagsToMigrate, isCurrent: canPersistMetadata
@@ -2287,7 +2294,8 @@ class WalletViewModel: ObservableObject {
                 metadataCancelled.withLock { $0 = true }
             }
             try Task.checkCancellation()
-            guard isReceiveRefreshCurrent(refreshID, addressType: addressType), invoice != cachedInvoice || bolt11 == cachedInvoice else { return }
+            guard isReceiveRefreshCurrent(refreshID, addressType: addressType),
+                  invoice != cachedInvoice || bolt11 == cachedInvoice else { return false }
             onchainAddress = address
             pendingReceiveAddress = nil
             bolt11 = invoice
@@ -2302,13 +2310,12 @@ class WalletViewModel: ObservableObject {
             if syncPublicPaykit, isSessionCurrent() {
                 PublicPaykitService.queueEndpointReconciliation()
             }
+            return true
         } catch {
-            guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else {
-                if Task.isCancelled {
-                    throw error
-                }
-                return
+            if Task.isCancelled {
+                throw error
             }
+            guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
             if !reportsError, hasMatchingInputs, bolt11 == cachedInvoice, hasCoherentReceiveInvoice,
                invoiceAmountSats == (amountSats ?? 0), invoiceNote == note
             {
@@ -2317,7 +2324,7 @@ class WalletViewModel: ObservableObject {
                     if Task.isCancelled {
                         throw error
                     }
-                    return
+                    return false
                 }
                 if reusable, bolt11 == cachedInvoice, hasCoherentReceiveInvoice,
                    invoiceAmountSats == (amountSats ?? 0), invoiceNote == note
@@ -2393,8 +2400,10 @@ class WalletViewModel: ObservableObject {
         return onchainAddress.isEmpty ? nil : onchainAddress
     }
 
-    func resetReceiveInvoiceTags(paymentId: String, isCurrent: @escaping @Sendable () -> Bool) async {
-        try? await coreService.activity.resetPreActivityMetadataTags(paymentId: paymentId, isCurrent: isCurrent)
+    func resetReceiveInvoiceTags(paymentId: String?, address: String, isCurrent: @escaping @Sendable () -> Bool) async {
+        try? await coreService.activity.mutateReceiveMetadataTags(
+            paymentId: paymentId, address: address, mutation: .reset, isCurrent: isCurrent
+        )
     }
 
     func mutateReceiveTags(_ mutation: ReceiveTagMutation) async throws {
