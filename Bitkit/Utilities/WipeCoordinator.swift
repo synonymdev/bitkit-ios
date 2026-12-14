@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// A wait a wipe step makes did not end in time. The step fails before it deletes anything, and the wipe stays pending.
 struct WipeWaitTimeoutError: Error {
@@ -85,7 +86,18 @@ final class WipeCoordinator: ObservableObject {
 
     static let shared = WipeCoordinator(store: KeychainPinLockoutStore(), makeExecutor: AppReset.attached)
 
-    @Published private(set) var gate: Gate = .none
+    @Published private(set) var gate: Gate = .none {
+        didSet {
+            let isOpen = gate == .none
+            walletWorkAdmission.withLock { $0 = isOpen }
+        }
+    }
+
+    private nonisolated let walletWorkAdmission = OSAllocatedUnfairLock(initialState: true)
+    nonisolated var allowsWalletWork: Bool {
+        walletWorkAdmission.withLock { $0 }
+    }
+
     @Published private(set) var progress: Progress = .idle
     /// Whether the last launch stopped at an unreadable lockout state. Only such a launch starts over when the block
     /// lifts: one raised later lifts over a session that is already running.

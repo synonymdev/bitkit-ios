@@ -123,15 +123,212 @@ final class WalletViewModelReceiveTests: XCTestCase {
         XCTAssertEqual(wallet.bip21, "bitcoin:bcrt1qreceive0?message=latest")
     }
 
+    func testSupersededEligibilityCheckCannotAllocateAfterTheNewerAddressCommits() async throws {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set("nativeSegwit", forKey: "selectedAddressType")
+        let prefix = Env.network == .bitcoin ? "bc1q" : "bcrt1q"
+        let allocations = OSAllocatedUnfairLock(initialState: UInt32(0))
+        let lookup = ReceiveGate("Older eligibility lookup")
+        let pauseFirstResolution = OSAllocatedUnfairLock(initialState: true)
+        let reservations = try PrivatePaykitAddressReservationStore(
+            defaults: XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)),
+            operations: .init(
+                next: { _ in
+                    let index = allocations.withLock { count in
+                        defer { count += 1 }
+                        return count
+                    }
+                    return .init(address: "\(prefix)receive\(index)", index: index)
+                },
+                resolve: { _, index in
+                    if pauseFirstResolution.withLock({ first in
+                        defer { first = false }
+                        return first
+                    }) {
+                        await lookup.wait()
+                    }
+                    return "\(prefix)receive\(index)"
+                },
+                reveal: { _, _ in },
+                isUsed: { _ in false }
+            )
+        )
+        let reserved = try await reservations.currentOrRotatedPublicAddress(for: "pubky" + String(repeating: "y", count: 52))
+        let wallet = ReceiveWalletSpy(
+            transferService: TransferService(lightningService: .shared),
+            sheetViewModel: SheetViewModel(),
+            feeEstimatesManager: FeeEstimatesManager(),
+            receiveAddressReservations: reservations
+        )
+        wallet.onchainAddress = reserved
+        wallet.bolt11 = ""
+        wallet.bip21 = ""
+        wallet.nodeLifecycleState = .running
+
+        let older = Task { try await wallet.refreshBip21(syncPublicPaykit: false) }
+        defer {
+            lookup.release()
+            older.cancel()
+        }
+        await fulfillment(of: [lookup.started], timeout: 5)
+        try await wallet.refreshBip21(syncPublicPaykit: false)
+        XCTAssertEqual(wallet.onchainAddress, "\(prefix)receive1")
+
+        lookup.release()
+        try await older.value
+        XCTAssertEqual(allocations.withLock { $0 }, 2, "One public reservation and one ordinary Receive allocation")
+        XCTAssertEqual(wallet.onchainAddress, "\(prefix)receive1")
+        XCTAssertNil(wallet.receiveInvoiceError)
+    }
+
+    func testTypeChangeBlocksReceiveUntilTheSelectedAddressIsReady() async throws {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set("nativeSegwit", forKey: "selectedAddressType")
+        let wallet = ReceiveWalletSpy()
+        wallet.onchainAddress = "old-address"
+        wallet.bolt11 = ""
+        wallet.bip21 = ""
+        wallet.nodeLifecycleState = .running
+        let hash = ReceiveGate("Old address hash lookup")
+        wallet.beforeFirstHashResolution = { await hash.wait() }
+        let older = Task { try await wallet.refreshBip21(syncPublicPaykit: false) }
+        defer {
+            hash.release()
+            older.cancel()
+        }
+
+        await fulfillment(of: [hash.started], timeout: 5)
+        wallet.setReceiveAddressTypeChanging(true)
+        UserDefaults.standard.set("taproot", forKey: "selectedAddressType")
+        try await wallet.refreshBip21(syncPublicPaykit: false)
+        XCTAssertEqual(wallet.metadataPersistenceCount, 0)
+        XCTAssertTrue(wallet.bip21.isEmpty)
+
+        wallet.onchainAddress = "new-address"
+        wallet.bip21 = "bitcoin:new-address"
+        wallet.setReceiveAddressTypeChanging(false)
+        try await wallet.refreshBip21(syncPublicPaykit: false)
+        hash.release()
+        try await older.value
+
+        XCTAssertEqual(wallet.onchainAddress, "new-address")
+        XCTAssertEqual(wallet.bip21, "bitcoin:new-address")
+        XCTAssertEqual(wallet.metadataPersistenceCount, 1)
+        XCTAssertNil(wallet.receiveInvoiceError)
+    }
+
+    func testRetiredWalletSessionCannotCommitAddressOrQueuedMetadata() async throws {
+        snapshotAppDefaultsDomain()
+        let session = SessionManager()
+        func makeWallet() -> ReceiveWalletSpy {
+            let wallet = ReceiveWalletSpy(
+                transferService: TransferService(lightningService: .shared),
+                sheetViewModel: SheetViewModel(),
+                feeEstimatesManager: FeeEstimatesManager(),
+                receiveSessionIsCurrent: session.receiveSessionIsCurrent
+            )
+            wallet.nodeLifecycleState = .running
+            return wallet
+        }
+        let oldWallet = makeWallet()
+        oldWallet.onchainAddress = "same-wallet-address"
+        oldWallet.bolt11 = ""
+        oldWallet.bip21 = ""
+        oldWallet.invoiceNote = "old"
+        let metadataWrite = ReceiveGate("Old session metadata queued")
+        oldWallet.beforeFirstMetadataPersistence = { await metadataWrite.wait() }
+        let older = Task { try await oldWallet.refreshBip21(syncPublicPaykit: false) }
+        defer {
+            metadataWrite.release()
+            older.cancel()
+        }
+
+        await fulfillment(of: [metadataWrite.started], timeout: 5)
+        session.bump()
+        let newWallet = makeWallet()
+        newWallet.invoiceNote = "new"
+        try await newWallet.refreshBip21(syncPublicPaykit: false)
+        metadataWrite.release()
+        try await older.value
+
+        XCTAssertEqual(newWallet.bip21, "bitcoin:same-wallet-address?message=new")
+        XCTAssertEqual(oldWallet.metadataPersistenceCount, 0)
+        XCTAssertEqual(newWallet.metadataPersistenceCount, 1)
+        XCTAssertNil(oldWallet.receiveInvoiceError)
+    }
+
+    func testDirectAddressTypeChangeDuringHashDoesNotPersistMetadataOrReportCancellation() async throws {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set("nativeSegwit", forKey: "selectedAddressType")
+        let wallet = ReceiveWalletSpy()
+        wallet.onchainAddress = "old-address"
+        wallet.bolt11 = ""
+        wallet.bip21 = ""
+        wallet.nodeLifecycleState = .running
+        let hash = ReceiveGate("Hash lookup before an external type change")
+        wallet.beforeFirstHashResolution = { await hash.wait() }
+        let older = Task { try await wallet.refreshBip21(syncPublicPaykit: false) }
+        defer {
+            hash.release()
+            older.cancel()
+        }
+
+        await fulfillment(of: [hash.started], timeout: 5)
+        UserDefaults.standard.set("taproot", forKey: "selectedAddressType")
+        hash.release()
+        try await older.value
+
+        XCTAssertTrue(wallet.bip21.isEmpty)
+        XCTAssertEqual(wallet.metadataPersistenceCount, 0)
+        XCTAssertNil(wallet.receiveInvoiceError)
+    }
+
+    @MainActor
+    private final class ReceiveGate {
+        let started: XCTestExpectation
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var released = false
+
+        init(_ description: String) {
+            started = XCTestExpectation(description: description)
+        }
+
+        func wait() async {
+            guard !released else { return }
+            await withCheckedContinuation {
+                continuation = $0
+                started.fulfill()
+            }
+        }
+
+        func release() {
+            released = true
+            continuation?.resume()
+            continuation = nil
+        }
+    }
+
     private final class ReceiveWalletSpy: WalletViewModel {
         var metadataPersistenceCount = 0
         var publicEndpointRefreshCount = 0
         var beforeFirstMetadataPersistence: (() async -> Void)?
+        var beforeFirstHashResolution: (() async -> Void)?
 
-        override func persistPreActivityMetadata(paymentId: String, paymentHash: String?, address: String, tags: [String]) async {
-            metadataPersistenceCount += 1
-            if metadataPersistenceCount == 1 {
-                await beforeFirstMetadataPersistence?()
+        override func receiveInvoicePaymentHash(invoice: String) async -> String? {
+            let beforeHash = beforeFirstHashResolution
+            beforeFirstHashResolution = nil
+            await beforeHash?()
+            return nil
+        }
+
+        override func persistPreActivityMetadata(
+            paymentId: String, paymentHash: String?, address: String, tags: [String], isCurrent: @escaping @Sendable () -> Bool
+        ) async {
+            let beforePersist = beforeFirstMetadataPersistence
+            beforeFirstMetadataPersistence = nil
+            await beforePersist?()
+            if isCurrent() {
+                metadataPersistenceCount += 1
             }
         }
 

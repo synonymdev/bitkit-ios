@@ -1717,7 +1717,9 @@ private final class GatedReceiveWallet: WalletViewModel {
     }
 
     override func persistPreActivityMetadata(tags: [String] = []) async {}
-    override func persistPreActivityMetadata(paymentId: String, paymentHash: String?, address: String, tags: [String]) async {}
+    override func persistPreActivityMetadata(
+        paymentId: String, paymentHash: String?, address: String, tags: [String], isCurrent: @escaping @Sendable () -> Bool
+    ) async {}
     override func canCreateReceiveLightningInvoice(amountSats: UInt64?) -> Bool {
         true
     }
@@ -1873,7 +1875,9 @@ private final class TaggedReceiveWallet: WalletViewModel {
         return invoice
     }
 
-    override func persistPreActivityMetadata(paymentId: String, paymentHash: String?, address: String, tags: [String]) async {
+    override func persistPreActivityMetadata(
+        paymentId: String, paymentHash: String?, address: String, tags: [String], isCurrent: @escaping @Sendable () -> Bool
+    ) async {
         for key in metadataAddresses.filter({ $0.value == address }).map(\.key) {
             metadata.removeValue(forKey: key)
             metadataAddresses.removeValue(forKey: key)

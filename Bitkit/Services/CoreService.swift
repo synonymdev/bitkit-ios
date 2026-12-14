@@ -1865,8 +1865,11 @@ class ActivityService {
 
     // MARK: - Pre-Activity Metadata Methods
 
-    func addPreActivityMetadata(_ preActivityMetadata: BitkitCore.PreActivityMetadata) async throws {
+    func addPreActivityMetadata(
+        _ preActivityMetadata: BitkitCore.PreActivityMetadata, isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws {
         try await ServiceQueue.background(.core) {
+            guard isCurrent() else { return }
             try BitkitCore.addPreActivityMetadata(preActivityMetadata: preActivityMetadata)
             self.metadataChangedSubject.send()
         }

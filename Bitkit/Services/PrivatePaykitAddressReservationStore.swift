@@ -310,8 +310,12 @@ actor PrivatePaykitAddressReservationStore {
         await clearReusableOnchainAddressIfReserved()
     }
 
-    func nextNonReservedReceiveAddress(addressType: LDKNode.AddressType) async throws -> String {
+    func nextNonReservedReceiveAddress(
+        addressType: LDKNode.AddressType, isCurrent: @Sendable () -> Bool = { true }
+    ) async throws -> String {
         try await prepareReusableReceive(addressType: addressType)
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
 
         let addressInfo = try await nextAvailableAddressInfo(addressType: addressType)
         return addressInfo.address

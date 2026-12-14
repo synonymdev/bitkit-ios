@@ -711,7 +711,11 @@ class SettingsViewModel: NSObject, ObservableObject {
 
         isChangingAddressType = true
         lastAddressTypeError = nil
-        defer { isChangingAddressType = false }
+        wallet?.setReceiveAddressTypeChanging(true)
+        defer {
+            wallet?.setReceiveAddressTypeChanging(false)
+            isChangingAddressType = false
+        }
 
         let previousSelectedAddressType = selectedAddressType
         let previousAddressTypesToMonitor = addressTypesToMonitor
