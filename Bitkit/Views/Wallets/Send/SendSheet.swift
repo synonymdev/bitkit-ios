@@ -496,6 +496,7 @@ struct SendSheet: View {
             fallbackAwaitsSavings: flow.fallbackAwaitsSavings,
             hasSynced: wallet.hasSyncedOnchainSinceStart,
             sparkCanPay: sparkCanPayScannedInvoice,
+            channelsCanPay: channelsCanPayScannedInvoice,
             hardwareCovers: Self.hardwareCovers(
                 amountSats: nil,
                 invoiceAmountSats: app.scannedOnchainInvoice?.amountSatoshis,
@@ -642,11 +643,11 @@ struct SendSheet: View {
     }
 
     /// Confirm would offer a Spending payment that can't succeed while the fallback to Savings waits for its first sync.
-    /// Spark or a hardware wallet, whose balances can arrive later, is a way to pay without that sync.
+    /// Spark, a hardware wallet or another channel, whose balances can arrive later, is a way to pay without that sync.
     static func holdsConfirmForSavingsFallback(
-        route: SendRoute, fallbackAwaitsSavings: Bool, hasSynced: Bool, sparkCanPay: Bool, hardwareCovers: Bool
+        route: SendRoute, fallbackAwaitsSavings: Bool, hasSynced: Bool, sparkCanPay: Bool, channelsCanPay: Bool, hardwareCovers: Bool
     ) -> Bool {
-        route == .confirm && fallbackAwaitsSavings && !hasSynced && !sparkCanPay && !hardwareCovers
+        route == .confirm && fallbackAwaitsSavings && !hasSynced && !sparkCanPay && !channelsCanPay && !hardwareCovers
     }
 
     /// The routes after a payment was submitted, which a late validation must not navigate away from. QuickPay waits
@@ -706,6 +707,17 @@ struct SendSheet: View {
             enteredSats: wallet.sendAmountSats
         )
         return !spark.isExiting && Self.sparkCanPay(amountSats: amountSats, isReady: spark.isReady, balanceSats: spark.balanceSats)
+    }
+
+    private var channelsCanPayScannedInvoice: Bool {
+        LightningService.channelsCover(
+            amountSats: Self.deferredLightningAmount(
+                requested: nil,
+                invoiceSats: app.scannedLightningInvoice?.amountSatoshis ?? 0,
+                enteredSats: wallet.sendAmountSats
+            ),
+            channels: wallet.channels ?? []
+        )
     }
 
     /// Spark only pays when Spending does: a unified invoice switched to Savings keeps its Lightning invoice, so Savings
@@ -911,6 +923,14 @@ struct SendSheet: View {
             {
                 validatePaymentAfterSync()
             }
+        }
+        .onChange(of: flow.fallbackAwaitsSavings && channelsCanPayScannedInvoice) { _, isReleased in
+            // Another channel can make the invoice payable while `hasUsableChannels` stays true. Validating it here keeps
+            // the first Savings sync from deciding it again under the payer's review.
+            guard isReleased, Self.reviewsBitcoinTarget(flow.navigationPath.last ?? currentRoot), !isPreparingRequest,
+                  app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running,
+                  !flow.hasValidatedAfterSync, !hasSubmittedPayment else { return }
+            validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
         }
         .task(id: hardwareSendProbe) {
             guard let probe = hardwareSendProbe else { return }

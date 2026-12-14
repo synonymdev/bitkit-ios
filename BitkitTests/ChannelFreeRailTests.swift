@@ -2648,16 +2648,25 @@ extension ChannelFreeRailTests {
 
     func testASpendingConfirmIsHeldWhileItsFallbackWaitsForTheFirstSavingsSync() {
         func holds(
-            route: SendRoute = .confirm, awaits: Bool = true, hasSynced: Bool = false, sparkCanPay: Bool = false, hardwareCovers: Bool = false
+            route: SendRoute = .confirm, awaits: Bool = true, hasSynced: Bool = false, sparkCanPay: Bool = false,
+            channels: [ChannelDetails] = [], hardwareCovers: Bool = false
         ) -> Bool {
             SendSheet.holdsConfirmForSavingsFallback(
-                route: route, fallbackAwaitsSavings: awaits, hasSynced: hasSynced, sparkCanPay: sparkCanPay, hardwareCovers: hardwareCovers
+                route: route, fallbackAwaitsSavings: awaits, hasSynced: hasSynced, sparkCanPay: sparkCanPay,
+                channelsCanPay: LightningService.channelsCover(amountSats: 10000, channels: channels), hardwareCovers: hardwareCovers
             )
         }
         XCTAssertTrue(holds())
         XCTAssertFalse(holds(awaits: false))
         XCTAssertFalse(holds(hasSynced: true), "The sync decides the fallback")
         XCTAssertFalse(holds(sparkCanPay: true), "Spark became able to pay it")
+        // A small channel reconnects first, then one that makes the invoice payable while usable channels already existed
+        let small = ChannelDetails.mock(isUsable: true, outboundCapacityMsat: 4_000_000)
+        let second = ChannelDetails.mock(isUsable: true, outboundCapacityMsat: 7_000_000)
+        let offline = ChannelDetails.mock(isUsable: false, outboundCapacityMsat: 7_000_000)
+        XCTAssertTrue(holds(channels: [small]))
+        XCTAssertTrue(holds(channels: [small, offline]), "An unusable channel can't pay")
+        XCTAssertFalse(holds(channels: [small, second]), "Spending became able to pay it")
         XCTAssertFalse(holds(hardwareCovers: true), "Confirm's From offers the hardware wallet")
         XCTAssertFalse(holds(route: .amount), "Another amount can still be typed")
         // The hold is what keeps the timeout running, which then shows Connection issues
