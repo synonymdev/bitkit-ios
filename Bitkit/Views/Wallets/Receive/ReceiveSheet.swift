@@ -4,7 +4,7 @@ import SwiftUI
 enum ReceiveRoute: Hashable {
     case usdt
     case qr(tab: ReceiveQr.ReceiveTab?)
-    case edit(tab: ReceiveQr.ReceiveTab, onchainOnly: Bool)
+    case edit(tab: ReceiveQr.ReceiveTab, onchainOnly: Bool, keepsTagsInDraft: Bool = false)
     case tag
     case requestOrPay(publicKey: String)
     case paymentRequestRecipient(PaykitPaymentRequestDraft)
@@ -142,12 +142,12 @@ struct ReceiveSheet: View {
                 presentationIsReady: presentationIsReady,
                 onUsdtSelectionChange: { isUsdtSelected = $0 }
             )
-        case let .edit(tab, onchainOnly):
-            ReceiveEdit(navigationPath: $navigationPath, sourceTab: tab, onchainOnly: onchainOnly) { draft in
+        case let .edit(tab, onchainOnly, keepsTagsInDraft):
+            ReceiveEdit(navigationPath: $navigationPath, sourceTab: tab, onchainOnly: onchainOnly, keepsTagsInDraft: keepsTagsInDraft) { draft in
                 navigationPath.append(.paymentRequestRecipient(draft))
             }
         case .tag:
-            ReceiveTag(navigationPath: $navigationPath)
+            ReceiveTag(navigationPath: $navigationPath, keepsTagsInDraft: tagEditorUsesDraft)
         case let .requestOrPay(publicKey):
             RequestOrPayView(publicKey: publicKey, presentationID: config.id, isCurrentRoute: { navigationPath.isEmpty }) { target in
                 navigationPath.append(.paymentRequestAmount(Self.defaultPaymentRequestDraft, target))
@@ -186,6 +186,13 @@ struct ReceiveSheet: View {
         case let .paymentRequestSent(request):
             PaymentRequestSentView(request: request)
         }
+    }
+
+    private var tagEditorUsesDraft: Bool {
+        guard case let .edit(_, _, keepsTagsInDraft) = navigationPath.dropLast().last ?? config.initialRoute else {
+            return false
+        }
+        return keepsTagsInDraft
     }
 
     static var defaultPaymentRequestDraft: PaykitPaymentRequestDraft {

@@ -1097,6 +1097,22 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         try await assertOpeningCanEditWhileLightningIsPending(resetTags: false)
     }
 
+    func testOpeningRequestCanPublishDraftTagsWithoutExistingMetadata() async throws {
+        let wallet = TaggedReceiveWallet()
+        wallet.gateFirstHash = false
+        wallet.metadata.removeAll()
+        wallet.metadataAddresses.removeAll()
+        wallet.invoiceAmountSats = 2000
+
+        let published = try await wallet.refreshReceiveRequest(
+            forceRefreshBolt11: true, syncPublicPaykit: false, preparesOpeningRequestForEdit: true, draftTags: ["Dinner"]
+        )
+
+        XCTAssertTrue(published)
+        XCTAssertEqual(wallet.metadata["ln-first"], ["Dinner"])
+        XCTAssertEqual(wallet.metadataAddresses["ln-first"], "bcrt1qreceive")
+    }
+
     private func assertOpeningCanEditWhileLightningIsPending(resetTags: Bool) async throws {
         let wallet = GatedReceiveWallet()
         wallet.invoiceAmountSats = 1000

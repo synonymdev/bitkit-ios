@@ -6,6 +6,7 @@ struct ReceiveQr: View {
     @EnvironmentObject private var settings: SettingsViewModel
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var wallet: WalletViewModel
+    @EnvironmentObject private var tagManager: TagManager
     @Environment(UsdtWalletManager.self) private var usdt
     @Environment(HwWalletManager.self) private var hwWalletManager
     @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
@@ -589,10 +590,11 @@ struct ReceiveQr: View {
             (!needsInvoiceRefresh || wallet.isOpeningReceiveReadyForEdit)
         return QrArea(
             uri: "", imageAsset: nil, accentColor: tab == .spending ? .purpleAccent : .brandAccent,
-            onEdit: (canEdit ? editRoute(for: tab) : nil).map { route in
+            onEdit: (canEdit ? editRoute(for: tab, keepsTagsInDraft: needsInvoiceRefresh) : nil).map { route in
                 {
-                    // This opening refresh already reset tags. Preserve tags added in Edit when the QR reappears.
-                    resetTagsOnOpeningRefresh = false
+                    if needsInvoiceRefresh {
+                        resetTagsOnOpeningRefresh = false
+                    }
                     navigationPath.append(route)
                 }
             }
@@ -705,8 +707,8 @@ struct ReceiveQr: View {
         }
     }
 
-    private func editRoute(for tab: ReceiveTab) -> ReceiveRoute? {
-        .edit(tab: tab, onchainOnly: tab == .hardware)
+    private func editRoute(for tab: ReceiveTab, keepsTagsInDraft: Bool = false) -> ReceiveRoute? {
+        .edit(tab: tab, onchainOnly: tab == .hardware, keepsTagsInDraft: keepsTagsInDraft)
     }
 
     private struct ImageConfig {
@@ -768,7 +770,8 @@ struct ReceiveQr: View {
                     resetTags: startsNewRequest && resetTagsOnOpeningRefresh,
                     allowsLightning: trigger.source != .cachedBitcoin,
                     allowsBitcoinFallback: true,
-                    preparesOpeningRequestForEdit: startsNewRequest
+                    preparesOpeningRequestForEdit: startsNewRequest,
+                    draftTags: startsNewRequest && !resetTagsOnOpeningRefresh ? tagManager.selectedTagsArray : nil
                 )
                 guard isCurrent() else { return }
                 if published {

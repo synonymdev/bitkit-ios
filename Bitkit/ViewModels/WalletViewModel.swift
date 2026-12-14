@@ -2202,7 +2202,8 @@ class WalletViewModel: ObservableObject {
         resetTags: Bool = false,
         allowsLightning: Bool = true,
         allowsBitcoinFallback: Bool = false,
-        preparesOpeningRequestForEdit: Bool = false
+        preparesOpeningRequestForEdit: Bool = false,
+        draftTags: [String]? = nil
     ) async throws -> Bool {
         try Task.checkCancellation()
         guard isReceiveWorkAvailable else { return false }
@@ -2241,7 +2242,7 @@ class WalletViewModel: ObservableObject {
 
         do {
             let oldPaymentId = await paymentId()
-            var tagsToMigrate: [String] = []
+            var tagsToMigrate = draftTags ?? []
             if resetTags {
                 try Task.checkCancellation()
                 guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
@@ -2251,7 +2252,7 @@ class WalletViewModel: ObservableObject {
                     metadataCancelled.withLock { $0 = true }
                 }
             }
-            if let oldPaymentId, !oldPaymentId.isEmpty {
+            if draftTags == nil, let oldPaymentId, !oldPaymentId.isEmpty {
                 if let tags = await receiveInvoiceTags(paymentId: oldPaymentId) {
                     tagsToMigrate = tags
                 } else if !committedAddress.isEmpty {

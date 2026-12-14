@@ -14,6 +14,7 @@ struct ReceiveEdit: View {
     @Binding var navigationPath: [ReceiveRoute]
     let sourceTab: ReceiveQr.ReceiveTab
     let onchainOnly: Bool
+    let keepsTagsInDraft: Bool
     let onSendPaymentRequest: (PaykitPaymentRequestDraft) -> Void
 
     @State private var amountViewModel = AmountInputViewModel()
@@ -162,6 +163,12 @@ struct ReceiveEdit: View {
         wallet.invoiceAmountSats = amountSats
         wallet.invoiceNote = note
 
+        if keepsTagsInDraft {
+            // Return to the visible QR task to publish the first request with the edited amount, note and tags.
+            dismiss()
+            return
+        }
+
         await Self.finishEditing(
             onchainOnly: onchainOnly,
             dismiss: { dismiss() },
@@ -202,7 +209,9 @@ struct ReceiveEdit: View {
 
     private func deleteTag(_ tag: String) async {
         do {
-            try await wallet.mutateReceiveTags(.remove([tag]))
+            if !keepsTagsInDraft {
+                try await wallet.mutateReceiveTags(.remove([tag]))
+            }
 
             await MainActor.run {
                 tagManager.removeTagFromSelection(tag)
