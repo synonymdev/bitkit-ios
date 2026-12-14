@@ -283,9 +283,11 @@ class VssBackupClient {
     }
 
     /// Records `value` as a copy of `key` this device holds, such as one it restored, so later merges skip it.
-    func markSeen(key: String, value: Data) {
+    func markSeen(key: String, value: Data) async {
         do {
-            try vssMarkSeen(key: key, value: value)
+            try await coordinator.withClient(domain: .app, setup: { [self] in try await setup() }) {
+                try vssMarkSeen(key: key, value: value)
+            }
         } catch {
             Logger.warn("VSS 'markSeen' error for '\(key)': \(error)", context: "VssBackupClient")
         }

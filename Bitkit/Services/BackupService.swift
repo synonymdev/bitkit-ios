@@ -2069,7 +2069,7 @@ class BackupService {
                 try await restoreAction(dataBytes)
                 if let item, Self.mergedCategories.contains(category) {
                     setMergedVersion(item.version, category: category)
-                    vssBackupClient.markSeen(key: category.rawValue, value: item.value)
+                    await vssBackupClient.markSeen(key: category.rawValue, value: item.value)
                 }
                 Logger.info("Restore success for: '\(category.rawValue)'", context: "BackupService")
             } else {
