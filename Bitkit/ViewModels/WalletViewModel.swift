@@ -2312,10 +2312,12 @@ class WalletViewModel: ObservableObject {
             }
             return true
         } catch {
-            if Task.isCancelled {
-                throw error
+            guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else {
+                if Task.isCancelled {
+                    throw error
+                }
+                return false
             }
-            guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
             if !reportsError, hasMatchingInputs, bolt11 == cachedInvoice, hasCoherentReceiveInvoice,
                invoiceAmountSats == (amountSats ?? 0), invoiceNote == note
             {
