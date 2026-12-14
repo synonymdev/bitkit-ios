@@ -2313,12 +2313,19 @@ class WalletViewModel: ObservableObject {
             let hash = await receiveInvoicePaymentHash(invoice: invoice)
             try Task.checkCancellation()
             guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
-            await withTaskCancellationHandler {
-                await persistPreActivityMetadata(
-                    paymentId: hash ?? address, paymentHash: hash, address: address, tags: tagsToMigrate, isCurrent: canPersistMetadata
-                )
-            } onCancel: {
-                metadataCancelled.withLock { $0 = true }
+            do {
+                try await withTaskCancellationHandler {
+                    try await persistPreActivityMetadata(
+                        paymentId: hash ?? address, paymentHash: hash, address: address, tags: tagsToMigrate, isCurrent: canPersistMetadata
+                    )
+                } onCancel: {
+                    metadataCancelled.withLock { $0 = true }
+                }
+            } catch {
+                // Keep an explicit tag draft available for Retry until those tags are stored.
+                if draftTags?.isEmpty == false {
+                    throw error
+                }
             }
             try Task.checkCancellation()
             guard isReceiveRefreshCurrent(refreshID, addressType: addressType),
@@ -2455,12 +2462,12 @@ class WalletViewModel: ObservableObject {
 
         let paymentHash = await paymentHash()
 
-        await persistPreActivityMetadata(paymentId: paymentId, paymentHash: paymentHash, address: onchainAddress, tags: tags)
+        try? await persistPreActivityMetadata(paymentId: paymentId, paymentHash: paymentHash, address: onchainAddress, tags: tags)
     }
 
     func persistPreActivityMetadata(
         paymentId: String, paymentHash: String?, address: String, tags: [String], isCurrent: @escaping @Sendable () -> Bool = { true }
-    ) async {
+    ) async throws {
         let currentTime = UInt64(Date().timeIntervalSince1970)
         let preActivityMetadata = BitkitCore.PreActivityMetadata(
             walletId: WalletScope.default,
@@ -2476,7 +2483,7 @@ class WalletViewModel: ObservableObject {
             createdAt: currentTime
         )
 
-        try? await coreService.activity.addPreActivityMetadata(preActivityMetadata, isCurrent: isCurrent)
+        try await coreService.activity.addPreActivityMetadata(preActivityMetadata, isCurrent: isCurrent)
     }
 
     /// Formats satoshi amount to Bitcoin decimal format for BIP21 URIs

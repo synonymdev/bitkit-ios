@@ -1138,6 +1138,28 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         XCTAssertEqual(wallet.metadataAddresses["ln-first"], "bcrt1qreceive")
     }
 
+    func testOpeningRequestCanRetryAfterDraftTagsFailToPersist() async throws {
+        let wallet = TaggedReceiveWallet()
+        wallet.gateFirstHash = false
+        wallet.metadata.removeAll()
+        wallet.metadataAddresses.removeAll()
+        wallet.failNextMetadataWrite = true
+        wallet.invoiceAmountSats = 2000
+
+        do {
+            _ = try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, draftTags: ["Dinner"])
+            XCTFail("Expected draft tag persistence to fail")
+        } catch {
+            XCTAssertTrue(wallet.bip21.isEmpty)
+            XCTAssertTrue(wallet.metadata.isEmpty)
+        }
+
+        let retried = try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, draftTags: ["Dinner"])
+        XCTAssertTrue(retried)
+        XCTAssertEqual(wallet.metadata["ln-second"], ["Dinner"])
+        XCTAssertEqual(wallet.metadataAddresses["ln-second"], "bcrt1qreceive")
+    }
+
     private func assertOpeningCanEditWhileLightningIsPending(resetTags: Bool) async throws {
         let wallet = GatedReceiveWallet()
         wallet.invoiceAmountSats = 1000
@@ -1954,6 +1976,8 @@ private final class TaggedReceiveWallet: WalletViewModel {
     }
 
     var addressReads = 0
+    var failNextMetadataWrite = false
+
     override func receiveInvoiceTags(paymentId: String, searchByAddress: Bool = false) async -> [String]? {
         if searchByAddress {
             addressReads += 1
@@ -1993,7 +2017,11 @@ private final class TaggedReceiveWallet: WalletViewModel {
 
     override func persistPreActivityMetadata(
         paymentId: String, paymentHash: String?, address: String, tags: [String], isCurrent: @escaping @Sendable () -> Bool
-    ) async {
+    ) async throws {
+        if failNextMetadataWrite {
+            failNextMetadataWrite = false
+            throw TestError.metadataWriteFailed
+        }
         for key in metadataAddresses.filter({ $0.value == address }).map(\.key) {
             metadata.removeValue(forKey: key)
             metadataAddresses.removeValue(forKey: key)
@@ -2018,7 +2046,7 @@ private final class TaggedReceiveWallet: WalletViewModel {
         }
     }
 
-    private enum TestError: Error { case missingMetadata }
+    private enum TestError: Error { case missingMetadata, metadataWriteFailed }
 
     func releaseFirstWrite() {
         firstWrite?.resume()
