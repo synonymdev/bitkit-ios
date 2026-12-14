@@ -73,7 +73,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
         let reservations = try PrivatePaykitAddressReservationStore(
             defaults: XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)),
             operations: .init(
-                next: { _ in
+                next: { _, _ in
                     let index = allocations.withLock { count in
                         defer { count += 1 }
                         return count
@@ -81,7 +81,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
                     return .init(address: "bcrt1qreceive\(index)", index: index)
                 },
                 resolve: { _, index in "bcrt1qreceive\(index)" },
-                reveal: { _, _ in },
+                reveal: { _, _, _ in },
                 isUsed: { _ in false }
             )
         )
@@ -133,7 +133,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
         let reservations = try PrivatePaykitAddressReservationStore(
             defaults: XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)),
             operations: .init(
-                next: { _ in
+                next: { _, _ in
                     let index = allocations.withLock { count in
                         defer { count += 1 }
                         return count
@@ -149,7 +149,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
                     }
                     return "\(prefix)receive\(index)"
                 },
-                reveal: { _, _ in },
+                reveal: { _, _, _ in },
                 isUsed: { _ in false }
             )
         )
@@ -281,6 +281,131 @@ final class WalletViewModelReceiveTests: XCTestCase {
         XCTAssertTrue(wallet.bip21.isEmpty)
         XCTAssertEqual(wallet.metadataPersistenceCount, 0)
         XCTAssertNil(wallet.receiveInvoiceError)
+    }
+
+    func testCancellingReceiveWhileMetadataIsQueuedPreventsTheWrite() async throws {
+        snapshotAppDefaultsDomain()
+        let wallet = ReceiveWalletSpy()
+        wallet.onchainAddress = "cached-address"
+        wallet.bolt11 = ""
+        wallet.bip21 = ""
+        wallet.nodeLifecycleState = .running
+        let write = ReceiveGate("Metadata queued")
+        wallet.beforeFirstMetadataPersistence = { await write.wait() }
+        let refresh = Task { try await wallet.refreshBip21(syncPublicPaykit: false) }
+        defer {
+            write.release()
+            refresh.cancel()
+        }
+
+        await fulfillment(of: [write.started], timeout: 5)
+        refresh.cancel()
+        write.release()
+        do {
+            try await refresh.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+
+        XCTAssertEqual(wallet.metadataPersistenceCount, 0)
+        XCTAssertTrue(wallet.bip21.isEmpty)
+    }
+
+    func testRetiredReservationLookupCannotClearAReplacementReceiveAddress() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        defaults.set("nativeSegwit", forKey: "selectedAddressType")
+        let prefix = Env.network == .bitcoin ? "bc1q" : "bcrt1q"
+        let allocations = OSAllocatedUnfairLock(initialState: UInt32(0))
+        let sessionIsCurrent = OSAllocatedUnfairLock(initialState: true)
+        let lookup = ReceiveGate("Reserved cache lookup")
+        let store = PrivatePaykitAddressReservationStore(
+            defaults: defaults,
+            operations: .init(
+                next: { _, _ in
+                    allocations.withLock { count in
+                        defer { count += 1 }
+                        return .init(address: "\(prefix)receive\(count)", index: count)
+                    }
+                },
+                resolve: { _, index in
+                    await lookup.wait()
+                    return "\(prefix)receive\(index)"
+                },
+                reveal: { _, _, _ in },
+                isUsed: { _ in false }
+            )
+        )
+        let reserved = try await store.currentOrRotatedPublicAddress(for: "pubky" + String(repeating: "y", count: 52))
+        defaults.set(reserved, forKey: "onchainAddress")
+        let older = Task {
+            try await store.nextNonReservedReceiveAddress(
+                addressType: .nativeSegwit, isCurrent: { sessionIsCurrent.withLock { $0 } }
+            )
+        }
+        defer {
+            lookup.release()
+            older.cancel()
+        }
+
+        await fulfillment(of: [lookup.started], timeout: 5)
+        sessionIsCurrent.withLock { $0 = false }
+        defaults.set("\(prefix)replacement", forKey: "onchainAddress")
+        lookup.release()
+        do {
+            _ = try await older.value
+            XCTFail("Expected retirement to cancel the allocation")
+        } catch is CancellationError {}
+
+        XCTAssertEqual(defaults.string(forKey: "onchainAddress"), "\(prefix)replacement")
+        XCTAssertEqual(allocations.withLock { $0 }, 1)
+    }
+
+    func testRetiringReceiveWhileLdkDerivationIsQueuedPreventsAllocation() async throws {
+        snapshotAppDefaultsDomain()
+        let derivation = ReceiveGate("Derivation queued")
+        let allocations = OSAllocatedUnfairLock(initialState: UInt32(0))
+        let reservations = try PrivatePaykitAddressReservationStore(
+            defaults: XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)),
+            operations: .init(
+                next: { _, isCurrent in
+                    await derivation.wait()
+                    guard isCurrent() else { throw CancellationError() }
+                    return allocations.withLock { count in
+                        defer { count += 1 }
+                        return .init(address: "bcrt1qreceive\(count)", index: count)
+                    }
+                },
+                resolve: { _, index in "bcrt1qreceive\(index)" },
+                reveal: { _, _, _ in },
+                isUsed: { _ in false }
+            )
+        )
+        let wallet = ReceiveWalletSpy(
+            transferService: TransferService(lightningService: .shared),
+            sheetViewModel: SheetViewModel(),
+            feeEstimatesManager: FeeEstimatesManager(),
+            receiveAddressReservations: reservations
+        )
+        wallet.onchainAddress = ""
+        wallet.bolt11 = ""
+        wallet.bip21 = ""
+        wallet.nodeLifecycleState = .running
+        let older = Task { try await wallet.refreshBip21(syncPublicPaykit: false) }
+        defer {
+            derivation.release()
+            older.cancel()
+        }
+
+        await fulfillment(of: [derivation.started], timeout: 5)
+        wallet.setReceiveAddressTypeChanging(true)
+        derivation.release()
+        try await older.value
+
+        XCTAssertEqual(allocations.withLock { $0 }, 0)
+        XCTAssertTrue(wallet.bip21.isEmpty)
+        wallet.setReceiveAddressTypeChanging(false)
+        try await wallet.refreshBip21(syncPublicPaykit: false)
+        XCTAssertEqual(allocations.withLock { $0 }, 1)
+        XCTAssertEqual(wallet.onchainAddress, "bcrt1qreceive0")
     }
 
     @MainActor

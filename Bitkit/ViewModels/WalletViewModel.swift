@@ -1886,17 +1886,20 @@ class WalletViewModel: ObservableObject {
         let id = UUID()
         let storedAddressType = UserDefaults.standard.string(forKey: "selectedAddressType")
         let wipe = WipeCoordinator.shared
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        let canAllocate: @Sendable () -> Bool = { [receiveSessionIsCurrent] in
+            !cancelled.withLock { $0 } && receiveSessionIsCurrent.withLock { $0 } && wipe.allowsWalletWork &&
+                UserDefaults.standard.string(forKey: "selectedAddressType") == storedAddressType
+        }
         let task = Task {
             do {
-                try Task.checkCancellation()
-                guard isReceiveWorkAvailable else { throw CancellationError() }
-                return try await receiveAddressReservations.nextNonReservedReceiveAddress(
-                    addressType: addressType,
-                    isCurrent: { [receiveSessionIsCurrent] in
-                        receiveSessionIsCurrent.withLock { $0 } && wipe.allowsWalletWork &&
-                            UserDefaults.standard.string(forKey: "selectedAddressType") == storedAddressType
-                    }
-                )
+                return try await withTaskCancellationHandler {
+                    try Task.checkCancellation()
+                    guard isReceiveWorkAvailable else { throw CancellationError() }
+                    return try await receiveAddressReservations.nextNonReservedReceiveAddress(addressType: addressType, isCurrent: canAllocate)
+                } onCancel: {
+                    cancelled.withLock { $0 = true }
+                }
             } catch {
                 if pendingReceiveAddress?.id == id {
                     pendingReceiveAddress = nil
@@ -2168,8 +2171,9 @@ class WalletViewModel: ObservableObject {
         let storedAddressType = UserDefaults.standard.string(forKey: "selectedAddressType")
         let refreshID = UUID()
         let wipe = WipeCoordinator.shared
+        let metadataCancelled = OSAllocatedUnfairLock(initialState: false)
         let canPersistMetadata: @Sendable () -> Bool = { [receiveSessionIsCurrent, receiveRefreshRevision] in
-            receiveSessionIsCurrent.withLock { $0 } && wipe.allowsWalletWork &&
+            !metadataCancelled.withLock { $0 } && receiveSessionIsCurrent.withLock { $0 } && wipe.allowsWalletWork &&
                 receiveRefreshRevision.withLock { $0 == refreshID } &&
                 UserDefaults.standard.string(forKey: "selectedAddressType") == storedAddressType
         }
@@ -2240,9 +2244,13 @@ class WalletViewModel: ObservableObject {
             let hash = await receiveInvoicePaymentHash(invoice: invoice)
             try Task.checkCancellation()
             guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return }
-            await persistPreActivityMetadata(
-                paymentId: hash ?? address, paymentHash: hash, address: address, tags: tagsToMigrate, isCurrent: canPersistMetadata
-            )
+            await withTaskCancellationHandler {
+                await persistPreActivityMetadata(
+                    paymentId: hash ?? address, paymentHash: hash, address: address, tags: tagsToMigrate, isCurrent: canPersistMetadata
+                )
+            } onCancel: {
+                metadataCancelled.withLock { $0 = true }
+            }
             try Task.checkCancellation()
             guard isReceiveRefreshCurrent(refreshID, addressType: addressType), invoice != cachedInvoice || bolt11 == cachedInvoice else { return }
             onchainAddress = address
