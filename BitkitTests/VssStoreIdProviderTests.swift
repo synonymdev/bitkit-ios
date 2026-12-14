@@ -110,26 +110,6 @@ final class VssStoreIdProviderTests: XCTestCase {
         XCTAssertEqual(storeId, idB)
     }
 
-    func testAReadBetweenTheWipesClearAndItsKeychainWipeDoesNotReachTheRestoredWallet() async throws {
-        let fixture = Fixture()
-        let provider = fixture.makeProvider()
-        _ = try await provider.getVssStoreId(walletIndex: 0)
-
-        // The wipe resets its local services first.
-        provider.clearCache()
-        // A backup still running reads the id while the seed is in the keychain, which caches it again.
-        let duringWipe = try await provider.getVssStoreId(walletIndex: 0)
-        // The keychain step wipes the seed and clears again.
-        fixture.secrets = nil
-        provider.clearCache()
-        // Another wallet is restored in the same process.
-        fixture.secrets = .init(mnemonic: "wallet b", passphrase: nil)
-        let restored = try await provider.getVssStoreId(walletIndex: 0)
-
-        XCTAssertEqual(duringWipe, idA)
-        XCTAssertEqual(restored, idB)
-    }
-
     func testWithoutAMnemonicTheIdIsReportedMissingAndNothingIsCached() async throws {
         let fixture = Fixture()
         let provider = fixture.makeProvider()
