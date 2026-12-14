@@ -1,4 +1,4 @@
-import Paykit
+import BitkitCore
 import SwiftUI
 
 // MARK: - Config & Sheet Item
@@ -51,9 +51,9 @@ func pubkyAuthApprovalFailureDescription(_ error: Error) -> String {
     switch error {
     case let PubkyAuthRequestError.signerMismatch(expectedSigner):
         pubkyAuthOtherPubkyDescription(expectedSigner)
-    case let PaykitError.Identity(code, _) where code == "signup_code_rejected":
+    case PubkyError.SignupCodeRejected:
         t("profile__auth_error_signup_code_rejected")
-    case PaykitError.Transport:
+    case PubkyError.Transport:
         t("pubky_auth__identity_unavailable_desc")
     default:
         error.localizedDescription
@@ -92,7 +92,6 @@ struct PubkyAuthApprovalSheetItem: SheetItem {
 // MARK: - Sheet View
 
 struct PubkyAuthApprovalSheet: View {
-    @Environment(UsdtWalletManager.self) private var usdt
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var sheets: SheetViewModel
     @EnvironmentObject private var pubkyProfile: PubkyProfileManager
@@ -102,9 +101,6 @@ struct PubkyAuthApprovalSheet: View {
 
     @State private var state: ApprovalState
     @State private var isShowingAuthCheck = false
-    @State private var usdtAddress: String?
-    @State private var usdtUnavailable = false
-    @State private var shareUsdt = false
     @State private var existingAccounts: [WatchOnlyAccountRecord] = []
     @State private var selectedAccountId: UUID?
     @State private var deliveredAccountId: UUID?
@@ -124,17 +120,6 @@ struct PubkyAuthApprovalSheet: View {
             self != .authorizing
         }
 
-        mutating func updateUsdtAvailability(isEnabled: Bool, claim: PubkyAuthClaim?, shareUsdt: inout Bool) {
-            if !isEnabled {
-                shareUsdt = false
-                if self == .watchOnlyConsent, claim?.sharesBitcoin != true {
-                    self = .authorize
-                }
-            } else if self == .authorize, claim?.requiresUsdtAddress == true {
-                self = .watchOnlyConsent
-            }
-        }
-
         @MainActor
         mutating func approveWatchOnlyConsent(offersAccountChoice: Bool = false) -> Bool {
             guard self == .watchOnlyConsent else { return false }
@@ -152,17 +137,11 @@ struct PubkyAuthApprovalSheet: View {
 
     init(config: PubkyAuthApprovalSheetItem) {
         self.config = config
-        let isUsdtEnabled = Env.isUsdtEnabled && UsdtPreference.isEnabled()
-        _state = State(initialValue: Self.initialState(for: config.request, isUsdtEnabled: isUsdtEnabled))
-        _shareUsdt = State(initialValue: config.request.bitkitClaim?.sharesUsdt == true && isUsdtEnabled)
+        _state = State(initialValue: Self.initialState(for: config.request))
     }
 
-    static func initialState(
-        for request: PubkyAuthRequest,
-        isUsdtEnabled: Bool = Env.isUsdtEnabled && UsdtPreference.isEnabled()
-    ) -> ApprovalState {
-        let claim = request.bitkitClaim
-        return claim?.sharesBitcoin == true || (claim?.sharesUsdt == true && isUsdtEnabled) ? .watchOnlyConsent : .authorize
+    static func initialState(for request: PubkyAuthRequest) -> ApprovalState {
+        request.bitkitClaim?.sharesBitcoin == true ? .watchOnlyConsent : .authorize
     }
 
     static func requiresIdentityCreation(for request: PubkyAuthRequest, profile: PubkyProfileManager) -> Bool {
@@ -183,11 +162,7 @@ struct PubkyAuthApprovalSheet: View {
     }
 
     private var hasReceivingDetails: Bool {
-        Self.initialState(for: config.request, isUsdtEnabled: settings.isUsdtEnabled) == .watchOnlyConsent
-    }
-
-    private var usdtAuthorizationUnavailable: Bool {
-        config.request.bitkitClaim?.requiresUsdtAddress == true && !settings.isUsdtEnabled
+        Self.initialState(for: config.request) == .watchOnlyConsent
     }
 
     private var showsBackButton: Bool {
@@ -200,29 +175,11 @@ struct PubkyAuthApprovalSheet: View {
 
     var body: some View {
         Sheet(id: .pubkyAuthApproval, data: config, backgroundColor: .gray7, applyGradient: false) {
-            if usdtAuthorizationUnavailable {
-                VStack(alignment: .leading, spacing: 24) {
-                    SheetHeader(title: t("pubky_auth__title"), topPadding: 28, bottomPadding: 22, dragIndicatorTopPadding: 8)
-                    BodyMText(t("usdt__disabled"))
-                    Spacer()
-                    CustomButton(title: t("common__cancel")) { sheets.hideSheet() }
-                        .accessibilityIdentifier("PubkyAuthCancel")
-                }
-                .padding(.horizontal, 16)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("PubkyAuthUsdtUnavailable")
-            } else if state == .watchOnlyConsent {
+            if state == .watchOnlyConsent {
                 watchOnlyConsentContent
             } else {
                 authorizationFlowContent
             }
-        }
-        .task(id: settings.isUsdtEnabled) {
-            state.updateUsdtAvailability(isEnabled: settings.isUsdtEnabled, claim: config.request.bitkitClaim, shareUsdt: &shareUsdt)
-            if !settings.isUsdtEnabled {
-                usdtAddress = nil
-            }
-            await loadUsdtAddress()
         }
         .task {
             guard config.request.bitkitClaim?.sharesBitcoin == true,
@@ -279,20 +236,10 @@ struct PubkyAuthApprovalSheet: View {
             }
             .frame(maxHeight: .infinity, alignment: .bottom)
 
-            if config.request.bitkitClaim?.sharesUsdt == true, settings.isUsdtEnabled,
-               config.request.bitkitClaim?.requiresUsdtAddress != true || usdtAddress == nil
-            {
-                usdtSharingConsent
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 32)
-            }
-
             HStack(spacing: 16) {
                 CustomButton(title: t("common__cancel"), variant: .secondary, titleKerning: 0, titleLineHeight: 20) { sheets.hideSheet() }
                     .accessibilityIdentifier("PubkyAuthWatchOnlyCancel")
-                CustomButton(title: t("pubky_auth__watch_only_intro_approve"), isDisabled: receivingDetailsUnavailable,
-                             titleKerning: 0, titleLineHeight: 20)
-                {
+                CustomButton(title: t("pubky_auth__watch_only_intro_approve"), titleKerning: 0, titleLineHeight: 20) {
                     _ = state.approveWatchOnlyConsent(offersAccountChoice: offersAccountChoice)
                 }
                 .accessibilityIdentifier("PubkyAuthWatchOnlyApprove")
@@ -315,39 +262,10 @@ struct PubkyAuthApprovalSheet: View {
 
     private var watchOnlyConsentIntroduction: some View {
         VStack(alignment: .leading, spacing: 8) {
-            DisplayText(t("pubky_auth__watch_only_intro_title"),
-                        accentColor: config.request.bitkitClaim?.sharesBitcoin == true ? .blueAccent : .usdtAccent)
-            BodyMText(t(introDescriptionKey), kerning: 0, lineHeight: 22)
+            DisplayText(t("pubky_auth__watch_only_intro_title"), accentColor: .blueAccent)
+            BodyMText(t("pubky_auth__watch_only_intro_description"), kerning: 0, lineHeight: 22)
                 .accessibilityIdentifier("PubkyAuthWatchOnlyConsentDescription")
         }
-    }
-
-    private var receivingDetailsUnavailable: Bool {
-        (config.request.bitkitClaim?.requiresUsdtAddress == true || shareUsdt) && usdtAddress == nil
-    }
-
-    private var usdtSharingConsent: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if config.request.bitkitClaim?.requiresUsdtAddress != true {
-                Toggle(isOn: $shareUsdt) {
-                    BodyMText(t(config.request.bitkitClaim?.sharesBitcoin == true
-                            ? "pubky_auth__share_usdt_optional" : "pubky_auth__share_usdt"), kerning: 0, lineHeight: 22)
-                }
-                .tint(.blueAccent)
-                .accessibilityIdentifier("PubkyAuthShareUsdt")
-            }
-            if shareUsdt || config.request.bitkitClaim?.requiresUsdtAddress == true {
-                if usdtUnavailable {
-                    BodySText(t("pubky_auth__usdt_unavailable"), textColor: .white64)
-                    Button(t("common__retry")) { Task { await loadUsdtAddress() } }
-                        .tint(.blueAccent)
-                } else if usdtAddress == nil {
-                    ProgressView()
-                }
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("PubkyAuthUsdtDetails")
     }
 
     // MARK: - Authorization
@@ -390,7 +308,6 @@ struct PubkyAuthApprovalSheet: View {
                 CustomButton(title: t("pubky_auth__title"), titleKerning: 0, titleLineHeight: 20) {
                     await onAuthorize()
                 }
-                .disabled(receivingDetailsUnavailable || (config.request.bitkitClaim?.requiresUsdtAddress == true && !shareUsdt))
                 .accessibilityIdentifier("PubkyAuthAuthorize")
             }
         }
@@ -511,30 +428,16 @@ struct PubkyAuthApprovalSheet: View {
                     }
 
                     let relayUrl = config.request.relayDisplayUrl
-                    let showsPaykitAccess = config.request.bitkitClaim?.includesPaykitAccess == true
 
                     if !config.request.permissions.isEmpty {
                         permissionsSection
-                        if relayUrl != nil || showsPaykitAccess {
+                        if relayUrl != nil {
                             sectionDivider
                         }
                     }
 
                     if let relayUrl {
                         relaySection(relayUrl)
-                        if showsPaykitAccess {
-                            sectionDivider
-                        }
-                    }
-
-                    if showsPaykitAccess {
-                        VStack(alignment: .leading, spacing: 8) {
-                            CaptionMText(t("pubky_auth__details"), textColor: .white64).frame(minHeight: 18)
-                            BodySText(t("pubky_auth__paykit_access_description"), textColor: .textPrimary, kerning: 0, lineHeight: 20)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("PubkyAuthPaykitAccess")
                     }
 
                     Spacer(minLength: 32)
@@ -585,39 +488,6 @@ struct PubkyAuthApprovalSheet: View {
         )
     }
 
-    private var introDescriptionKey: String {
-        if config.request.bitkitClaim?.sharesBitcoin == true {
-            return "pubky_auth__watch_only_intro_description"
-        }
-        return config.request.bitkitClaim?.requiresUsdtAddress == true
-            ? "pubky_auth__usdt_intro_description" : "pubky_auth__usdt_intro_optional"
-    }
-
-    private var sharingSuccessKey: String {
-        if shareUsdt, usdtAddress != nil, config.request.bitkitClaim?.sharesUsdt == true {
-            return config.request.bitkitClaim?.sharesBitcoin == true ? "pubky_auth__shared_both" : "pubky_auth__shared_usdt"
-        }
-        return "pubky_auth__shared_bitcoin"
-    }
-
-    private func loadUsdtAddress() async {
-        guard config.request.bitkitClaim?.sharesUsdt == true, settings.isUsdtEnabled else { return }
-        usdtAddress = nil
-        usdtUnavailable = false
-        do {
-            let address = try await usdt.paymentEndpoint().value
-            guard settings.isUsdtEnabled else { return }
-            usdtAddress = address
-            if config.request.bitkitClaim?.requiresUsdtAddress == true {
-                shareUsdt = true
-            }
-        } catch {
-            usdtAddress = nil
-            usdtUnavailable = true
-            shareUsdt = false
-        }
-    }
-
     private func relaySection(_ relayUrl: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             CaptionMText(t("pubky_auth__authorization_relay"), textColor: .white64).frame(minHeight: 18)
@@ -654,8 +524,7 @@ struct PubkyAuthApprovalSheet: View {
                 t("pubky_auth__success_named"),
                 variables: ["pubky": truncatedPublicKey, "clientId": requesterText, "service": serviceText]
             )
-        let sharedDetails = config.request.bitkitClaim?.sharesBitcoin == true || (shareUsdt && usdtAddress != nil)
-            ? "\n\n" + t(sharingSuccessKey) : ""
+        let sharedDetails = config.request.bitkitClaim?.sharesBitcoin == true ? "\n\n" + t("pubky_auth__shared_bitcoin") : ""
         return BodyMText(
             authorization + sharedDetails,
             accentColor: .textPrimary,
@@ -746,7 +615,7 @@ struct PubkyAuthApprovalSheet: View {
 
     @MainActor
     private func onAuthorize() async {
-        guard !usdtAuthorizationUnavailable, state.beginAuthorization() else { return }
+        guard state.beginAuthorization() else { return }
 
         switch resolvePubkyApprovalLocalAuthMode(
             isPinEnabled: settings.pinEnabled,
@@ -781,7 +650,6 @@ struct PubkyAuthApprovalSheet: View {
     private func performAuthorization() async {
         guard state == .authorizing else { return }
         do {
-            guard !usdtAuthorizationUnavailable else { throw PubkyAuthRequestError.invalidPaymentDetails }
             if createsIdentity {
                 try await pubkyProfile.approveSignupAuth(request: config.request)
                 guard sheets.pubkyAuthApprovalSheetItem?.request.rawUrl == config.request.rawUrl else {
@@ -802,10 +670,7 @@ struct PubkyAuthApprovalSheet: View {
                 authUrl: config.request.rawUrl,
                 accountName: watchOnlyAccountName,
                 reusedAccountId: reusedAccountId,
-                secretKeyHex: secretKey,
-                approvedUsdtAddress: shareUsdt && settings.isUsdtEnabled ? usdtAddress : nil,
-                usdtEndpoint: { try await usdt.paymentEndpoint() },
-                isUsdtEnabled: { settings.isUsdtEnabled }
+                secretKeyHex: secretKey
             )
 
             state = .success

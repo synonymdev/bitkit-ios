@@ -1,5 +1,5 @@
 @testable import Bitkit
-import Paykit
+import BitkitCore
 import XCTest
 
 /// Tests for PubkyAuthRequest capability parsing and permission display.
@@ -312,7 +312,7 @@ final class PubkyAuthRequestTests: XCTestCase {
             let request = try PubkyAuthRequest.parse(url: ringSignupUrl(signupToken: "invite code", scheme: scheme))
 
             XCTAssertTrue(request.isSignup)
-            XCTAssertEqual(request.kind, .signUp)
+            XCTAssertEqual(request.kind, .signup)
             XCTAssertEqual(request.homeserverPublicKey, publicKey)
             XCTAssertEqual(request.signupToken, "invite code")
             XCTAssertEqual(request.relay, "https://relay.example/inbox/")
@@ -330,7 +330,7 @@ final class PubkyAuthRequestTests: XCTestCase {
             let request = try PubkyAuthRequest.parse(url: directSignupUrl(action: action, signupToken: "invite code"))
 
             XCTAssertTrue(request.isSignup)
-            XCTAssertEqual(request.kind, .signUp)
+            XCTAssertEqual(request.kind, .signup)
             XCTAssertEqual(request.homeserverPublicKey, publicKey)
             XCTAssertEqual(request.signupToken, "invite code")
             XCTAssertEqual(request.relay, "")
@@ -346,10 +346,10 @@ final class PubkyAuthRequestTests: XCTestCase {
 
         XCTAssertTrue(request.isSignup)
         XCTAssertTrue(request.isGrantSignup)
-        XCTAssertEqual(request.kind, .signUp)
+        XCTAssertEqual(request.kind, .signup)
         XCTAssertTrue(request.requiresIdentityCreation(hasIdentity: false))
         XCTAssertFalse(request.requiresIdentityCreation(hasIdentity: true))
-        XCTAssertEqual(request.homeserverPublicKey, "pubky" + publicKey)
+        XCTAssertEqual(request.homeserverPublicKey, publicKey)
         XCTAssertEqual(request.signupToken, "invite code")
         XCTAssertEqual(request.clientID, "shop.pubky.app")
         XCTAssertEqual(request.authorizationUrl, url)
@@ -415,26 +415,6 @@ final class PubkyAuthRequestTests: XCTestCase {
         let request = try PubkyAuthRequest.parse(url: url)
 
         XCTAssertEqual(request.bitkitClaim, .watchOnlyAccountV1)
-    }
-
-    func testParseUrlRecognizesIndependentPaykitClaimRequests() throws {
-        for value in [
-            "paykit-access-v1",
-            "paykit-access-v1.watch-only-account-v1",
-            "watch-only-account-v1.paykit-access-v1",
-        ] {
-            let url = authUrl(capabilities: PubkyAuthClaim.requiredCapabilities, claimValues: [value])
-            let request = try PubkyAuthRequest.parse(url: url)
-            let claim = try XCTUnwrap(request.bitkitClaim)
-            XCTAssertEqual(claim.rawValue, value)
-            XCTAssertTrue(claim.includesPaykitAccess)
-            XCTAssertEqual(claim.includesWatchOnlyAccount, value.contains("watch-only-account-v1"))
-            XCTAssertThrowsError(try PubkyAuthRequest.parse(url: authUrl(capabilities: "/pub/:rw", claimValues: [claim.rawValue])))
-            XCTAssertThrowsError(try PubkyAuthRequest.parse(url: authUrl(
-                capabilities: PubkyAuthClaim.requiredCapabilities,
-                claimValues: [claim.rawValue, PubkyAuthClaim.watchOnlyAccountV1.rawValue]
-            )))
-        }
     }
 
     func testParseUrlRejectsInvalidClaimItems() {
@@ -546,7 +526,7 @@ final class PubkyAuthRequestTests: XCTestCase {
         let alphabet = "ybndrfg8ejkmcpqxot1uwisza345h769"
         let notAKey = try XCTUnwrap(
             alphabet.lazy.map { "\($0)\(self.signer.dropFirst())" }
-                .first { (try? Paykit.normalizePubkyPublicKey(value: $0)) == nil },
+                .first { (try? BitkitCore.normalizePubkyPublicKey(value: $0)) == nil },
             "expected a canonical z-base-32 value that is not an Ed25519 point"
         )
 

@@ -1,18 +1,14 @@
 import BitkitCore
 import Foundation
-import Paykit
 
+/// A Bitkit claim an app asks for with its Pubky auth request. Paykit v0.1's Paykit access and USDT address claims are
+/// not supported: Paykit v0.2 has no identity-wide Paykit key, and its endpoints come back with their flow.
 struct PubkyAuthClaim: Equatable {
     private enum Item: String {
-        case paykitAccessV1 = "paykit-access-v1"
         case watchOnlyAccountV1 = "watch-only-account-v1"
-        case usdtAddressV1 = "usdt-address-v1"
     }
 
     static let watchOnlyAccountV1 = Self(items: [.watchOnlyAccountV1])
-    static let paykitAccessV1 = Self(items: [.paykitAccessV1])
-    static let usdtAddressV1 = Self(items: [.usdtAddressV1])
-    static let bitcoinAndUsdt = Self(items: [.watchOnlyAccountV1, .usdtAddressV1])
 
     private let items: [Item]
 
@@ -28,76 +24,28 @@ struct PubkyAuthClaim: Equatable {
     }
 
     var rawValue: String {
-        // Preserve the requested order because the SDK binds this value into the signature and relay channel.
+        // Preserve the requested order because bitkit-core binds this value into the signature and relay channel.
         items.map(\.rawValue).joined(separator: ".")
     }
 
     static let queryParameter = "x-bitkit-claim"
-    static let requiredCapabilities = Paykit.requiredSessionCapabilities()
+    /// The scope a claim request asks for, as Paykit v0.1 apps send it.
+    static let requiredCapabilities = "/pub/paykit/:rw"
 
     var includesWatchOnlyAccount: Bool {
         items.contains(.watchOnlyAccountV1)
-    }
-
-    var includesPaykitAccess: Bool {
-        items.contains(.paykitAccessV1)
     }
 
     var sharesBitcoin: Bool {
         includesWatchOnlyAccount
     }
 
-    var sharesUsdt: Bool {
-        items.contains(.usdtAddressV1)
+    func unsignedPayload(account: WatchOnlyAccountRecord?) throws -> Data? {
+        try account.map { try WatchOnlyAccountClaimCodec.encode(record: $0) }
     }
 
-    var sharesReceivingDetails: Bool {
-        sharesBitcoin || sharesUsdt
-    }
-
-    var requiresUsdtAddress: Bool {
-        sharesUsdt && !sharesBitcoin && !includesPaykitAccess
-    }
-
-    func unsignedPayload(account: WatchOnlyAccountRecord?, usdtEndpoint: PublicPaykitService.Endpoint?) throws -> Data? {
-        guard sharesUsdt else {
-            return try account.map { try WatchOnlyAccountClaimCodec.encode(record: $0) }
-        }
-        var payload: [String: Any] = [:]
-        if let usdtEndpoint {
-            guard usdtEndpoint.methodId == .usdtArbitrum,
-                  PaykitUsdt.address(from: usdtEndpoint.rawPayload) == usdtEndpoint.value
-            else { throw PubkyAuthRequestError.invalidPaymentDetails }
-            payload[PublicPaykitService.MethodId.usdtArbitrum.rawValue] = try JSONSerialization.jsonObject(with: Data(usdtEndpoint.rawPayload.utf8))
-        }
-        if sharesBitcoin {
-            guard let account else { throw PubkyAuthRequestError.invalidPaymentDetails }
-            _ = try WatchOnlyAccountClaimCodec.encode(record: account)
-            payload["bitcoin_account"] = ["account_index": account.accountIndex, "address_type": account.addressType, "xpub": account.xpub]
-        }
-        return try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
-    }
-
-    func encode(accountPayload: Data?, paykitKey: PaykitIdentitySecretKey?) throws -> Data {
-        if sharesUsdt {
-            guard let accountPayload,
-                  var payload = try JSONSerialization.jsonObject(with: accountPayload) as? [String: Any],
-                  includesPaykitAccess == (paykitKey != nil)
-            else { throw PubkyAuthRequestError.invalidPaymentDetails }
-            if let paykitKey {
-                payload["paykit_access"] = [
-                    "key_generation": paykitKey.keyGeneration(),
-                    "secret": paykitKey.exportBytes().base64EncodedString()
-                        .replacingOccurrences(of: "+", with: "-")
-                        .replacingOccurrences(of: "/", with: "_")
-                        .replacingOccurrences(of: "=", with: ""),
-                ]
-            }
-            return try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
-        }
-        guard includesWatchOnlyAccount == (accountPayload != nil),
-              includesPaykitAccess == (paykitKey != nil)
-        else {
+    func encode(accountPayload: Data?) throws -> Data {
+        guard includesWatchOnlyAccount == (accountPayload != nil) else {
             throw PubkyAuthRequestError.invalidUrl
         }
         if let accountPayload,
@@ -105,12 +53,7 @@ struct PubkyAuthClaim: Equatable {
         {
             throw WatchOnlyAccountError.invalidExtendedPublicKey
         }
-        var payload = accountPayload ?? Data([1])
-        if let paykitKey {
-            payload.append(contentsOf: withUnsafeBytes(of: paykitKey.keyGeneration().bigEndian, Array.init))
-            payload.append(paykitKey.exportBytes())
-        }
-        return payload
+        return accountPayload ?? Data([1])
     }
 
     static func matchesRequiredCapabilities(_ capabilities: String) -> Bool {
@@ -163,7 +106,7 @@ struct PubkyAuthRequest {
     private static let bitkitSigninPath = "/signin"
 
     let rawUrl: String
-    let kind: Paykit.PubkyAuthRequestKind
+    let kind: PubkyAuthKind
     let clientID: String
     let relay: String
     let capabilities: String
@@ -322,9 +265,9 @@ struct PubkyAuthRequest {
             return try parseSignup(url: normalizedURL, components: components)
         }
 
-        let details = try Paykit.parsePubkyAuthUrl(authUrl: normalizedURL)
+        let details = try BitkitCore.parsePubkyAuthUrl(authUrl: normalizedURL)
         var signupToken: String?
-        if details.kind == .signUp {
+        if details.kind == .signup {
             let values = Dictionary(grouping: URLComponents(string: normalizedURL)?.queryItems ?? [], by: \.name)
             _ = try requiredQueryValue("hs", from: values)
             signupToken = try optionalQueryValue("st", from: values)
@@ -333,10 +276,10 @@ struct PubkyAuthRequest {
         return try makeRequest(
             url: normalizedURL,
             kind: details.kind,
-            clientID: details.clientId,
-            relay: details.relayUrl,
+            clientID: details.clientId ?? "",
+            relay: details.relay,
             capabilities: capabilities,
-            homeserverPublicKey: details.homeserverPublicKey,
+            homeserverPublicKey: details.homeserver,
             signupToken: signupToken,
             authorizationUrl: normalizedURL,
             requiresBitkitClaim: requiresBitkitClaim
@@ -378,13 +321,13 @@ struct PubkyAuthRequest {
             if let authorizationUrl {
                 _ = try BitkitCore.parsePubkyAuthUrl(authUrl: authorizationUrl)
             }
-            _ = try Paykit.normalizePubkyPublicKey(value: homeserver)
+            _ = try BitkitCore.normalizePubkyPublicKey(value: homeserver)
         } catch {
             throw PubkyAuthRequestError.invalidUrl
         }
         let request = try makeRequest(
             url: url,
-            kind: .signUp,
+            kind: .signup,
             clientID: "",
             relay: relay,
             capabilities: capabilities,
@@ -400,7 +343,7 @@ struct PubkyAuthRequest {
 
     private static func makeRequest(
         url: String,
-        kind: Paykit.PubkyAuthRequestKind,
+        kind: PubkyAuthKind,
         clientID: String,
         relay: String,
         capabilities: String,
@@ -456,7 +399,7 @@ struct PubkyAuthRequest {
         guard values.count == 1,
               value.range(of: "^[ybndrfg8ejkmcpqxot1uwisza345h769]{51}[yo]$", options: .regularExpression) != nil,
               value.utf8.count == 52,
-              (try? Paykit.normalizePubkyPublicKey(value: value)) != nil
+              (try? BitkitCore.normalizePubkyPublicKey(value: value)) != nil
         else {
             throw PubkyAuthRequestError.invalidUrl
         }

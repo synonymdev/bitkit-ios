@@ -1,8 +1,7 @@
 @testable import Bitkit
+import enum BitkitCore.PubkyError
+import struct BitkitCore.PubkyGrantSession
 import Combine
-import enum Paykit.PaykitError
-import class Paykit.PubkySessionAccess
-import struct Paykit.PubkySessionBootstrapResult
 import UIKit
 import XCTest
 
@@ -36,8 +35,6 @@ final class PubkyProfileManagerTests: XCTestCase {
             await fulfillment(of: [started], timeout: 2)
             XCTAssertNil(manager.automaticPaykitSession, outcome)
             XCTAssertEqual(manager.currentSession, session, "Explicit cleanup retains its session")
-            let deleting = await PrivatePaykitService.shared.isDeletingProfile
-            XCTAssertTrue(deleting)
             if outcome == "cancellation" {
                 deletion.cancel()
             }
@@ -52,8 +49,6 @@ final class PubkyProfileManagerTests: XCTestCase {
                 }
             }
             XCTAssertEqual(manager.automaticPaykitSession, session, outcome)
-            let stillDeleting = await PrivatePaykitService.shared.isDeletingProfile
-            XCTAssertFalse(stillDeleting)
         }
     }
 
@@ -164,36 +159,6 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
-    func testPrivateCleanupRetainsTheCurrentOwnersRepairMarker() async throws {
-        snapshotAppDefaultsDomain()
-        for initiallyPending in [false, true] {
-            for outcome in ["success", "failure", "staleSuccess", "staleFailure", "notAdmitted", "cancelled"] {
-                var isCurrent = outcome != "notAdmitted"
-                UserDefaults.standard.set(initiallyPending, forKey: PrivatePaykitService.cleanupPendingKey)
-                do {
-                    try await PubkyProfileManager.removePrivatePaykitEndpoints(context: "test", isSessionCurrent: { isCurrent }) {
-                        XCTAssertNotEqual(outcome, "notAdmitted")
-                        if outcome.hasPrefix("stale") {
-                            isCurrent = false
-                        }
-                        if outcome == "failure" || outcome == "staleFailure" {
-                            throw PublicPaykitError.publicationFailed
-                        }
-                        if outcome == "cancelled" {
-                            throw CancellationError()
-                        }
-                    }
-                    XCTAssertEqual(outcome, "success")
-                } catch {
-                    XCTAssertNotEqual(outcome, "success")
-                }
-                let expected = !isCurrent ? initiallyPending : outcome != "success"
-                XCTAssertEqual(UserDefaults.standard.bool(forKey: PrivatePaykitService.cleanupPendingKey), expected, outcome)
-            }
-        }
-    }
-
-    @MainActor
     func testDefaultProfileDeletionKeepsOwnershipUntilItsAdmittedWriteDrains() async throws {
         try await withEmptyIdentityStorage {
             for outcome in ["failure", "cancellation", "ownerChanged"] {
@@ -206,21 +171,19 @@ final class PubkyProfileManagerTests: XCTestCase {
                     started.fulfill()
                     for await _ in resume {}
                     if outcome == "failure" {
-                        throw PublicPaykitError.publicationFailed
+                        throw URLError(.notConnectedToInternet)
                     }
                 })
                 manager.publicKey = original
                 manager.authState = .authenticated
                 let session = try XCTUnwrap(manager.currentSession)
-                UserDefaults.standard.set(true, forKey: PublicPaykitService.publishingEnabledKey)
-                UserDefaults.standard.set(true, forKey: PrivatePaykitService.publishingEnabledKey)
-                let deletion = Task { try await manager.deleteProfile(cleanPrivatePaykitEndpoints: false) }
+                let deletion = Task { try await manager.deleteProfile() }
                 await fulfillment(of: [started], timeout: 5)
                 XCTAssertTrue(manager.isDeletingProfile)
                 let overlapRejected = expectation(description: "Overlapping deletion refused")
                 let overlappingDeletion = Task {
                     do {
-                        try await manager.deleteProfile(cleanPrivatePaykitEndpoints: false)
+                        try await manager.deleteProfile()
                         XCTFail("A separate deletion must not share another call's admission")
                     } catch PubkyServiceError.identityChanged {
                     } catch {
@@ -250,10 +213,10 @@ final class PubkyProfileManagerTests: XCTestCase {
                 await overlappingDeletion.value
                 do {
                     try await deletion.value
-                    XCTFail("Expected deletion to stop before clearing sharing or signing out")
+                    XCTFail("Expected deletion to stop before signing out")
                 } catch {
                     switch outcome {
-                    case "failure": XCTAssertTrue(error is PublicPaykitError)
+                    case "failure": XCTAssertTrue(error is URLError)
                     case "cancellation": XCTAssertTrue(error is CancellationError)
                     default:
                         guard case PubkyServiceError.identityChanged = error else {
@@ -261,8 +224,6 @@ final class PubkyProfileManagerTests: XCTestCase {
                         }
                     }
                 }
-                XCTAssertTrue(UserDefaults.standard.bool(forKey: PublicPaykitService.publishingEnabledKey))
-                XCTAssertTrue(UserDefaults.standard.bool(forKey: PrivatePaykitService.publishingEnabledKey))
                 XCTAssertFalse(manager.isDeletingProfile)
                 if outcome != "ownerChanged" {
                     XCTAssertEqual(manager.currentSession, session)
@@ -318,7 +279,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             manager.publicKey = "pubky" + String(repeating: "o", count: 52)
             XCTAssertThrowsError(try manager.requireCurrentSession(session))
             do {
-                try await manager.deleteProfile(cleanPrivatePaykitEndpoints: false, expectedSession: session)
+                try await manager.deleteProfile(expectedSession: session)
                 XCTFail("Deletion must reject a replacement identity")
             } catch PubkyServiceError.identityChanged {}
             manager.publicKey = original
@@ -329,7 +290,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             XCTAssertNotEqual(manager.currentSession, session)
             XCTAssertThrowsError(try manager.requireCurrentSession(session))
             do {
-                try await manager.deleteProfile(cleanPrivatePaykitEndpoints: false, expectedSession: session)
+                try await manager.deleteProfile(expectedSession: session)
                 XCTFail("Deletion must reject a new session for the same key")
             } catch PubkyServiceError.identityChanged {}
         }
@@ -676,7 +637,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             hasStoredIdentity: { true },
             initializeSession: {
                 switch await attempts.next() {
-                case 1: throw PaykitError.SharedStateBusy(code: "shared_state_busy", context: "Locked")
+                case 1: throw PubkyError.ConcurrentUpdate(reason: "Locked")
                 case 2: throw PubkyServiceError.authFailed("Invalid credentials")
                 default: return .restored(publicKey: "existing-identity")
                 }
@@ -797,21 +758,15 @@ final class PubkyProfileManagerTests: XCTestCase {
         let keys: [KeychainEntryType] = [.paykitSession, .pubkySecretKey]
         let savedCredentials = try keys.map { try Keychain.load(key: $0) }
         let defaults = UserDefaults.standard
-        let preferenceKeys = [
-            "pubky_profile_name", "pubky_profile_image_uri", "pubky_profile_setup_pending",
-            PublicPaykitService.publishingEnabledKey, PrivatePaykitService.publishingEnabledKey,
-            ContactPaymentsService.confirmedPreferenceKey, "publicPaykitBolt11", "publicPaykitBolt11PaymentHash", "publicPaykitBolt11ExpiresAt",
-            PrivatePaykitService.cacheStateKey, PrivatePaykitService.cleanupPendingKey,
-            PrivatePaykitService.deletedContactCleanupKeysKey, "privatePaykitAddressReservations",
-        ]
+        let preferenceKeys = ["pubky_profile_name", "pubky_profile_image_uri", "pubky_profile_setup_pending"]
         let savedPreferences = preferenceKeys.map { defaults.object(forKey: $0) }
-        let savedOverrides = ContactsManager.backupContactProfileOverrides()
+        let savedOverrides = BackupService.storedContactProfileOverrides()
         defer {
             AdoptedPubkyReference.current = savedReference
             for (key, value) in zip(preferenceKeys, savedPreferences) {
                 defaults.set(value, forKey: key)
             }
-            ContactsManager.restoreContactProfileOverrides(savedOverrides)
+            BackupService.restoreContactProfileOverrides(savedOverrides)
             for (key, value) in zip(keys, savedCredentials) {
                 if let value {
                     try? Keychain.upsert(key: key, data: value)
@@ -862,9 +817,6 @@ final class PubkyProfileManagerTests: XCTestCase {
     func testFailedRingAdoptionRestoresPreviousIdentityAfterFailedSignOut() async throws {
         let savedReference = AdoptedPubkyReference.current
         let savedSession = try Keychain.load(key: .paykitSession)
-        let defaults = UserDefaults.standard
-        let sharingKeys = [PublicPaykitService.publishingEnabledKey, PrivatePaykitService.publishingEnabledKey]
-        let savedSharingPreferences = sharingKeys.map { defaults.object(forKey: $0) }
         defer {
             AdoptedPubkyReference.current = savedReference
             if let savedSession {
@@ -872,11 +824,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             } else {
                 try? Keychain.delete(key: .paykitSession)
             }
-            for (key, value) in zip(sharingKeys, savedSharingPreferences) {
-                defaults.set(value, forKey: key)
-            }
         }
-        sharingKeys.forEach { defaults.set(false, forKey: $0) }
         let previousReference = (sourceApp: SharedPubkyKeychain.ringSourceApp, pubky: "previous-ring-identity")
         AdoptedPubkyReference.current = previousReference
         try Keychain.upsert(key: .paykitSession, data: Data("previous-session".utf8))
@@ -976,21 +924,15 @@ final class PubkyProfileManagerTests: XCTestCase {
         let keychainKeys: [KeychainEntryType] = [.paykitSession, .pubkySecretKey]
         let savedCredentials = try keychainKeys.map { try Keychain.load(key: $0) }
         let defaults = UserDefaults.standard
-        let preferenceKeys = [
-            "pubky_profile_name", "pubky_profile_image_uri", "pubky_profile_setup_pending",
-            PublicPaykitService.publishingEnabledKey, PrivatePaykitService.publishingEnabledKey,
-            ContactPaymentsService.confirmedPreferenceKey, "publicPaykitBolt11", "publicPaykitBolt11PaymentHash", "publicPaykitBolt11ExpiresAt",
-            PrivatePaykitService.cacheStateKey, PrivatePaykitService.cleanupPendingKey,
-            PrivatePaykitService.deletedContactCleanupKeysKey, "privatePaykitAddressReservations",
-        ]
+        let preferenceKeys = ["pubky_profile_name", "pubky_profile_image_uri", "pubky_profile_setup_pending"]
         let savedPreferences = preferenceKeys.map { defaults.object(forKey: $0) }
-        let savedOverrides = ContactsManager.backupContactProfileOverrides()
+        let savedOverrides = BackupService.storedContactProfileOverrides()
         defer {
             AdoptedPubkyReference.current = savedReference
             for (key, value) in zip(preferenceKeys, savedPreferences) {
                 defaults.set(value, forKey: key)
             }
-            ContactsManager.restoreContactProfileOverrides(savedOverrides)
+            BackupService.restoreContactProfileOverrides(savedOverrides)
             for (key, value) in zip(keychainKeys, savedCredentials) {
                 if let value {
                     try? Keychain.upsert(key: key, data: value)
@@ -1182,17 +1124,15 @@ final class PubkyProfileManagerTests: XCTestCase {
         try await PubkyProfileManager.signOutCleanup(
             isRestored: false,
             forgetSessionAccess: { calls.append("forget") },
-            dropPendingEndpointCleanup: { calls.append("dropCleanup") },
             signOutRestored: { calls.append("signOut") }
         )
         try await PubkyProfileManager.signOutCleanup(
             isRestored: true,
             forgetSessionAccess: { calls.append("forget") },
-            dropPendingEndpointCleanup: { calls.append("dropCleanup") },
             signOutRestored: { calls.append("signOut") }
         )
 
-        XCTAssertEqual(calls.values, ["forget", "dropCleanup", "signOut"])
+        XCTAssertEqual(calls.values, ["forget", "signOut"])
     }
 
     @MainActor
@@ -1504,9 +1444,9 @@ final class PubkyProfileManagerTests: XCTestCase {
         snapshotAppDefaultsDomain()
         let keys: [KeychainEntryType] = [.paykitSession, .pubkySecretKey]
         let saved = try keys.map { try Keychain.load(key: $0) }
-        let savedOverrides = ContactsManager.backupContactProfileOverrides()
+        let savedOverrides = BackupService.storedContactProfileOverrides()
         defer {
-            ContactsManager.restoreContactProfileOverrides(savedOverrides)
+            BackupService.restoreContactProfileOverrides(savedOverrides)
             for (key, data) in zip(keys, saved) {
                 if let data {
                     try? Keychain.upsert(key: key, data: data)
@@ -1521,9 +1461,7 @@ final class PubkyProfileManagerTests: XCTestCase {
         for resetStep in ["register", "authorize", "activate"] {
             let manager = PubkyProfileManager()
             let session = PubkyRegisteredIdentity(
-                result: PubkySessionBootstrapResult(
-                    sessionAccess: PubkySessionAccess(noPointer: .init()), publicKey: "pubky_test", capability: .privateLinkCapable
-                ),
+                session: PubkyGrantSession(sessionSecret: "session", publicKey: "pubky_test", clientId: "", capabilities: ""),
                 walletGeneration: 0
             )
             do {
@@ -1569,19 +1507,13 @@ final class PubkyProfileManagerTests: XCTestCase {
     func testSignupFinishesProfileSetupOnlyAfterActivation() async throws {
         let defaults = UserDefaults.standard
         let previousPending = defaults.object(forKey: "pubky_profile_setup_pending")
-        let previousSharing = defaults.object(forKey: PrivatePaykitService.publishingEnabledKey)
-        defer {
-            defaults.set(previousPending, forKey: "pubky_profile_setup_pending")
-            defaults.set(previousSharing, forKey: PrivatePaykitService.publishingEnabledKey)
-        }
+        defer { defaults.set(previousPending, forKey: "pubky_profile_setup_pending") }
 
         for failingStep in [nil, "register", "authorize", "activate"] {
             defaults.set(true, forKey: "pubky_profile_setup_pending")
             let manager = PubkyProfileManager()
             let session = PubkyRegisteredIdentity(
-                result: PubkySessionBootstrapResult(
-                    sessionAccess: PubkySessionAccess(noPointer: .init()), publicKey: "pubky_test", capability: .privateLinkCapable
-                ),
+                session: PubkyGrantSession(sessionSecret: "session", publicKey: "pubky_test", clientId: "", capabilities: ""),
                 walletGeneration: 0
             )
             var events: [String] = []
@@ -1603,7 +1535,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                     },
                     approveAuth: { try perform("authorize") },
                     activateIdentity: {
-                        XCTAssertTrue($0.result.sessionAccess === session.result.sessionAccess)
+                        XCTAssertEqual($0.session, session.session)
                         try perform("activate")
                     }
                 )
@@ -1625,17 +1557,11 @@ final class PubkyProfileManagerTests: XCTestCase {
     func testSignupRejectsOverlapAndAllowsRetryAfterFailure() async throws {
         let defaults = UserDefaults.standard
         let previousPending = defaults.object(forKey: "pubky_profile_setup_pending")
-        let previousSharing = defaults.object(forKey: PrivatePaykitService.publishingEnabledKey)
-        defer {
-            defaults.set(previousPending, forKey: "pubky_profile_setup_pending")
-            defaults.set(previousSharing, forKey: PrivatePaykitService.publishingEnabledKey)
-        }
+        defer { defaults.set(previousPending, forKey: "pubky_profile_setup_pending") }
 
         let manager = PubkyProfileManager()
         let session = PubkyRegisteredIdentity(
-            result: PubkySessionBootstrapResult(
-                sessionAccess: PubkySessionAccess(noPointer: .init()), publicKey: "pubky_test", capability: .privateLinkCapable
-            ),
+            session: PubkyGrantSession(sessionSecret: "session", publicKey: "pubky_test", clientId: "", capabilities: ""),
             walletGeneration: 0
         )
         var shouldFailActivation = true
@@ -1698,18 +1624,12 @@ final class PubkyProfileManagerTests: XCTestCase {
     func testSignupTimeoutAndCancellationIgnoreLateApprovalAndAllowRetry() async throws {
         let defaults = UserDefaults.standard
         let previousPending = defaults.object(forKey: "pubky_profile_setup_pending")
-        let previousSharing = defaults.object(forKey: PrivatePaykitService.publishingEnabledKey)
-        defer {
-            defaults.set(previousPending, forKey: "pubky_profile_setup_pending")
-            defaults.set(previousSharing, forKey: PrivatePaykitService.publishingEnabledKey)
-        }
+        defer { defaults.set(previousPending, forKey: "pubky_profile_setup_pending") }
 
         for cancelSignup in [false, true] {
             let manager = PubkyProfileManager()
             let session = PubkyRegisteredIdentity(
-                result: PubkySessionBootstrapResult(
-                    sessionAccess: PubkySessionAccess(noPointer: .init()), publicKey: "pubky_first", capability: .privateLinkCapable
-                ),
+                session: PubkyGrantSession(sessionSecret: "session", publicKey: "pubky_first", clientId: "", capabilities: ""),
                 walletGeneration: 0
             )
             let approvalStarted = expectation(description: "Approval started")
@@ -1802,40 +1722,6 @@ final class PubkyProfileManagerTests: XCTestCase {
         AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, ringKeyA)
         manager.publicKey = nil
         XCTAssertFalse(manager.isRingAdoptedIdentity, "Signed out")
-    }
-
-    @MainActor
-    func testFailedSignOutMarksEnabledPaykitStateForReconciliation() {
-        var publicPending = false
-        var privatePending = false
-
-        PubkyProfileManager.markPaykitReconciliationPendingAfterFailedSignOut(
-            publicSharingEnabled: true,
-            privateSharingEnabled: true,
-            setPublicReconciliationPending: { publicPending = $0 },
-            setPrivateReconciliationPending: { privatePending = $0 }
-        )
-
-        XCTAssertTrue(publicPending)
-        XCTAssertTrue(privatePending)
-    }
-
-    @MainActor
-    func testProfileDeletionQueuesRemovalRatherThanRepublish() throws {
-        try withIsolatedDefaults { defaults in
-            defaults.set(true, forKey: PublicPaykitService.publishingEnabledKey)
-            defaults.set(true, forKey: PrivatePaykitService.publishingEnabledKey)
-            var publicPending = false
-
-            PubkyProfileManager.clearPaykitSharingAfterProfileDeletion(
-                defaults: defaults,
-                setPublicReconciliationPending: { publicPending = $0 }
-            )
-
-            XCTAssertTrue(publicPending)
-            XCTAssertEqual(PublicPaykitService.pendingReconciliationMode(defaults: defaults), .removePublishedState)
-            XCTAssertEqual(PrivatePaykitService.fullCleanupReconciliationMode(defaults: defaults), .removePublishedState)
-        }
     }
 
     @MainActor
@@ -2633,7 +2519,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             )
 
             await manager.initialize {
-                throw PaykitError.SharedStateBusy(code: "shared_state_busy", context: "Pending write")
+                throw PubkyError.ConcurrentUpdate(reason: "Pending write")
             }
             await manager.loadProfile()
             XCTAssertEqual(manager.profileForDisplay?.publicKey, publicKey)
@@ -3228,7 +3114,7 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
-    func testContactDiscoveryFinishingAfterProfileSetupStartsDoesNotReplaceCreateProfile() async throws {
+    func testDestinationAfterAdoptingAReusedRowFollowsItsRefreshedProfile() async throws {
         for profileWasRemoved in [true, false] {
             try await withRestoredProfileDefaults {
                 let stub = RemoteProfileStub(profiles: [ringKeyA: makeProfile(publicKey: ringKeyA, name: "Alice")])
@@ -3237,35 +3123,18 @@ final class PubkyProfileManagerTests: XCTestCase {
                 if profileWasRemoved {
                     await stub.setProfile(nil, for: ringKeyA)
                 }
-                let follow = makeProfile(publicKey: ringKeyB, name: "Bob")
-                let (followsGate, openFollows) = AsyncStream<Void>.makeStream()
-                defer { openFollows.finish() }
-                let contactsManager = ContactsManager(
-                    fetchFollows: { _ in
-                        for await _ in followsGate {}
-                        return [follow.publicKey]
-                    },
-                    fetchRemoteProfile: { _, _ in follow }
-                )
 
                 let adopted = try await manager.completeRingAdoptionForTesting(publicKey: ringKeyA)
-                let reused = try XCTUnwrap(adopted)
-                let routing = Task {
-                    await PubkyChoiceView.destinationAfterAdoption(of: reused, pubkyProfile: manager, contactsManager: contactsManager)
-                }
-                // The refresh of the reused row profile lands while discovery still waits for the follows.
+                XCTAssertNotNil(adopted)
                 await stub.waitForRequests(2)
                 await waitUntil("the refresh of the reused row profile finishes") { !manager.isLoadingProfile }
                 XCTAssertEqual(manager.isProfileSetupPending, profileWasRemoved)
-                openFollows.finish()
-                let destination = await routing.value
 
+                let destination = PubkyChoiceView.destinationAfterAdoption(pubkyProfile: manager)
                 if profileWasRemoved {
-                    XCTAssertNil(destination, "Discovery finishing after Create Profile opened must not replace it")
-                    XCTAssertFalse(contactsManager.hasPendingImport, "The import found for a profile that is gone is dropped")
+                    XCTAssertNil(destination, "Create Profile is already open for a profile that is gone")
                 } else {
-                    XCTAssertEqual(destination, .contactImportOverview)
-                    XCTAssertTrue(contactsManager.hasPendingImport)
+                    XCTAssertEqual(destination, .profile)
                 }
             }
         }
@@ -3797,9 +3666,8 @@ final class PubkyProfileManagerTests: XCTestCase {
     @MainActor
     func testResolveSessionInitializationKeepsSessionOnTemporaryFailure() async {
         let errors: [Error] = [
-            PaykitError.ConcurrentUpdate(code: "concurrent_update", context: "Locked"),
-            PaykitError.SharedStateBusy(code: "shared_state_busy", context: "Pending write"),
-            PaykitError.Transport(code: "transport_error", context: "Offline"),
+            PubkyError.ConcurrentUpdate(reason: "Locked"),
+            PubkyError.Transport(reason: "Offline"),
             CancellationError(),
         ]
         for error in errors {
@@ -3835,7 +3703,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                 XCTFail("No saved session to import")
                 return "unused"
             },
-            signInWithSecretKey: { _ in throw PaykitError.Transport(code: "transport_error", context: "Offline") }
+            signInWithSecretKey: { _ in throw PubkyError.Transport(reason: "Offline") }
         )
         XCTAssertEqual(result, .restorationDeferred)
     }
@@ -4245,15 +4113,6 @@ final class PubkyProfileManagerTests: XCTestCase {
             }
             try? await Task.sleep(for: .milliseconds(5))
         }
-    }
-
-    private func withIsolatedDefaults(_ body: (UserDefaults) throws -> Void) throws {
-        let suiteName = "PubkyProfileManagerTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        try body(defaults)
     }
 
     private func makeKeychainStore(
