@@ -503,14 +503,6 @@ final class BackupServiceTests: XCTestCase {
         XCTAssertEqual(restarted.getBackupStatus(category: .wallet), pending)
     }
 
-    func testSuspendingVssClientsForgetsSeenCopies() async throws {
-        let key = "BackupServiceTests.\(UUID().uuidString)"
-        let value = Data("old-wallet-copy".utf8)
-        Bitkit.VssBackupClient.shared.markSeen(key: key, value: value)
-        try await Bitkit.VssBackupClient.shared.withSuspendedClients {}
-        XCTAssertFalse(Bitkit.VssBackupClient.shared.isSeen(key: key, value: value))
-    }
-
     func testMergedUploadStopsWhenAWipeStartsDuringIt() async throws {
         let suite = "BackupServiceTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

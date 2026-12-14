@@ -116,7 +116,9 @@ class BackupService {
     })
 
     /// Writes a category over the stored copy it merged first, see `VssBackupClient.putMerged`.
-    typealias PutMerged = (String, Int64, (Data) async throws -> Void, () async throws -> Data) async throws -> Int64
+    typealias PutMerged = (String, Int64, @escaping (Data) async throws -> Void, @escaping () async throws -> Data) async throws -> Int64
+    /// Merges a category's stored copy without writing, see `VssBackupClient.mergeStored`.
+    typealias MergeStored = (String, Int64, @escaping (Data) async throws -> Void) async throws -> Int64?
 
     /// The categories two devices on one wallet both write and merge: tags, notes and activities.
     static let mergedCategories: Set<BackupCategory> = [.metadata, .activity]
@@ -194,8 +196,7 @@ class BackupService {
     private let isSparkExitActive: () async -> Bool
     private let uploadBackup: (String, Data) async throws -> Void
     private let putMerged: PutMerged?
-    private let getStoredBackup: (String) async throws -> VssItem?
-    private let getStoredVersion: (String) async throws -> Int64?
+    private let mergeStoredCopy: MergeStored
     private let waitForBackupDelay: () async throws -> Void
     private let waitForTemporaryFailureDelay: (UInt64) async throws -> Void
     private let waitForScheduledBackupCompletion: (BackupCategory, BackupOutcome) async -> Void
@@ -240,8 +241,9 @@ class BackupService {
             _ = try await VssBackupClient.shared.putObject(key: key, data: data)
         },
         putMerged: PutMerged? = nil,
-        getStoredBackup: @escaping (String) async throws -> VssItem? = { try await VssBackupClient.shared.getObject(key: $0) },
-        getStoredVersion: @escaping (String) async throws -> Int64? = { try await VssBackupClient.shared.storedVersion(key: $0) },
+        mergeStoredCopy: @escaping MergeStored = { key, seenVersion, merge in
+            try await VssBackupClient.shared.mergeStored(key: key, seenVersion: seenVersion, merge: merge)
+        },
         waitForBackupDelay: @escaping () async throws -> Void = {
             try await Task.sleep(nanoseconds: 5_000_000_000)
         },
@@ -275,8 +277,7 @@ class BackupService {
         self.restoreExitBackup = restoreExitBackup
         self.isSparkExitActive = isSparkExitActive
         self.putMerged = putMerged
-        self.getStoredBackup = getStoredBackup
-        self.getStoredVersion = getStoredVersion
+        self.mergeStoredCopy = mergeStoredCopy
         self.fetchBackup = fetchBackup
         self.connectionRecovery = connectionRecovery
         self.profileAdmission = profileAdmission
@@ -792,7 +793,7 @@ class BackupService {
         switch error {
         case let error as AppError:
             return error.underlyingError is VssBackupClient.SetupTimeout
-        case is VssMergeConflict, ConditionalWriteError.OutcomeUnknown:
+        case is VssMergeConflict, VssMergeError.OutcomeUnknown, VssMergeError.Unavailable, VssMergeError.ClientNotInitialized:
             return true
         case is WalletBackupIdentityPending:
             return true
@@ -1817,34 +1818,36 @@ class BackupService {
         // before metadata, so a metadata copy read here may belong with activities stored after the first read.
         for category in [BackupCategory.activity, .metadata, .activity] {
             guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
+            let didMerge = MergeFlag()
             do {
-                // Listing the version first skips downloading a copy this device already holds.
-                guard let listed = try await getStoredVersion(category.rawValue),
-                      VssBackupClient.isNewVersion(listed, seen: mergedVersion(category)),
-                      let stored = try await getStoredBackup(category.rawValue)
-                else { continue }
-                guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
-                if !VssBackupClient.shared.isSeen(key: category.rawValue, value: stored.value) {
+                let version = try await mergeStoredCopy(category.rawValue, mergedVersion(category)) { [self] data in
+                    didMerge.set()
+                    guard isCurrent(), !shouldSkipBackup(category: category) else { throw StartupMergeStopped() }
                     // No activity upload here: a metadata copy's rows join the stored tag rows as it merges, so the next
                     // metadata write uploads the activities before it drops a row this moved onto one.
-                    let changed = try await mergeStored(category: category, data: stored.value, wipeGeneration: wipeGeneration)
-                    guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
+                    let changed = try await mergeStored(category: category, data: data, wipeGeneration: wipeGeneration)
+                    guard isCurrent(), !shouldSkipBackup(category: category) else { throw StartupMergeStopped() }
                     if changed {
                         markBackupRequired(category: category)
                     }
                 }
-                guard isCurrent() else { return true }
-                setMergedVersion(stored.version, category: category)
-                VssBackupClient.shared.markSeen(key: category.rawValue, value: stored.value)
-                Logger.info("Merged stored '\(category.rawValue)' at version \(stored.version)", context: "BackupService")
+                guard let version else { continue }
+                // A copy this device already holds is not handed to the merge, so its version waits for the same check. A
+                // wipe since stops it either way: the version belongs to the wallet wiped.
+                guard isCurrent(), didMerge.isSet || !shouldSkipBackup(category: category) else { return true }
+                setMergedVersion(version, category: category)
+                Logger.info("Merged stored '\(category.rawValue)' at version \(version)", context: "BackupService")
+            } catch is StartupMergeStopped {
+                return true
             } catch is CancellationError {
+                // Observing stopped or a wipe started, which stops this merge: nothing failed.
                 return true
             } catch {
                 Logger.warn("Failed to merge stored '\(category.rawValue)': \(error)", context: "BackupService")
                 // A copy that can't be read or decoded stays so on every retry, so the other category merges without it;
                 // otherwise metadata waits for its activities, so its tag rows find them.
                 switch error {
-                case is UnreadableStoredCopy, VssError.GetError:
+                case is UnreadableStoredCopy, VssMergeError.Read:
                     unreadable = true
                 default:
                     return false
@@ -1852,6 +1855,22 @@ class BackupService {
             }
         }
         return !unreadable
+    }
+
+    /// Stops a startup merge that observing moved past, before the client counts the stored copy as merged.
+    private struct StartupMergeStopped: Error {}
+
+    private final class MergeFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+
+        var isSet: Bool {
+            lock.withLock { value }
+        }
+
+        func set() {
+            lock.withLock { value = true }
+        }
     }
 
     /// Uploads the activity backup before a metadata write drops a tag row the stored copy holds: a payment may have
@@ -1946,10 +1965,14 @@ class BackupService {
         defaults.set(NSNumber(value: version), forKey: Self.mergedVersionKeyPrefix + category.rawValue)
     }
 
-    /// `<walletId>/<paymentId>` of each row with a tag, its key in Core: only a tag can move onto an activity.
+    /// `<walletId>/<paymentId>` of each main-wallet row with a tag, its key in Core: only a tag can move onto an activity.
     static func tagRowIds(_ rows: [PreActivityMetadata]) -> Set<String> {
-        Set(rows.filter { $0.tags.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
-            .map { $0.walletId + "/" + $0.paymentId })
+        // Hardware wallet tags travel in the metadata backup itself and never in the activity backup, so none is held for it.
+        Set(rows.filter { row in
+            row.walletId == WalletScope.default
+                && row.tags.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        }
+        .map { $0.walletId + "/" + $0.paymentId })
     }
 
     /// Call on `stateQueue`.
@@ -1962,16 +1985,15 @@ class BackupService {
         defaults.set(rows.sorted(), forKey: Self.storedTagRowsKey)
     }
 
-    /// Adds rows the stored metadata copy now holds; a set still unknown stays unknown, but the log keeps them for a build
-    /// running meanwhile.
+    /// Adds rows the stored metadata copy now holds, and the log keeps them for a build running meanwhile. While the set
+    /// is unknown, the merged copy's rows are all the next write replaces, so they become the set.
     private func addStoredTagRows(_ rows: Set<String>, wipeGeneration: UInt64) throws {
         try stateQueue.sync {
             guard !isWiping, self.wipeGeneration == wipeGeneration else { throw CancellationError() }
             if metadataBuildsRunning > 0 {
                 mergedTagRowLog.append(contentsOf: rows)
             }
-            guard let stored = storedTagRows() else { return }
-            setStoredTagRows(stored.union(rows))
+            setStoredTagRows(storedTagRows()?.union(rows) ?? rows)
         }
     }
 
@@ -2094,7 +2116,7 @@ class BackupService {
                 try await restoreAction(dataBytes)
                 if let item, Self.mergedCategories.contains(category) {
                     setMergedVersion(item.version, category: category)
-                    vssBackupClient.markSeen(key: category.rawValue, value: item.value)
+                    await vssBackupClient.markSeen(key: category.rawValue, value: item.value)
                 }
                 Logger.info("Restore success for: '\(category.rawValue)'", context: "BackupService")
             } else {
