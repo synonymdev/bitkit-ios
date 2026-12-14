@@ -99,6 +99,8 @@ final class SendPresentationState {
     var missedValidationOnRecipientStep = false
     /// A QuickPay root that waited behind the sync overlay, which then stays up until the late validation has run.
     var quickPayAwaitsValidation = false
+    /// A unified invoice Spending can't pay waits for the first Savings sync before it falls back, with Spending still selected.
+    var fallbackAwaitsSavings = false
     /// The send generation and source whose contact payment Confirm has routed, after which a Savings route waits for its sync.
     var settledContactRoute: SettledContactRoute?
     /// The hardware send whose exact preview found no wallet that can fund it before the first Savings sync, so the
@@ -219,6 +221,7 @@ final class SendPresentationState {
         ownedSendStateGeneration = app.sendStateGeneration
         isAmountReviewRequired = false
         hasValidatedAfterSync = false
+        fallbackAwaitsSavings = false
         missedValidationOnRecipientStep = false
         syncTimedOut = false
         channelWaitExpired = false
@@ -488,6 +491,19 @@ struct SendSheet: View {
         ) {
             return true
         }
+        if Self.holdsConfirmForSavingsFallback(
+            route: route,
+            fallbackAwaitsSavings: flow.fallbackAwaitsSavings,
+            hasSynced: wallet.hasSyncedOnchainSinceStart,
+            sparkCanPay: sparkCanPayScannedInvoice,
+            hardwareCovers: Self.hardwareCovers(
+                amountSats: nil,
+                invoiceAmountSats: app.scannedOnchainInvoice?.amountSatoshis,
+                hardwareFundingSats: hwWalletManager.maximumFundingBalanceSats
+            )
+        ) {
+            return true
+        }
 
         let isLightningPayment = Self.isLightningPayment(
             hasLightningInvoice: app.scannedLightningInvoice != nil,
@@ -623,6 +639,14 @@ struct SendSheet: View {
     /// Spark becoming ready can pay it without the node, so it releases the hold like the validation would.
     static func holdsQuickPay(route: SendRoute, awaitsValidation: Bool, hasValidated: Bool, sparkCanPay: Bool) -> Bool {
         route == .quickpay && awaitsValidation && !hasValidated && !sparkCanPay
+    }
+
+    /// Confirm would offer a Spending payment that can't succeed while the fallback to Savings waits for its first sync.
+    /// Spark or a hardware wallet, whose balances can arrive later, is a way to pay without that sync.
+    static func holdsConfirmForSavingsFallback(
+        route: SendRoute, fallbackAwaitsSavings: Bool, hasSynced: Bool, sparkCanPay: Bool, hardwareCovers: Bool
+    ) -> Bool {
+        route == .confirm && fallbackAwaitsSavings && !hasSynced && !sparkCanPay && !hardwareCovers
     }
 
     /// The routes after a payment was submitted, which a late validation must not navigate away from. QuickPay waits
@@ -807,6 +831,7 @@ struct SendSheet: View {
                 // A new target gets its own deferred validation, channel timeout and QuickPay hold, not the previous
                 // target's
                 flow.hasValidatedAfterSync = false
+                flow.fallbackAwaitsSavings = false
                 flow.channelWaitExpired = false
                 flow.quickPayAwaitsValidation = false
             }
@@ -1020,6 +1045,7 @@ struct SendSheet: View {
             tagManager.clearSelectedTags()
         }
         flow.hasValidatedAfterSync = false
+        flow.fallbackAwaitsSavings = false
         flow.quickPayAwaitsValidation = false
         // This runs after the overlay's first change, so a QuickPay opened while the node syncs is caught here
         flow.quickPayAwaitsValidation = (flow.navigationPath.last ?? currentRoot) == .quickpay && shouldShowSyncOverlay
@@ -1322,6 +1348,7 @@ struct SendSheet: View {
     }
 
     private func performPaymentValidationAfterSync(ignoreChannelWait: Bool) -> PaymentValidationResult {
+        flow.fallbackAwaitsSavings = false
         if let request = flow.incomingPaymentRequest,
            let proof = paykitPaymentRequestManager.retainedHardwareRetries[request.id],
            proof.retainedHardwareRetry != nil, proof.onchainWalletId == hwSend.walletId,
@@ -1407,6 +1434,8 @@ struct SendSheet: View {
                         onchainBalance: currentOnchainBalanceSats,
                         hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart
                     ) {
+                        // Confirm routes a contact payment itself
+                        flow.fallbackAwaitsSavings = app.contactPaymentContext == nil
                         return .waiting
                     }
 

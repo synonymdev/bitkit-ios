@@ -2646,6 +2646,24 @@ extension ChannelFreeRailTests {
         XCTAssertNil(SendAmountView.draftToKeep(amountSats: 12345, usesUsdt: true))
     }
 
+    func testASpendingConfirmIsHeldWhileItsFallbackWaitsForTheFirstSavingsSync() {
+        func holds(
+            route: SendRoute = .confirm, awaits: Bool = true, hasSynced: Bool = false, sparkCanPay: Bool = false, hardwareCovers: Bool = false
+        ) -> Bool {
+            SendSheet.holdsConfirmForSavingsFallback(
+                route: route, fallbackAwaitsSavings: awaits, hasSynced: hasSynced, sparkCanPay: sparkCanPay, hardwareCovers: hardwareCovers
+            )
+        }
+        XCTAssertTrue(holds())
+        XCTAssertFalse(holds(awaits: false))
+        XCTAssertFalse(holds(hasSynced: true), "The sync decides the fallback")
+        XCTAssertFalse(holds(sparkCanPay: true), "Spark became able to pay it")
+        XCTAssertFalse(holds(hardwareCovers: true), "Confirm's From offers the hardware wallet")
+        XCTAssertFalse(holds(route: .amount), "Another amount can still be typed")
+        // The hold is what keeps the timeout running, which then shows Connection issues
+        XCTAssertTrue(SendSheet.timeoutShowsConnectionIssues(fallback: .waiting))
+    }
+
     func testSparkAdmitsAFixedInvoiceOnItsOwnAmount() {
         XCTAssertEqual(SendSheet.sparkAdmissionAmount(invoiceSats: 5000, enteredSats: 1000), 5000)
         XCTAssertEqual(SendSheet.sparkAdmissionAmount(invoiceSats: 0, enteredSats: 1000), 1000)
