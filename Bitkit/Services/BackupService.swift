@@ -671,8 +671,7 @@ class BackupService {
                         }
                         return data
                     })
-                    try requireWipeGeneration(wipeGeneration)
-                    setMergedCopy(stored, category: category)
+                    try setMergedCopy(stored, category: category, wipeGeneration: wipeGeneration)
                 } else {
                     try await uploadBackup(category.rawValue, build())
                 }
@@ -1805,7 +1804,7 @@ class BackupService {
                 // A copy this device already holds is not handed to the merge, so its version waits for the same check. A
                 // wipe since stops it either way: the version belongs to the wallet wiped.
                 guard isCurrent(), didMerge.isSet || !shouldSkipBackup(category: category) else { return true }
-                setMergedCopy(stored, category: category)
+                try setMergedCopy(stored, category: category, wipeGeneration: wipeGeneration)
                 Logger.info("Merged stored '\(category.rawValue)' at version \(stored.version)", context: "BackupService")
             } catch is StartupMergeStopped {
                 return true
@@ -1938,8 +1937,13 @@ class BackupService {
         }
     }
 
-    private func setMergedCopy(_ copy: MergedCopy, category: BackupCategory) {
-        stateQueue.sync {
+    /// Saves `copy` as the one this device holds. Given a `wipeGeneration`, it saves only while that wallet is still the
+    /// current one, checked in the same step, so a wipe never lands between the check and the save.
+    private func setMergedCopy(_ copy: MergedCopy, category: BackupCategory, wipeGeneration: UInt64? = nil) throws {
+        try stateQueue.sync {
+            if let wipeGeneration {
+                guard !isWiping, self.wipeGeneration == wipeGeneration else { throw CancellationError() }
+            }
             defaults.set(NSNumber(value: copy.version), forKey: Self.mergedVersionKeyPrefix + category.rawValue)
             defaults.set(copy.digest, forKey: Self.mergedDigestKeyPrefix + category.rawValue)
         }
@@ -2080,7 +2084,7 @@ class BackupService {
             if let dataBytes {
                 try await restoreAction(dataBytes)
                 if let item, Self.mergedCategories.contains(category) {
-                    setMergedCopy(.of(item.value, version: item.version), category: category)
+                    try setMergedCopy(.of(item.value, version: item.version), category: category)
                     await vssBackupClient.markSeen(key: category.rawValue, value: item.value)
                 }
                 Logger.info("Restore success for: '\(category.rawValue)'", context: "BackupService")

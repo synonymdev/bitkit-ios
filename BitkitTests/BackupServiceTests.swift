@@ -333,7 +333,7 @@ final class BackupServiceTests: XCTestCase {
             } catch is CancellationError {}
             _ = try await build()
             built = true
-            return 2
+            return .of(Data("activity".utf8), version: 2)
         })
         let sut = try XCTUnwrap(service)
         let outcome = await sut.triggerBackup(category: .activity)
@@ -343,6 +343,7 @@ final class BackupServiceTests: XCTestCase {
         let uploads = await recorder.uploads
         XCTAssertTrue(uploads.isEmpty)
         XCTAssertNil(defaults.object(forKey: "backupMergedVersion.\(BackupCategory.activity.rawValue)"))
+        XCTAssertNil(defaults.object(forKey: "backupMergedDigest.\(BackupCategory.activity.rawValue)"))
         await sut.stopObservingBackups()
     }
 
