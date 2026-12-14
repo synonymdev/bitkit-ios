@@ -2,6 +2,8 @@ import XCTest
 
 final class ContactImportUITests: XCTestCase {
     private var app: XCUIApplication!
+    /// On CI one accessibility snapshot can take over 4 s right after a tap, so a 5 s wait ends before its first answer.
+    private let uiTimeout: TimeInterval = 30
 
     override func setUpWithError() throws {
         try super.setUpWithError()
@@ -20,7 +22,7 @@ final class ContactImportUITests: XCTestCase {
     func testOverviewBlocksSelectAndRepeatedImportUntilSaveCompletes() {
         let select = app.buttons["ContactImportOverviewSelect"]
         let importAll = app.buttons["ContactImportOverviewImportAll"]
-        XCTAssertTrue(importAll.waitForExistence(timeout: 10))
+        XCTAssertTrue(importAll.waitForExistence(timeout: uiTimeout))
         XCTAssertTrue(select.isEnabled)
         XCTAssertTrue(importAll.isEnabled)
 
@@ -40,10 +42,10 @@ final class ContactImportUITests: XCTestCase {
 
     func testSelectionBlocksRepeatedImportUntilSaveCompletes() {
         let select = app.buttons["ContactImportOverviewSelect"]
-        XCTAssertTrue(select.waitForExistence(timeout: 10))
+        XCTAssertTrue(select.waitForExistence(timeout: uiTimeout))
         select.tap()
         let continueButton = app.buttons["ContactImportSelectContinue"]
-        XCTAssertTrue(continueButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(continueButton.waitForExistence(timeout: uiTimeout))
         app.buttons["ContactImportSelect_pubky-bob"].tap()
         XCTAssertTrue(continueButton.isEnabled)
 
@@ -59,7 +61,7 @@ final class ContactImportUITests: XCTestCase {
 
     func testOverviewImportFinishingAfterLeavingDoesNotOpenPayContacts() {
         let importAll = app.buttons["ContactImportOverviewImportAll"]
-        XCTAssertTrue(importAll.waitForExistence(timeout: 10))
+        XCTAssertTrue(importAll.waitForExistence(timeout: uiTimeout))
 
         importAll.tap()
         waitForPendingSave()
@@ -70,15 +72,15 @@ final class ContactImportUITests: XCTestCase {
 
     func testSelectionImportFinishingAfterLeavingDoesNotOpenPayContacts() {
         let select = app.buttons["ContactImportOverviewSelect"]
-        XCTAssertTrue(select.waitForExistence(timeout: 10))
+        XCTAssertTrue(select.waitForExistence(timeout: uiTimeout))
         select.tap()
         let continueButton = app.buttons["ContactImportSelectContinue"]
-        XCTAssertTrue(continueButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(continueButton.waitForExistence(timeout: uiTimeout))
 
         continueButton.tap()
         waitForPendingSave()
         leaveImport()
-        XCTAssertTrue(select.waitForExistence(timeout: 5))
+        XCTAssertTrue(select.waitForExistence(timeout: uiTimeout))
         XCTAssertFalse(continueButton.exists)
 
         finishSaveAfterLeaving(expectedSaves: 2)
@@ -87,7 +89,7 @@ final class ContactImportUITests: XCTestCase {
     private func waitForPendingSave() {
         let finish = app.buttons["ContactImportFixtureFinishSave"]
         let pending = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: finish)
-        XCTAssertEqual(XCTWaiter.wait(for: [pending], timeout: 5), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [pending], timeout: uiTimeout), .completed)
     }
 
     private func assertPendingImport() {
@@ -99,7 +101,7 @@ final class ContactImportUITests: XCTestCase {
     private func finishSave(expectedKeys: String, expectedSaves: Int) {
         app.buttons["ContactImportFixtureFinishSave"].tap()
         let completed = app.staticTexts["ContactImportFixtureCompleted"]
-        XCTAssertTrue(completed.waitForExistence(timeout: 5))
+        XCTAssertTrue(completed.waitForExistence(timeout: uiTimeout))
         XCTAssertEqual(completed.label, expectedKeys)
         XCTAssertEqual(app.staticTexts["ContactImportFixtureCounts"].label, "Imports: 1, saves: \(expectedSaves)")
         XCTAssertEqual(app.staticTexts["ContactImportFixturePreview"].label, "Preview cleared")
@@ -116,7 +118,7 @@ final class ContactImportUITests: XCTestCase {
             predicate: NSPredicate(format: "label == %@", "Imports: 1, saves: \(expectedSaves)"),
             object: app.staticTexts["ContactImportFixtureCounts"]
         )
-        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 5), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: uiTimeout), .completed)
         XCTAssertFalse(
             app.staticTexts["ContactImportFixtureCompleted"].waitForExistence(timeout: 3),
             "An import that finishes after the user left must not open Pay Contacts"
