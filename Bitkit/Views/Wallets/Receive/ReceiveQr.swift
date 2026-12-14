@@ -16,6 +16,7 @@ struct ReceiveQr: View {
     let onUsdtSelectionChange: ((Bool) -> Void)?
 
     @State private var needsInvoiceRefresh = true
+    @State private var resetTagsOnOpeningRefresh = true
     @State private var invoiceRefreshFailed = false
     @State private var refreshAttempt = 0
     @State private var selectedTab: ReceiveTab
@@ -437,7 +438,7 @@ struct ReceiveQr: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    ProgressView()
+                    pendingQrArea(for: tab)
                 }
             } else if receiveUnavailable(for: tab) {
                 receiveRefreshStatus(for: tab)
@@ -578,14 +579,24 @@ struct ReceiveQr: View {
                 }
                 .accessibilityIdentifier("ReceiveRetry")
             }
-            QrArea(
-                uri: "", imageAsset: nil, accentColor: tab == .spending ? .purpleAccent : .brandAccent,
-                onEdit: (wallet.isReceiveAddressTypeRefreshPending ? nil : editRoute(for: tab)).map { route in
-                    { navigationPath.append(route) }
-                }
-            )
+            pendingQrArea(for: tab)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func pendingQrArea(for tab: ReceiveTab) -> some View {
+        let canEdit = !wallet.isReceiveAddressTypeRefreshPending &&
+            (!needsInvoiceRefresh || wallet.isOpeningReceiveReadyForEdit)
+        return QrArea(
+            uri: "", imageAsset: nil, accentColor: tab == .spending ? .purpleAccent : .brandAccent,
+            onEdit: (canEdit ? editRoute(for: tab) : nil).map { route in
+                {
+                    // This opening refresh already reset tags. Preserve tags added in Edit when the QR reappears.
+                    resetTagsOnOpeningRefresh = false
+                    navigationPath.append(route)
+                }
+            }
+        )
     }
 
     private func qrConfig(for tab: ReceiveTab) -> (uri: String, imageAsset: String, accentColor: Color) {
@@ -754,7 +765,7 @@ struct ReceiveQr: View {
             repeat {
                 let published = try await wallet.refreshReceiveRequest(
                     forceRefreshBolt11: startsNewRequest,
-                    resetTags: startsNewRequest,
+                    resetTags: startsNewRequest && resetTagsOnOpeningRefresh,
                     allowsLightning: trigger.source != .cachedBitcoin,
                     allowsBitcoinFallback: true
                 )

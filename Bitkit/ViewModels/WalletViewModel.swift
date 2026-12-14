@@ -24,6 +24,7 @@ class WalletViewModel: ObservableObject {
     @AppStorage("bolt11") var bolt11 = ""
     @AppStorage("bip21") var bip21 = ""
     @Published private(set) var isReceiveInvoiceUpdating = false
+    @Published private(set) var isOpeningReceiveReadyForEdit = false
     @Published private(set) var receiveInvoiceError: String?
     private let receiveRefreshRevision = OSAllocatedUnfairLock(initialState: UUID())
     private var receiveRefreshID: UUID {
@@ -1858,6 +1859,7 @@ class WalletViewModel: ObservableObject {
         receiveRefreshID = UUID()
         pendingReceiveAddress?.task.cancel()
         pendingReceiveAddress = nil
+        isOpeningReceiveReadyForEdit = false
         isReceiveInvoiceUpdating = false
         receiveInvoiceError = nil
     }
@@ -2216,6 +2218,7 @@ class WalletViewModel: ObservableObject {
         }
         let wasUpdating = isReceiveInvoiceUpdating
         receiveRefreshID = refreshID
+        isOpeningReceiveReadyForEdit = false
         isReceiveInvoiceUpdating = true
         receiveInvoiceError = nil
         let amountSats = invoiceAmountSats > 0 ? invoiceAmountSats : nil
@@ -2230,6 +2233,7 @@ class WalletViewModel: ObservableObject {
         let hasMatchingInputs = cachedAmount == amountSats.map(Self.formatBitcoinAmount) && cachedNote == note && hasCoherentReceiveInvoice
         defer {
             if receiveRefreshID == refreshID {
+                isOpeningReceiveReadyForEdit = false
                 isReceiveInvoiceUpdating = false
             }
         }
@@ -2259,6 +2263,7 @@ class WalletViewModel: ObservableObject {
             let address = try await refreshReusableOnchainAddress()
             try Task.checkCancellation()
             guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
+            isOpeningReceiveReadyForEdit = resetTags
             var invoice = ""
             var lightningError: Error?
             if allowsLightning, canCreateReceiveLightningInvoice(amountSats: amountSats) {
@@ -2353,6 +2358,7 @@ class WalletViewModel: ObservableObject {
 
     func invalidateReceiveInvoice() {
         receiveRefreshID = UUID()
+        isOpeningReceiveReadyForEdit = false
         isReceiveInvoiceUpdating = false
         receiveInvoiceError = nil
         bolt11 = ""
