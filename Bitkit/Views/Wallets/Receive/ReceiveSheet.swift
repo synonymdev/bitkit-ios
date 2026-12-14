@@ -104,7 +104,7 @@ struct ReceiveSheet: View {
         }
         .task(id: presentationIsReady ? config.id : nil) {
             guard presentationIsReady, config.initialRoute.needsStandaloneInvoiceRefresh else { return }
-            try? await wallet.refreshReceiveRequest(forceRefreshBolt11: true, resetTags: true)
+            _ = try? await wallet.refreshReceiveRequest(forceRefreshBolt11: true, resetTags: true)
         }
         .onDisappear {
             presentationIsReady = false

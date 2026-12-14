@@ -128,7 +128,8 @@ struct ReceiveQr: View {
     }
 
     private var canShowUnifiedReceive: Bool {
-        wallet.canCreateReceiveLightningInvoice || wallet.hasCoherentReceiveInvoice
+        guard let requestSource, requestSource != .cachedBitcoin else { return false }
+        return wallet.canCreateReceiveLightningInvoice || wallet.hasCoherentReceiveInvoice
     }
 
     struct HardwareVerificationRequest: Equatable {
@@ -702,18 +703,43 @@ struct ReceiveQr: View {
         let offset: (x: CGFloat, y: CGFloat)
     }
 
+    enum RequestSource: Equatable {
+        case node
+        case spark
+        case cachedBitcoin
+
+        init?(isNodeRunning: Bool, canReceiveWithSpark: Bool, hasCachedAddress: Bool) {
+            if isNodeRunning {
+                self = .node
+            } else if canReceiveWithSpark {
+                self = .spark
+            } else if hasCachedAddress {
+                self = .cachedBitcoin
+            } else {
+                return nil
+            }
+        }
+    }
+
     private struct RefreshTrigger: Equatable {
         let addressTypeChangeID: UUID
-        let isNodeRunning: Bool
+        let source: RequestSource
         let attempt: Int
     }
 
+    private var requestSource: RequestSource? {
+        RequestSource(
+            isNodeRunning: wallet.nodeLifecycleState == .running,
+            canReceiveWithSpark: wallet.canReceiveWithSpark,
+            hasCachedAddress: !wallet.onchainAddress.isEmpty
+        )
+    }
+
     private var refreshTrigger: RefreshTrigger? {
-        let isNodeRunning = wallet.nodeLifecycleState == .running
         guard presentationIsReady, isShown, selectedTab != .usdt,
-              isNodeRunning || wallet.canReceiveWithSpark, let id = wallet.receiveAddressTypeRefreshID
+              let id = wallet.receiveAddressTypeRefreshID, let requestSource
         else { return nil }
-        return RefreshTrigger(addressTypeChangeID: id, isNodeRunning: isNodeRunning, attempt: refreshAttempt)
+        return RefreshTrigger(addressTypeChangeID: id, source: requestSource, attempt: refreshAttempt)
     }
 
     private func refreshBip21(for trigger: RefreshTrigger) async {
@@ -726,7 +752,9 @@ struct ReceiveQr: View {
         do {
             let startsNewRequest = needsInvoiceRefresh
             repeat {
-                let published = try await wallet.refreshReceiveRequest(forceRefreshBolt11: startsNewRequest, resetTags: startsNewRequest)
+                let published = try await wallet.refreshReceiveRequest(
+                    forceRefreshBolt11: startsNewRequest, resetTags: startsNewRequest, allowsLightning: trigger.source != .cachedBitcoin
+                )
                 guard isCurrent() else { return }
                 if published {
                     needsInvoiceRefresh = false

@@ -2194,7 +2194,7 @@ class WalletViewModel: ObservableObject {
 
     @discardableResult
     func refreshReceiveRequest(
-        forceRefreshBolt11: Bool, syncPublicPaykit: Bool = true, reportsError: Bool = true, resetTags: Bool = false
+        forceRefreshBolt11: Bool, syncPublicPaykit: Bool = true, reportsError: Bool = true, resetTags: Bool = false, allowsLightning: Bool = true
     ) async throws -> Bool {
         try Task.checkCancellation()
         guard isReceiveWorkAvailable else { return false }
@@ -2255,7 +2255,7 @@ class WalletViewModel: ObservableObject {
             try Task.checkCancellation()
             guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
             var invoice = ""
-            if canCreateReceiveLightningInvoice(amountSats: amountSats) {
+            if allowsLightning, canCreateReceiveLightningInvoice(amountSats: amountSats) {
                 if forceRefreshBolt11 || wasUpdating || !hasMatchingInputs || cachedInvoice.isEmpty {
                     invoice = try await createInvoice(amountSats: amountSats, note: note)
                 } else if try await isReceiveInvoiceReusable(cachedInvoice) {

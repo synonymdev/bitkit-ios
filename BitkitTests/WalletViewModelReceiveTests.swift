@@ -346,6 +346,25 @@ final class WalletViewModelReceiveTests: XCTestCase {
         XCTAssertEqual(wallet.metadataTagResetCount, 1)
     }
 
+    func testFreshCachedBitcoinRequestDoesNotReuseThePreviousAmountOrLightningInvoice() async throws {
+        snapshotAppDefaultsDomain()
+        let wallet = ReceiveWalletSpy()
+        wallet.onchainAddress = "cached-address"
+        wallet.bolt11 = "old-invoice"
+        wallet.bip21 = "bitcoin:cached-address?amount=0.00000123&lightning=old-invoice"
+        wallet.nodeLifecycleState = .stopped
+        wallet.offersLightningInvoice = true
+
+        let published = try await wallet.refreshReceiveRequest(
+            forceRefreshBolt11: true, syncPublicPaykit: false, resetTags: true, allowsLightning: false
+        )
+
+        XCTAssertTrue(published)
+        XCTAssertEqual(wallet.bip21, "bitcoin:cached-address")
+        XCTAssertTrue(wallet.bolt11.isEmpty)
+        XCTAssertEqual(wallet.invoiceCreationCount, 0)
+    }
+
     func testSupersededQrRefreshReportsThatItDidNotPublish() async throws {
         snapshotAppDefaultsDomain()
         let wallet = ReceiveWalletSpy()
@@ -526,6 +545,8 @@ final class WalletViewModelReceiveTests: XCTestCase {
     private final class ReceiveWalletSpy: WalletViewModel {
         var metadataPersistenceCount = 0
         var metadataTagResetCount = 0
+        var offersLightningInvoice = false
+        var invoiceCreationCount = 0
         var publicEndpointRefreshCount = 0
         var beforeFirstMetadataTagReset: (() async -> Void)?
         var beforeFirstMetadataPersistence: (() async -> Void)?
@@ -559,7 +580,12 @@ final class WalletViewModelReceiveTests: XCTestCase {
         }
 
         override func canCreateReceiveLightningInvoice(amountSats: UInt64?) -> Bool {
-            false
+            offersLightningInvoice
+        }
+
+        override func createInvoice(amountSats: UInt64?, note: String, expirySecs: UInt32?, isPaykitEndpoint: Bool) async throws -> String {
+            invoiceCreationCount += 1
+            return "new-invoice"
         }
 
         override func refreshPublicPaykitEndpoints(
