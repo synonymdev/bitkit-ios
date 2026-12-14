@@ -1646,7 +1646,7 @@ class BackupService {
                 return true
             } catch {
                 // A read that failed because observing stopped is no failure to retry.
-                guard isCurrent() else { return true }
+                guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
                 Logger.warn("Failed to merge stored '\(category.rawValue)': \(error)", context: "BackupService")
                 // A copy that can't be read or decoded stays so on every retry, so the other category merges without it;
                 // otherwise metadata waits for its activities, so its tag rows find them.
