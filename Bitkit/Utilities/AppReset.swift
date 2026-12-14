@@ -96,6 +96,7 @@ final class AppReset: WipeStepExecutor {
         case .clearPubkyState:
             // Clear any live Pubky runtime state and cached profile images.
             await PubkyProfileManager.clearLocalState()
+            await PaykitWalletService.shared.wipe()
         case .wipeKeychain:
             try await Self.wipeKeychainAndResetVssClient()
         case .resetSettings:

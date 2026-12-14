@@ -24,6 +24,7 @@ enum KeychainEntryType {
     case paykitAllowanceState
     case paykitAllowancesPausedAfterRestore
     case pubkySecretKey
+    case paykitEnrollment
 
     var storageKey: String {
         switch self {
@@ -49,6 +50,7 @@ enum KeychainEntryType {
         case .paykitAllowanceState: "paykit_allowance_state"
         case .paykitAllowancesPausedAfterRestore: "paykit_allowances_paused_after_restore"
         case .pubkySecretKey: "pubky_secret_key"
+        case .paykitEnrollment: "paykit_enrollment"
         }
     }
 }

@@ -323,6 +323,18 @@ enum Env {
             .appendingPathComponent("wallet\(walletIndex)/ldk")
     }
 
+    /// Paykit v0.2's wallet store, in the app group so a background wake can open it.
+    static var paykitStorage: URL {
+        appStorageUrl
+            .appendingPathComponent(networkName)
+            .appendingPathComponent("paykit")
+    }
+
+    /// The Pubky Dispatch the wallet enrolls at: staging off mainnet, none on mainnet until production is deployed.
+    static var paykitDispatchOrigin: String? {
+        network == .bitcoin ? nil : "https://dispatch.staging.pubky.app"
+    }
+
     static func sparkStorage(walletIndex: Int) -> URL {
         appStorageUrl
             .appendingPathComponent(networkName)

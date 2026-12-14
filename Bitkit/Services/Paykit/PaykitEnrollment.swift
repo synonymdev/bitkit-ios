@@ -1,0 +1,151 @@
+import Foundation
+import Paykit
+import Security
+
+/// What self-enrollment keeps across a kill: the reference and the three auth values every retry must repeat, and, once
+/// installed, the App ID. It lives in the keychain as this-device-only, so it is the marker naming this installation's
+/// App ID: a store copied to another device, or restored from a backup, finds no marker there and enrolls anew.
+struct PaykitEnrollmentState: Codable, Equatable {
+    var reference: Data
+    var clientKey: Data
+    var authSecret: Data
+    var appId: Data?
+
+    static func fresh(random: (Int) throws -> Data = PaykitEnrollmentState.secureRandom) throws -> Self {
+        try Self(reference: random(16), clientKey: random(32), authSecret: random(32), appId: nil)
+    }
+
+    static func secureRandom(_ count: Int) throws -> Data {
+        var bytes = Data(count: count)
+        let status = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, count, $0.baseAddress!) }
+        guard status == errSecSuccess else { throw WalletError.RandomUnavailable }
+        return bytes
+    }
+}
+
+protocol PaykitEnrollmentStateStore {
+    func load() throws -> PaykitEnrollmentState?
+    func save(_ state: PaykitEnrollmentState) throws
+}
+
+struct KeychainPaykitEnrollmentStateStore: PaykitEnrollmentStateStore {
+    func load() throws -> PaykitEnrollmentState? {
+        try Keychain.load(key: .paykitEnrollment).map { try JSONDecoder().decode(PaykitEnrollmentState.self, from: $0) }
+    }
+
+    func save(_ state: PaykitEnrollmentState) throws {
+        try Keychain.upsert(key: .paykitEnrollment, data: JSONEncoder().encode(state))
+    }
+}
+
+/// The enrollment calls of Paykit's `WalletEnrollment` and `WalletHost`, so the resume logic can run against fakes.
+protocol PaykitEnrollmentSteps {
+    associatedtype Wallet
+
+    func begin(reference: Data) async throws -> EnrollmentInfo
+    func prepare(reference: Data, clientId: String, clientKey: Data, capabilities: String, authSecret: Data) async throws -> EnrollmentRequest
+    func approveOwn(
+        identitySecret: Data,
+        dispatchOrigin: String,
+        signedRequest: Data,
+        clientId: String,
+        clientKey: Data,
+        capabilities: String,
+        authSecret: Data
+    ) async throws -> SelfEnrollmentApproval
+    func restoreOwnSigner(identitySecret: Data) async throws
+    func accept(reference: Data, identity: Data, claim: Data) async throws
+    func complete(reference: Data) async throws -> Wallet
+}
+
+struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
+    let enrollment: WalletEnrollment
+    let host: WalletHost
+
+    /// Pay only, with no extensions, so `paykit_prune` is never requested.
+    static let scopes = WalletScopes(pay: true)
+
+    func begin(reference: Data) async throws -> EnrollmentInfo {
+        try await enrollment.beginEnrollment(reference: reference)
+    }
+
+    func prepare(reference: Data, clientId: String, clientKey: Data, capabilities: String, authSecret: Data) async throws -> EnrollmentRequest {
+        try await enrollment.prepareEnrollment(
+            reference: reference, clientId: clientId, clientKey: clientKey, capabilities: capabilities, authSecret: authSecret,
+            scopes: Self.scopes
+        )
+    }
+
+    func approveOwn(
+        identitySecret: Data,
+        dispatchOrigin: String,
+        signedRequest: Data,
+        clientId: String,
+        clientKey: Data,
+        capabilities: String,
+        authSecret: Data
+    ) async throws -> SelfEnrollmentApproval {
+        try await host.approveOwnEnrollment(
+            identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, signedRequest: signedRequest, clientId: clientId,
+            clientKey: clientKey, capabilities: capabilities, authSecret: authSecret
+        )
+    }
+
+    func restoreOwnSigner(identitySecret: Data) async throws {
+        try await host.restoreOwnSigner(identitySecret: identitySecret)
+    }
+
+    func accept(reference: Data, identity: Data, claim: Data) async throws {
+        try await enrollment.acceptApproval(reference: reference, identity: identity, claim: claim)
+    }
+
+    func complete(reference: Data) async throws -> NativeWallet {
+        try await host.completeEnrollment(reference: reference)
+    }
+}
+
+/// Self-enrollment with the user's identity key (Paykit FFI README, "Enroll with the user's identity key"). Every step is
+/// idempotent for the same reference and auth values, so a kill at any step resumes by running the steps again.
+struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
+    let steps: Steps
+    let stateStore: PaykitEnrollmentStateStore
+    let clientId: String
+    var random: (Int) throws -> Data = PaykitEnrollmentState.secureRandom
+
+    /// `confirmSignerTakeover` asks the user whether this device takes over signing from the identity's other signer;
+    /// `restoreOwnSigner` runs only on a yes.
+    func enroll(
+        identitySecret: Data,
+        dispatchOrigin: String,
+        confirmSignerTakeover: () async -> Bool
+    ) async throws -> Steps.Wallet {
+        var state = try stateStore.load() ?? PaykitEnrollmentState.fresh(random: random)
+        try stateStore.save(state)
+
+        let info = try await steps.begin(reference: state.reference)
+        let capabilities = info.appRecordPath + ":rw"
+        let (clientKey, authSecret) = (state.clientKey, state.authSecret)
+        let request = try await steps.prepare(
+            reference: state.reference, clientId: clientId, clientKey: clientKey, capabilities: capabilities, authSecret: authSecret
+        )
+        let approve = {
+            try await steps.approveOwn(
+                identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, signedRequest: request.signedRequest,
+                clientId: clientId, clientKey: clientKey, capabilities: capabilities, authSecret: authSecret
+            )
+        }
+        let approval: SelfEnrollmentApproval
+        do {
+            approval = try await approve()
+        } catch WalletError.SignerRestoreRequired {
+            guard await confirmSignerTakeover() else { throw WalletError.SignerRestoreRequired }
+            try await steps.restoreOwnSigner(identitySecret: identitySecret)
+            approval = try await approve()
+        }
+        try await steps.accept(reference: state.reference, identity: approval.identity, claim: approval.claim)
+        let wallet = try await steps.complete(reference: state.reference)
+        state.appId = info.appId
+        try stateStore.save(state)
+        return wallet
+    }
+}

@@ -1,0 +1,310 @@
+import BitkitCore
+import Foundation
+import Paykit
+
+/// Paykit v0.2's wallet on this device: it enrolls the user's own identity (or reopens the installed app), resumes the
+/// payments a restart cut short and reads the feed. Off while `PaykitFeatureFlags` is off.
+actor PaykitWalletService {
+    static let shared = PaykitWalletService()
+
+    private static let context = "PaykitWalletService"
+    private static let feedWaitSeconds: UInt32 = 60
+    private static let retryDelay: Duration = .seconds(30)
+
+    /// The open wallet, for hosts that call it directly (paykit-wake).
+    private(set) var nativeWallet: NativeWallet?
+    private var feedTask: Task<Void, Never>?
+    private var isOpening = false
+
+    func start() async {
+        guard PaykitFeatureFlags.isUIEnabled, nativeWallet == nil, !isOpening,
+              let dispatchOrigin = Env.paykitDispatchOrigin,
+              let secretKeyHex = PubkyProfileManager.activeSecretKeyHex()
+        else { return }
+        isOpening = true
+        defer { isOpening = false }
+        do {
+            let wallet = try await open(secretKeyHex: secretKeyHex, dispatchOrigin: dispatchOrigin)
+            nativeWallet = wallet
+            feedTask = Task.detached { await Self.runFeed(wallet) }
+        } catch {
+            Logger.error("Paykit wallet did not open: \(Self.describe(error))", context: Self.context)
+        }
+    }
+
+    /// Ends the feed and releases the store's writer, so another handle can open it.
+    func shutdown() async {
+        feedTask?.cancel()
+        feedTask = nil
+        guard let wallet = nativeWallet else { return }
+        nativeWallet = nil
+        do {
+            try await wallet.shutdown()
+        } catch {
+            Logger.warn("Paykit wallet shutdown failed: \(Self.describe(error))", context: Self.context)
+        }
+    }
+
+    /// The wallet wipe: the enrollment marker goes with the keychain wipe.
+    func wipe() async {
+        await shutdown()
+        do {
+            if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
+                try FileManager.default.removeItem(at: Env.paykitStorage)
+            }
+        } catch {
+            Logger.error("Failed to delete the Paykit store: \(error)", context: Self.context)
+        }
+    }
+
+    private func open(secretKeyHex: String, dispatchOrigin: String) async throws -> NativeWallet {
+        let stateStore = KeychainPaykitEnrollmentStateStore()
+        var state = try stateStore.load()
+        if state == nil, FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
+            // No marker on this device: the store was copied or restored, so it never goes live; enroll anew.
+            try FileManager.default.removeItem(at: Env.paykitStorage)
+        } else if state?.appId != nil, !FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path) {
+            // The marker came back without its store (a device backup restored here, or a reinstall): enroll anew.
+            try Keychain.delete(key: .paykitEnrollment)
+            state = nil
+        }
+        try await PubkySessionService.shared.ensureDispatchSession(secretKeyHex: secretKeyHex)
+
+        let store = try PaykitWalletStore(directory: Env.paykitStorage)
+        let host = try WalletHost(
+            store: store,
+            homeserver: PaykitHomeserver(),
+            method: PaykitRefusingPaymentMethod(),
+            declaration: PaykitRefusingPaymentMethod.declaration,
+            endpoints: PaykitRefusingPaymentMethod.endpoints
+        )
+        if let appId = state?.appId {
+            return try await host.load(appId: appId)
+        }
+
+        var identitySecret = secretKeyHex.hexaData
+        defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
+        let flow = PaykitEnrollmentFlow(
+            steps: PaykitSdkEnrollmentSteps(enrollment: WalletEnrollment(store: store), host: host),
+            stateStore: stateStore,
+            clientId: PubkySessionService.clientID
+        )
+        // `restoreOwnSigner` needs the user's confirmation (Paykit FFI README); the contacts flow asks for it.
+        return try await flow.enroll(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, confirmSignerTakeover: { false })
+    }
+
+    // MARK: - Feed
+
+    private static func runFeed(_ wallet: NativeWallet) async {
+        do {
+            let outcomes = try await wallet.resumePayments()
+            Logger.info("Resumed Paykit payments, outcomes=\(outcomes.count)", context: context)
+        } catch {
+            Logger.warn("Paykit payments did not resume: \(describe(error))", context: context)
+        }
+        while !Task.isCancelled {
+            do {
+                let report = try await wallet.receive()
+                for event in report.events {
+                    Logger.debug("Paykit event \(eventName(event.data))", context: context)
+                }
+                try await acknowledgeHandled(wallet.unacknowledgedEvents(), wallet: wallet)
+                try await wallet.flush()
+                for notice in try await wallet.notices() {
+                    Logger.info("Paykit notice \(noticeName(notice.kind)) subject=\(subjectName(notice.settlement))", context: context)
+                }
+                if report.stopped {
+                    Logger.warn("Paykit feed stopped at an event it needs handled", context: context)
+                }
+                if report.more {
+                    continue
+                }
+                switch try await wallet.feedWait(seconds: feedWaitSeconds) {
+                case .ready, .quiet, .readNow:
+                    continue
+                case .readLater, .other:
+                    try await Task.sleep(for: retryDelay)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                Logger.warn("Paykit feed failed: \(describe(error))", context: context)
+                try? await Task.sleep(for: retryDelay)
+            }
+        }
+    }
+
+    /// Acknowledges through the last of the leading events this layer handles, so the rest stay in
+    /// `unacknowledgedEvents` for the flows that act on them.
+    static func acknowledgeHandled(_ events: [WalletEvent], wallet: NativeWallet) async throws {
+        guard let through = lastHandledId(events) else { return }
+        try await wallet.acknowledgeEvents(through: through)
+    }
+
+    static func lastHandledId(_ events: [WalletEvent]) -> Data? {
+        var through: Data?
+        for event in events {
+            guard isHandled(event.data) else { break }
+            through = event.id ?? through
+        }
+        return through
+    }
+
+    static func isHandled(_ data: WalletEventData) -> Bool {
+        switch data {
+        case let .account(event): account(event).handled
+        case .inbox, .delivery, .record, .key, .recovery: false
+        case .other: true
+        }
+    }
+
+    static func eventName(_ data: WalletEventData) -> String {
+        switch data {
+        case .inbox: "inbox"
+        case .delivery: "delivery"
+        case .record: "record"
+        case .key: "key"
+        case let .account(event): "account.\(account(event).name)"
+        case .recovery: "recovery"
+        case .other: "other"
+        }
+    }
+
+    /// Account events that only inform are handled here; those the user must see wait for the flows that show them.
+    static func account(_ event: AccountEvent) -> (name: String, handled: Bool) {
+        switch event {
+        case .alarm: ("alarm", false)
+        case .identityUpdated: ("identity_updated", true)
+        case .renewalSeen: ("renewal_seen", true)
+        case .certificateTaken: ("certificate_taken", true)
+        case .memberDropped: ("member_dropped", true)
+        case .memberChanged: ("member_changed", true)
+        case .certificateRefused: ("certificate_refused", false)
+        case .recordPublishFailed: ("record_publish_failed", true)
+        case .recordEditsHeld: ("record_edits_held", false)
+        case .recordBaseUnread: ("record_base_unread", false)
+        case .ownRecordConflict: ("own_record_conflict", false)
+        case .removed: ("removed", false)
+        case .left: ("left", false)
+        case .accountGone: ("account_gone", false)
+        case .accountBack: ("account_back", true)
+        case .clockSkew: ("clock_skew", false)
+        case .peerEquivocation: ("peer_equivocation", false)
+        case .denyListChangeRefused: ("deny_list_change_refused", false)
+        case .listsUnverified: ("lists_unverified", false)
+        case .listsDiffer: ("lists_differ", false)
+        case .other: ("other", false)
+        }
+    }
+
+    static func noticeName(_ kind: WalletNoticeKind) -> String {
+        switch kind {
+        case .paidAfterFailed: "paid_after_failed"
+        case .heldWithoutPay: "held_without_pay"
+        case .messageGivenUp: "message_given_up"
+        case .allowancePlacementExpired: "allowance_placement_expired"
+        case .allowanceAcceptanceBeforeLoss: "allowance_acceptance_before_loss"
+        case .allowanceWithdrawalConfirmed: "allowance_withdrawal_confirmed"
+        case .possiblyDelivered: "possibly_delivered"
+        case .listDeliveryUnknown: "list_delivery_unknown"
+        case .blockedMessagesLost: "blocked_messages_lost"
+        case .settlementBucketFull: "settlement_bucket_full"
+        case .creditNeedsUser: "credit_needs_user"
+        case .settlementMarksChanged: "settlement_marks_changed"
+        case .settlementCreditedTwice: "settlement_credited_twice"
+        case .settlementCreditedElsewhere: "settlement_credited_elsewhere"
+        case .droppedMessagesLost: "dropped_messages_lost"
+        case .blockFloorHeld: "block_floor_held"
+        case .floorRaiseWaiting: "floor_raise_waiting"
+        case .automaticPaymentsHeld: "automatic_payments_held"
+        case .stopNotRecorded: "stop_not_recorded"
+        case .publicEndpointChangeNotPublished: "public_endpoint_change_not_published"
+        case .other: "other"
+        }
+    }
+
+    static func subjectName(_ subject: NoticeSubject?) -> String {
+        switch subject {
+        case .none: "none"
+        case .bucket: "bucket"
+        case .changed: "changed"
+        case .conflicting: "conflicting"
+        case .tag: "tag"
+        case .requestedProof: "requested_proof"
+        case .creditedElsewhere: "credited_elsewhere"
+        case .other: "other"
+        }
+    }
+
+    static func refusalName(_ kind: DispatchRefusalKind) -> String {
+        switch kind {
+        case .stopped: "stopped"
+        case .left: "left"
+        case .gone: "gone"
+        case .recoveryRequired: "recovery_required"
+        case .approval: "approval"
+        case .notJoined: "not_joined"
+        case .restoreQuestionOpen: "restore_question_open"
+        case .backupNamingKey: "backup_naming_key"
+        case .notNow: "not_now"
+        case .usage: "usage"
+        case .certificate: "certificate"
+        case .carriedTooLarge: "carried_too_large"
+        case .pastReplayWindow: "past_replay_window"
+        case .deliveryGivenUp: "delivery_given_up"
+        case .deliveryTooLarge: "delivery_too_large"
+        case .keptBatchesAhead: "kept_batches_ahead"
+        case .dutiesTooLarge: "duties_too_large"
+        case .denyListFull: "deny_list_full"
+        case .unknown: "unknown"
+        }
+    }
+
+    /// A loggable description: Paykit's fixed codes and context, never what a service, a record or the store said.
+    static func describe(_ error: Error) -> String {
+        guard let error = error as? WalletError else {
+            if let error = error as? StorageError {
+                return "storage \(error)"
+            }
+            if let error = error as? HomeserverError {
+                return "homeserver \(error)"
+            }
+            return String(describing: type(of: error))
+        }
+        switch error {
+        case let .InvalidInput(field): return "invalid_input field=\(field)"
+        case .SourceDeviceUnaccountedFor: return "source_device_unaccounted_for"
+        case .NotJoined: return "not_joined"
+        case .RestoreQuestionOpen: return "restore_question_open"
+        case .EnrollmentUnavailable: return "enrollment_unavailable"
+        case .EnrollmentConflict: return "enrollment_conflict"
+        case .SignerRestoreRequired: return "signer_restore_required"
+        case .ApprovalRefused: return "approval_refused"
+        case .RandomUnavailable: return "random_unavailable"
+        case let .Storage(failure): return "storage \(failure)"
+        case .Closed: return "closed"
+        case .Reentrant: return "reentrant"
+        case .PaymentMethodWithoutLookup: return "payment_method_without_lookup"
+        case .RuntimeUnavailable: return "runtime_unavailable"
+        case let .NeedsUser(failure): return describe("needs_user", failure)
+        case let .RetryLater(failure): return describe("retry_later", failure)
+        case let .OutcomeUnknown(failure): return describe("outcome_unknown", failure)
+        case let .NotSent(failure): return describe("not_sent", failure)
+        case let .Permanent(failure): return describe("permanent", failure)
+        case let .Recovery(failure): return describe("recovery", failure)
+        }
+    }
+
+    private static func describe(_ name: String, _ failure: WalletFailure) -> String {
+        let refusal = failure.dispatchRefusal().map { " dispatch_refusal=\(refusalName($0.kind()))" } ?? ""
+        return "\(name) code=\(failure.code()) context=\(failure.context())\(refusal)"
+    }
+}
+
+extension PubkySessionService {
+    /// Self-enrollment writes the Dispatch paths through the identity's own session. A session restored with the older
+    /// scope lacks them, so it is replaced by a fresh sign-in, never kept beside a second one.
+    func ensureDispatchSession(secretKeyHex: String) async throws {
+        guard session?.capabilities.contains(Self.dispatchCapabilities) != true else { return }
+        _ = try await signIn(secretKeyHex: secretKeyHex)
+    }
+}

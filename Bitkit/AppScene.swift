@@ -851,6 +851,7 @@ struct AppScene: View {
             app.markAppStatusInit()
             BackupService.shared.startObservingBackups()
             QuickPayPaymentCoordinator.shared.reconcileAgainstLdk()
+            Task.detached { await PaykitWalletService.shared.start() }
         } else {
             BackupService.shared.requestStopObservingBackups()
         }
