@@ -17,7 +17,7 @@ struct ReceiveQr: View {
     let onUsdtSelectionChange: ((Bool) -> Void)?
 
     @State private var needsInvoiceRefresh = true
-    @State private var resetTagsOnOpeningRefresh = true
+    @State private var hasUnpublishedDraftTags = false
     @State private var invoiceRefreshFailed = false
     @State private var refreshAttempt = 0
     @State private var selectedTab: ReceiveTab
@@ -427,7 +427,7 @@ struct ReceiveQr: View {
 
     private func tabContent(for tab: ReceiveTab, tag: ReceivePage? = nil) -> some View {
         VStack(spacing: 0) {
-            if needsInvoiceRefresh && tab != .hardware {
+            if isOpeningRequest && tab != .hardware {
                 if invoiceRefreshFailed {
                     VStack(spacing: 16) {
                         BodyMText(t("wallet__refresh_error_msg"), textColor: .textSecondary)
@@ -524,7 +524,7 @@ struct ReceiveQr: View {
             ))
         default:
             guard Self.showsRequest(
-                needsInvoiceRefresh: needsInvoiceRefresh,
+                needsInvoiceRefresh: isOpeningRequest,
                 isReceiveUnavailable: receiveUnavailable(for: selectedTab)
             ) else { return nil }
             return NearbyPaymentUri.from(qrConfig(for: selectedTab).uri)
@@ -585,20 +585,28 @@ struct ReceiveQr: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private var isOpeningRequest: Bool {
+        needsInvoiceRefresh || hasUnpublishedDraftTags
+    }
+
     private func pendingQrArea(for tab: ReceiveTab) -> some View {
         let canEdit = !wallet.isReceiveAddressTypeRefreshPending &&
-            (!needsInvoiceRefresh || wallet.isOpeningReceiveReadyForEdit)
+            (!isOpeningRequest || wallet.isOpeningReceiveReadyForEdit)
         return QrArea(
             uri: "", imageAsset: nil, accentColor: tab == .spending ? .purpleAccent : .brandAccent,
-            onEdit: (canEdit ? editRoute(for: tab, keepsTagsInDraft: needsInvoiceRefresh) : nil).map { route in
-                {
-                    if needsInvoiceRefresh {
-                        resetTagsOnOpeningRefresh = false
-                    }
-                    navigationPath.append(route)
-                }
-            }
+            onEdit: canEdit ? { openEditWhileLoading(for: tab) } : nil
         )
+    }
+
+    private func openEditWhileLoading(for tab: ReceiveTab) {
+        guard navigationPath.isEmpty, !wallet.isReceiveAddressTypeRefreshPending,
+              let route = editRoute(for: tab, keepsTagsInDraft: isOpeningRequest)
+        else { return }
+        if isOpeningRequest {
+            guard wallet.cancelOpeningReceiveRefreshForEdit() else { return }
+            hasUnpublishedDraftTags = true
+        }
+        navigationPath.append(route)
     }
 
     private func qrConfig(for tab: ReceiveTab) -> (uri: String, imageAsset: String, accentColor: Color) {
@@ -749,7 +757,7 @@ struct ReceiveQr: View {
     }
 
     private var refreshTrigger: RefreshTrigger? {
-        guard presentationIsReady, isShown, selectedTab != .usdt,
+        guard presentationIsReady, isShown, navigationPath.isEmpty, selectedTab != .usdt,
               let id = wallet.receiveAddressTypeRefreshID, let requestSource
         else { return nil }
         return RefreshTrigger(addressTypeChangeID: id, source: requestSource, attempt: refreshAttempt)
@@ -763,19 +771,20 @@ struct ReceiveQr: View {
         guard isCurrent() else { return }
         invoiceRefreshFailed = false
         do {
-            let startsNewRequest = needsInvoiceRefresh
+            let startsNewRequest = isOpeningRequest
             repeat {
                 let published = try await wallet.refreshReceiveRequest(
                     forceRefreshBolt11: startsNewRequest,
-                    resetTags: startsNewRequest && resetTagsOnOpeningRefresh,
+                    resetTags: startsNewRequest && !hasUnpublishedDraftTags,
                     allowsLightning: trigger.source != .cachedBitcoin,
                     allowsBitcoinFallback: true,
                     preparesOpeningRequestForEdit: startsNewRequest,
-                    draftTags: startsNewRequest && !resetTagsOnOpeningRefresh ? tagManager.selectedTagsArray : nil
+                    draftTags: hasUnpublishedDraftTags ? tagManager.selectedTagsArray : nil
                 )
                 guard isCurrent() else { return }
                 if published {
                     needsInvoiceRefresh = false
+                    hasUnpublishedDraftTags = false
                     return
                 }
             } while startsNewRequest

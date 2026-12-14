@@ -1097,6 +1097,31 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         try await assertOpeningCanEditWhileLightningIsPending(resetTags: false)
     }
 
+    func testOpeningRefreshCannotPublishAfterEditTakesOwnership() async throws {
+        let wallet = GatedReceiveWallet()
+        wallet.invoiceAmountSats = 1000
+        let opening = Task {
+            try await wallet.refreshReceiveRequest(
+                forceRefreshBolt11: true, syncPublicPaykit: false, preparesOpeningRequestForEdit: true
+            )
+        }
+        defer { wallet.releaseOlderInvoice() }
+
+        await fulfillment(of: [wallet.olderStarted], timeout: 5)
+        XCTAssertTrue(wallet.cancelOpeningReceiveRefreshForEdit())
+        XCTAssertFalse(wallet.isReceiveInvoiceUpdating)
+        wallet.releaseOlderInvoice()
+        let published = try await opening.value
+        XCTAssertFalse(published)
+        XCTAssertTrue(wallet.bip21.isEmpty)
+
+        wallet.invoiceAmountSats = 2000
+        let replacement = try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false)
+        XCTAssertTrue(replacement)
+        let request = try XCTUnwrap(URLComponents(string: wallet.bip21))
+        XCTAssertEqual(request.queryItems?.first(where: { $0.name == "amount" })?.value, "0.00002")
+    }
+
     func testOpeningRequestCanPublishDraftTagsWithoutExistingMetadata() async throws {
         let wallet = TaggedReceiveWallet()
         wallet.gateFirstHash = false

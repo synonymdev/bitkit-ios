@@ -1855,6 +1855,15 @@ class WalletViewModel: ObservableObject {
         }
     }
 
+    func cancelOpeningReceiveRefreshForEdit() -> Bool {
+        guard isOpeningReceiveReadyForEdit, isReceiveWorkAvailable else { return false }
+        // Invalidate invoice publication before pushing Edit so its draft can reuse the validated address.
+        receiveRefreshID = UUID()
+        isOpeningReceiveReadyForEdit = false
+        isReceiveInvoiceUpdating = false
+        return true
+    }
+
     private func invalidateReceiveAddressWork() {
         receiveRefreshID = UUID()
         pendingReceiveAddress?.task.cancel()
