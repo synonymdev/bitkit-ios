@@ -311,6 +311,8 @@ struct LnurlPayConfirm: View {
         guard lnurlPayData.accepts(amountSats: reviewedAmount) else {
             throw PaykitPaymentRequestError.amountMismatch
         }
+        // Pending and Sent read the amount from here; a fixed request reaches this review without setting it
+        wallet.sendAmountSats = reviewedAmount
         let amountMsats = lnurlPayData.callbackAmountMsats(userSats: reviewedAmount)
         let contactPaymentContext = app.contactPaymentContext
         let incomingPaymentRequest = contactPaymentContext?.incomingPaymentRequest
