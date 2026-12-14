@@ -2061,6 +2061,16 @@ class WalletViewModel: ObservableObject {
         return formatter.string(from: NSNumber(value: btcAmount)) ?? "0"
     }
 
+    /// A recipient picked in an open sheet replaces the send target without resetting the wallet, so the amount entered for
+    /// the earlier recipient, a funding-switch draft, a Max choice and its coins are dropped before the new one opens.
+    func clearAmountForNewRecipient() {
+        sendAmountSats = nil
+        sendAmountDraftGeneration = nil
+        isMaxAmountSend = false
+        selectedUtxos = nil
+        availableUtxos = []
+    }
+
     /// An in-sheet scan can open Confirm directly, so amount and coin choices from an earlier recipient must not carry over.
     func prepareFixedAmountOnchainSend(amountSats: UInt64) {
         sendAmountSats = amountSats
@@ -2069,29 +2079,12 @@ class WalletViewModel: ObservableObject {
         availableUtxos = []
     }
 
-    /// Amount restores the scanned amount over an edited one; coins and a Max choice made for the edit no longer fit,
-    /// and a Confirm opened directly from the scan keeps them unless they are cleared here.
     /// The send whose funding switch saved the typed amount, an explicit clear too: within that send, a scanned BIP21
     /// amount no longer replaces it. See `SendAmountView.keepsDraft`.
     var sendAmountDraftGeneration: UUID?
 
-    /// The amount of the send `generation`. A draft that another send's funding switch saved is not its amount: a recipient
-    /// that opens its review without Amount, such as a fixed LNURL request, falls back to its own amount.
-    func sendAmountSats(forSend generation: UUID) -> UInt64? {
-        if let draftGeneration = sendAmountDraftGeneration, draftGeneration != generation {
-            return nil
-        }
-        return sendAmountSats
-    }
-
-    /// Sets the amount of the send `generation`, dropping a draft another send left so the amount reads as this send's.
-    func setSendAmount(_ amountSats: UInt64?, forSend generation: UUID) {
-        if let draftGeneration = sendAmountDraftGeneration, draftGeneration != generation {
-            sendAmountDraftGeneration = nil
-        }
-        sendAmountSats = amountSats
-    }
-
+    /// Amount restores the scanned amount over an edited one; coins and a Max choice made for the edit no longer fit,
+    /// and a Confirm opened directly from the scan keeps them unless they are cleared here.
     func restoreScannedSendAmount(_ amountSats: UInt64) {
         if sendAmountSats != amountSats {
             selectedUtxos = nil

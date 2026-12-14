@@ -340,7 +340,7 @@ struct SendAmountView: View {
                           wallet.sendAmountSats == nil || wallet.sendAmountSats == 0
                 {
                     amountViewModel.updateFromSats(lightningInvoice.amountSatoshis, currency: currency)
-                    wallet.setSendAmount(lightningInvoice.amountSatoshis, forSend: app.sendStateGeneration)
+                    wallet.sendAmountSats = lightningInvoice.amountSatoshis
                 } else if let existingAmount = wallet.sendAmountSats, existingAmount > 0 {
                     amountViewModel.updateFromSats(existingAmount, currency: currency)
                 }
@@ -438,7 +438,7 @@ struct SendAmountView: View {
                 navigationPath.append(.usdt(recipient: recipient, amount: amount.inputValue))
                 return
             }
-            wallet.setSendAmount(amountSats, forSend: app.sendStateGeneration)
+            wallet.sendAmountSats = amountSats
             wallet.isMaxAmountSend = isMaxAmountSend
 
             if hwSend.isActive {
@@ -827,7 +827,7 @@ struct SendAmountView: View {
     private func updateFixedLightningAmount() {
         guard app.contactPaymentContext?.incomingPaymentRequest == nil, let amount = app.fixedLightningAmountSats else { return }
         amountViewModel.updateFromSats(amount, currency: currency)
-        wallet.setSendAmount(amount, forSend: app.sendStateGeneration)
+        wallet.sendAmountSats = amount
     }
 
     private func updateRequestAmount() {

@@ -170,6 +170,37 @@ final class ScannerManagerTests: XCTestCase {
         }
     }
 
+    func testSendScanDropsTheAmountEnteredForAnEarlierRecipient() async {
+        snapshotAppDefaultsDomain()
+        SettingsViewModel.shared.storeQuickpaySettings(enabled: false)
+        let lnurl = "https://example.com/lnurlp/wallet"
+        let wallet = WalletViewModel()
+        let scanner = ScannerManager {}
+        let request = imageTestLnurl(amount: 1_000_000)
+        let app = configure(scanner, wallet: wallet, runningNodeBalanceSats: 100_000, decodeInvoice: { input in
+            input == lnurl ? .lnurlPay(data: request) : try await decode(invoice: input)
+        })
+        let cases: [(uri: String, route: SendRoute, amount: UInt64?)] = [
+            (lnurl, .lnurlPayConfirm, nil),
+            ("\(paymentURI)?amount=0.0001", .confirm, 10000),
+        ]
+        for (uri, expectedRoute, expectedAmount) in cases {
+            for isFundingSwitchDraft in [true, false] {
+                wallet.sendAmountSats = 5000
+                wallet.sendAmountDraftGeneration = isFundingSwitchDraft ? app.sendStateGeneration : nil
+                wallet.isMaxAmountSend = true
+                wallet.selectedUtxos = []
+                var routes: [SendRoute?] = []
+                await scanner.handleSendScan(uri) { routes.append($0) }
+                XCTAssertEqual(routes, [expectedRoute])
+                XCTAssertEqual(wallet.sendAmountSats, expectedAmount, "The earlier recipient's 5,000 sats must not be reviewed")
+                XCTAssertNil(wallet.sendAmountDraftGeneration)
+                XCTAssertFalse(wallet.isMaxAmountSend, "A fee change would raise the new amount to the maximum")
+                XCTAssertNil(wallet.selectedUtxos)
+            }
+        }
+    }
+
     func testHardwareSendCameraExplainsWhyLnurlPayIsRejected() async {
         snapshotAppDefaultsDomain()
         UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
@@ -736,6 +767,8 @@ final class ScannerManagerTests: XCTestCase {
     private func configure(
         _ scanner: ScannerManager,
         sheets: SheetViewModel = SheetViewModel(),
+        wallet: WalletViewModel? = nil,
+        runningNodeBalanceSats: UInt64? = nil,
         decodeInvoice: @escaping (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
     ) -> AppViewModel {
         let app = AppViewModel(
@@ -744,9 +777,9 @@ final class ScannerManagerTests: XCTestCase {
             scanPaymentOperations: ScanPaymentOperations(
                 state: {
                     ScanPaymentState(
-                        isNodeRunning: false,
-                        spendableOnchainBalanceSats: 0,
-                        totalLightningBalanceSats: 0,
+                        isNodeRunning: runningNodeBalanceSats != nil,
+                        spendableOnchainBalanceSats: runningNodeBalanceSats ?? 0,
+                        totalLightningBalanceSats: runningNodeBalanceSats ?? 0,
                         hasChannels: false,
                         hasUsableChannels: false
                     )
@@ -758,7 +791,8 @@ final class ScannerManagerTests: XCTestCase {
         scanner.configure(
             app: app,
             currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
-            settings: SettingsViewModel.shared
+            settings: SettingsViewModel.shared,
+            wallet: wallet
         )
         return app
     }

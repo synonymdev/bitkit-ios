@@ -308,6 +308,7 @@ class ScannerManager: ObservableObject {
                 return
             }
 
+            wallet?.clearAmountForNewRecipient()
             let route = PaymentNavigationHelper.appropriateSendRoute(
                 app: app,
                 currency: currency,

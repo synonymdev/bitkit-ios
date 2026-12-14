@@ -268,7 +268,7 @@ struct SendConfirmationView: View {
 
     var canSwitchWallet: Bool {
         guard !hwSend.isActive, app.scannedOnchainInvoice != nil, app.scannedLightningInvoice != nil else { return false }
-        let amount = wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? app.scannedOnchainInvoice?.amountSatoshis ?? 0
+        let amount = wallet.sendAmountSats ?? app.scannedOnchainInvoice?.amountSatoshis ?? 0
         return wallet.canSwitchWalletForUnifiedInvoice(amountSats: amount)
     }
 
@@ -293,14 +293,14 @@ struct SendConfirmationView: View {
     @MainActor
     private func ensureSendAmountFromScannedInvoicesIfNeeded() {
         if app.contactPaymentContext?.incomingPaymentRequest == nil, let amount = app.fixedLightningAmountSats {
-            wallet.setSendAmount(amount, forSend: app.sendStateGeneration)
+            wallet.sendAmountSats = amount
             return
         }
         guard wallet.sendAmountSats == nil || wallet.sendAmountSats == 0 else { return }
         if let invoice = app.scannedOnchainInvoice, invoice.amountSatoshis > 0 {
-            wallet.setSendAmount(invoice.amountSatoshis, forSend: app.sendStateGeneration)
+            wallet.sendAmountSats = invoice.amountSatoshis
         } else if let lightning = app.scannedLightningInvoice, lightning.amountSatoshis > 0 {
-            wallet.setSendAmount(lightning.amountSatoshis, forSend: app.sendStateGeneration)
+            wallet.sendAmountSats = lightning.amountSatoshis
         }
     }
 
@@ -432,28 +432,28 @@ struct SendConfirmationView: View {
                     }
                 } else if let quote = app.paykitSwapRoute?.quote {
                     MoneyStack(
-                        sats: Int(wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? quote.deliveredSat),
+                        sats: Int(wallet.sendAmountSats ?? quote.deliveredSat),
                         showSymbol: true,
                         testIdPrefix: "ReviewAmount",
                         onTap: navigateToAmount
                     )
                 } else if let deliveredSat = app.paykitRoute?.deliveredSat {
                     MoneyStack(
-                        sats: Int(wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? deliveredSat),
+                        sats: Int(wallet.sendAmountSats ?? deliveredSat),
                         showSymbol: true,
                         testIdPrefix: "ReviewAmount",
                         onTap: navigateToAmount
                     )
                 } else if app.selectedWalletToPayFrom == .lightning, let invoice = app.scannedLightningInvoice {
                     MoneyStack(
-                        sats: Int(wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? invoice.amountSatoshis),
+                        sats: Int(wallet.sendAmountSats ?? invoice.amountSatoshis),
                         showSymbol: true,
                         testIdPrefix: "ReviewAmount",
                         onTap: navigateToAmount
                     )
                 } else if app.selectedWalletToPayFrom == .onchain, let invoice = app.scannedOnchainInvoice {
                     MoneyStack(
-                        sats: Int(wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? invoice.amountSatoshis),
+                        sats: Int(wallet.sendAmountSats ?? invoice.amountSatoshis),
                         showSymbol: true,
                         testIdPrefix: "ReviewAmount",
                         onTap: navigateToAmount
@@ -1237,10 +1237,7 @@ struct SendConfirmationView: View {
         if hwSend.isActive {
             let consentedToNewSignature = warnings.contains(.retainedHardwarePayment)
             if consentedToNewSignature, let invoice = app.scannedOnchainInvoice {
-                hwSend.consentToNewSignature(
-                    address: invoice.address,
-                    sats: wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? invoice.amountSatoshis
-                )
+                hwSend.consentToNewSignature(address: invoice.address, sats: wallet.sendAmountSats ?? invoice.amountSatoshis)
             }
             let rebroadcastTx: HwFundingSignedTx? = if let address = app.scannedOnchainInvoice?.address, let sats = wallet.sendAmountSats {
                 await hwSend.retainedRebroadcastTx(
@@ -1363,7 +1360,7 @@ struct SendConfirmationView: View {
         do {
             guard let earlierSentSats = try Self.earlierLightningSendSats(earlierSend, bolt11: invoice.bolt11) else { return false }
             Logger.info("Showed the earlier send of '\(paymentHash)' for paying it again", context: "SendConfirmationView")
-            wallet.setSendAmount(earlierSentSats, forSend: app.sendStateGeneration)
+            wallet.sendAmountSats = earlierSentSats
             navigationPath.append(.success(paymentId: paymentHash))
         } catch {
             navigationPath.append(.failure(SendFailureContext(
@@ -1835,7 +1832,7 @@ struct SendConfirmationView: View {
             guard amount.asset == .btc else { return }
             amountSats = amount.atomic
         } else {
-            amountSats = route.deliveredSat ?? wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? 0
+            amountSats = route.deliveredSat ?? wallet.sendAmountSats ?? 0
         }
         guard amountSats > 0 else { return }
         if let request {
@@ -2121,9 +2118,9 @@ struct SendConfirmationView: View {
             }
 
             if app.selectedWalletToPayFrom == .lightning, let invoice = app.scannedLightningInvoice {
-                let amount = wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? invoice.amountSatoshis
+                let amount = wallet.sendAmountSats ?? invoice.amountSatoshis
                 // Set the amount for other screens
-                wallet.setSendAmount(amount, forSend: app.sendStateGeneration)
+                wallet.sendAmountSats = amount
 
                 // Create pre-activity metadata for tags and activity address
                 let paymentHash = invoice.paymentHash.hex
@@ -2218,8 +2215,8 @@ struct SendConfirmationView: View {
                     }
                 }
             } else if app.selectedWalletToPayFrom == .onchain, let invoice = app.scannedOnchainInvoice {
-                let amount = wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? invoice.amountSatoshis
-                wallet.setSendAmount(amount, forSend: app.sendStateGeneration)
+                let amount = wallet.sendAmountSats ?? invoice.amountSatoshis
+                wallet.sendAmountSats = amount
                 let reapproval = feeReapproval.flatMap {
                     $0.covers(address: invoice.address, amountSats: amount, feeRate: wallet.selectedFeeRateSatsPerVByte, utxos: wallet.selectedUtxos)
                         ? $0 : nil
@@ -2359,7 +2356,7 @@ struct SendConfirmationView: View {
                 }
 
                 // The accepted attempt owns the original amount and metadata during local resume.
-                wallet.setSendAmount(savedActivity?.value ?? amount, forSend: app.sendStateGeneration)
+                wallet.sendAmountSats = savedActivity?.value ?? amount
 
                 Logger.info("Onchain send result txid: \(txid)")
 
@@ -2532,7 +2529,7 @@ struct SendConfirmationView: View {
         feeReapproval = reapproval
         transactionFee = Int(clamping: reapproval.miningFeeSats)
         if wallet.sendAmountSats != reapproval.recipientAmountSats {
-            wallet.setSendAmount(reapproval.recipientAmountSats, forSend: app.sendStateGeneration)
+            wallet.sendAmountSats = reapproval.recipientAmountSats
         }
         showDetails = true
         app.toast(
@@ -2570,9 +2567,9 @@ struct SendConfirmationView: View {
 
         let paymentAmount = switch app.selectedWalletToPayFrom {
         case .lightning:
-            wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? app.scannedLightningInvoice?.amountSatoshis
+            wallet.sendAmountSats ?? app.scannedLightningInvoice?.amountSatoshis
         case .onchain:
-            wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? app.scannedOnchainInvoice?.amountSatoshis
+            wallet.sendAmountSats ?? app.scannedOnchainInvoice?.amountSatoshis
         }
 
         guard let paymentAmount,
@@ -2615,9 +2612,9 @@ struct SendConfirmationView: View {
         } else if let leg {
             leg.deliveredSat
         } else if app.selectedWalletToPayFrom == .lightning, let invoice = app.scannedLightningInvoice {
-            wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? invoice.amountSatoshis
+            wallet.sendAmountSats ?? invoice.amountSatoshis
         } else if app.selectedWalletToPayFrom == .onchain, let invoice = app.scannedOnchainInvoice {
-            wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? invoice.amountSatoshis
+            wallet.sendAmountSats ?? invoice.amountSatoshis
         } else {
             0
         }
@@ -2801,7 +2798,7 @@ struct SendConfirmationView: View {
         {
             app.paykitPaymentTerms = terms
             app.paykitReviewedAmount = terms.amount
-            wallet.setSendAmount(terms.amount.atomic, forSend: app.sendStateGeneration)
+            wallet.sendAmountSats = terms.amount.atomic
         }
         guard let terms, terms == app.paykitPaymentTerms, terms.isValid(at: Date()), meetsMinimum else {
             returnToAmountReview()

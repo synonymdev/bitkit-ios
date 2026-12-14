@@ -213,7 +213,7 @@ struct SendFeeCustom: View {
             satsPerVByte: UInt64(selectedFeeRate)
         )
         if wallet.isMaxAmountSend {
-            wallet.setSendAmount(hwSend.availableSats, forSend: app.sendStateGeneration)
+            wallet.sendAmountSats = hwSend.availableSats
         }
     }
 }

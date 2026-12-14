@@ -1014,7 +1014,7 @@ struct SendSheet: View {
                 using: app.paykitPaymentMethod,
                 quoteId: app.paykitPaymentTerms?.quoteId
             )
-            wallet.setSendAmount(payment?.amount.asset == .btc ? payment?.amount.atomic : nil, forSend: app.sendStateGeneration)
+            wallet.sendAmountSats = payment?.amount.asset == .btc ? payment?.amount.atomic : nil
             flow.incomingPaymentRequest = request
         } else {
             tagManager.clearSelectedTags()
@@ -1102,14 +1102,14 @@ struct SendSheet: View {
         guard !wallet.hasSyncedOnchainSinceStart, !hwSend.isActive, app.selectedWalletToPayFrom != .lightning,
               let address = app.scannedOnchainInvoice?.address,
               Self.hardwareCovers(
-                  amountSats: wallet.sendAmountSats(forSend: app.sendStateGeneration),
+                  amountSats: wallet.sendAmountSats,
                   invoiceAmountSats: app.scannedOnchainInvoice?.amountSatoshis,
                   hardwareFundingSats: hwWalletManager.maximumFundingBalanceSats
               )
         else { return nil }
         return HardwareSendProbe(
             address: address,
-            amountSats: wallet.sendAmountSats(forSend: app.sendStateGeneration) ?? app.scannedOnchainInvoice?.amountSatoshis ?? 0,
+            amountSats: wallet.sendAmountSats ?? app.scannedOnchainInvoice?.amountSatoshis ?? 0,
             hardwareFunding: hardwareFundingState,
             satsPerVByte: UInt64(wallet.selectedFeeRateSatsPerVByte ?? 1)
         )
@@ -1420,7 +1420,7 @@ struct SendSheet: View {
                         return .failed
                     }
                     if let onchainAmount {
-                        wallet.setSendAmount(onchainAmount, forSend: app.sendStateGeneration)
+                        wallet.sendAmountSats = onchainAmount
                     }
 
                     // Validate onchain balance BEFORE navigating
@@ -2246,7 +2246,7 @@ struct SendSheet: View {
 
         if !context.requiresAssetSelection {
             do {
-                try wallet.setSendAmount(request.payment(using: app.paykitPaymentMethod).amount.atomic, forSend: app.sendStateGeneration)
+                wallet.sendAmountSats = try request.payment(using: app.paykitPaymentMethod).amount.atomic
             } catch {
                 showEmbeddedInitialPaymentFailure(request, error: error, context: context)
                 return
