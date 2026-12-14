@@ -7,296 +7,49 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
     private let walletId = "node-0"
     private let txid = String(repeating: "ab", count: 32)
 
-    func testBlockedNewRequestRoutesToOriginalPayment() async throws {
-        let originalShop = PaykitPaymentRequest.ID(paymentRequestId: "original-shop", counterparty: "original-merchant", billingPeriodStartsAt: nil)
-        let newShop = PaykitPaymentRequest.ID(paymentRequestId: "new-shop", counterparty: "new-merchant", billingPeriodStartsAt: nil)
-        for originalRequest in [nil, originalShop] as [PaykitPaymentRequest.ID?] {
-            let store = MemoryAttemptStore()
-            let retained = OnchainSendAttempt(id: UUID(), walletId: walletId, requestId: originalRequest, orderId: nil,
-                                              address: "bcrt1qoriginal", amountSats: 1000, isMaxAmount: false,
-                                              status: .unknown, txid: txid)
-            try store.save([retained])
-            let service = OnchainSendAttemptService(store: store)
-            let route = await SendConfirmationView.onchainPendingRoute(requestId: newShop, using: service)
-            guard case let .onchainOperationPending(context, requestId) = route else {
-                return XCTFail("Blocked new request must display the original payment")
-            }
-            XCTAssertEqual(context.attemptId, retained.id)
-            XCTAssertEqual(context.walletId, retained.walletId)
-            XCTAssertEqual(context.txid, retained.txid)
-            XCTAssertEqual(requestId, originalRequest)
-            XCTAssertEqual(store.snapshot(), [retained])
-        }
-    }
-
-    @MainActor
-    func testBlockedRequestReleasesOnlyItsUnsentReservation() async throws {
-        let request = PaykitPaymentRequest.ID(paymentRequestId: "request", counterparty: "merchant", billingPeriodStartsAt: nil)
-        let other = PaykitPaymentRequest.ID(paymentRequestId: "other", counterparty: "merchant", billingPeriodStartsAt: nil)
-        let otherPeer = PaykitPaymentRequest.ID(paymentRequestId: "request", counterparty: "other-merchant", billingPeriodStartsAt: nil)
-        let otherPeriod = PaykitPaymentRequest.ID(paymentRequestId: "request", counterparty: "merchant",
-                                                  billingPeriodStartsAt: Date(timeIntervalSince1970: 123))
-        for previousRequest in [nil, request, other, otherPeer, otherPeriod] as [PaykitPaymentRequest.ID?] {
-            let store = MemoryAttemptStore()
-            let original = OnchainSendAttempt(id: UUID(), walletId: walletId, requestId: previousRequest, orderId: nil,
-                                              address: "original", amountSats: 1000, isMaxAmount: false, status: .unknown, txid: txid)
-            try store.save([original])
-            let service = OnchainSendAttemptService(store: store)
-            let node = AttemptNodeMock(result: .accepted(txid: txid))
-            do {
-                _ = try await service.send(using: node, address: "new", amountSats: 2000, satsPerVbyte: 1,
-                                           utxosToSpend: nil, isMaxAmount: false, requestId: request,
-                                           beforeBroadcastAttempt: { XCTFail("Blocked request must not reach authorization") })
-                XCTFail("An unresolved attempt must still block the send")
-            } catch {
-                XCTAssertEqual(SendConfirmationView.isUnsentBlockedRequest(request, onchainPaymentStarted: false, error: error),
-                               previousRequest != request)
-                XCTAssertFalse(SendConfirmationView.isUnsentBlockedRequest(request, onchainPaymentStarted: true, error: error))
-                XCTAssertFalse(SendConfirmationView.isUnsentBlockedRequest(nil, onchainPaymentStarted: false, error: error))
-                XCTAssertFalse(String(describing: error).contains("merchant"), "Errors must not log the blocker identity")
-            }
-            XCTAssertEqual(node.calls, 0)
-            XCTAssertEqual(store.snapshot(), [original])
-            let route = await SendConfirmationView.onchainPendingRoute(requestId: request, using: service)
-            guard case let .onchainOperationPending(context, routeRequest) = route else {
-                return XCTFail("Keep the original payment recovery route")
-            }
-            XCTAssertEqual(context.attemptId, original.id)
-            XCTAssertEqual(routeRequest, previousRequest)
-            store.failLoad = true
-            do {
-                _ = try await service.send(using: node, address: "new", amountSats: 2000, satsPerVbyte: 1,
-                                           utxosToSpend: nil, isMaxAmount: false, requestId: request)
-                XCTFail("Unreadable storage must retain the guard")
-            } catch let error as OnchainSendAttemptError {
-                guard case .unresolved = error else { return XCTFail("Unreadable admission must stay uncertain") }
-            }
-            XCTAssertEqual(node.calls, 0)
-            XCTAssertEqual(store.snapshot(), [original])
-        }
-        for error in [OnchainSendAttemptError.unresolved, .blocked(nil), .duplicate, .preDispatchCleanupFailed] {
-            XCTAssertFalse(SendConfirmationView.isUnsentBlockedRequest(request, onchainPaymentStarted: false, error: error))
-        }
-    }
-
     func testAcceptedConfirmationStaysPendingUntilOriginalFollowupCompletes() async throws {
-        let shopRequest = PaykitPaymentRequest.ID(
-            paymentRequestId: "original-shop-order",
-            counterparty: "original-merchant",
-            billingPeriodStartsAt: nil
-        )
-        for requestId in [nil, shopRequest] as [PaykitPaymentRequest.ID?] {
-            let store = MemoryAttemptStore()
-            let original = OnchainSendAttempt(id: UUID(), walletId: walletId, requestId: requestId, orderId: nil,
-                                              address: "bcrt1qoriginal", amountSats: 1000, isMaxAmount: false,
-                                              status: .accepted, txid: txid)
-            try store.save([original])
-            let service = OnchainSendAttemptService(store: store)
-            let route = await SendConfirmationView.acceptedOnchainRoute(
-                txid: txid, requestId: requestId, localFollowupComplete: false, using: service
-            )
-            switch route {
-            case let .onchainPending(context):
-                XCTAssertNil(requestId)
-                XCTAssertEqual(context.attemptId, original.id)
-                XCTAssertEqual(context.walletId, original.walletId)
-                XCTAssertEqual(context.txid, txid)
-            case let .onchainOperationPending(context, actualRequest):
-                XCTAssertEqual(actualRequest, requestId)
-                XCTAssertEqual(context.attemptId, original.id)
-                XCTAssertEqual(context.walletId, original.walletId)
-                XCTAssertEqual(context.txid, txid)
-            default: XCTFail("Accepted payment with incomplete local follow-up must stay Pending")
-            }
-            XCTAssertEqual(store.snapshot(), [original])
-            let completedRoute = await SendConfirmationView.acceptedOnchainRoute(
-                txid: txid, requestId: requestId, localFollowupComplete: true, using: service
-            )
-            guard case let .success(paymentId, _) = completedRoute else {
-                XCTFail("Durably completed payment must show Sent")
-                continue
-            }
-            XCTAssertEqual(paymentId, txid)
-        }
-    }
-
-    func testBackupDefersUnsignedOrdinaryAndTransferAdmissions() async throws {
-        let wallet = PaykitPaymentStateBackup.ActiveOnchainAttempt.Wallet(
-            kind: "software", network: "regtest", binding: String(repeating: "12", count: 32), sourceIndex: "0"
-        )
-        for orderId in [nil, "original-order"] as [String?] {
-            let store = MemoryAttemptStore()
-            let service = OnchainSendAttemptService(store: store)
-            let id = try await service.admit(
-                walletId: XCTUnwrap(wallet.originalWalletId), requestId: nil, orderId: orderId,
-                address: "bcrt1qoriginal", amountSats: 1000, isMaxAmount: false,
-                followupContext: .init(feeSats: 100, feeRate: 1, tags: [], contact: nil, createdAt: 123),
-                transferContext: orderId.map { _ in
-                    .init(clientBalanceSats: 1000, txTotalSats: 1000, preTransferOnchainSats: 2000, originalOrderFeeSats: 0)
-                }
-            )
-            do {
-                _ = try await service.backupSnapshot(wallet: wallet, proofs: [])
-                XCTFail("Unsigned preparation must defer the wallet snapshot")
-            } catch {}
-            XCTAssertEqual(store.snapshot().first?.id, id)
-            XCTAssertEqual(store.snapshot().first?.blocksNewSend, true)
-            XCTAssertEqual(store.snapshot().first?.canRetrySamePayment, false)
-        }
-    }
-
-    func testBackupRetainsPreparedPendingReceiptForSamePaymentRecovery() async throws {
-        let wallet = PaykitPaymentStateBackup.ActiveOnchainAttempt.Wallet(
-            kind: "software", network: "regtest", binding: String(repeating: "12", count: 32), sourceIndex: "0"
-        )
         let store = MemoryAttemptStore()
-        let original = try OnchainSendAttempt(
-            id: UUID(), walletId: XCTUnwrap(wallet.originalWalletId), requestId: nil, orderId: nil,
-            address: "bcrt1qoriginal", amountSats: 1000, isMaxAmount: false, status: .pending, txid: txid,
-            followupContext: .init(feeSats: 100, feeRate: 1, tags: [], contact: nil, createdAt: 123),
-            recoveryContext: .init(inputs: [.init(txid: String(repeating: "cd", count: 32), vout: 0)],
-                                   satsPerVbyte: 1, paymentIdentity: nil, candidateTxids: [txid])
-        )
+        let original = OnchainSendAttempt(id: UUID(), walletId: walletId, requestId: nil, orderId: nil,
+                                          address: "bcrt1qoriginal", amountSats: 1000, isMaxAmount: false,
+                                          status: .accepted, txid: txid)
         try store.save([original])
         let service = OnchainSendAttemptService(store: store)
-        let snapshot = try await service.backupSnapshot(wallet: wallet, proofs: [])
-        let wire = try XCTUnwrap(snapshot)
-        let (restored, _) = try wire.restored(wallet: wallet, proofs: [])
-        XCTAssertEqual(restored.id, original.id)
-        XCTAssertEqual(restored.walletId, original.walletId)
-        XCTAssertEqual(restored.address, original.address)
-        XCTAssertEqual(restored.amountSats, original.amountSats)
-        XCTAssertEqual(restored.recoveryContext?.inputs, original.recoveryContext?.inputs)
-        XCTAssertEqual(restored.recoveryContext?.candidateTxids, original.recoveryContext?.candidateTxids)
-        XCTAssertTrue(restored.canRetrySamePayment)
+        let route = await SendConfirmationView.acceptedOnchainRoute(txid: txid, localFollowupComplete: false, using: service)
+        guard case let .onchainPending(context) = route else {
+            return XCTFail("Accepted payment with incomplete local follow-up must stay Pending")
+        }
+        XCTAssertEqual(context.attemptId, original.id)
+        XCTAssertEqual(context.walletId, original.walletId)
+        XCTAssertEqual(context.txid, txid)
+        XCTAssertEqual(store.snapshot(), [original])
+        let completedRoute = await SendConfirmationView.acceptedOnchainRoute(txid: txid, localFollowupComplete: true, using: service)
+        guard case let .success(paymentId, _) = completedRoute else {
+            return XCTFail("Durably completed payment must show Sent")
+        }
+        XCTAssertEqual(paymentId, txid)
     }
 
-    func testReleaseMustOutbidARetryCandidateAfterARestore() async throws {
-        let wallet = PaykitPaymentStateBackup.ActiveOnchainAttempt.Wallet(
-            kind: "software", network: "regtest", binding: String(repeating: "12", count: 32), sourceIndex: "0"
-        )
+    func testReleaseMustOutbidARetryCandidateAfterARestore() {
         let retry = String(repeating: "ef", count: 32)
         let input = OnchainSendInput(txid: String(repeating: "cd", count: 32), vout: 0)
         // Original at 10 sat/vB and a retry of it at 30 sat/vB, both 141 vB: P2WPKH input, P2TR payee output, change.
-        let live = try OnchainSendAttempt(
-            id: UUID(), walletId: XCTUnwrap(wallet.originalWalletId), requestId: nil, orderId: nil,
+        let live = OnchainSendAttempt(
+            id: UUID(), walletId: walletId, requestId: nil, orderId: nil,
             address: "bcrt1poriginal", amountSats: 10000, isMaxAmount: false, status: .unknown, txid: retry,
             followupContext: .init(feeSats: 1410, feeRate: 10, tags: [], contact: nil, createdAt: 123),
             recoveryContext: .init(inputs: [input], satsPerVbyte: 10, paymentIdentity: nil, candidateTxids: [txid, retry],
                                    candidateFeeRates: [txid: 10, retry: 30], candidateFeeSats: [txid: 1410, retry: 4230])
         )
-        let store = MemoryAttemptStore()
-        try store.save([live])
-        let snapshot = try await OnchainSendAttemptService(store: store).backupSnapshot(wallet: wallet, proofs: [])
-        let (restored, _) = try XCTUnwrap(snapshot).restored(wallet: wallet, proofs: [])
-        XCTAssertEqual(restored.recoveryContext?.candidateFeeSats?[retry], 4230, "The backup carries each candidate's fee")
         // The release's first try: 2 sat/vB over the retry, on a 129 vB tx (P2WPKH output to the wallet, change).
         let release = PreparedOnchainSendDispatch(
             txid: String(repeating: "77", count: 32), inputs: [input], recipientAmountSats: 1000, miningFeeSats: 32 * 129,
             broadcast: { .accepted(txid: String(repeating: "77", count: 32)) }
         )
         XCTAssertFalse(OnchainSendAttemptService.releaseOutbids(release, live))
-        XCTAssertFalse(OnchainSendAttemptService.releaseOutbids(release, restored),
-                       "A release paying less than the 4230-sat retry outbids it once a restore drops the local fee evidence")
         // An older backup without the fees still bounds the retry from its rate.
-        var olderBackup = restored
+        var olderBackup = live
         olderBackup.recoveryContext?.candidateFeeSats = nil
         XCTAssertFalse(OnchainSendAttemptService.releaseOutbids(release, olderBackup))
-    }
-
-    func testRestoringTheBackupOfAPendingAttemptKeepsTheLocalAttempt() async throws {
-        let wallet = PaykitPaymentStateBackup.ActiveOnchainAttempt.Wallet(
-            kind: "software", network: "regtest", binding: String(repeating: "12", count: 32), sourceIndex: "0"
-        )
-        let store = MemoryAttemptStore()
-        var original = try OnchainSendAttempt(
-            id: UUID(), walletId: XCTUnwrap(wallet.originalWalletId), requestId: nil, orderId: nil,
-            address: "bcrt1qoriginal", amountSats: 1000, isMaxAmount: false, status: .unknown, txid: txid,
-            followupContext: .init(feeSats: 100, feeRate: 1, tags: [], contact: nil, createdAt: 123),
-            recoveryContext: .init(inputs: [.init(txid: String(repeating: "cd", count: 32), vout: 0)],
-                                   satsPerVbyte: 1, paymentIdentity: nil, candidateTxids: [txid])
-        )
-        try store.save([original])
-        let service = OnchainSendAttemptService(store: store)
-        let snapshot = try await service.backupSnapshot(wallet: wallet, proofs: [])
-        let wire = try XCTUnwrap(snapshot)
-        let (restored, _) = try wire.restored(wallet: wallet, proofs: [])
-        XCTAssertNotNil(restored.followupContext?.backupCreatedAtMillis)
-        // Local-only release state the backup never carries.
-        original.releaseApproved = true
-        original.releaseTxid = String(repeating: "77", count: 32)
-        try store.save([original])
-        let reopened = OnchainSendAttemptService(store: store)
-        try await reopened.restoreBackup(restored)
-        XCTAssertEqual(store.snapshot(), [original])
-    }
-
-    func testInitialQueuedExpiryReleasesDefinitelyUnsentAttempt() async throws {
-        let store = MemoryAttemptStore()
-        let service = OnchainSendAttemptService(store: store)
-        let sender = PreparedAttemptNodeMock()
-        let deadlineDate = Date(timeIntervalSince1970: 1_800_000_000)
-        sender.deadlineClock = { deadlineDate.addingTimeInterval(-1) }
-        sender.onNativeQueueDispatch = { sender.deadlineClock = { deadlineDate.addingTimeInterval(1) } }
-        do {
-            _ = try await service.send(
-                using: sender, address: "original", amountSats: sender.amount, satsPerVbyte: 1,
-                utxosToSpend: nil, isMaxAmount: false,
-                paymentDeadline: PaykitPreciseInstant(date: deadlineDate)
-            )
-            XCTFail("Queued expiry must surface a definite pre-submission failure")
-        } catch OnchainSendAttemptError.preDispatch {}
-        XCTAssertEqual(sender.broadcasts, 0)
-        XCTAssertTrue(store.snapshot().isEmpty)
-        let restarted = OnchainSendAttemptService(store: store)
-        sender.onNativeQueueDispatch = nil
-        _ = try await restarted.send(using: sender, address: "next", amountSats: sender.amount,
-                                     satsPerVbyte: 1, utxosToSpend: nil, isMaxAmount: false)
-        XCTAssertEqual(sender.broadcasts, 1)
-    }
-
-    func testOriginalRetryChecksDeadlineAfterAuthorizationBeforeNativeDispatch() async throws {
-        for expired in [false, true] {
-            let store = MemoryAttemptStore()
-            let service = OnchainSendAttemptService(store: store)
-            let sender = PreparedAttemptNodeMock()
-            _ = try await service.send(using: sender, address: "original", amountSats: sender.amount,
-                                       satsPerVbyte: 1, utxosToSpend: nil, isMaxAmount: false)
-            let original = try XCTUnwrap(store.snapshot().first)
-            let originalTxid = try XCTUnwrap(original.txid)
-            let deadlineDate = Date(timeIntervalSince1970: 1_800_000_000)
-            let deadline = PaykitPreciseInstant(date: deadlineDate)
-            var dispatchTime = deadlineDate.addingTimeInterval(-1)
-            sender.deadlineClock = { dispatchTime }
-            sender.txid = String(repeating: "cd", count: 32)
-            do {
-                let result = try await service.retrySamePayment(
-                    using: sender, context: .init(attemptId: original.id, walletId: original.walletId, txid: originalTxid),
-                    paymentDeadline: deadline, authorize: { _, _ in
-                        sender.onNativeQueueDispatch = { dispatchTime = deadlineDate.addingTimeInterval(expired ? 0.001 : 0) }
-                    }
-                )
-                if expired {
-                    XCTFail("Definitely unsent retry must report pre-dispatch failure")
-                } else {
-                    XCTAssertEqual(result, .unknown(txid: sender.txid))
-                }
-            } catch OnchainSendAttemptError.preDispatch {
-                XCTAssertTrue(expired)
-            }
-            XCTAssertEqual(sender.broadcasts, expired ? 1 : 2, "An expired successor must never reach native broadcast")
-            if expired {
-                XCTAssertEqual(store.snapshot().first?.recoveryContext?.candidateTxids, [originalTxid])
-                XCTAssertNil(store.snapshot().first?.recoveryContext?.candidateFeeRates?[sender.txid])
-                let observed = try await service.observeTransaction(txid: originalTxid, walletId: original.walletId)
-                XCTAssertTrue(observed, "The original must remain observable without an unsent competitor")
-            }
-            XCTAssertEqual(store.snapshot().first?.id, original.id)
-            XCTAssertEqual(store.snapshot().first?.address, original.address)
-            XCTAssertEqual(store.snapshot().first?.amountSats, original.amountSats)
-            XCTAssertEqual(store.snapshot().first?.recoveryContext?.inputs, original.recoveryContext?.inputs)
-            XCTAssertEqual(store.snapshot().first?.blocksNewSend, true)
-        }
     }
 
     func testPublishedPreparedSendNativeEntryPointsRequireRunningNode() async throws {
@@ -407,8 +160,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
     /// Sends the reviewed payment of the fee tests below, whose prepared transaction pays a 212 sat mining fee.
     private func sendReviewed(
         _ service: OnchainSendAttemptService, sender: PreparedAttemptNodeMock, reviewedFee: UInt64,
-        reapproved: String? = nil, amountSats: UInt64 = 1000, requestId: PaykitPaymentRequest.ID? = nil,
-        paymentDeadline: PaykitPreciseInstant? = nil,
+        reapproved: String? = nil, amountSats: UInt64 = 1000, requestId: OnchainSendRequestID? = nil,
         beforeBroadcastAttempt: () async throws -> Void = {},
         onPreDispatchFailure: (Error) async throws -> Void = { _ in }
     ) async throws -> OnchainSendResult {
@@ -416,7 +168,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
             using: sender, address: "bcrt1qexample", amountSats: amountSats, satsPerVbyte: 1, utxosToSpend: nil,
             isMaxAmount: false, requestId: requestId, paymentIdentity: requestId == nil ? nil : "payer",
             followupContext: .init(feeSats: reviewedFee, feeRate: 1, tags: [], contact: nil, createdAt: 1),
-            reviewedMiningFeeSats: reviewedFee, reapprovedCandidateTxid: reapproved, paymentDeadline: paymentDeadline,
+            reviewedMiningFeeSats: reviewedFee, reapprovedCandidateTxid: reapproved,
             beforeBroadcastAttempt: beforeBroadcastAttempt, onPreDispatchFailure: onPreDispatchFailure
         )
     }
@@ -431,12 +183,11 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
 
     /// Runs the first approval at a 203 sat fee and returns the refusal for the 212 sat transaction it prepared.
     private func refusedForHigherFee(
-        _ service: OnchainSendAttemptService, sender: PreparedAttemptNodeMock, requestId: PaykitPaymentRequest.ID? = nil,
-        paymentDeadline: PaykitPreciseInstant? = nil
+        _ service: OnchainSendAttemptService, sender: PreparedAttemptNodeMock, requestId: OnchainSendRequestID? = nil
     ) async throws -> OnchainSendFeeIncreased {
         do {
             _ = try await sendReviewed(
-                service, sender: sender, reviewedFee: 203, requestId: requestId, paymentDeadline: paymentDeadline,
+                service, sender: sender, reviewedFee: 203, requestId: requestId,
                 beforeBroadcastAttempt: { XCTFail("A refused fee must not start the request's payment") },
                 onPreDispatchFailure: { _ in XCTFail("A refused fee has no started payment to roll back") }
             )
@@ -448,7 +199,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
     }
 
     func testInitialSendWithAHigherPreparedFeeIsRefusedThenSendsThatTransactionOnceWhenReapproved() async throws {
-        for requestId: PaykitPaymentRequest.ID? in [nil, .init(paymentRequestId: "request", counterparty: "payee", billingPeriodStartsAt: nil)] {
+        for requestId: OnchainSendRequestID? in [nil, .init(paymentRequestId: "request", counterparty: "payee", billingPeriodStartsAt: nil)] {
             let store = MemoryAttemptStore()
             let service = OnchainSendAttemptService(store: store)
             let sender = reviewedSender()
@@ -535,20 +286,17 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
     }
 
     func testReapprovedTransactionThatCanNoLongerBeSentIsNotRebuilt() async throws {
-        let future = PaykitPreciseInstant(date: Date().addingTimeInterval(3600))
-        let expired = PaykitPreciseInstant(date: Date(timeIntervalSince1970: 1000))
-        let requestId = PaykitPaymentRequest.ID(paymentRequestId: "request", counterparty: "payee", billingPeriodStartsAt: nil)
+        let requestId = OnchainSendRequestID(paymentRequestId: "request", counterparty: "payee", billingPeriodStartsAt: nil)
         typealias Case = (
-            reason: String, deadline: PaykitPreciseInstant, refusedBeforeAdmission: Bool,
-            changeSender: (PreparedAttemptNodeMock) -> Void, changePayment: (inout UInt64, inout PaykitPaymentRequest.ID?) -> Void
+            reason: String, refusedBeforeAdmission: Bool,
+            changeSender: (PreparedAttemptNodeMock) -> Void, changePayment: (inout UInt64, inout OnchainSendRequestID?) -> Void
         )
         let cases: [Case] = [
-            ("its coins were spent", future, false, { $0.spendable = [] }, { _, _ in }),
-            ("the request expired", expired, true, { _ in }, { _, _ in }),
-            ("the node changed", future, true, { $0.dispatchNode = NSObject() }, { _, _ in }),
-            ("the wallet changed", future, true, { $0.currentWalletIndex = 1 }, { _, _ in }),
-            ("the amount changed", future, true, { _ in }, { amount, _ in amount = 1001 }),
-            ("the request changed", future, true, { _ in }, { _, request in request = nil }),
+            ("its coins were spent", false, { $0.spendable = [] }, { _, _ in }),
+            ("the node changed", true, { $0.dispatchNode = NSObject() }, { _, _ in }),
+            ("the wallet changed", true, { $0.currentWalletIndex = 1 }, { _, _ in }),
+            ("the amount changed", true, { _ in }, { amount, _ in amount = 1001 }),
+            ("the request changed", true, { _ in }, { _, request in request = nil }),
         ]
         for testCase in cases {
             let reason = testCase.reason
@@ -556,17 +304,16 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
             let service = OnchainSendAttemptService(store: store)
             let sender = reviewedSender()
             sender.spendable = Set(sender.inputs)
-            // The first approval is refused for its fee before any deadline is read.
-            let increased = try await refusedForHigherFee(service, sender: sender, requestId: requestId, paymentDeadline: testCase.deadline)
+            let increased = try await refusedForHigherFee(service, sender: sender, requestId: requestId)
             testCase.changeSender(sender)
             var amount: UInt64 = 1000
-            var request: PaykitPaymentRequest.ID? = requestId
+            var request: OnchainSendRequestID? = requestId
             testCase.changePayment(&amount, &request)
             let savesBefore = store.saves
             do {
                 _ = try await sendReviewed(
                     service, sender: sender, reviewedFee: 212, reapproved: increased.candidateTxid, amountSats: amount,
-                    requestId: request, paymentDeadline: testCase.deadline,
+                    requestId: request,
                     beforeBroadcastAttempt: { XCTFail("The request's payment must not start when \(reason)") },
                     onPreDispatchFailure: { _ in XCTFail("No started payment exists to roll back when \(reason)") }
                 )
@@ -1142,20 +889,11 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
                                        satsPerVbyte: 1, utxosToSpend: nil, isMaxAmount: false)
             let original = try XCTUnwrap(store.snapshot().first)
             let originalTxid = try XCTUnwrap(original.txid)
-            let wallet = PaykitPaymentStateBackup.ActiveOnchainAttempt.Wallet(
-                kind: "software", network: "regtest", binding: String(repeating: "12", count: 32), sourceIndex: "0"
-            )
-            let beforeRetry = try await service.backupSnapshot(wallet: wallet, proofs: [])
-            XCTAssertNotNil(beforeRetry)
             sender.txid = String(repeating: "cd", count: 32)
             do {
                 _ = try await service.retrySamePayment(
                     using: sender, context: .init(attemptId: original.id, walletId: original.walletId, txid: originalTxid),
                     satsPerVbyte: 2, authorize: { _, _ in
-                        do {
-                            _ = try await service.backupSnapshot(wallet: wallet, proofs: [])
-                            XCTFail("Authorization must not upload the undispatched retry candidate")
-                        } catch {}
                         if walletChanges {
                             sender.currentWalletIndex = 1
                         } else {
@@ -1343,11 +1081,6 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
             let live = try await originalService.unresolvedAttempt(walletId: WalletScope.default)
             XCTAssertNotNil(live, "A live preparation must remain guarded")
             let restarted = OnchainSendAttemptService(store: store)
-            let wallet = PaykitPaymentStateBackup.ActiveOnchainAttempt.Wallet(
-                kind: "software", network: "regtest", binding: String(repeating: "12", count: 32), sourceIndex: "0"
-            )
-            let snapshot = try await restarted.backupSnapshot(wallet: wallet, proofs: [])
-            XCTAssertNil(snapshot, "An unsigned abandoned admission must not stall wallet backup")
             let unresolved = try await restarted.unresolvedAttempt(walletId: WalletScope.default)
             XCTAssertNil(unresolved, "No signed receipt means native dispatch could not have happened")
             _ = try await admit(restarted)
@@ -1365,11 +1098,6 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         let live = try await service.unresolvedAttempt(walletId: WalletScope.default)
         XCTAssertNotNil(live, "Current-process Shop preparation must remain guarded")
         let restarted = OnchainSendAttemptService(store: store)
-        let wallet = PaykitPaymentStateBackup.ActiveOnchainAttempt.Wallet(
-            kind: "software", network: "regtest", binding: String(repeating: "12", count: 32), sourceIndex: "0"
-        )
-        let backup = try await restarted.backupSnapshot(wallet: wallet, proofs: [])
-        XCTAssertNil(backup, "An unsigned abandoned Shop admission must not stall wallet backup")
         let pending = try await restarted.unresolvedAttempt(walletId: WalletScope.default)
         XCTAssertNil(pending, "Proof-start cannot precede persistence of the signed receipt")
         _ = try await admit(restarted)
@@ -1670,7 +1398,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
             )
         }
         await preparation.waitForStart()
-        let request = PaykitPaymentRequest.ID(paymentRequestId: "new-request", counterparty: "merchant", billingPeriodStartsAt: nil)
+        let request = OnchainSendRequestID(paymentRequestId: "new-request", counterparty: "merchant", billingPeriodStartsAt: nil)
         for unreadable in [false, true] {
             store.failLoad = unreadable
             do {
@@ -1678,9 +1406,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
                                            utxosToSpend: nil, isMaxAmount: false, requestId: request,
                                            beforeBroadcastAttempt: { XCTFail("Competing request was authorized") })
                 XCTFail("Competing request was admitted")
-            } catch {
-                XCTAssertEqual(SendConfirmationView.isUnsentBlockedRequest(request, onchainPaymentStarted: false, error: error), !unreadable)
-            }
+            } catch {}
         }
         store.failLoad = false
         let competingSends = await withTaskGroup(of: Bool.self) { group in
@@ -1715,7 +1441,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
     }
 
     func testCallbackFailuresReleaseGuardWithoutDispatch() async throws {
-        for error in [NodeError.NotRunning(message: "callback failure") as Error, CancellationError(), PaykitPaymentRequestError.requestUnavailable] {
+        for error in [NodeError.NotRunning(message: "callback failure") as Error, CancellationError()] {
             let store = MemoryAttemptStore()
             let service = OnchainSendAttemptService(store: store)
             let node = AttemptNodeMock(result: .accepted(txid: txid))
@@ -1871,7 +1597,8 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         sender.result = .unknown(txid: sender.txid)
         _ = try await service.send(using: sender, address: "bcrt1qrequest", amountSats: sender.amount, satsPerVbyte: 2,
                                    utxosToSpend: nil, isMaxAmount: false,
-                                   requestId: .init(paymentRequestId: "request", counterparty: "payee"), paymentIdentity: "payer")
+                                   requestId: .init(paymentRequestId: "request", counterparty: "payee", billingPeriodStartsAt: nil),
+                                   paymentIdentity: "payer")
         let attempt = try XCTUnwrap(store.snapshot().first)
         XCTAssertTrue(attempt.canBeAbandoned)
         let restoredService = OnchainSendAttemptService(store: MemoryAttemptStore())
@@ -1889,7 +1616,8 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         sender.result = .unknown(txid: sender.txid)
         _ = try await service.send(using: sender, address: "bcrt1qrequest", amountSats: sender.amount, satsPerVbyte: 2,
                                    utxosToSpend: nil, isMaxAmount: false,
-                                   requestId: .init(paymentRequestId: "request", counterparty: "payee"), paymentIdentity: "payer")
+                                   requestId: .init(paymentRequestId: "request", counterparty: "payee", billingPeriodStartsAt: nil),
+                                   paymentIdentity: "payer")
         let attempt = try XCTUnwrap(store.snapshot().first)
         let approved = try await service.approveRelease(attempt)
         let releasing = try await service.recordRelease(approved, txid: String(repeating: "77", count: 32))
@@ -1997,8 +1725,7 @@ final class AttemptNodeMock: OnchainSending {
 
     func prepareOnchainSend(address: String, sats: UInt64, satsPerVbyte: UInt32,
                             utxosToSpend: [SpendableUtxo]?, isMaxAmount: Bool,
-                            expectedWalletIndex: Int, expectedNode: AnyObject?,
-                            paymentDeadline: PaykitPreciseInstant?) async throws -> PreparedOnchainSendDispatch
+                            expectedWalletIndex: Int, expectedNode: AnyObject?) async throws -> PreparedOnchainSendDispatch
     {
         try await onPrepare?()
         if let preparationError {
@@ -2050,8 +1777,6 @@ final class PreparedAttemptNodeMock: OnchainSending {
     var onBroadcast: (() async throws -> Void)?
     var onPrepare: (() async throws -> Void)?
     var result: OnchainSendResult?
-    var deadlineClock: () -> Date = Date.init
-    var onNativeQueueDispatch: (() -> Void)?
     var spendable: Set<OnchainSendInput>?
 
     func spendableOnchainInputs() async throws -> Set<OnchainSendInput>? {
@@ -2066,8 +1791,7 @@ final class PreparedAttemptNodeMock: OnchainSending {
 
     func prepareOnchainSend(address: String, sats: UInt64, satsPerVbyte: UInt32,
                             utxosToSpend: [SpendableUtxo]?, isMaxAmount: Bool,
-                            expectedWalletIndex: Int, expectedNode: AnyObject?,
-                            paymentDeadline: PaykitPreciseInstant?) async throws -> PreparedOnchainSendDispatch
+                            expectedWalletIndex: Int, expectedNode: AnyObject?) async throws -> PreparedOnchainSendDispatch
     {
         preparations += 1
         lastAddress = address
@@ -2078,9 +1802,6 @@ final class PreparedAttemptNodeMock: OnchainSending {
         try await onPrepare?()
         let candidateId = txid
         return PreparedOnchainSendDispatch(txid: candidateId, inputs: inputs, recipientAmountSats: amount, miningFeeSats: miningFee) {
-            self.onNativeQueueDispatch?()
-            do { try PaykitPaymentRequest.checkPaymentDeadline(paymentDeadline, at: self.deadlineClock()) }
-            catch { throw PreparedOnchainSendNotSubmitted(underlying: error) }
             self.broadcasts += 1
             try await self.onBroadcast?()
             return self.result ?? .unknown(txid: candidateId)

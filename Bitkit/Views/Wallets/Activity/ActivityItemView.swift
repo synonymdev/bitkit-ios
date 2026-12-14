@@ -4,12 +4,10 @@ import SwiftUI
 
 struct ActivityItemView: View {
     let item: Activity
-    @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
 
     @EnvironmentObject var activityList: ActivityListViewModel
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var currency: CurrencyViewModel
-    @EnvironmentObject var contactsManager: ContactsManager
     @EnvironmentObject var feeEstimatesManager: FeeEstimatesManager
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var sheets: SheetViewModel
@@ -22,10 +20,6 @@ struct ActivityItemView: View {
     @State private var isSparkWithdrawal = false
     /// The USDT delivery of a Spending payment to a USDT address.
     @State private var crossChain: SparkCrossChainRecord?
-
-    private var isPaykitUIActive: Bool {
-        PaykitFeatureFlags.isUIAvailable && isPaykitUIEnabled
-    }
 
     init(item: Activity) {
         self.item = item
@@ -107,11 +101,6 @@ struct ActivityItemView: View {
     private var transferChannelId: String? {
         guard case let .onchain(activity) = viewModel.activity else { return nil }
         return activity.channelId
-    }
-
-    private var assignedContact: PubkyContact? {
-        guard isPaykitUIActive else { return nil }
-        return viewModel.activity.contact(in: contactsManager.contacts)
     }
 
     private var navigationTitle: String {
@@ -262,7 +251,7 @@ struct ActivityItemView: View {
                     if let crossChain {
                         ActivityCrossChainSection(record: crossChain, accentColor: accentColor)
                     }
-                    contactTagsSection
+                    tagsCell
                     note
                     buttons
 
@@ -470,51 +459,6 @@ struct ActivityItemView: View {
     }
 
     @ViewBuilder
-    private var contactTagsSection: some View {
-        if assignedContact != nil, !viewModel.tags.isEmpty {
-            HStack(alignment: .top, spacing: 16) {
-                contactCell
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                tagsCell
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        } else if assignedContact != nil {
-            contactCell
-        } else if !viewModel.tags.isEmpty {
-            tagsCell
-        }
-    }
-
-    @ViewBuilder
-    private var contactCell: some View {
-        if let assignedContact {
-            VStack(alignment: .leading, spacing: 0) {
-                CaptionMText(t("wallet__activity_contact"))
-                    .padding(.bottom, 8)
-
-                Button {
-                    navigation.navigate(.contactDetail(publicKey: assignedContact.publicKey))
-                } label: {
-                    HStack(spacing: 8) {
-                        PubkyContactAvatar(contact: assignedContact, size: 24)
-                        BodySSBText(assignedContact.displayName)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .background(Color.gray6)
-                    .cornerRadius(8)
-                }
-                .buttonStyle(.plain)
-                .padding(.bottom, 16)
-
-                Divider()
-            }
-        }
-    }
-
-    @ViewBuilder
     private var tagsCell: some View {
         if !viewModel.tags.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
@@ -563,26 +507,6 @@ struct ActivityItemView: View {
     private var buttons: some View {
         VStack(spacing: 16) {
             HStack(spacing: 16) {
-                if isPaykitUIActive {
-                    CustomButton(
-                        title: assignedContact == nil ? t("wallet__activity_assign") : t("wallet__activity_detach"), size: .small,
-                        icon: Image(assignedContact == nil ? "user-plus" : "user-minus")
-                            .foregroundColor(accentColor),
-                        shouldExpand: true
-                    ) {
-                        if assignedContact == nil {
-                            navigation.navigate(
-                                .assignActivityContact(activityId: viewModel.activityId, walletId: viewModel.activity.walletId)
-                            )
-                        } else {
-                            Task {
-                                await detachContact()
-                            }
-                        }
-                    }
-                    .accessibilityIdentifier(assignedContact == nil ? "ActivityAssignContact" : "ActivityDetachContact")
-                }
-
                 CustomButton(
                     title: t("wallet__activity_tag"), size: .small,
                     icon: Image("tag")
@@ -642,16 +566,6 @@ struct ActivityItemView: View {
             navigation.navigate(.activityExplorer(viewModel.activity))
         }
         .accessibilityIdentifier("ActivityTxDetails")
-    }
-
-    private func detachContact() async {
-        do {
-            try await activityList.setContact(nil, forPaymentId: viewModel.activityId, walletId: viewModel.activity.walletId)
-            await viewModel.refreshActivity()
-        } catch {
-            Logger.error("Failed to detach contact from activity \(viewModel.activityId): \(error)", context: "ActivityItemView")
-            app.toast(type: .error, title: t("contacts__error_saving"), description: error.localizedDescription)
-        }
     }
 }
 

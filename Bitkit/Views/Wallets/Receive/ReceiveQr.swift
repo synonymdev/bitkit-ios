@@ -1,15 +1,12 @@
 import SwiftUI
 
 struct ReceiveQr: View {
-    @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
-
     @EnvironmentObject private var settings: SettingsViewModel
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var wallet: WalletViewModel
     @EnvironmentObject private var tagManager: TagManager
     @Environment(UsdtWalletManager.self) private var usdt
     @Environment(HwWalletManager.self) private var hwWalletManager
-    @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
     @Binding var navigationPath: [ReceiveRoute]
     let tab: ReceiveTab?
     let hardwareWalletId: String?
@@ -227,7 +224,7 @@ struct ReceiveQr: View {
             UsdtIntroContent(isEnablePrompt: true, onDecline: { selectedTabBinding.wrappedValue = .savings },
                              onEnable: { settings.usdtPreference = .enabled })
         } else if selectedTab == .usdt {
-            UsdtReceiveView(tabs: availableTabItems, onSelectTab: { selectedTabBinding.wrappedValue = $0 }, contactAction: paymentRequestAction)
+            UsdtReceiveView(tabs: availableTabItems, onSelectTab: { selectedTabBinding.wrappedValue = $0 })
         } else {
             bitcoinContent
         }
@@ -235,7 +232,7 @@ struct ReceiveQr: View {
 
     private var bitcoinContent: some View {
         VStack(spacing: 0) {
-            SheetHeader(title: t("wallet__receive_bitcoin"), action: paymentRequestAction)
+            SheetHeader(title: t("wallet__receive_bitcoin"))
                 .padding(.horizontal, 16)
                 .padding(.bottom, UIScreen.main.isSmall ? -16 : 0)
 
@@ -392,27 +389,6 @@ struct ReceiveQr: View {
 
         selectedTab = .unified
         hasAppliedDefaultTab = true
-    }
-
-    private var paymentRequestAction: AnyView? {
-        guard PaykitFeatureFlags.isUIAvailable,
-              isPaykitUIEnabled,
-              !paymentRequests.eligibleTargets.isEmpty
-        else { return nil }
-
-        return AnyView(
-            Button {
-                navigationPath.append(.paymentRequestRecipient(ReceiveSheet.defaultPaymentRequestDraft))
-            } label: {
-                Image("users")
-                    .resizable()
-                    .scaledToFit()
-                    .foregroundColor(.textPrimary)
-                    .frame(width: 24, height: 24)
-            }
-            .accessibilityLabel(t("wallet__payment_request_request_payment"))
-            .accessibilityIdentifier("ReceiveRequestPayment")
-        )
     }
 
     @ViewBuilder

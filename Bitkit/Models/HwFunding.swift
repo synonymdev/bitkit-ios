@@ -54,8 +54,8 @@ struct HwFundingBroadcastResult: Equatable {
 /// This identifies a signed candidate; it does not establish backend acceptance.
 enum SignedTransactionId {
     static func fromHex(_ hex: String) throws -> String {
-        func invalid() -> PaykitPaymentRequestError {
-            .requestUnavailable
+        func invalid() -> AppError {
+            AppError(message: "Invalid signed transaction", debugMessage: "Malformed transaction hex")
         }
         guard (20 ... 2_000_000).contains(hex.count), hex.count.isMultiple(of: 2) else { throw invalid() }
         let chars = Array(hex.utf8)

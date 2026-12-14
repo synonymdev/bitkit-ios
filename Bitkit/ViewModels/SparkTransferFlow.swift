@@ -451,7 +451,7 @@ final class SparkTransferFlow {
             }
         }
         guard walletId != nil, let address = try? await depositAddress(),
-              let signedTx = await hwSend.retainedSendStatus(address: address, sats: amountSats, hasIncomingRequest: false).retrySignedTx
+              let signedTx = await hwSend.retainedSendStatus(address: address, sats: amountSats).retrySignedTx
         else {
             return isCurrentQuoteRequest(requestId, amountSats: amountSats, walletId: walletId) ? .priceAnew : .superseded
         }

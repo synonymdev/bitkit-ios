@@ -1,6 +1,6 @@
 @testable import Bitkit
+import BitkitCore
 import Combine
-import Paykit
 import VssRustClientFfi
 import XCTest
 
@@ -46,58 +46,6 @@ final class BackupServiceTests: XCTestCase {
 
     func testTheLatestBackupTimeStillReadsTheOldBlocktankOrders() {
         XCTAssertTrue(BackupService.latestBackupTimeKeys.contains(BackupService.blocktankBackupKey), "Old backups still hold the receipts")
-    }
-
-    func testPublicAddressMigrationSchedulesWalletBackupOnStartup() async throws {
-        let defaults = try makeIsolatedDefaults()
-        defaults.set(3, forKey: AppDataMigrations.versionKey)
-        defaults.set(true, forKey: ContactPaymentsService.confirmedPreferenceKey)
-        defaults.set(true, forKey: PrivatePaykitService.publishingEnabledKey)
-        defaults.set("legacy-public-address", forKey: "onchainAddress")
-        let synced = BackupItemStatus(synced: 1, required: 1, running: false)
-        try defaults.set(JSONEncoder().encode([
-            BackupCategory.wallet.rawValue: synced,
-            BackupCategory.metadata.rawValue: synced,
-        ]), forKey: "backupStatuses")
-
-        AppDataMigrations.run(defaults: defaults, hasStoredPubkyIdentity: { true })
-
-        let reservations = PrivatePaykitAddressReservationStore(defaults: defaults)
-        var uploadedAddresses: [String]?
-        let service = BackupService(defaults: defaults, backupData: { category in
-            guard category == .wallet else { return Data() }
-            let addresses = await reservations.legacyPublicAddressesSnapshot()
-            return try JSONEncoder().encode(WalletBackupV1(
-                version: 1, createdAt: 1, transfers: [],
-                privatePaykitHighestReservedReceiveIndexByAddressType: nil,
-                paykitSdkBackupState: nil, watchOnlyAccounts: nil, watchOnlyAccountAllocationState: nil,
-                publicPaykitLegacyAddresses: addresses
-            ))
-        }, uploadBackup: { key, data in
-            guard key == BackupCategory.wallet.rawValue else { return }
-            uploadedAddresses = try JSONDecoder().decode(WalletBackupV1.self, from: data).publicPaykitLegacyAddresses
-        }, waitForBackupDelay: {})
-        let status = service.getBackupStatus(category: .wallet)
-        XCTAssertEqual(status.synced, synced.synced)
-        XCTAssertTrue(status.isRequired)
-        XCTAssertEqual(service.getBackupStatus(category: .metadata), synced)
-        guard status.isRequired else { return }
-        let completed = expectation(description: "Migrated public address backed up after observation starts")
-        let subscription = service.backupStatusesPublisher
-            .filter { $0[.wallet].map { !$0.isRequired && !$0.running } == true }
-            .first().sink { _ in completed.fulfill() }
-        defer { subscription.cancel() }
-
-        service.startObservingBackups()
-        await fulfillment(of: [completed], timeout: 5)
-        service.setWiping(true)
-        await service.stopObservingBackups()
-
-        XCTAssertEqual(uploadedAddresses, ["legacy-public-address"])
-        XCTAssertFalse(service.getBackupStatus(category: .wallet).isRequired)
-        XCTAssertFalse(defaults.bool(forKey: PublicPaykitService.publishingEnabledKey))
-        XCTAssertTrue(defaults.bool(forKey: PrivatePaykitService.publishingEnabledKey))
-        XCTAssertNil(defaults.string(forKey: "onchainAddress"))
     }
 
     func testChangesDuringCaptureAndUploadRemainRequired() async throws {
@@ -269,7 +217,7 @@ final class BackupServiceTests: XCTestCase {
             // Its own suite per category: a stopped service's jobs can still rewrite the statuses of the suite it used
             let defaults = try makeIsolatedDefaults("\(#function).\(category)")
             let unavailable = BackupService(defaults: defaults, backupData: { _ in
-                throw PaykitError.SharedStateBusy(code: "shared_state_busy", context: "pending reconciliation")
+                throw PubkyError.Transport(reason: "pending reconciliation")
             }, waitForBackupDelay: { try await Task.sleep(nanoseconds: 60_000_000_000) })
             await unavailable.triggerBackup(category: category)
             unavailable.setWiping(true)
@@ -300,7 +248,7 @@ final class BackupServiceTests: XCTestCase {
         let service = BackupService(defaults: defaults, backupData: { _ in
             captures += 1
             if captures <= 8 {
-                throw PaykitError.ConcurrentUpdate(code: "concurrent_update", context: "lock held")
+                throw PubkyError.ConcurrentUpdate(reason: "lock held")
             }
             return Data("complete-wallet".utf8)
         }, uploadBackup: { _, data in
@@ -460,67 +408,6 @@ final class BackupServiceTests: XCTestCase {
         await service.stopObservingBackups()
     }
 
-    func testCancelledDeferredWalletBackupRemainsRequiredAndRetryCompletes() async throws {
-        let suite = "BackupServiceTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let backupStarted = expectation(description: "Wallet backup waiting for payment")
-        let cancelledBackupFinished = expectation(description: "Cancelled wallet backup finished")
-        let recorder = BackupRecorder()
-        let sdk = WalletBackupSdk(noPointer: .init())
-        sdk.onExport = { await recorder.recordExport() }
-        let paykit = PaykitSdkService(sdkFactory: { sdk })
-        let service = BackupService(
-            defaults: defaults,
-            backupData: { category in
-                XCTAssertEqual(category, .wallet)
-                return try await Data(paykit.exportBackupState().utf8)
-            },
-            uploadBackup: { key, data in await recorder.recordUpload(key: key, data: data) }
-        )
-        let statusSubscription = service.backupStatusesPublisher
-            .filter { $0[.wallet]?.running == true }
-            .first()
-            .sink { _ in backupStarted.fulfill() }
-        defer { statusSubscription.cancel() }
-        let payment = PaykitPaymentActivity.shared.begin()
-        defer { PaykitPaymentActivity.shared.end(payment) }
-        let backup = Task {
-            await service.triggerBackup(category: .wallet)
-            cancelledBackupFinished.fulfill()
-        }
-        await fulfillment(of: [backupStarted], timeout: 2)
-        let running = service.getBackupStatus(category: .wallet)
-        XCTAssertTrue(running.running)
-        XCTAssertTrue(running.isRequired)
-
-        backup.cancel()
-        await fulfillment(of: [cancelledBackupFinished], timeout: 2)
-        let cancelled = service.getBackupStatus(category: .wallet)
-        XCTAssertFalse(cancelled.running)
-        XCTAssertTrue(cancelled.isRequired)
-        XCTAssertEqual(cancelled.required, running.required)
-        XCTAssertEqual(cancelled.synced, running.synced)
-        let cancelledExports = await recorder.exports
-        let cancelledUploads = await recorder.uploads
-        XCTAssertEqual(cancelledExports, 0)
-        XCTAssertTrue(cancelledUploads.isEmpty)
-
-        PaykitPaymentActivity.shared.end(payment)
-        await backup.value
-        await service.triggerBackup(category: .wallet)
-
-        let completed = service.getBackupStatus(category: .wallet)
-        XCTAssertFalse(completed.running)
-        XCTAssertFalse(completed.isRequired)
-        XCTAssertGreaterThan(completed.synced, cancelled.synced)
-        let exports = await recorder.exports
-        let uploads = await recorder.uploads
-        XCTAssertEqual(exports, 1)
-        XCTAssertEqual(uploads.map(\.key), [BackupCategory.wallet.rawValue])
-        XCTAssertEqual(uploads.map(\.data), [Data("wallet-backup".utf8)])
-    }
-
     func testMetadataReplacementWaitsForDurableWalletExclusions() async throws {
         let firstUpload = expectation(description: "First category upload started")
         let (walletUpload, releaseWalletUpload) = AsyncStream<Void>.makeStream()
@@ -584,7 +471,7 @@ final class BackupServiceTests: XCTestCase {
             backupData: { try await remote.backupData(for: $0) },
             uploadBackup: { key, data in
                 if key == BackupCategory.wallet.rawValue {
-                    throw PaykitError.ConcurrentUpdate(code: "concurrent_update", context: "held lease")
+                    throw PubkyError.ConcurrentUpdate(reason: "held lease")
                 }
                 try await remote.upload(key: key, data: data)
             },
@@ -705,30 +592,14 @@ final class BackupServiceTests: XCTestCase {
 
     func testRestoreCompletionPreservesImportedWalletBackupRequirement() async throws {
         snapshotAppDefaultsDomain()
-        UserDefaults.standard.removeObject(forKey: PrivatePaykitAddressReservationStore.legacyPublicAddressesKey)
         let defaults = try makeLegacyMetadataBackupDefaults()
         let remote = LegacyMetadataBackupServer()
         let service = makeLegacyMetadataBackupService(defaults: defaults, remote: remote)
         let payload = try JSONDecoder().decode(MetadataBackupV1.self, from: LegacyMetadataBackupServer.legacyMetadata)
-        var recordedBeforeImport = false
-        let subscription = service.backupStatusesPublisher
-            .filter { $0[.wallet]?.isRequired == true }
-            .first()
-            .sink { _ in
-                recordedBeforeImport = UserDefaults.standard.stringArray(
-                    forKey: PrivatePaykitAddressReservationStore.legacyPublicAddressesKey
-                )?.contains(LegacyMetadataBackupServer.legacyAddress) != true
-            }
-        defer { subscription.cancel() }
 
         try await service.restoreAppCacheData(payload.cache)
         let required = service.getBackupStatus(category: .wallet)
-        XCTAssertTrue(recordedBeforeImport)
         XCTAssertTrue(required.isRequired)
-        XCTAssertEqual(
-            UserDefaults.standard.stringArray(forKey: PrivatePaykitAddressReservationStore.legacyPublicAddressesKey),
-            [LegacyMetadataBackupServer.legacyAddress]
-        )
         service.markRestoreComplete(category: .wallet)
         XCTAssertEqual(service.getBackupStatus(category: .wallet), required)
         service.setRestoring(false)
@@ -746,7 +617,6 @@ final class BackupServiceTests: XCTestCase {
 
     func testCacheRestoreDrainsAdmittedMetadataBeforeImport() async throws {
         snapshotAppDefaultsDomain()
-        UserDefaults.standard.removeObject(forKey: PrivatePaykitAddressReservationStore.legacyPublicAddressesKey)
         let defaults = try makeLegacyMetadataBackupDefaults()
         let remote = LegacyMetadataBackupServer()
         let uploadStarted = expectation(description: "Metadata upload admitted")
@@ -783,17 +653,12 @@ final class BackupServiceTests: XCTestCase {
         }
 
         await fulfillment(of: [importFinished], timeout: 0.1)
-        XCTAssertNil(UserDefaults.standard.stringArray(forKey: PrivatePaykitAddressReservationStore.legacyPublicAddressesKey))
         XCTAssertFalse(service.getBackupStatus(category: .wallet).isRequired)
         releaseUpload.finish()
         _ = await pendingMetadata.value
         try await restore.value
         XCTAssertTrue(requirementAfterUpload)
         XCTAssertTrue(service.getBackupStatus(category: .wallet).isRequired)
-        XCTAssertEqual(
-            UserDefaults.standard.stringArray(forKey: PrivatePaykitAddressReservationStore.legacyPublicAddressesKey),
-            [LegacyMetadataBackupServer.legacyAddress]
-        )
         service.setRestoring(false)
         service.setWiping(true)
         await service.stopObservingBackups()
@@ -801,7 +666,6 @@ final class BackupServiceTests: XCTestCase {
 
     func testStopAndCacheRestoreDrainCancelledMetadataUpload() async throws {
         snapshotAppDefaultsDomain()
-        UserDefaults.standard.removeObject(forKey: PrivatePaykitAddressReservationStore.legacyPublicAddressesKey)
         let defaults = try makeLegacyMetadataBackupDefaults()
         let remote = LegacyMetadataBackupServer()
         let payload = try JSONDecoder().decode(MetadataBackupV1.self, from: LegacyMetadataBackupServer.legacyMetadata)
@@ -848,7 +712,6 @@ final class BackupServiceTests: XCTestCase {
 
         await fulfillment(of: [stopFinished, importFinished], timeout: 0.1)
         XCTAssertFalse(metadataFinished)
-        XCTAssertNil(UserDefaults.standard.stringArray(forKey: PrivatePaykitAddressReservationStore.legacyPublicAddressesKey))
         XCTAssertFalse(service.getBackupStatus(category: .wallet).isRequired)
         await remote.releaseMetadataUpload()
         _ = await pendingMetadata.value
@@ -857,10 +720,6 @@ final class BackupServiceTests: XCTestCase {
         XCTAssertTrue(metadataFinished)
         XCTAssertTrue(requirementAfterUpload)
         XCTAssertTrue(service.getBackupStatus(category: .wallet).isRequired)
-        XCTAssertEqual(
-            UserDefaults.standard.stringArray(forKey: PrivatePaykitAddressReservationStore.legacyPublicAddressesKey),
-            [LegacyMetadataBackupServer.legacyAddress]
-        )
         service.setRestoring(false)
         service.setWiping(true)
         await service.stopObservingBackups()
@@ -927,7 +786,6 @@ final class BackupServiceTests: XCTestCase {
 
     private func makeLegacyMetadataBackupDefaults() throws -> UserDefaults {
         let defaults = try makeIsolatedDefaults()
-        defaults.set([LegacyMetadataBackupServer.legacyAddress], forKey: PrivatePaykitAddressReservationStore.legacyPublicAddressesKey)
         let statuses = [BackupCategory.wallet.rawValue: BackupItemStatus(synced: 1, required: 1, running: false)]
         try defaults.set(JSONEncoder().encode(statuses), forKey: "backupStatuses")
         return defaults
@@ -955,7 +813,6 @@ final class BackupServiceTests: XCTestCase {
 }
 
 private actor LegacyMetadataBackupServer {
-    static let legacyAddress = "bcrt1qlegacy-public"
     static let legacyWallet = Data(#"{"version":1,"createdAt":1,"transfers":[]}"#.utf8)
     static let legacyMetadata = Data(
         #"{"version":1,"createdAt":1,"tagMetadata":[],"cache":{"onchainAddress":"bcrt1qlegacy-public"}}"#.utf8
@@ -1030,32 +887,6 @@ private actor LegacyMetadataBackupServer {
             metadata = data
         }
         successfulKeys.append(key)
-    }
-}
-
-private actor BackupRecorder {
-    private(set) var exports = 0
-    private(set) var uploads: [(key: String, data: Data)] = []
-
-    func recordExport() {
-        exports += 1
-    }
-
-    func recordUpload(key: String, data: Data) {
-        uploads.append((key, data))
-    }
-}
-
-private final class WalletBackupSdk: PaykitSdk, @unchecked Sendable {
-    var onExport: () async -> Void = {}
-
-    override func identityStatus() async throws -> IdentityStatus? {
-        IdentityStatus(publicKey: nil, capability: .privateLinkCapable)
-    }
-
-    override func exportBackupString() async throws -> String {
-        await onExport()
-        return "wallet-backup"
     }
 }
 

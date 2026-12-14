@@ -4,15 +4,6 @@ import SwiftUI
 struct ActivityRowOnchain: View {
     let item: OnchainActivity
     let feeEstimates: FeeRates?
-    let contact: PubkyContact?
-    let titleOverride: String?
-
-    init(item: OnchainActivity, feeEstimates: FeeRates?, contact: PubkyContact? = nil, titleOverride: String? = nil) {
-        self.item = item
-        self.feeEstimates = feeEstimates
-        self.contact = contact
-        self.titleOverride = titleOverride
-    }
 
     @State private var isCpfpChild: Bool = false
 
@@ -33,10 +24,6 @@ struct ActivityRowOnchain: View {
     }
 
     private var status: String {
-        if let titleOverride {
-            return titleOverride
-        }
-
         if item.isTransfer {
             return item.confirmed ? t("wallet__activity_transfer") : t("wallet__activity_transferring")
         }
@@ -79,12 +66,8 @@ struct ActivityRowOnchain: View {
     }
 
     var body: some View {
-        ActivityRowContent(title: status, subtitle: description, receiptPaymentId: item.txType == .received ? item.txId : nil) {
-            if let contact {
-                PubkyContactAvatar(contact: contact, size: 40)
-            } else {
-                ActivityIcon(activity: .onchain(item), size: 40, isCpfpChild: isCpfpChild, context: .row)
-            }
+        ActivityRowContent(title: status, subtitle: description) {
+            ActivityIcon(activity: .onchain(item), size: 40, isCpfpChild: isCpfpChild, context: .row)
         } amount: {
             MoneyCell(sats: amount, prefix: amountPrefix, enableHide: true)
         }

@@ -239,13 +239,6 @@ class SettingsViewModel: NSObject, ObservableObject {
         quickpayAmount = 5
         quickpayDailyLimitMultiplier = 5
         enableNotifications = false
-        UserDefaults.standard.set(PaykitFeatureFlags.uiEnabledByDefault, forKey: PaykitFeatureFlags.uiEnabledKey)
-        UserDefaults.standard.set(false, forKey: PrivatePaykitService.publishingEnabledKey)
-        UserDefaults.standard.set(false, forKey: PublicPaykitService.publishingEnabledKey)
-        UserDefaults.standard.set(false, forKey: PublicPaykitService.cleanupPendingKey)
-        UserDefaults.standard.set(false, forKey: ContactPaymentsService.confirmedPreferenceKey)
-        UserDefaults.standard.set(true, forKey: PublicPaykitService.lightningPaymentOptionEnabledKey)
-        UserDefaults.standard.set(true, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
         ignoresSwitchUnitToast = false
         ignoresHideBalanceToast = false
         requirePinForPayments = false
@@ -571,10 +564,6 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
 
         wallet?.syncState()
-        if !enabled, let wallet {
-            await PrivatePaykitService.shared.refreshKnownSavedContactEndpoints(wallet: wallet, reason: "address type monitoring changed")
-            await wallet.refreshPublicPaykitAddressIfNeeded()
-        }
         return true
     }
 
@@ -759,7 +748,7 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     private func generateAndUpdateAddress(addressType: AddressScriptType, wallet: WalletViewModel?) async {
         do {
-            let newAddress = try await PrivatePaykitAddressReservationStore.shared.nextNonReservedReceiveAddress(addressType: addressType)
+            let newAddress = try await lightningService.newAddressForType(addressType)
             guard addressType.matchesAddressFormat(newAddress, network: Env.network) else {
                 Logger.error("Generated address did not match expected format for \(addressType.stringValue): \(newAddress)")
                 return
@@ -1095,12 +1084,6 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     /// Restores app cache data from backup
     func restoreAppCacheData(_ cache: AppCacheData) {
-        if let address = cache.onchainAddress, !address.isEmpty {
-            var addresses = Set(defaults.stringArray(forKey: PrivatePaykitAddressReservationStore.legacyPublicAddressesKey) ?? [])
-            addresses.insert(address)
-            defaults.set(addresses.sorted(), forKey: PrivatePaykitAddressReservationStore.legacyPublicAddressesKey)
-        }
-
         defaults.set(cache.hasSeenContactsIntro, forKey: "hasSeenContactsIntro")
         defaults.set(cache.hasSeenProfileIntro, forKey: "hasSeenProfileIntro")
         defaults.set(cache.hasSeenNotificationsIntro, forKey: "hasSeenNotificationsIntro")

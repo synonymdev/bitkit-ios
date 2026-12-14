@@ -49,8 +49,6 @@ enum ClipboardPromptValidator {
 
     static func isSupportedURI(
         _ uri: String,
-        ownPublicKey: String?,
-        contacts: [PubkyContact],
         isUsdtEnabled: Bool = Env.isUsdtEnabled && UsdtPreference.isEnabled(),
         decodeURI: (String) async -> Bool = { await (try? ScanPaymentOperations.decodeScanned($0)) != nil }
     ) async -> Bool {
@@ -63,9 +61,6 @@ enum ClipboardPromptValidator {
             }
         } catch {
             return false
-        }
-        if resolvePastedPubkyRoute(input: uri, ownPublicKey: ownPublicKey, contacts: contacts) != nil {
-            return true
         }
         if SamRockSetupRequest.parse(uri) != nil {
             return true

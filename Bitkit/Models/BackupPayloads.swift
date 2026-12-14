@@ -7,13 +7,9 @@ struct WalletBackupV1: Codable {
     let version: Int
     let createdAt: UInt64
     let transfers: [Transfer]
-    let privatePaykitHighestReservedReceiveIndexByAddressType: [String: UInt32]?
-    let paykitSdkBackupState: String?
     let watchOnlyAccounts: [WatchOnlyAccountRecord]?
     let watchOnlyAccountAllocationState: WatchOnlyAccountAllocationState?
     var usdtWallet: String? = nil
-    var paykitPaymentState: PaykitPaymentStateBackup? = nil
-    var publicPaykitLegacyAddresses: [String]? = nil
 }
 
 struct MetadataBackupV1: Codable {

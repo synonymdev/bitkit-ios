@@ -5,7 +5,7 @@ struct AdvancedSettingsView: View {
     @EnvironmentObject private var wallet: WalletViewModel
 
     @AppStorage("showDevSettings") private var showDevSettings = Env.isDebug
-    @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
+    private let isPaykitUIEnabled = PaykitFeatureFlags.isUIEnabled
 
     private var connectionsRowRightText: String? {
         let openChannelCount = wallet.channels?.filter(\.isChannelReady).count ?? 0

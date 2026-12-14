@@ -4,7 +4,6 @@ import SwiftUI
 struct UsdtReceiveView: View {
     let tabs: [TabItem<ReceiveQr.ReceiveTab>]
     let onSelectTab: (ReceiveQr.ReceiveTab) -> Void
-    var contactAction: AnyView?
     @Environment(UsdtWalletManager.self) private var usdt
     @EnvironmentObject private var navigation: NavigationViewModel
     @EnvironmentObject private var sheets: SheetViewModel
@@ -107,7 +106,7 @@ struct UsdtReceiveView: View {
 
     private var pageContent: some View {
         VStack(spacing: 0) {
-            SheetHeader(title: title, showBackButton: page != .address, action: page == .address ? contactAction : nil,
+            SheetHeader(title: title, showBackButton: page != .address,
                         topPadding: 28, bottomPadding: 22, dragIndicatorTopPadding: 8, onBack: goBack)
                 .disabled(busy)
             switch page {

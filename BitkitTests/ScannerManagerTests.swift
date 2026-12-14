@@ -590,35 +590,8 @@ final class ScannerManagerTests: XCTestCase {
     }
 
     func testSetupSheetQueuedBeforeALockDoesNotOpenAfterIt() async throws {
-        let defaults = UserDefaults.standard
-        let previousEnabled = defaults.object(forKey: PaykitFeatureFlags.uiEnabledKey)
-        defer { defaults.set(previousEnabled, forKey: PaykitFeatureFlags.uiEnabledKey) }
-        defaults.set(true, forKey: PaykitFeatureFlags.uiEnabledKey)
-        let previousAdopted = AdoptedPubkyReference.current
-        defer { AdoptedPubkyReference.current = previousAdopted }
-        AdoptedPubkyReference.current = nil
-        // Pubky sign-up opens its approval sheet only without a stored identity.
-        let previousSession = try Keychain.loadString(key: .paykitSession)
-        let previousSecretKey = try Keychain.loadString(key: .pubkySecretKey)
-        try Keychain.delete(key: .paykitSession)
-        try Keychain.delete(key: .pubkySecretKey)
-        defer {
-            if let previousSession {
-                try? Keychain.saveString(key: .paykitSession, str: previousSession)
-            }
-            if let previousSecretKey {
-                try? Keychain.saveString(key: .pubkySecretKey, str: previousSecretKey)
-            }
-        }
-        XCTAssertFalse(try PubkyProfileManager.hasStoredIdentity())
         let routes: [(uri: String, sheet: SheetID)] = [
             ("https://btcpay.example/plugins/store123/samrock/protocol?setup=btc-chain&otp=abc123", .btcpayConnection),
-            (
-                "pubkyring://signup?hs=5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo" +
-                    "&relay=https%3A%2F%2Frelay.example%2Finbox%2F" +
-                    "&secret=e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3s&caps=%2Fpub%2Fexample%2F%3Arw",
-                .pubkyAuthApproval
-            ),
         ]
 
         func scanFromTheScanner(_ uri: String, lockingBeforeTheSheetOpens: Bool) async throws -> SheetConfiguration? {

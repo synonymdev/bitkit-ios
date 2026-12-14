@@ -161,7 +161,6 @@ struct GeneralSettingsView: View {
         GeneralSettingsView()
             .environmentObject(SettingsViewModel.shared)
             .environmentObject(CurrencyViewModel())
-            .environmentObject(ContactsManager())
             .environmentObject(PubkyProfileManager())
             .environmentObject(AppViewModel())
             .environmentObject(WalletViewModel())

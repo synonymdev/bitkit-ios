@@ -4,8 +4,6 @@ import XCTest
 
 @MainActor
 final class UsdtRecoveryBackupTests: XCTestCase {
-    private let emptyPayments = PaykitUsdtStateBackup(attempts: [], receipts: [])
-
     func testRecoveryDoesNotExportPaykitOrReplaceCompleteWalletBackup() async throws {
         let remote = RecoveryRemote()
         let original = Data("complete-wallet-backup".utf8)
@@ -28,11 +26,11 @@ final class UsdtRecoveryBackupTests: XCTestCase {
         let remote = RecoveryRemote()
         await remote.failNextAcknowledgement()
         do {
-            try await store(remote).persist(snapshot: "same-signed-operation", paymentState: emptyPayments)
+            try await store(remote).persist(snapshot: "same-signed-operation")
             XCTFail("A missing acknowledgement must fail the backup callback")
         } catch UsdtError.BackupUnavailable {}
         let restarted = store(remote)
-        try await restarted.persist(snapshot: "same-signed-operation", paymentState: emptyPayments)
+        try await restarted.persist(snapshot: "same-signed-operation")
         let keys = await remote.list()
         XCTAssertEqual(keys.count, 1)
         let restored = try await restarted.snapshots()
@@ -43,8 +41,8 @@ final class UsdtRecoveryBackupTests: XCTestCase {
         let remote = RecoveryRemote()
         let first = store(remote)
         let second = store(remote)
-        async let one: Void = first.persist(snapshot: "operation-one", paymentState: emptyPayments)
-        async let two: Void = second.persist(snapshot: "operation-two", paymentState: emptyPayments)
+        async let one: Void = first.persist(snapshot: "operation-one")
+        async let two: Void = second.persist(snapshot: "operation-two")
         _ = try await (one, two)
         let snapshots = try await store(remote).snapshots()
         XCTAssertEqual(Set(snapshots.map(\.usdtWallet)), ["operation-one", "operation-two"])
@@ -58,7 +56,7 @@ final class UsdtRecoveryBackupTests: XCTestCase {
             catch UsdtError.InvalidBackup {}
         }
         let remote = RecoveryRemote()
-        try await store(remote).persist(snapshot: "signed", paymentState: emptyPayments)
+        try await store(remote).persist(snapshot: "signed")
         let keys = await remote.list()
         let key = try XCTUnwrap(keys.first)
         await remote.seed(key: key, data: Data("corrupt".utf8))
@@ -89,33 +87,26 @@ final class UsdtRecoveryBackupTests: XCTestCase {
 
     func testInterruptedMigrationReplaysLegacyAndJournalBeforeClearingRestoreGate() async throws {
         let remote = RecoveryRemote()
-        try await store(remote).persist(snapshot: "signed-one", paymentState: emptyPayments)
-        try await store(remote).persist(snapshot: "signed-two", paymentState: emptyPayments)
+        try await store(remote).persist(snapshot: "signed-one")
+        try await store(remote).persist(snapshot: "signed-two")
         defer { try? UsdtRecoveryRestoreGate.complete() }
-        for failureAt in 0 ..< 6 {
+        for failureAt in 0 ..< 3 {
             try UsdtRecoveryRestoreGate.begin()
             var step = 0
             var restored = Set<String>()
             do {
-                try await store(remote).restore(legacyWallet: "legacy", legacyPaymentState: emptyPayments,
-                                                restoreWallet: { value in
-                                                    defer { step += 1 }
-                                                    if step == failureAt {
-                                                        throw UsdtError.BackupUnavailable
-                                                    }
-                                                    restored.insert(value)
-                                                }, restorePayments: { _ in
-                                                    defer { step += 1 }
-                                                    if step == failureAt {
-                                                        throw UsdtError.BackupUnavailable
-                                                    }
-                                                })
+                try await store(remote).restore(legacyWallet: "legacy") { value in
+                    defer { step += 1 }
+                    if step == failureAt {
+                        throw UsdtError.BackupUnavailable
+                    }
+                    restored.insert(value)
+                }
                 XCTFail("Injected restore failure must propagate")
             } catch UsdtError.BackupUnavailable {}
             XCTAssertTrue(UsdtRecoveryRestoreGate.isPending)
             let restarted = store(remote)
-            try await restarted.restore(legacyWallet: "legacy", legacyPaymentState: emptyPayments,
-                                        restoreWallet: { restored.insert($0) }, restorePayments: { _ in })
+            try await restarted.restore(legacyWallet: "legacy") { restored.insert($0) }
             try UsdtRecoveryRestoreGate.complete()
             XCTAssertEqual(restored, ["legacy", "signed-one", "signed-two"])
             XCTAssertFalse(UsdtRecoveryRestoreGate.isPending)
@@ -137,7 +128,6 @@ final class UsdtRecoveryBackupTests: XCTestCase {
         let restored = try await store(remote).snapshots()
         XCTAssertEqual(restored.count, 2)
         XCTAssertEqual(Set(restored.map(\.usdtWallet)), [#"{"identity":"42161:0x1111111111111111111111111111111111111111","transfers":[]}"#])
-        XCTAssertTrue(restored.allSatisfy { $0.paykitUsdtState.attempts.isEmpty && $0.paykitUsdtState.receipts.isEmpty })
     }
 
     func testFailedMigrationRetainsLegacyPayloadAndBlocksReplacementAcrossRestart() async throws {

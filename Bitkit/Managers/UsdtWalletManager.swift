@@ -55,7 +55,7 @@ final class UsdtWalletManager {
     var errorMessage: String?
     var isSendPresented = false
     private var core: UsdtWallet?
-    private var paymentEndpointCache: (fingerprint: SHA256.Digest, endpoint: PublicPaykitService.Endpoint)?
+    private var receiveAddressCache: (fingerprint: SHA256.Digest, address: String)?
     private let storageDirectory: URL
     private let rpcUrl: String?
     private let bundlerUrl: String?
@@ -161,10 +161,10 @@ final class UsdtWalletManager {
     func loadCachedBalance() async {
         guard !wiping else { return }
         do {
-            let endpoint = try await paymentEndpoint()
+            let address = try await receiveAddress()
             try Task.checkCancellation()
             guard !wiping else { return }
-            cachedBalance = displayBalanceCache.balance(for: endpoint.value)
+            cachedBalance = displayBalanceCache.balance(for: address)
         } catch is CancellationError {
         } catch {
             cachedBalance = nil
@@ -327,25 +327,25 @@ final class UsdtWalletManager {
         announcedReceiptIds.formUnion(Self.receiptIds(transfers))
     }
 
-    func paymentEndpoint() async throws -> PublicPaykitService.Endpoint {
+    func receiveAddress() async throws -> String {
         try beginOperation()
         defer { finishOperation() }
         let credentials = try await loadCredentials()
         try Task.checkCancellation()
         let fingerprint = SHA256.hash(data: Data("\(credentials.0.utf8.count):\(credentials.0)\(credentials.1 ?? "")".utf8))
-        if let cached = paymentEndpointCache, cached.fingerprint == fingerprint {
-            return cached.endpoint
+        if let cached = receiveAddressCache, cached.fingerprint == fingerprint {
+            return cached.address
         }
-        paymentEndpointCache = nil
-        let endpoint = try await ServiceQueue.background(.core, wrapErrors: false) {
-            try PaykitUsdt.endpoint(address: usdtAddress(mnemonic: credentials.0, passphrase: credentials.1))
+        receiveAddressCache = nil
+        let address = try await ServiceQueue.background(.core, wrapErrors: false) {
+            try usdtAddress(mnemonic: credentials.0, passphrase: credentials.1)
         }
         try Task.checkCancellation()
-        paymentEndpointCache = (fingerprint, endpoint)
-        return endpoint
+        receiveAddressCache = (fingerprint, address)
+        return address
     }
 
-    func send(_ quote: UsdtQuote, submissionDeadline: PaykitPreciseInstant? = nil,
+    func send(_ quote: UsdtQuote,
               beforeSubmission: @escaping @MainActor () async throws -> Void = {}) async throws
     {
         try beginOperation()
@@ -358,7 +358,7 @@ final class UsdtWalletManager {
                     try await beforeSubmission()
                     return try await wallet.sendWithDeadline(
                         quoteId: quote.id, mnemonic: credentials.0, passphrase: credentials.1,
-                        submissionDeadline: submissionDeadline?.timestamp
+                        submissionDeadline: nil
                     )
                 }
                 transfers.removeAll { $0.id == transfer.id }
@@ -525,7 +525,6 @@ final class UsdtWalletManager {
     func pauseForRecoveryRestore() async {
         recoveryPaused = true
         startRestoreReceiptWindow()
-        PaykitUsdtPaymentService.shared.pauseForRecoveryRestore()
         if activeOperations > 0 {
             await withCheckedContinuation { idleWaiters.append($0) }
         }
@@ -542,7 +541,7 @@ final class UsdtWalletManager {
         }
         core = nil
         recoveryPaused = false
-        paymentEndpointCache = nil
+        receiveAddressCache = nil
         displayBalanceCache.clear()
         cachedBalance = nil
         balance = nil
@@ -722,7 +721,7 @@ extension String {
 
     func formattedUsdCents(locale: Locale = .current) -> String {
         guard let value = UInt64(self) else { return "—" }
-        return "$" + usdDisplayAmount(value, locale: locale)
+        return "$" + formatFiatAmount(Decimal(value) / 100, locale: locale)
     }
 }
 
@@ -742,7 +741,7 @@ final class UsdtVssBackup: UsdtBackup, @unchecked Sendable {
             try await persistSnapshot(snapshot)
             await onAcknowledged()
         } catch {
-            Logger.error(PaykitResolutionFailureDiagnostics.reason(for: error), context: "USDT recovery backup failed")
+            Logger.error("unknown/\(String(reflecting: type(of: error)))", context: "USDT recovery backup failed")
             throw UsdtError.BackupUnavailable
         }
     }

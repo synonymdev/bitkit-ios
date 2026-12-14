@@ -5,7 +5,6 @@ struct EditProfileView: View {
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
-    @EnvironmentObject var contactsManager: ContactsManager
 
     @State private var username: String = ""
     @State private var bio: String = ""
@@ -216,15 +215,7 @@ struct EditProfileView: View {
     }
 
     private func performDeleteProfile(session: PubkyProfileManager.SignedInSession) async throws {
-        try pubkyProfile.requireCurrentSession(session)
-        await PubkyProfileManager.removePrivatePaykitEndpointsBestEffort(
-            context: "EditProfileView.deleteProfile", deferAppSync: true,
-            isSessionCurrent: { pubkyProfile.currentSession == session }
-        )
-        try pubkyProfile.requireCurrentSession(session)
-        await contactsManager.deleteAllContactsBestEffort()
-        try pubkyProfile.requireCurrentSession(session)
-        try await pubkyProfile.deleteProfile(cleanPrivatePaykitEndpoints: false, expectedSession: session)
+        try await pubkyProfile.deleteProfile(expectedSession: session)
         navigation.path = [app.hasSeenProfileIntro ? .pubkyChoice : .profileIntro]
     }
 
@@ -233,7 +224,7 @@ struct EditProfileView: View {
             try await pubkyProfile.signOut()
             navigation.path = [app.hasSeenProfileIntro ? .pubkyChoice : .profileIntro]
         } catch {
-            app.toast(type: .error, title: t("profile__sign_out_title"), description: error.profileErrorDescription)
+            app.toast(type: .error, title: t("profile__sign_out_title"), description: error.localizedDescription)
         }
     }
 
@@ -274,9 +265,6 @@ struct EditProfileView: View {
                 await pubkyProfile.loadProfile()
                 avatarImage = nil
                 loadProfileData()
-            } else if case let PubkyAppProfileError.tagsNotSaved(revision) = error {
-                avatarImage = nil
-                baseRevision = revision
             }
         }
     }
@@ -328,7 +316,6 @@ private struct RemovalCopy {
             .environmentObject(AppViewModel())
             .environmentObject(NavigationViewModel())
             .environmentObject(PubkyProfileManager())
-            .environmentObject(ContactsManager())
             .environment(KeyboardManager())
     }
     .preferredColorScheme(.dark)

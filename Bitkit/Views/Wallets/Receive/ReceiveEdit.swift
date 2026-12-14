@@ -6,16 +6,12 @@ struct ReceiveEdit: View {
     @EnvironmentObject private var currency: CurrencyViewModel
     @EnvironmentObject private var wallet: WalletViewModel
     @EnvironmentObject private var tagManager: TagManager
-    @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
     @Environment(\.dismiss) private var dismiss
-
-    @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
 
     @Binding var navigationPath: [ReceiveRoute]
     let sourceTab: ReceiveQr.ReceiveTab
     let onchainOnly: Bool
     let keepsTagsInDraft: Bool
-    let onSendPaymentRequest: (PaykitPaymentRequestDraft) -> Void
 
     @State private var amountViewModel = AmountInputViewModel()
     @State private var note = ""
@@ -81,28 +77,6 @@ struct ReceiveEdit: View {
                     }
 
                     Spacer()
-
-                    if !onchainOnly,
-                       PaykitFeatureFlags.isUIAvailable,
-                       isPaykitUIEnabled,
-                       !paymentRequests.eligibleTargets.isEmpty
-                    {
-                        CustomButton(
-                            title: t("wallet__payment_request_send"),
-                            variant: .secondary,
-                            isDisabled: amountSats == 0
-                        ) {
-                            onSendPaymentRequest(
-                                PaykitPaymentRequestDraft(
-                                    amount: PaykitAmount(asset: .btc, atomic: amountSats),
-                                    note: note.trimmingCharacters(in: .whitespacesAndNewlines),
-                                    expiresAt: PaymentRequestExpiration.week.date(from: .now)
-                                )
-                            )
-                        }
-                        .padding(.bottom, 12)
-                        .accessibilityIdentifier("PaymentRequestSendButton")
-                    }
 
                     CustomButton(title: t("wallet__receive_show_qr"), isLoading: isPreparingReceive) {
                         Task {

@@ -9,7 +9,7 @@ struct UsdtReceiveAmountView: View {
     let onContinue: () async -> Void
 
     private var canContinue: Bool {
-        !busy && (amount.isEmpty ? allowEmpty : (try? parsePaykitAmountInput(asset: .usdt, value: amount)) != nil)
+        !busy && (amount.isEmpty ? allowEmpty : (try? usdtParseAmount(value: amount)) != nil)
     }
 
     var body: some View {
@@ -34,9 +34,6 @@ struct UsdtReceiveAmountView: View {
             .padding(.bottom, 36)
             CustomButton(title: t("common__continue"), isDisabled: !canContinue, isLoading: busy, titleKerning: 0, titleLineHeight: 20) {
                 guard canContinue else { return }
-                if let parsed = try? parsePaykitAmountInput(asset: .usdt, value: amount) {
-                    amount = parsed.value
-                }
                 await onContinue()
             }
             .accessibilityIdentifier("UsdtDepositCreate")

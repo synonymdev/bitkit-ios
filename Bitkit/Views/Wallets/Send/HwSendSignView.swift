@@ -5,21 +5,12 @@ struct HwSendSignView: View {
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var tagManager: TagManager
     @EnvironmentObject private var wallet: WalletViewModel
-    @EnvironmentObject private var pubkyProfile: PubkyProfileManager
     @Environment(HwWalletManager.self) private var hwWalletManager
 
     @Binding var navigationPath: [SendRoute]
     let hwSend: HwSendCoordinator
-    let contactPaymentRequestId: PaykitPaymentRequest.ID?
-    let contactPaymentIdentity: String?
-    let prepareContactPayment: (HwFundingSignedTx) async throws -> Void
-    let authorizeContactPayment: () async throws -> Void
-    let completeContactPayment: (String) async -> Bool
-    let cancelContactPayment: (PrivatePaymentListSendOutcome) async -> Void
     @State private var signingTask: Task<Void, Never>?
     @State private var passphraseTask: Task<Void, Never>?
-    @State private var observedResolution: PaykitOnchainPaymentResolution?
-    @State private var appliedResolution = false
     @State private var hasRetainedRetry = false
 
     var body: some View {
@@ -91,33 +82,9 @@ struct HwSendSignView: View {
                 onCancel: dismissPassphrase
             )
         }
-        .onReceive(PaykitPaymentProofService.onchainPaymentResolutionPublisher.receive(on: DispatchQueue.main)) { resolution in
-            guard resolution.requestId == contactPaymentRequestId,
-                  resolution.walletId == hwSend.walletId,
-                  PubkyPublicKeyFormat.matches(resolution.identity, contactPaymentIdentity)
-            else { return }
-            observedResolution = resolution
-            applyObservedResolution()
-        }
-        .onChange(of: app.paykitOnchainPaymentResolution, initial: true) { _, resolution in
-            guard let resolution,
-                  resolution.requestId == contactPaymentRequestId,
-                  resolution.walletId == hwSend.walletId,
-                  PubkyPublicKeyFormat.matches(resolution.identity, contactPaymentIdentity)
-            else { return }
-            observedResolution = resolution
-            applyObservedResolution()
-        }
-        .onChange(of: hwSend.isSigning) { _, isSigning in
-            if !isSigning {
-                applyObservedResolution()
-            }
-        }
         .task(id: hwSend.isSigning) {
             guard !hwSend.isSigning, let invoice = app.scannedOnchainInvoice, let amount = wallet.sendAmountSats else { return }
-            let retained = await hwSend.retainedRebroadcastTx(
-                address: invoice.address, sats: amount, hasIncomingRequest: contactPaymentRequestId != nil
-            )
+            let retained = await hwSend.retainedRebroadcastTx(address: invoice.address, sats: amount)
             guard !Task.isCancelled else { return }
             hasRetainedRetry = retained != nil
         }
@@ -148,27 +115,10 @@ struct HwSendSignView: View {
         )
     }
 
-    private func applyObservedResolution() {
-        guard !appliedResolution, let resolution = observedResolution,
-              let route = hwSend.resolveObservedShopPayment(
-                  resolution, paymentIdentity: contactPaymentIdentity, currentIdentity: pubkyProfile.publicKey
-              )
-        else { return }
-        appliedResolution = true
-        app.prepareResolvedOnchainContactContext(resolution, isHardware: true)
-        app.consumePaykitOnchainPaymentResolution(resolution)
-        navigationPath.append(route)
-        Task { await PaykitPaymentProofService.shared.consumeOnchainPaymentResolution(resolution, activeIdentity: pubkyProfile.publicKey) }
-    }
-
     private func startSigning() {
         guard signingTask == nil else { return }
         signingTask = Task { @MainActor in
-            let paymentActivity = PaykitPaymentActivity.shared.begin()
-            defer {
-                PaykitPaymentActivity.shared.end(paymentActivity)
-                signingTask = nil
-            }
+            defer { signingTask = nil }
             guard let invoice = app.scannedOnchainInvoice,
                   let amount = wallet.sendAmountSats,
                   let walletId = hwSend.walletId
@@ -176,109 +126,24 @@ struct HwSendSignView: View {
                 app.toast(type: .error, title: t("common__error"), description: t("other__try_again"))
                 return
             }
-            let contactPublicKey = app.contactPaymentContext?.publicKey
-            let requestId = contactPaymentRequestId
             let tags = tagManager.selectedTagsArray
 
             do {
-                var retained: PendingPaykitPaymentProof?
-                if let request = app.contactPaymentContext?.incomingPaymentRequest {
-                    retained = try await PaykitPaymentProofService.shared.retainedHardwarePaymentForRetry(request: request)
-                }
-                let quoteId = retained.map(\.conversionQuoteId) ?? app.paykitPaymentTerms?.quoteId
-                let deadline = try app.contactPaymentContext?.incomingPaymentRequest?.submissionDeadline(quoteId: quoteId)
-                var retainedSignedTx = retained?.retainedHardwareRetry?.signedTx
-                if retainedSignedTx == nil {
-                    retainedSignedTx = await hwSend.retainedRebroadcastTx(
-                        address: invoice.address, sats: amount, hasIncomingRequest: requestId != nil
-                    )
-                }
+                let retainedSignedTx = await hwSend.retainedRebroadcastTx(address: invoice.address, sats: amount)
                 guard let feeRate = SendConfirmationView.confirmationFeeRate(
                     retained: retainedSignedTx, selected: wallet.selectedFeeRateSatsPerVByte
-                ) else { throw PaykitPaymentRequestError.requestUnavailable }
-                var proofVerified = requestId == nil
-                let result = try await PaykitPaymentProofService.shared.withHardwarePaymentOwnership(walletId: walletId) {
-                    try await hwSend.signAndBroadcast(
-                        manager: hwWalletManager,
-                        address: invoice.address,
-                        sats: amount,
-                        satsPerVByte: UInt64(feeRate),
-                        paymentDeadline: deadline,
-                        paymentRequestId: requestId,
-                        loadSignedPayment: {
-                            guard let requestId else { return nil }
-                            guard let identity = contactPaymentIdentity else { throw PaykitPaymentRequestError.requestUnavailable }
-                            if let request = app.contactPaymentContext?.incomingPaymentRequest,
-                               let proof = try await PaykitPaymentProofService.shared.retainedHardwarePaymentForRetry(request: request)
-                            {
-                                guard proof.onchainWalletId == walletId, proof.onchainAddress == invoice.address,
-                                      proof.onchainAmountSats == amount
-                                else { throw PaykitPaymentRequestError.requestUnavailable }
-                            }
-                            return try await PaykitPaymentProofService.shared.retainedHardwareOnchainPayment(
-                                requestId: requestId, paymentIdentity: identity, walletId: walletId,
-                                address: invoice.address, amountSats: amount
-                            )
-                        },
-                        beforeFirstBroadcast: prepareContactPayment,
-                        beforeBroadcastAttempt: authorizeContactPayment,
-                        retainSignedPayment: { signed in
-                            guard let requestId else { return }
-                            guard let identity = contactPaymentIdentity else { throw PaykitPaymentRequestError.requestUnavailable }
-                            try await PaykitPaymentProofService.shared.retainHardwareOnchainCandidate(
-                                requestId: requestId, paymentIdentity: identity, walletId: walletId,
-                                address: invoice.address, amountSats: amount, serializedTx: signed.serializedTx
-                            )
-                        },
-                        markSignedPaymentRefused: { signed, refused in
-                            guard let requestId else { return }
-                            guard let identity = contactPaymentIdentity else { throw PaykitPaymentRequestError.requestUnavailable }
-                            try await PaykitPaymentProofService.shared.markHardwareCandidateRefused(
-                                requestId: requestId, paymentIdentity: identity, walletId: walletId,
-                                serializedTx: signed.serializedTx, refused: refused
-                            )
-                        },
-                        clearSignedPaymentBeforeDispatch: { signed in
-                            guard let requestId else { return true }
-                            guard let identity = contactPaymentIdentity else { return false }
-                            return await PaykitPaymentProofService.shared.clearHardwareCandidateBeforeDispatch(
-                                requestId: requestId, paymentIdentity: identity, walletId: walletId, serializedTx: signed.serializedTx
-                            )
-                        },
-                        afterBroadcast: { result in
-                            if requestId != nil {
-                                // Save original tags before proof reconciliation can complete.
-                                // This retains metadata only; a bare Core txid is not Sent.
-                                await Self.recordPaymentResult(
-                                    result, walletId: walletId, address: invoice.address, amount: amount,
-                                    contactPublicKey: contactPublicKey, tags: tags, requestId: requestId,
-                                    proofVerified: false
-                                )
-                            }
-                            proofVerified = await completeContactPayment(result.txId)
-                        },
-                        afterFailure: cancelContactPayment
-                    )
+                ) else {
+                    throw AppError(message: t("other__try_again"), debugMessage: "No fee rate for the hardware send")
                 }
-                await Self.recordPaymentResult(
-                    result,
-                    walletId: walletId,
+                let result = try await hwSend.signAndBroadcast(
+                    manager: hwWalletManager,
                     address: invoice.address,
-                    amount: amount,
-                    contactPublicKey: contactPublicKey,
-                    tags: tags,
-                    requestId: requestId,
-                    proofVerified: proofVerified
+                    sats: amount,
+                    satsPerVByte: UInt64(feeRate)
                 )
-                guard !appliedResolution else { return }
+                await Self.recordPaymentResult(result, walletId: walletId, address: invoice.address, amount: amount, tags: tags)
                 hwSend.completeBroadcast()
-                let completionRoute = await hwSend.completionRoute(
-                    result: result, walletId: walletId, requestId: requestId, paymentIdentity: contactPaymentIdentity,
-                    completeContactPayment: { _ in
-                        proofVerified && (requestId == nil || PubkyPublicKeyFormat.matches(pubkyProfile.publicKey, contactPaymentIdentity))
-                    }
-                )
-                navigationPath.append(completionRoute)
+                navigationPath.append(.success(paymentId: result.txId, walletId: walletId))
             } catch is CancellationError {
                 return
             } catch is HwPassphraseError {
@@ -336,10 +201,7 @@ struct HwSendSignView: View {
         walletId: String,
         address: String,
         amount: UInt64,
-        contactPublicKey: String?,
-        tags: [String],
-        requestId: PaykitPaymentRequest.ID?,
-        proofVerified: Bool
+        tags: [String]
     ) async {
         let metadata = PreActivityMetadata(
             walletId: walletId,
@@ -356,16 +218,12 @@ struct HwSendSignView: View {
         )
         try? await CoreService.shared.activity.addPreActivityMetadata(metadata)
 
-        // Retain original metadata for an eventual exact observation. A Shop payment's
-        // local Core txid alone must not create a Sent row.
-        guard requestId == nil || proofVerified else { return }
         await CoreService.shared.activity.createSentOnchainActivityFromSendResult(
             txid: result.txId,
             address: address,
             amount: amount,
             fee: result.miningFeeSats,
             feeRate: UInt32(clamping: result.feeRate),
-            contact: contactPublicKey,
             walletId: walletId
         )
         if !tags.isEmpty {

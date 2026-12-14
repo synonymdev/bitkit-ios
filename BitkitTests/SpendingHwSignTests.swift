@@ -28,7 +28,7 @@ final class SpendingHwSignTests: XCTestCase {
     }
 
     private func signingStep(_ coordinator: HwSendCoordinator, sats: UInt64) async -> SpendingHwSign.SigningStep {
-        let status = await coordinator.retainedSendStatus(address: depositAddress, sats: sats, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: depositAddress, sats: sats)
         return SpendingHwSign.signingStep(retainedStatus: status, isRetryOnThisScreen: false)
     }
 
@@ -92,7 +92,7 @@ final class SpendingHwSignTests: XCTestCase {
         try await service.retain(retainedTransfer())
         let coordinator = HwSendCoordinator(walletId: walletId, retainedSends: service)
 
-        let status = await coordinator.retainedSendStatus(address: depositAddress, sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: depositAddress, sats: 42000)
 
         XCTAssertEqual(status, .retry(signedTx))
         XCTAssertEqual(SpendingHwSign.signingStep(retainedStatus: status, isRetryOnThisScreen: false), .sign)

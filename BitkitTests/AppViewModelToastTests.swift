@@ -1,23 +1,22 @@
 @testable import Bitkit
-import Paykit
+import BitkitCore
 import XCTest
 
 @MainActor
 final class AppViewModelToastTests: XCTestCase {
-    func testPaykitErrorToastDoesNotExposeSdkDetails() {
-        let error = PaykitError.Transport(
-            code: "transport_error",
-            context: "Pubky write lock lost; operation outcome is uncertain (lease expired or clock unavailable)"
+    func testPubkyErrorToastDoesNotExposeSdkDetails() {
+        let error = PubkyError.Transport(
+            reason: "Pubky write lock lost; operation outcome is uncertain (lease expired or clock unavailable)"
         )
 
         let description = AppViewModel.toastDescription(for: error)
 
         XCTAssertEqual(description, t("other__try_again"))
-        XCTAssertFalse(description.contains("PaykitError"))
+        XCTAssertFalse(description.contains("PubkyError"))
     }
 
-    func testWrappedPaykitErrorToastDoesNotExposeSdkDetails() {
-        let error = Bitkit.AppError(error: PaykitError.Transport(code: "transport_error", context: "write lock lost"))
+    func testWrappedPubkyErrorToastDoesNotExposeSdkDetails() {
+        let error = Bitkit.AppError(error: PubkyError.Transport(reason: "write lock lost"))
 
         XCTAssertEqual(AppViewModel.toastDescription(for: error), t("other__try_again"))
     }

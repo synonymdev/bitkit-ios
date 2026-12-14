@@ -4,23 +4,14 @@ import SwiftUI
 struct UsdtActivityRow: View {
     let transfer: UsdtTransfer
     let hideBalance: Bool
-    @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
-    @EnvironmentObject private var contacts: ContactsManager
-
-    private var contactName: String? {
-        guard PaykitFeatureFlags.isUIAvailable, isPaykitUIEnabled,
-              let key = PaykitUsdtPaymentService.shared.contact(for: transfer.id) else { return nil }
-        return contacts.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, key) }?.displayName ?? PubkyPublicKeyFormat.displayTruncated(key)
-    }
 
     var body: some View {
         ActivityRowContainer {
             ActivityRowContent(
-                title: contactName ?? transfer.title,
+                title: transfer.title,
                 subtitle: transfer.status == .bridging
                     ? t("usdt__to_network", variables: ["network": transfer.destination.label])
-                    : DateFormatterHelpers.getActivityItemDate(transfer.timestamp),
-                receiptPaymentId: transfer.isIncoming ? transfer.id : nil
+                    : DateFormatterHelpers.getActivityItemDate(transfer.timestamp)
             ) {
                 UsdtActivityIcon(transfer: transfer)
             } amount: {
@@ -54,12 +45,10 @@ struct UsdtActivityIcon: View {
 
 struct UsdtActivityDetail: View {
     let transferId: String
-    @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
     @Environment(UsdtWalletManager.self) private var usdt
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var navigation: NavigationViewModel
     @EnvironmentObject private var settings: SettingsViewModel
-    @EnvironmentObject private var contacts: ContactsManager
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -164,12 +153,6 @@ struct UsdtActivityDetail: View {
         HStack(alignment: .top, spacing: 16) {
             UsdtDetailCell(title: t("wallet__activity_payment"), value: displayedAmount(transfer.amount), icon: "user")
             UsdtDetailCell(title: t("wallet__activity_fee"), value: transfer.fee.map(displayedAmount) ?? "—", icon: "speed-normal")
-        }
-        if PaykitFeatureFlags.isUIAvailable, isPaykitUIEnabled, let key = PaykitUsdtPaymentService.shared.contact(for: transfer.id) {
-            SendSectionView(t("wallet__payment_request_contact"), dividerSpacing: 15, labelKerning: 1, labelLineHeight: 18) {
-                BodySSBText(contacts.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, key) }?.displayName
-                    ?? PubkyPublicKeyFormat.displayTruncated(key), lineHeight: 20)
-            }
         }
     }
 
