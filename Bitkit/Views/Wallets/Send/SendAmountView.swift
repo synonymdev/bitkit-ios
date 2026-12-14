@@ -627,69 +627,31 @@ struct SendAmountView: View {
     }
 
     private var fundingSourceMenu: some View {
-        ViewThatFits(in: .vertical) {
-            fundingSourceRows
-
-            ScrollView {
-                fundingSourceRows
-            }
-        }
-        .frame(width: 250)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("SendFundingSources")
-    }
-
-    private var fundingSourceRows: some View {
         let sources: [SendFundingSource] = [.savings, .spending] + hwWalletManager.wallets.map {
             .hardware(walletId: $0.walletId)
         } + (settings.isUsdtEnabled || app.paykitUsesUsdt ? [.usdt] : [])
-        return VStack(alignment: .leading, spacing: 0) {
-            ForEach(sources.indices, id: \.self) { index in
-                let source = sources[index]
-                let enabled = fundingSources.contains(source)
-                Button {
-                    showingFundingSources = false
-                    selectFundingSource(source)
-                } label: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) {
-                            CaptionMText(fundingSourceLabel(source), kerning: 1, lineHeight: 18).lineLimit(1)
-                            if case let .hardware(walletId) = source,
-                               let hardwareWallet = hwWalletManager.wallets.first(where: { $0.walletId == walletId })
-                            {
-                                HwWalletConnectionIcon(isConnected: hardwareWallet.isConnected)
-                                    .frame(width: 16, height: 16)
-                            }
-                        }
-                        HStack(spacing: 8) {
-                            Image(fundingSourceIcon(source)).resizable().scaledToFit().frame(width: 24, height: 24)
-                            if source == .usdt {
-                                BodyMSBText(settings.hideBalance ? "•••••" : usdt.balance.map { usdtOverviewAmount($0) } ?? "—",
-                                            kerning: 0, lineHeight: 22)
-                            } else {
-                                MoneyText(sats: Int(fundingSourceBalance(source)), forceUnit: .bitcoin, size: .bodyMSB,
-                                          symbol: false, enableHide: true, fillsWidth: false, kerning: 0, lineHeight: 22)
-                            }
-                            Spacer(minLength: 0)
-                            if source == selectedFundingSource {
-                                Image("check-mark").resizable().scaledToFit().frame(width: 16, height: 16)
-                                    .foregroundStyle(fundingSourceColor(source))
-                            }
-                        }
-                    }
-                    .padding(.vertical, 12)
-                    .contentShape(Rectangle())
+        return SendFundingSourceMenu(
+            options: sources.map { source in
+                var isConnected: Bool?
+                if case let .hardware(walletId) = source {
+                    isConnected = hwWalletManager.wallets.first { $0.walletId == walletId }?.isConnected
                 }
-                .buttonStyle(NoAnimationButtonStyle())
-                .disabled(!enabled || hwSend.isFundingSourceLoading)
-                .opacity(enabled ? 1 : 0.30)
-                .accessibilityIdentifier("SendFundingSource-\(index)")
-                if index < sources.count - 1 {
-                    CustomDivider()
-                }
-            }
+                return SendFundingSourceOption(
+                    source: source,
+                    label: fundingSourceLabel(source),
+                    icon: fundingSourceIcon(source),
+                    color: fundingSourceColor(source),
+                    balance: source == .usdt ? .usdt(usdt.balance) : .sats(fundingSourceBalance(source)),
+                    isEnabled: fundingSources.contains(source),
+                    isConnected: isConnected
+                )
+            },
+            selected: selectedFundingSource,
+            isDisabled: hwSend.isFundingSourceLoading
+        ) { source in
+            showingFundingSources = false
+            selectFundingSource(source)
         }
-        .padding(.horizontal, 24).padding(.vertical, 12)
     }
 
     private func fundingSourceLabel(_ source: SendFundingSource) -> String {
