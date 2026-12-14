@@ -287,12 +287,18 @@ class VssBackupClient {
     /// Runs a blocking merge call on its own thread, never on the cooperative pool its handler's closures run on. The
     /// merge queue is concurrent: a handler may start another merge (the metadata merge backs up activities).
     private func runBlocking<T>(key: String, handler: VssMergeBridge, _ call: @escaping () throws -> T) async throws -> T {
+        // A task cancelled already starts no network call, before or after setup.
+        try Task.checkCancellation()
         try await awaitSetup()
-        // A task cancelled already starts no network call.
         try Task.checkCancellation()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 Self.mergeQueue.async {
+                    // Cancelled while queued: the call never starts.
+                    guard !handler.isCancelled else {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
                     do {
                         try continuation.resume(returning: call())
                     } catch let error as VssMergeError {
@@ -526,7 +532,7 @@ final class VssMergeBridge: VssMergeHandler, @unchecked Sendable {
     private let mergeClosure: (Data) async throws -> Void
     private let buildClosure: (() async throws -> Data)?
     private let lock = NSLock()
-    private var isCancelled = false
+    private var cancelled = false
     private var running: Task<Void, Never>?
     private var lastFailure: Error?
 
@@ -540,9 +546,13 @@ final class VssMergeBridge: VssMergeHandler, @unchecked Sendable {
         lock.withLock { lastFailure }
     }
 
+    var isCancelled: Bool {
+        lock.withLock { cancelled }
+    }
+
     func cancel() {
         lock.withLock {
-            isCancelled = true
+            cancelled = true
             running?.cancel()
         }
     }
@@ -587,7 +597,7 @@ final class VssMergeBridge: VssMergeHandler, @unchecked Sendable {
         let result = ResultBox<T>()
         let done = DispatchSemaphore(value: 0)
         try lock.withLock {
-            guard !isCancelled else {
+            guard !cancelled else {
                 lastFailure = CancellationError()
                 throw CancellationError()
             }
