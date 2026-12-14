@@ -307,7 +307,7 @@ private final class RepublishBootstrap: PubkySessionBootstrap, @unchecked Sendab
         authUrl _: String,
         expectedCapabilities _: String,
         localSecretKey _: PubkyLocalSecretKey,
-        claim _: PubkyAuthCompanionClaim
+        claim _: Paykit.PubkyAuthCompanionClaim
     ) async throws {
         approval()
     }
