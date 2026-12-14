@@ -2039,14 +2039,19 @@ class ActivityService {
         }
     }
 
-    /// The id of the only main-wallet receipt at a receive row's address, as Core matches a row by its address. A receipt's
-    /// time can be its block's, earlier than the row, and Android writes a row's time in milliseconds, so times can't
-    /// order them; with two receipts at the address the row's payment is unknown.
-    private static func onlyReceiptAt(_ row: BitkitCore.PreActivityMetadata, in receipts: [OnchainActivity]) -> String? {
+    /// The id of the only main-wallet receipt at a receive row's address, as Core matches a row by its address; with two
+    /// receipts at the address the row's payment is unknown. A receipt dated well before the row paid an earlier request
+    /// at a reused address, so it is no match. A receipt's time can be its block's, a little before the row, hence the
+    /// slack, and Android writes a row's time in milliseconds.
+    static func onlyReceiptAt(_ row: BitkitCore.PreActivityMetadata, in receipts: [OnchainActivity]) -> String? {
         guard row.walletId == WalletScope.default, let address = row.address, !address.isEmpty else { return nil }
-        let matches = receipts.filter { $0.address == address }
+        let rowSeconds = row.createdAt > 100_000_000_000 ? row.createdAt / 1000 : row.createdAt
+        let earliest = rowSeconds > receiptTimeSlack ? rowSeconds - receiptTimeSlack : 0
+        let matches = receipts.filter { $0.address == address && $0.timestamp >= earliest }
         return matches.count == 1 ? matches[0].id : nil
     }
+
+    private static let receiptTimeSlack: UInt64 = 2 * 60 * 60
 
     func getAllPreActivityMetadata() async throws -> [BitkitCore.PreActivityMetadata] {
         try await ServiceQueue.background(.core) {

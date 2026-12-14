@@ -51,6 +51,22 @@ final class VssBackupClientTests: XCTestCase {
         XCTAssertTrue(bridge.failure is CancellationError)
     }
 
+    func testCancellingARunningMergeStopsItsClosure() {
+        let started = DispatchSemaphore(value: 0)
+        let bridge = Bitkit.VssMergeBridge(key: "METADATA", merge: { _ in
+            started.signal()
+            try await Task.sleep(nanoseconds: 30_000_000_000)
+        }, build: nil)
+        DispatchQueue.global().async {
+            started.wait()
+            bridge.cancel()
+        }
+
+        XCTAssertThrowsError(try onClientThread { try bridge.merge(stored: Data()) })
+        XCTAssertTrue(bridge.failure is CancellationError)
+        XCTAssertTrue(bridge.isCancelled)
+    }
+
     /// Calls the bridge the way the client does: blocking a thread outside the cooperative pool and the main thread.
     private func onClientThread<T>(_ call: @escaping () throws -> T) throws -> T {
         let result = ResultSlot<T>()
@@ -72,6 +88,13 @@ final class VssBackupClientTests: XCTestCase {
     }
 }
 
+/// Guarded, as a call still running after the wait times out writes it late.
 private final class ResultSlot<T>: @unchecked Sendable {
-    var value: Result<T, Error>?
+    private let lock = NSLock()
+    private var stored: Result<T, Error>?
+
+    var value: Result<T, Error>? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
 }
