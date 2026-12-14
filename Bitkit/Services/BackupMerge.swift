@@ -5,12 +5,18 @@ import Foundation
 /// anything here, so two devices writing one wallet's backup keep each other's tags, notes and activities.
 enum BackupMerge {
     /// Adds the stored entries missing here, and adds the stored tags to an entry both hold. Returns whether anything
-    /// changed. Tags for an activity this device already holds go onto the activity itself: a hardware activity's because
-    /// the backup takes an activity's tags over its stored row, a main-wallet one's because Core drops a row once its
-    /// payment arrives.
-    static func mergeTagMetadata(_ stored: [BitkitCore.PreActivityMetadata], activity: ActivityService) async throws -> Bool {
+    /// changed, and, for each stored row whose tags went into a row under another payment id for the same receive
+    /// address, that row's `<walletId>/<paymentId>` keyed by the stored row's. Tags for an activity this device already holds go onto the activity
+    /// itself: a
+    /// hardware activity's because the backup takes an activity's tags over its stored row, a main-wallet one's because
+    /// Core drops a row once its payment arrives.
+    static func mergeTagMetadata(
+        _ stored: [BitkitCore.PreActivityMetadata],
+        activity: ActivityService
+    ) async throws -> (changed: Bool, folded: [String: String]) {
         var changed = false
         var rows: [BitkitCore.PreActivityMetadata] = []
+        let stored = withoutBlankTags(stored)
         for remote in stored {
             guard remote.walletId != WalletScope.default,
                   let activityId = try await hardwareActivityId(for: remote, activity: activity)
@@ -24,8 +30,13 @@ enum BackupMerge {
             try await activity.appendTags(toActivity: activityId, added, walletId: remote.walletId)
             changed = true
         }
-        let merged = try await activity.mergePreActivityMetadata { try mergedTagMetadata(stored: rows, local: $0, applyToActivity: $1) }
-        return changed || merged
+        var folded: [String: String] = [:]
+        let merged = try await activity.mergePreActivityMetadata {
+            try mergedTagMetadata(stored: rows, local: $0, applyToActivity: $1, onFolded: { row, into in
+                folded[row.walletId + "/" + row.paymentId] = into.walletId + "/" + into.paymentId
+            })
+        }
+        return (changed || merged, folded)
     }
 
     /// Adds the stored activities missing here, gives a Lightning activity without a note the stored note, and adds the
@@ -77,10 +88,21 @@ enum BackupMerge {
         return !missing.isEmpty || !tags.isEmpty || !channels.isEmpty || noted
     }
 
+    /// Core puts a pending row's tags onto its payment as is, and older Android builds stored empty tags, so blank tags
+    /// go before a stored row is kept, applied or restored.
+    static func withoutBlankTags(_ rows: [BitkitCore.PreActivityMetadata]) -> [BitkitCore.PreActivityMetadata] {
+        rows.map { row in
+            var row = row
+            row.tags = row.tags.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            return row
+        }
+    }
+
     static func mergedTagMetadata(
         stored: [BitkitCore.PreActivityMetadata],
         local: [BitkitCore.PreActivityMetadata],
-        applyToActivity: (BitkitCore.PreActivityMetadata) throws -> Bool = { _ in false }
+        applyToActivity: (BitkitCore.PreActivityMetadata) throws -> Bool = { _ in false },
+        onFolded: (_ row: BitkitCore.PreActivityMetadata, _ into: BitkitCore.PreActivityMetadata) -> Void = { _, _ in }
     ) rethrows -> [BitkitCore.PreActivityMetadata] {
         let own = Dictionary(local.map { (metadataKey($0), $0) }, uniquingKeysWith: { first, _ in first })
         // Core keeps one receive row per address and replaces it on upsert, and both devices hand out the same next
@@ -95,6 +117,9 @@ enum BackupMerge {
                 return nil
             }
             guard var entry = byId ?? receiveAddressKey(remote).flatMap({ ownByAddress[$0] }) else { return remote }
+            if entry.paymentId != remote.paymentId {
+                onFolded(remote, entry)
+            }
             let added = remote.tags.filter { !entry.tags.contains($0) }
             guard !added.isEmpty else { return nil }
             entry.tags += added
@@ -109,6 +134,9 @@ enum BackupMerge {
                 indexByKey[key] = folded.count
                 folded.append(row)
                 continue
+            }
+            if row.paymentId != folded[index].paymentId {
+                onFolded(row, folded[index])
             }
             folded[index].tags += row.tags.filter { !folded[index].tags.contains($0) }
         }

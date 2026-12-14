@@ -23,6 +23,9 @@ class StartupHandler {
         UserDefaults.standard.set("nativeSegwit", forKey: "selectedAddressType")
         UserDefaults.standard.set("nativeSegwit", forKey: "addressTypesToMonitor")
 
+        // A wallet created here has no stored routing data, so its first start skips the one-time cleanup.
+        UserDefaults.standard.set(true, forKey: WalletViewModel.routingDataCleanupDoneKey(walletIndex: walletIndex))
+
         // A read between the two saves above cached the id of the mnemonic without its passphrase, and a client set up
         // from it is signed in to that store.
         VssStoreIdProvider.shared.clearCache()

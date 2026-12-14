@@ -121,9 +121,51 @@ enum ScannedPaymentRequest {
     /// Lightning schemes) before decoding, repeatedly in the decoder's case, so every wrapper is removed here and the
     /// request is checked as the `bitcoin:` URI the decoder receives.
     nonisolated static func hasRequiredParameter(_ uri: String) -> Bool {
-        // The app and the decoder strip the Lightning wrappers from the front. While the text starts with `bitkit://`,
-        // the decoder deletes every `bitkit://` in it, which can turn a key into `req-`, and decodes again. Its deletion
-        // is case-sensitive, so it runs on the text as read.
+        let lowercase = decoderInput(uri).lowercased()
+        guard hasLiteralPrefix(lowercase, "bitcoin:") else { return false }
+        return queryFields(lowercase).contains { hasLiteralPrefix($0, requiredParamPrefix) }
+    }
+
+    /// Whether the scanner refuses `uri`: a `bitcoin:` URI without an address that `normalized` keeps, such as one
+    /// whose `amount` the invoice does not state or that carries two invoices. bitkit-core decodes such a URI as its
+    /// invoice alone since rc16, so the app refuses it, as rc15 did, until bitkit-core checks those cases itself
+    /// (synonymdev/bitkit-ios#1344).
+    nonisolated static func isRefused(_ uri: String) -> Bool {
+        let request = decoderInput(uri)
+        let addressless = { (text: String) in hasLiteralPrefix(text.lowercased(), bitcoinWithoutAddress) }
+        return addressless(request) && addressless(normalized(request)) || reachesLnurlFallback(uri)
+    }
+
+    /// The text bitkit-core's decoder reads the request type from, given `text` as passed to it: it trims, drops one
+    /// `lightning:` without trimming again, and while the rest starts with `bitkit://` deletes every `bitkit://` and
+    /// starts over.
+    nonisolated static func decoderDispatchInput(_ text: String) -> String {
+        var value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if hasLiteralPrefix(value.lowercased(), "lightning:") {
+            value = droppingLiteralPrefix(value, "lightning:")
+        }
+        guard value.hasPrefix("bitkit://") else { return value }
+        return decoderDispatchInput(value.replacingOccurrences(of: "bitkit://", with: ""))
+    }
+
+    /// Whether bitkit-core reads `text`, as passed to its decoder, as a `bitcoin:` URI only through its LNURL fallback,
+    /// which resolves the URI's LNURL over the network and drops its other fields. A space after a nested wrapper
+    /// does it, as in `lightning: bitcoin:…?lightning=lnurl…`.
+    nonisolated static func reachesLnurlFallback(_ text: String) -> Bool {
+        let input = decoderDispatchInput(text)
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !hasLiteralPrefix(input.lowercased(), "bitcoin:") && hasLiteralPrefix(trimmed.lowercased(), "bitcoin:")
+    }
+
+    /// Whether `uri`, as the decoder receives it, is a `bitcoin:` URI without an address.
+    nonisolated static func isAddressless(_ uri: String) -> Bool {
+        hasLiteralPrefix(decoderInput(uri).lowercased(), bitcoinWithoutAddress)
+    }
+
+    /// `uri` as the decoder receives it. The app and the decoder strip the Lightning wrappers from the front. While
+    /// the text starts with `bitkit://`, the decoder deletes every `bitkit://` in it, which can turn a key into `req-`,
+    /// and decodes again. Its deletion is case-sensitive, so it runs on the text as read.
+    nonisolated static func decoderInput(_ uri: String) -> String {
         var text = uri.trimmingCharacters(in: .whitespacesAndNewlines)
         while true {
             let lowercaseText = text.lowercased()
@@ -135,9 +177,7 @@ enum ScannedPaymentRequest {
                 break
             }
         }
-        let lowercase = text.lowercased()
-        guard hasLiteralPrefix(lowercase, "bitcoin:") else { return false }
-        return queryFields(lowercase).contains { hasLiteralPrefix($0, requiredParamPrefix) }
+        return text
     }
 
     /// Whether `value` is a BOLT11 invoice for a network the decoder reads as one (`lnbc`, `lnbcrt`, `lntb`,

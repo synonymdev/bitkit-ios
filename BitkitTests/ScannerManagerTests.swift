@@ -589,21 +589,6 @@ final class ScannerManagerTests: XCTestCase {
         }
     }
 
-    func testGiftCodeScanShowsTheInvalidCodeToastAndNoSheet() async throws {
-        snapshotAppDefaultsDomain()
-        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
-        let previousToast = ToastWindowManager.shared.currentToast
-        defer { ToastWindowManager.shared.currentToast = previousToast }
-        ToastWindowManager.shared.currentToast = nil
-        let sheets = SheetViewModel()
-        let app = configure(ScannerManager {}, sheets: sheets, decodeInvoice: { _ in .gift(code: "gift-code", amount: 1000) })
-
-        try await app.handleScannedData("bitkit://gift-code-1000")
-
-        XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, "InvalidAddressToast")
-        XCTAssertNil(sheets.activeSheetConfiguration)
-    }
-
     func testSetupSheetQueuedBeforeALockDoesNotOpenAfterIt() async throws {
         let defaults = UserDefaults.standard
         let previousEnabled = defaults.object(forKey: PaykitFeatureFlags.uiEnabledKey)
@@ -991,7 +976,7 @@ extension ScannerManagerTests {
         let scanner = ScannerManager {}
         let app = configure(scanner, sheets: sheets, decodeInvoice: { uri in
             XCTFail("Bluetooth discovery alone must not decode \(uri)")
-            return .gift(code: "gift-code", amount: 1000)
+            return .pubkyAuth(data: "pubkyauth://example")
         })
         scanner.configure(
             app: app, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
@@ -1026,7 +1011,7 @@ extension ScannerManagerTests {
         let sheets = SheetViewModel()
         sheets.showSheet(.send, data: SendConfig(view: .options))
         let scanner = ScannerManager {}
-        let app = configure(scanner, sheets: sheets, decodeInvoice: { _ in .gift(code: "gift-code", amount: 1000) })
+        let app = configure(scanner, sheets: sheets, decodeInvoice: { _ in .pubkyAuth(data: "pubkyauth://example") })
         scanner.configure(
             app: app, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
             settings: SettingsViewModel.shared, sheets: sheets

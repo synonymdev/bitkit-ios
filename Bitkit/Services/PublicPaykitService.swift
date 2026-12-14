@@ -289,7 +289,9 @@ enum PublicPaykitService {
             counterparty: normalizedKey
         )
         let endpoints = resolution.payableEndpoints.compactMap { resolvedEndpoint -> Endpoint? in
-            guard var endpoint = parseEndpoint(identifier: resolvedEndpoint.identifier, payload: resolvedEndpoint.target.payload) else { return nil }
+            guard var endpoint = parseContactEndpoint(identifier: resolvedEndpoint.identifier, payload: resolvedEndpoint.target.payload) else {
+                return nil
+            }
             endpoint.appId = resolvedEndpoint.appId
             return endpoint
         }
@@ -328,12 +330,42 @@ enum PublicPaykitService {
         parseEndpoint(methodId: identifier, endpointData: payload.exportText())
     }
 
+    /// Parses an endpoint a contact published. One the app can't pay is logged with the reason bitkit-core's shared
+    /// endpoint filter gives, so an unknown identifier is never dropped silently.
+    static func parseContactEndpoint(identifier: String, payload: PaymentPayload) -> Endpoint? {
+        let endpointData = payload.exportText()
+        if let endpoint = parseEndpoint(methodId: identifier, endpointData: endpointData) {
+            // Endpoints carry a bare invoice, LNURL or address. bitkit-core decodes a `bitcoin:` URI without an
+            // address as the request inside it, which the send and allowance paths do not pay, so such a value is
+            // skipped and the contact's other endpoints stay reachable, as is one it reads only through its LNURL fallback.
+            guard !ScannedPaymentRequest.isAddressless(endpoint.value) else {
+                Logger.info("Skipped contact endpoint '\(identifier)': 'addresslessUri'", context: "PublicPaykitService")
+                return nil
+            }
+            guard !ScannedPaymentRequest.reachesLnurlFallback(endpoint.value) else {
+                Logger.info("Skipped contact endpoint '\(identifier)': 'lnurlFallback'", context: "PublicPaykitService")
+                return nil
+            }
+            return endpoint
+        }
+        let skipped = paykitRouteFilterEndpoints(
+            endpoints: [BitkitCore.PaykitEndpoint(
+                methodId: identifier,
+                value: PaykitIssuerInterop.endpointValue(endpointData)
+            )],
+            network: Env.bitkitCoreNetwork
+        ).skipped.first
+        let reason = skipped.map { "\($0.reason)" } ?? "unreadablePayload"
+        Logger.info("Skipped contact endpoint '\(identifier)': '\(reason)'", context: "PublicPaykitService")
+        return nil
+    }
+
     static func parseEndpoint(candidate: PublicPaymentEndpointCandidate) -> Endpoint? {
-        parseEndpoint(identifier: candidate.identifier, payload: candidate.payload)
+        parseContactEndpoint(identifier: candidate.identifier, payload: candidate.payload)
     }
 
     static func parseEndpoint(candidate: PrivatePaymentEndpointCandidate) -> Endpoint? {
-        parseEndpoint(identifier: candidate.identifier, payload: candidate.payload)
+        parseContactEndpoint(identifier: candidate.identifier, payload: candidate.payload)
     }
 
     static func serializePayload(value: String) throws -> String {

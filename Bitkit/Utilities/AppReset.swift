@@ -177,6 +177,11 @@ final class AppReset: WipeStepExecutor {
         // Again, now that the seed is gone: a read since the earlier clear cached the wiped wallet's id, which a wallet
         // restored in this process would otherwise get.
         VssStoreIdProvider.shared.clearCache()
+        // With the seed, not only with the settings: a wipe that fails before the settings step must not leave the
+        // wiped wallet's routing data cleanup marked done for the wallet restored next.
+        UserDefaults.standard.removeObject(forKey: WalletViewModel.routingDataCleanupDoneKey(walletIndex: 0))
+        UserDefaults.standard.removeObject(forKey: WalletViewModel.routingDataCleanupAttemptsKey(walletIndex: 0))
+        WalletViewModel.forgetRoutingDataCleanupFailureOfThisLaunch()
         try TrezorCredentialStorage.deleteAll()
     }
 
