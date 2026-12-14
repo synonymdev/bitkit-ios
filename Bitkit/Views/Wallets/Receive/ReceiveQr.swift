@@ -767,7 +767,8 @@ struct ReceiveQr: View {
                     forceRefreshBolt11: startsNewRequest,
                     resetTags: startsNewRequest && resetTagsOnOpeningRefresh,
                     allowsLightning: trigger.source != .cachedBitcoin,
-                    allowsBitcoinFallback: true
+                    allowsBitcoinFallback: true,
+                    preparesOpeningRequestForEdit: startsNewRequest
                 )
                 guard isCurrent() else { return }
                 if published {

@@ -1090,11 +1090,23 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
     }
 
     func testOpeningReceiveAllowsEditAfterAddressValidationWhileLightningIsPending() async throws {
+        try await assertOpeningCanEditWhileLightningIsPending(resetTags: true)
+    }
+
+    func testReturningFromEditStillAllowsEditWithoutResettingTagsAgain() async throws {
+        try await assertOpeningCanEditWhileLightningIsPending(resetTags: false)
+    }
+
+    private func assertOpeningCanEditWhileLightningIsPending(resetTags: Bool) async throws {
         let wallet = GatedReceiveWallet()
         wallet.invoiceAmountSats = 1000
         let opening = Task {
             try await wallet.refreshReceiveRequest(
-                forceRefreshBolt11: true, syncPublicPaykit: false, resetTags: true, allowsBitcoinFallback: true
+                forceRefreshBolt11: true,
+                syncPublicPaykit: false,
+                resetTags: resetTags,
+                allowsBitcoinFallback: true,
+                preparesOpeningRequestForEdit: true
             )
         }
         defer { wallet.releaseOlderInvoice() }

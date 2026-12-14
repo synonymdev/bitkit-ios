@@ -2201,7 +2201,8 @@ class WalletViewModel: ObservableObject {
         reportsError: Bool = true,
         resetTags: Bool = false,
         allowsLightning: Bool = true,
-        allowsBitcoinFallback: Bool = false
+        allowsBitcoinFallback: Bool = false,
+        preparesOpeningRequestForEdit: Bool = false
     ) async throws -> Bool {
         try Task.checkCancellation()
         guard isReceiveWorkAvailable else { return false }
@@ -2263,7 +2264,7 @@ class WalletViewModel: ObservableObject {
             let address = try await refreshReusableOnchainAddress()
             try Task.checkCancellation()
             guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
-            isOpeningReceiveReadyForEdit = resetTags
+            isOpeningReceiveReadyForEdit = preparesOpeningRequestForEdit
             var invoice = ""
             var lightningError: Error?
             if allowsLightning, canCreateReceiveLightningInvoice(amountSats: amountSats) {
