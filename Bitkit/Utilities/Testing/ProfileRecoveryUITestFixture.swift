@@ -2,6 +2,7 @@
     import SwiftUI
 
     struct ProfileRecoveryUITestFixture: View {
+        @State private var lastToastTitle = ""
         @StateObject private var profile = ProfileRecoveryTestManager()
         @StateObject private var app = AppViewModel()
         @StateObject private var navigation = NavigationViewModel()
@@ -16,6 +17,7 @@
                         .accessibilityValue(profile.currentSession == nil ? "Unavailable" : "Restored")
                     Button("Fail") { profile.finish(success: false) }
                         .accessibilityIdentifier("ProfileFixtureFail")
+                        .accessibilityValue(lastToastTitle)
                     Button("Load") { profile.finish(success: true) }
                         .accessibilityIdentifier("ProfileFixtureLoad")
                     Button("Clipboard") { clipboard = UIPasteboard.general.string ?? "" }
@@ -45,7 +47,14 @@
             .environmentObject(app)
             .environmentObject(navigation)
             .environmentObject(contacts)
+            .environment(\.copiedPopupDuration, .seconds(120))
             .preferredColorScheme(.dark)
+            .onReceive(ToastWindowManager.shared.$currentToast) { toast in
+                // Outlives the toast, which can hide before a slow UI test query sees it.
+                if let toast {
+                    lastToastTitle = toast.title
+                }
+            }
         }
     }
 
