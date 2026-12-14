@@ -318,6 +318,34 @@ final class WalletViewModelReceiveTests: XCTestCase {
         XCTAssertNil(wallet.receiveInvoiceError)
     }
 
+    func testCancellingQrRefreshPreventsTheQueuedTagReset() async throws {
+        snapshotAppDefaultsDomain()
+        let wallet = ReceiveWalletSpy()
+        wallet.onchainAddress = "cached-address"
+        wallet.bolt11 = ""
+        wallet.bip21 = "bitcoin:cached-address"
+        wallet.nodeLifecycleState = .running
+        let reset = ReceiveGate("QR tag reset reached the write boundary")
+        wallet.beforeFirstMetadataTagReset = { await reset.wait() }
+        let refresh = Task { try await wallet.refreshBip21(syncPublicPaykit: false, resetTags: true) }
+        defer {
+            reset.release()
+            refresh.cancel()
+        }
+
+        await fulfillment(of: [reset.started], timeout: 5)
+        refresh.cancel()
+        reset.release()
+        do {
+            try await refresh.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+
+        XCTAssertEqual(wallet.metadataTagResetCount, 0)
+        try await wallet.refreshBip21(syncPublicPaykit: false, resetTags: true)
+        XCTAssertEqual(wallet.metadataTagResetCount, 1)
+    }
+
     func testCancellingReceiveWhileMetadataIsQueuedPreventsTheWrite() async throws {
         snapshotAppDefaultsDomain()
         let wallet = ReceiveWalletSpy()
@@ -470,7 +498,9 @@ final class WalletViewModelReceiveTests: XCTestCase {
 
     private final class ReceiveWalletSpy: WalletViewModel {
         var metadataPersistenceCount = 0
+        var metadataTagResetCount = 0
         var publicEndpointRefreshCount = 0
+        var beforeFirstMetadataTagReset: (() async -> Void)?
         var beforeFirstMetadataPersistence: (() async -> Void)?
         var beforeFirstHashResolution: (() async -> Void)?
 
@@ -479,6 +509,15 @@ final class WalletViewModelReceiveTests: XCTestCase {
             beforeFirstHashResolution = nil
             await beforeHash?()
             return nil
+        }
+
+        override func resetReceiveInvoiceTags(paymentId: String, isCurrent: @escaping @Sendable () -> Bool) async {
+            let beforeReset = beforeFirstMetadataTagReset
+            beforeFirstMetadataTagReset = nil
+            await beforeReset?()
+            if isCurrent() {
+                metadataTagResetCount += 1
+            }
         }
 
         override func persistPreActivityMetadata(

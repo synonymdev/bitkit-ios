@@ -24,6 +24,20 @@ final class BackupMergeCoreTests: XCTestCase {
         try await super.tearDown()
     }
 
+    func testPreActivityTagResetRequiresOwnershipOnTheCoreQueue() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        let paymentId = "receive-tag-reset"
+        try await activity.addPreActivityMetadata(receive(paymentId: paymentId, address: "bc1qtest", createdAt: 1, tags: ["existing"]))
+
+        try await activity.resetPreActivityMetadataTags(paymentId: paymentId, isCurrent: { false })
+        let retained = try await activity.getPreActivityMetadata(searchKey: paymentId)
+        XCTAssertEqual(retained?.tags, ["existing"])
+
+        try await activity.resetPreActivityMetadataTags(paymentId: paymentId, isCurrent: { true })
+        let reset = try await activity.getPreActivityMetadata(searchKey: paymentId)
+        XCTAssertEqual(reset?.tags, [])
+    }
+
     func testStoredNoteFillsOnlyAnEmptyNoteAndKeepsTheStatus() async throws {
         let activity = Bitkit.CoreService.shared.activity
         try await activity.insert(lightning(id: "ln1", message: "", status: .succeeded))

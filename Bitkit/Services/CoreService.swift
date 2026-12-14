@@ -1927,8 +1927,9 @@ class ActivityService {
         }
     }
 
-    func resetPreActivityMetadataTags(paymentId: String) async throws {
+    func resetPreActivityMetadataTags(paymentId: String, isCurrent: @escaping @Sendable () -> Bool) async throws {
         try await ServiceQueue.background(.core) {
+            guard isCurrent() else { return }
             try BitkitCore.resetPreActivityMetadataTags(walletId: WalletScope.default, paymentId: paymentId)
             self.metadataChangedSubject.send()
         }

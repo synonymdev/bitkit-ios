@@ -731,12 +731,7 @@ struct ReceiveQr: View {
         guard isCurrent() else { return }
         invoiceRefreshFailed = false
         do {
-            if needsInvoiceRefresh, let paymentId = await wallet.paymentId(), !paymentId.isEmpty {
-                guard isCurrent() else { return }
-                try? await CoreService.shared.activity.resetPreActivityMetadataTags(paymentId: paymentId)
-            }
-            guard isCurrent() else { return }
-            try await wallet.refreshBip21(forceRefreshBolt11: needsInvoiceRefresh)
+            try await wallet.refreshBip21(forceRefreshBolt11: needsInvoiceRefresh, resetTags: needsInvoiceRefresh)
             guard isCurrent() else { return }
             needsInvoiceRefresh = false
         } catch is CancellationError {

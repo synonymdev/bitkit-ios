@@ -2188,7 +2188,9 @@ class WalletViewModel: ObservableObject {
         try? await syncReceivePublicPaykitEndpoints(isSessionCurrent: isSessionCurrent)
     }
 
-    func refreshBip21(forceRefreshBolt11: Bool = false, syncPublicPaykit: Bool = true, reportsError: Bool = true) async throws {
+    func refreshBip21(
+        forceRefreshBolt11: Bool = false, syncPublicPaykit: Bool = true, reportsError: Bool = true, resetTags: Bool = false
+    ) async throws {
         guard isReceiveWorkAvailable else { return }
         let isSessionCurrent = publicPaykitPublicationAdmission()
         let addressType = receiveAddressType
@@ -2225,6 +2227,15 @@ class WalletViewModel: ObservableObject {
             let oldPaymentId = await paymentId()
             var tagsToMigrate: [String] = []
             if let oldPaymentId, !oldPaymentId.isEmpty {
+                if resetTags {
+                    try Task.checkCancellation()
+                    guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return }
+                    await withTaskCancellationHandler {
+                        await resetReceiveInvoiceTags(paymentId: oldPaymentId, isCurrent: canPersistMetadata)
+                    } onCancel: {
+                        metadataCancelled.withLock { $0 = true }
+                    }
+                }
                 if let tags = await receiveInvoiceTags(paymentId: oldPaymentId) {
                     tagsToMigrate = tags
                 } else if !committedAddress.isEmpty {
@@ -2380,6 +2391,10 @@ class WalletViewModel: ObservableObject {
             return paymentHash
         }
         return onchainAddress.isEmpty ? nil : onchainAddress
+    }
+
+    func resetReceiveInvoiceTags(paymentId: String, isCurrent: @escaping @Sendable () -> Bool) async {
+        try? await coreService.activity.resetPreActivityMetadataTags(paymentId: paymentId, isCurrent: isCurrent)
     }
 
     func mutateReceiveTags(_ mutation: ReceiveTagMutation) async throws {
