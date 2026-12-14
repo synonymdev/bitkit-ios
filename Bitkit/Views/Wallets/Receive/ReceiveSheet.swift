@@ -12,11 +12,11 @@ enum ReceiveRoute: Hashable {
     case paymentRequestDetails(PaykitPaymentRequestDraft, PaykitPaymentRequestTarget)
     case paymentRequestSent(PaykitPaymentRequest)
 
-    var needsStandaloneInvoiceRefresh: Bool {
+    var requiresInvoiceRefresh: Bool {
         switch self {
-        case .edit, .tag:
+        case .qr, .edit, .tag:
             return true
-        case .qr, .usdt, .requestOrPay, .paymentRequestRecipient, .paymentRequestAmount, .paymentRequestDetails, .paymentRequestSent:
+        case .usdt, .requestOrPay, .paymentRequestRecipient, .paymentRequestAmount, .paymentRequestDetails, .paymentRequestSent:
             return false
         }
     }
@@ -103,7 +103,11 @@ struct ReceiveSheet: View {
             presentationIsReady = true
         }
         .task(id: presentationIsReady ? config.id : nil) {
-            guard presentationIsReady, config.initialRoute.needsStandaloneInvoiceRefresh else { return }
+            guard presentationIsReady, config.initialRoute.requiresInvoiceRefresh else { return }
+            // The QR owns the refresh while that page is visible.
+            if case .qr = config.initialRoute {
+                return
+            }
             _ = try? await wallet.refreshReceiveRequest(forceRefreshBolt11: true, resetTags: true)
         }
         .onDisappear {
