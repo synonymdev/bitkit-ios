@@ -753,7 +753,10 @@ struct ReceiveQr: View {
             let startsNewRequest = needsInvoiceRefresh
             repeat {
                 let published = try await wallet.refreshReceiveRequest(
-                    forceRefreshBolt11: startsNewRequest, resetTags: startsNewRequest, allowsLightning: trigger.source != .cachedBitcoin
+                    forceRefreshBolt11: startsNewRequest,
+                    resetTags: startsNewRequest,
+                    allowsLightning: trigger.source != .cachedBitcoin,
+                    allowsBitcoinFallback: true
                 )
                 guard isCurrent() else { return }
                 if published {

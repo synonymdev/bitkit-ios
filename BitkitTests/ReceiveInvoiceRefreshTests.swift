@@ -1059,6 +1059,50 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         XCTAssertEqual(URLComponents(string: wallet.bip21)?.queryItems?.first(where: { $0.name == "message" })?.value, "retry & note")
     }
 
+    func testVisibleReceivePublishesSavingsWhenLightningInvoiceCreationFails() async throws {
+        let wallet = GatedReceiveWallet()
+        wallet.onchainAddress = "bcrt1qprevious"
+        wallet.bip21 = "bitcoin:bcrt1qprevious?amount=0.00000123&lightning=ln-previous"
+        wallet.bolt11 = "ln-previous"
+        wallet.invoiceAmountSats = 2000
+        wallet.invoiceNote = "current request"
+        wallet.failNextInvoice = true
+
+        let published = try await wallet.refreshReceiveRequest(
+            forceRefreshBolt11: true, syncPublicPaykit: false, resetTags: true, allowsBitcoinFallback: true
+        )
+
+        XCTAssertTrue(published)
+        XCTAssertEqual(wallet.onchainAddress, "bcrt1qreceive")
+        let request = try XCTUnwrap(URLComponents(string: wallet.bip21))
+        XCTAssertEqual(request.path, "bcrt1qreceive")
+        XCTAssertEqual(request.queryItems?.first(where: { $0.name == "amount" })?.value, "0.00002")
+        XCTAssertEqual(request.queryItems?.first(where: { $0.name == "message" })?.value, "current request")
+        XCTAssertFalse(request.queryItems?.contains(where: { $0.name == "lightning" }) ?? false)
+        XCTAssertTrue(wallet.bolt11.isEmpty)
+        XCTAssertNotNil(wallet.receiveInvoiceError)
+        XCTAssertFalse(wallet.isReceiveInvoiceUpdating)
+
+        let retried = try await wallet.refreshReceiveRequest(forceRefreshBolt11: false, syncPublicPaykit: false, allowsBitcoinFallback: true)
+        XCTAssertTrue(retried)
+        XCTAssertTrue(wallet.hasCoherentReceiveInvoice)
+        XCTAssertNil(wallet.receiveInvoiceError)
+    }
+
+    func testVisibleReceiveDoesNotPublishFallbackOnLightningCancellation() async throws {
+        let wallet = GatedReceiveWallet()
+        wallet.invoiceAmountSats = 2000
+        wallet.invoiceCreation = { throw CancellationError() }
+
+        do {
+            try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, allowsBitcoinFallback: true)
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+
+        XCTAssertTrue(wallet.bip21.isEmpty)
+        XCTAssertTrue(wallet.onchainAddress.isEmpty)
+    }
+
     func testCancelledNewestRequestDoesNotStrandPendingOrRepublishStaleInvoice() async throws {
         let wallet = GatedReceiveWallet()
         wallet.invoiceAmountSats = 1000
