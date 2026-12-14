@@ -972,10 +972,10 @@ class ActivityService {
     }
 
     /// Records a Lightning payment the channel-free rail sent or received the way an LDK payment is recorded, so it keeps
-    /// its Paykit contact and seen state across syncs.
-    func recordChannelFreeRailPayment(_ payment: PaymentDetails) async throws {
+    /// its Paykit contact and seen state across syncs. A USDT send passes Orchestra's record of its delivery.
+    func recordChannelFreeRailPayment(_ payment: PaymentDetails, crossChain: CrossChainTransfer? = nil) async throws {
         try await ServiceQueue.background(.core) {
-            try await self.processLightningPayment(payment, rail: .channelFree)
+            try await self.processLightningPayment(payment, rail: .channelFree, crossChain: crossChain)
         }
     }
 
@@ -992,7 +992,33 @@ class ActivityService {
         return update == .failed && existing != .failed && isStaleRailFailure
     }
 
-    private func processLightningPayment(_ payment: PaymentDetails, rail: LightningPaymentRail = .ldk) async throws {
+    /// Whether a USDT send from Spending keeps its settled status against a pending update, so an older view read
+    /// before the settle never lands over it. A Lightning payment may retry after a failure, so this holds only for
+    /// USDT sends, whose invoice is the recipient's payment URI.
+    static func keepsUsdtSendStatus(existing: BitkitCore.PaymentState, update: BitkitCore.PaymentState, invoice: String) -> Bool {
+        existing != .pending && update == .pending && invoice.lowercased().hasPrefix("ethereum:")
+    }
+
+    /// Saves a Lightning payment's activity. An update without a cross-chain record keeps the one stored, so a USDT
+    /// send's delivery stays on its row.
+    /// The cross-chain record to keep on an activity written with `update`: the stored one when there is no update or
+    /// the update is an older open read of a settled order, else the update, keeping the stored source key it lacks.
+    static func storedCrossChain(_ update: CrossChainTransfer?, over existing: CrossChainTransfer?) -> CrossChainTransfer? {
+        guard var update else { return existing }
+        guard let existing else { return update }
+        let isOpen: (CrossChainTransferStatus) -> Bool = { $0 == .pending || $0 == .refundNeeded }
+        if existing.orderId == update.orderId, !isOpen(existing.status), isOpen(update.status) {
+            return existing
+        }
+        update.sourcePubkey = update.sourcePubkey ?? existing.sourcePubkey
+        return update
+    }
+
+    private func processLightningPayment(
+        _ payment: PaymentDetails,
+        rail: LightningPaymentRail = .ldk,
+        crossChain: CrossChainTransfer? = nil
+    ) async throws {
         guard case let .bolt11(_, preimage, _, description, bolt11) = payment.kind else { return }
 
         // Skip pending inbound payments - just means they created an invoice
@@ -1022,9 +1048,12 @@ class ActivityService {
             return
         }
 
-        // Skip if existing activity has newer timestamp, unless payment status is changing
+        // Skip if existing activity has newer timestamp, unless payment status or a USDT send's delivery is changing
         if let existing = existingLightning, let existingUpdatedAt = existing.updatedAt {
             let statusChanging = existing.status != state
+            // Seeing a row moves its `updatedAt` past Spark's payment time, so an order turning to refund-needed would
+            // otherwise never reach the stored record.
+            let crossChainChanging = Self.storedCrossChain(crossChain, over: existing.crossChain) != existing.crossChain
             let needsPrivateContactAttribution = existing.contact == nil && payment.direction == .inbound
             // Spark dates each attempt at its start: of two failed attempts, the later one's amount, fee and time stay.
             let isRailFailureOverFailure = rail == .channelFree && state == .failed && existing.status == .failed
@@ -1032,7 +1061,9 @@ class ActivityService {
                 return
             }
             let isLaterRailFailure = isRailFailureOverFailure && paymentTimestamp > existing.timestamp
-            if existingUpdatedAt > paymentTimestamp && !statusChanging && !needsPrivateContactAttribution && !isLaterRailFailure {
+            if existingUpdatedAt > paymentTimestamp && !statusChanging && !crossChainChanging && !needsPrivateContactAttribution &&
+                !isLaterRailFailure
+            {
                 return
             }
         }
@@ -1048,7 +1079,7 @@ class ActivityService {
             )
         }
 
-        let ln = LightningActivity(
+        var ln = LightningActivity(
             walletId: WalletScope.default,
             id: payment.id,
             txType: payment.direction == .outbound ? .sent : .received,
@@ -1064,6 +1095,7 @@ class ActivityService {
             updatedAt: paymentTimestamp,
             seenAt: existingLightning?.seenAt
         )
+        ln.crossChain = Self.storedCrossChain(crossChain, over: existingLightning?.crossChain)
 
         try await ServiceQueue.background(.core) {
             let latestActivity = try getActivityById(walletId: ln.walletId, activityId: payment.id)
@@ -1073,7 +1105,16 @@ class ActivityService {
                 self.activitiesChangedSubject.send()
                 return
             }
+            // Checked on this serial write, as the reads before it can interleave with another write.
+            if case let .lightning(latest) = latestActivity,
+               Self.keepsUsdtSendStatus(existing: latest.status, update: ln.status, invoice: ln.invoice)
+            {
+                return
+            }
             var updated = ln
+            if case let .lightning(latest) = latestActivity {
+                updated.crossChain = Self.storedCrossChain(crossChain, over: latest.crossChain)
+            }
             if case let .lightning(latest) = latestActivity, latest.contact != existingLightning?.contact {
                 updated.contact = latest.contact
             }
@@ -1992,10 +2033,10 @@ class ActivityService {
     }
 
     /// Puts each main-wallet row's tags onto the activity that already holds its payment, matched by payment id, payment hash
-    /// or transaction id, and a receive row by its address when exactly one on-chain receipt there came after the row was
-    /// made. A full restore stores activities before these rows, and Core takes a receive's row only when its activity is
-    /// first stored, so a tag held only in the metadata copy would otherwise never reach it. A matched receive's row goes,
-    /// as Core drops it; a send's row stays for the send check until the next sync takes it.
+    /// or transaction id, and a receive row by its address when exactly one on-chain receipt is there. A full restore
+    /// stores activities before these rows, and Core takes a receive's row only when its activity is first stored, so a
+    /// tag held only in the metadata copy would otherwise never reach it. A matched receive's row goes, as Core drops it;
+    /// a send's row stays for the send check until the next sync takes it.
     func copyPreActivityTagsToActivities(_ rows: [BitkitCore.PreActivityMetadata]) async throws {
         try await ServiceQueue.background(.core) {
             var applied = false
@@ -2019,7 +2060,7 @@ class ActivityService {
                     if receipts == nil {
                         receipts = try Self.onchainReceipts()
                     }
-                    activityId = Self.onlyReceiptAfter(row, in: receipts ?? [])
+                    activityId = Self.onlyReceiptAt(row, in: receipts ?? [])
                 }
                 guard let activityId else { continue }
                 let own = try getTags(walletId: row.walletId, activityId: activityId)
@@ -2047,12 +2088,12 @@ class ActivityService {
         }
     }
 
-    /// The id of the one main-wallet receipt at a receive row's address that came after the row was made. A reused address
-    /// may also hold receipts from before the row, which belong to earlier requests, and with two after it the row's
-    /// payment is unknown.
-    private static func onlyReceiptAfter(_ row: BitkitCore.PreActivityMetadata, in receipts: [OnchainActivity]) -> String? {
+    /// The id of the only main-wallet receipt at a receive row's address, as Core matches a row by its address. A receipt's
+    /// time can be its block's, earlier than the row, and Android writes a row's time in milliseconds, so times can't
+    /// order them; with two receipts at the address the row's payment is unknown.
+    private static func onlyReceiptAt(_ row: BitkitCore.PreActivityMetadata, in receipts: [OnchainActivity]) -> String? {
         guard row.walletId == WalletScope.default, let address = row.address, !address.isEmpty else { return nil }
-        let matches = receipts.filter { $0.address == address && $0.timestamp >= row.createdAt }
+        let matches = receipts.filter { $0.address == address }
         return matches.count == 1 ? matches[0].id : nil
     }
 
@@ -2095,7 +2136,7 @@ class ActivityService {
                 if receipts == nil {
                     receipts = try Self.onchainReceipts()
                 }
-                return Self.onlyReceiptAfter(row, in: receipts ?? [])
+                return Self.onlyReceiptAt(row, in: receipts ?? [])
             }
             // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
             let applyToActivity = { (row: BitkitCore.PreActivityMetadata) throws -> Bool in
