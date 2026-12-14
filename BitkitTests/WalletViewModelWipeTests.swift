@@ -1370,7 +1370,7 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
     }
 
-    func testAWalletCreatedOnThisDeviceIsMarkedDoneAtCreation() throws {
+    func testAWalletCreatedOnThisDeviceIsMarkedDoneAtCreation() async throws {
         // Creating a wallet also writes its address types to the host app's preferences.
         snapshotAppDefaultsDomain()
         UserDefaults.standard.removeObject(forKey: routingDataCleanupDoneKey)
@@ -1379,7 +1379,7 @@ final class WalletViewModelWipeTests: XCTestCase {
         }
         try? Keychain.delete(key: .bip39Mnemonic(index: 0))
 
-        _ = try StartupHandler.createNewWallet(bip39Passphrase: nil)
+        _ = try await StartupHandler.createNewWallet(bip39Passphrase: nil)
 
         XCTAssertTrue(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey), "A new wallet has no stored routing data to delete")
     }

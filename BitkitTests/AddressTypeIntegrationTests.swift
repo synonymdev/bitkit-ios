@@ -54,7 +54,7 @@ final class AddressTypeIntegrationTests: XCTestCase {
     /// Shared setup: create wallet, start lightning node, sync
     private func setupWalletAndNode() async throws {
         try skipIfNotRegtest()
-        let mnemonic = try StartupHandler.createNewWallet(bip39Passphrase: nil, walletIndex: walletIndex)
+        let mnemonic = try await StartupHandler.createNewWallet(bip39Passphrase: nil, walletIndex: walletIndex)
         XCTAssertFalse(mnemonic.isEmpty)
         let lightning = await MainActor.run { settings.lightningService }
         try await lightning.setup(walletIndex: walletIndex)
