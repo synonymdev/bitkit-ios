@@ -1943,10 +1943,10 @@ class ActivityService {
     }
 
     /// Puts each main-wallet row's tags onto the activity that already holds its payment, matched by payment id, payment hash
-    /// or transaction id, and a receive row by its address when exactly one on-chain receipt there came after the row was
-    /// made. A full restore stores activities before these rows, and Core takes a receive's row only when its activity is
-    /// first stored, so a tag held only in the metadata copy would otherwise never reach it. A matched receive's row goes,
-    /// as Core drops it; a send's row stays for the send check until the next sync takes it.
+    /// or transaction id, and a receive row by its address when exactly one on-chain receipt is there. A full restore
+    /// stores activities before these rows, and Core takes a receive's row only when its activity is first stored, so a
+    /// tag held only in the metadata copy would otherwise never reach it. A matched receive's row goes, as Core drops it;
+    /// a send's row stays for the send check until the next sync takes it.
     func copyPreActivityTagsToActivities(_ rows: [BitkitCore.PreActivityMetadata]) async throws {
         try await ServiceQueue.background(.core) {
             var applied = false
@@ -1970,7 +1970,7 @@ class ActivityService {
                     if receipts == nil {
                         receipts = try Self.onchainReceipts()
                     }
-                    activityId = Self.onlyReceiptAfter(row, in: receipts ?? [])
+                    activityId = Self.onlyReceiptAt(row, in: receipts ?? [])
                 }
                 guard let activityId else { continue }
                 let own = try getTags(walletId: row.walletId, activityId: activityId)
@@ -1998,12 +1998,12 @@ class ActivityService {
         }
     }
 
-    /// The id of the one main-wallet receipt at a receive row's address that came after the row was made. A reused address
-    /// may also hold receipts from before the row, which belong to earlier requests, and with two after it the row's
-    /// payment is unknown.
-    private static func onlyReceiptAfter(_ row: BitkitCore.PreActivityMetadata, in receipts: [OnchainActivity]) -> String? {
+    /// The id of the only main-wallet receipt at a receive row's address, as Core matches a row by its address. A receipt's
+    /// time can be its block's, earlier than the row, and Android writes a row's time in milliseconds, so times can't
+    /// order them; with two receipts at the address the row's payment is unknown.
+    private static func onlyReceiptAt(_ row: BitkitCore.PreActivityMetadata, in receipts: [OnchainActivity]) -> String? {
         guard row.walletId == WalletScope.default, let address = row.address, !address.isEmpty else { return nil }
-        let matches = receipts.filter { $0.address == address && $0.timestamp >= row.createdAt }
+        let matches = receipts.filter { $0.address == address }
         return matches.count == 1 ? matches[0].id : nil
     }
 
@@ -2046,7 +2046,7 @@ class ActivityService {
                 if receipts == nil {
                     receipts = try Self.onchainReceipts()
                 }
-                return Self.onlyReceiptAfter(row, in: receipts ?? [])
+                return Self.onlyReceiptAt(row, in: receipts ?? [])
             }
             // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
             let applyToActivity = { (row: BitkitCore.PreActivityMetadata) throws -> Bool in
