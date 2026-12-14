@@ -2323,7 +2323,7 @@ class WalletViewModel: ObservableObject {
                 }
             } catch {
                 // Keep an explicit tag draft available for Retry until those tags are stored.
-                if draftTags?.isEmpty == false {
+                if draftTags != nil {
                     throw error
                 }
             }

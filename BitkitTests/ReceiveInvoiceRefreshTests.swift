@@ -1139,25 +1139,32 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
     }
 
     func testOpeningRequestCanRetryAfterDraftTagsFailToPersist() async throws {
+        try await assertOpeningRequestRetriesDraftMetadataWrite(draftTags: ["Dinner"])
+    }
+
+    func testOpeningRequestDoesNotRestoreRemovedTagsAfterDraftWriteFails() async throws {
+        try await assertOpeningRequestRetriesDraftMetadataWrite(draftTags: [])
+    }
+
+    private func assertOpeningRequestRetriesDraftMetadataWrite(draftTags: [String]) async throws {
         let wallet = TaggedReceiveWallet()
         wallet.gateFirstHash = false
-        wallet.metadata.removeAll()
-        wallet.metadataAddresses.removeAll()
+        let previousMetadata = wallet.metadata
         wallet.failNextMetadataWrite = true
         wallet.invoiceAmountSats = 2000
 
         do {
-            _ = try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, draftTags: ["Dinner"])
+            _ = try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, draftTags: draftTags)
             XCTFail("Expected draft tag persistence to fail")
         } catch {
             XCTAssertTrue(wallet.bip21.isEmpty)
-            XCTAssertTrue(wallet.metadata.isEmpty)
+            XCTAssertEqual(wallet.metadata, previousMetadata)
         }
 
-        let retried = try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, draftTags: ["Dinner"])
+        let retried = try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, draftTags: draftTags)
         XCTAssertTrue(retried)
-        XCTAssertEqual(wallet.metadata["ln-second"], ["Dinner"])
-        XCTAssertEqual(wallet.metadataAddresses["ln-second"], "bcrt1qreceive")
+        XCTAssertEqual(wallet.metadata, ["ln-second": draftTags])
+        XCTAssertEqual(wallet.metadataAddresses, ["ln-second": "bcrt1qreceive"])
     }
 
     private func assertOpeningCanEditWhileLightningIsPending(resetTags: Bool) async throws {
