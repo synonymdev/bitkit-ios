@@ -38,6 +38,15 @@
       }
     },
     {
+      "identity" : "paykit-rs",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/pubky/paykit-rs",
+      "state" : {
+        "revision" : "d061dfd2d0dd3f4e3fdbee770135997799439bbf",
+        "version" : "0.2.0-rc1"
+      }
+    },
+    {
       "identity" : "swift-bigint",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/mkrd/Swift-BigInt.git",
