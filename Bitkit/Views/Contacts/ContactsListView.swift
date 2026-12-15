@@ -26,7 +26,9 @@ struct ContactsListView: View {
                 .padding(.bottom, 8)
 
             Group {
-                if contactsManager.isLoading && contactsManager.contacts.isEmpty {
+                if pubkyProfile.isRingAdoptedIdentity {
+                    ringUnavailableContent
+                } else if contactsManager.isLoading && contactsManager.contacts.isEmpty {
                     loadingContent
                 } else if contactsManager.contacts.isEmpty, let errorMessage = contactsManager.loadErrorMessage {
                     errorContent(message: errorMessage)
@@ -53,14 +55,12 @@ struct ContactsListView: View {
             await loadContacts()
         }
         .alert(t("contacts__signer_takeover_title"), isPresented: isSignerTakeoverPending) {
+            // The answer runs on its own, so leaving the screen doesn't cancel it; the list reloads when the wallet opens.
             Button(t("contacts__signer_takeover_confirm")) {
-                Task {
-                    await PaykitWalletService.shared.confirmSignerTakeover()
-                    loadGeneration += 1
-                }
+                Task.detached { await PaykitWalletService.shared.confirmSignerTakeover() }
             }
             Button(t("common__cancel"), role: .cancel) {
-                Task { await PaykitWalletService.shared.declineSignerTakeover() }
+                Task.detached { await PaykitWalletService.shared.declineSignerTakeover() }
             }
         } message: {
             Text(t("contacts__signer_takeover_text"))
@@ -261,7 +261,7 @@ struct ContactsListView: View {
             }
 
             CustomButton(title: t("profile__retry_load"), variant: .secondary) {
-                loadGeneration += 1
+                retry()
             }
             .accessibilityIdentifier("ContactsRetry")
 
@@ -269,6 +269,26 @@ struct ContactsListView: View {
         }
         .padding(.horizontal, 32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var ringUnavailableContent: some View {
+        VStack {
+            Spacer()
+            BodyMText(t("contacts__unavailable_ring"), textColor: .white64)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("ContactsUnavailableRing")
+            Spacer()
+        }
+        .padding(.horizontal, 32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// A declined, cancelled or failed takeover or start leaves the wallet closed, so a retry starts it again.
+    private func retry() {
+        Task.detached { await PaykitWalletService.shared.start() }
+        loadGeneration += 1
     }
 
     private var emptyContent: some View {
@@ -309,7 +329,7 @@ struct ContactsListView: View {
     }
 
     private func loadContacts() async {
-        guard let pk = pubkyProfile.publicKey else { return }
+        guard let pk = pubkyProfile.publicKey, !pubkyProfile.isRingAdoptedIdentity else { return }
 
         let session = pubkyProfile.currentSession
         do {

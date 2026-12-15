@@ -13,6 +13,7 @@ struct ContactActivityView: View {
     @State private var isLoading = true
     @State private var hasError = false
     @State private var contactName = ""
+    @State private var reloads = 0
 
     private var groupedActivities: [ActivityGroupItem] {
         activityList.groupActivities(activities)
@@ -36,14 +37,15 @@ struct ContactActivityView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.customBlack)
         .navigationBarHidden(true)
-        .task {
-            resolveContactName()
-            await loadActivities(showLoading: true)
+        .task(id: reloads) {
+            // A newer reload cancels this one, so a late answer never overwrites a newer list.
+            if reloads == 0 {
+                resolveContactName()
+            }
+            await loadActivities(showLoading: reloads == 0 || activities.isEmpty)
         }
         .onReceive(activityList.activitiesChangedPublisher) { _ in
-            Task {
-                await loadActivities(showLoading: activities.isEmpty)
-            }
+            reloads += 1
         }
         .onReceive(contactsManager.$contacts) { _ in
             resolveContactName()
@@ -147,9 +149,12 @@ struct ContactActivityView: View {
         }
 
         do {
-            activities = try await activityList.contactActivities(publicKey: publicKey)
+            let loaded = try await activityList.contactActivities(publicKey: publicKey)
+            guard !Task.isCancelled else { return }
+            activities = loaded
             hasError = false
         } catch {
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
             Logger.error(error, context: "ContactActivityView")
             if showLoading || activities.isEmpty {
                 activities = []

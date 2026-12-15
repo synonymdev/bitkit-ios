@@ -1824,3 +1824,4 @@
 "contacts__signer_takeover_title" = "استخدام هذا الجهاز للمدفوعات؟";
 "contacts__signer_takeover_text" = "تم إعداد هوية المدفوعات الخاصة بك على جهاز آخر. يمكن لـ Bitkit تولي التوقيع هنا، وعندها يتوقف الجهاز الآخر عن إجراء المدفوعات لهذه الهوية.";
 "contacts__signer_takeover_confirm" = "استخدام هذا الجهاز";
+"contacts__unavailable_ring" = "جهات الاتصال غير متاحة بعد لمعرّف pubky المرتبط من Pubky Ring.";

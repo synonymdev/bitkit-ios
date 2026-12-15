@@ -19,6 +19,8 @@ func preparePubkyContactLink(
           !profile.isRestoringSession, !profile.isDeletingProfile, !Task.isCancelled
     else { return false }
     guard profile.isAuthenticated else { return (try? hasStoredIdentity()) == false }
+    // Contacts of a Ring identity never load, so a contact link fails at once instead of waiting for the wallet.
+    guard !profile.isRingAdoptedIdentity else { throw ContactsManagerError.ringIdentity }
     guard let session = profile.currentSession else { return false }
     do {
         try await contacts.refreshContacts(for: session.publicKey)

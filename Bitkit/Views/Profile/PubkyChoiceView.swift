@@ -76,11 +76,15 @@ struct PubkyChoiceView: View {
         contactsManager: ContactsManager,
         isContactsEnabled: Bool = PaykitFeatureFlags.isUIEnabled
     ) async -> Route? {
-        guard isContactsEnabled, !pubkyProfile.isProfileSetupPending else {
+        // A Ring identity has no contacts in Bitkit yet, so its follows aren't offered for import.
+        guard isContactsEnabled, !pubkyProfile.isProfileSetupPending, !pubkyProfile.isRingAdoptedIdentity else {
             return destinationAfterAdoption(pubkyProfile: pubkyProfile)
         }
         let hasImport = await contactsManager.prepareImport(profile: pubkyProfile.profile, publicKey: adopted.publicKey)
-        guard !pubkyProfile.isProfileSetupPending else {
+        // A sign-out, Ring removing the adopted key, or a removed profile during discovery leaves nothing to import or open.
+        guard PubkyPublicKeyFormat.matches(pubkyProfile.publicKey, adopted.publicKey), !Task.isCancelled,
+              !pubkyProfile.isProfileSetupPending
+        else {
             contactsManager.clearPendingImport()
             return nil
         }
