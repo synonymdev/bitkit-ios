@@ -4500,7 +4500,7 @@ private enum TeardownSeams {
     }
 }
 
-private final class TeardownEvents: @unchecked Sendable {
+final class TeardownEvents: @unchecked Sendable {
     private let lock = NSLock()
     private var events: [String] = []
 

@@ -236,17 +236,23 @@ final class PubkySessionServiceTests: XCTestCase {
     func testASignInRightAfterTheWipeScopeReturnsSucceeds() async throws {
         let service = PubkySessionService(backend: .stub(signIn: { _ in Self.grantSession(secret: "new-secret") }))
 
-        try await AppReset.withPubkySessionsHeld(service) {
+        let events = TeardownEvents()
+        try await AppReset.withPubkySessionsHeld(service, stopPaykitWallet: {
+            let isHeld = await service.isTeardownRunning
+            events.record(isHeld ? "stop while held" : "stop")
+        }) {
+            events.record("body")
             do {
                 _ = try await service.signIn(secretKeyHex: "secret-key")
                 XCTFail("A sign-in during a wipe must not activate")
             } catch PubkyServiceError.identityChanged {}
         }
+        XCTAssertEqual(events.take(), ["stop while held", "body"], "The Paykit wallet stops inside the hold, before any step")
         _ = try await service.signIn(secretKeyHex: "secret-key")
         XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "new-secret")
 
         do {
-            try await AppReset.withPubkySessionsHeld(service) { throw CancellationError() }
+            try await AppReset.withPubkySessionsHeld(service, stopPaykitWallet: {}) { throw CancellationError() }
             XCTFail("expected the wipe attempt to fail")
         } catch is CancellationError {}
         _ = try await service.signIn(secretKeyHex: "secret-key")

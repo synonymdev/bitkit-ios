@@ -55,8 +55,6 @@ final class AppReset: WipeStepExecutor {
             TrezorTransport.shared.allowPairingCodeRequests()
         }
         try await Self.withPubkySessionsHeld(PubkySessionService.shared) {
-            // As at a sign-out, the Paykit wallet stops before anything goes, so an open already under way ends too.
-            await PaykitWalletService.shared.shutdown()
             // A server switch restarts the node, so one under way finishes first, and no new one starts until the wipe ends.
             defer { SettingsViewModel.shared.endServerSettingsWipe() }
             try await Self.bounded("server settings") { await SettingsViewModel.shared.beginServerSettingsWipe() }
@@ -65,10 +63,16 @@ final class AppReset: WipeStepExecutor {
     }
 
     /// No Pubky session activates while `body` runs, and the hold ends before this returns, so a sign-in right after the
-    /// wipe, or the next attempt's hold, never races it.
-    static func withPubkySessionsHeld(_ service: PubkySessionService, _ body: () async throws -> Void) async throws {
+    /// wipe, or the next attempt's hold, never races it. As at a sign-out, the Paykit wallet stops first, so an open already
+    /// under way ends too; one that doesn't stop in time fails the attempt.
+    static func withPubkySessionsHeld(
+        _ service: PubkySessionService,
+        stopPaykitWallet: @escaping () async -> Void = { await PaykitWalletService.shared.shutdown() },
+        _ body: () async throws -> Void
+    ) async throws {
         await service.resetForWalletWipe(isWiping: true)
         do {
+            try await bounded("paykit wallet", stopPaykitWallet)
             try await body()
         } catch {
             await service.resetForWalletWipe()
