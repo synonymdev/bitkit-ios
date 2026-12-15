@@ -466,7 +466,7 @@ struct CreatePaymentRequestView: View {
         .environmentObject(AppViewModel())
         .environmentObject(ContactsManager())
         .environmentObject(CurrencyViewModel())
-        .environmentObject(SheetViewModel())
+        .environmentObject(NavigationViewModel())
         .environmentObject(WalletViewModel())
         .preferredColorScheme(.dark)
 }

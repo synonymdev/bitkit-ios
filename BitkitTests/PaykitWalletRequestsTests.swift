@@ -1,6 +1,7 @@
 @testable import Bitkit
 import BitkitCore
 import Foundation
+import os
 import Paykit
 import XCTest
 
@@ -320,7 +321,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let (release, releaseFirst) = AsyncStream.makeStream(of: Void.self)
 
         let paying = Task {
-            await plans.during(first) {
+            try await plans.during(first) {
                 firstStarted.yield()
                 for await _ in release {
                     break
@@ -330,14 +331,46 @@ final class PaykitWalletRequestsTests: XCTestCase {
         for await _ in started {
             break
         }
-        let secondSaw = Task { await plans.during(second) { plans.current } }
+        let secondSaw = Task { try await plans.during(second) { plans.current } }
         try? await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(plans.current, first, "The second payment never stages its plan over the first's")
 
         releaseFirst.yield()
-        await paying.value
-        let seen = await secondSaw.value
+        try await paying.value
+        let seen = try await secondSaw.value
         XCTAssertEqual(seen, second)
+        XCTAssertNil(plans.current)
+    }
+
+    func testAPaymentCancelledWhileWaitingItsTurnPaysNothing() async throws {
+        let first = PaykitPaymentPlan.spending(sats: 100, onchainFeeCapSats: nil)
+        let second = PaykitPaymentPlan(rail: .onchain, amountSats: 200, satsPerVbyte: 5)
+        let plans = try XCTUnwrap(plans)
+        let (started, firstStarted) = AsyncStream.makeStream(of: Void.self)
+        let (release, releaseFirst) = AsyncStream.makeStream(of: Void.self)
+        let paying = Task {
+            try await plans.during(first) {
+                firstStarted.yield()
+                for await _ in release {
+                    break
+                }
+            }
+        }
+        for await _ in started {
+            break
+        }
+        let paid = OSAllocatedUnfairLock(initialState: false)
+        let waiting = Task { try await plans.during(second) { paid.withLock { $0 = true } } }
+        try? await Task.sleep(for: .milliseconds(50))
+        waiting.cancel()
+
+        releaseFirst.yield()
+        try await paying.value
+        do {
+            try await waiting.value
+            XCTFail("A cancelled payment ends with a cancellation")
+        } catch is CancellationError {}
+        XCTAssertFalse(paid.withLock { $0 })
         XCTAssertNil(plans.current)
     }
 
@@ -517,6 +550,25 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(order.invoice, "lnbcrt1")
         XCTAssertEqual(order.address, address)
         XCTAssertEqual(orders.saved, [order])
+    }
+
+    func testARequestWithoutANoteCarriesAReferenceBothAppsReadAsNoNote() async throws {
+        let payer = try key(2)
+        await wallet.set(sendResult: .success(SentRequest(
+            msgId: "m1", delivery: .kept(batchId: Data([1])),
+            request: RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data(repeating: 5, count: 32))
+        )))
+
+        let order = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: [])
+
+        let drafts = await wallet.drafts
+        let reference = try XCTUnwrap(drafts.first).draft.paymentReference
+        let hex = order.id.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+        XCTAssertEqual(reference, "bitkit-\(hex.prefix(8))")
+        XCTAssertEqual(PaykitPaymentReference.note(reference), "")
+        XCTAssertEqual(PaykitPaymentReference.note("bitkit-0a1b2c3d"), "", "Android's generated reference reads as no note too")
+        XCTAssertEqual(PaykitPaymentReference.note("bitkit-lunch"), "bitkit-lunch")
+        XCTAssertEqual(PaykitPaymentReference.note("Lunch"), "Lunch")
     }
 
     func testARequestPaykitDidntSendRemovesItsOrder() async throws {

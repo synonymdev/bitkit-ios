@@ -53,7 +53,7 @@ struct PaykitIncomingRequest: Identifiable, Equatable {
         amount = request.amount
         sats = PaykitBitcoin.sats(request.amount)
         usdtUnits = PaykitUsdt.units(request.amount)
-        note = request.paymentReference
+        note = PaykitPaymentReference.note(request.paymentReference)
         expiresAt = request.proposalExpiresAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
         manualOnly = request.manualOnly
         status = Self.status(request.status, receipted: request.receipt != nil)
@@ -231,7 +231,8 @@ final class PaykitPaymentPlans: @unchecked Sendable {
         lock.withLock { plan }
     }
 
-    func during<T>(_ plan: PaykitPaymentPlan, _ body: () async throws -> T) async rethrows -> T {
+    /// Throws `CancellationError`, paying nothing, for a payment cancelled while it waited its turn.
+    func during<T>(_ plan: PaykitPaymentPlan, _ body: () async throws -> T) async throws -> T {
         await withCheckedContinuation { turn in
             lock.withLock {
                 if isPaying {
@@ -242,7 +243,6 @@ final class PaykitPaymentPlans: @unchecked Sendable {
                 }
             }
         }
-        lock.withLock { self.plan = plan }
         defer {
             lock.withLock {
                 self.plan = nil
@@ -253,7 +253,28 @@ final class PaykitPaymentPlans: @unchecked Sendable {
                 }
             }
         }
+        try Task.checkCancellation()
+        lock.withLock { self.plan = plan }
         return try await body()
+    }
+}
+
+/// A request's `paymentReference` carries the payee's note, but Paykit requires 1-256 characters, so a request without a
+/// note carries `bitkit-` and the order ID's first 8 hex digits, which both apps read back as no note.
+enum PaykitPaymentReference {
+    static func make(note: String, orderId: UUID) -> String {
+        guard note.isEmpty else { return note }
+        let hex = orderId.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+        return "bitkit-\(hex.prefix(8))"
+    }
+
+    static func note(_ reference: String) -> String {
+        isGenerated(reference) ? "" : reference
+    }
+
+    private static func isGenerated(_ reference: String) -> Bool {
+        let hex = reference.dropFirst("bitkit-".count)
+        return reference.hasPrefix("bitkit-") && hex.count == 8 && hex.allSatisfy { "0123456789abcdef".contains($0) }
     }
 }
 
