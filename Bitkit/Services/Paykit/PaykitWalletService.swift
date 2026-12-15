@@ -136,12 +136,15 @@ final class PaykitWalletService: Sendable {
     /// Ends the feed and releases the store's writer, so another handle can open it. A takeover question or yes belongs
     /// to the identity signing out, so it goes too.
     func shutdown() async {
-        await Self.shutdown(lifecycle, takeover: PaykitSignerTakeover.shared)
+        await Self.shutdown(lifecycle, takeover: PaykitSignerTakeover.shared) {
+            await Self.withdrawPublicEndpoints($0, from: .shared)
+        }
         // The requests screens and the header's count reload, and show none once the wallet is gone.
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 
-    /// The wallet wipe: the enrollment marker goes with the keychain wipe.
+    /// The wallet wipe: the enrollment marker goes with the keychain wipe. The endpoints were withdrawn when the wipe
+    /// stopped the wallet, while the session was still there.
     func wipe() async throws {
         try await Self.wipe(lifecycle, takeover: PaykitSignerTakeover.shared)
     }
@@ -154,14 +157,39 @@ final class PaykitWalletService: Sendable {
         PaykitWalletStarts.end()
     }
 
+    /// Publishes the public endpoints now, after something they show changed, rather than at the next `receive`.
+    func syncPublicEndpoints() async {
+        await PaykitPublicEndpoints.shared.markStale()
+        guard let (wallet, attempt) = await lifecycle.openWallet() else { return }
+        await PaykitPublicEndpoints.shared.sync(wallet, in: attempt)
+    }
+
+    /// A sign-out or wipe takes the identity's endpoints down first, as 3.2.0 did, since payers could otherwise keep
+    /// paying them. It signs with the Pubky session, so it runs before the session goes, and once no start can open
+    /// another wallet. A homeserver that does not answer must not hold a sign-out or wipe. True when the withdrawal finished in time.
+    @discardableResult
+    static func withdrawPublicEndpoints(
+        _ wallet: PaykitPublicEndpointsWallet,
+        from endpoints: PaykitPublicEndpoints,
+        deadline: Duration = .seconds(15)
+    ) async -> Bool {
+        guard await withDeadline(deadline, { await endpoints.withdraw(wallet) }) == nil else { return true }
+        Logger.warn("Public Paykit endpoints withdrawal timed out", context: context)
+        return false
+    }
+
     func declineSignerTakeover() async {
         await PaykitSignerTakeover.shared.decline()
     }
 
-    static func shutdown(_ lifecycle: PaykitWalletLifecycle<some Sendable>, takeover: PaykitSignerTakeover) async {
+    static func shutdown<Wallet: Sendable>(
+        _ lifecycle: PaykitWalletLifecycle<Wallet>,
+        takeover: PaykitSignerTakeover,
+        teardown: PaykitWalletLifecycle<Wallet>.Teardown? = nil
+    ) async {
         // The question goes first, so a yes given while the shutdown runs starts nothing.
         await takeover.decline()
-        await lifecycle.shutdown()
+        await lifecycle.shutdown(teardown: teardown)
         await takeover.decline()
     }
 
@@ -199,7 +227,7 @@ final class PaykitWalletService: Sendable {
                 Logger.warn("Paykit wallet shutdown failed: \(PaykitWalletService.describe(error))", context: PaykitWalletService.context)
             }
         },
-        feed: { await PaykitWalletService.runFeed($0) },
+        feed: { await PaykitWalletService.runFeed($0, attempt: $1) },
         removeStore: {
             if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
                 try FileManager.default.removeItem(at: Env.paykitStorage)
@@ -308,7 +336,9 @@ final class PaykitWalletService: Sendable {
             homeserver: PaykitHomeserver.app(),
             method: PaykitWalletPaymentMethod(rails: PaykitLivePaymentRails.shared),
             declaration: PaykitWalletPaymentMethod.declaration,
-            endpoints: PaykitWalletPaymentMethod.endpoints
+            endpoints: PaykitWalletPaymentMethod.endpoints,
+            // Public endpoints are signed into the app record, which only a publishing app keeps on the Homeserver.
+            config: WalletConfig(publishesRecord: true)
         )
         if let appId = state?.appId {
             let wallet = try await host.load(appId: appId)
@@ -362,24 +392,39 @@ final class PaykitWalletService: Sendable {
 
     // MARK: - Feed
 
-    private static func runFeed(_ wallet: NativeWallet) async {
+    private static func runFeed(_ wallet: NativeWallet, attempt: PaykitOpenAttempt) async {
+        await PaykitPublicEndpoints.shared.resume(attempt)
+        guard !Task.isCancelled else { return }
         do {
             let outcomes = try await wallet.resumePayments()
+            // Paykit calls don't stop for cancellation, so a feed that teardown cancelled meanwhile handles nothing more.
+            guard !Task.isCancelled else { return }
             Logger.info("Resumed Paykit payments, outcomes=\(outcomes.count)", context: context)
             try await PaykitWalletRequests.shared.handleOutcomes(outcomes, wallet: wallet)
         } catch {
+            guard !Task.isCancelled else { return }
             Logger.warn("Paykit payments did not resume: \(describe(error))", context: context)
         }
         while !Task.isCancelled {
             do {
                 let report = try await wallet.receive()
+                guard !Task.isCancelled else { return }
                 for event in report.events {
                     Logger.debug("Paykit event \(eventName(event.data))", context: context)
                 }
-                try await acknowledgeHandled(wallet.unacknowledgedEvents(), wallet: wallet)
+                let pending = try await wallet.unacknowledgedEvents()
+                guard !Task.isCancelled else { return }
+                try await acknowledgeHandled(pending, wallet: wallet)
+                guard !Task.isCancelled else { return }
                 await PaykitWalletRequests.shared.afterReceive(wallet)
+                guard !Task.isCancelled else { return }
+                await PaykitPublicEndpoints.shared.afterReceive(wallet)
+                guard !Task.isCancelled else { return }
                 try await wallet.flush()
-                for notice in try await wallet.notices() {
+                guard !Task.isCancelled else { return }
+                let notices = try await wallet.notices()
+                guard !Task.isCancelled else { return }
+                for notice in notices {
                     Logger.info("Paykit notice \(noticeName(notice.kind)) subject=\(subjectName(notice.settlement))", context: context)
                 }
                 let step = feedStep(stopped: report.stopped, more: report.more)

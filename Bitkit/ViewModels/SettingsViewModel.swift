@@ -557,6 +557,8 @@ class SettingsViewModel: NSObject, ObservableObject {
                 }
                 Logger.info("Node already stopped monitoring \(addressType); keeping it out of the persisted list")
             }
+            // A public on-chain endpoint of this type would no longer be watched, so a new one is published.
+            Task.detached { await PaykitWalletService.shared.syncPublicEndpoints() }
 
             // The type is no longer monitored at this point, so a failed sync only delays balances.
             do {
@@ -671,6 +673,9 @@ class SettingsViewModel: NSObject, ObservableObject {
             } catch {
                 Logger.error("Failed to remove address type \(type) from monitor: \(error)")
             }
+        }
+        if !toRemove.isEmpty {
+            Task.detached { await PaykitWalletService.shared.syncPublicEndpoints() }
         }
         do {
             try await lightningService.sync()

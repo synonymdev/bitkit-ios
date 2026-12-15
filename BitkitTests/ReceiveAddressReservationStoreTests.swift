@@ -230,6 +230,137 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         XCTAssertGreaterThan(changes, changesBeforeClear, "Releasing reservations changes the wallet backup")
     }
 
+    func testThePublicAddressStaysUntilUsedAndNeverComesBackToReceive() async throws {
+        let defaults = try makeIsolatedDefaults()
+        let wallet = AddressWallet()
+        defaults.set(AddressWallet.address(0), forKey: "onchainAddress")
+        await wallet.reveal(0)
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: wallet.operations)
+
+        let first = try await store.publicAddress(for: bob, addressType: .nativeSegwit) { _ in true }
+        let again = try await store.publicAddress(for: bob, addressType: .nativeSegwit) { _ in true }
+        XCTAssertEqual(first, AddressWallet.address(1), "The cached Receive address is never published")
+        XCTAssertEqual(again, first)
+        let receive = try await store.nextNonReservedReceiveAddress(addressType: .nativeSegwit, derive: wallet.derive)
+        let unavailable = await store.isUnavailableForReusableReceive(address: first)
+        XCTAssertNotEqual(receive, first)
+        XCTAssertTrue(unavailable)
+
+        await wallet.use(first)
+        let rotated = try await store.publicAddress(for: bob, addressType: .nativeSegwit) { _ in true }
+        XCTAssertNotEqual(rotated, first)
+        let firstCounts = try await store.isPaykitAddress(first)
+        let rotatedCounts = try await store.isPaykitAddress(rotated)
+        XCTAssertTrue(firstCounts && rotatedCounts, "A payment to a published address counts, also after it rotated")
+        let kept = try await store.publicAddress(for: bob, addressType: .taproot) { _ in true }
+        XCTAssertEqual(kept, rotated, "A new Receive type leaves a monitored public address in place")
+        let switched = try await store.publicAddress(for: bob, addressType: .taproot) { $0 != .nativeSegwit }
+        XCTAssertEqual(switched, AddressWallet.address(4, addressType: .taproot))
+        let snapshot = await store.backupSnapshot()
+        XCTAssertEqual(snapshot?["nativeSegwit"], 3)
+    }
+
+    func testANewPublicAddressSkipsOneAlreadyUsed() async throws {
+        let wallet = AddressWallet()
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: wallet.operations)
+        // Restored history the wallet's sync has not reached yet.
+        await wallet.use(AddressWallet.address(0))
+
+        let published = try await store.publicAddress(for: bob, addressType: .nativeSegwit) { _ in true }
+
+        XCTAssertEqual(published, AddressWallet.address(1))
+    }
+
+    func testReceiveSkipsAnAddressAlreadyUsed() async throws {
+        let wallet = AddressWallet()
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: wallet.operations)
+        // Restored history the wallet's sync has not reached yet.
+        await wallet.use(AddressWallet.address(0))
+
+        let receive = try await store.nextNonReservedReceiveAddress(addressType: .nativeSegwit, derive: wallet.derive)
+
+        XCTAssertEqual(receive, AddressWallet.address(1))
+    }
+
+    func testRotatedPublicAddressesStayOutOfReceiveAfterABackupRestore() async throws {
+        let wallet = AddressWallet()
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: wallet.operations)
+        let first = try await store.publicAddress(for: bob, addressType: .nativeSegwit) { _ in true }
+        await wallet.use(first)
+        let second = try await store.publicAddress(for: bob, addressType: .nativeSegwit) { _ in true }
+        let snapshot = await store.backupSnapshot()
+
+        let restoredWallet = AddressWallet()
+        let restored = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: restoredWallet.operations)
+        await restored.restoreBackup(snapshot)
+        let receive = try await restored.nextNonReservedReceiveAddress(addressType: .nativeSegwit, derive: restoredWallet.derive)
+        XCTAssertFalse([first, second].contains(receive))
+    }
+
+    func testAPublicAddressForACallerNoLongerCurrentIsNeitherDerivedNorKept() async throws {
+        let wallet = AddressWallet()
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: wallet.operations)
+
+        do {
+            _ = try await store.publicAddress(for: bob, addressType: .nativeSegwit, isMonitored: { _ in true }, isCurrent: { false })
+            XCTFail("A caller no longer current gets no address")
+        } catch is CancellationError {}
+        let snapshot = await store.backupSnapshot()
+        XCTAssertNil(snapshot?["nativeSegwit"])
+        let derived = await wallet.derivedCount
+        XCTAssertEqual(derived, 0, "Nothing was derived for a caller no longer current")
+    }
+
+    func testAClearWhileThePublicAddressResolvesKeepsNothingOfIt() async throws {
+        let wallet = AddressWallet()
+        var operations = wallet.operations
+        let (entered, enteredContinuation) = AsyncStream<Void>.makeStream()
+        let (gate, gateContinuation) = AsyncStream<Void>.makeStream()
+        let derive = operations.derive
+        operations.derive = { addressType, isCurrent in
+            enteredContinuation.yield()
+            for await _ in gate {
+                break
+            }
+            return try await derive(addressType, isCurrent)
+        }
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: operations)
+        let resolving = Task { try await store.publicAddress(for: bob, addressType: .nativeSegwit) { _ in true } }
+        for await _ in entered {
+            break
+        }
+
+        await store.clear()
+        gateContinuation.yield()
+
+        do {
+            _ = try await resolving.value
+            XCTFail("An address resolved across a clear is not kept")
+        } catch is CancellationError {}
+        let snapshot = await store.backupSnapshot()
+        XCTAssertNil(snapshot?["nativeSegwit"])
+    }
+
+    func testAFailedUsageLookupNeitherRotatesNorReleasesThePublicAddress() async throws {
+        let defaults = try makeIsolatedDefaults()
+        let wallet = AddressWallet()
+        var operations = wallet.operations
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: operations)
+        let first = try await store.publicAddress(for: bob, addressType: .nativeSegwit) { _ in true }
+
+        operations.isUsed = { _ in throw URLError(.notConnectedToInternet) }
+        let failing = ReceiveAddressReservationStore(defaults: defaults, operations: operations)
+        do {
+            _ = try await failing.publicAddress(for: bob, addressType: .nativeSegwit) { _ in true }
+            XCTFail("A failed lookup throws")
+        } catch {}
+
+        let again = try await store.publicAddress(for: bob, addressType: .nativeSegwit) { _ in true }
+        let unavailable = await failing.isUnavailableForReusableReceive(address: first)
+        XCTAssertEqual(again, first)
+        XCTAssertTrue(unavailable)
+    }
+
     private func makeIsolatedDefaults() throws -> UserDefaults {
         try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
     }
@@ -293,12 +424,24 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
     /// Derives addresses the way LDK does: a reveal moves the next index past it.
     private actor AddressWallet {
         private var nextIndex: UInt32 = 0
+        private var used: Set<String> = []
+        private(set) var derivedCount = 0
 
         nonisolated var operations: ReceiveAddressReservationStore.AddressOperations {
             .init(
                 resolve: { addressType, index in Self.address(index, addressType: addressType) },
-                reveal: { _, index, _ in await self.reveal(index) }
+                reveal: { _, index, _ in await self.reveal(index) },
+                isUsed: { await self.isUsed($0) },
+                derive: { addressType, _ in await self.next(addressType: addressType) }
             )
+        }
+
+        func use(_ address: String) {
+            used.insert(address)
+        }
+
+        func isUsed(_ address: String) -> Bool {
+            used.contains(address)
         }
 
         nonisolated var derive: ReceiveAddressReservationStore.Derive {
@@ -317,6 +460,7 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         }
 
         func next(addressType: LDKNode.AddressType) -> Bitkit.LightningService.AddressDerivationInfo {
+            derivedCount += 1
             defer { nextIndex += 1 }
             return .init(address: Self.address(nextIndex, addressType: addressType), index: nextIndex)
         }

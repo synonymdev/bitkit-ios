@@ -71,7 +71,8 @@ final class AppReset: WipeStepExecutor {
 
     /// No Pubky session activates while `body` runs, and the hold ends before this returns, so a sign-in right after the
     /// wipe, or the next attempt's hold, never races it. As at a sign-out, the Paykit wallet stops first, so an open already
-    /// under way ends too; one that doesn't stop in time fails the attempt. Once it stopped, the Paykit v0.1 endpoints go
+    /// under way ends too; one that doesn't stop in time fails the attempt. The session goes only once the wallet stopped,
+    /// since stopping withdraws the public endpoints, which signs with it. Once it stopped, the Paykit v0.1 endpoints go
     /// under their own deadline, while the session that may delete them still exists; only the wipe passes that removal, so
     /// no test reaches a homeserver.
     static func withPubkySessionsHeld(
