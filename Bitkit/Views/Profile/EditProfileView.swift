@@ -265,6 +265,9 @@ struct EditProfileView: View {
                 await pubkyProfile.loadProfile()
                 avatarImage = nil
                 loadProfileData()
+            } else if case let PubkyAppProfileError.tagsNotSaved(revision) = error {
+                avatarImage = nil
+                baseRevision = revision
             }
         }
     }

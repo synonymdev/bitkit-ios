@@ -108,6 +108,23 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         XCTAssertNil(defaults.data(forKey: "privatePaykitAddressReservations"))
     }
 
+    func testReservationChangesMarkTheWalletBackup() async throws {
+        let defaults = try makeIsolatedDefaults()
+        let wallet = AddressWallet()
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: wallet.operations)
+        defaults.set([AddressWallet.address(0)], forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey)
+        var changes = 0
+        let observation = ReceiveAddressReservationStore.walletBackupDataChangedPublisher.sink { changes += 1 }
+        defer { observation.cancel() }
+
+        _ = try await store.nextNonReservedReceiveAddress(addressType: .nativeSegwit, derive: wallet.derive)
+        XCTAssertGreaterThanOrEqual(changes, 1, "Reserving a skipped legacy address changes the wallet backup")
+
+        let changesBeforeClear = changes
+        await store.clear()
+        XCTAssertGreaterThan(changes, changesBeforeClear, "Releasing reservations changes the wallet backup")
+    }
+
     private func makeIsolatedDefaults() throws -> UserDefaults {
         try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
     }

@@ -2,7 +2,8 @@
 import BitkitCore
 import XCTest
 
-/// A profile created before Bitkit wrote pubky.app lives only in Bitkit's own copy; loading it moves it to pubky.app.
+/// A profile created before Bitkit wrote pubky.app lives only in Bitkit's own copy; loading it moves it to pubky.app. The
+/// copy stays and keeps the tags, which pubky.app has no field for.
 final class PubkyBitkitProfileMigrationTests: XCTestCase {
     private let publicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
     private let copy = PubkyProfileData(
@@ -32,10 +33,109 @@ final class PubkyBitkitProfileMigrationTests: XCTestCase {
         XCTAssertEqual(migrated.links.map(\.url), ["https://example.com"])
         XCTAssertEqual(migrated.revision, "r1")
         XCTAssertEqual(reloaded.revision, "r1")
+        XCTAssertEqual(migrated.tags, ["friend"])
+        XCTAssertEqual(reloaded.tags, ["friend"], "The copy keeps the tags after the move")
         let published = await io.published
         XCTAssertEqual(published.count, 1, "A moved profile is read from pubky.app afterwards")
         XCTAssertNil(published.first?.revision, "The move creates the pubky.app profile")
         XCTAssertEqual(published.first?.update.name, "Alice")
+        let copyWrites = await io.copyWrites
+        XCTAssertTrue(copyWrites.isEmpty)
+        let storedCopy = try await io.currentCopy()
+        XCTAssertEqual(storedCopy, copy, "The move leaves Bitkit's copy in place")
+    }
+
+    func testPubkyAppProfileShowsTagsFromBitkitCopy() async throws {
+        let io = ProfileIOStub(copy: .success(copy), pubkyProfile: snapshot(revision: "r0"))
+        let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: nil))
+
+        let profile = try await store.load(publicKey: publicKey)
+
+        XCTAssertEqual(profile.name, "Alice")
+        XCTAssertEqual(profile.revision, "r0")
+        XCTAssertEqual(profile.tags, ["friend"])
+        XCTAssertFalse(profile.tagsUnread)
+    }
+
+    func testUnreadableCopyStillLoadsPubkyAppProfileWithTagsUnread() async throws {
+        let io = ProfileIOStub(copy: .failure(URLError(.notConnectedToInternet)), pubkyProfile: snapshot(revision: "r0"))
+        let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: publicKey))
+
+        let profile = try await store.load(publicKey: publicKey)
+
+        XCTAssertEqual(profile.revision, "r0")
+        XCTAssertEqual(profile.tags, [])
+        XCTAssertTrue(profile.tagsUnread)
+    }
+
+    func testTagChangeWritesOnlyBitkitCopy() async throws {
+        let io = ProfileIOStub(copy: .success(copy), pubkyProfile: snapshot(revision: "r0"))
+        let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: publicKey))
+        let loaded = try await store.load(publicKey: publicKey)
+
+        var form = PubkyProfileData.from(profile: loaded)
+        form.baseRevision = loaded.revision
+        form.tags.append("work")
+        let saveId = UUID()
+        form.saveId = saveId
+        try await store.save(form, expectedIdentity: publicKey)
+
+        let published = await io.published
+        XCTAssertTrue(published.isEmpty, "A tag change sends no pubky.app update")
+        let copyWrites = await io.copyWrites
+        XCTAssertEqual(copyWrites.map(\.tags), [["friend", "work"]])
+        XCTAssertEqual(copyWrites.first?.name, "Alice")
+        let saved = await store.savedProfile(saveId: saveId)
+        XCTAssertEqual(saved?.tags, ["friend", "work"])
+        XCTAssertEqual(saved?.revision, "r0")
+        let reloaded = try await store.load(publicKey: publicKey)
+        XCTAssertEqual(reloaded.tags, ["friend", "work"])
+    }
+
+    func testTagChangeTheCopyRefusesIsReportedAndKeepsStoredTags() async throws {
+        let io = ProfileIOStub(
+            copy: .success(copy),
+            pubkyProfile: snapshot(revision: "r0"),
+            copyWriteError: URLError(.notConnectedToInternet)
+        )
+        let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: publicKey))
+        let loaded = try await store.load(publicKey: publicKey)
+
+        var form = PubkyProfileData.from(profile: loaded)
+        form.baseRevision = loaded.revision
+        form.tags = []
+        let saveId = UUID()
+        form.saveId = saveId
+        do {
+            try await store.save(form, expectedIdentity: publicKey)
+            XCTFail("Expected tagsNotSaved")
+        } catch let PubkyAppProfileError.tagsNotSaved(revision) {
+            XCTAssertEqual(revision, "r0")
+        }
+
+        let saved = await store.savedProfile(saveId: saveId)
+        XCTAssertEqual(saved?.tags, ["friend"], "A tag change that was not stored is not shown as stored")
+    }
+
+    func testFieldChangeKeepsTagsInPubkyAppSaveAndCopy() async throws {
+        let io = ProfileIOStub(copy: .success(copy), pubkyProfile: snapshot(revision: "r0"))
+        let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: publicKey))
+        let loaded = try await store.load(publicKey: publicKey)
+
+        var form = PubkyProfileData.from(profile: loaded)
+        form.baseRevision = loaded.revision
+        form.name = "Alicia"
+        let saveId = UUID()
+        form.saveId = saveId
+        try await store.save(form, expectedIdentity: publicKey)
+
+        let published = await io.published
+        XCTAssertEqual(published.map(\.update.name), ["Alicia"])
+        let copyWrites = await io.copyWrites
+        XCTAssertEqual(copyWrites.map(\.name), ["Alicia"])
+        XCTAssertEqual(copyWrites.map(\.tags), [["friend"]])
+        let saved = await store.savedProfile(saveId: saveId)
+        XCTAssertEqual(saved?.tags, ["friend"])
     }
 
     func testSignedOutIdentityShowsBitkitProfileWithoutWriting() async throws {
@@ -105,15 +205,60 @@ final class PubkyBitkitProfileMigrationTests: XCTestCase {
         let otherKind = #"{"version":1,"kind":"other","display_name":"Alice"}"#
         XCTAssertThrowsError(try PubkyAppProfileStore.bitkitProfile(from: Data(otherKind.utf8)))
     }
+
+    func testBitkitProfileCopyIsWrittenAsItsPaykitDocument() throws {
+        var data = copy
+        data.baseRevision = "r0"
+        data.image = "pubky://key/pub/pubky.app/files/0000000000000"
+        let document = try PubkyAppProfileStore.bitkitProfileDocument(from: data)
+
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: document) as? [String: Any])
+        XCTAssertEqual(json["version"] as? Int, 1)
+        XCTAssertEqual(json["kind"] as? String, "paykit.profile")
+        XCTAssertEqual(json["display_name"] as? String, "Alice")
+        XCTAssertEqual(json["image_uri"] as? String, data.image)
+        let extra = try XCTUnwrap(json["extra"] as? [String: Any])
+        XCTAssertEqual(extra["tags"] as? [String], ["friend"])
+        XCTAssertNil(extra["baseRevision"], "Edit state is never published")
+        var expected = data
+        expected.baseRevision = nil
+        XCTAssertEqual(try PubkyAppProfileStore.bitkitProfile(from: document), expected)
+
+        // Paykit refuses a blank display name, so it is left out and the name stays in `extra`.
+        data.name = " "
+        let blankName = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: PubkyAppProfileStore.bitkitProfileDocument(from: data)) as? [String: Any]
+        )
+        XCTAssertNil(blankName["display_name"])
+    }
+
+    private func snapshot(revision: String) -> PubkyProfileSnapshot {
+        PubkyProfileSnapshot(
+            publicKey: publicKey,
+            profile: BitkitCore.PubkyProfile(
+                name: copy.name,
+                bio: copy.bio,
+                image: copy.image,
+                links: copy.links.map { BitkitCore.PubkyProfileLink(title: $0.label, url: $0.url) },
+                status: nil
+            ),
+            revision: revision,
+            fetchedAt: ""
+        )
+    }
 }
 
 private actor ProfileIOStub {
-    private let copy: Result<PubkyProfileData?, Error>
+    private var copy: Result<PubkyProfileData?, Error>
     private var pubkyProfile: PubkyProfileSnapshot?
+    private let copyWriteError: Error?
     private(set) var published: [(update: PubkyProfileUpdate, revision: String?)] = []
+    private(set) var copyWrites: [PubkyProfileData] = []
 
-    init(copy: Result<PubkyProfileData?, Error>) {
+    init(copy: Result<PubkyProfileData?, Error>, pubkyProfile: PubkyProfileSnapshot? = nil, copyWriteError: Error? = nil) {
         self.copy = copy
+        self.pubkyProfile = pubkyProfile
+        self.copyWriteError = copyWriteError
     }
 
     nonisolated func profileIO(signedIn: String?) -> PubkyAppProfileStore.ProfileIO {
@@ -121,19 +266,35 @@ private actor ProfileIOStub {
             currentPublicKey: { signedIn },
             fetchPubkyProfile: { _ in await self.pubkyProfile },
             publishPubkyProfile: { update, revision, identity in await self.publish(update, revision: revision, identity: identity) },
-            fetchBitkitProfile: { _ in try await self.readCopy() }
+            fetchBitkitProfile: { _ in try await self.currentCopy() },
+            publishBitkitProfile: { data, _ in try await self.writeCopy(data) }
         )
     }
 
-    private func readCopy() throws -> PubkyProfileData? {
+    func currentCopy() throws -> PubkyProfileData? {
         try copy.get()
+    }
+
+    private func writeCopy(_ data: PubkyProfileData) throws {
+        if let copyWriteError {
+            throw copyWriteError
+        }
+        copyWrites.append(data)
+        copy = .success(data)
     }
 
     private func publish(_ update: PubkyProfileUpdate, revision: String?, identity: String) -> PubkyProfileSnapshot {
         published.append((update, revision))
+        let current = pubkyProfile?.profile
         let snapshot = PubkyProfileSnapshot(
             publicKey: identity,
-            profile: BitkitCore.PubkyProfile(name: update.name ?? "", bio: update.bio, image: update.image, links: update.links, status: nil),
+            profile: BitkitCore.PubkyProfile(
+                name: update.name ?? current?.name ?? "",
+                bio: update.bio ?? current?.bio,
+                image: update.image ?? current?.image,
+                links: update.links ?? current?.links,
+                status: nil
+            ),
             revision: "r\(published.count)",
             fetchedAt: ""
         )

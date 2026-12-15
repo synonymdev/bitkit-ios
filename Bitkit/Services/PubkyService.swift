@@ -321,6 +321,12 @@ enum PubkyService {
         try await BitkitCore.pubkySessionDelete(sessionSecret: sessionSecret, path: bitkitProfileCopyPath)
     }
 
+    /// Writes the Bitkit profile copy, only while `expectedIdentity` is signed in.
+    static func publishBitkitProfileCopy(_ content: Data, expectedIdentity: String) async throws {
+        let sessionSecret = try await PubkySessionService.shared.requireSessionSecret(expectedIdentity: expectedIdentity)
+        try await BitkitCore.pubkySessionPut(sessionSecret: sessionSecret, path: bitkitProfileCopyPath, content: content)
+    }
+
     static func publishPubkyProfile(
         _ update: PubkyProfileUpdate,
         expectedRevision: String?,
@@ -381,9 +387,61 @@ actor PubkySessionService {
         }
     }
 
+    /// The bitkit-core calls the service makes, replaceable in tests.
+    struct Backend: Sendable {
+        var configureClient: @Sendable () async throws -> Void
+        var importSession: @Sendable (_ sessionSecret: String, _ secretKeyHex: String?) async throws -> PubkyGrantSession
+        var signIn: @Sendable (_ secretKeyHex: String) async throws -> PubkyGrantSession
+        var signUp: @Sendable (_ secretKeyHex: String, _ homeserverPublicKey: String, _ signupCode: String?) async throws -> PubkyGrantSession
+        var revoke: @Sendable (_ sessionSecret: String) async throws -> Void
+        var startRepublish: @Sendable (_ publicKey: String?) -> Void
+
+        static let live = Backend(
+            configureClient: {
+                var config = BitkitCore.defaultPubkyClientConfig()
+                config.localTestnetHost = Env.pubkyLocalTestnetHost
+                try await BitkitCore.pubkyConfigureClient(config: config)
+            },
+            importSession: { sessionSecret, secretKeyHex in
+                try await BitkitCore.pubkyImportGrantSession(
+                    sessionSecret: sessionSecret,
+                    clientId: PubkySessionService.clientID,
+                    capabilities: PubkySessionService.restoreCapabilities,
+                    secretKeyHex: secretKeyHex
+                )
+            },
+            signIn: { secretKeyHex in
+                try await BitkitCore.pubkyGrantSignIn(
+                    secretKeyHex: secretKeyHex,
+                    clientId: PubkySessionService.clientID,
+                    capabilities: PubkySessionService.sessionCapabilities
+                )
+            },
+            signUp: { secretKeyHex, homeserverPublicKey, signupCode in
+                try await BitkitCore.pubkyGrantSignUp(
+                    secretKeyHex: secretKeyHex,
+                    homeserverPublicKey: homeserverPublicKey,
+                    signupCode: signupCode,
+                    clientId: PubkySessionService.clientID,
+                    capabilities: PubkySessionService.sessionCapabilities
+                )
+            },
+            revoke: { try await BitkitCore.pubkyRevokeGrantSession(sessionSecret: $0, clientId: PubkySessionService.clientID) },
+            startRepublish: { PubkyIdentityRepublisher.shared.startRepublish(publicKey: $0) }
+        )
+    }
+
+    private let backend: Backend
     private(set) var session: PubkyGrantSession?
     private var isClientConfigured = false
+    /// Bumped by sign-out, forgetting the session and wallet wipes. Work that started under an older value never activates
+    /// or persists a session, so a call that resumes after any of them cannot bring the identity back.
     private var walletGeneration = 0
+    private var isWalletWipeRunning = false
+
+    init(backend: Backend = .live) {
+        self.backend = backend
+    }
 
     var publicKey: String? {
         session.flatMap { PubkyPublicKeyFormat.normalized($0.publicKey) }
@@ -391,9 +449,7 @@ actor PubkySessionService {
 
     func configureClient() async throws {
         guard !isClientConfigured else { return }
-        var config = BitkitCore.defaultPubkyClientConfig()
-        config.localTestnetHost = Env.pubkyLocalTestnetHost
-        try await BitkitCore.pubkyConfigureClient(config: config)
+        try await backend.configureClient()
         isClientConfigured = true
     }
 
@@ -411,102 +467,103 @@ actor PubkySessionService {
 
     /// Restores the stored session, or signs in again with the stored key. Called once per launch.
     func restorePersistedSession() async throws -> PubkyProfileManager.SessionInitializationResult {
+        let generation = walletGeneration
         try await configureClient()
-        PubkyIdentityRepublisher.shared.startRepublish()
+        backend.startRepublish(nil)
         let savedSessionSecret = try Keychain.loadString(key: .paykitSession)
         let storedSecretKeyHex = PubkyProfileManager.activeSecretKeyHex()
         return await PubkyProfileManager.resolveSessionInitialization(
             savedSessionSecret: savedSessionSecret,
             storedSecretKeyHex: storedSecretKeyHex,
-            importSession: { try await self.importSession(secret: $0, secretKeyHex: storedSecretKeyHex) },
-            signInWithSecretKey: { try await self.signIn(secretKeyHex: $0).sessionSecret }
+            importSession: { try await self.importSession(secret: $0, secretKeyHex: storedSecretKeyHex, generation: generation) },
+            signInWithSecretKey: { try await self.signIn(secretKeyHex: $0, generation: generation).sessionSecret }
         )
     }
 
-    private func importSession(secret: String, secretKeyHex: String?) async throws -> String {
+    /// Returns the `pubky`-prefixed public key of the imported session.
+    private func importSession(secret: String, secretKeyHex: String?, generation: Int) async throws -> String {
         if let session, session.sessionSecret == secret {
-            return session.publicKey
+            return try Self.normalizedPublicKey(session.publicKey)
         }
-        let restored = try await BitkitCore.pubkyImportGrantSession(
-            sessionSecret: secret,
-            clientId: Self.clientID,
-            capabilities: Self.restoreCapabilities,
-            secretKeyHex: secretKeyHex
-        )
-        try await activate(restored)
-        return restored.publicKey
+        let restored = try await backend.importSession(secret, secretKeyHex)
+        let publicKey = try Self.normalizedPublicKey(restored.publicKey)
+        try await activate(restored, generation: generation)
+        return publicKey
     }
 
     func signUp(secretKeyHex: String, homeserverPublicKey: String, signupCode: String?) async throws -> PubkyGrantSession {
-        let session = try await BitkitCore.pubkyGrantSignUp(
-            secretKeyHex: secretKeyHex,
-            homeserverPublicKey: homeserverPublicKey,
-            signupCode: signupCode,
-            clientId: Self.clientID,
-            capabilities: Self.sessionCapabilities
-        )
-        try await activate(session, secretKeyHex: secretKeyHex)
+        let generation = walletGeneration
+        try await configureClient()
+        let session = try await backend.signUp(secretKeyHex, homeserverPublicKey, signupCode)
+        try await activate(session, generation: generation, secretKeyHex: secretKeyHex)
         return session
     }
 
     func registerIdentity(secretKeyHex: String, homeserverPublicKey: String, signupCode: String?) async throws -> PubkyRegisteredIdentity {
         let generation = walletGeneration
-        let session = try await BitkitCore.pubkyGrantSignUp(
-            secretKeyHex: secretKeyHex,
-            homeserverPublicKey: homeserverPublicKey,
-            signupCode: signupCode,
-            clientId: Self.clientID,
-            capabilities: Self.sessionCapabilities
-        )
+        try await configureClient()
+        let session = try await backend.signUp(secretKeyHex, homeserverPublicKey, signupCode)
         return PubkyRegisteredIdentity(session: session, walletGeneration: generation)
     }
 
     func activateRegisteredIdentity(_ identity: PubkyRegisteredIdentity) async throws {
-        guard identity.walletGeneration == walletGeneration else { throw PubkyServiceError.identityChanged }
-        try await activate(identity.session, secretKeyHex: PubkyProfileManager.activeSecretKeyHex())
+        try await activate(identity.session, generation: identity.walletGeneration, secretKeyHex: PubkyProfileManager.activeSecretKeyHex())
     }
 
     func signIn(secretKeyHex: String) async throws -> PubkyGrantSession {
-        try await configureClient()
-        let session = try await BitkitCore.pubkyGrantSignIn(
-            secretKeyHex: secretKeyHex,
-            clientId: Self.clientID,
-            capabilities: Self.sessionCapabilities
-        )
-        try await activate(session, secretKeyHex: secretKeyHex)
-        return session
+        try await signIn(secretKeyHex: secretKeyHex, generation: walletGeneration)
     }
 
     func reauthenticate(
         expectedIdentity: String,
         secretKeyHex: () -> String? = { PubkyProfileManager.activeSecretKeyHex() }
     ) async throws -> PubkyGrantSession {
+        let generation = walletGeneration
         guard let session, PubkyPublicKeyFormat.matches(session.publicKey, expectedIdentity),
               let secretKeyHex = secretKeyHex(),
               PubkyPublicKeyFormat.matches(try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex), expectedIdentity)
         else { throw PubkyServiceError.identityChanged }
-        return try await signIn(secretKeyHex: secretKeyHex)
+        return try await signIn(secretKeyHex: secretKeyHex, generation: generation)
     }
 
     func signOut() async throws {
+        walletGeneration += 1
         if let session {
-            try await BitkitCore.pubkyRevokeGrantSession(sessionSecret: session.sessionSecret, clientId: Self.clientID)
+            try await backend.revoke(session.sessionSecret)
         }
         try forgetSessionAccess()
     }
 
     func forgetSessionAccess() throws {
+        walletGeneration += 1
         session = nil
         try PubkySessionAccessTeardown.clear { try Keychain.delete(key: $0) }
     }
 
-    /// Drops the session in memory and voids sign-ups that started before; called as a wallet wipe starts and ends.
-    func resetForWalletWipe() {
+    /// Drops the session in memory and voids session work that started before; while a wipe runs nothing is persisted.
+    func resetForWalletWipe(isWiping: Bool = false) {
         walletGeneration += 1
+        isWalletWipeRunning = isWiping
         session = nil
     }
 
-    private func activate(_ newSession: PubkyGrantSession, secretKeyHex: String? = nil) async throws {
+    private func signIn(secretKeyHex: String, generation: Int) async throws -> PubkyGrantSession {
+        try await configureClient()
+        let session = try await backend.signIn(secretKeyHex)
+        try await activate(session, generation: generation, secretKeyHex: secretKeyHex)
+        return session
+    }
+
+    private static func normalizedPublicKey(_ publicKey: String) throws -> String {
+        guard let normalized = PubkyPublicKeyFormat.normalized(publicKey) else {
+            throw PubkyServiceError.authFailed("Invalid Pubky public key")
+        }
+        return normalized
+    }
+
+    /// Throws `identityChanged` without persisting anything when a sign-out, forget or wipe ran since `generation`.
+    private func activate(_ newSession: PubkyGrantSession, generation: Int, secretKeyHex: String? = nil) async throws {
+        guard generation == walletGeneration, !isWalletWipeRunning else { throw PubkyServiceError.identityChanged }
         let previousPublicKey = publicKey
         try Keychain.upsert(key: .paykitSession, data: Data(newSession.sessionSecret.utf8))
         if AdoptedPubkyReference.current == nil, let secretKeyHex {
@@ -515,11 +572,13 @@ actor PubkySessionService {
         session = newSession
         if let publicKey {
             await PubkyProfileManager.activateCachedIdentity(publicKey: publicKey, previousPublicKey: previousPublicKey)
+            // The hop to the main actor lets a sign-out or wipe run; one that did owns the state from here.
+            guard generation == walletGeneration else { return }
         }
         if AdoptedPubkyReference.current != nil {
             SharedPubkyKeychain.removeAllOwn()
         }
-        PubkyIdentityRepublisher.shared.startRepublish(publicKey: newSession.publicKey)
+        backend.startRepublish(publicKey ?? newSession.publicKey)
     }
 }
 

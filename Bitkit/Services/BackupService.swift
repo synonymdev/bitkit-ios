@@ -1956,6 +1956,7 @@ final class WalletBackupChangeTracker {
     static var localChanges: AnyPublisher<Void, Never> {
         Publishers.MergeMany([
             TransferStorage.shared.transfersChangedPublisher.map { _ in () }.eraseToAnyPublisher(),
+            ReceiveAddressReservationStore.walletBackupDataChangedPublisher,
             OnchainSendAttemptStore.walletBackupDataChangedPublisher,
             UsdtWalletManager.walletBackupDataChangedPublisher,
             WatchOnlyAccountStore.walletBackupDataChangedPublisher,

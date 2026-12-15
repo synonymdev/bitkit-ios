@@ -54,7 +54,7 @@ final class AppReset: WipeStepExecutor {
             TrezorUiHandler.shared.allowPinRequests()
             TrezorTransport.shared.allowPairingCodeRequests()
         }
-        await PubkySessionService.shared.resetForWalletWipe()
+        await PubkySessionService.shared.resetForWalletWipe(isWiping: true)
         defer { Task { await PubkySessionService.shared.resetForWalletWipe() } }
         // A server switch restarts the node, so one under way finishes first, and no new one starts until the wipe ends.
         defer { SettingsViewModel.shared.endServerSettingsWipe() }

@@ -26,4 +26,55 @@ final class AppDataMigrationsTests: XCTestCase {
         AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: { deletions += 1 })
         XCTAssertEqual(deletions, 1, "The cleanup runs once")
     }
+
+    func testPublicSharingUpgradeRequiresNewConsentAndQuarantinesReceiveAddress() throws {
+        let publishingKey = AppDataMigrations.publicPaykitPublishingEnabledKey
+        let defaults = try makeIsolatedDefaults()
+        defaults.set(3, forKey: AppDataMigrations.versionKey)
+        defaults.set(true, forKey: publishingKey)
+        defaults.set(true, forKey: AppDataMigrations.publicPaykitConfirmedKey)
+        defaults.set("published-address", forKey: "onchainAddress")
+        defaults.set("public-invoice", forKey: "publicPaykitBolt11")
+
+        AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {})
+
+        XCTAssertFalse(defaults.bool(forKey: publishingKey))
+        XCTAssertTrue(defaults.bool(forKey: AppDataMigrations.publicPaykitCleanupPendingKey))
+        XCTAssertTrue(defaults.bool(forKey: AppDataMigrations.publicPaykitConfirmedKey))
+        XCTAssertNil(defaults.string(forKey: "onchainAddress"))
+        XCTAssertNil(defaults.string(forKey: "publicPaykitBolt11"))
+        XCTAssertEqual(defaults.stringArray(forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey), ["published-address"])
+        XCTAssertNotNil(defaults.data(forKey: "backupStatuses"), "The quarantined address must reach the wallet backup")
+
+        defaults.set(true, forKey: publishingKey)
+        defaults.set("ordinary-address", forKey: "onchainAddress")
+        AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {})
+        XCTAssertTrue(defaults.bool(forKey: publishingKey))
+        XCTAssertEqual(defaults.string(forKey: "onchainAddress"), "ordinary-address")
+    }
+
+    func testWalletWithoutPublicationKeepsItsReceiveAddressDuringUpgrade() throws {
+        let defaults = try makeIsolatedDefaults()
+        defaults.set("ordinary-address", forKey: "onchainAddress")
+        AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {})
+        XCTAssertFalse(defaults.bool(forKey: AppDataMigrations.publicPaykitPublishingEnabledKey))
+        XCTAssertFalse(defaults.bool(forKey: AppDataMigrations.publicPaykitCleanupPendingKey))
+        XCTAssertNil(defaults.stringArray(forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey))
+        XCTAssertEqual(defaults.string(forKey: "onchainAddress"), "ordinary-address")
+        XCTAssertNil(defaults.data(forKey: "backupStatuses"))
+    }
+
+    func testLegacyConsentOrPendingRemovalStillQueuesPublicCleanup() throws {
+        for evidenceKey in [AppDataMigrations.publicPaykitConfirmedKey, AppDataMigrations.publicPaykitCleanupPendingKey] {
+            let defaults = try makeIsolatedDefaults()
+            defaults.set(3, forKey: AppDataMigrations.versionKey)
+            defaults.set(true, forKey: evidenceKey)
+            defaults.set("legacy-public-address", forKey: "onchainAddress")
+            AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {})
+            XCTAssertFalse(defaults.bool(forKey: AppDataMigrations.publicPaykitPublishingEnabledKey))
+            XCTAssertTrue(defaults.bool(forKey: AppDataMigrations.publicPaykitCleanupPendingKey))
+            XCTAssertNil(defaults.string(forKey: "onchainAddress"))
+            XCTAssertEqual(defaults.stringArray(forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey), ["legacy-public-address"])
+        }
+    }
 }

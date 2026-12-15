@@ -17,8 +17,9 @@ enum AppDataMigrations {
             defaults.set(1, forKey: versionKey)
         }
 
-        // Migrations 2 to 4 moved Paykit v0.1 settings, which Paykit v0.2 does not read.
+        // Migrations 2 and 3 moved Paykit v0.1 settings, which Paykit v0.2 does not read.
         if current < 4 {
+            migration4(defaults: defaults)
             defaults.set(4, forKey: versionKey)
         }
 
@@ -41,5 +42,33 @@ enum AppDataMigrations {
         if let encoded = try? JSONEncoder().encode(list) {
             defaults.set(encoded, forKey: key)
         }
+    }
+
+    static let publicPaykitPublishingEnabledKey = "sharesPublicPaykitEndpoints"
+    static let publicPaykitConfirmedKey = "hasConfirmedPublicPaykitEndpoints"
+    static let publicPaykitCleanupPendingKey = "publicPaykitCleanupPending"
+
+    /// Migration 4: Paykit v0.1 public sharing may have published the cached receive address, so Receive must not offer it again.
+    private static func migration4(defaults: UserDefaults) {
+        let hasPublicPublishedState = defaults.bool(forKey: publicPaykitPublishingEnabledKey) ||
+            !(defaults.string(forKey: "publicPaykitBolt11") ?? "").isEmpty
+        if hasPublicPublishedState ||
+            defaults.bool(forKey: publicPaykitConfirmedKey) ||
+            defaults.bool(forKey: publicPaykitCleanupPendingKey)
+        {
+            defaults.set(true, forKey: publicPaykitCleanupPendingKey)
+            if let address = defaults.string(forKey: "onchainAddress"), !address.isEmpty {
+                var addresses = Set(defaults.stringArray(forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey) ?? [])
+                addresses.insert(address)
+                defaults.set(addresses.sorted(), forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey)
+                BackupService.markWalletBackupRequiredBeforeObservation(defaults: defaults)
+                defaults.removeObject(forKey: "onchainAddress")
+            }
+        }
+        // The combined contact setting did not express consent to public publication.
+        defaults.set(false, forKey: publicPaykitPublishingEnabledKey)
+        defaults.removeObject(forKey: "publicPaykitBolt11")
+        defaults.removeObject(forKey: "publicPaykitBolt11PaymentHash")
+        defaults.removeObject(forKey: "publicPaykitBolt11ExpiresAt")
     }
 }

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import LDKNode
 
@@ -5,6 +6,12 @@ import LDKNode
 /// homeservers, so ordinary Receive must never offer them. Reads the ledger and legacy list Paykit v0.1 wrote.
 actor ReceiveAddressReservationStore {
     static let shared = ReceiveAddressReservationStore()
+
+    private static let walletBackupDataChangedSubject = PassthroughSubject<Void, Never>()
+
+    nonisolated static var walletBackupDataChangedPublisher: AnyPublisher<Void, Never> {
+        walletBackupDataChangedSubject.eraseToAnyPublisher()
+    }
 
     private static let defaultsKey = "privatePaykitAddressReservations"
     private static let schemaVersion = 1
@@ -75,6 +82,7 @@ actor ReceiveAddressReservationStore {
         defaults.removeObject(forKey: Self.legacyPublicAddressesKey)
         ledger = .empty
         defaults.removeObject(forKey: Self.defaultsKey)
+        Self.walletBackupDataChangedSubject.send()
     }
 
     // MARK: - Reusable Receive
@@ -95,6 +103,7 @@ actor ReceiveAddressReservationStore {
         while legacyPublicAddressesSnapshot()?.contains(info.address) == true {
             reserve(info.index, addressType: addressType)
             persist()
+            Self.walletBackupDataChangedSubject.send()
             try await operations.reveal(addressType, info.index, isCurrent)
             let previousIndex = info.index
             try checkAddressAllocation(isCurrent: isCurrent)

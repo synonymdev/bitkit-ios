@@ -30,11 +30,16 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
         guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK else {
             throw StorageError.Unavailable
         }
+        // Every namespace and process shares this file, so a writer waits for another's commit or checkpoint
+        // instead of failing at once with SQLITE_BUSY.
+        sqlite3_busy_timeout(db, Self.busyTimeoutMs)
         try fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: path)
         try exec("PRAGMA journal_mode=WAL")
         try exec("PRAGMA synchronous=FULL")
         try exec("CREATE TABLE IF NOT EXISTS entries (ns TEXT NOT NULL, k BLOB NOT NULL, v BLOB NOT NULL, PRIMARY KEY (ns, k)) WITHOUT ROWID")
     }
+
+    private static let busyTimeoutMs: Int32 = 5000
 
     static func databaseUrl(in directory: URL) -> URL {
         directory.appendingPathComponent("paykit.sqlite")

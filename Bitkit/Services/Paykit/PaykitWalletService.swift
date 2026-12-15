@@ -4,71 +4,107 @@ import Paykit
 
 /// Paykit v0.2's wallet on this device: it enrolls the user's own identity (or reopens the installed app), resumes the
 /// payments a restart cut short and reads the feed. Off while `PaykitFeatureFlags` is off.
-actor PaykitWalletService {
+final class PaykitWalletService: Sendable {
     static let shared = PaykitWalletService()
 
     private static let context = "PaykitWalletService"
     private static let feedWaitSeconds: UInt32 = 60
     private static let retryDelay: Duration = .seconds(30)
 
+    private let lifecycle = PaykitWalletLifecycle(operations: PaykitWalletService.operations)
+
+    private init() {}
+
     /// The open wallet, for hosts that call it directly (paykit-wake).
-    private(set) var nativeWallet: NativeWallet?
-    private var feedTask: Task<Void, Never>?
-    private var isOpening = false
+    var nativeWallet: NativeWallet? {
+        get async { await lifecycle.wallet }
+    }
 
     func start() async {
-        guard PaykitFeatureFlags.isUIEnabled, nativeWallet == nil, !isOpening,
-              let dispatchOrigin = Env.paykitDispatchOrigin,
-              let secretKeyHex = PubkyProfileManager.activeSecretKeyHex()
-        else { return }
-        isOpening = true
-        defer { isOpening = false }
-        do {
-            let wallet = try await open(secretKeyHex: secretKeyHex, dispatchOrigin: dispatchOrigin)
-            nativeWallet = wallet
-            feedTask = Task.detached { await Self.runFeed(wallet) }
-        } catch {
-            Logger.error("Paykit wallet did not open: \(Self.describe(error))", context: Self.context)
-        }
+        await lifecycle.start()
     }
 
     /// Ends the feed and releases the store's writer, so another handle can open it.
     func shutdown() async {
-        feedTask?.cancel()
-        feedTask = nil
-        guard let wallet = nativeWallet else { return }
-        nativeWallet = nil
-        do {
-            try await wallet.shutdown()
-        } catch {
-            Logger.warn("Paykit wallet shutdown failed: \(Self.describe(error))", context: Self.context)
-        }
+        await lifecycle.shutdown()
     }
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.
     func wipe() async {
-        await shutdown()
-        do {
-            if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
-                try FileManager.default.removeItem(at: Env.paykitStorage)
-            }
-        } catch {
-            Logger.error("Failed to delete the Paykit store: \(error)", context: Self.context)
-        }
+        await lifecycle.wipe()
     }
 
-    private func open(secretKeyHex: String, dispatchOrigin: String) async throws -> NativeWallet {
-        let stateStore = KeychainPaykitEnrollmentStateStore()
+    private static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
+        open: { try await PaykitWalletService.openWallet($0) },
+        close: { wallet in
+            do {
+                try await wallet.shutdown()
+            } catch {
+                Logger.warn("Paykit wallet shutdown failed: \(PaykitWalletService.describe(error))", context: PaykitWalletService.context)
+            }
+        },
+        feed: { await PaykitWalletService.runFeed($0) },
+        removeStore: {
+            do {
+                if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
+                    try FileManager.default.removeItem(at: Env.paykitStorage)
+                }
+            } catch {
+                Logger.error("Failed to delete the Paykit store: \(error)", context: PaykitWalletService.context)
+            }
+        }
+    )
+
+    /// What opening must clear before it enrolls anew.
+    struct StoreReset: Equatable {
+        var removeStore = false
+        var dropMarker = false
+    }
+
+    static func storeReset(state: PaykitEnrollmentState?, identity: String, storeExists: Bool, databaseExists: Bool) -> StoreReset {
+        guard let state else {
+            // No marker on this device: the store was copied or restored, so it never goes live.
+            return StoreReset(removeStore: storeExists)
+        }
+        if state.identity != identity {
+            // Another identity's wallet, or a marker saved before identities were recorded.
+            return StoreReset(removeStore: storeExists, dropMarker: true)
+        }
+        if state.appId != nil, !databaseExists {
+            // The marker came back without its store (a device backup restored here, or a reinstall).
+            return StoreReset(dropMarker: true)
+        }
+        return StoreReset()
+    }
+
+    private static func openWallet(_ attempt: PaykitOpenAttempt) async throws -> NativeWallet? {
+        guard PaykitFeatureFlags.isUIEnabled,
+              let dispatchOrigin = Env.paykitDispatchOrigin,
+              let secretKeyHex = PubkyProfileManager.activeSecretKeyHex()
+        else { return nil }
+        let identity = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+        let stateStore = PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt)
         var state = try stateStore.load()
-        if state == nil, FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
-            // No marker on this device: the store was copied or restored, so it never goes live; enroll anew.
-            try FileManager.default.removeItem(at: Env.paykitStorage)
-        } else if state?.appId != nil, !FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path) {
-            // The marker came back without its store (a device backup restored here, or a reinstall): enroll anew.
-            try Keychain.delete(key: .paykitEnrollment)
+        let fileManager = FileManager.default
+        let reset = storeReset(
+            state: state,
+            identity: identity,
+            storeExists: fileManager.fileExists(atPath: Env.paykitStorage.path),
+            databaseExists: fileManager.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path)
+        )
+        if reset != StoreReset() {
+            try attempt.write {
+                if reset.removeStore {
+                    try fileManager.removeItem(at: Env.paykitStorage)
+                }
+                if reset.dropMarker {
+                    try Keychain.delete(key: .paykitEnrollment)
+                }
+            }
             state = nil
         }
         try await PubkySessionService.shared.ensureDispatchSession(secretKeyHex: secretKeyHex)
+        try attempt.check()
 
         let store = try PaykitWalletStore(directory: Env.paykitStorage)
         let host = try WalletHost(
@@ -87,7 +123,8 @@ actor PaykitWalletService {
         let flow = PaykitEnrollmentFlow(
             steps: PaykitSdkEnrollmentSteps(enrollment: WalletEnrollment(store: store), host: host),
             stateStore: stateStore,
-            clientId: PubkySessionService.clientID
+            clientId: PubkySessionService.clientID,
+            identity: identity
         )
         // `restoreOwnSigner` needs the user's confirmation (Paykit FFI README); the contacts flow asks for it.
         return try await flow.enroll(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, confirmSignerTakeover: { false })

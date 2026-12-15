@@ -38,7 +38,7 @@ struct UsdtReceiveView: View {
     }
 
     private var receiveUri: String {
-        guard let atomic = try? PaykitAmount(asset: .usdt, value: amount).atomic else { return usdt.receiveUri }
+        guard let atomic = UsdtReceiveAmountView.atomicAmount(amount) else { return usdt.receiveUri }
         return usdt.receiveUri + "&uint256=\(atomic)"
     }
 

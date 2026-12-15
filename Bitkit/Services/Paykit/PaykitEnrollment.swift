@@ -5,14 +5,17 @@ import Security
 /// What self-enrollment keeps across a kill: the reference and the three auth values every retry must repeat, and, once
 /// installed, the App ID. It lives in the keychain as this-device-only, so it is the marker naming this installation's
 /// App ID: a store copied to another device, or restored from a backup, finds no marker there and enrolls anew.
+/// `identity` names the Pubky public key it enrolled; a marker for another identity, or one saved before identities were
+/// recorded, starts a fresh enrollment.
 struct PaykitEnrollmentState: Codable, Equatable {
     var reference: Data
     var clientKey: Data
     var authSecret: Data
     var appId: Data?
+    var identity: String?
 
-    static func fresh(random: (Int) throws -> Data = PaykitEnrollmentState.secureRandom) throws -> Self {
-        try Self(reference: random(16), clientKey: random(32), authSecret: random(32), appId: nil)
+    static func fresh(identity: String, random: (Int) throws -> Data = PaykitEnrollmentState.secureRandom) throws -> Self {
+        try Self(reference: random(16), clientKey: random(32), authSecret: random(32), appId: nil, identity: identity)
     }
 
     static func secureRandom(_ count: Int) throws -> Data {
@@ -110,6 +113,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     let steps: Steps
     let stateStore: PaykitEnrollmentStateStore
     let clientId: String
+    let identity: String
     var random: (Int) throws -> Data = PaykitEnrollmentState.secureRandom
 
     /// `confirmSignerTakeover` asks the user whether this device takes over signing from the identity's other signer;
@@ -119,7 +123,8 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         dispatchOrigin: String,
         confirmSignerTakeover: () async -> Bool
     ) async throws -> Steps.Wallet {
-        var state = try stateStore.load() ?? PaykitEnrollmentState.fresh(random: random)
+        let saved = try stateStore.load().flatMap { $0.identity == identity ? $0 : nil }
+        var state = try saved ?? PaykitEnrollmentState.fresh(identity: identity, random: random)
         try stateStore.save(state)
 
         let info = try await steps.begin(reference: state.reference)

@@ -4,6 +4,19 @@ import Paykit
 import XCTest
 
 final class PaykitWalletStoreTests: XCTestCase {
+    private final class Failures: @unchecked Sendable {
+        private let lock = NSLock()
+        private var failures: [String] = []
+
+        var all: [String] {
+            lock.withLock { failures }
+        }
+
+        func add(_ failure: String) {
+            lock.withLock { failures.append(failure) }
+        }
+    }
+
     private var directory: URL!
 
     override func setUpWithError() throws {
@@ -77,6 +90,34 @@ final class PaykitWalletStoreTests: XCTestCase {
         let reopened = try PaykitWalletStore(directory: directory)
         XCTAssertEqual(try reopened.get(namespace: "ns", key: Data([1])), Data())
         XCTAssertTrue(try reopened.acquire(namespace: "ns", owner: Data([2])))
+    }
+
+    func testTwoHandlesCommitToTheirOwnNamespacesConcurrently() throws {
+        let stores = try [PaykitWalletStore(directory: directory), PaykitWalletStore(directory: directory)]
+        XCTAssertTrue(try stores[0].acquire(namespace: "a", owner: Data([1])))
+        XCTAssertTrue(try stores[1].acquire(namespace: "b", owner: Data([2])))
+        let namespaces = ["a", "b"]
+        let owners = [Data([1]), Data([2])]
+        let failures = Failures()
+
+        DispatchQueue.concurrentPerform(iterations: 200) { index in
+            let handle = index % 2
+            let key = Data([UInt8(index / 2)])
+            do {
+                let committed = try stores[handle].commitIf(
+                    namespace: namespaces[handle], owner: owners[handle], writes: [.put(key: key, value: key)]
+                )
+                if !committed {
+                    failures.add("refused \(index)")
+                }
+            } catch {
+                failures.add("\(index): \(error)")
+            }
+        }
+
+        XCTAssertEqual(failures.all, [])
+        XCTAssertEqual(try stores[0].scan(namespace: "a", prefix: Data(), after: nil, limit: 200).count, 100)
+        XCTAssertEqual(try stores[1].scan(namespace: "b", prefix: Data(), after: nil, limit: 200).count, 100)
     }
 
     func testTheStoreIsExcludedFromBackup() throws {
@@ -187,9 +228,9 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         }
     }
 
-    private func flow(_ steps: FakeSteps, _ stateStore: MemoryStateStore) -> PaykitEnrollmentFlow<FakeSteps> {
+    private func flow(_ steps: FakeSteps, _ stateStore: MemoryStateStore, identity: String = "pubkyA") -> PaykitEnrollmentFlow<FakeSteps> {
         var counter: UInt8 = 0
-        return PaykitEnrollmentFlow(steps: steps, stateStore: stateStore, clientId: "bitkit.to", random: { count in
+        return PaykitEnrollmentFlow(steps: steps, stateStore: stateStore, clientId: "bitkit.to", identity: identity, random: { count in
             counter += 1
             return Data(repeating: counter, count: count)
         })
@@ -245,7 +286,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
 
         stateStore.state = nil
         var counter: UInt8 = 100
-        let fresh = PaykitEnrollmentFlow(steps: steps, stateStore: stateStore, clientId: "bitkit.to", random: { count in
+        let fresh = PaykitEnrollmentFlow(steps: steps, stateStore: stateStore, clientId: "bitkit.to", identity: "pubkyA", random: { count in
             counter += 1
             return Data(repeating: counter, count: count)
         })
@@ -253,6 +294,157 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
 
         XCTAssertNotEqual(stateStore.state?.reference, firstReference)
         XCTAssertEqual(steps.references.count, 2)
+    }
+
+    func testAMarkerForAnotherIdentityStartsAFreshEnrollmentForTheActiveOne() async throws {
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        _ = try await enroll(flow(steps, stateStore, identity: "pubkyA"))
+        let firstReference = try XCTUnwrap(stateStore.state?.reference)
+        stateStore.state?.appId = nil
+
+        var counter: UInt8 = 100
+        let other = PaykitEnrollmentFlow(steps: steps, stateStore: stateStore, clientId: "bitkit.to", identity: "pubkyB", random: { count in
+            counter += 1
+            return Data(repeating: counter, count: count)
+        })
+        _ = try await enroll(other)
+
+        XCTAssertNotEqual(stateStore.state?.reference, firstReference)
+        XCTAssertEqual(stateStore.state?.identity, "pubkyB")
+        XCTAssertEqual(steps.references.count, 2)
+    }
+
+    func testAMarkerSavedWithoutAnIdentityStillDecodesAndEnrollsAfresh() async throws {
+        let legacy = Data(#"{"reference":"AQ==","clientKey":"Ag==","authSecret":"Aw=="}"#.utf8)
+        let decoded = try JSONDecoder().decode(PaykitEnrollmentState.self, from: legacy)
+        XCTAssertNil(decoded.identity)
+        XCTAssertEqual(decoded.reference, Data([1]))
+
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        stateStore.state = decoded
+        _ = try await enroll(flow(steps, stateStore))
+
+        XCTAssertNotEqual(stateStore.state?.reference, decoded.reference)
+        XCTAssertEqual(stateStore.state?.identity, "pubkyA")
+    }
+}
+
+final class PaykitWalletLifecycleTests: XCTestCase {
+    private final class Recorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _events: [String] = []
+        private var _attempt: PaykitOpenAttempt?
+        private var _released = false
+        private var _opened = 0
+
+        var events: [String] {
+            lock.withLock { _events }
+        }
+
+        var attempt: PaykitOpenAttempt? {
+            lock.withLock { _attempt }
+        }
+
+        var released: Bool {
+            lock.withLock { _released }
+        }
+
+        func record(_ event: String) {
+            lock.withLock { _events.append(event) }
+        }
+
+        func opening(_ attempt: PaykitOpenAttempt) -> String {
+            lock.withLock {
+                _attempt = attempt
+                _opened += 1
+                return "wallet\(_opened)"
+            }
+        }
+
+        func release() {
+            lock.withLock { _released = true }
+        }
+    }
+
+    private func makeLifecycle(_ recorder: Recorder, holdOpen: Bool = false) -> PaykitWalletLifecycle<String> {
+        PaykitWalletLifecycle(operations: .init(
+            open: { attempt in
+                let name = recorder.opening(attempt)
+                while holdOpen, !recorder.released {
+                    try await Task.sleep(nanoseconds: 1_000_000)
+                }
+                if (try? attempt.write { recorder.record("marker \(name)") }) == nil {
+                    recorder.record("marker refused")
+                }
+                return name
+            },
+            close: { recorder.record("close \($0)") },
+            feed: { wallet in
+                recorder.record("feed \(wallet)")
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000)
+                }
+                recorder.record("feed ended \(wallet)")
+            },
+            removeStore: { recorder.record("remove store") }
+        ))
+    }
+
+    private func waitUntil(_ condition: () async -> Bool) async {
+        for _ in 0 ..< 2000 {
+            if await condition() {
+                return
+            }
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+    }
+
+    func testAWipeDuringOpenShutsDownWhatTheStartOpenedAndWritesNothing() async {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder, holdOpen: true)
+        let start = Task { await lifecycle.start() }
+        await waitUntil { recorder.attempt != nil }
+
+        let wipe = Task { await lifecycle.wipe() }
+        await waitUntil { recorder.attempt?.isCurrent == false }
+        recorder.release()
+        await start.value
+        await wipe.value
+
+        XCTAssertEqual(recorder.events, ["marker refused", "close wallet1", "remove store"])
+        let wallet = await lifecycle.wallet
+        XCTAssertNil(wallet)
+    }
+
+    func testWipeRemovesTheStoreOnlyAfterTheFeedEnded() async {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+        await lifecycle.start()
+        await waitUntil { recorder.events.contains("feed wallet1") }
+
+        await lifecycle.wipe()
+
+        // The feed may end before or after the wallet's close returns, but always before the store goes.
+        XCTAssertEqual(recorder.events.last, "remove store")
+        XCTAssertEqual(Set(recorder.events.dropLast()), ["marker wallet1", "feed wallet1", "close wallet1", "feed ended wallet1"])
+    }
+
+    func testAStartAfterShutdownOpensAgainAndAStartWhileOpenDoesNothing() async {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+        await lifecycle.start()
+        await lifecycle.start()
+        await lifecycle.shutdown()
+        await lifecycle.start()
+
+        let wallet = await lifecycle.wallet
+        XCTAssertEqual(wallet, "wallet2")
+        XCTAssertEqual(recorder.events.filter { $0.hasPrefix("marker") || $0.hasPrefix("close") }, [
+            "marker wallet1", "close wallet1", "marker wallet2",
+        ])
+        await lifecycle.shutdown()
     }
 }
 
@@ -265,6 +457,25 @@ final class PaykitWalletServiceTests: XCTestCase {
 
         XCTAssertEqual(PaykitWalletService.lastHandledId([handled, alsoHandled, unhandled, later]), Data([2]))
         XCTAssertNil(PaykitWalletService.lastHandledId([unhandled, handled]))
+    }
+
+    func testOpeningClearsAStoreThatIsNotThisIdentitysLiveWallet() {
+        let marker = PaykitEnrollmentState(
+            reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: "pubkyA"
+        )
+        typealias Reset = PaykitWalletService.StoreReset
+        func reset(_ state: PaykitEnrollmentState?, _ identity: String = "pubkyA", store: Bool = true, database: Bool = true) -> Reset {
+            PaykitWalletService.storeReset(state: state, identity: identity, storeExists: store, databaseExists: database)
+        }
+
+        XCTAssertEqual(reset(marker), Reset())
+        XCTAssertEqual(reset(nil), Reset(removeStore: true))
+        XCTAssertEqual(reset(nil, store: false, database: false), Reset())
+        XCTAssertEqual(reset(marker, "pubkyB"), Reset(removeStore: true, dropMarker: true))
+        var legacy = marker
+        legacy.identity = nil
+        XCTAssertEqual(reset(legacy), Reset(removeStore: true, dropMarker: true))
+        XCTAssertEqual(reset(marker, database: false), Reset(dropMarker: true))
     }
 
     func testHomeserverWritesThatMayHaveAppliedAreTimeouts() {

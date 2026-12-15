@@ -4,10 +4,13 @@ import Foundation
 enum PubkyAppProfileError: LocalizedError {
     /// The pubky.app profile changed since Bitkit loaded it, so the save was not applied.
     case changedElsewhere
+    /// The other fields were saved at `revision`, but the tag change was not.
+    case tagsNotSaved(revision: String)
 
     var errorDescription: String? {
         switch self {
         case .changedElsewhere: t("profile__edit_changed_error")
+        case .tagsNotSaved: t("profile__edit_tags_error")
         }
     }
 }
@@ -67,7 +70,8 @@ struct ProfileWriteGate {
 
 /// The identity's own pubky.app profile, which Bitkit reads and edits directly. A save writes only the fields that differ
 /// from the loaded profile, at the revision it was loaded at, so an edit made in pubky.app is never overwritten. A profile
-/// held only in Bitkit's own copy, from before Bitkit wrote pubky.app, is moved there.
+/// held only in Bitkit's own copy, from before Bitkit wrote pubky.app, is moved there. Profile tags have no pubky.app
+/// field: they live in Bitkit's copy, which each save rewrites.
 actor PubkyAppProfileStore {
     static let shared = PubkyAppProfileStore()
 
@@ -76,6 +80,7 @@ actor PubkyAppProfileStore {
         let fetchPubkyProfile: @Sendable (String) async throws -> PubkyProfileSnapshot?
         let publishPubkyProfile: @Sendable (PubkyProfileUpdate, String?, String) async throws -> PubkyProfileSnapshot
         let fetchBitkitProfile: @Sendable (String) async throws -> PubkyProfileData?
+        let publishBitkitProfile: @Sendable (PubkyProfileData, String) async throws -> Void
 
         static let live = Self(
             currentPublicKey: { await PubkyService.currentPublicKey() },
@@ -85,6 +90,12 @@ actor PubkyAppProfileStore {
             },
             fetchBitkitProfile: { publicKey in
                 try await PubkyService.fetchBitkitProfileCopy(publicKey: publicKey).map(PubkyAppProfileStore.bitkitProfile(from:))
+            },
+            publishBitkitProfile: { data, identity in
+                try await PubkyService.publishBitkitProfileCopy(
+                    PubkyAppProfileStore.bitkitProfileDocument(from: data),
+                    expectedIdentity: identity
+                )
             }
         )
     }
@@ -124,24 +135,48 @@ actor PubkyAppProfileStore {
     private var profilesByRevision: [String: [String: PubkyProfile]] = [:]
     private var revisionOrder: [String: [String]] = [:]
     private var savedProfiles: [UUID: PubkyProfile] = [:]
+    /// The avatar still to move to pubky.app, as the last load read it from Bitkit's copy, which a save keeps there.
+    private var pendingAvatarUris: [String: String] = [:]
+    /// Identities whose copy the last load could not read, so their tags shown are not the stored ones.
+    private var tagsUnavailable: Set<String> = []
+    /// Moved on each time a load records whether it read the copy, so a save clears `tagsUnavailable` only if no load
+    /// set it since the save began.
+    private var tagsReadEpochs: [String: Int] = [:]
     private var writeGate = ProfileWriteGate()
     private static let rememberedRevisions = 8
 
-    /// Loads the profile. An identity that is signed in and has only Bitkit's copy moves it to pubky.app first; until that
-    /// move happens (signed out, or it cannot finish) the copy is shown and the next save creates the pubky.app profile.
+    /// Loads the profile, with its tags from Bitkit's copy. An identity that is signed in and has only Bitkit's copy moves
+    /// it to pubky.app first; until that move happens (signed out, or it cannot finish) the copy is shown and the next
+    /// save creates the pubky.app profile. The copy stays, as it holds the tags.
     func load(publicKey: String) async throws -> PubkyProfile {
         let key = Self.normalized(publicKey)
         let generation = writeGate.generation(key)
+        let copy: PubkyProfileData?
+        var copyReadError: Error?
+        do {
+            copy = try await profileIO.fetchBitkitProfile(key)
+            tagsUnavailable.remove(key)
+        } catch {
+            Logger.warn("Failed to read Bitkit profile copy: \(error)", context: "PubkyAppProfileStore")
+            copy = nil
+            copyReadError = error
+            tagsUnavailable.insert(key)
+        }
+        tagsReadEpochs[key, default: 0] += 1
         let snapshot: PubkyProfileSnapshot
         if let current = try await profileIO.fetchPubkyProfile(key) {
             Self.pubkyAppProfileOwners.insert(key)
-            if Self.pubkyAppAvatarPending.contains(key), await isSignedIn(key) {
-                snapshot = await movePendingAvatar(onto: current, publicKey: key, generation: generation) ?? current
+            if Self.pubkyAppAvatarPending.contains(key), copyReadError == nil, await isSignedIn(key) {
+                snapshot = await movePendingAvatar(copy?.image, onto: current, publicKey: key, generation: generation) ?? current
             } else {
                 snapshot = current
             }
         } else {
-            guard !Self.pubkyAppProfileOwners.contains(key), let copy = try await profileIO.fetchBitkitProfile(key) else {
+            // Once a pubky.app profile was seen, one missing there was deleted there, so it is not moved back.
+            guard !Self.pubkyAppProfileOwners.contains(key), let copy else {
+                if let copyReadError {
+                    throw copyReadError
+                }
                 throw PubkyServiceError.profileNotFound
             }
             guard await isSignedIn(key), let migrated = await migrate(copy, publicKey: key, generation: generation) else {
@@ -150,7 +185,11 @@ actor PubkyAppProfileStore {
             Self.pubkyAppProfileOwners.insert(key)
             snapshot = migrated
         }
-        let profile = Self.profile(publicKey: key, snapshot: snapshot)
+        if copyReadError == nil {
+            pendingAvatarUris[key] = Self.pubkyAppAvatarPending.contains(key) ? copy?.image : nil
+        }
+        var profile = Self.profile(publicKey: key, snapshot: snapshot).withTags(copy?.tags ?? [])
+        profile.tagsUnread = copyReadError != nil
         remember(profile, for: key)
         return profile
     }
@@ -163,6 +202,9 @@ actor PubkyAppProfileStore {
         let data = Self.normalized(data)
         let key = try await identity(expectedIdentity)
         let generation = writeGate.generation(key)
+        // Unread when the edit began or now: either way the form's tags are not the stored ones.
+        let copyUnread = data.baseTagsUnread || tagsUnavailable.contains(key)
+        let readEpoch = tagsReadEpochs[key, default: 0]
         var base: PubkyProfile?
         if let baseRevision = data.baseRevision {
             guard let known = profilesByRevision[key]?[baseRevision] else {
@@ -180,33 +222,87 @@ actor PubkyAppProfileStore {
         if let image = update.image, Self.isBitkitStorage(image) {
             update.image = nil
         }
-        let snapshot: PubkyProfileSnapshot
-        do {
-            snapshot = try await admitted(key, generation: generation) {
-                try await withPubkyAppScope(key) {
-                    try await profileIO.publishPubkyProfile(update, data.baseRevision, key)
+        let published: PubkyProfile
+        let revision: String
+        if let base, let baseRevision = data.baseRevision, Self.isEmpty(update) {
+            // Nothing pubky.app holds changed, as for a tag change, so only Bitkit's copy is written.
+            published = base
+            revision = baseRevision
+        } else {
+            let snapshot: PubkyProfileSnapshot
+            do {
+                snapshot = try await admitted(key, generation: generation) {
+                    try await withPubkyAppScope(key) {
+                        try await profileIO.publishPubkyProfile(update, data.baseRevision, key)
+                    }
                 }
+            } catch PubkyError.ConcurrentUpdate {
+                _ = try? await load(publicKey: key)
+                throw PubkyAppProfileError.changedElsewhere
             }
-        } catch PubkyError.ConcurrentUpdate {
-            _ = try? await load(publicKey: key)
-            throw PubkyAppProfileError.changedElsewhere
+            Self.pubkyAppProfileOwners.insert(key)
+            published = Self.profile(publicKey: key, snapshot: snapshot)
+            revision = snapshot.revision
         }
-        Self.pubkyAppProfileOwners.insert(key)
-        if snapshot.profile.image != nil {
+        if published.imageUrl != nil {
             Self.pubkyAppAvatarPending.remove(key)
         } else if hasBitkitAvatar {
             Self.pubkyAppAvatarPending.insert(key)
         }
-        let profile = Self.profile(publicKey: key, snapshot: snapshot)
-        remember(profile, for: key)
+        let previousTags = base?.tags ?? []
+        // Nil while the copy still cannot be read: writing it then would drop the tags it holds.
+        let stored = await storedCopy(for: key, copyUnread: copyUnread)
+        let tags = stored.map { Self.tags(data.tags, keeping: $0.tags) }
+        // The copy keeps an avatar still to move, so a later load can move it.
+        let pendingAvatar = published.imageUrl == nil && Self.pubkyAppAvatarPending.contains(key)
+            ? (hasBitkitAvatar ? data.image : stored?.image.flatMap { Self.isBitkitStorage($0) ? $0 : nil })
+            : nil
+        pendingAvatarUris[key] = pendingAvatar
+        let profile = published.withTags(tags ?? previousTags)
+        var copyError: Error?
+        if tags != nil {
+            do {
+                try await publishCopy(profile.withImageUrl(pendingAvatar ?? profile.imageUrl), expectedIdentity: key, generation: generation)
+                if copyUnread, tagsReadEpochs[key, default: 0] == readEpoch {
+                    tagsUnavailable.remove(key)
+                }
+            } catch {
+                copyError = error
+            }
+        }
+        // A tag change the copy did not take is reported, and the remembered base keeps the tags it last stored so a
+        // retry is reported again.
+        var storedProfile = tags != nil && copyError == nil ? profile : profile.withTags(previousTags)
+        storedProfile.tagsUnread = copyUnread && (tags == nil || copyError != nil)
+        remember(storedProfile, for: key)
         if let saveId = data.saveId {
-            savedProfiles[saveId] = profile
+            savedProfiles[saveId] = storedProfile
+        }
+        if tags == nil || copyError != nil, data.tags != previousTags {
+            throw PubkyAppProfileError.tagsNotSaved(revision: revision)
         }
     }
 
     /// The profile a save stored, by the id its data carried; read once.
     func savedProfile(saveId: UUID) -> PubkyProfile? {
         savedProfiles.removeValue(forKey: saveId)
+    }
+
+    /// What a save keeps from Bitkit's copy when its form was built without it, as the form then lacked its tags and the
+    /// avatar still to move: no tags when the form showed the stored ones, and nil while the copy still cannot be read.
+    private func storedCopy(for key: String, copyUnread: Bool) async -> (tags: [String], image: String?)? {
+        guard copyUnread else { return ([], pendingAvatarUris[key]) }
+        do {
+            let data = try await profileIO.fetchBitkitProfile(key)
+            return (data?.tags ?? [], data?.image)
+        } catch {
+            return nil
+        }
+    }
+
+    /// The form's tags, plus the stored ones it could not show after a failed copy read.
+    private static func tags(_ tags: [String], keeping storedTags: [String]) -> [String] {
+        storedTags + tags.filter { !storedTags.contains($0) }
     }
 
     private func remember(_ profile: PubkyProfile, for key: String) {
@@ -295,15 +391,14 @@ actor PubkyAppProfileStore {
         return await moveAvatar(uri, onto: snapshot, publicKey: publicKey, generation: generation) ?? snapshot
     }
 
-    private func movePendingAvatar(onto snapshot: PubkyProfileSnapshot, publicKey: String, generation: Int) async -> PubkyProfileSnapshot? {
-        let copy: PubkyProfileData?
-        do {
-            copy = try await profileIO.fetchBitkitProfile(publicKey)
-        } catch {
-            return nil
-        }
+    private func movePendingAvatar(
+        _ copyImage: String?,
+        onto snapshot: PubkyProfileSnapshot,
+        publicKey: String,
+        generation: Int
+    ) async -> PubkyProfileSnapshot? {
         // An avatar set on pubky.app meanwhile wins over the one still to move.
-        guard snapshot.profile.image == nil, let uri = copy?.image, Self.isBitkitStorage(uri) else {
+        guard snapshot.profile.image == nil, let uri = copyImage, Self.isBitkitStorage(uri) else {
             Self.pubkyAppAvatarPending.remove(publicKey)
             return nil
         }
@@ -354,6 +449,41 @@ actor PubkyAppProfileStore {
         )
     }
 
+    /// Bitkit's profile copy as Paykit v0.1 writes it, so its clients read it too: the profile in `extra`, with the name
+    /// and avatar Paykit's profile rules accept also in `display_name` and `image_uri`.
+    static func bitkitProfileDocument(from data: PubkyProfileData) throws -> Data {
+        try JSONEncoder().encode(BitkitProfileCopy(
+            displayName: paykitProfileText(data.name, maxLength: paykitDisplayNameMaxLength),
+            imageUri: data.image.flatMap { paykitProfileText($0, maxLength: paykitImageUriMaxLength) },
+            extra: data
+        ))
+    }
+
+    // Paykit's profile limits (`PaykitProfile::validate`), which v0.1 clients check when they read the copy.
+    private static let paykitDisplayNameMaxLength = 128
+    private static let paykitImageUriMaxLength = 2048
+
+    private static func paykitProfileText(_ text: String, maxLength: Int) -> String? {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.unicodeScalars.count <= maxLength,
+              !text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+        else { return nil }
+        return text
+    }
+
+    private struct BitkitProfileCopy: Encodable {
+        let version = 1
+        let kind = "paykit.profile"
+        let displayName: String?
+        let imageUri: String?
+        let extra: PubkyProfileData
+
+        private enum CodingKeys: String, CodingKey {
+            case version, kind, extra
+            case displayName = "display_name"
+            case imageUri = "image_uri"
+        }
+    }
+
     private struct BitkitProfileDocument: Decodable {
         let version: Int
         let kind: String
@@ -387,6 +517,17 @@ actor PubkyAppProfileStore {
 
     /// Sessions from builds before pubky.app profile writes lack its scope; sign in again once to gain it, only while
     /// `identity` is still signed in, so a sign-out that lands meanwhile is never undone.
+    private func publishCopy(_ profile: PubkyProfile, expectedIdentity: String, generation: Int) async throws {
+        do {
+            try await admitted(expectedIdentity, generation: generation) {
+                try await profileIO.publishBitkitProfile(PubkyProfileData.from(profile: profile), expectedIdentity)
+            }
+        } catch {
+            Logger.warn("Failed to update Bitkit profile copy: \(error)", context: "PubkyAppProfileStore")
+            throw error
+        }
+    }
+
     private func withPubkyAppScope<T>(_ identity: String, _ operation: () async throws -> T) async throws -> T {
         do {
             return try await operation()
@@ -409,6 +550,10 @@ actor PubkyAppProfileStore {
             image: data.image == base.imageUrl ? nil : data.image ?? "",
             links: data.links == baseLinks ? nil : links
         )
+    }
+
+    private static func isEmpty(_ update: PubkyProfileUpdate) -> Bool {
+        update.name == nil && update.bio == nil && update.image == nil && update.links == nil
     }
 
     private static func profile(publicKey: String, snapshot: PubkyProfileSnapshot) -> PubkyProfile {

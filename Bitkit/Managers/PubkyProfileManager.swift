@@ -788,7 +788,8 @@ class PubkyProfileManager: ObservableObject {
         }
         let imageUrl = Self.resolvedImageUrl(newImageUrl: avatarUri, existingImageUrl: existingImageUrl)
 
-        let savedProfile = try await writeProfile(
+        // A profile whose only miss is its tags is created all the same; its tags can be added from Profile.
+        let (savedProfile, tagsNotSavedAt) = try await writeProfile(
             name: name,
             bio: bio,
             imageUrl: imageUrl,
@@ -798,6 +799,9 @@ class PubkyProfileManager: ObservableObject {
             baseTagsUnread: baseTagsUnread,
             expectedIdentity: publicKey
         )
+        if tagsNotSavedAt != nil {
+            Logger.warn("Created the profile without its tags", context: "PubkyProfileManager")
+        }
         Self.notifyAppStateBackupChanged()
 
         let createdProfile = savedProfile ?? PubkyProfile(
@@ -1042,8 +1046,9 @@ class PubkyProfileManager: ObservableObject {
         let resolvedImageUrl = Self.resolvedImageUrl(newImageUrl: newImageUrl, existingImageUrl: profile?.imageUrl)
 
         let savedProfile: PubkyProfile?
+        let tagsNotSavedAt: String?
         do {
-            savedProfile = try await writeProfile(
+            (savedProfile, tagsNotSavedAt) = try await writeProfile(
                 name: name,
                 bio: bio,
                 imageUrl: resolvedImageUrl,
@@ -1076,6 +1081,10 @@ class PubkyProfileManager: ObservableObject {
         )
         commitProfile(updatedProfile)
         setProfileSetupPending(false)
+        // The other fields are on pubky.app, so the screen shows them and a retry starts from their revision.
+        if let tagsNotSavedAt {
+            throw PubkyAppProfileError.tagsNotSaved(revision: tagsNotSavedAt)
+        }
         return true
     }
 
@@ -1136,7 +1145,7 @@ class PubkyProfileManager: ObservableObject {
         baseRevision: String? = nil,
         baseTagsUnread: Bool = false,
         expectedIdentity: String? = nil
-    ) async throws -> PubkyProfile? {
+    ) async throws -> (profile: PubkyProfile?, tagsNotSavedAt: String?) {
         var profileData = PubkyProfileData(
             name: name,
             bio: bio,
@@ -1150,10 +1159,15 @@ class PubkyProfileManager: ObservableObject {
         profileData.saveId = saveId
 
         let publish = profilePublisher
-        try await Task.detached {
-            try await publish(profileData, expectedIdentity)
-        }.value
-        return await PubkyAppProfileStore.shared.savedProfile(saveId: saveId)
+        do {
+            try await Task.detached {
+                try await publish(profileData, expectedIdentity)
+            }.value
+        } catch let PubkyAppProfileError.tagsNotSaved(revision) {
+            // The other fields are on pubky.app; the caller decides what that means for its flow.
+            return await (PubkyAppProfileStore.shared.savedProfile(saveId: saveId), revision)
+        }
+        return await (PubkyAppProfileStore.shared.savedProfile(saveId: saveId), nil)
     }
 
     private func discardAbandonedSession() async {
@@ -1565,6 +1579,8 @@ class PubkyProfileManager: ObservableObject {
             Self.endSessionMutation()
         }
         try await Task.detached {
+            // The Paykit wallet runs on this identity's key and session, so it stops before they go.
+            await PaykitWalletService.shared.shutdown()
             try await performSessionCleanup()
             await Self.clearLocalAppState()
         }.value
