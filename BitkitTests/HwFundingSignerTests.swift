@@ -1,6 +1,5 @@
 @testable import Bitkit
 import BitkitCore
-import Paykit
 import XCTest
 
 /// Device-signing orchestration coverage for `HwFundingSigner`, exercised in isolation from

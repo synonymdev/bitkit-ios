@@ -499,6 +499,13 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertNil(PaykitWalletService.lastHandledId([unhandled, handled]))
     }
 
+    func testAStoppedFeedBacksOffEvenWithMoreEventsWaiting() {
+        XCTAssertEqual(PaykitWalletService.feedStep(stopped: true, more: true), .backOff)
+        XCTAssertEqual(PaykitWalletService.feedStep(stopped: true, more: false), .backOff)
+        XCTAssertEqual(PaykitWalletService.feedStep(stopped: false, more: true), .readAgain)
+        XCTAssertEqual(PaykitWalletService.feedStep(stopped: false, more: false), .waitForMore)
+    }
+
     func testOpeningClearsAStoreThatIsNotThisIdentitysLiveWallet() {
         let marker = PaykitEnrollmentState(
             reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: "pubkyA"

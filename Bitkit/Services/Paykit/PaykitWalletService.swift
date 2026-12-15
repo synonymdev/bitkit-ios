@@ -154,11 +154,15 @@ final class PaykitWalletService: Sendable {
                 for notice in try await wallet.notices() {
                     Logger.info("Paykit notice \(noticeName(notice.kind)) subject=\(subjectName(notice.settlement))", context: context)
                 }
-                if report.stopped {
+                switch feedStep(stopped: report.stopped, more: report.more) {
+                case .backOff:
                     Logger.warn("Paykit feed stopped at an event it needs handled", context: context)
-                }
-                if report.more {
+                    try await Task.sleep(for: retryDelay)
                     continue
+                case .readAgain:
+                    continue
+                case .waitForMore:
+                    break
                 }
                 switch try await wallet.feedWait(seconds: feedWaitSeconds) {
                 case .ready, .quiet, .readNow:
@@ -172,6 +176,19 @@ final class PaykitWalletService: Sendable {
                 try? await Task.sleep(for: retryDelay)
             }
         }
+    }
+
+    enum FeedStep: Equatable {
+        case backOff, readAgain, waitForMore
+    }
+
+    /// A feed stopped at an event nothing here handles backs off: reading again at once would only spin, even with more
+    /// events waiting behind it.
+    static func feedStep(stopped: Bool, more: Bool) -> FeedStep {
+        if stopped {
+            return .backOff
+        }
+        return more ? .readAgain : .waitForMore
     }
 
     /// Acknowledges through the last of the leading events this layer handles, so the rest stay in

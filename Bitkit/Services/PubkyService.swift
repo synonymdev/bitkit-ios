@@ -554,8 +554,17 @@ actor PubkySessionService {
     /// this is what starts the wallet, so the sign-in does not start it again.
     func ensureDispatchSession(secretKeyHex: String) async throws {
         guard !isTeardownRunning else { throw PubkyServiceError.identityChanged }
-        guard session?.capabilities.contains(Self.dispatchCapabilities) != true else { return }
+        if let session, PubkyPublicKeyFormat.matches(session.publicKey, try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)),
+           Self.holdsEach(of: Self.dispatchCapabilities, in: session.capabilities)
+        {
+            return
+        }
         _ = try await signIn(secretKeyHex: secretKeyHex, generation: walletGeneration, startsPaykitWallet: false)
+    }
+
+    private static func holdsEach(of required: String, in capabilities: String) -> Bool {
+        let held = Set(capabilities.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+        return required.split(separator: ",").allSatisfy { held.contains($0.trimmingCharacters(in: .whitespaces)) }
     }
 
     /// Starts a profile teardown: work already running is voided, and until `endProfileTeardown` nothing new signs in or

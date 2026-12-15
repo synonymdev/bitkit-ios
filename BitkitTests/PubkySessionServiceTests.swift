@@ -215,6 +215,34 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(recorded, [])
     }
 
+    func testTheDispatchSessionIsKeptOnlyForItsOwnIdentityHoldingEveryDispatchScope() async throws {
+        let secretKeyHex = String(repeating: "01", count: 32)
+        let ownKey = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+        let scopes = PubkySessionService.dispatchCapabilities.split(separator: ",")
+        let reordered = scopes.reversed().joined(separator: ",")
+        let signIns = CallLog()
+        let service = PubkySessionService(backend: .stub(signIn: { _ in
+            let count = await signIns.entries.count
+            await signIns.record("signIn")
+            // The first session lacks one Dispatch scope; the next holds them all, reordered among others.
+            let capabilities = count == 0 ? String(scopes[0]) : "/pub/other/:rw,\(reordered)"
+            return PubkyGrantSession(sessionSecret: "new-secret", publicKey: ownKey, clientId: "", capabilities: capabilities)
+        }))
+
+        _ = try await service.signIn(secretKeyHex: secretKeyHex)
+        try await service.ensureDispatchSession(secretKeyHex: secretKeyHex)
+        let afterMissingScope = await signIns.entries
+        XCTAssertEqual(afterMissingScope.count, 2, "Its own identity's session missing a Dispatch scope is replaced")
+
+        try await service.ensureDispatchSession(secretKeyHex: secretKeyHex)
+        let afterOwn = await signIns.entries
+        XCTAssertEqual(afterOwn.count, 2, "Its own identity's session holding every Dispatch scope, in any order, is kept")
+
+        try await service.ensureDispatchSession(secretKeyHex: String(repeating: "02", count: 32))
+        let afterOther = await signIns.entries
+        XCTAssertEqual(afterOther.count, 3, "Another identity's session is replaced")
+    }
+
     func testTheDispatchSignInNeverStartsPaykitAgain() async throws {
         let calls = CallLog()
         let service = PubkySessionService(backend: .stub(

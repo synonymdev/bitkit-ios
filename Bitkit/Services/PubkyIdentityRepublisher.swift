@@ -11,8 +11,6 @@ actor PubkyIdentityRepublisher {
     private let publish: Publication
     private let currentIdentity: @Sendable () async -> String?
     private var isRepublishing = false
-    /// The identity the running publication is for, so an approval signing with it can wait for it.
-    private var republishingIdentity: String?
     private var waiters: [AsyncStream<Void>.Continuation] = []
     private var lastIdentity: String?
     private var lastRepublishAt = Date.distantPast
@@ -38,9 +36,14 @@ actor PubkyIdentityRepublisher {
         Task { await republishIfNeeded(publicKey: publicKey) }
     }
 
-    func republishIfNeeded(publicKey: String? = nil, now: Date = Date(), timeout: Duration = .seconds(5)) async {
-        guard !Task.isCancelled else { return }
-        // FFI calls may ignore cancellation; the in-flight guard holds until the publication actually finishes.
+    /// Returns false when a publication was already running, so this call published nothing.
+    @discardableResult
+    func republishIfNeeded(publicKey: String? = nil, now: Date = Date(), timeout: Duration = .seconds(5)) async -> Bool {
+        guard !Task.isCancelled else { return true }
+        guard !isRepublishing else { return false }
+        // Claimed here, before the task starts, so no other caller can slip in between. FFI calls may ignore
+        // cancellation; the claim holds until the publication actually finishes.
+        isRepublishing = true
         let (stream, continuation) = AsyncStream<Void>.makeStream()
         let publication = Task {
             await republish(publicKey: publicKey, now: now)
@@ -48,20 +51,26 @@ actor PubkyIdentityRepublisher {
         }
         defer { publication.cancel() }
         await waitForRepublish(stream, finishedBy: continuation, timeout: timeout)
+        return true
     }
 
     /// For auth approvals. Background triggers skip a publication that is already running, but an approval must still
-    /// follow its signing identity's publication, such as the one sign-in starts without waiting, so it waits for that
-    /// one under the same cap instead.
+    /// follow its signing identity's publication, such as the one sign-in starts without waiting: it waits for any running
+    /// publication, then publishes its own identity unless that one just went out, all under the one cap.
     func republishBeforeApproval(publicKey: String, timeout: Duration = .seconds(5)) async {
-        guard !Task.isCancelled else { return }
-        guard let runningIdentity = republishingIdentity, runningIdentity == PubkyPublicKeyFormat.normalized(publicKey) else {
-            await republishIfNeeded(publicKey: publicKey, timeout: timeout)
-            return
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        while true {
+            let remaining = deadline - clock.now
+            guard !Task.isCancelled, remaining > .zero else { return }
+            if await republishIfNeeded(publicKey: publicKey, timeout: remaining) {
+                return
+            }
+            guard isRepublishing else { continue }
+            let (stream, continuation) = AsyncStream<Void>.makeStream()
+            waiters.append(continuation)
+            await waitForRepublish(stream, finishedBy: continuation, timeout: deadline - clock.now)
         }
-        let (stream, continuation) = AsyncStream<Void>.makeStream()
-        waiters.append(continuation)
-        await waitForRepublish(stream, finishedBy: continuation, timeout: timeout)
     }
 
     private func waitForRepublish(
@@ -86,14 +95,12 @@ actor PubkyIdentityRepublisher {
     }
 
     private func republish(publicKey: String?, now: Date) async {
-        guard !Task.isCancelled, !isRepublishing else { return }
-        isRepublishing = true
         defer {
             isRepublishing = false
-            republishingIdentity = nil
             waiters.forEach { $0.finish() }
             waiters.removeAll()
         }
+        guard !Task.isCancelled else { return }
 
         var resolvedKey = publicKey
         if resolvedKey == nil {
@@ -107,7 +114,6 @@ actor PubkyIdentityRepublisher {
         lastIdentity = identity
         lastRepublishAt = now
         nextRepublishAt = now.addingTimeInterval(60)
-        republishingIdentity = identity
         do {
             if try await publish(identity) {
                 nextRepublishAt = now.addingTimeInterval(30 * 60)

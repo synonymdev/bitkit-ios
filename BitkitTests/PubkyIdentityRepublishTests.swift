@@ -83,7 +83,7 @@ final class PubkyIdentityRepublishTests: XCTestCase {
         XCTAssertEqual(recorder.publicKeys.count, 1)
 
         gate.continuation.finish()
-        await first.value
+        _ = await first.value
     }
 
     func testSlowPublicationDoesNotHoldCallerOrOverlapRetry() async {
@@ -192,6 +192,49 @@ final class PubkyIdentityRepublishTests: XCTestCase {
         await fulfillment(of: [published, proceeded], timeout: 2, enforceOrder: true)
         await caller.value
         XCTAssertEqual(recorder.publicKeys, [signingKey], "The approval waits for the running publication instead of starting another")
+    }
+
+    func testAnApprovalPublishesItsOwnIdentityAfterAnotherIdentitysPublication() async throws {
+        let signingKey = try XCTUnwrap(PubkyPublicKeyFormat.normalized(PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex)))
+        let started = expectation(description: "Publication started")
+        let gate = AsyncStream<Void>.makeStream()
+        let recorder = RepublishRecorder()
+        recorder.operation = { key in
+            guard key != signingKey else { return true }
+            started.fulfill()
+            for await _ in gate.stream {
+                break
+            }
+            return true
+        }
+        let republisher = recorder.makeRepublisher()
+        republisher.startRepublish(publicKey: publicKey)
+        await fulfillment(of: [started], timeout: 1)
+
+        let approval = Task { await republisher.republishBeforeApproval(publicKey: signingKey, timeout: .seconds(2)) }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(recorder.publicKeys, ["pubky\(publicKey)"], "The approval waits for the publication already running")
+        gate.continuation.yield()
+        await approval.value
+
+        XCTAssertEqual(recorder.publicKeys, ["pubky\(publicKey)", signingKey])
+    }
+
+    func testTwoApprovalsAtOnceEachFollowTheirOwnPublication() async throws {
+        let signingKey = try XCTUnwrap(PubkyPublicKeyFormat.normalized(PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex)))
+        let recorder = RepublishRecorder()
+        recorder.operation = { _ in
+            try await Task.sleep(for: .milliseconds(50))
+            return true
+        }
+        let republisher = recorder.makeRepublisher()
+
+        let otherKey = publicKey
+        async let first: Void = republisher.republishBeforeApproval(publicKey: otherKey, timeout: .seconds(2))
+        async let second: Void = republisher.republishBeforeApproval(publicKey: signingKey, timeout: .seconds(2))
+        _ = await (first, second)
+
+        XCTAssertEqual(Set(recorder.publicKeys), ["pubky\(publicKey)", signingKey], "Neither approval goes ahead unpublished")
     }
 
     func testApprovalStopsWaitingForARunningPublicationAtTheCap() async {
