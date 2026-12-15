@@ -92,6 +92,8 @@ final class ProfileRecoveryUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["ProfileFixtureLocalState"].label, "Credentials: present, watermark: 42, remote: 0")
         app.buttons["ProfileFixtureFail"].tap()
         waitForStatus("Idle")
+        // The fixture holds the failure toast over its buttons until it is dragged away.
+        waitForErrorToast("Disconnect Profile")
         let disconnect = app.buttons["ProfileRecoveryDisconnect"]
         XCTAssertTrue(disconnect.waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["ProfileFixturePendingID"].label, pending)
