@@ -58,4 +58,16 @@ final class LoggerFileTests: XCTestCase {
         XCTAssertTrue(afterWipe.contains("after wipe"))
         XCTAssertFalse(afterWipe.contains("queued before wipe"))
     }
+
+    func testSessionLogStartsNewFileOnceOverSizeLimit() {
+        let firstFile = Bitkit.Logger.sessionLogFile
+        let chunk = String(repeating: "x", count: 256 * 1024)
+        let chunks = Int(Bitkit.Logger.maxLogSizeBytes) / chunk.utf8.count + 1
+
+        for _ in 0 ..< chunks {
+            Bitkit.Logger.debug(chunk, context: "LoggerFileTests")
+        }
+
+        XCTAssertNotEqual(Bitkit.Logger.sessionLogFile, firstFile)
+    }
 }

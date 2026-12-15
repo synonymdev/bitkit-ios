@@ -543,6 +543,10 @@ enum Env {
         appStorageUrl.appendingPathComponent("logs").path
     }
 
+    /// Mirrors log lines to the device console (subsystem `to.bitkit`) for live QA.
+    /// On in Debug, off in Release so App Store builds keep wallet data out of the device log.
+    static let isConsoleLogEnabled = infoPlistValue("BITKIT_CONSOLE_LOGS") == "YES"
+
     static let dustLimit = 547
     static let msatsPerSat: UInt64 = 1000
     static let appStoreUrl = "https://apps.apple.com/app/bitkit-wallet/id6502440655"
