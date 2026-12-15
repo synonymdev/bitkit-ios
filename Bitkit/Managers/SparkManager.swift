@@ -1094,6 +1094,11 @@ final class SparkManager: ChannelFreeLightningRail {
         try await Self.withdrawalFeeSats(prepareWithdrawAll(to: address))
     }
 
+    /// The fee `withdraw(to:amountSats:contact:)` pays now for `amountSats`, broadcast fee included.
+    func withdrawalFeeSats(to address: String, amountSats: UInt64) async throws -> UInt64 {
+        try await Self.withdrawalFeeSats(prepareSend(paymentRequest: address, amountSats: amountSats))
+    }
+
     private static func withdrawalFeeSats(_ prepared: PrepareSendPaymentResponse) -> UInt64 {
         guard case let .bitcoinAddress(_, feeQuote) = prepared.paymentMethod else { return 0 }
         return feeQuote.speedMedium.userFeeSat + feeQuote.speedMedium.l1BroadcastFeeSat

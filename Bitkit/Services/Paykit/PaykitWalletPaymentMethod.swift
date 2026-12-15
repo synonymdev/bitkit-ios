@@ -16,11 +16,20 @@ protocol PaykitPaymentRails: Sendable {
     func payLightning(bolt11: String, amountMsats: UInt64, attemptId: String) async throws
     /// The newest outbound attempt of `paymentHash` on any Lightning rail, nil when none is known.
     func lightningPayment(paymentHash: String) async throws -> PaykitRailPayment?
-    /// Sends on-chain under the attempt's key and returns the txid: from savings, or with `viaSpending` from the spending
-    /// balance (a Spark withdrawal, else a Pubky Swaps route). Throws `PaykitRailError.notSent` only when nothing went out.
-    func sendOnchain(address: String, sats: UInt64, satsPerVbyte: UInt32, viaSpending: Bool, attemptId: String) async throws -> String
-    /// The txid paying the payee of an on-chain send made under the attempt's key, nil while there is none.
-    func onchainSend(attemptId: String) async throws -> String?
+    /// Sends on-chain under the attempt's key and returns the txid: from savings at `satsPerVbyte`, or with `viaSpending`
+    /// from the spending balance (a Spark withdrawal, else a Pubky Swaps route) for at most `maxFeeSats` in fees. Throws
+    /// `PaykitRailError.notSent` only when nothing went out.
+    func sendOnchain(
+        address: String,
+        sats: UInt64,
+        satsPerVbyte: UInt32,
+        viaSpending: Bool,
+        maxFeeSats: UInt64?,
+        attemptId: String
+    ) async throws -> String
+    /// Where an on-chain send made under the attempt's key stands.
+    func onchainSend(attemptId: String) async throws -> PaykitRailOnchainStatus
+
     /// When this wallet received `paymentHash` over Lightning, in Unix milliseconds; nil when it hasn't settled here.
     func receivedLightning(paymentHash: String) async throws -> UInt64?
     /// When `txid` paying at least `sats` to `address` confirmed, in Unix milliseconds; nil before it confirms.
@@ -37,6 +46,14 @@ struct PaykitRailPayment: Equatable {
     let timestampMs: UInt64?
 }
 
+enum PaykitRailOnchainStatus: Equatable {
+    /// Not settled yet, or not known here.
+    case pending
+    case sent(txid: String)
+    /// Ended without paying the payee: nothing went out, or what went out came back.
+    case failed
+}
+
 enum PaykitRailError: Error, Equatable {
     /// Nothing went out, and nothing will for this call.
     case notSent(String)
@@ -47,12 +64,25 @@ struct PaykitPaymentPlan: Equatable {
     let rail: PaykitMethodAttempt.Rail
     let amountSats: UInt64
     var satsPerVbyte: UInt32?
-    /// An on-chain endpoint paid from the spending balance.
+    /// An on-chain endpoint paid from the spending balance. With `rail` Lightning, the spending balance pays either
+    /// kind of endpoint: Lightning first, an on-chain one within `spendingFeeCapSats`.
     var viaSpending = false
+    /// The most an on-chain payment from spending may pay in fees, as the user reviewed it.
+    var spendingFeeCapSats: UInt64?
     /// The USDT amount in atomic units.
     var usdtUnits: UInt64?
     /// The most the USDT payment may pay in fees, in atomic units: the reviewed quote's maximum fee.
     var usdtFeeCap: UInt64?
+
+    /// The spending balance as the source: any Lightning endpoint, or an on-chain one for at most `onchainFeeCapSats`.
+    static func spending(sats: UInt64, onchainFeeCapSats: UInt64?) -> PaykitPaymentPlan {
+        PaykitPaymentPlan(rail: .lightning, amountSats: sats, viaSpending: true, spendingFeeCapSats: onchainFeeCapSats)
+    }
+
+    /// Whether the plan pays an endpoint on `rail`.
+    func covers(_ rail: PaykitMethodAttempt.Rail) -> Bool {
+        self.rail == rail || (self.rail == .lightning && viaSpending && rail == .onchain && spendingFeeCapSats != nil)
+    }
 
     static func usdt(units: UInt64, feeCap: UInt64) -> PaykitPaymentPlan {
         PaykitPaymentPlan(rail: .usdt, amountSats: 0, usdtUnits: units, usdtFeeCap: feeCap)
@@ -124,12 +154,14 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: "unsupported endpoint")))
                 continue
             }
-            if let plan, plan.rail != rail {
+            if let plan, !plan.covers(rail) {
                 failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: "not the rail chosen")))
                 continue
             }
-            let available = rail == .lightning || plan?.viaSpending == true ? balances.lightning : balances.onchain
-            guard available >= sats else {
+            let fromSpending = rail == .lightning || plan?.viaSpending == true
+            let fee = rail == .onchain && fromSpending ? plan?.spendingFeeCapSats ?? 0 : 0
+            let (needed, overflow) = sats.addingReportingOverflow(fee)
+            guard !overflow, (fromSpending ? balances.lightning : balances.onchain) >= needed else {
                 failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: "balance too low")))
                 continue
             }
@@ -169,10 +201,11 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             throw MethodError.NotSubmitted(reason: "unsupported endpoint")
         }
         // The reviewed fee rate holds only for the payment the user reviewed: its rail and amount.
-        let plan = rails.stagedPlan().flatMap { $0.rail == rail && $0.amountSats == (msats + 999) / 1000 ? $0 : nil }
+        let plan = rails.stagedPlan().flatMap { $0.covers(rail) && $0.amountSats == (msats + 999) / 1000 ? $0 : nil }
         let fresh = PaykitMethodAttempt(
             attemptId: payment.attemptId, endpoint: payment.endpoint, payload: payment.payload, amountValue: payment.amount.value,
-            rail: rail, createdAtMs: now(), satsPerVbyte: plan?.satsPerVbyte, viaSpending: plan?.viaSpending ?? false
+            rail: rail, createdAtMs: now(), satsPerVbyte: plan?.satsPerVbyte, viaSpending: rail == .onchain && plan?.viaSpending == true,
+            spendingFeeCapSats: plan?.spendingFeeCapSats
         )
         let begun: (attempt: PaykitMethodAttempt, isNew: Bool)
         do {
@@ -229,15 +262,14 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     private func payOnchain(_ attempt: PaykitMethodAttempt, msats: UInt64) async throws -> MethodOutcome {
         guard msats % 1000 == 0 else { return try markFailed(attempt, reason: "fraction of a sat") }
-        guard let satsPerVbyte = attempt.satsPerVbyte else {
-            // Only the user picks an on-chain fee, so an on-chain payment nobody reviewed is not made.
-            return try markFailed(attempt, reason: "needs the user")
-        }
+        // Only the user picks an on-chain fee, so an on-chain payment nobody reviewed is not made.
+        let isReviewed = attempt.viaSpending ? attempt.spendingFeeCapSats != nil || attempt.satsPerVbyte != nil : attempt.satsPerVbyte != nil
+        guard isReviewed else { return try markFailed(attempt, reason: "needs the user") }
         let txid: String
         do {
             txid = try await rails.sendOnchain(
-                address: attempt.payload, sats: msats / 1000, satsPerVbyte: satsPerVbyte, viaSpending: attempt.viaSpending,
-                attemptId: attempt.attemptId
+                address: attempt.payload, sats: msats / 1000, satsPerVbyte: attempt.satsPerVbyte ?? 0, viaSpending: attempt.viaSpending,
+                maxFeeSats: attempt.spendingFeeCapSats, attemptId: attempt.attemptId
             )
         } catch let PaykitRailError.notSent(reason) {
             return try markFailed(attempt, reason: reason)
@@ -385,12 +417,18 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 return paid.map(Self.paidOutcome)
             }
         case .onchain:
-            guard let txid = try? await rails.onchainSend(attemptId: attempt.attemptId) else { return .pending }
-            let paid = try save(attempt.attemptId) {
-                $0.txid = txid
-                $0.state = .paid
+            switch try? await rails.onchainSend(attemptId: attempt.attemptId) {
+            case let .sent(txid):
+                let paid = try save(attempt.attemptId) {
+                    $0.txid = txid
+                    $0.state = .paid
+                }
+                return paid.map(Self.paidOutcome)
+            case .failed:
+                return try markFailed(attempt, reason: "on-chain send failed")
+            case .pending, nil:
+                return .pending
             }
-            return paid.map(Self.paidOutcome)
         }
     }
 

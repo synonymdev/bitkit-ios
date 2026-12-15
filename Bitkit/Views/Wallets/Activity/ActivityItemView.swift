@@ -259,6 +259,7 @@ struct ActivityItemView: View {
                         ActivityCrossChainSection(record: crossChain, accentColor: accentColor)
                     }
                     contactTagsSection
+                    PaykitPaymentCheckNote(activityId: paykitActivityId)
                     note
                     buttons
 
@@ -462,6 +463,14 @@ struct ActivityItemView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+        }
+    }
+
+    /// The id Paykit keeps a payment check under: the payment hash, or the txid.
+    private var paykitActivityId: String {
+        switch viewModel.activity {
+        case let .lightning(lightning): lightning.id
+        case let .onchain(onchain): onchain.txId
         }
     }
 

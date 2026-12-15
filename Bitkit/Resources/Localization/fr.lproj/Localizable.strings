@@ -1757,6 +1757,8 @@
 "wallet__payment_request_priced_by_rate" = "Le montant de cette demande dépend d'un taux de change. La payer au taux actuel ?";
 "wallet__payment_request_refused" = "Cette demande ne peut pas être payée pour le moment. Rien n'a été envoyé.";
 "wallet__payment_request_on_its_way" = "Votre paiement est en route.";
+"wallet__payment_request_needs_check" = "Ce paiement a peut-être déjà été effectué. Vérifiez-le avant de payer à nouveau.";
+"wallet__payment_request_spending_onchain_fee" = "Frais si payé on-chain";
 "wallet__payment_request_paid" = "Votre paiement a abouti.";
 "wallet__payment_request_failed" = "Votre paiement n'a pas abouti. Rien n'a été envoyé.";
 "wallet__contact_pay_public_title" = "Adresse publique";

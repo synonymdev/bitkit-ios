@@ -48,6 +48,7 @@ struct ContactPaymentSheet: View {
     @State private var sats: UInt64 = 0
     @State private var option: PaykitPaymentOption?
     @State private var speed: TransactionSpeed = .normal
+    @State private var spendingOnchainFee: UInt64?
     @State private var publicEndpoint: PaykitPublicEndpoint?
     @State private var publicEndpoints: [PaykitPublicEndpoint] = []
     @State private var isClockBehind = false
@@ -73,7 +74,7 @@ struct ContactPaymentSheet: View {
     }
 
     private var plan: PaykitPaymentPlan? {
-        PaykitPaymentChoice.plan(sats: sats, option: option, satsPerVbyte: feeRate)
+        PaykitPaymentChoice.plan(sats: sats, option: option, satsPerVbyte: feeRate, spendingOnchainFeeSats: spendingOnchainFee)
     }
 
     var body: some View {
@@ -98,6 +99,10 @@ struct ContactPaymentSheet: View {
         .task {
             speed = settings.defaultTransactionSpeed == .instant ? .normal : settings.defaultTransactionSpeed
             await feeEstimatesManager.getEstimates()
+        }
+        .task(id: sats) {
+            spendingOnchainFee = nil
+            spendingOnchainFee = await PaykitPaymentChoice.spendingOnchainFeeSats(sats: sats, quoteAddress: wallet.onchainAddress)
         }
         .paykitConfirmation($question, onCancel: { confirmed = [] }) { refusal in
             confirmed.append(refusal)
@@ -175,6 +180,8 @@ struct ContactPaymentSheet: View {
 
                 if option == .savings {
                     PaykitFeeRow(speed: speed, fee: estimatedFee(speed), identifier: "ContactPaymentFee") { path.append(.fee) }
+                } else if option == .spending, let spendingOnchainFee {
+                    PaykitSpendingOnchainFeeRow(fee: spendingOnchainFee, identifier: "ContactPaymentSpendingOnchainFee")
                 }
             }
 

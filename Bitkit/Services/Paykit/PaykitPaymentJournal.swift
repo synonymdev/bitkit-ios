@@ -32,6 +32,8 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var satsPerVbyte: UInt32?
     /// An on-chain payment made from the spending balance.
     var viaSpending = false
+    /// The most an on-chain payment from spending may pay in fees, as the user reviewed it.
+    var spendingFeeCapSats: UInt64?
     /// The most a USDT payment may pay in fees, in atomic units, as the user reviewed it.
     var usdtFeeCap: UInt64?
     /// The USDT quote sent, saved before it is sent; the transfer it makes has the same ID.

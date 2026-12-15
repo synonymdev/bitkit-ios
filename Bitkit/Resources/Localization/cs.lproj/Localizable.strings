@@ -1746,6 +1746,8 @@
 "wallet__payment_request_priced_by_rate" = "Částka tohoto požadavku závisí na směnném kurzu. Zaplatit za aktuální kurz?";
 "wallet__payment_request_refused" = "Tento požadavek teď nelze zaplatit. Nic nebylo odesláno.";
 "wallet__payment_request_on_its_way" = "Vaše platba je na cestě.";
+"wallet__payment_request_needs_check" = "Tato platba už možná byla zaplacena. Než zaplatíte znovu, ověřte ji.";
+"wallet__payment_request_spending_onchain_fee" = "Poplatek při platbě na blockchainu";
 "wallet__payment_request_paid" = "Vaše platba proběhla.";
 "wallet__payment_request_failed" = "Vaše platba neproběhla. Nic nebylo odesláno.";
 "wallet__contact_pay_public_title" = "Veřejná adresa";

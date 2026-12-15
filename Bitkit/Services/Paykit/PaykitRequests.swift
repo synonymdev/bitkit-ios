@@ -265,18 +265,29 @@ enum PaykitRecordReadOwed {
 /// How sure an outcome is that money moved, so a weaker one Paykit reports again for an attempt (a restored backup
 /// brings old outcomes back) changes nothing, and a stronger one (paid after failed or pending) does.
 enum PaykitOutcomeRank: Int, Codable, Comparable {
-    case open = 0, failed = 1, paid = 2
+    /// Saved raw values; `order` ranks them.
+    case open = 0, failed = 1, paid = 2, needsCheck = 3
 
     init(_ outcome: PaymentOutcome) {
         switch outcome {
-        case .paid, .paidUnreported, .paidOutcomeUnwritten, .recordHeld, .recordDivergent: self = .paid
+        case .paid, .paidUnreported, .paidOutcomeUnwritten, .recordHeld: self = .paid
+        case .uncertain, .recordDivergent: self = .needsCheck
         case .failed: self = .failed
-        case .pending, .uncertain, .resolved, .other: self = .open
+        case .pending, .resolved, .other: self = .open
+        }
+    }
+
+    private var order: Int {
+        switch self {
+        case .open: 0
+        case .needsCheck: 1
+        case .failed: 2
+        case .paid: 3
         }
     }
 
     static func < (lhs: PaykitOutcomeRank, rhs: PaykitOutcomeRank) -> Bool {
-        lhs.rawValue < rhs.rawValue
+        lhs.order < rhs.order
     }
 
     static func attemptId(_ outcome: PaymentOutcome) -> String {

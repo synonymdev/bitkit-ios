@@ -81,6 +81,7 @@ struct PaymentRequestSheet: View {
     @State private var path: [PaymentRequestPayRoute] = []
     @State private var option: PaykitPaymentOption?
     @State private var speed: TransactionSpeed = .normal
+    @State private var spendingOnchainFee: UInt64?
     @State private var isPaying = false
     @State private var isDeclining = false
     @State private var question: PaykitPaymentConfirmation?
@@ -108,7 +109,7 @@ struct PaymentRequestSheet: View {
     }
 
     private var plan: PaykitPaymentPlan? {
-        PaykitPaymentChoice.plan(sats: sats, option: option, satsPerVbyte: feeRate)
+        PaykitPaymentChoice.plan(sats: sats, option: option, satsPerVbyte: feeRate, spendingOnchainFeeSats: spendingOnchainFee)
     }
 
     var body: some View {
@@ -126,6 +127,7 @@ struct PaymentRequestSheet: View {
             speed = settings.defaultTransactionSpeed == .instant ? .normal : settings.defaultTransactionSpeed
             option = PaykitPaymentChoice.defaultOption(sats: sats, spendingSats: UInt64(max(wallet.maxSendLightningSats, 0)))
             await feeEstimatesManager.getEstimates()
+            spendingOnchainFee = await PaykitPaymentChoice.spendingOnchainFeeSats(sats: sats ?? 0, quoteAddress: wallet.onchainAddress)
         }
         .paykitConfirmation($question, onCancel: { confirmed = [] }) { refusal in
             confirmed.append(refusal)
@@ -151,6 +153,8 @@ struct PaymentRequestSheet: View {
 
                 if option == .savings {
                     PaykitFeeRow(speed: speed, fee: estimatedFee(speed), identifier: "PaymentRequestFee") { path.append(.fee) }
+                } else if option == .spending, let spendingOnchainFee {
+                    PaykitSpendingOnchainFeeRow(fee: spendingOnchainFee, identifier: "PaymentRequestSpendingOnchainFee")
                 }
             }
 

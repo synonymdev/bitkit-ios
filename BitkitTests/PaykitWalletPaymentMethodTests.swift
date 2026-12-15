@@ -18,6 +18,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             let sats: UInt64
             let satsPerVbyte: UInt32
             let viaSpending: Bool
+            let maxFeeSats: UInt64?
             let attemptId: String
             let journaled: PaykitMethodAttempt?
         }
@@ -31,7 +32,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _lightningSendError: Error?
         private var _lightningPayment: PaykitRailPayment?
         private var _onchainResult: Result<String, Error> = .success("")
-        private var _onchainLookup: String?
+        private var _onchainLookup: PaykitRailOnchainStatus = .pending
         private var _receivedLightning: [String: UInt64] = [:]
         private var _receivedOnchain: (txid: String, address: String, paidSats: UInt64, at: UInt64)?
         private var _lightningSends: [LightningSend] = []
@@ -76,7 +77,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             set { locked { _onchainResult = newValue } }
         }
 
-        var onchainLookup: String? {
+        var onchainLookup: PaykitRailOnchainStatus {
             get { locked { _onchainLookup } }
             set { locked { _onchainLookup = newValue } }
         }
@@ -141,18 +142,26 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             lightningPaymentStatus
         }
 
-        func sendOnchain(address: String, sats: UInt64, satsPerVbyte: UInt32, viaSpending: Bool, attemptId: String) async throws -> String {
+        func sendOnchain(
+            address: String,
+            sats: UInt64,
+            satsPerVbyte: UInt32,
+            viaSpending: Bool,
+            maxFeeSats: UInt64?,
+            attemptId: String
+        ) async throws -> String {
             let journaled = try? journal.attempt(attemptId)
             let result: Result<String, Error> = locked {
                 _onchainSends.append(OnchainSend(
-                    address: address, sats: sats, satsPerVbyte: satsPerVbyte, viaSpending: viaSpending, attemptId: attemptId, journaled: journaled
+                    address: address, sats: sats, satsPerVbyte: satsPerVbyte, viaSpending: viaSpending, maxFeeSats: maxFeeSats,
+                    attemptId: attemptId, journaled: journaled
                 ))
                 return _onchainResult
             }
             return try result.get()
         }
 
-        func onchainSend(attemptId _: String) async throws -> String? {
+        func onchainSend(attemptId _: String) async throws -> PaykitRailOnchainStatus {
             onchainLookup
         }
 
@@ -475,10 +484,42 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let open = try await method().payment(attemptId: "attempt-2")
         XCTAssertEqual(open, .pending)
 
-        rails.onchainLookup = txid
+        rails.onchainLookup = .sent(txid: txid)
         let found = try await method().payment(attemptId: "attempt-2")
         XCTAssertEqual(found, .paid(proofJson: PaykitBitcoin.Proof.onchain(txid: txid).json, paidAtMs: nil))
         XCTAssertEqual(rails.onchainSends.count, 2)
+    }
+
+    func testASpendingSendThatEndedUnsentFailsTheAttempt() async throws {
+        rails.balances = (lightning: 5000, onchain: 0)
+        rails.plan = .spending(sats: 1500, onchainFeeCapSats: 300)
+        rails.onchainResult = .failure(Unanswered())
+        _ = try? await method().pay(payment: payment(p2wpkh, payload: address))
+        let open = try await method().payment(attemptId: "attempt-1")
+        XCTAssertEqual(open, .pending)
+
+        rails.onchainLookup = .failed
+        let failed = try await method().payment(attemptId: "attempt-1")
+        XCTAssertEqual(failed, .failed)
+        XCTAssertEqual(store.saved.first?.state, .failed)
+    }
+
+    func testSpendingPaysAnOnchainEndpointWithinTheReviewedFee() async throws {
+        rails.balances = (lightning: 1700, onchain: 0)
+        rails.plan = .spending(sats: 1500, onchainFeeCapSats: 300)
+        let candidates = [candidate(1, p2wpkh)]
+        let tooLow = try method().selectEndpoints(candidates: candidates, amount: PaykitBitcoin.amount(sats: 1500))
+        XCTAssertTrue(tooLow.payable.isEmpty, "the fee cap doesn't fit the spending balance")
+
+        rails.balances = (lightning: 1800, onchain: 0)
+        XCTAssertEqual(try method().selectEndpoints(candidates: candidates, amount: PaykitBitcoin.amount(sats: 1500)).payable, [1])
+        rails.onchainResult = .success(txid)
+        let outcome = try await method().pay(payment: payment(p2wpkh, payload: address))
+
+        XCTAssertEqual(outcome, .paid(proofJson: PaykitBitcoin.Proof.onchain(txid: txid).json, paidAtMs: nil))
+        let send = try XCTUnwrap(rails.onchainSends.first)
+        XCTAssertTrue(send.viaSpending)
+        XCTAssertEqual(send.maxFeeSats, 300)
     }
 
     // MARK: Lookup

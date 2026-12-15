@@ -1753,6 +1753,8 @@
 "wallet__payment_request_priced_by_rate" = "The amount of this request depends on an exchange rate. Pay it at the current rate?";
 "wallet__payment_request_refused" = "This request can't be paid right now. Nothing was sent.";
 "wallet__payment_request_on_its_way" = "Your payment is on its way.";
+"wallet__payment_request_needs_check" = "This payment may already have been paid. Check it before paying again.";
+"wallet__payment_request_spending_onchain_fee" = "Fee if paid on-chain";
 "wallet__payment_request_paid" = "Your payment went through.";
 "wallet__payment_request_failed" = "Your payment didn't go through. Nothing was sent.";
 "wallet__contact_pay_public_title" = "Public Address";

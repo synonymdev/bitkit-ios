@@ -1496,6 +1496,8 @@
 "wallet__payment_request_priced_by_rate" = "Το ποσό αυτού του αιτήματος εξαρτάται από μια συναλλαγματική ισοτιμία. Πληρωμή με την τρέχουσα ισοτιμία;";
 "wallet__payment_request_refused" = "Αυτό το αίτημα δεν μπορεί να πληρωθεί αυτή τη στιγμή. Δεν στάλθηκε τίποτα.";
 "wallet__payment_request_on_its_way" = "Η πληρωμή σας είναι καθ' οδόν.";
+"wallet__payment_request_needs_check" = "Αυτή η πληρωμή μπορεί να έχει ήδη γίνει. Ελέγξτε την πριν πληρώσετε ξανά.";
+"wallet__payment_request_spending_onchain_fee" = "Χρέωση αν πληρωθεί on-chain";
 "wallet__payment_request_paid" = "Η πληρωμή σας ολοκληρώθηκε.";
 "wallet__payment_request_failed" = "Η πληρωμή σας δεν ολοκληρώθηκε. Δεν στάλθηκε τίποτα.";
 "wallet__contact_pay_public_title" = "Δημόσια διεύθυνση";

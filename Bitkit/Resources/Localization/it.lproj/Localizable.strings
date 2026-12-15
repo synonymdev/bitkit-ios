@@ -1720,6 +1720,8 @@
 "wallet__payment_request_priced_by_rate" = "L'importo di questa richiesta dipende da un tasso di cambio. Pagarla al tasso attuale?";
 "wallet__payment_request_refused" = "Questa richiesta non può essere pagata in questo momento. Non è stato inviato nulla.";
 "wallet__payment_request_on_its_way" = "Il tuo pagamento è in arrivo.";
+"wallet__payment_request_needs_check" = "Questo pagamento potrebbe essere già stato effettuato. Verificalo prima di pagare di nuovo.";
+"wallet__payment_request_spending_onchain_fee" = "Commissione se pagato on-chain";
 "wallet__payment_request_paid" = "Il tuo pagamento è andato a buon fine.";
 "wallet__payment_request_failed" = "Il tuo pagamento non è andato a buon fine. Non è stato inviato nulla.";
 "wallet__contact_pay_public_title" = "Indirizzo pubblico";

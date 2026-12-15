@@ -111,19 +111,26 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
 
     // MARK: On-chain
 
-    func sendOnchain(address: String, sats: UInt64, satsPerVbyte: UInt32, viaSpending: Bool, attemptId: String) async throws -> String {
+    func sendOnchain(
+        address: String,
+        sats: UInt64,
+        satsPerVbyte: UInt32,
+        viaSpending: Bool,
+        maxFeeSats: UInt64?,
+        attemptId: String
+    ) async throws -> String {
         guard viaSpending else {
             return try await sendFromSavings(address: address, sats: sats, satsPerVbyte: satsPerVbyte, attemptId: attemptId)
         }
         let spark = await MainActor.run { (isReady: SparkManager.shared.isReady, sendableSats: SparkManager.shared.sendableSats) }
         if spark.isReady, spark.sendableSats >= sats {
             do {
-                return try await sendThroughSpark(address: address, sats: sats, attemptId: attemptId)
+                return try await sendThroughSpark(address: address, sats: sats, maxFeeSats: maxFeeSats, attemptId: attemptId)
             } catch PaykitRailError.notSent where PubkySwapsRouteService.isEnabled {
                 // Spark sent nothing, so a swap can't pay twice.
             }
         }
-        return try await sendThroughSwap(address: address, sats: sats, attemptId: attemptId)
+        return try await sendThroughSwap(address: address, sats: sats, maxFeeSats: maxFeeSats, attemptId: attemptId)
     }
 
     private func sendFromSavings(address: String, sats: UInt64, satsPerVbyte: UInt32, attemptId: String) async throws -> String {
@@ -169,11 +176,11 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         }
     }
 
-    private func sendThroughSpark(address: String, sats: UInt64, attemptId: String) async throws -> String {
+    private func sendThroughSpark(address: String, sats: UInt64, maxFeeSats: UInt64?, attemptId: String) async throws -> String {
         try persist(attemptId, PaykitRailOnchainSend(route: .spark, address: address, sats: sats, startedAt: Self.nowSeconds()))
         let sent: String
         do {
-            sent = try await SparkManager.shared.withdraw(to: address, amountSats: sats, contact: nil)
+            sent = try await SparkManager.shared.withdraw(to: address, amountSats: sats, contact: nil, maxFeeSats: maxFeeSats)
         } catch is SparkWithdrawalNotSent {
             sends.remove(attemptId)
             throw PaykitRailError.notSent("spark withdrawal refused")
@@ -184,7 +191,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         return sent
     }
 
-    private func sendThroughSwap(address: String, sats: UInt64, attemptId: String) async throws -> String {
+    private func sendThroughSwap(address: String, sats: UInt64, maxFeeSats: UInt64?, attemptId: String) async throws -> String {
         guard PubkySwapsRouteService.isEnabled, let identifier = PaykitBitcoin.onchainIdentifier(address: address) else {
             throw PaykitRailError.notSent("no spending route")
         }
@@ -197,7 +204,9 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 onchainSpendableSats: 0,
                 contacts: []
             )
-            guard case let .swap(quote) = route, quote.deliveredSat == sats, quote.endpoint.value == address else {
+            guard case let .swap(quote) = route, quote.deliveredSat == sats, quote.endpoint.value == address,
+                  maxFeeSats.map({ quote.debitSat <= sats.saturatingAdd($0) }) ?? true
+            else {
                 throw PaykitRailError.notSent("no swap route")
             }
             payment = try await PubkySwapsRouteService.commit(quoteId: quote.quoteId)
@@ -227,57 +236,75 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         throw PaykitRailInDoubt()
     }
 
-    func onchainSend(attemptId: String) async throws -> String? {
-        guard let send = sends.send(attemptId) else { return nil }
+    func onchainSend(attemptId: String) async throws -> PaykitRailOnchainStatus {
+        guard let send = sends.send(attemptId) else { return .pending }
         if let txid = send.txid {
-            return txid
+            return .sent(txid: txid)
         }
-        let txid: String? = switch send.route {
-        case .savings: try await savingsTxid(attemptId: attemptId, send: send)
-        case .spark: try await sparkTxid(send)
-        case .swap: try await swapTxid(send)
+        if send.failed {
+            return .failed
         }
-        if let txid {
-            sends.update(attemptId) { $0.txid = txid }
+        let status: PaykitRailOnchainStatus = switch send.route {
+        case .savings: try await savingsStatus(attemptId: attemptId, send: send)
+        case .spark: try await sparkStatus(send)
+        case .swap: try await swapStatus(send)
         }
-        return txid
+        switch status {
+        case let .sent(txid): sends.update(attemptId) { $0.txid = txid }
+        case .failed: sends.update(attemptId) { $0.failed = true }
+        case .pending: break
+        }
+        return status
     }
 
-    private func savingsTxid(attemptId: String, send: PaykitRailOnchainSend) async throws -> String? {
+    private func savingsStatus(attemptId: String, send: PaykitRailOnchainSend) async throws -> PaykitRailOnchainStatus {
         let requestId = Self.requestId(attemptId)
         let attempts = OnchainSendAttemptService.shared
         if let txid = try await attempts.acceptedTransactionId(for: requestId) {
             await settleSavingsSend(attemptId: attemptId, requestId: requestId, txid: txid)
-            return txid
+            return .sent(txid: txid)
         }
-        // The journal holds one attempt; once a later send replaced this one, only a confirmed candidate proves it paid.
+        // The journal holds one attempt; once a later send replaced this one, only a confirmed candidate proves it paid,
+        // and a candidate the wallet no longer knows was released unpaid.
         let isReplaced = try await !attempts.hasAttempt(for: requestId)
-        guard isReplaced, let candidate = send.candidateTxid,
-              let payments = await lightning.listPayments(), Self.confirmedAt(payments, txid: candidate) != nil
-        else { return nil }
-        return candidate
+        guard isReplaced, let candidate = send.candidateTxid, let payments = await lightning.listPayments() else { return .pending }
+        if Self.confirmedAt(payments, txid: candidate) != nil {
+            return .sent(txid: candidate)
+        }
+        let isKnown = payments.contains {
+            if case let .onchain(txid, _) = $0.kind {
+                return txid.caseInsensitiveCompare(candidate) == .orderedSame
+            }
+            return false
+        }
+        return isKnown ? .pending : .failed
     }
 
-    private func swapTxid(_ send: PaykitRailOnchainSend) async throws -> String? {
-        guard let swapId = send.swapId else { return nil }
-        return try await PubkySwapsRouteService.claimTxid(swapId: swapId)
+    private func swapStatus(_ send: PaykitRailOnchainSend) async throws -> PaykitRailOnchainStatus {
+        guard let swapId = send.swapId else { return .pending }
+        do {
+            return try await PubkySwapsRouteService.claimTxid(swapId: swapId).map { .sent(txid: $0) } ?? .pending
+        } catch PubkySwapClaimError.failed {
+            return .failed
+        }
     }
 
-    private func sparkTxid(_ send: PaykitRailOnchainSend) async throws -> String? {
+    private func sparkStatus(_ send: PaykitRailOnchainSend) async throws -> PaykitRailOnchainStatus {
         let attempt = SparkWithdrawalAttempt(address: send.address, amountSats: send.sats)
         if SparkManager.pendingContactWithdrawal?.attempt == attempt {
-            return nil
+            return .pending
         }
         if let resolution = await MainActor.run(body: { SparkManager.lastContactWithdrawalResolution }), resolution.attempt == attempt {
-            return resolution.txId
+            // The journal closed without a txid: Spark sent nothing.
+            return resolution.txId.map { .sent(txid: $0) } ?? .failed
         }
         for txid in SparkManager.contactWithdrawalTxIds {
             guard let activity = try await CoreService.shared.activity.getOnchainActivityByTxId(txid: txid) else { continue }
             if activity.address == send.address, activity.value == send.sats, activity.timestamp >= send.startedAt {
-                return activity.txId
+                return .sent(txid: activity.txId)
             }
         }
-        return nil
+        return .pending
     }
 
     // MARK: Received
@@ -453,6 +480,8 @@ struct PaykitRailOnchainSend: Codable, Equatable {
     var txid: String?
     /// A savings transaction whose broadcast outcome was unknown or refused.
     var candidateTxid: String?
+    /// Ended without paying the payee.
+    var failed = false
 }
 
 /// The attempts' on-chain sends, by attempt ID.
