@@ -2229,3 +2229,6 @@
 "usdt__receive_copied" = "Address copied to clipboard.\nMake sure USDT is only sent on the selected network.";
 
 "wallet__balance_updating" = "Updating balance…";
+"contacts__signer_takeover_title" = "Use this device for payments?";
+"contacts__signer_takeover_text" = "Your payments identity is set up on another device. Bitkit can take over signing here; the other device then stops making payments for this identity.";
+"contacts__signer_takeover_confirm" = "Use this device";

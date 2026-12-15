@@ -2140,3 +2140,6 @@
 "subscriptions__allowance_auto_paid" = "Zaplaceno automaticky";
 
 "wallet__balance_updating" = "Aktualizace zůstatku…";
+"contacts__signer_takeover_title" = "Používat toto zařízení pro platby?";
+"contacts__signer_takeover_text" = "Vaše platební identita je nastavena na jiném zařízení. Bitkit může převzít podepisování zde; druhé zařízení pak pro tuto identitu přestane provádět platby.";
+"contacts__signer_takeover_confirm" = "Použít toto zařízení";

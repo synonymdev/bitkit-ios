@@ -65,6 +65,7 @@ struct AppScene: View {
     @StateObject private var wipeCoordinator = WipeCoordinator.shared
     @StateObject private var languageManager = LanguageManager.shared
     @StateObject private var pubkyProfile: PubkyProfileManager
+    @StateObject private var contactsManager = ContactsManager()
     @State private var keyboardManager = KeyboardManager()
     @State private var trezorManager: TrezorManager
     @State private var trezorViewModel: TrezorViewModel
@@ -85,6 +86,8 @@ struct AppScene: View {
     /// What waits for the app to be active, after a background push launched it or a start came while in the background.
     @State private var deferredWalletStart: DeferredWalletStart?
     @State private var failedStartRetry = FailedStartRetry()
+    @State private var isContactRefreshForeground = false
+    @State private var shopContactImport: (id: UUID, task: Task<Void, Never>)?
 
     private var nodeRestarter: NodeRestarter {
         NodeRestarter(
@@ -223,6 +226,11 @@ struct AppScene: View {
                 }
             }
             .task(id: wakeRegistrationInputs) { await WakeManager.shared.registerIfAllowed(wakeRegistrationInputs) }
+            .task(id: foregroundContactSession) {
+                shopContactImport?.task.cancel()
+                shopContactImport = nil
+                await refreshForegroundContacts()
+            }
             .onChange(of: currency.hasStaleData) { _, newValue in handleCurrencyStaleData(newValue) }
             .onChange(of: wallet.walletExists) { _, newValue in handleWalletExistsChange(newValue) }
             .onChange(of: wallet.nodeLifecycleState) { _, newValue in handleNodeLifecycleChange(newValue) }
@@ -280,6 +288,7 @@ struct AppScene: View {
             .environmentObject(transferTracking)
             .environmentObject(channelDetails)
             .environmentObject(pubkyProfile)
+            .environmentObject(contactsManager)
             .environment(keyboardManager)
             .environment(trezorManager)
             .environment(trezorViewModel)
@@ -304,6 +313,18 @@ struct AppScene: View {
                 }
             }
             .onChange(of: pubkyProfile.sessionRestorationNeedsUpdate) { showPendingProfileUpdateToast() }
+            .onChange(of: pubkyProfile.authState) { _, authState in
+                if authState == .idle {
+                    contactsManager.reset()
+                }
+            }
+            .onReceive(PubkyProfileManager.sessionSettledPublisher) {
+                Task { await refreshForegroundContacts() }
+            }
+            .onChange(of: navigation.currentRoute) { oldRoute, newRoute in
+                guard shouldDiscardPendingImport(currentRoute: oldRoute, destination: newRoute) else { return }
+                contactsManager.clearPendingImport()
+            }
             .onChange(of: pubkyProfile.adoptedSourceLost) { _, lost in
                 if lost {
                     pubkyProfile.adoptedSourceLost = false
@@ -858,7 +879,54 @@ struct AppScene: View {
         }
     }
 
+    /// The signed-in session whose contacts the foreground keeps current, while contacts are on.
+    private var foregroundContactSession: PubkyProfileManager.SignedInSession? {
+        guard isContactRefreshForeground, network.isConnected, PaykitFeatureFlags.isUIEnabled,
+              wallet.walletExists == true, pubkyProfile.authState == .authenticated
+        else { return nil }
+        return pubkyProfile.currentSession
+    }
+
+    private func refreshForegroundContacts() async {
+        guard let session = foregroundContactSession, pubkyProfile.automaticPaykitSession == session else { return }
+        startShopContactImport()
+        do {
+            try await contactsManager.refreshContacts(for: session.publicKey)
+        } catch is CancellationError {
+            return
+        } catch {
+            Logger.warn("Failed to refresh contacts: \(error)", context: "AppScene")
+        }
+    }
+
+    private func startShopContactImport() {
+        guard shopContactImport == nil, let session = foregroundContactSession,
+              pubkyProfile.automaticPaykitSession == session
+        else { return }
+        let id = UUID()
+        let task = Task {
+            defer {
+                if shopContactImport?.id == id {
+                    shopContactImport = nil
+                }
+            }
+            do {
+                try await contactsManager.importShopContacts(for: session.publicKey) {
+                    foregroundContactSession == session && pubkyProfile.automaticPaykitSession == session
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                Logger.warn("Failed to import Shop contacts: \(error)", context: "AppScene")
+            }
+        }
+        shopContactImport = (id, task)
+    }
+
     private func handleScenePhaseChange(_ newPhase: ScenePhase) {
+        if newPhase != .inactive {
+            isContactRefreshForeground = newPhase == .active
+        }
         Logger.info("Scene phase changed: \(newPhase)", context: "AppScene")
         BackupService.shared.setAppActive(newPhase == .active)
 

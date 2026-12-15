@@ -31,7 +31,24 @@ final class PaykitWalletService: Sendable {
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.
     func wipe() async throws {
-        try await lifecycle.wipe()
+        do {
+            try await lifecycle.wipe()
+        } catch {
+            await PaykitSignerTakeover.shared.decline()
+            throw error
+        }
+        await PaykitSignerTakeover.shared.decline()
+    }
+
+    /// The user agreed that this device takes over signing from the identity's other signer: enrollment runs again with
+    /// that yes, once.
+    func confirmSignerTakeover() async {
+        await PaykitSignerTakeover.shared.approve()
+        await start()
+    }
+
+    func declineSignerTakeover() async {
+        await PaykitSignerTakeover.shared.decline()
     }
 
     private static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
@@ -57,13 +74,19 @@ final class PaykitWalletService: Sendable {
         var dropMarker = false
     }
 
-    static func storeReset(state: PaykitEnrollmentState?, identity: String, storeExists: Bool, databaseExists: Bool) -> StoreReset {
+    static func storeReset(
+        state: PaykitEnrollmentState?,
+        identity: String,
+        scopes: String = PaykitSdkEnrollmentSteps.scopes.recordKey,
+        storeExists: Bool,
+        databaseExists: Bool
+    ) -> StoreReset {
         guard let state else {
             // No marker on this device: the store was copied or restored, so it never goes live.
             return StoreReset(removeStore: storeExists)
         }
-        if state.identity != identity {
-            // Another identity's wallet, or a marker saved before identities were recorded.
+        if !state.matches(identity: identity, scopes: scopes) {
+            // Another identity's wallet, one enrolled with other scopes, or a marker saved before either was recorded.
             return StoreReset(removeStore: storeExists, dropMarker: true)
         }
         if state.appId != nil, !databaseExists {
@@ -143,8 +166,29 @@ final class PaykitWalletService: Sendable {
             clientId: PubkySessionService.clientID,
             identity: identity
         )
-        // `restoreOwnSigner` needs the user's confirmation (Paykit FFI README); the contacts flow asks for it.
-        return try await flow.enroll(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, confirmSignerTakeover: { false })
+        return try await enroll(
+            flow, identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, attempt: attempt, takeover: PaykitSignerTakeover.shared
+        )
+    }
+
+    /// `restoreOwnSigner` needs the user's yes (Paykit FFI README). Without one, enrollment stops and the takeover waits for
+    /// the user's answer; a yes counts for one enrollment.
+    static func enroll<Steps: PaykitEnrollmentSteps>(
+        _ flow: PaykitEnrollmentFlow<Steps>,
+        identitySecret: Data,
+        dispatchOrigin: String,
+        attempt: PaykitOpenAttempt,
+        takeover: PaykitSignerTakeover
+    ) async throws -> Steps.Wallet? {
+        let approved = await takeover.takeApproval()
+        do {
+            return try await flow.enroll(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, confirmSignerTakeover: { approved })
+        } catch WalletError.SignerRestoreRequired {
+            try attempt.check()
+            Logger.info("Paykit enrollment waits for the user to confirm the signer takeover", context: context)
+            await takeover.ask()
+            return nil
+        }
     }
 
     // MARK: - Feed

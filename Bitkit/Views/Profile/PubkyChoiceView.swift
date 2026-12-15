@@ -4,6 +4,7 @@ struct PubkyChoiceView: View {
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
+    @EnvironmentObject var contactsManager: ContactsManager
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var ringPubkys: [String] = []
@@ -64,6 +65,26 @@ struct PubkyChoiceView: View {
     @MainActor
     static func destinationAfterAdoption(pubkyProfile: PubkyProfileManager) -> Route? {
         pubkyProfile.isProfileSetupPending ? nil : .profile
+    }
+
+    /// With contacts on, the adopted identity's follows are offered for import first. Discovery can outlast the refresh of a
+    /// reused row profile; when that refresh finds the profile removed, Create Profile is open and the import is dropped.
+    @MainActor
+    static func destinationAfterAdoption(
+        of adopted: PubkyProfile,
+        pubkyProfile: PubkyProfileManager,
+        contactsManager: ContactsManager,
+        isContactsEnabled: Bool = PaykitFeatureFlags.isUIEnabled
+    ) async -> Route? {
+        guard isContactsEnabled, !pubkyProfile.isProfileSetupPending else {
+            return destinationAfterAdoption(pubkyProfile: pubkyProfile)
+        }
+        let hasImport = await contactsManager.prepareImport(profile: pubkyProfile.profile, publicKey: adopted.publicKey)
+        guard !pubkyProfile.isProfileSetupPending else {
+            contactsManager.clearPendingImport()
+            return nil
+        }
+        return hasImport ? .contactImportOverview : .profile
     }
 
     var body: some View {
@@ -181,12 +202,16 @@ struct PubkyChoiceView: View {
         defer { adoptingPubky = nil }
 
         do {
-            guard try await Self.adoptRingIdentity(pubky, pubkyProfile: pubkyProfile, reloadRows: reloadIdentities) != nil else {
+            guard let adopted = try await Self.adoptRingIdentity(pubky, pubkyProfile: pubkyProfile, reloadRows: reloadIdentities) else {
                 navigation.navigate(.createProfile)
                 return
             }
 
-            if let destination = Self.destinationAfterAdoption(pubkyProfile: pubkyProfile) {
+            if let destination = await Self.destinationAfterAdoption(
+                of: adopted,
+                pubkyProfile: pubkyProfile,
+                contactsManager: contactsManager
+            ) {
                 navigation.path = [destination]
             }
         } catch is CancellationError {
@@ -239,6 +264,7 @@ struct PubkyChoiceView: View {
             .environmentObject(AppViewModel())
             .environmentObject(NavigationViewModel())
             .environmentObject(PubkyProfileManager())
+            .environmentObject(ContactsManager())
             .environmentObject(WalletViewModel())
     }
     .preferredColorScheme(.dark)

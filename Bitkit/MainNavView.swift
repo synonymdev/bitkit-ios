@@ -6,6 +6,7 @@ struct MainNavView: View {
 
     @EnvironmentObject private var app: AppViewModel
     @Environment(CameraManager.self) private var cameraManager
+    @EnvironmentObject private var contactsManager: ContactsManager
     @EnvironmentObject private var currency: CurrencyViewModel
     @EnvironmentObject private var navigation: NavigationViewModel
     @EnvironmentObject private var notificationManager: PushNotificationManager
@@ -25,8 +26,23 @@ struct MainNavView: View {
     @State private var showClipboardAlert = false
     @State private var clipboardUri: String?
     @State private var didResumePendingPubkyProfileSetup = false
+    @State private var isPreparingPendingContactDeepLink = false
+    @State private var retryPendingContactAfterDeletion = false
     init(canHandleDeepLinks: Bool = true) {
         self.canHandleDeepLinks = canHandleDeepLinks
+    }
+
+    private var isContactDeepLinkReady: Bool {
+        canRoutePubkyContactLink(
+            isPaykitUIActive: PaykitFeatureFlags.isUIEnabled,
+            isPubkyInitialized: pubkyProfile.isInitialized,
+            hasLoadedContacts: contactsManager.hasLoaded,
+            hasSignedInIdentity: pubkyProfile.isAuthenticated
+        )
+    }
+
+    private var canPrepareContactDeepLink: Bool {
+        !PaykitFeatureFlags.isUIEnabled || (pubkyProfile.isInitialized && !pubkyProfile.isRestoringSession)
     }
 
     private var pendingProfileSetupResumeState: PendingProfileSetupResumeState {
@@ -385,6 +401,17 @@ struct MainNavView: View {
                 guard canHandleDeepLinks, url != nil else { return }
                 Task { await handlePendingDeepLink() }
             }
+            .onChange(of: pubkyProfile.isDeletingProfile) { _, isDeleting in
+                guard !isDeleting, canHandleDeepLinks,
+                      let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url)
+                else { return }
+                retryPendingContactAfterDeletion = true
+                Task { await handlePendingDeepLink() }
+            }
+            .onChange(of: isPreparingPendingContactDeepLink) { _, isPreparing in
+                guard !isPreparing, retryPendingContactAfterDeletion, !pubkyProfile.isDeletingProfile else { return }
+                Task { await handlePendingDeepLink() }
+            }
             .onChange(of: sheets.isPubkyAuthApprovalShownOrPending) { _, isShownOrPending in
                 guard canHandleDeepLinks, !isShownOrPending else { return }
                 Task {
@@ -392,9 +419,27 @@ struct MainNavView: View {
                     await handlePendingDeepLink()
                 }
             }
-            .task(id: wallet.nodeLifecycleState == .running) {
-                guard canHandleDeepLinks, wallet.nodeLifecycleState == .running, app.pendingDeepLinkURL != nil else { return }
+            .task(id: scenePhase == .active) {
+                guard scenePhase == .active, canHandleDeepLinks,
+                      let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url)
+                else { return }
                 await handlePendingDeepLink()
+            }
+            .task(id: wallet.nodeLifecycleState == .running) {
+                guard canHandleDeepLinks,
+                      wallet.nodeLifecycleState == .running,
+                      let url = app.pendingDeepLinkURL,
+                      !PubkyContactLink.matches(url)
+                else { return }
+                await handlePendingDeepLink()
+            }
+            .onChange(of: canPrepareContactDeepLink) { _, canPrepare in
+                guard canHandleDeepLinks, canPrepare else { return }
+                Task { await handlePendingDeepLink() }
+            }
+            .onChange(of: isContactDeepLinkReady) { _, isReady in
+                guard canHandleDeepLinks, isReady else { return }
+                Task { await handlePendingDeepLink() }
             }
             .alert(
                 t("other__clipboard_redirect_title"),
@@ -485,9 +530,74 @@ struct MainNavView: View {
 
                 // Profile & Contacts
                 case .contacts:
-                    ComingSoonScreen()
+                    if PaykitFeatureFlags.isUIEnabled {
+                        ContactsDestinationView()
+                    } else {
+                        ComingSoonScreen()
+                    }
                 case .contactsIntro:
-                    ComingSoonScreen()
+                    if PaykitFeatureFlags.isUIEnabled {
+                        ContactsIntroView()
+                    } else {
+                        ComingSoonScreen()
+                    }
+                case let .contactDetail(publicKey):
+                    if PaykitFeatureFlags.isUIEnabled {
+                        ContactDetailView(publicKey: publicKey)
+                    } else {
+                        paykitDisabledRedirectView
+                    }
+                case let .contactSaved(publicKey):
+                    if PaykitFeatureFlags.isUIEnabled {
+                        ContactDetailView(publicKey: publicKey, showsDeleteAction: true)
+                    } else {
+                        paykitDisabledRedirectView
+                    }
+                case let .contactActivity(publicKey):
+                    if PaykitFeatureFlags.isUIEnabled {
+                        ContactActivityView(publicKey: publicKey)
+                    } else {
+                        paykitDisabledRedirectView
+                    }
+                case let .assignActivityContact(activityId, walletId):
+                    if PaykitFeatureFlags.isUIEnabled {
+                        AssignActivityContactView(activityId: activityId, walletId: walletId)
+                    } else {
+                        paykitDisabledRedirectView
+                    }
+                case .contactImportOverview:
+                    if !PaykitFeatureFlags.isUIEnabled {
+                        paykitDisabledRedirectView
+                    } else if let fallbackRoute = fallbackRouteForMissingPendingImport(hasPendingImport: contactsManager.hasPendingImport) {
+                        missingPendingImportView(fallbackRoute: fallbackRoute)
+                    } else if let profile = contactsManager.pendingImportProfile {
+                        ContactImportOverviewView(
+                            profile: profile,
+                            contacts: contactsManager.pendingImportContacts
+                        )
+                    } else {
+                        missingPendingImportView(fallbackRoute: .contacts)
+                    }
+                case .contactImportSelect:
+                    if !PaykitFeatureFlags.isUIEnabled {
+                        paykitDisabledRedirectView
+                    } else if let fallbackRoute = fallbackRouteForMissingPendingImport(hasPendingImport: contactsManager.hasPendingImport) {
+                        missingPendingImportView(fallbackRoute: fallbackRoute)
+                    } else {
+                        ContactImportSelectView(contacts: contactsManager.pendingImportContacts)
+                    }
+                case let .addContact(publicKey):
+                    if PaykitFeatureFlags.isUIEnabled {
+                        AddContactView(publicKey: publicKey)
+                    } else {
+                        paykitDisabledRedirectView
+                    }
+                case let .editContact(publicKey):
+                    if PaykitFeatureFlags.isUIEnabled {
+                        EditContactView(publicKey: publicKey)
+                    } else {
+                        paykitDisabledRedirectView
+                    }
                 case .profile:
                     if let initializationErrorMessage = pubkyProfile.initializationErrorMessage {
                         pubkyInitializationErrorView(message: initializationErrorMessage)
@@ -570,6 +680,24 @@ struct MainNavView: View {
             }
     }
 
+    private func missingPendingImportView(fallbackRoute: Route) -> some View {
+        Color.customBlack
+            .task {
+                guard navigation.currentRoute?.isContactImportRoute == true else {
+                    return
+                }
+
+                navigation.path = [fallbackRoute]
+            }
+    }
+
+    private var paykitDisabledRedirectView: some View {
+        Color.customBlack
+            .task {
+                navigation.reset()
+            }
+    }
+
     private func handleClipboardIfEnabled() {
         guard settings.readClipboard, !showClipboardAlert, !sheets.isAnySheetOpen, !sheets.isReplacingSheet,
               !usdt.isSendPresented else { return }
@@ -584,6 +712,8 @@ struct MainNavView: View {
             let isSupported = if let uri, !uri.isEmpty {
                 await ClipboardPromptValidator.isSupportedURI(
                     uri,
+                    ownPublicKey: pubkyProfile.publicKey,
+                    contacts: contactsManager.contacts,
                     isUsdtEnabled: settings.isUsdtEnabled && !usdt.isSendPresented
                 )
             } else {
@@ -620,6 +750,16 @@ struct MainNavView: View {
                     clipboardUri = nil
                     return
                 }
+                if let route = resolvePastedPubkyRoute(
+                    input: uri,
+                    ownPublicKey: pubkyProfile.publicKey,
+                    contacts: contactsManager.contacts
+                ) {
+                    navigation.navigate(route)
+                    clipboardUri = nil
+                    return
+                }
+
                 await wallet.waitForNodeToRun()
                 try await Task.sleep(nanoseconds: Self.nodeReadyDelayNanoseconds)
                 try await app.handleScannedData(
@@ -653,11 +793,50 @@ struct MainNavView: View {
     }
 
     private func handlePendingDeepLink() async {
-        await app.routePendingDeepLinkIfReady(
-            canHandleDeepLinks,
-            nodeIsRunning: wallet.nodeLifecycleState == .running
-        ) { url in
-            await handleDeepLink(url)
+        guard !isPreparingPendingContactDeepLink else { return }
+        retryPendingContactAfterDeletion = false
+        var contactsReady = true
+        await prepareAndRoutePendingDeepLink {
+            contactsReady = await loadContactsForPendingDeepLinkIfNeeded()
+        } routing: {
+            guard contactsReady else { return }
+            await app.routePendingDeepLinkIfReady(
+                canHandleDeepLinks,
+                nodeIsRunning: wallet.nodeLifecycleState == .running,
+                pubkyContactsAreReady: isContactDeepLinkReady
+            ) { url in
+                await handleDeepLink(url)
+            }
+        }
+    }
+
+    private func loadContactsForPendingDeepLinkIfNeeded() async -> Bool {
+        guard PaykitFeatureFlags.isUIEnabled,
+              pubkyProfile.isInitialized,
+              !isPreparingPendingContactDeepLink,
+              let url = app.pendingDeepLinkURL,
+              PubkyContactLink.publicKey(from: url) != nil
+        else { return true }
+
+        guard !pubkyProfile.isDeletingProfile else { return false }
+        isPreparingPendingContactDeepLink = true
+        defer {
+            isPreparingPendingContactDeepLink = false
+            if app.pendingDeepLinkURL != url {
+                Task { await handlePendingDeepLink() }
+            }
+        }
+
+        do {
+            return try await preparePubkyContactLink(profile: pubkyProfile, contacts: contactsManager)
+        } catch is CancellationError {
+            return false
+        } catch {
+            Logger.warn("Failed to load contacts before routing contact link: \(error)", context: "MainNavView")
+            if app.pendingDeepLinkURL == url {
+                showScanError()
+            }
+            return false
         }
     }
 
@@ -680,8 +859,29 @@ struct MainNavView: View {
                 }
                 return
             }
-            // Contact links return with Paykit v0.2 contacts.
             if PubkyContactLink.matches(url) {
+                guard let publicKey = try pubkyContactPublicKeyForRouting(from: url, isPaykitUIActive: PaykitFeatureFlags.isUIEnabled)
+                else { return }
+                guard pubkyProfile.initializationErrorMessage == nil,
+                      isContactDeepLinkReady
+                else { throw ContactsManagerError.invalidPublicKey }
+
+                if routePublicContactIfSignedOut(publicKey: publicKey, profile: pubkyProfile, navigation: navigation) {
+                    return
+                }
+
+                scannerManager.configure(
+                    app: app,
+                    contactsManager: contactsManager,
+                    currency: currency,
+                    settings: settings,
+                    navigation: navigation,
+                    pubkyProfile: pubkyProfile,
+                    sheets: sheets,
+                    wallet: wallet,
+                    hwWalletManager: hwWalletManager
+                )
+                await scannerManager.handleScan(publicKey, context: .main)
                 return
             }
             try await app.handleDeepLinkData(
