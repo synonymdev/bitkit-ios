@@ -1083,6 +1083,7 @@
 "contacts__intro_title" = "Contactos\n<accent>dinâmicos</accent>";
 "contacts__my_profile" = "O MEU PERFIL";
 "contacts__error_loading" = "Falha ao carregar contactos";
+"contacts__error_unavailable" = "Os contactos não estão disponíveis de momento. Tente novamente mais tarde.";
 "contacts__nav_title" = "Contatos";
 "contacts__add_title" = "Adicionar contacto";
 "contacts__add_description" = "Adicione um novo contacto ao ler o QR dele ou ao colar o pubky abaixo.";

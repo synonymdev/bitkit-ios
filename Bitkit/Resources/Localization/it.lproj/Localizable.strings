@@ -1261,6 +1261,7 @@
 "contacts__intro_title" = "Contatti\n<accent>dinamici</accent>";
 "contacts__my_profile" = "IL MIO PROFILO";
 "contacts__error_loading" = "Impossibile caricare i contatti";
+"contacts__error_unavailable" = "I contatti non sono disponibili al momento. Riprova più tardi.";
 "contacts__nav_title" = "Contatti";
 "contacts__add_title" = "Aggiungi Contatto";
 "contacts__add_description" = "Aggiungi un nuovo contatto scansionando il suo QR o incollando qui sotto il suo pubky.";

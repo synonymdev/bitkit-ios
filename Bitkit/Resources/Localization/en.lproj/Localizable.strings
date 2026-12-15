@@ -1279,6 +1279,7 @@
 "contacts__intro_title" = "Dynamic\n<accent>contacts</accent>";
 "contacts__my_profile" = "MY PROFILE";
 "contacts__error_loading" = "Failed to load contacts";
+"contacts__error_unavailable" = "Contacts aren't available right now. Please try again later.";
 "contacts__nav_title" = "Contacts";
 "contacts__qr_scan_label" = "Scan to add {name}";
 "contacts__add_title" = "Add Contact";

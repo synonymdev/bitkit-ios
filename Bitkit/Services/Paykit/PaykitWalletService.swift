@@ -1,4 +1,5 @@
 import BitkitCore
+import Combine
 import Foundation
 import Paykit
 
@@ -20,13 +21,21 @@ final class PaykitWalletService: Sendable {
         get async { await lifecycle.wallet }
     }
 
+    /// Posted when a start opens the wallet, so screens that needed it load again.
+    static let walletOpenedNotification = Notification.Name("PaykitWalletOpened")
+
+    static var walletOpenedPublisher: AnyPublisher<Void, Never> {
+        NotificationCenter.default.publisher(for: walletOpenedNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
+    }
+
     func start() async {
         await lifecycle.start()
     }
 
-    /// Ends the feed and releases the store's writer, so another handle can open it.
+    /// Ends the feed and releases the store's writer, so another handle can open it. A takeover question or yes belongs
+    /// to the identity signing out, so it goes too.
     func shutdown() async {
-        await lifecycle.shutdown()
+        await Self.shutdown(lifecycle, takeover: PaykitSignerTakeover.shared)
     }
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.
@@ -43,12 +52,24 @@ final class PaykitWalletService: Sendable {
     /// The user agreed that this device takes over signing from the identity's other signer: enrollment runs again with
     /// that yes, once.
     func confirmSignerTakeover() async {
-        await PaykitSignerTakeover.shared.approve()
-        await start()
+        await Self.confirmSignerTakeover(lifecycle, takeover: PaykitSignerTakeover.shared)
     }
 
     func declineSignerTakeover() async {
         await PaykitSignerTakeover.shared.decline()
+    }
+
+    static func shutdown(_ lifecycle: PaykitWalletLifecycle<some Sendable>, takeover: PaykitSignerTakeover) async {
+        await lifecycle.shutdown()
+        await takeover.decline()
+    }
+
+    /// The yes holds for the asking identity within the start it triggers; a yes that start did not use is dropped.
+    static func confirmSignerTakeover(_ lifecycle: PaykitWalletLifecycle<some Sendable>, takeover: PaykitSignerTakeover) async {
+        let attempt = await lifecycle.currentAttempt()
+        await takeover.approve(attempt: attempt)
+        await lifecycle.start()
+        await takeover.dropApproval(for: attempt)
     }
 
     private static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
@@ -65,7 +86,8 @@ final class PaykitWalletService: Sendable {
             if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
                 try FileManager.default.removeItem(at: Env.paykitStorage)
             }
-        }
+        },
+        opened: { NotificationCenter.default.post(name: PaykitWalletService.walletOpenedNotification, object: nil) }
     )
 
     /// What opening must clear before it enrolls anew.
@@ -172,7 +194,7 @@ final class PaykitWalletService: Sendable {
     }
 
     /// `restoreOwnSigner` needs the user's yes (Paykit FFI README). Without one, enrollment stops and the takeover waits for
-    /// the user's answer; a yes counts for one enrollment.
+    /// the user's answer; a yes counts for one enrollment of the identity and attempt it was given for.
     static func enroll<Steps: PaykitEnrollmentSteps>(
         _ flow: PaykitEnrollmentFlow<Steps>,
         identitySecret: Data,
@@ -180,13 +202,13 @@ final class PaykitWalletService: Sendable {
         attempt: PaykitOpenAttempt,
         takeover: PaykitSignerTakeover
     ) async throws -> Steps.Wallet? {
-        let approved = await takeover.takeApproval()
+        let approved = await takeover.takeApproval(identity: flow.identity, attempt: attempt)
         do {
             return try await flow.enroll(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, confirmSignerTakeover: { approved })
         } catch WalletError.SignerRestoreRequired {
             try attempt.check()
             Logger.info("Paykit enrollment waits for the user to confirm the signer takeover", context: context)
-            await takeover.ask()
+            await takeover.ask(identity: flow.identity)
             return nil
         }
     }

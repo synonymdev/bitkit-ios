@@ -201,8 +201,9 @@ struct AddContactView: View {
             isLoading = false
             return
         case let .valid(normalizedKey):
-            if let profile = await contactsManager.fetchContactProfile(publicKey: normalizedKey, includePlaceholder: true, retryTransient: true) {
-                guard !Task.isCancelled else { return }
+            let profile = await contactsManager.fetchContactProfile(publicKey: normalizedKey, includePlaceholder: true, retryTransient: true)
+            guard !Task.isCancelled else { return }
+            if let profile {
                 fetchedProfile = profile
             } else {
                 errorMessage = t("contacts__add_error")
@@ -231,6 +232,8 @@ struct AddContactView: View {
                 ownPublicKey: pubkyProfile.publicKey
             )
             navigation.path = [.contacts, .contactSaved(publicKey: normalizedPublicKey)]
+        } catch is CancellationError {
+            Logger.info("Contact save stopped by a session change", context: "AddContactView")
         } catch {
             Logger.error("Failed to save contact: \(error)", context: "AddContactView")
             app.toast(type: .error, title: t("contacts__add_error"), description: error.localizedDescription)

@@ -1280,6 +1280,7 @@
 "contacts__intro_title" = "Динамические\n<accent>контакты</accent>";
 "contacts__my_profile" = "МОЙ ПРОФИЛЬ";
 "contacts__error_loading" = "Не удалось загрузить контакты";
+"contacts__error_unavailable" = "Контакты сейчас недоступны. Повторите попытку позже.";
 "contacts__nav_title" = "Контакты";
 "contacts__add_title" = "Добавить Контакт";
 "contacts__add_description" = "Добавьте новый контакт, отсканировав его QR-код или вставив его pubky ниже.";

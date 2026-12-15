@@ -601,8 +601,11 @@ class ContactsManager: ObservableObject {
 
     // MARK: - Add Contact
 
-    /// Saving a contact the user removed before unblocks it: adding is the user's explicit choice.
+    /// Saving a contact the user removed before unblocks it: adding is the user's explicit choice. A reset or another
+    /// identity's load while it runs, such as after a sign-out, stops it with `CancellationError`: it saves nothing once
+    /// the session changed and adds nothing to the next session's list.
     func addContact(publicKey: String, existingProfile: PubkyProfile? = nil, ownPublicKey: String? = nil) async throws {
+        let profilesGeneration = resolvedProfilesGeneration
         guard let prefixedKey = PubkyPublicKeyFormat.normalized(publicKey) else {
             throw ContactsManagerError.invalidPublicKey
         }
@@ -629,7 +632,15 @@ class ContactsManager: ObservableObject {
             try await resolveContactProfile(publicKey: prefixedKey, includePlaceholder: true, retryTransient: true)
         }
 
+        guard profilesGeneration == resolvedProfilesGeneration else {
+            Logger.info("Dropped a contact add that a reset overtook", context: "ContactsManager")
+            throw CancellationError()
+        }
         try await contactsHost.saveContact(publicKey: prefixedKey)
+        guard profilesGeneration == resolvedProfilesGeneration else {
+            Logger.info("Kept a contact add that a reset overtook out of the list", context: "ContactsManager")
+            throw CancellationError()
+        }
 
         Logger.info("Added contact \(PubkyPublicKeyFormat.redacted(prefixedKey))", context: "ContactsManager")
 
