@@ -8,7 +8,7 @@ default:
 list:
     @printf "%s\n" \
         "run [release] [logs]" \
-        "logs [device]" \
+        "logs [udid]" \
         "clean [build|derived-data|modules|spm|all]..."
 
 run mode="" logs="":
@@ -51,7 +51,7 @@ run mode="" logs="":
 
 # Follow the running app's log lines on a connected iPhone without relaunching it. Lines appear when the build has
 # BITKIT_CONSOLE_LOGS on: Debug builds and `just run release logs`; App Store builds have it off.
-logs device="":
+logs udid="":
     #!/usr/bin/env sh
     set -eu
 
@@ -60,11 +60,11 @@ logs device="":
         exit 1
     fi
     set -- --no-colors -p "Bitkit|BitkitNotification"
-    if [ -n "{{ device }}" ]; then
-        set -- "$@" -u "{{ device }}"
+    if [ -n "{{ udid }}" ]; then
+        set -- "$@" -u "{{ udid }}"
     fi
-    # Keep Bitkit's own lines, which end in [File.swift: function line: N], and drop the frameworks' noise
-    idevicesyslog "$@" | grep --line-buffered '\.swift: '
+    # Keep lines logged by Bitkit's own code, `Bitkit[123]` or `Bitkit(Bitkit.debug.dylib)[123]`, and drop the frameworks' noise
+    idevicesyslog "$@" | grep -E --line-buffered ' (Bitkit|BitkitNotification)(\((Bitkit|BitkitNotification)(\.debug\.dylib)?\))?\['
 
 clean *targets:
     #!/usr/bin/env sh

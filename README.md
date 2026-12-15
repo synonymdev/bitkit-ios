@@ -162,7 +162,7 @@ Day-to-day commands live in the `Justfile`:
 just run [release] [logs]
 
 # Follow the running app's log lines (Debug, or `just run release logs`) without relaunching it
-just logs [device]
+just logs [udid]
 
 # Clear caches, cheapest first
 just clean [build|derived-data|modules|spm|all]...
