@@ -14,7 +14,8 @@ final class JadeManagerTests: XCTestCase {
         reconnectBackoff: 0.02,
         reconnectAttempts: 4,
         connectPollInterval: 0.01,
-        connectMaxWait: 2
+        connectMaxWait: 2,
+        dropRetryDelay: 0.01
     )
 
     private var log: JadeCallLog!
@@ -270,7 +271,74 @@ final class JadeManagerTests: XCTestCase {
         XCTAssertNil(store.pendingNames[legacyWalletId])
         XCTAssertTrue(store.tagMoves.isEmpty)
         XCTAssertEqual(store.deletedTagIds, [legacyWalletId])
-        XCTAssertEqual(store.droppedIds, [fundingWalletId], "kept, so a cleanup that failed is tried again")
+        XCTAssertTrue(store.droppedIds.isEmpty, "done, so a later choice to keep the tags is honoured")
+    }
+
+    func testAWiredConnectKeepsTheDroppedMarkWhileTheOlderTagsCannotBeDeleted() async throws {
+        service.stubs.scanned = [JadeFixtures.device()]
+        service.stubs.exportHandler = { _ in
+            JadeAccountExport(masterFingerprint: "deadbeef", accountIndex: 0, accounts: [
+                JadeAccount(variant: .wpkh, xpub: JadeFixtures.xpub, derivationPath: "m/84'/1'/0'"),
+                JadeAccount(variant: .tr, xpub: "tpubTr", derivationPath: "m/86'/1'/0'"),
+            ])
+        }
+        let fundingWalletId = try HwWalletId.derive(xpubs: ["nativeSegwit": JadeFixtures.xpub], vendor: .blockstream)
+        let legacyWalletId = try HwWalletId.derive(xpubs: ["nativeSegwit": JadeFixtures.xpub, "taproot": "tpubTr"], vendor: .blockstream)
+        store.taggedIds = [legacyWalletId]
+        store.droppedIds = [fundingWalletId]
+        store.failingTagDeletes = 3
+        let moves = SnapshotPersistQueue()
+        let sut = makeManager(timing: Self.fastTiming, keptTagMoves: moves)
+
+        try await sut.connect(path: JadeFixtures.blePath)
+        await moves.drain(walletId: fundingWalletId)
+
+        XCTAssertEqual(store.deletedTagIds, [legacyWalletId, legacyWalletId, legacyWalletId])
+        XCTAssertEqual(store.droppedIds, [fundingWalletId], "kept, so the next wired connect tries again")
+    }
+
+    func testAWiredConnectKeepsTheDroppedMarkWhenTheTagsCannotBeRead() async throws {
+        service.stubs.scanned = [JadeFixtures.device()]
+        service.stubs.exportHandler = { _ in
+            JadeAccountExport(masterFingerprint: "deadbeef", accountIndex: 0, accounts: [
+                JadeAccount(variant: .wpkh, xpub: JadeFixtures.xpub, derivationPath: "m/84'/1'/0'"),
+                JadeAccount(variant: .tr, xpub: "tpubTr", derivationPath: "m/86'/1'/0'"),
+            ])
+        }
+        let fundingWalletId = try HwWalletId.derive(xpubs: ["nativeSegwit": JadeFixtures.xpub], vendor: .blockstream)
+        store.droppedIds = [fundingWalletId]
+        store.failsTagReads = true
+        let moves = SnapshotPersistQueue()
+        let sut = makeManager(keptTagMoves: moves)
+
+        try await sut.connect(path: JadeFixtures.blePath)
+        await moves.drain(walletId: fundingWalletId)
+
+        XCTAssertTrue(store.deletedTagIds.isEmpty)
+        XCTAssertEqual(store.droppedIds, [fundingWalletId])
+    }
+
+    func testAWiredConnectClearsTheDroppedMarkOnceARetriedDeleteSucceeds() async throws {
+        service.stubs.scanned = [JadeFixtures.device()]
+        service.stubs.exportHandler = { _ in
+            JadeAccountExport(masterFingerprint: "deadbeef", accountIndex: 0, accounts: [
+                JadeAccount(variant: .wpkh, xpub: JadeFixtures.xpub, derivationPath: "m/84'/1'/0'"),
+                JadeAccount(variant: .tr, xpub: "tpubTr", derivationPath: "m/86'/1'/0'"),
+            ])
+        }
+        let fundingWalletId = try HwWalletId.derive(xpubs: ["nativeSegwit": JadeFixtures.xpub], vendor: .blockstream)
+        let legacyWalletId = try HwWalletId.derive(xpubs: ["nativeSegwit": JadeFixtures.xpub, "taproot": "tpubTr"], vendor: .blockstream)
+        store.taggedIds = [legacyWalletId]
+        store.droppedIds = [fundingWalletId]
+        store.failingTagDeletes = 1
+        let moves = SnapshotPersistQueue()
+        let sut = makeManager(timing: Self.fastTiming, keptTagMoves: moves)
+
+        try await sut.connect(path: JadeFixtures.blePath)
+        await moves.drain(walletId: fundingWalletId)
+
+        XCTAssertEqual(store.deletedTagIds, [legacyWalletId, legacyWalletId])
+        XCTAssertTrue(store.droppedIds.isEmpty)
     }
 
     // MARK: - QR mode

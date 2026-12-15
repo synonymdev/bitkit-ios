@@ -321,10 +321,25 @@ enum HwKnownDeviceStorage {
         Set(UserDefaults.standard.stringArray(forKey: droppedJadeWalletIdsKey) ?? [])
     }
 
-    /// Never cleared but by `removeAll`: data a later removal keeps goes under this same id, which pairing still
-    /// adopts, and a wired connect that failed to drop the older data tries again on the next one.
+    /// Kept until a wired connect has dropped the older data (`clearJadeWalletDataDropped`): one that failed tries
+    /// again on the next.
     static func markJadeWalletDataDropped(walletId: String) {
         add(Set([walletId]), toKey: droppedJadeWalletIdsKey, notify: true)
+    }
+
+    /// Forgets the mark of `walletId` once its wired connect dropped what was kept under its older ids.
+    /// Its held copy goes too, so backups stop carrying it.
+    static func clearJadeWalletDataDropped(walletId: String) {
+        var cleared = false
+        for key in [droppedJadeWalletIdsKey, pairedDroppedJadeWalletIdsKey] {
+            let ids = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+            guard ids.contains(walletId) else { continue }
+            UserDefaults.standard.set(ids.subtracting([walletId]).sorted(), forKey: key)
+            cleared = true
+        }
+        if cleared {
+            namesChangedSubject.send()
+        }
     }
 
     /// Every dropped-Jade mark a backup carries: the ones applied here and the ones held for a wallet paired here.

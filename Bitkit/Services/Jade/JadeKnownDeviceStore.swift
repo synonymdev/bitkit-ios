@@ -13,7 +13,8 @@ protocol JadeKnownDeviceStoring {
     /// Ids still carrying a wallet's name or tags with no entry left: a removed or restored wallet.
     func keptWalletIds() -> Set<String>
     /// Ids that tag rows are kept under, read on the Core queue.
-    func taggedWalletIds() async -> Set<String>
+    /// Nil when the read failed.
+    func taggedWalletIds() async -> Set<String>?
     /// Moves the tags kept under `fromWalletId` onto `toWalletId`.
     func moveKeptTags(fromWalletId: String, toWalletId: String) async
     /// Ids that pending Paykit payment proofs are kept under.
@@ -23,8 +24,10 @@ protocol JadeKnownDeviceStoring {
     /// Wallets removed without keeping their data; see `HwKnownDeviceStorage.droppedJadeWalletIds`.
     func droppedWalletIds() -> Set<String>
     func markDataDropped(walletId: String)
-    /// Deletes the tags kept under `walletId`.
-    func deleteKeptTags(walletId: String) async
+    /// Forgets the mark of `walletId` once its wired connect dropped what was kept under its older ids.
+    func clearDataDropped(walletId: String)
+    /// Deletes the tags kept under `walletId`, returning whether that succeeded.
+    func deleteKeptTags(walletId: String) async -> Bool
 }
 
 extension JadeKnownDeviceStoring {
@@ -32,7 +35,7 @@ extension JadeKnownDeviceStoring {
         Set(loadPendingNames().keys)
     }
 
-    func taggedWalletIds() async -> Set<String> {
+    func taggedWalletIds() async -> Set<String>? {
         []
     }
 
@@ -50,7 +53,11 @@ extension JadeKnownDeviceStoring {
 
     func markDataDropped(walletId _: String) {}
 
-    func deleteKeptTags(walletId _: String) async {}
+    func clearDataDropped(walletId _: String) {}
+
+    func deleteKeptTags(walletId _: String) async -> Bool {
+        true
+    }
 }
 
 /// The Jade slice of `HwKnownDeviceStorage`.
@@ -76,8 +83,8 @@ struct JadeKnownDeviceStore: JadeKnownDeviceStoring {
         return Set(loadPendingNames().keys).union(tagged)
     }
 
-    func taggedWalletIds() async -> Set<String> {
-        let rows = await (try? CoreService.shared.activity.getAllPreActivityMetadata()) ?? []
+    func taggedWalletIds() async -> Set<String>? {
+        guard let rows = await (try? CoreService.shared.activity.getAllPreActivityMetadata()) else { return nil }
         return Set(rows.map(\.walletId).filter { !$0.isEmpty })
     }
 
@@ -109,11 +116,17 @@ struct JadeKnownDeviceStore: JadeKnownDeviceStoring {
         HwKnownDeviceStorage.markJadeWalletDataDropped(walletId: walletId)
     }
 
-    func deleteKeptTags(walletId: String) async {
+    func clearDataDropped(walletId: String) {
+        HwKnownDeviceStorage.clearJadeWalletDataDropped(walletId: walletId)
+    }
+
+    func deleteKeptTags(walletId: String) async -> Bool {
         do {
             _ = try await CoreService.shared.activity.deleteByWalletId(walletId)
+            return true
         } catch {
             Logger.error("Failed to drop tags kept under a Jade's older wallet id: \(error)", context: "JadeKnownDeviceStore")
+            return false
         }
     }
 }

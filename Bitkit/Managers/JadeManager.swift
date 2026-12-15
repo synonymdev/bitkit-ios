@@ -31,6 +31,8 @@ final class JadeManager {
         var reconnectAttempts = 4
         var connectPollInterval: TimeInterval = 0.25
         var connectMaxWait: TimeInterval = 28
+        /// Before the second try to drop a removed wallet's older tags; each later try waits that much longer.
+        var dropRetryDelay: TimeInterval = 2
     }
 
     static let allAccountTypes: [AccountType] = [.legacy, .wrappedSegwit, .nativeSegwit, .taproot]
@@ -38,6 +40,7 @@ final class JadeManager {
     private static let walletNameMaxLength = 50
     private static let backgroundTaskName = "JadeBluetoothRelease"
     private nonisolated static let logContext = "JadeManager"
+    private nonisolated static let dropAttempts = 3
 
     private(set) var isScanning = false
     private(set) var isConnecting = false
@@ -497,14 +500,41 @@ final class JadeManager {
             // Off the connect path, so the connect never waits on Core for the move or outlives a disconnect while it runs.
             // Queued per wallet, so a removal of this wallet waits for it instead of racing it.
             let store = store
+            let retryDelay = timing.dropRetryDelay
             // An id another pairing still holds keeps its tags and payments: they belong to that pairing.
             let held = Set(updated.compactMap(\.resolvedWalletId))
             keptTagMoves.enqueue(walletId: walletId) {
-                let tagged = await store.taggedWalletIds().subtracting(held)
-                for legacyWalletId in HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: walletId, keptWalletIds: tagged) {
-                    if isDropped {
-                        await store.deleteKeptTags(walletId: legacyWalletId)
+                let taggedRead = await store.taggedWalletIds()
+                let tagged = (taggedRead ?? []).subtracting(held)
+                let legacyWalletIds = HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: walletId, keptWalletIds: tagged)
+                // Unread tags drop on the next wired connect: an empty read would clear the mark while they are kept.
+                if isDropped, taggedRead != nil {
+                    // The mark stays until every older id's tags are gone: a delete that still fails after a few tries
+                    // runs again on the next wired connect. Once done, a later choice to keep those tags is honoured.
+                    var left = legacyWalletIds
+                    for attempt in 1 ... Self.dropAttempts where !left.isEmpty {
+                        if attempt > 1 {
+                            do {
+                                try await Task.sleep(for: .seconds(retryDelay * Double(attempt - 1)))
+                            } catch {
+                                return
+                            }
+                        }
+                        // A wipe or an earlier connect meanwhile settled this wallet's mark: nothing is left to drop.
+                        guard store.droppedWalletIds().contains(walletId) else { return }
+                        var failed: [String] = []
+                        for legacyWalletId in left where await !store.deleteKeptTags(walletId: legacyWalletId) {
+                            failed.append(legacyWalletId)
+                        }
+                        left = failed
+                    }
+                    if left.isEmpty {
+                        store.clearDataDropped(walletId: walletId)
                     } else {
+                        Logger.warn("Failed to drop the tags kept under a Jade's older wallet ids", context: Self.logContext)
+                    }
+                } else if !isDropped {
+                    for legacyWalletId in legacyWalletIds {
                         await store.moveKeptTags(fromWalletId: legacyWalletId, toWalletId: walletId)
                     }
                 }
