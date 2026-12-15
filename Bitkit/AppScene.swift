@@ -462,6 +462,11 @@ struct AppScene: View {
     @State private var walletIsInitializing: Bool? = nil
     @State private var isWalletBackupRestoreRunning = false
     @State private var didWalletBackupRestoreFail = false
+    /// Set once the backup restore of the wallet being restored in this process finished, so a retried start skips it.
+    @State private var didCompleteWalletBackupRestore = false
+    /// Set once a restored wallet's swap routes were recovered; recovery needs a running node.
+    @State private var didRestorePubkySwaps = false
+    @State private var isRestoringPubkySwaps = false
     /// Why the last backup restore failed, shown on the connection recovery screen after its retry.
     @State private var restoreFailureMessage: String?
     @ObservedObject private var connectionRecovery = ConnectionRecoveryService.shared
@@ -1392,6 +1397,8 @@ struct AppScene: View {
         isWalletBackupRestoreRunning = true
         walletIsInitializing = true
         didWalletBackupRestoreFail = false
+        didCompleteWalletBackupRestore = false
+        didRestorePubkySwaps = false
         restoreFailureMessage = nil
         defer { isWalletBackupRestoreRunning = false }
 
@@ -1414,20 +1421,26 @@ struct AppScene: View {
             restoreFailureMessage = restoreFailureMessage ?? t("onboarding__restore_error_description")
             return
         }
+        didCompleteWalletBackupRestore = true
 
         widgets.loadSavedWidgets()
         widgets.objectWillChange.send()
         pubkyProfile.scheduleInitializationAfterRestore()
         await startWallet(completingBackupRestore: true)
-        restorePubkySwaps()
+        // Otherwise the node's next start recovers them.
+        if wallet.nodeLifecycleState == .running {
+            restorePubkySwaps()
+        }
     }
 
     /// Finishes swap routes a restored wallet left in flight. A swap rebuilt from its provider's listing is claimed to
     /// Savings, since the contact's address did not survive the restore, so the user learns the payment came back; a
     /// swap still on record keeps its destination and is finished silently.
     private func restorePubkySwaps() {
-        guard PubkySwapsRouteService.isEnabled else { return }
+        guard PubkySwapsRouteService.isEnabled, !didRestorePubkySwaps, !isRestoringPubkySwaps else { return }
+        isRestoringPubkySwaps = true
         Task {
+            defer { isRestoringPubkySwaps = false }
             // Contacts load in the Paykit session's own task, and a saved provider among them recovers its swaps.
             await contactsManager.waitUntilLoaded(timeout: .seconds(15))
             let contacts = contactsManager.contacts.map(\.publicKey)
@@ -1438,6 +1451,7 @@ struct AppScene: View {
                 Logger.warn("Failed to restore Pubky Swaps routes: \(error)", context: "AppScene")
                 return
             }
+            didRestorePubkySwaps = true
             Logger.info("Restored \(swaps.restored.count) Pubky Swaps routes, \(swaps.known.count) known", context: "AppScene")
             // A known swap keeps the destination it was committed with, such as the contact, so it is driven silently.
             for swapId in swaps.known {
@@ -1461,7 +1475,11 @@ struct AppScene: View {
                 do {
                     walletIsInitializing = true
                     didWalletBackupRestoreFail = false
-                    let needsRestore = wallet.isRestoringWallet || BackupService.shared.hasPendingWalletRestore()
+                    let needsRestore = WalletBackupRestoreGate.retryNeedsRestore(
+                        isRestoringWallet: wallet.isRestoringWallet,
+                        didCompleteRestore: didCompleteWalletBackupRestore,
+                        hasPendingRestore: BackupService.shared.hasPendingWalletRestore()
+                    )
                     if !needsRestore {
                         _ = try connectionRecovery.replay()
                     }
@@ -1591,6 +1609,10 @@ struct AppScene: View {
             walletIsInitializing = true
         } else if state == .running {
             app.markAppStatusInit()
+            // A restore whose first wallet start failed recovered no swaps, as that needs the node; any later start does.
+            if didCompleteWalletBackupRestore {
+                restorePubkySwaps()
+            }
             BackupService.shared.startObservingBackups()
             QuickPayPaymentCoordinator.shared.reconcileAgainstLdk()
             Task {
