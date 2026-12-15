@@ -1516,7 +1516,8 @@ struct AppScene: View {
         }
     }
 
-    /// Returns why a backup restore failed, so the recovery screen shows that rather than the node start failure.
+    /// Returns why a backup restore failed, or that an offline retry waits for the network, so the recovery screen
+    /// shows that rather than the node start failure.
     private func retryWalletStart() async -> String? {
         let lifecycle = connectionRecovery.lifecycleID
         restoreFailureMessage = nil
@@ -1543,6 +1544,10 @@ struct AppScene: View {
                     try connectionRecovery.checkCurrentOperation()
                     if connectionRecovery.canReportStartupFailure() {
                         didWalletBackupRestoreFail = true
+                        restoreFailureMessage = WalletBackupRestoreGate.retryFailureMessage(
+                            restoreFailure: restoreFailureMessage,
+                            isOnline: network.isConnected
+                        )
                     }
                     if wallet.nodeLifecycleState == .running, !BackupService.shared.hasPendingWalletRestore(), !didWalletBackupRestoreFail {
                         connectionEditor = nil
