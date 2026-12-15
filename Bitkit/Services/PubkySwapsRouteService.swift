@@ -123,12 +123,13 @@ enum PubkySwapsRouteService {
     /// A wait that runs out keeps advancing the swap in the background too, so it can still claim and settle the hold
     /// payment, and throws `PubkySwapClaimError.timedOut`.
     static func awaitClaim(swapId: String) async throws -> String {
+        let wallet = try walletFingerprint()
         do {
-            let txid = try await pollClaim(swapId: swapId, interval: pollInterval, timeout: claimTimeout, untilConfirmed: false)
-            advanceInBackground(swapId: swapId)
+            let txid = try await pollClaim(swapId: swapId, wallet: wallet, interval: pollInterval, timeout: claimTimeout, untilConfirmed: false)
+            advanceInBackground(swapId: swapId, wallet: wallet)
             return txid
         } catch let PubkySwapClaimError.timedOut(lastFailure) {
-            advanceInBackground(swapId: swapId)
+            advanceInBackground(swapId: swapId, wallet: wallet)
             throw PubkySwapClaimError.timedOut(lastFailure)
         }
     }
@@ -147,11 +148,11 @@ enum PubkySwapsRouteService {
         }
     }
 
-    private static func advanceInBackground(swapId: String) {
+    private static func advanceInBackground(swapId: String, wallet: Int) {
         Task.detached {
             do {
                 let confirmed = try await pollClaim(
-                    swapId: swapId, interval: confirmationPollInterval, timeout: confirmationTimeout, untilConfirmed: true
+                    swapId: swapId, wallet: wallet, interval: confirmationPollInterval, timeout: confirmationTimeout, untilConfirmed: true
                 )
                 Logger.info("Confirmed Pubky Swaps claim \(confirmed) for \(swapId)", context: "PubkySwapsRoute")
             } catch {
@@ -162,18 +163,18 @@ enum PubkySwapsRouteService {
 
     private static func pollClaim(
         swapId: String,
+        wallet: Int,
         interval: Duration,
         timeout: TimeInterval,
         untilConfirmed: Bool
     ) async throws -> String {
         let deadline = Date().addingTimeInterval(timeout)
         var lastFailure: Error = AppError(message: "Swap \(swapId) not claimed yet", debugMessage: nil)
-        // A wipe, or a restore of another wallet, ends the polling: the swap is that earlier wallet's.
-        let wallet = try secrets().0.hashValue
         while true {
             try Task.checkCancellation()
+            // A wipe, or a restore of another wallet, ends the polling: the swap is that earlier wallet's.
+            guard try walletFingerprint() == wallet else { throw CancellationError() }
             let (mnemonic, passphrase) = try secrets()
-            guard mnemonic.hashValue == wallet else { throw CancellationError() }
             let state: PubkySwapRouteState?
             do {
                 state = try await pubkySwapsAdvance(swapId: swapId, mnemonic: mnemonic, bip39Passphrase: passphrase).state
@@ -183,6 +184,7 @@ enum PubkySwapsRouteService {
                 lastFailure = error
                 state = nil
             }
+            guard try walletFingerprint() == wallet else { throw CancellationError() }
             switch state {
             case let .claimed(txid)?:
                 return txid
@@ -199,6 +201,15 @@ enum PubkySwapsRouteService {
             guard Date() < deadline else { throw PubkySwapClaimError.timedOut(lastFailure) }
             try await Task.sleep(for: interval)
         }
+    }
+
+    /// Tells wallets apart in this process by mnemonic and passphrase together, without keeping either.
+    private static func walletFingerprint() throws -> Int {
+        let (mnemonic, passphrase) = try secrets()
+        var hasher = Hasher()
+        hasher.combine(mnemonic)
+        hasher.combine(passphrase)
+        return hasher.finalize()
     }
 
     private static func secrets() throws -> (String, String?) {

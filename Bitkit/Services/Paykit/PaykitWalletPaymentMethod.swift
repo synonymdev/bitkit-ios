@@ -292,12 +292,10 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             rail: .usdt, createdAtMs: now(), usdtFeeCap: plan?.rail == .usdt ? plan?.usdtFeeCap : nil
         )
         lock.withLock { sendingUsdt[payment.attemptId, default: 0] += 1 }
+        var isMarkedSending = true
         defer {
-            lock.withLock {
-                sendingUsdt[payment.attemptId, default: 1] -= 1
-                if sendingUsdt[payment.attemptId] == 0 {
-                    sendingUsdt[payment.attemptId] = nil
-                }
+            if isMarkedSending {
+                endSendingUsdt(payment.attemptId)
             }
         }
         let begun: (attempt: PaykitMethodAttempt, isNew: Bool)
@@ -307,6 +305,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             throw MethodError.NotSubmitted(reason: "journal unavailable")
         }
         guard begun.isNew else {
+            // This call sends nothing, so its own mark mustn't keep an attempt that never sent open.
+            endSendingUsdt(payment.attemptId)
+            isMarkedSending = false
             return try await outcome(of: begun.attempt) ?? .pending
         }
         let attempt = begun.attempt
@@ -368,6 +369,15 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 $0.state = .paid
             }
             return paid.map(Self.paidOutcome)
+        }
+    }
+
+    private func endSendingUsdt(_ attemptId: String) {
+        lock.withLock {
+            sendingUsdt[attemptId, default: 1] -= 1
+            if sendingUsdt[attemptId] == 0 {
+                sendingUsdt[attemptId] = nil
+            }
         }
     }
 

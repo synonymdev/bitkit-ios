@@ -540,6 +540,24 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(usdt.sent, ["quote"], "One attempt sends once")
     }
 
+    func testAUsdtAttemptACrashLeftUnsentFailsWhenPaidAgain() async throws {
+        let usdt = FakeUsdt()
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let payee = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
+        let amount = PaykitUsdt.amount(units: 1_000_000)
+        _ = try journal.begin(PaykitMethodAttempt(
+            attemptId: "attempt-1", endpoint: PaykitUsdt.identifier, payload: payee, amountValue: amount.value, rail: .usdt,
+            createdAtMs: 500, usdtFeeCap: 20
+        ))
+
+        let outcome = try await subject.pay(payment: MethodPayment(
+            endpoint: PaykitUsdt.identifier, payload: payee, amount: amount, attemptId: "attempt-1", paymentReference: nil
+        ))
+
+        XCTAssertEqual(outcome, .failed, "Only this call's own mark was open, and it sends nothing")
+        XCTAssertTrue(usdt.sent.isEmpty)
+    }
+
     // MARK: On-chain
 
     func testAnOnchainPaymentWithoutAReviewedFeeRateIsNeverSent() async throws {

@@ -1,5 +1,4 @@
 import BitkitCore
-import Combine
 import Foundation
 import LDKNode
 
@@ -19,7 +18,6 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     private let balances: UserDefaults
     private let plans: PaykitPaymentPlans
     private let sends: PaykitRailOnchainSends
-    private var resolutions: AnyCancellable?
 
     init(
         lightning: LightningService = .shared,
@@ -31,8 +29,6 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         self.balances = balances
         self.plans = plans
         self.sends = sends
-        // A withdrawal Spark closes after `pay` returned is recorded as it closes, since Spark keeps no record of it.
-        resolutions = SparkManager.contactWithdrawalResolutionPublisher.sink { sends.settle($0) }
     }
 
     // MARK: Local reads

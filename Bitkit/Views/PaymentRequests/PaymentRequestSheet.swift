@@ -137,7 +137,14 @@ struct PaymentRequestSheet: View {
         .paymentAuthorization(authorization)
         .task {
             if let units = request.usdtUnits {
-                usdtFeeCap = try? await PaykitUsdtLiveRail.shared.feeCap(units: units)
+                do {
+                    usdtFeeCap = try await PaykitUsdtLiveRail.shared.feeCap(units: units)
+                } catch is CancellationError {
+                } catch {
+                    // Without a reviewed fee cap the payment can't go out, so the user learns why Pay stays off.
+                    Logger.warn("Failed to quote the USDT payment request fee: \(error)", context: "PaymentRequestSheet")
+                    app.toast(error)
+                }
                 return
             }
             speed = settings.defaultTransactionSpeed == .instant ? .normal : settings.defaultTransactionSpeed
@@ -201,10 +208,7 @@ struct PaymentRequestSheet: View {
                     isDisabled: plan == nil || isDeclining,
                     isLoading: isPaying
                 ) {
-                    confirmed = []
-                    // The same PIN or biometric check as any payment, when the user requires one.
-                    guard await authorization.authorize(settings: settings) else { return }
-                    await pay()
+                    await authorizeAndPay()
                 }
                 .accessibilityIdentifier("PaymentRequestConfirmPay")
             }
@@ -214,8 +218,20 @@ struct PaymentRequestSheet: View {
         .sheetBackground()
     }
 
-    private func pay() async {
-        guard let plan, !isPaying else { return }
+    /// The same PIN or biometric check as any payment, when the user requires one. The sheet counts as paying from the
+    /// check on, so a second tap starts nothing, and pays the plan the user reviewed.
+    private func authorizeAndPay() async {
+        guard let reviewed = plan, !isPaying else { return }
+        confirmed = []
+        isPaying = true
+        let isAuthorized = await authorization.authorize(settings: settings)
+        isPaying = false
+        guard isAuthorized else { return }
+        await pay(reviewed)
+    }
+
+    private func pay(_ reviewed: PaykitPaymentPlan? = nil) async {
+        guard let plan = reviewed ?? plan, !isPaying else { return }
         isPaying = true
         defer { isPaying = false }
         do {

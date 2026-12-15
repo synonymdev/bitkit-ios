@@ -31,7 +31,7 @@ final class SparkManager: ChannelFreeLightningRail {
 
     private nonisolated(unsafe) static let contactWithdrawalResolutionSubject = PassthroughSubject<SparkContactWithdrawalResolution, Never>()
     /// How each contact withdrawal's journal closes, which a pending send screen waits on.
-    nonisolated static var contactWithdrawalResolutionPublisher: AnyPublisher<SparkContactWithdrawalResolution, Never> {
+    static var contactWithdrawalResolutionPublisher: AnyPublisher<SparkContactWithdrawalResolution, Never> {
         contactWithdrawalResolutionSubject.eraseToAnyPublisher()
     }
 
@@ -1504,6 +1504,8 @@ final class SparkManager: ChannelFreeLightningRail {
     static func resolveContactWithdrawal(_ pending: SparkContactWithdrawal, txId: String?) {
         let resolution = SparkContactWithdrawalResolution(attempt: pending.attempt, txId: txId)
         lastContactWithdrawalResolution = resolution
+        // A Paykit send keeps how it closed, since Spark keeps no record of it, even when no Paykit wallet is open.
+        PaykitRailOnchainSends().settle(resolution)
         contactWithdrawalResolutionSubject.send(resolution)
     }
 

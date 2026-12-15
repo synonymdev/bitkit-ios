@@ -230,7 +230,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let draft = RequestDraft(
             amount: amount,
             destination: .endpoints(endpoints: endpoints),
-            paymentReference: order.note,
+            paymentReference: PaykitPaymentReference.make(note: order.note, orderId: order.id),
             proposalExpiresAtMs: order.expiresAt.map { UInt64($0.timeIntervalSince1970 * 1000) },
             paymentDeadlineMs: nil,
             acceptedEndpointIdentifiers: nil,

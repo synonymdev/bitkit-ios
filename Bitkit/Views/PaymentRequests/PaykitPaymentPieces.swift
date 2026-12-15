@@ -92,16 +92,26 @@ extension PaykitPaymentChoice {
     }
 
     private static func swapFeeSats(sats: UInt64, lightningSats: UInt64, address: String) async -> UInt64? {
-        guard PubkySwapsRouteService.isEnabled, let identifier = PaykitBitcoin.onchainIdentifier(address: address),
-              let route = try? await PubkySwapsRouteService.quote(
-                  amountSats: sats,
-                  endpoint: BitkitCore.PaykitEndpoint(methodId: identifier, value: address),
-                  lightningSpendableSats: lightningSats,
-                  onchainSpendableSats: 0,
-                  contacts: []
-              ),
-              case let .swap(quote) = route, quote.deliveredSat == sats, quote.debitSat >= sats
-        else { return nil }
+        guard PubkySwapsRouteService.isEnabled, let identifier = PaykitBitcoin.onchainIdentifier(address: address) else { return nil }
+        let route: BitkitCore.PaykitRoute
+        do {
+            route = try await PubkySwapsRouteService.quote(
+                amountSats: sats,
+                endpoint: BitkitCore.PaykitEndpoint(methodId: identifier, value: address),
+                lightningSpendableSats: lightningSats,
+                onchainSpendableSats: 0,
+                contacts: []
+            )
+        } catch {
+            Logger.warn("Pubky Swaps quote failed: \(error)", context: "PaykitPaymentPieces")
+            return nil
+        }
+        guard case let .swap(quote) = route, quote.deliveredSat == sats, quote.debitSat >= sats else {
+            // Only the route's kind: its payload names addresses and swap IDs.
+            let kind = String(describing: route).prefix { $0 != "(" }
+            Logger.info("No Pubky Swaps route for \(sats) sats: \(kind)", context: "PaykitPaymentPieces")
+            return nil
+        }
         return quote.debitSat - sats
     }
 }
@@ -126,14 +136,23 @@ struct PaykitPaymentCheckNote: View {
     @State private var needsCheck = false
 
     var body: some View {
-        note
-            .task(id: activityId) {
-                // Read off the main thread, and again whenever a payment's outcome changes the checks.
-                needsCheck = await hasCheck()
-                for await _ in NotificationCenter.default.notifications(named: PaykitWalletRequests.changedNotification) {
-                    needsCheck = await hasCheck()
-                }
+        // The stack stays in the hierarchy while the note is hidden, so its task runs.
+        VStack(spacing: 0) {
+            note
+        }
+        .task(id: activityId) {
+            // Read off the main thread, and again whenever a payment's outcome changes the checks.
+            await refresh()
+            for await _ in NotificationCenter.default.notifications(named: PaykitWalletRequests.changedNotification) {
+                await refresh()
             }
+        }
+    }
+
+    private func refresh() async {
+        let hasCheck = await hasCheck()
+        guard !Task.isCancelled else { return }
+        needsCheck = hasCheck
     }
 
     private func hasCheck() async -> Bool {

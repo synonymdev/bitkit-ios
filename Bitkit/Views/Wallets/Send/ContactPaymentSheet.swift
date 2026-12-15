@@ -195,10 +195,7 @@ struct ContactPaymentSheet: View {
             Spacer(minLength: 16)
 
             CustomButton(title: t("common__pay"), isDisabled: plan == nil, isLoading: isPaying) {
-                confirmed = []
-                // The same PIN or biometric check as any payment, when the user requires one.
-                guard await authorization.authorize(settings: settings) else { return }
-                await pay()
+                await authorizeAndPay()
             }
             .accessibilityIdentifier("ContactPaymentPay")
         }
@@ -261,8 +258,20 @@ struct ContactPaymentSheet: View {
 
     // MARK: Paying
 
-    private func pay() async {
-        guard let plan, !isPaying else { return }
+    /// The same PIN or biometric check as any payment, when the user requires one. The sheet counts as paying from the
+    /// check on, so a second tap starts nothing, and pays the plan the user reviewed.
+    private func authorizeAndPay() async {
+        guard let reviewed = plan, !isPaying else { return }
+        confirmed = []
+        isPaying = true
+        let isAuthorized = await authorization.authorize(settings: settings)
+        isPaying = false
+        guard isAuthorized else { return }
+        await pay(reviewed)
+    }
+
+    private func pay(_ reviewed: PaykitPaymentPlan? = nil) async {
+        guard let plan = reviewed ?? plan, !isPaying else { return }
         isPaying = true
         defer { isPaying = false }
         do {
