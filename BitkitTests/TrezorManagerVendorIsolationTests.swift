@@ -7,6 +7,8 @@ import XCTest
 final class TrezorManagerVendorIsolationTests: XCTestCase {
     private static let storageKey = "trezor.knownDevices"
     private static let pendingNamesKey = "trezor.pendingWalletNames"
+    private static let droppedJadeIdsKey = "jade.droppedWalletIds"
+    private var savedDroppedJadeIds: [String]?
     private static let sharedSeed = ["nativeSegwit": "zShared"]
 
     private var savedDefaults: Data?
@@ -16,6 +18,7 @@ final class TrezorManagerVendorIsolationTests: XCTestCase {
         super.setUp()
         savedDefaults = UserDefaults.standard.data(forKey: Self.storageKey)
         savedPendingNames = UserDefaults.standard.dictionary(forKey: Self.pendingNamesKey) as? [String: String]
+        savedDroppedJadeIds = UserDefaults.standard.stringArray(forKey: Self.droppedJadeIdsKey)
         HwKnownDeviceStorage.removeAll()
     }
 
@@ -26,6 +29,9 @@ final class TrezorManagerVendorIsolationTests: XCTestCase {
         }
         if let savedPendingNames {
             UserDefaults.standard.set(savedPendingNames, forKey: Self.pendingNamesKey)
+        }
+        if let savedDroppedJadeIds {
+            UserDefaults.standard.set(savedDroppedJadeIds, forKey: Self.droppedJadeIdsKey)
         }
         super.tearDown()
     }
