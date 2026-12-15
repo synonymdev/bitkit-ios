@@ -478,7 +478,7 @@ enum PubkyService {
 // MARK: - Paykit SDK Runtime
 
 actor PaykitSdkService {
-    typealias BootstrapFactory = (String, PubkyClientConfig) throws -> PubkySessionBootstrap
+    typealias BootstrapFactory = (String, Paykit.PubkyClientConfig) throws -> PubkySessionBootstrap
 
     private enum OperationDeferral: Error {
         case paymentActive
@@ -2197,7 +2197,7 @@ actor PaykitSdkService {
         return try bootstrapFactory(requestClientID, pubkyClientConfig)
     }
 
-    nonisolated static func makePubkyClientConfig(localTestnetHost: String?) -> PubkyClientConfig {
+    nonisolated static func makePubkyClientConfig(localTestnetHost: String?) -> Paykit.PubkyClientConfig {
         var config = Paykit.defaultPubkyClientConfig()
         config.localTestnetHost = localTestnetHost
         return config

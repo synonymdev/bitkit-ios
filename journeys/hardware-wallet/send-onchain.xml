@@ -22,6 +22,7 @@
     <action>Tap "Show Details" (id "SendConfirmToggleDetails") and verify the destination address and a non-zero network fee are listed</action>
     <action>Swipe the send control (id "GRAB")</action>
     <action>Verify the sign screen (id "HardwareSendSign") is titled "SIGN WITH DEVICE", shows the destination address under "To address (confirm on device)" and the amount (id prefix "HardwareSendSignAmount")</action>
+    <action>Verify by screenshot that the sign screen shows the angled Trezor illustration (blank black screen, no logo text on it)</action>
     <action>Tap "Open Trezor Connect" (id "HardwareSendOpenTrezorConnect")</action>
     <action>Approve the four prompts on the Bridge emulator in order (recipient, amount, fee and summary) with the controller command that presses Yes, as the README describes</action>
     <action>Wait up to 60 seconds for signing and broadcast, then verify the Sent screen (id "SendSuccess") appears and shows 10 000 sats</action>

@@ -56,10 +56,9 @@ enum PubkySwapsRouteService {
         let (mnemonic, passphrase) = try secrets()
         return try await pubkySwapsRoutePaykitPayment(
             request: PaykitRouteRequest(
-                amountSat: amountSats,
+                amount: .sats(amountSats),
                 contactEndpoints: [endpoint],
-                lightningSpendableSat: lightningSpendableSats,
-                onchainSpendableSat: onchainSpendableSats,
+                balances: PaykitBalance.sats(lightning: lightningSpendableSats, onchain: onchainSpendableSats, network: Env.bitkitCoreNetwork),
                 serviceLegs: serviceLegs,
                 providers: candidates,
                 feeRateSatVb: claimFeeRateSatVb

@@ -104,6 +104,8 @@ extension SettingsViewModel {
 
             // Only save the configuration after successful connection validation
             electrumConfigService.saveServerConfig(serverConfig)
+            // The restart above connected to it, which no start of the wallet's own records.
+            electrumConfigService.markServerReached(serverConfig.fullUrl)
             electrumCurrentServer = serverConfig
             electrumIsConnected = true
 

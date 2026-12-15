@@ -794,6 +794,11 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
             await beforeNodeReady?()
             return true
         }
+
+        override func waitForNodeOrSpark(timeoutSeconds: Double = 10.0) async -> Bool {
+            await beforeNodeReady?()
+            return true
+        }
     }
 
     private func onchainReceivedEvent(address: String) -> LDKNode.Event {
@@ -815,9 +820,9 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
 
         nonisolated var operations: PrivatePaykitAddressReservationStore.AddressOperations {
             .init(
-                next: { addressType in await self.next(addressType: addressType) },
+                next: { addressType, _ in await self.next(addressType: addressType) },
                 resolve: { addressType, index in Self.address(index, addressType: addressType) },
-                reveal: { _, index in await self.reveal(index) },
+                reveal: { _, index, _ in await self.reveal(index) },
                 isUsed: { try await self.isUsed($0) }
             )
         }

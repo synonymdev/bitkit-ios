@@ -99,6 +99,8 @@ Bitkit trims whitespace around the payload and `value`. It rejects a bare addres
 
 After this shape check, Bitkit validates that the value is usable: an on-chain address matches the current network, a BOLT 11 invoice is unexpired and network-correct, and an LNURL value is an LNURL-pay request.
 
+Bitkit picks among the usable endpoints with bitkit-core's Paykit router, from the balance the user selected. From Savings it considers only on-chain endpoints and pays them directly. From Spending it pays only a Lightning endpoint directly; when Spending cannot pay any endpoint directly and an on-chain endpoint is usable, Bitkit can pay it with a withdrawal from its Spark balance, quoted with its fees, even when Savings could have paid that endpoint directly. The issuer sees an ordinary on-chain payment either way. See [Spark.md](Spark.md#paykit).
+
 ## Delivery prerequisites
 
 The issuer and wallet identities must be linked Paykit peers before Bitkit polls the request. Requests may require a specific payment App; Bitkit uses the SDK's request-specific resolver and preserves the selected App in its proof. The issuer can include exact `paymentEndpoints` in the request or supply endpoints through its Payment List. At least one must match an identifier retained from the request. A request that fails the request gate is not presented. Missing payment details can be retried; a rejected endpoint ends preparation with unavailable-payment feedback and leaves the request pending for manual retry.

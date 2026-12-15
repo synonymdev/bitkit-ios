@@ -26,7 +26,7 @@ struct WalletOnboardingView: View {
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 0) {
-            DisplayText(t(type.localizationKey), accentColor: type.accentColor)
+            DisplayText(t(type.localizationKey), accentColor: type.accentColor, preserveLineBreaks: false)
                 .frame(width: 240)
 
             Image("empty-state-arrow")

@@ -1,4 +1,5 @@
 @testable import Bitkit
+import BitkitCore
 import BreezSdkSpark
 import LDKNode
 import XCTest
@@ -1347,6 +1348,38 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(Bitkit.LightningService.receiveRoute(amountMsats: 222_538, railTakes: false), Route.node)
         XCTAssertEqual(Bitkit.LightningService.receiveRoute(amountMsats: 222_538, railTakes: true), Route.refused)
         XCTAssertEqual(Bitkit.LightningService.receiveRoute(amountMsats: 222_000, railTakes: true), Route.rail(amountSats: 222))
+    }
+
+    func testAWithdrawalTheRailReceivesSkipsTheWaitForTheNode() {
+        func withdraw(min: UInt64, max: UInt64) -> LnurlWithdrawData {
+            LnurlWithdrawData(
+                uri: "lnurl", callback: "callback", k1: "k1", defaultDescription: "desc",
+                minWithdrawable: min, maxWithdrawable: max, tag: "withdraw"
+            )
+        }
+        let variable = withdraw(min: 1000, max: 50000)
+
+        XCTAssertTrue(AppViewModel.isWithdrawReceivedOnRail(variable, isRailReady: true))
+        XCTAssertTrue(AppViewModel.isWithdrawReceivedOnRail(withdraw(min: 222_000, max: 222_000), isRailReady: true))
+        XCTAssertFalse(AppViewModel.isWithdrawReceivedOnRail(withdraw(min: 222_538, max: 222_538), isRailReady: true))
+        XCTAssertFalse(AppViewModel.isWithdrawReceivedOnRail(variable, isRailReady: false))
+        XCTAssertFalse(AppViewModel.isWithdrawReceivedOnRail(withdraw(min: 0, max: 500), isRailReady: true))
+        XCTAssertFalse(AppViewModel.isWithdrawReceivedOnRail(withdraw(min: 0, max: 0), isRailReady: true))
+    }
+
+    func testWhileTheNodeIsDownOnlyTheRailsCachedInvoiceIsKept() async throws {
+        let railInvoice = try await Bitkit.LightningService.shared.receive(amountSats: 1000, description: "")
+        let wallet = WalletViewModel()
+
+        wallet.nodeLifecycleState = .starting
+        XCTAssertTrue(wallet.canKeepInvoiceForNodeState(railInvoice.uppercased()))
+        XCTAssertFalse(wallet.canKeepInvoiceForNodeState(Self.invoice))
+        wallet.nodeLifecycleState = .running
+        XCTAssertTrue(wallet.canKeepInvoiceForNodeState(Self.invoice))
+
+        Bitkit.LightningService.shared.forgetRailAttempts()
+        wallet.nodeLifecycleState = .starting
+        XCTAssertFalse(wallet.canKeepInvoiceForNodeState(railInvoice), "A wiped rail's invoices are forgotten")
     }
 
     func testAnAmountUnderASatIsNeverInvoicedAsAmountless() {

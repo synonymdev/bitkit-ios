@@ -144,7 +144,7 @@ struct UsdtAmountHeader: View {
             }
             DisplayText(
                 "<accent>\(prefix)$</accent> " + (hideBalance ? " • • • • •" : displayAmount ?? amount),
-                accentColor: .textSecondary, accentFont: Fonts.extraBold
+                accentColor: .textSecondary, accentFont: Fonts.extraBold, autoSize: false
             )
             .lineLimit(1).minimumScaleFactor(0.5)
         }

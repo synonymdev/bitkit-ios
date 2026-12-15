@@ -5,6 +5,12 @@ import Paykit
 import XCTest
 
 final class PaykitIssuerInteropTests: XCTestCase {
+    func testEndpointValueReadsThePayloadsValueEvenAnEmptyOne() {
+        XCTAssertEqual(PaykitIssuerInterop.endpointValue(#"{"value":"bc1qexample"}"#), "bc1qexample")
+        XCTAssertEqual(PaykitIssuerInterop.endpointValue(#"{"value":""}"#), "")
+        XCTAssertEqual(PaykitIssuerInterop.endpointValue("not json"), "not json")
+    }
+
     func testRequestFixturesMatchIssuerContract() throws {
         let fixtures = try loadFixtures()
         XCTAssertEqual(fixtures.schemaVersion, 1)

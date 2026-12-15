@@ -52,7 +52,7 @@ enum ClipboardPromptValidator {
         ownPublicKey: String?,
         contacts: [PubkyContact],
         isUsdtEnabled: Bool = Env.isUsdtEnabled && UsdtPreference.isEnabled(),
-        decodeURI: (String) async -> Bool = { await (try? decode(invoice: $0)) != nil }
+        decodeURI: (String) async -> Bool = { await (try? ScanPaymentOperations.decodeScanned($0)) != nil }
     ) async -> Bool {
         if !isUsdtEnabled, (try? usdtParsePaymentRequest(value: uri.trimmingCharacters(in: .whitespacesAndNewlines))) != nil {
             return false
@@ -77,32 +77,45 @@ enum ClipboardPromptValidator {
             return true
         }
 
+        // Only recognize these shapes here, on the text the decoder reads the request type from once OK hands it the
+        // stripped text: fetching remote metadata must wait for the user's OK tap.
         let normalized = uri.removingLightningSchemes()
-        // Only recognize these shapes here: fetching remote metadata must wait for the user's OK tap.
-        if requiresNetworkResolution(normalized) {
+        guard !ScannedPaymentRequest.isRefused(normalized) else { return false }
+        let payload = ScannedPaymentRequest.decoderDispatchInput(normalized)
+        if resolvesAddresslessLnurl(payload) || requiresNetworkResolution(payload) {
             return true
         }
         return await decodeURI(normalized)
     }
 
-    private static func requiresNetworkResolution(_ uri: String) -> Bool {
-        var payload = uri.trimmingCharacters(in: .whitespacesAndNewlines)
-        if payload.hasPrefix("lightning:") {
-            payload.removeFirst("lightning:".count)
-        }
-        while payload.hasPrefix("bitkit://") {
-            payload = payload.replacingOccurrences(of: "bitkit://", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if payload.hasPrefix("lightning:") {
-                payload.removeFirst("lightning:".count)
-            }
-        }
-        payload = payload.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Core validates BIP21 locally, including any optional Lightning metadata.
-        if payload.lowercased().hasPrefix("bitcoin:") {
+    private static func requiresNetworkResolution(_ payload: String) -> Bool {
+        // Core validates a BIP21 URI with an address locally, including any optional Lightning metadata, and decodes
+        // text it reads as an invoice locally.
+        let lowercased = payload.lowercased()
+        if ["bitcoin:", "lightning:", "lntb", "lnbc"].contains(where: { lowercased.hasPrefix($0) }) {
             return false
         }
-        return payload.lowercased().range(of: lnurlPattern, options: .regularExpression) != nil
+        // Core's LNURL check reads the text trimmed, its Lightning address check as it is.
+        let trimmed = lowercased.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.range(of: lnurlPattern, options: .regularExpression) != nil
             || payload.range(of: lightningAddressPattern, options: .regularExpression) != nil
+    }
+
+    /// Whether bitkit-core resolves `uri`, a `bitcoin:` URI, over the network: one without an address and without a
+    /// segwit fallback (`bc`, `tb`, `bcrt`), whose `lightning` value is an LNURL. A request the scanner refuses is left
+    /// to the decoder, which refuses it without a network call.
+    private static func resolvesAddresslessLnurl(_ uri: String) -> Bool {
+        guard ScannedPaymentRequest.hasLiteralPrefix(uri.lowercased(), "bitcoin:?"), !ScannedPaymentRequest.isRefused(uri) else {
+            return false
+        }
+        let instructions = ScannedPaymentRequest.queryFields(uri).compactMap { field -> (key: String, value: String)? in
+            // Split on the first `=` by Unicode scalar, as bitkit-core does, keeping an empty key.
+            let parts = field.unicodeScalars.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                .map { String(String.UnicodeScalarView($0)) }
+            guard parts.count == 2, !parts[1].isEmpty else { return nil }
+            return (parts[0].lowercased(), parts[1])
+        }
+        guard !instructions.contains(where: { ["bc", "tb", "bcrt"].contains($0.key) }) else { return false }
+        return instructions.first { $0.key == "lightning" }?.value.lowercased().hasPrefix("lnurl") == true
     }
 }

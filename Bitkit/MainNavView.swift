@@ -743,12 +743,10 @@ struct MainNavView: View {
                 case .devSettings: DevSettingsView()
 
                 // Dev settings
-                case .blocktankRegtest: BlocktankRegtestScreen()
                 case .ldkDebug: LdkDebugScreen()
                 case .vssDebug: VssDebugScreen()
                 case .probingTool: ProbingToolScreen()
                 case .legacyRnRecovery: LegacyRnRecoveryScreen()
-                case .orders: ChannelOrders()
                 case .logs: LogView()
                 case .trezor: TrezorRootView()
                 }

@@ -14,12 +14,10 @@ class ChannelDetailsViewModel: ObservableObject {
     @Published var error: Error? = nil
 
     private let coreService: CoreService
-    private let transferStorage: TransferStorage
 
     /// Private initializer for the singleton instance
-    private init(coreService: CoreService = .shared, transferStorage: TransferStorage = .shared) {
+    private init(coreService: CoreService = .shared) {
         self.coreService = coreService
-        self.transferStorage = transferStorage
     }
 
     // MARK: - Display values
@@ -80,7 +78,7 @@ class ChannelDetailsViewModel: ObservableObject {
         return resolveDisplayShortChannelId(channelScid: foundChannel?.shortChannelIdValue, linkedOrderScid: linkedOrderScid)
     }
 
-    /// Find a channel by ID, checking open channels, pending channels, pending orders, then closed channels
+    /// Find a channel by ID, checking open channels, pending channels, then closed channels
     func findChannel(channelId: String, wallet: WalletViewModel) async {
         // Clear any previously found channel and order to avoid returning stale data
         foundChannel = nil
@@ -93,7 +91,7 @@ class ChannelDetailsViewModel: ObservableObject {
             return
         }
 
-        // First check if channel is already in open channels
+        // First check the wallet channels, ready or not
         if let channels = wallet.channels,
            let openChannel = channels.first(where: { $0.channelId.description == channelId })
         {
@@ -103,16 +101,7 @@ class ChannelDetailsViewModel: ObservableObject {
             return
         }
 
-        // Check pending connections (pending channels + fake channels from pending orders)
-        let pending = await pendingConnections(wallet: wallet)
-        if let pendingChannel = pending.first(where: { $0.channelId.description == channelId }) {
-            foundChannel = pendingChannel
-            linkedOrder = await findLinkedOrder(for: pendingChannel)
-            isLoading = false
-            return
-        }
-
-        // Load closed channels if not found in open, pending channels, or pending orders
+        // Load closed channels if not found in open or pending channels
         do {
             let closedChannels = try await coreService.activity.closedChannels()
             if let closedChannel = closedChannels.first(where: { $0.channelId == channelId }) {
@@ -134,7 +123,7 @@ class ChannelDetailsViewModel: ObservableObject {
 
     /// Find the linked Blocktank order for a channel (works for both open and closed channels)
     func findLinkedOrder(for channel: ChannelDisplayable) async -> IBtOrder? {
-        guard let orders = try? await coreService.blocktank.orders(refresh: false) else { return nil }
+        guard let orders = try? await coreService.blocktank.orders() else { return nil }
 
         // For open channels, try matching by userChannelId first (which is set to order.id for Blocktank orders)
         if let openChannel = channel as? ChannelDetails {
@@ -173,97 +162,8 @@ class ChannelDetailsViewModel: ObservableObject {
         return nil
     }
 
-    /// Get pending connections (pending channels + fake channels from pending orders)
-    func pendingConnections(wallet: WalletViewModel) async -> [ChannelDetails] {
-        var connections: [ChannelDetails] = []
-
-        // Add actual pending channels
-        if let channels = wallet.channels {
-            connections.append(contentsOf: channels.filter { !$0.isChannelReady })
-        }
-
-        // Only show pending orders that have been paid (aligns with Android/RN behavior)
-        let paidOrderIds: Set<String> = {
-            guard let activeTransfers = try? transferStorage.getActiveTransfers() else {
-                return []
-            }
-            return Set(
-                activeTransfers
-                    .filter { $0.type.isToSpending() }
-                    .compactMap(\.lspOrderId)
-            )
-        }()
-
-        if paidOrderIds.isEmpty {
-            return connections
-        }
-
-        // Create fake channels from pending orders
-        guard let orders = try? await coreService.blocktank.orders(refresh: true) else {
-            return connections
-        }
-
-        let pendingOrders = Self.pendingOrders(
-            orders: orders,
-            paidOrderIds: paidOrderIds
-        )
-
-        for order in pendingOrders {
-            let fakeChannel = createFakeChannel(from: order)
-            connections.append(fakeChannel)
-        }
-
-        return connections
-    }
-
-    static func pendingOrders(orders: [IBtOrder], paidOrderIds: Set<String>) -> [IBtOrder] {
-        orders.filter { order in
-            paidOrderIds.contains(order.id) && (order.state2 == .created || order.state2 == .paid)
-        }
-    }
-
-    /// Creates a fake channel from a Blocktank order for UI display purposes
-    private func createFakeChannel(from order: IBtOrder) -> ChannelDetails {
-        return ChannelDetails(
-            channelId: order.id,
-            counterpartyNodeId: order.lspNode?.pubkey ?? "",
-            fundingTxo: OutPoint(txid: Txid(order.channel?.fundingTx.id ?? ""), vout: UInt32(order.channel?.fundingTx.vout ?? 0)),
-            shortChannelId: order.channel?.shortChannelId.flatMap(UInt64.init),
-            outboundScidAlias: nil,
-            inboundScidAlias: nil,
-            channelValueSats: order.lspBalanceSat + order.clientBalanceSat,
-            unspendablePunishmentReserve: 1000,
-            userChannelId: order.id,
-            feerateSatPer1000Weight: 2500,
-            outboundCapacityMsat: order.clientBalanceSat * 1000,
-            inboundCapacityMsat: order.lspBalanceSat * 1000,
-            confirmationsRequired: nil,
-            confirmations: 0,
-            isOutbound: false,
-            isChannelReady: false,
-            isUsable: false,
-            isAnnounced: false,
-            cltvExpiryDelta: 144,
-            counterpartyUnspendablePunishmentReserve: 1000,
-            counterpartyOutboundHtlcMinimumMsat: 1000,
-            counterpartyOutboundHtlcMaximumMsat: 99_000_000,
-            counterpartyForwardingInfoFeeBaseMsat: 1000,
-            counterpartyForwardingInfoFeeProportionalMillionths: 100,
-            counterpartyForwardingInfoCltvExpiryDelta: 144,
-            nextOutboundHtlcLimitMsat: order.clientBalanceSat * 1000,
-            nextOutboundHtlcMinimumMsat: 1000,
-            forceCloseSpendDelay: nil,
-            inboundHtlcMinimumMsat: 1000,
-            inboundHtlcMaximumMsat: order.lspBalanceSat * 1000,
-            config: .init(
-                forwardingFeeProportionalMillionths: 0,
-                forwardingFeeBaseMsat: 0,
-                cltvExpiryDelta: 0,
-                maxDustHtlcExposure: .feeRateMultiplier(multiplier: 0),
-                forceCloseAvoidanceMaxFeeSatoshis: 0,
-                acceptUnderpayingHtlcs: true
-            ),
-            claimableOnCloseSats: order.lspBalanceSat + order.clientBalanceSat
-        )
+    /// Channels that are not ready yet
+    func pendingConnections(wallet: WalletViewModel) -> [ChannelDetails] {
+        wallet.channels?.filter { !$0.isChannelReady } ?? []
     }
 }

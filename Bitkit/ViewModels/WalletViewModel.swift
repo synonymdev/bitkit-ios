@@ -1,6 +1,7 @@
 import BitkitCore
 import Combine
 import LDKNode
+import os
 import SwiftUI
 
 @MainActor
@@ -25,8 +26,30 @@ class WalletViewModel: ObservableObject {
     @AppStorage("bolt11") var bolt11 = ""
     @AppStorage("bip21") var bip21 = ""
     @Published private(set) var isReceiveInvoiceUpdating = false
+    @Published private(set) var isOpeningReceiveReadyForEdit = false
     @Published private(set) var receiveInvoiceError: String?
-    private var receiveRefreshID = UUID()
+    private let receiveRefreshRevision = OSAllocatedUnfairLock(initialState: UUID())
+    private var receiveRefreshID: UUID {
+        get { receiveRefreshRevision.withLock { $0 } }
+        set { receiveRefreshRevision.withLock { $0 = newValue } }
+    }
+
+    private let receiveSessionIsCurrent: OSAllocatedUnfairLock<Bool>
+    @Published private var receiveAddressTypeChange = ReceiveAddressTypeChange.ready(UUID())
+    private var pendingReceiveAddress: ReceiveAddressAllocation?
+
+    private enum ReceiveAddressTypeChange {
+        case ready(UUID)
+        case changing
+        case awaitingRequest(UUID)
+    }
+
+    private struct ReceiveAddressAllocation {
+        let id: UUID
+        let addressType: LDKNode.AddressType
+        let task: Task<String, Error>
+    }
+
     private var sparkReadiness = SparkReadinessTransition()
     private var receiveCommitID = UUID()
 
@@ -92,7 +115,6 @@ class WalletViewModel: ObservableObject {
     private(set) var watchSendContinuations: [String: CheckedContinuation<SettledLightningPayment, Error>] = [:]
     private var probeOutcomes: [PaymentId: ProbeOutcome] = [:]
 
-    @AppStorage("legacyNetworkGraphCleanupDone") private var legacyNetworkGraphCleanupDone = false
     @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
     @AppStorage(PublicPaykitService.publishingEnabledKey) private var sharesPublicPaykitEndpoints = false
 
@@ -105,6 +127,7 @@ class WalletViewModel: ObservableObject {
 
     private let nodeLifecycleWipeTimeout: Duration
     private let lightningService: LightningService
+    private let receiveAddressReservations: PrivatePaykitAddressReservationStore
     private let nodeLifecycle: NodeLifecycleService
     private let coreService: CoreService
     private let electrumConfigService: ElectrumConfigService
@@ -127,6 +150,41 @@ class WalletViewModel: ObservableObject {
     /// How long a wipe waits for a start or stop in flight, which a hung node start could otherwise hold forever.
     nonisolated static let nodeLifecycleWipeTimeout: Duration = .seconds(30)
     private var isStartAdmissionClosedForWipe = false
+    nonisolated static let nodeStartBackgroundTaskName = "node start"
+
+    /// How long a start may take before App Status stops showing what the last start reached.
+    var nodeStartSlowAfter: Duration = .seconds(15)
+    /// Waits out `nodeStartSlowAfter`; tests pass their own.
+    var nodeStartSlowSleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    /// Set while a start has been in flight for longer than `nodeStartSlowAfter`.
+    @Published private(set) var isNodeStartSlow = false
+    private var nodeStartSlowTimer: Task<Void, Never>?
+
+    /// App Status shows this for Electrum while the node is being built, before the node has tried to connect. A build
+    /// that takes long, as a hung one does, no longer counts on the last start's result.
+    var hasReachedCurrentElectrumServer: Bool {
+        !isNodeStartSlow && electrumConfigService.hasReachedCurrentServer
+    }
+
+    private func beginNodeStartSlowTimer() {
+        endNodeStartSlowTimer()
+        nodeStartSlowTimer = Task { [weak self, nodeStartSlowAfter, nodeStartSlowSleep] in
+            do {
+                try await nodeStartSlowSleep(nodeStartSlowAfter)
+            } catch {
+                return
+            }
+            // A start that ended meanwhile cancelled this timer.
+            guard !Task.isCancelled else { return }
+            self?.isNodeStartSlow = true
+        }
+    }
+
+    private func endNodeStartSlowTimer() {
+        nodeStartSlowTimer?.cancel()
+        nodeStartSlowTimer = nil
+        isNodeStartSlow = false
+    }
 
     init(
         lightningService: LightningService = .shared,
@@ -140,11 +198,15 @@ class WalletViewModel: ObservableObject {
         onchainAttemptService: OnchainSendAttemptService = .shared,
         pubkyProfile: PubkyProfileManager? = nil,
         usdtWallet: UsdtWalletManager? = nil,
-        nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout
+        nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout,
+        receiveAddressReservations: PrivatePaykitAddressReservationStore = .shared,
+        receiveSessionIsCurrent: OSAllocatedUnfairLock<Bool> = OSAllocatedUnfairLock(initialState: true)
     ) {
         self.nodeLifecycleWipeTimeout = nodeLifecycleWipeTimeout
         self.usdtWallet = usdtWallet ?? UsdtWalletManager()
         self.lightningService = lightningService
+        self.receiveAddressReservations = receiveAddressReservations
+        self.receiveSessionIsCurrent = receiveSessionIsCurrent
         self.nodeLifecycle = nodeLifecycle ?? lightningService
         self.coreService = coreService
         self.electrumConfigService = electrumConfigService
@@ -241,7 +303,13 @@ class WalletViewModel: ObservableObject {
     }
 
     func start(walletIndex: Int = 0) async throws {
-        guard try await withNodeLifecycleLock({ try await startNode(walletIndex: walletIndex) }) else { return }
+        // A start in flight when the app leaves the foreground gets background time to finish, so it is not suspended
+        // mid-build while it holds the lifecycle lock. Past that time the app is suspended as before and the start goes on
+        // under the same lock when the app returns.
+        let didStart = try await withNodeLifecycleLock {
+            try await BackgroundTime.during(Self.nodeStartBackgroundTaskName) { try await startNode(walletIndex: walletIndex) }
+        }
+        guard didStart else { return }
         // A start that finished late does nothing more once a wipe is under way
         guard !isStartAdmissionClosedForWipe, !WipeCoordinator.shared.isGateUp else { return }
 
@@ -262,8 +330,8 @@ class WalletViewModel: ObservableObject {
             }
         }
 
-        // Detached, so an unreachable Blocktank never delays the start
-        Task { await connectMovedPeers() }
+        // Fee rates are read from Blocktank's info, often from the copy saved on the device
+        Task { _ = try? await coreService.blocktank.info(refresh: true) }
 
         Task { @MainActor in
             try? await refreshBip21(syncPublicPaykit: false)
@@ -272,23 +340,6 @@ class WalletViewModel: ObservableObject {
         // Always sync on start but don't need to wait for this
         Task { @MainActor in
             try? await sync()
-        }
-    }
-
-    /// Follows Blocktank nodes that moved, as the node only dials the address it saved for them.
-    private func connectMovedPeers() async {
-        var listed: [ILspNode]?
-        do {
-            listed = try await coreService.blocktank.info(refresh: true)?.nodes
-        } catch {
-            Logger.warn("Failed to fetch Blocktank nodes: \(error)", context: "WalletViewModel")
-        }
-        do {
-            let lspNodes = listed.flatMap { $0.isEmpty ? nil : $0 } ?? Env.blocktankFallbackNodes
-            try await lightningService.connectMovedPeers(lspNodes: lspNodes)
-            await syncStateAsync()
-        } catch {
-            Logger.warn("Failed to connect moved Blocktank peers: \(error)", context: "WalletViewModel")
         }
     }
 
@@ -324,8 +375,10 @@ class WalletViewModel: ObservableObject {
         syncState()
         // Spark needs no node, so it starts alongside it and keeps running while the node stops.
         Task { await SparkManager.shared.start(walletIndex: walletIndex) }
+        let electrumServerUrl = electrumConfigService.getCurrentServer().fullUrl
+        beginNodeStartSlowTimer()
+        defer { endNodeStartSlowTimer() }
         do {
-            let electrumServerUrl = electrumConfigService.getCurrentServer().fullUrl
             let rgsServerUrl = rgsConfigService.getCurrentServerUrl()
 
             try await MigrationsService.shared.withPendingChannelMigration { migration in
@@ -336,9 +389,8 @@ class WalletViewModel: ObservableObject {
                     )
                 }
 
-                await runLegacyNetworkGraphCleanupIfNeeded()
-
                 await nodeLifecycle.discardStoppedNode()
+                await runRoutingDataCleanupIfNeeded(walletIndex: walletIndex)
                 try await nodeLifecycle.setup(
                     walletIndex: walletIndex,
                     electrumServerUrl: electrumServerUrl,
@@ -462,10 +514,15 @@ class WalletViewModel: ObservableObject {
                 }
             })
         } catch {
+            // Only a build failure happens before the node connects to Electrum; any other may be Electrum's.
+            if !NodeStartFailure.isBuildFailure(error) {
+                electrumConfigService.clearReachedServer()
+            }
             nodeLifecycleState = .errorStarting(cause: error)
             throw error
         }
 
+        electrumConfigService.markServerReached(electrumServerUrl)
         nodeLifecycleState = .running
 
         syncState()
@@ -531,6 +588,7 @@ class WalletViewModel: ObservableObject {
 
     func closeStartAdmissionForWipe() {
         isStartAdmissionClosedForWipe = true
+        invalidateReceiveAddressWork()
         cancelPaykitPostSync()
     }
 
@@ -617,6 +675,18 @@ class WalletViewModel: ObservableObject {
         let finalExpirySecs = expirySecs ?? 60 * 60 * 24
         let invoice = try await lightningService.receiveMsats(amountMsats: amountMsats, description: note, expirySecs: finalExpirySecs)
         return invoice.lowercased()
+    }
+
+    /// Waits while the node starts, until it runs or Spark can make an invoice without it.
+    func waitForNodeOrSpark(timeoutSeconds: Double = 10.0) async -> Bool {
+        let startTime = Date()
+        while nodeLifecycleState == .starting, !canReceiveWithSpark {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if Task.isCancelled || Date().timeIntervalSince(startTime) > timeoutSeconds {
+                break
+            }
+        }
+        return nodeLifecycleState == .running || canReceiveWithSpark
     }
 
     @discardableResult
@@ -1279,20 +1349,136 @@ class WalletViewModel: ObservableObject {
         syncState()
     }
 
-    /// One-time cleanup: remove network graph data from VSS and local cache.
-    private func runLegacyNetworkGraphCleanupIfNeeded() async {
-        guard !legacyNetworkGraphCleanupDone else { return }
-        Logger.info("Running legacy network graph cleanup", context: "WalletViewModel")
-        do {
-            try await clearNetworkGraph()
-        } catch {
-            Logger.debug("Legacy network graph cleanup: \(error)", context: "WalletViewModel")
-        }
-        legacyNetworkGraphCleanupDone = true
+    /// The preference that records the routing data cleanup of the wallet at `walletIndex`. A wallet wipe clears it with
+    /// the seed, so the wallet restored next gets its own cleanup.
+    nonisolated static func routingDataCleanupDoneKey(walletIndex: Int) -> String {
+        "routingDataCleanupDone.wallet\(walletIndex)"
     }
 
-    /// Manual recovery action: stop the node and clear the cached network graph so a fresh full
-    /// snapshot is downloaded on the next startup. Non-destructive to funds. Propagates failures
+    /// The steps the routing data cleanup is made of.
+    struct RoutingDataDeletes {
+        /// False for a store on ldk-node's first key schema, which the VSS deletes cannot address.
+        var vssStoreUsesCurrentKeySchema: () async throws -> Bool = { true }
+        var vssNetworkGraph: () async throws -> Void
+        var localNetworkGraph: () async throws -> Void
+        var vssScorer: () async throws -> Void
+
+        /// The local graph cache goes last, and only once the VSS deletes returned: without the local file the build
+        /// reads the graph from VSS, so a local delete beside a VSS one that failed, or that could not address the
+        /// store's keys, would make every build download the copy it did not read before. A caller that gave up
+        /// cancels this, and each step is preceded by a cancellation check.
+        func run() async throws {
+            guard try await vssStoreUsesCurrentKeySchema() else {
+                Logger.info("Routing data cleanup: the VSS store predates the current key schema, nothing deleted", context: "WalletViewModel")
+                return
+            }
+            try Task.checkCancellation()
+            // The two VSS deletes are independent requests, sent together. Either failing fails the cleanup.
+            async let graphDeleted: Void = vssNetworkGraph()
+            async let scorerDeleted: Void = vssScorer()
+            _ = try await (graphDeleted, scorerDeleted)
+            try Task.checkCancellation()
+            try await localNetworkGraph()
+        }
+    }
+
+    nonisolated static func routingDataCleanupAttemptsKey(walletIndex: Int) -> String {
+        "routingDataCleanupAttempts.wallet\(walletIndex)"
+    }
+
+    /// A cleanup that failed or timed out this many times is given up on: a VSS server that stays slow would otherwise
+    /// hold back every start by the timeout.
+    static let routingDataCleanupMaxAttempts = 3
+
+    /// Replaces the routing data deletes in tests, which have no VSS store.
+    var routingDataDeletesForTesting: RoutingDataDeletes?
+
+    /// How long the cleanup may hold back the one start it runs before.
+    var routingDataCleanupTimeout: Duration = .seconds(5)
+
+    /// Set by the app scene from its network monitor.
+    var isNetworkConnected: @MainActor () -> Bool = { true }
+
+    /// True from a cleanup's start until its work returns, which is after the start stopped waiting when a VSS call is
+    /// stuck: such a call blocks a thread of the concurrency pool, so no other is sent after it meanwhile. Shared by
+    /// every instance, as the app scene builds a new view model on each session change.
+    private(set) static var isRoutingDataCleanupWorkOut = false
+
+    /// True once an attempt of this launch failed or timed out. Later starts of the launch then skip the cleanup, so
+    /// that retries during one outage neither wait for the timeout again nor use up the attempts.
+    private(set) static var didRoutingDataCleanupFailThisLaunch = false
+
+    /// For a wipe: the wallet restored next in the same launch still gets its cleanup.
+    static func forgetRoutingDataCleanupFailureOfThisLaunch() {
+        didRoutingDataCleanupFailThisLaunch = false
+    }
+
+    /// Deletes the stored network graph (VSS and local cache) and the scorer in VSS, once per wallet, before the build:
+    /// a built node keeps both in memory and would store the scorer again. It never fails the start. A cleanup that
+    /// did not complete stays due for the next launch, up to `routingDataCleanupMaxAttempts` attempts.
+    private func runRoutingDataCleanupIfNeeded(walletIndex: Int) async {
+        let doneKey = Self.routingDataCleanupDoneKey(walletIndex: walletIndex)
+        guard !UserDefaults.standard.bool(forKey: doneKey) else { return }
+        // The VSS client the deletes go through is the one of wallet 0.
+        guard walletIndex == 0 else { return }
+        if let reason = routingDataCleanupSkipReason() {
+            Logger.debug("Routing data cleanup skipped: \(reason)", context: "WalletViewModel")
+            return
+        }
+
+        let deletes = routingDataDeletesForTesting ?? RoutingDataDeletes(
+            vssStoreUsesCurrentKeySchema: { try await VssBackupClient.shared.ldkStoreUsesCurrentKeySchema() },
+            vssNetworkGraph: { try await VssBackupClient.shared.deleteLdkNetworkGraph() },
+            localNetworkGraph: { [lightningService] in try await lightningService.deleteNetworkGraph(walletIndex: walletIndex) },
+            vssScorer: { try await VssBackupClient.shared.deleteLdkScorer() }
+        )
+        let startedAt = Date()
+        Self.isRoutingDataCleanupWorkOut = true
+        do {
+            try await Self.run(deletes.run, timeout: routingDataCleanupTimeout, name: "Routing data cleanup") {
+                Self.isRoutingDataCleanupWorkOut = false
+            }
+        } catch {
+            Self.didRoutingDataCleanupFailThisLaunch = true
+            let attemptsKey = Self.routingDataCleanupAttemptsKey(walletIndex: walletIndex)
+            let attempts = UserDefaults.standard.integer(forKey: attemptsKey) + 1
+            guard attempts < Self.routingDataCleanupMaxAttempts else {
+                UserDefaults.standard.set(true, forKey: doneKey)
+                UserDefaults.standard.removeObject(forKey: attemptsKey)
+                Logger.warn("Routing data cleanup given up after \(attempts) attempts, the stored data stays: \(error)", context: "WalletViewModel")
+                return
+            }
+            UserDefaults.standard.set(attempts, forKey: attemptsKey)
+            Logger.warn("Routing data cleanup failed (attempt \(attempts)), the next launch retries it: \(error)", context: "WalletViewModel")
+            return
+        }
+        UserDefaults.standard.set(true, forKey: doneKey)
+        UserDefaults.standard.removeObject(forKey: Self.routingDataCleanupAttemptsKey(walletIndex: walletIndex))
+        let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
+        Logger.info("Routing data cleanup done in \(elapsedMs) ms", context: "WalletViewModel")
+    }
+
+    private func routingDataCleanupSkipReason() -> String? {
+        if nodeLifecycle.hasNode {
+            return "a node is still built"
+        }
+        if Self.isRoutingDataCleanupWorkOut {
+            return "an earlier cleanup has not returned"
+        }
+        if Self.didRoutingDataCleanupFailThisLaunch {
+            return "it already failed since the app was launched"
+        }
+        if routingDataDeletesForTesting == nil, Env.lnurlAuthServerUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "no VSS auth server is configured"
+        }
+        if !isNetworkConnected() {
+            return "offline"
+        }
+        return nil
+    }
+
+    /// Manual recovery action: stop the node and clear the stored network graph. A node with a channel downloads a
+    /// fresh full snapshot after the next startup; one without leaves the graph empty. Non-destructive to funds. Propagates failures
     /// since a reset that leaves the graph in VSS is ineffective. Caller should restart afterwards.
     func resetNetworkGraph() async throws {
         Logger.warn("Resetting network graph (manual)", context: "WalletViewModel")
@@ -1301,10 +1487,102 @@ class WalletViewModel: ObservableObject {
         if !settled, nodeLifecycleState == .starting {
             throw AppError(message: "Node still starting", debugMessage: "resetNetworkGraph aborted: startup in flight")
         }
-        if lightningService.hasNode {
+        if nodeLifecycle.hasNode {
             try await stopLightningNode()
         }
         try await clearNetworkGraph()
+    }
+
+    /// Replaces the VSS scorer delete in tests, which have no VSS store.
+    var scorerCacheDeleteForTesting: (() async throws -> Void)?
+
+    /// How long the scorer delete may hold the lifecycle lock, which every start and the wipe wait on.
+    var scorerCacheDeleteTimeout: Duration = .seconds(20)
+
+    /// True while a start or stop waits for the lifecycle lock.
+    var isNodeLifecycleOperationWaiting: Bool {
+        !nodeLifecycleWaiters.isEmpty
+    }
+
+    /// No node is built, no start is building one, and no restart of the service itself is pending.
+    private var isNodeReleased: Bool {
+        guard !nodeLifecycle.hasNode, !nodeLifecycle.hasPendingRestart else { return false }
+        switch nodeLifecycleState {
+        case .stopped, .errorStarting: return true
+        case .starting, .initializing, .running, .stopping: return false
+        }
+    }
+
+    /// Deletes the scorer (`scorer`, and the external scores cache the pinned ldk-node still reads) from VSS, only while
+    /// the node is stopped and released: a node that is still built persists its scorer again, over the delete. A key
+    /// that is already missing is not an error.
+    ///
+    /// The lifecycle lock keeps `start()` from building a node until the deletes are done or `scorerCacheDeleteTimeout`
+    /// has passed, after which the lock is released and the reset fails. A restart of the service itself (a server
+    /// change in Settings, the migration cleanup, the LDK debug screen) does not take this lock: one already pending
+    /// skips the reset, but one that begins during the deletes is not held back.
+    func deleteScorerCacheWhileNodeIsReleased() async throws {
+        // Checked before the lock too, so a reset does not wait out a start in flight only to skip.
+        try requireNodeReleasedForScorerReset()
+        let delete = scorerCacheDeleteForTesting ?? { try await VssBackupClient.shared.deleteLdkScorerCache() }
+        try await withNodeLifecycleLock {
+            try requireNodeReleasedForScorerReset()
+            try await Self.run(delete, timeout: scorerCacheDeleteTimeout, name: "Scorer cache delete")
+        }
+    }
+
+    /// Returns when `operation` ends or `timeout` passes, whichever is first. An operation that timed out is cancelled
+    /// and not waited for, as a VSS call can outlive its cancellation. `whenOperationReturns` runs once it does, however
+    /// late.
+    private static func run(
+        _ operation: @escaping () async throws -> Void,
+        timeout: Duration,
+        name: String,
+        whenOperationReturns: (@MainActor () -> Void)? = nil
+    ) async throws {
+        final class Race {
+            var continuation: CheckedContinuation<Void, Error>?
+            var timer: Task<Void, Never>?
+
+            func settle(_ result: Result<Void, Error>) {
+                timer?.cancel()
+                continuation?.resume(with: result)
+                continuation = nil
+            }
+        }
+
+        let race = Race()
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            race.continuation = continuation
+            let work = Task { @MainActor in
+                do {
+                    try await operation()
+                    whenOperationReturns?()
+                    race.settle(.success(()))
+                } catch {
+                    whenOperationReturns?()
+                    race.settle(.failure(error))
+                }
+            }
+            race.timer = Task { @MainActor in
+                do {
+                    try await Task.sleep(for: timeout)
+                } catch {
+                    return
+                }
+                work.cancel()
+                race.settle(.failure(AppError(message: "Operation timed out", debugMessage: "\(name) timed out after \(timeout)")))
+            }
+        }
+    }
+
+    private func requireNodeReleasedForScorerReset() throws {
+        guard !isStartAdmissionClosedForWipe, !WipeCoordinator.shared.isGateUp else {
+            throw AppError(serviceError: .wipeInProgress)
+        }
+        guard isNodeReleased else {
+            throw AppError(message: "Node still running", debugMessage: "Scorer cache reset skipped: the node is not released")
+        }
     }
 
     func resetPaymentRoutingCaches() async throws {
@@ -1318,7 +1596,7 @@ class WalletViewModel: ObservableObject {
         }
 
         do {
-            try await VssBackupClient.shared.deleteLdkScorerCache()
+            try await deleteScorerCacheWhileNodeIsReleased()
         } catch {
             resetErrors.append(error)
         }
@@ -1360,12 +1638,13 @@ class WalletViewModel: ObservableObject {
         )
     }
 
-    /// Clears the cached Lightning network graph: the local cache file and the VSS backup copy.
-    /// Shared by the legacy one-time startup cleanup, the manual recovery reset, and the LDK debug screen.
+    /// Clears the stored Lightning network graph: the copy ldk-node kept in VSS before it had the local cache, which it
+    /// still reads at build when the local file is missing, and then the local cache file. The VSS copy is ldk-node's
+    /// own object, so it is deleted through the LDK client; the app client derives other keys and cannot address it.
+    /// Used by the manual recovery reset and the LDK debug screen.
     func clearNetworkGraph() async throws {
+        try await VssBackupClient.shared.deleteLdkNetworkGraph()
         try await lightningService.deleteNetworkGraph()
-        _ = try await VssBackupClient.shared.deleteKey("network_graph")
-        Logger.info("Cleared network graph from VSS", context: "WalletViewModel")
     }
 
     /// Refreshes cache and syncs all UI state including balance
@@ -1401,7 +1680,8 @@ class WalletViewModel: ObservableObject {
 
         // Sync lifecycle state based on service status
         if let status = lightningService.status {
-            if status.isRunning && nodeLifecycleState != .running {
+            // A released node leaves its last status in the cache, which still reads as running.
+            if status.isRunning && nodeLifecycleState != .running && nodeLifecycle.hasNode {
                 nodeLifecycleState = .running
             } else if !status.isRunning && nodeLifecycleState == .running {
                 nodeLifecycleState = .stopped
@@ -1570,6 +1850,12 @@ class WalletViewModel: ObservableObject {
         hasUsableChannels || SparkManager.shared.isReady
     }
 
+    /// Whether Spark can make an invoice now, which it does without the node: connected, attached as the rail and not
+    /// exiting.
+    var canReceiveWithSpark: Bool {
+        SparkManager.shared.isReceiving && LightningService.shared.channelFreeRail != nil
+    }
+
     var canCreateReceiveLightningInvoice: Bool {
         let amountSats = invoiceAmountSats > 0 ? invoiceAmountSats : nil
         return canCreateReceiveLightningInvoice(amountSats: amountSats)
@@ -1583,18 +1869,140 @@ class WalletViewModel: ObservableObject {
         )
     }
 
+    private var receiveAddressType: LDKNode.AddressType {
+        LDKNode.AddressType.fromStorage(UserDefaults.standard.string(forKey: "selectedAddressType"))
+    }
+
+    var receiveAddressTypeRefreshID: UUID? {
+        switch receiveAddressTypeChange {
+        case let .ready(id), let .awaitingRequest(id):
+            id
+        case .changing:
+            nil
+        }
+    }
+
+    var isReceiveAddressTypeRefreshPending: Bool {
+        if case .ready = receiveAddressTypeChange {
+            return false
+        }
+        return true
+    }
+
+    var isReceiveWorkAvailable: Bool {
+        receiveSessionIsCurrent.withLock { $0 } && receiveAddressTypeRefreshID != nil &&
+            !isStartAdmissionClosedForWipe && !WipeCoordinator.shared.isGateUp
+    }
+
+    func setReceiveAddressTypeChanging(_ changing: Bool) {
+        if changing {
+            receiveAddressTypeChange = .changing
+            invalidateReceiveAddressWork()
+        } else if case .changing = receiveAddressTypeChange {
+            receiveAddressTypeChange = .awaitingRequest(UUID())
+        }
+    }
+
+    func cancelOpeningReceiveRefreshForEdit() -> Bool {
+        guard isOpeningReceiveReadyForEdit, isReceiveWorkAvailable else { return false }
+        // Invalidate invoice publication before pushing Edit so its draft can reuse the validated address.
+        receiveRefreshID = UUID()
+        isOpeningReceiveReadyForEdit = false
+        isReceiveInvoiceUpdating = false
+        return true
+    }
+
+    private func invalidateReceiveAddressWork() {
+        receiveRefreshID = UUID()
+        pendingReceiveAddress?.task.cancel()
+        pendingReceiveAddress = nil
+        isOpeningReceiveReadyForEdit = false
+        isReceiveInvoiceUpdating = false
+        receiveInvoiceError = nil
+    }
+
     @discardableResult
     func refreshReusableOnchainAddress() async throws -> String {
-        let addressType = LDKNode.AddressType.fromStorage(UserDefaults.standard.string(forKey: "selectedAddressType"))
-        let address = onchainAddress
-        let isUnavailable = await PrivatePaykitAddressReservationStore.shared.isUnavailableForReusableReceive(address: address)
-        if address.isEmpty || isUnavailable {
-            return try await PrivatePaykitAddressReservationStore.shared.nextNonReservedReceiveAddress(addressType: addressType)
+        let addressType = receiveAddressType
+        let refreshID = receiveRefreshID
+        try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
+        var address = onchainAddress
+        // The reservation check resolves addresses through the node, so while it starts an unused cached address is
+        // kept, as Spark's invoice needs no node; the refresh once the node runs checks it again. A new address comes
+        // from the node, so it is waited for, and another refresh may have set one meanwhile.
+        if nodeLifecycleState != .running {
+            if !address.isEmpty, try await !coreService.utility.isAddressUsed(address: address) {
+                try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
+                return address
+            }
+            _ = await waitForNodeToRun()
+            try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
+            address = onchainAddress
         }
-        if try await coreService.utility.isAddressUsed(address: address) {
-            return try await PrivatePaykitAddressReservationStore.shared.nextNonReservedReceiveAddress(addressType: addressType)
+        let isUnavailable = await receiveAddressReservations.isUnavailableForReusableReceive(address: address)
+        guard !address.isEmpty, !isUnavailable, try await !coreService.utility.isAddressUsed(address: address) else {
+            return try await allocateReusableReceiveAddress(addressType: addressType, refreshID: refreshID)
         }
+        try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
         return address
+    }
+
+    /// Keep an allocation available until the BIP21 refresh commits. A newer refresh can supersede an older refresh
+    /// while it waits on its Lightning invoice or metadata, after LDK has already advanced the receive index.
+    private func allocateReusableReceiveAddress(addressType: LDKNode.AddressType, refreshID: UUID) async throws -> String {
+        try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
+        while let pending = pendingReceiveAddress, pending.addressType == addressType {
+            let address = try await pending.task.value
+            try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
+            let isUnavailable = await receiveAddressReservations.isUnavailableForReusableReceive(address: address)
+            let isUsed = isUnavailable ? false : try await coreService.utility.isAddressUsed(address: address)
+            try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
+            if !isUnavailable, !isUsed {
+                return address
+            }
+            if pendingReceiveAddress?.id == pending.id {
+                pendingReceiveAddress = nil
+            }
+        }
+
+        pendingReceiveAddress?.task.cancel()
+        let id = UUID()
+        let storedAddressType = UserDefaults.standard.string(forKey: "selectedAddressType")
+        let wipe = WipeCoordinator.shared
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        let canAllocate: @Sendable () -> Bool = { [receiveSessionIsCurrent] in
+            !cancelled.withLock { $0 } && receiveSessionIsCurrent.withLock { $0 } && wipe.allowsWalletWork &&
+                UserDefaults.standard.string(forKey: "selectedAddressType") == storedAddressType
+        }
+        let task = Task {
+            do {
+                return try await withTaskCancellationHandler {
+                    try Task.checkCancellation()
+                    guard isReceiveWorkAvailable else { throw CancellationError() }
+                    return try await receiveAddressReservations.nextNonReservedReceiveAddress(addressType: addressType, isCurrent: canAllocate)
+                } onCancel: {
+                    cancelled.withLock { $0 = true }
+                }
+            } catch {
+                if pendingReceiveAddress?.id == id {
+                    pendingReceiveAddress = nil
+                }
+                throw error
+            }
+        }
+        pendingReceiveAddress = ReceiveAddressAllocation(id: id, addressType: addressType, task: task)
+        let address = try await task.value
+        try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
+        return address
+    }
+
+    private func isReceiveRefreshCurrent(_ refreshID: UUID, addressType: LDKNode.AddressType) -> Bool {
+        receiveRefreshID == refreshID && receiveAddressType == addressType && isReceiveWorkAvailable
+    }
+
+    private func checkReceiveAddressAllocation(addressType: LDKNode.AddressType, refreshID: UUID) throws {
+        try Task.checkCancellation()
+        guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { throw CancellationError() }
     }
 
     struct PublicPaykitEndpoints {
@@ -1775,6 +2183,7 @@ class WalletViewModel: ObservableObject {
 
     private func hasReusablePublicPaykitInvoice() async -> Bool {
         guard !publicPaykitBolt11.isEmpty, publicPaykitBolt11ExpiresAt > Date().timeIntervalSince1970 + Self.publicPaykitInvoiceRefreshBufferSeconds,
+              canKeepInvoiceForNodeState(publicPaykitBolt11),
               case let .lightning(lightningInvoice) = try? await decode(invoice: publicPaykitBolt11) else { return false }
         return !lightningInvoice.isExpired &&
             lightningInvoice.amountSatoshis == 0 &&
@@ -1839,10 +2248,36 @@ class WalletViewModel: ObservableObject {
     }
 
     func refreshBip21(forceRefreshBolt11: Bool = false, syncPublicPaykit: Bool = true, reportsError: Bool = true) async throws {
+        _ = try await refreshReceiveRequest(forceRefreshBolt11: forceRefreshBolt11, syncPublicPaykit: syncPublicPaykit, reportsError: reportsError)
+    }
+
+    @discardableResult
+    func refreshReceiveRequest(
+        forceRefreshBolt11: Bool,
+        syncPublicPaykit: Bool = true,
+        reportsError: Bool = true,
+        resetTags: Bool = false,
+        allowsLightning: Bool = true,
+        allowsBitcoinFallback: Bool = false,
+        preparesOpeningRequestForEdit: Bool = false,
+        draftTags: [String]? = nil
+    ) async throws -> Bool {
+        try Task.checkCancellation()
+        guard isReceiveWorkAvailable else { return false }
         let isSessionCurrent = publicPaykitPublicationAdmission()
+        let addressType = receiveAddressType
+        let storedAddressType = UserDefaults.standard.string(forKey: "selectedAddressType")
         let refreshID = UUID()
+        let wipe = WipeCoordinator.shared
+        let metadataCancelled = OSAllocatedUnfairLock(initialState: false)
+        let canPersistMetadata: @Sendable () -> Bool = { [receiveSessionIsCurrent, receiveRefreshRevision] in
+            !metadataCancelled.withLock { $0 } && receiveSessionIsCurrent.withLock { $0 } && wipe.allowsWalletWork &&
+                receiveRefreshRevision.withLock { $0 == refreshID } &&
+                UserDefaults.standard.string(forKey: "selectedAddressType") == storedAddressType
+        }
         let wasUpdating = isReceiveInvoiceUpdating
         receiveRefreshID = refreshID
+        isOpeningReceiveReadyForEdit = false
         isReceiveInvoiceUpdating = true
         receiveInvoiceError = nil
         let amountSats = invoiceAmountSats > 0 ? invoiceAmountSats : nil
@@ -1857,14 +2292,24 @@ class WalletViewModel: ObservableObject {
         let hasMatchingInputs = cachedAmount == amountSats.map(Self.formatBitcoinAmount) && cachedNote == note && hasCoherentReceiveInvoice
         defer {
             if receiveRefreshID == refreshID {
+                isOpeningReceiveReadyForEdit = false
                 isReceiveInvoiceUpdating = false
             }
         }
 
         do {
             let oldPaymentId = await paymentId()
-            var tagsToMigrate: [String] = []
-            if let oldPaymentId, !oldPaymentId.isEmpty {
+            var tagsToMigrate = draftTags ?? []
+            if resetTags {
+                try Task.checkCancellation()
+                guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
+                await withTaskCancellationHandler {
+                    await resetReceiveInvoiceTags(paymentId: oldPaymentId, address: committedAddress, isCurrent: canPersistMetadata)
+                } onCancel: {
+                    metadataCancelled.withLock { $0 = true }
+                }
+            }
+            if draftTags == nil, let oldPaymentId, !oldPaymentId.isEmpty {
                 if let tags = await receiveInvoiceTags(paymentId: oldPaymentId) {
                     tagsToMigrate = tags
                 } else if !committedAddress.isEmpty {
@@ -1873,18 +2318,25 @@ class WalletViewModel: ObservableObject {
             }
 
             try Task.checkCancellation()
-            guard receiveRefreshID == refreshID else { return }
+            guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
             let address = try await refreshReusableOnchainAddress()
             try Task.checkCancellation()
-            guard receiveRefreshID == refreshID else { return }
+            guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
+            isOpeningReceiveReadyForEdit = preparesOpeningRequestForEdit
             var invoice = ""
-            if canCreateReceiveLightningInvoice(amountSats: amountSats) {
-                if forceRefreshBolt11 || wasUpdating || !hasMatchingInputs || cachedInvoice.isEmpty {
-                    invoice = try await createInvoice(amountSats: amountSats, note: note)
-                } else if try await isReceiveInvoiceReusable(cachedInvoice) {
-                    invoice = cachedInvoice
-                } else {
-                    invoice = try await createInvoice(amountSats: amountSats, note: note)
+            var lightningError: Error?
+            if allowsLightning, canCreateReceiveLightningInvoice(amountSats: amountSats) {
+                do {
+                    if forceRefreshBolt11 || wasUpdating || !hasMatchingInputs || cachedInvoice.isEmpty {
+                        invoice = try await createInvoice(amountSats: amountSats, note: note)
+                    } else if try await isReceiveInvoiceReusable(cachedInvoice) {
+                        invoice = cachedInvoice
+                    } else {
+                        invoice = try await createInvoice(amountSats: amountSats, note: note)
+                    }
+                } catch {
+                    guard allowsBitcoinFallback, !(error is CancellationError) else { throw error }
+                    lightningError = error
                 }
             }
 
@@ -1904,38 +2356,60 @@ class WalletViewModel: ObservableObject {
             components.queryItems = query.isEmpty ? nil : query
 
             try Task.checkCancellation()
-            guard receiveRefreshID == refreshID, invoice != cachedInvoice || bolt11 == cachedInvoice else { return }
+            guard isReceiveRefreshCurrent(refreshID, addressType: addressType),
+                  invoice != cachedInvoice || bolt11 == cachedInvoice else { return false }
             let hash = await receiveInvoicePaymentHash(invoice: invoice)
             try Task.checkCancellation()
-            guard receiveRefreshID == refreshID else { return }
-            await persistPreActivityMetadata(paymentId: hash ?? address, paymentHash: hash, address: address, tags: tagsToMigrate)
+            guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
+            do {
+                try await withTaskCancellationHandler {
+                    try await persistPreActivityMetadata(
+                        paymentId: hash ?? address, paymentHash: hash, address: address, tags: tagsToMigrate, isCurrent: canPersistMetadata
+                    )
+                } onCancel: {
+                    metadataCancelled.withLock { $0 = true }
+                }
+            } catch {
+                // Keep an explicit tag draft available for Retry until those tags are stored.
+                if draftTags != nil {
+                    throw error
+                }
+            }
             try Task.checkCancellation()
-            guard receiveRefreshID == refreshID, invoice != cachedInvoice || bolt11 == cachedInvoice else { return }
+            guard isReceiveRefreshCurrent(refreshID, addressType: addressType),
+                  invoice != cachedInvoice || bolt11 == cachedInvoice else { return false }
             onchainAddress = address
+            pendingReceiveAddress = nil
             bolt11 = invoice
             bip21 = components.string ?? ""
+            if case let .awaitingRequest(id) = receiveAddressTypeChange {
+                // This completes the QR task without changing its identity.
+                receiveAddressTypeChange = .ready(id)
+            }
             receiveCommitID = UUID()
+            receiveInvoiceError = lightningError?.localizedDescription
             isReceiveInvoiceUpdating = false
 
             if syncPublicPaykit, isSessionCurrent() {
                 PublicPaykitService.queueEndpointReconciliation()
             }
+            return true
         } catch {
-            guard receiveRefreshID == refreshID else {
-                if error is CancellationError {
+            guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else {
+                if Task.isCancelled {
                     throw error
                 }
-                return
+                return false
             }
             if !reportsError, hasMatchingInputs, bolt11 == cachedInvoice, hasCoherentReceiveInvoice,
                invoiceAmountSats == (amountSats ?? 0), invoiceNote == note
             {
                 let reusable = await (try? isReceiveInvoiceReusable(cachedInvoice)) == true
-                guard receiveRefreshID == refreshID else {
-                    if error is CancellationError {
+                guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else {
+                    if Task.isCancelled {
                         throw error
                     }
-                    return
+                    return false
                 }
                 if reusable, bolt11 == cachedInvoice, hasCoherentReceiveInvoice,
                    invoiceAmountSats == (amountSats ?? 0), invoiceNote == note
@@ -1950,14 +2424,20 @@ class WalletViewModel: ObservableObject {
 
     func invalidateReceiveInvoice() {
         receiveRefreshID = UUID()
+        isOpeningReceiveReadyForEdit = false
         isReceiveInvoiceUpdating = false
         receiveInvoiceError = nil
         bolt11 = ""
     }
 
     func isReceiveInvoiceReusable(_ invoice: String) async throws -> Bool {
-        guard case let .lightning(decoded) = try await decode(invoice: invoice) else { return false }
+        guard canKeepInvoiceForNodeState(invoice), case let .lightning(decoded) = try await decode(invoice: invoice) else { return false }
         return !decoded.isExpired
+    }
+
+    /// While the node is down only the channel-free rail's invoice can be paid, so a cached node invoice is replaced.
+    func canKeepInvoiceForNodeState(_ invoice: String) -> Bool {
+        nodeLifecycleState == .running || lightningService.isRailInvoice(invoice)
     }
 
     func syncReceivePublicPaykitEndpoints(isSessionCurrent: @escaping @MainActor () -> Bool) async throws {
@@ -2006,6 +2486,12 @@ class WalletViewModel: ObservableObject {
         return onchainAddress.isEmpty ? nil : onchainAddress
     }
 
+    func resetReceiveInvoiceTags(paymentId: String?, address: String, isCurrent: @escaping @Sendable () -> Bool) async {
+        try? await coreService.activity.mutateReceiveMetadataTags(
+            paymentId: paymentId, address: address, mutation: .reset, isCurrent: isCurrent
+        )
+    }
+
     func mutateReceiveTags(_ mutation: ReceiveTagMutation) async throws {
         let invoice = bolt11
         let components = URLComponents(string: bip21)
@@ -2024,10 +2510,12 @@ class WalletViewModel: ObservableObject {
 
         let paymentHash = await paymentHash()
 
-        await persistPreActivityMetadata(paymentId: paymentId, paymentHash: paymentHash, address: onchainAddress, tags: tags)
+        try? await persistPreActivityMetadata(paymentId: paymentId, paymentHash: paymentHash, address: onchainAddress, tags: tags)
     }
 
-    func persistPreActivityMetadata(paymentId: String, paymentHash: String?, address: String, tags: [String]) async {
+    func persistPreActivityMetadata(
+        paymentId: String, paymentHash: String?, address: String, tags: [String], isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws {
         let currentTime = UInt64(Date().timeIntervalSince1970)
         let preActivityMetadata = BitkitCore.PreActivityMetadata(
             walletId: WalletScope.default,
@@ -2043,7 +2531,7 @@ class WalletViewModel: ObservableObject {
             createdAt: currentTime
         )
 
-        try? await coreService.activity.addPreActivityMetadata(preActivityMetadata)
+        try await coreService.activity.addPreActivityMetadata(preActivityMetadata, isCurrent: isCurrent)
     }
 
     /// Formats satoshi amount to Bitcoin decimal format for BIP21 URIs

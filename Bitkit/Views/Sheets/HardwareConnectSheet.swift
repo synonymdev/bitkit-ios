@@ -105,6 +105,7 @@ private struct HardwareConnectFlow: View {
             HwPairedView(
                 deviceName: viewModel.deviceName,
                 balanceSats: viewModel.balanceSats,
+                isBalanceLoaded: viewModel.isBalanceLoaded,
                 labelText: labelBinding,
                 onPassphrase: viewModel.onPassphraseClick,
                 onFinish: viewModel.onFinish,
@@ -122,6 +123,7 @@ private struct HardwareConnectFlow: View {
             HwPairedView(
                 deviceName: viewModel.deviceName,
                 balanceSats: viewModel.balanceSats,
+                isBalanceLoaded: viewModel.isBalanceLoaded,
                 labelText: labelBinding,
                 onPassphrase: viewModel.onPassphraseClick,
                 onFinish: viewModel.onFinish,
@@ -151,8 +153,13 @@ private struct HardwareConnectFlow: View {
             SheetHeader(title: t("hardware__intro_title"))
                 .padding(.horizontal, 16)
 
-            HwDeviceIllustrations()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Image(decorative: "hw-intro-devices")
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: 256, maxHeight: 256)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .padding(.bottom, 32)
+                .layoutPriority(-1)
 
             VStack(alignment: .leading, spacing: 0) {
                 DisplayText(t("hardware__intro_header"), accentColor: .blueAccent)
@@ -174,7 +181,7 @@ private struct HardwareConnectFlow: View {
                 .padding(.top, 32)
                 .padding(.bottom, 16)
             }
-            .padding(.horizontal, 32)
+            .padding(.horizontal, 16)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("HardwareWalletIntroScreen")
@@ -208,7 +215,8 @@ private struct HardwareConnectFlow: View {
         guard let deviceId = viewModel.pairedDeviceId else { return "" }
         return hwWalletManager.wallets
             .filter { $0.deviceIds.contains(deviceId) }
-            .map { "\($0.id)\u{1}\($0.name)\u{1}\($0.balanceSats)" }
+            // The load state too: an empty wallet's first report changes nothing else, and the Paired copy waits on it.
+            .map { "\($0.id)\u{1}\($0.name)\u{1}\($0.balanceSats)\u{1}\($0.isBalanceLoaded)" }
             .joined(separator: "\u{1f}")
     }
 

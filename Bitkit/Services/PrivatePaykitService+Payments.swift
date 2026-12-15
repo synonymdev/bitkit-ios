@@ -683,7 +683,7 @@ extension PrivatePaykitService {
 
     private func resolvedEndpoints(from resolution: PrivateContactPaymentResolution) -> [PublicPaykitService.Endpoint] {
         resolution.payableEndpoints.compactMap {
-            var endpoint = PublicPaykitService.parseEndpoint(identifier: $0.identifier, payload: $0.target.payload)
+            var endpoint = PublicPaykitService.parseContactEndpoint(identifier: $0.identifier, payload: $0.target.payload)
             endpoint?.appId = $0.appId
             return endpoint
         }

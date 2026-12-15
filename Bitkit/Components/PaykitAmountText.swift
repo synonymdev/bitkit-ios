@@ -20,7 +20,7 @@ struct PaykitAmountText: View {
                       prefix: prefix, color: color, symbolColor: .textSecondary, fillsWidth: false)
         } else if size == .display {
             DisplayText("<accent>\(prefix)$</accent> " + displayValue, textColor: color,
-                        accentColor: .textSecondary, accentFont: Fonts.extraBold, fillsWidth: false)
+                        accentColor: .textSecondary, accentFont: Fonts.extraBold, fillsWidth: false, autoSize: false)
                 .lineLimit(1).minimumScaleFactor(0.5)
         } else {
             BodyMSBText(prefix + "$" + displayValue, textColor: color)

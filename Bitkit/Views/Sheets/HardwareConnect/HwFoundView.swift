@@ -36,12 +36,20 @@ struct HwFoundView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 32)
+            .padding(.horizontal, 16)
             .animation(.easeInOut(duration: 0.2), value: isUnlocking)
 
-            Image(vendor.deviceImageName)
-                .resizable()
-                .scaledToFit()
+            // Figma's 256pt square illustration box, which shrinks when the sheet has less room. The
+            // device art fills the square, so a portrait asset (the Jade) keeps the device's size.
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .frame(maxWidth: 256, maxHeight: 256)
+                .overlay {
+                    Image(vendor.deviceImageName)
+                        .resizable()
+                        .scaledToFill()
+                        .rotationEffect(vendor.imageRotation)
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.vertical, 24)
 
@@ -51,17 +59,20 @@ struct HwFoundView: View {
                 }
                 .accessibilityIdentifier("HardwareWalletFoundCancel")
 
-                CustomButton(
-                    title: t("common__connect"),
-                    isDisabled: isConnecting,
-                    isLoading: isConnecting,
-                    shouldExpand: true
-                ) {
-                    onConnect()
+                if isConnecting {
+                    // As on Android: a bare spinner in the Connect slot while connecting and while a
+                    // Jade waits for its PIN, instead of a greyed button.
+                    ActivityIndicator(size: CustomButton.Size.large.height / 2)
+                        .frame(maxWidth: .infinity, minHeight: CustomButton.Size.large.height)
+                        .accessibilityIdentifier("HardwareWalletFoundConnect")
+                } else {
+                    CustomButton(title: t("common__connect"), shouldExpand: true) {
+                        onConnect()
+                    }
+                    .accessibilityIdentifier("HardwareWalletFoundConnect")
                 }
-                .accessibilityIdentifier("HardwareWalletFoundConnect")
             }
-            .padding(.horizontal, 32)
+            .padding(.horizontal, 16)
             .padding(.bottom, 16)
         }
         .accessibilityElement(children: .contain)

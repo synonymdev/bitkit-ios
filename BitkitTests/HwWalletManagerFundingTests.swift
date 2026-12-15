@@ -89,6 +89,21 @@ final class HwWalletManagerFundingTests: XCTestCase {
         XCTAssertEqual(manager.fundingBalance(walletId: walletId("dev1"), addressType: .taproot), 30000)
     }
 
+    func testBalanceIsLoadedOnlyOnceEveryWatchedAccountHasReported() throws {
+        let device = makeDevice(id: "dev1", xpubs: ["nativeSegwit": "zpubNS", "taproot": "zpubTR"])
+        let manager = makeManager()
+        manager.updateDevices(knownDevices: [device], connectedDeviceId: "dev1")
+        XCTAssertEqual(manager.wallets.first?.isBalanceLoaded, false)
+
+        manager.handleWatcherEvent(watcherId: watcherId("dev1", "taproot"), event: makeEvent(total: 0))
+        XCTAssertEqual(manager.wallets.first?.isBalanceLoaded, false, "an empty account reporting first says nothing of the other")
+
+        manager.handleWatcherEvent(watcherId: watcherId("dev1", "nativeSegwit"), event: makeEvent(total: 50000))
+        let wallet = try XCTUnwrap(manager.wallets.first)
+        XCTAssertTrue(wallet.isBalanceLoaded)
+        XCTAssertEqual(wallet.balanceSats, 50000)
+    }
+
     func testFundingStateChangesWithTransactionsAtTheSameBalance() {
         let device = makeDevice(id: "dev1", xpubs: ["nativeSegwit": "zpubNS", "taproot": "zpubTR"])
         let manager = makeManager()

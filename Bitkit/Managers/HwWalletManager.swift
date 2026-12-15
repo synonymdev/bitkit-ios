@@ -1170,6 +1170,7 @@ final class HwWalletManager: Sendable {
 
     private func recomputeDerivedState(groups: [DeviceGroup]? = nil) {
         let groups = groups ?? deviceGroups()
+        let plannedWatchers = Dictionary(grouping: desiredWatcherSpecs().map(\.watcherId), by: walletId(fromWatcherId:))
 
         wallets = groups.map { group in
             let connectedDevice = group.devices.first { $0.id == connectedDeviceId }
@@ -1188,7 +1189,9 @@ final class HwWalletManager: Sendable {
                 fundingBalanceSats: fundingBalance(group: group, addressType: hwFundingDefaultAddressType),
                 deviceIds: group.ids,
                 passphraseProtected: group.devices.contains { $0.passphraseProtected },
-                vendor: device.vendor
+                vendor: device.vendor,
+                // Every account it watches has reported: an empty account reporting first says nothing of the others.
+                isBalanceLoaded: (plannedWatchers[group.walletId] ?? []).allSatisfy { watcherData[$0] != nil }
             )
         }
 

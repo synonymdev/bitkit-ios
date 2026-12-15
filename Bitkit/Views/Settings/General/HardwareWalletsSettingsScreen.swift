@@ -54,8 +54,20 @@ struct HardwareWalletsSettingsScreen: View {
 
     private var emptyState: some View {
         VStack(spacing: 0) {
-            HwDeviceIllustrations()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Figma's empty state box: full width by 311 (343 x 311), 64 above the text, with the whole
+            // angled Trezor fitted inside.
+            Color.clear
+                .aspectRatio(343 / 311, contentMode: .fit)
+                .overlay {
+                    Image("trezor-angled")
+                        .resizable()
+                        .scaledToFit()
+                }
+                .padding(.horizontal, 16)
+                .frame(maxHeight: .infinity, alignment: .bottom)
+                .layoutPriority(-1)
+                .padding(.bottom, 64)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 8) {
                 DisplayText(t("hardware__intro_header"), accentColor: .blueAccent)
@@ -91,14 +103,17 @@ struct HardwareWalletsSettingsScreen: View {
             }
             .padding(.top, 14)
             .padding(.horizontal, 16)
+
+            // As in the Figma frame: the angled Trezor, 311 wide, 64 below the list.
+            Image("trezor-angled")
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: 311)
+                .padding(.top, 64)
+                .padding(.horizontal, 32)
+                .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(alignment: .bottom) {
-            HwDeviceIllustrations()
-                .frame(height: 256)
-                .padding(.bottom, 59.77)
-                .allowsHitTesting(false)
-        }
     }
 
     private func remove(_ wallet: HwWallet) async {

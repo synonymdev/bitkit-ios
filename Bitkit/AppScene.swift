@@ -422,7 +422,6 @@ struct AppScene: View {
     @StateObject private var sheets = SheetViewModel()
     @StateObject private var wallet: WalletViewModel
     @StateObject private var currency = CurrencyViewModel()
-    @StateObject private var blocktank = BlocktankViewModel()
     @StateObject private var activity: ActivityListViewModel
     @StateObject private var feeEstimatesManager: FeeEstimatesManager
     @StateObject private var transfer: TransferViewModel
@@ -475,6 +474,7 @@ struct AppScene: View {
     @State private var foregroundWalletSync: Task<Void, Never>?
     /// What waits for the app to be active, after a background push launched it or a start came while in the background.
     @State private var deferredWalletStart: DeferredWalletStart?
+    @State private var failedStartRetry = FailedStartRetry()
 
     private var nodeRestarter: NodeRestarter {
         NodeRestarter(
@@ -482,6 +482,7 @@ struct AppScene: View {
             isConnected: { network.isConnected },
             walletExists: { wallet.walletExists },
             isRecoveryShown: { showRecoveryScreen },
+            appState: { UIApplication.shared.applicationState },
             start: { playsErrorHaptic in await startWallet(playsErrorHaptic: playsErrorHaptic) },
             stop: { try await wallet.stopLightningNode() }
         )
@@ -492,7 +493,7 @@ struct AppScene: View {
         AppUpdateService.shared.availableUpdate?.critical == true && !Env.isDebug
     }
 
-    init() {
+    init(sessionManager: SessionManager) {
         let sheetViewModel = SheetViewModel()
         let navigationViewModel = NavigationViewModel()
         let transferService = TransferService(
@@ -513,7 +514,8 @@ struct AppScene: View {
             transferService: transferService,
             sheetViewModel: sheetViewModel,
             feeEstimatesManager: feeEstimatesManager,
-            pubkyProfile: pubkyProfile
+            pubkyProfile: pubkyProfile,
+            receiveSessionIsCurrent: sessionManager.receiveSessionIsCurrent
         )
         _app = StateObject(wrappedValue: AppViewModel(
             sheetViewModel: sheetViewModel,
@@ -522,7 +524,6 @@ struct AppScene: View {
         ))
         _wallet = StateObject(wrappedValue: walletVm)
         _currency = StateObject(wrappedValue: CurrencyViewModel())
-        _blocktank = StateObject(wrappedValue: BlocktankViewModel())
         _feeEstimatesManager = StateObject(wrappedValue: feeEstimatesManager)
         _activity = StateObject(wrappedValue: ActivityListViewModel(transferService: transferService))
 
@@ -706,7 +707,6 @@ struct AppScene: View {
             .environmentObject(sheets)
             .environmentObject(wallet)
             .environmentObject(currency)
-            .environmentObject(blocktank)
             .environmentObject(feeEstimatesManager)
             .environmentObject(activity)
             .environmentObject(transfer)
@@ -1239,6 +1239,7 @@ struct AppScene: View {
     }
 
     private func continueLaunch() async {
+        wallet.isNetworkConnected = { [network] in network.isConnected }
         do {
             await checkAndPerformRNMigration()
             try wallet.setWalletExistsState()
@@ -1450,6 +1451,7 @@ struct AppScene: View {
     }
 
     private func handleNodeLifecycleChange(_ state: NodeLifecycleState) {
+        failedStartRetry.nodeStateChanged(to: state, isWipeGateUp: { WipeCoordinator.shared.isGateUp }, restarter: nodeRestarter)
         if state == .initializing {
             walletIsInitializing = true
         } else if state == .running {
@@ -1498,6 +1500,8 @@ struct AppScene: View {
         }
 
         if newPhase == .background {
+            // A failed start is never retried in the background; the return to the foreground retries it.
+            failedStartRetry.appEnteredBackground()
             if settings.pinEnabled {
                 // If PIN is enabled, lock the app when the app goes to the background
                 incomingPaymentRequestPreparation?.suspendForAppLock(sheets: sheets)
