@@ -63,14 +63,18 @@ enum HwKnownDeviceMatching {
 
     /// A stored Jade wallet that a QR export's `xpubs` disagree with. An entry is checked when it shares a key
     /// with the export or holds its native segwit account; it must then hold each key under the same address type
-    /// and no other key for a type both carry. A genuine export of a paired Jade always agrees, and one from
+    /// and no other key for a type both carry, and come from the same seed when both name its `masterFingerprint`,
+    /// which signing takes from the newest entry. A genuine export of a paired Jade always agrees, and one from
     /// firmware without taproot only leaves that type out.
-    static func conflictingJade(in devices: [HwKnownDevice], xpubs: [String: String]) -> HwKnownDevice? {
+    static func conflictingJade(in devices: [HwKnownDevice], xpubs: [String: String], masterFingerprint: String) -> HwKnownDevice? {
         let keys = Set(xpubs.values)
         return devices.first { device in
             guard device.vendor == .blockstream,
                   !keys.isDisjoint(with: device.xpubs.values) || isSameWallet(device, as: xpubs)
             else { return false }
+            if let stored = device.masterFingerprint, stored.caseInsensitiveCompare(masterFingerprint) != .orderedSame {
+                return true
+            }
             return xpubs.contains { type, xpub in
                 device.xpubs[type].map { $0 != xpub } ?? device.xpubs.values.contains(xpub)
             }

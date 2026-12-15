@@ -477,6 +477,8 @@ final class InMemoryJadeKnownDeviceStore: JadeKnownDeviceStoring {
     private(set) var tagMoves: [String] = []
     var paymentIds: Set<String> = []
     private(set) var paymentMoves: [String] = []
+    var droppedIds: Set<String> = []
+    private(set) var deletedTagIds: [String] = []
     private(set) var saves: [[HwKnownDevice]] = []
     private(set) var pendingNameUpdates: [PendingHwWalletName?] = []
 
@@ -520,6 +522,18 @@ final class InMemoryJadeKnownDeviceStore: JadeKnownDeviceStoring {
 
     func movePayments(fromWalletId: String, toWalletId: String) async {
         paymentMoves.append("\(fromWalletId)->\(toWalletId)")
+    }
+
+    func droppedWalletIds() -> Set<String> {
+        droppedIds
+    }
+
+    func markDataDropped(walletId: String) {
+        droppedIds.insert(walletId)
+    }
+
+    func deleteKeptTags(walletId: String) async {
+        deletedTagIds.append(walletId)
     }
 }
 

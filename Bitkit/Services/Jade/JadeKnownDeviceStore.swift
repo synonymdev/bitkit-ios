@@ -20,6 +20,11 @@ protocol JadeKnownDeviceStoring {
     func paymentWalletIds() async -> Set<String>
     /// Moves the pending Paykit payment proofs of `fromWalletId` onto `toWalletId`.
     func movePayments(fromWalletId: String, toWalletId: String) async
+    /// Wallets removed without keeping their data; see `HwKnownDeviceStorage.droppedJadeWalletIds`.
+    func droppedWalletIds() -> Set<String>
+    func markDataDropped(walletId: String)
+    /// Deletes the tags kept under `walletId`.
+    func deleteKeptTags(walletId: String) async
 }
 
 extension JadeKnownDeviceStoring {
@@ -38,6 +43,14 @@ extension JadeKnownDeviceStoring {
     }
 
     func movePayments(fromWalletId _: String, toWalletId _: String) async {}
+
+    func droppedWalletIds() -> Set<String> {
+        []
+    }
+
+    func markDataDropped(walletId _: String) {}
+
+    func deleteKeptTags(walletId _: String) async {}
 }
 
 /// The Jade slice of `HwKnownDeviceStorage`.
@@ -85,6 +98,22 @@ struct JadeKnownDeviceStore: JadeKnownDeviceStoring {
             try await PaykitPaymentProofService.shared.moveHardwareProofs(fromWalletId: fromWalletId, toWalletId: toWalletId)
         } catch {
             Logger.error("Failed to move pending payments to the Jade's wallet id: \(error)", context: "JadeKnownDeviceStore")
+        }
+    }
+
+    func droppedWalletIds() -> Set<String> {
+        HwKnownDeviceStorage.droppedJadeWalletIds()
+    }
+
+    func markDataDropped(walletId: String) {
+        HwKnownDeviceStorage.markJadeWalletDataDropped(walletId: walletId)
+    }
+
+    func deleteKeptTags(walletId: String) async {
+        do {
+            _ = try await CoreService.shared.activity.deleteByWalletId(walletId)
+        } catch {
+            Logger.error("Failed to drop tags kept under a Jade's older wallet id: \(error)", context: "JadeKnownDeviceStore")
         }
     }
 }

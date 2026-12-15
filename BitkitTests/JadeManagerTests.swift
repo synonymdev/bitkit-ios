@@ -205,6 +205,38 @@ final class JadeManagerTests: XCTestCase {
         XCTAssertEqual(store.paymentMoves, ["\(legacyWalletId)->\(JadeFixtures.walletId)"])
     }
 
+    /// A Jade added by QR code and removed without its data could not name the older all-accounts id; the next
+    /// wired connect drops what was kept there instead of bringing it back.
+    func testAWiredConnectOfAWalletRemovedWithoutItsDataDropsWhatWasKeptUnderTheOlderId() async throws {
+        // Nothing stored any more: the removal forgot every entry of this wallet.
+        service.stubs.scanned = [JadeFixtures.device()]
+        service.stubs.exportHandler = { _ in
+            JadeAccountExport(masterFingerprint: "deadbeef", accountIndex: 0, accounts: [
+                JadeAccount(variant: .wpkh, xpub: JadeFixtures.xpub, derivationPath: "m/84'/1'/0'"),
+                JadeAccount(variant: .tr, xpub: "tpubTr", derivationPath: "m/86'/1'/0'"),
+            ])
+        }
+        let fundingWalletId = try HwWalletId.derive(xpubs: ["nativeSegwit": JadeFixtures.xpub], vendor: .blockstream)
+        let legacyWalletId = try HwWalletId.derive(xpubs: ["nativeSegwit": JadeFixtures.xpub, "taproot": "tpubTr"], vendor: .blockstream)
+        // The older id still has a name kept under it, so on its own pairing would pick that id and adopt it.
+        store.pendingNames = [legacyWalletId: "Old Jade"]
+        store.taggedIds = [legacyWalletId]
+        store.droppedIds = [fundingWalletId]
+        let moves = SnapshotPersistQueue()
+        let sut = makeManager(keptTagMoves: moves)
+
+        try await sut.connect(path: JadeFixtures.blePath)
+        await moves.drain(walletId: fundingWalletId)
+
+        let saved = try XCTUnwrap(store.saves.last?.first)
+        XCTAssertEqual(saved.walletId, fundingWalletId)
+        XCTAssertNil(saved.customLabel)
+        XCTAssertNil(store.pendingNames[legacyWalletId])
+        XCTAssertTrue(store.tagMoves.isEmpty)
+        XCTAssertEqual(store.deletedTagIds, [legacyWalletId])
+        XCTAssertEqual(store.droppedIds, [fundingWalletId], "kept, so a cleanup that failed is tried again")
+    }
+
     // MARK: - QR mode
 
     func testQrExportSharingAKeyWithAPairedJadeJoinsItsWallet() throws {
@@ -257,6 +289,33 @@ final class JadeManagerTests: XCTestCase {
 
         XCTAssertThrowsError(try sut.addQrDevice(export: export))
         XCTAssertTrue(store.saves.isEmpty)
+    }
+
+    func testASecondQrExportOfTheSameKeyFromAnotherSeedIsRefused() throws {
+        let sut = makeManager()
+        try sut.addQrDevice(export: JadeFixtures.accountExport())
+        let base = JadeFixtures.accountExport()
+        let other = JadeAccountExport(masterFingerprint: "0badf00d", accountIndex: 0, accounts: base.accounts)
+
+        XCTAssertThrowsError(try sut.addQrDevice(export: other))
+        XCTAssertEqual(store.devices.map(\.masterFingerprint), ["deadbeef"])
+    }
+
+    func testAQrExportOfAWalletRemovedWithoutItsDataKeepsItsNativeSegwitId() throws {
+        let accounts = [
+            JadeAccount(variant: .wpkh, xpub: JadeFixtures.xpub, derivationPath: "m/84'/1'/0'"),
+            JadeAccount(variant: .tr, xpub: "tpubTr", derivationPath: "m/86'/1'/0'"),
+        ]
+        let fundingWalletId = try HwWalletId.derive(xpubs: ["nativeSegwit": JadeFixtures.xpub], vendor: .blockstream)
+        let legacyWalletId = try HwWalletId.derive(xpubs: ["nativeSegwit": JadeFixtures.xpub, "taproot": "tpubTr"], vendor: .blockstream)
+        store.pendingNames = [legacyWalletId: "Old Jade"]
+        store.droppedIds = [fundingWalletId]
+        let sut = makeManager()
+
+        let added = try sut.addQrDevice(export: JadeAccountExport(masterFingerprint: "deadbeef", accountIndex: 0, accounts: accounts))
+
+        XCTAssertEqual(added.walletId, fundingWalletId)
+        XCTAssertNil(added.customLabel)
     }
 
     func testQrExportWithoutANativeSegwitAccountIsRefused() {

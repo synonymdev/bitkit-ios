@@ -357,6 +357,9 @@ final class HwWalletManager: Sendable {
             await trezorSession?.forgetWallet(walletId: walletId, pendingName: pendingName)
         case .blockstream:
             jadeSession?.dropKeptNames(walletIds: olderJadeIds)
+            if !keepBackupData {
+                jadeSession?.markDataDropped(walletId: keptWalletId)
+            }
             await jadeSession?.forgetWallet(walletId: walletId, pendingName: pendingName)
         }
         // Last, because suspending any earlier would let a device push re-add the wallet before its entries are forgotten.

@@ -101,6 +101,9 @@ protocol JadeSessioning: AnyObject, Sendable {
     func forgetWallet(walletId: String, pendingName: PendingHwWalletName?) async
     /// Drops names an older version kept under `walletIds`, a removed Jade's other ids, when its data is not kept.
     func dropKeptNames(walletIds: [String])
+    /// Records that `walletId` was removed without keeping its data, so a wired connect drops what an older
+    /// version kept under the Jade's all-accounts id instead of adopting it.
+    func markDataDropped(walletId: String)
     func renameWallet(walletId: String, newName: String)
     /// Starts a silent background reconnect of the most recently used Jade, unless one is running.
     /// Never unlocks.

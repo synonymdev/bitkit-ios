@@ -8,6 +8,8 @@ import XCTest
 final class HwKnownDeviceStorageTests: XCTestCase {
     private static let storageKey = "trezor.knownDevices"
     private static let pendingNamesKey = "trezor.pendingWalletNames"
+    private static let droppedJadeIdsKey = "jade.droppedWalletIds"
+    private var savedDroppedJadeIds: [String]?
     private var savedDefaults: Data?
     private var savedPendingNames: [String: String]?
     private var cancellables: Set<AnyCancellable> = []
@@ -16,6 +18,7 @@ final class HwKnownDeviceStorageTests: XCTestCase {
         super.setUp()
         savedDefaults = UserDefaults.standard.data(forKey: Self.storageKey)
         savedPendingNames = UserDefaults.standard.dictionary(forKey: Self.pendingNamesKey) as? [String: String]
+        savedDroppedJadeIds = UserDefaults.standard.stringArray(forKey: Self.droppedJadeIdsKey)
         cancellables = []
         HwKnownDeviceStorage.removeAll()
     }
@@ -28,6 +31,9 @@ final class HwKnownDeviceStorageTests: XCTestCase {
         }
         if let savedPendingNames {
             UserDefaults.standard.set(savedPendingNames, forKey: Self.pendingNamesKey)
+        }
+        if let savedDroppedJadeIds {
+            UserDefaults.standard.set(savedDroppedJadeIds, forKey: Self.droppedJadeIdsKey)
         }
         super.tearDown()
     }
@@ -337,5 +343,14 @@ final class HwKnownDeviceStorageTests: XCTestCase {
 
     private func storeRawEntries(_ entries: [[String: Any]]) throws {
         try UserDefaults.standard.set(JSONSerialization.data(withJSONObject: entries), forKey: Self.storageKey)
+    }
+
+    func testADroppedJadeWalletStaysMarkedUntilEverythingIsRemoved() {
+        HwKnownDeviceStorage.markJadeWalletDataDropped(walletId: "jade:ns")
+        HwKnownDeviceStorage.markJadeWalletDataDropped(walletId: "jade:ns")
+
+        XCTAssertEqual(HwKnownDeviceStorage.droppedJadeWalletIds(), ["jade:ns"])
+        HwKnownDeviceStorage.removeAll()
+        XCTAssertTrue(HwKnownDeviceStorage.droppedJadeWalletIds().isEmpty)
     }
 }

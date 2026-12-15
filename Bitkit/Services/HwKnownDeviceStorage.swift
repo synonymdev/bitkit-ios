@@ -238,6 +238,7 @@ enum HwKnownDeviceStorage {
     // Named before other vendors existed; renaming them would unpair every stored wallet.
     private static let key = "trezor.knownDevices"
     private static let pendingNamesKey = "trezor.pendingWalletNames"
+    private static let droppedJadeWalletIdsKey = "jade.droppedWalletIds"
     private static let namesChangedSubject = PassthroughSubject<Void, Never>()
 
     /// Load the known devices of `vendor`, or of every vendor when nil, most recently connected first.
@@ -305,7 +306,25 @@ enum HwKnownDeviceStorage {
         let previousNames = backupSnapshot()
         UserDefaults.standard.removeObject(forKey: key)
         UserDefaults.standard.removeObject(forKey: pendingNamesKey)
+        UserDefaults.standard.removeObject(forKey: droppedJadeWalletIdsKey)
         notifyIfNamesChanged(from: previousNames)
+    }
+
+    // MARK: - Jade data the user dropped
+
+    /// Native segwit ids of Jade wallets removed without keeping their data at least once. An older version may have kept
+    /// that data under the Jade's all-accounts id, which a QR export cannot name: the next wired connect,
+    /// which can, drops it instead of adopting it.
+    static func droppedJadeWalletIds() -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: droppedJadeWalletIdsKey) ?? [])
+    }
+
+    /// Never cleared but by `removeAll`: data a later removal keeps goes under this same id, which pairing still
+    /// adopts, and a wired connect that failed to drop the older data tries again on the next one.
+    static func markJadeWalletDataDropped(walletId: String) {
+        var ids = droppedJadeWalletIds()
+        guard ids.insert(walletId).inserted else { return }
+        UserDefaults.standard.set(ids.sorted(), forKey: droppedJadeWalletIdsKey)
     }
 
     /// Whether a device is known, among `vendor`'s entries or among every vendor's when nil.

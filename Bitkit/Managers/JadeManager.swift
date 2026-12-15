@@ -446,7 +446,11 @@ final class JadeManager {
         let previous = HwKnownDeviceMatching.previous(in: devices, deviceId: id, fetchedXpubs: fetchedXpubs)
         let xpubs = (previous?.xpubs ?? [:]).merging(fetchedXpubs) { _, fetched in fetched }
         let walletKey = HwKnownDevice.walletKey(for: xpubs, fallback: id)
-        let walletId = resolvedWalletId(previous: previous, walletKey: walletKey, xpubs: xpubs, in: devices)
+        // The user removed this wallet without keeping its data while it was added by QR code, which could not
+        // name the older id: that data is dropped here, not adopted.
+        let dropped = droppedWalletId(xpubs: xpubs)
+        let isDropped = dropped != nil
+        let walletId = resolvedWalletId(previous: previous, walletKey: walletKey, xpubs: xpubs, in: devices, dropped: dropped)
         // A name given to the same wallet added by QR code carries over.
         let named = HwKnownDeviceMatching.named(in: devices, previous: previous, walletKey: walletKey)
             ?? devices.first { walletId != nil && $0.resolvedWalletId == walletId && $0.customLabel != nil }
@@ -458,7 +462,7 @@ final class JadeManager {
         let pendingNames = store.loadPendingNames()
         let legacyNameIds = HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: walletId, keptWalletIds: Set(pendingNames.keys))
         let pendingNameOf = { (id: String?) in id.flatMap { pendingNames[$0] }.flatMap { $0.isEmpty ? nil : $0 } }
-        let pendingName = pendingNameOf(walletId) ?? legacyNameIds.lazy.compactMap(pendingNameOf).first
+        let pendingName = pendingNameOf(walletId) ?? (isDropped ? nil : legacyNameIds.lazy.compactMap(pendingNameOf).first)
 
         let known = HwKnownDevice(
             id: id,
@@ -489,7 +493,11 @@ final class JadeManager {
             keptTagMoves.enqueue(walletId: walletId) {
                 let tagged = await store.taggedWalletIds()
                 for legacyWalletId in HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: walletId, keptWalletIds: tagged) {
-                    await store.moveKeptTags(fromWalletId: legacyWalletId, toWalletId: walletId)
+                    if isDropped {
+                        await store.deleteKeptTags(walletId: legacyWalletId)
+                    } else {
+                        await store.moveKeptTags(fromWalletId: legacyWalletId, toWalletId: walletId)
+                    }
                 }
                 // A payment sent from this Jade under its older id is reconciled only under the id it holds now.
                 let paying = await store.paymentWalletIds()
@@ -503,15 +511,31 @@ final class JadeManager {
 
     /// The wallet id this identity already carries, else that of an entry sharing one of its keys (the
     /// same Jade added by QR code and over Bluetooth), else one derived from its native segwit key. Never the device
-    /// id: an id derived later would then disagree with the one stored.
-    private func resolvedWalletId(previous: HwKnownDevice?, walletKey: String, xpubs: [String: String], in devices: [HwKnownDevice]) -> String? {
+    /// id: an id derived later would then disagree with the one stored. A `dropped` id wins over an older one with
+    /// data kept under it: the user dropped that data.
+    private func resolvedWalletId(
+        previous: HwKnownDevice?,
+        walletKey: String,
+        xpubs: [String: String],
+        in devices: [HwKnownDevice],
+        dropped: String?
+    ) -> String? {
         if let carried = previous?.walletId ?? devices.first(where: { $0.walletKey == walletKey })?.walletId, !carried.isEmpty {
             return carried
         }
         if let shared = HwKnownDeviceMatching.walletIdSharingAccount(in: devices, xpubs: xpubs, vendor: .blockstream) {
             return shared
         }
+        if let dropped {
+            return dropped
+        }
         return HwKnownDeviceMatching.derivedWalletId(xpubs: xpubs, vendor: .blockstream, keptWalletIds: store.keptWalletIds())
+    }
+
+    /// The native segwit id of `xpubs` when the user removed that wallet without keeping its data.
+    private func droppedWalletId(xpubs: [String: String]) -> String? {
+        HwKnownDeviceMatching.jadeFundingWalletId(xpubs: xpubs, vendor: .blockstream)
+            .flatMap { store.droppedWalletIds().contains($0) ? $0 : nil }
     }
 
     private func refreshKnownDevice(_ entry: HwKnownDevice, path: String) -> HwKnownDevice {
@@ -597,7 +621,7 @@ final class JadeManager {
         let devices = allKnownDevices()
         // Checked before any id is carried over: an export that moves a paired Jade's keys to other address
         // types, or pairs its account with other keys, would otherwise take that wallet's id and name.
-        if let conflicting = HwKnownDeviceMatching.conflictingJade(in: devices, xpubs: xpubs) {
+        if let conflicting = HwKnownDeviceMatching.conflictingJade(in: devices, xpubs: xpubs, masterFingerprint: export.masterFingerprint) {
             throw AppError(
                 message: t("hardware__qr_scan_error"),
                 debugMessage: "The Jade QR export disagrees with the keys of wallet '\(conflicting.resolvedWalletId ?? conflicting.id)'"
@@ -606,7 +630,10 @@ final class JadeManager {
         let id = "\(HwWalletVendor.blockstream.deviceType):qr:\(export.masterFingerprint)"
         let walletKey = HwKnownDevice.walletKey(for: xpubs, fallback: id)
         let previous = devices.first { $0.id == id && $0.walletKey == walletKey }
-        let walletId = resolvedWalletId(previous: previous, walletKey: walletKey, xpubs: xpubs, in: devices)
+        // An export that carries more accounts could pick the older id for its kept data, which the user dropped.
+        let walletId = resolvedWalletId(
+            previous: previous, walletKey: walletKey, xpubs: xpubs, in: devices, dropped: droppedWalletId(xpubs: xpubs)
+        )
         let named = HwKnownDeviceMatching.named(in: devices, previous: previous, walletKey: walletKey)
             ?? devices.first { walletId != nil && $0.resolvedWalletId == walletId && $0.customLabel != nil }
         let pendingName = walletId.flatMap { store.loadPendingNames()[$0] }.flatMap { $0.isEmpty ? nil : $0 }
@@ -973,6 +1000,10 @@ extension JadeManager: JadeSessioning {
         for walletId in walletIds {
             store.setPendingName(walletId: walletId, name: nil)
         }
+    }
+
+    func markDataDropped(walletId: String) {
+        store.markDataDropped(walletId: walletId)
     }
 
     func renameWallet(walletId: String, newName: String) {

@@ -140,6 +140,7 @@ final class HwWalletManagerVendorTests: XCTestCase {
         private(set) var warmUpCalls: [String] = []
         private(set) var forgottenWalletIds: [String] = []
         private(set) var droppedNameIds: [String] = []
+        private(set) var droppedIds: [String] = []
         private(set) var renameCalls: [(walletId: String, newName: String)] = []
         private(set) var releaseCalls = 0
         private(set) var startAutoReconnectCalls = 0
@@ -214,6 +215,10 @@ final class HwWalletManagerVendorTests: XCTestCase {
             storedDevices.removeAll { $0.resolvedWalletId == walletId }
         }
 
+        func markDataDropped(walletId: String) {
+            droppedIds.append(walletId)
+        }
+
         func dropKeptNames(walletIds: [String]) {
             droppedNameIds.append(contentsOf: walletIds)
         }
@@ -250,6 +255,8 @@ final class HwWalletManagerVendorTests: XCTestCase {
 
     private static let storageKey = "trezor.knownDevices"
     private static let pendingNamesKey = "trezor.pendingWalletNames"
+    private static let droppedJadeIdsKey = "jade.droppedWalletIds"
+    private var savedDroppedJadeIds: [String]?
 
     private let trezorDeviceId = "dev1"
     private let trezorWalletId = "trezor:wallet"
@@ -271,6 +278,7 @@ final class HwWalletManagerVendorTests: XCTestCase {
         jadeBluetoothPoweredOn = PassthroughSubject()
         savedDefaults = UserDefaults.standard.data(forKey: Self.storageKey)
         savedPendingNames = UserDefaults.standard.dictionary(forKey: Self.pendingNamesKey) as? [String: String]
+        savedDroppedJadeIds = UserDefaults.standard.stringArray(forKey: Self.droppedJadeIdsKey)
         HwKnownDeviceStorage.removeAll()
     }
 
@@ -281,6 +289,9 @@ final class HwWalletManagerVendorTests: XCTestCase {
         }
         if let savedPendingNames {
             UserDefaults.standard.set(savedPendingNames, forKey: Self.pendingNamesKey)
+        }
+        if let savedDroppedJadeIds {
+            UserDefaults.standard.set(savedDroppedJadeIds, forKey: Self.droppedJadeIdsKey)
         }
         trezor = nil
         jade = nil
@@ -881,6 +892,8 @@ final class HwWalletManagerVendorTests: XCTestCase {
 
         XCTAssertEqual(jade.droppedNameIds, olderIds)
         XCTAssertEqual(Set(deleted.entries), Set([jadeWalletId] + olderIds))
+        let fundingId = try XCTUnwrap(HwKnownDeviceMatching.jadeFundingWalletId(xpubs: xpubs, vendor: .blockstream))
+        XCTAssertEqual(jade.droppedIds, [fundingId], "a wired connect drops what a QR export could not name")
     }
 
     func testRemovingAJadeKeepingItsDataLeavesItsOtherIdsAlone() async throws {
@@ -893,6 +906,7 @@ final class HwWalletManagerVendorTests: XCTestCase {
 
         XCTAssertTrue(jade.droppedNameIds.isEmpty)
         XCTAssertEqual(deleted.entries, [jadeWalletId])
+        XCTAssertTrue(jade.droppedIds.isEmpty)
     }
 
     func testRemovingAJadeLeavesAnOtherIdThatAPairedWalletHolds() async throws {
