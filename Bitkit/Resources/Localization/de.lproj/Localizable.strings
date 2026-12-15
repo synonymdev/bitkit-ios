@@ -2099,10 +2099,13 @@
 "usdt__deposit_refund_confirmation" = "Rückerstattung für die Einzahlung von {amount} USDT anfordern?\n\nNetzwerk:\n{network}\n\nRückerstattungsadresse:\n{address}\n\nStelle sicher, dass diese Adresse USDT auf {shortNetwork} empfangen kann. Es können Rückerstattungsgebühren anfallen.";
 "usdt__deposit_tron_refund_note" = "TRON-Rückerstattungen können die Unterstützung eines Orchestra-Betreibers erfordern.";
 "usdt__deposit_refund_address_network" = "USDT-Adresse auf {network}";
+"usdt__error_bridge_minimum" = "Der Betrag liegt unter dem Mindestbetrag für diese Route. Versuche es mit einem höheren Betrag.";
+"usdt__error_bridge_maximum" = "Der Betrag liegt über dem Höchstbetrag für diese Route. Versuche es mit einem niedrigeren Betrag.";
+"usdt__error_bridge_liquidity" = "Die Übertragung über diese Route ist derzeit nicht möglich. Versuche es mit einem anderen Netzwerk oder später erneut.";
 "usdt__error_quote_refreshed" = "Die Gebührenschätzung ist abgelaufen und wurde aktualisiert. Prüfe die Gebühr und wische erneut.";
-"usdt__error_balance_spending" = "Nicht genug Bitcoin auf dem AusgabenKonto für Betrag und Gebühren.";
-"usdt__spending_debit" = "Abbuchung vom AusgabenKonto";
-"usdt__spending_refunded_description" = "Die Zahlung wurde deinem AusgabenKonto wieder gutgeschrieben.";
+"usdt__error_balance_spending" = "Nicht genug Bitcoin im Ausgabenguthaben für Betrag und Gebühren.";
+"usdt__spending_debit" = "Abbuchung vom Ausgabenguthaben";
+"usdt__spending_refunded_description" = "Die Zahlung wurde deinem Ausgabenguthaben wieder gutgeschrieben.";
 "subscriptions__allowances" = "Kontingente";
 "subscriptions__allowances_empty_headline" = "Kontingente\n<accent>einrichten</accent>";
 "subscriptions__allowances_paused_description" = "Deine Budgetdaten sind älter als Daten, die diese Wallet bereits verwendet hat. Anfragen warten auf deine Bestätigung, bis du fortsetzt.";

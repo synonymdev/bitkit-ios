@@ -1963,6 +1963,9 @@
 "usdt__deposit_refund_confirmation" = "Vols demanar la devolució del dipòsit de {amount} USDT?\n\nXarxa:\n{network}\n\nAdreça de devolució:\n{address}\n\nConfirma que aquesta adreça pot rebre USDT a {shortNetwork}. Es poden aplicar tarifes de devolució.";
 "usdt__deposit_tron_refund_note" = "Les devolucions de TRON poden requerir l'assistència d'un operador d'Orchestra.";
 "usdt__deposit_refund_address_network" = "Adreça USDT a {network}";
+"usdt__error_bridge_minimum" = "L’import és inferior al mínim d’aquesta ruta. Prova amb un import més gran.";
+"usdt__error_bridge_maximum" = "L’import supera el màxim d’aquesta ruta. Prova amb un import més petit.";
+"usdt__error_bridge_liquidity" = "Ara mateix no es pot completar la transferència per aquesta ruta. Prova amb una altra xarxa o torna-ho a provar més tard.";
 "usdt__error_quote_refreshed" = "L’estimació de les tarifes ha caducat i s’ha actualitzat. Revisa les tarifes i torna a lliscar.";
 "usdt__error_balance_spending" = "No tens prou bitcoins al saldo de despesa per cobrir l’import i les tarifes.";
 "usdt__spending_debit" = "Càrrec al saldo de despesa";

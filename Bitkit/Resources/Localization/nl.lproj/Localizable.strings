@@ -2107,6 +2107,9 @@
 "usdt__deposit_refund_confirmation" = "Terugbetaling aanvragen voor storting van {amount} USDT?\n\nNetwerk:\n{network}\n\nTerugbetalingsadres:\n{address}\n\nControleer of dit adres USDT kan ontvangen op {shortNetwork}. Er kunnen terugbetalingskosten gelden.";
 "usdt__deposit_tron_refund_note" = "Voor TRON-terugbetalingen kan hulp van een Orchestra-operator nodig zijn.";
 "usdt__deposit_refund_address_network" = "USDT-adres op {network}";
+"usdt__error_bridge_minimum" = "Het bedrag ligt onder het minimum voor deze route. Probeer een hoger bedrag.";
+"usdt__error_bridge_maximum" = "Het bedrag ligt boven het maximum voor deze route. Probeer een lager bedrag.";
+"usdt__error_bridge_liquidity" = "De overdracht kan momenteel niet via deze route worden voltooid. Probeer een ander netwerk of probeer het later opnieuw.";
 "usdt__error_quote_refreshed" = "De schatting van de kosten is verlopen en bijgewerkt. Controleer de kosten en veeg opnieuw.";
 "usdt__error_balance_spending" = "Niet genoeg bitcoin in uw bestedingssaldo voor het bedrag en de kosten.";
 "usdt__spending_debit" = "Afschrijving van bestedingssaldo";

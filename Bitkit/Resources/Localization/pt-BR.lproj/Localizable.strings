@@ -2113,6 +2113,9 @@
 "usdt__deposit_refund_confirmation" = "Solicitar reembolso do depósito de {amount} USDT?\n\nRede:\n{network}\n\nEndereço de reembolso:\n{address}\n\nConfirme que este endereço pode receber USDT na rede {shortNetwork}. Taxas de reembolso podem ser cobradas.";
 "usdt__deposit_tron_refund_note" = "Reembolsos na TRON podem exigir assistência do operador da Orchestra.";
 "usdt__deposit_refund_address_network" = "Endereço USDT na rede {network}";
+"usdt__error_bridge_minimum" = "O valor está abaixo do mínimo para esta rota. Tente um valor maior.";
+"usdt__error_bridge_maximum" = "O valor está acima do máximo para esta rota. Tente um valor menor.";
+"usdt__error_bridge_liquidity" = "Não é possível concluir a transferência por essa rota no momento. Tente outra rede ou tente novamente mais tarde.";
 "usdt__error_quote_refreshed" = "A estimativa da taxa expirou e foi atualizada. Confira a taxa e deslize novamente.";
 "usdt__error_balance_spending" = "Não há bitcoins suficientes no saldo de gastos para cobrir o valor e as taxas.";
 "usdt__spending_debit" = "Débito no saldo de gastos";

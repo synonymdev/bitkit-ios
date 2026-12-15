@@ -1984,6 +1984,9 @@
 "usdt__deposit_refund_confirmation" = "¿Solicitar el reembolso del depósito de {amount} USDT?\n\nRed:\n{network}\n\nDirección de reembolso:\n{address}\n\nConfirme que esta dirección puede recibir USDT en {shortNetwork}. Pueden aplicarse comisiones de reembolso.";
 "usdt__deposit_tron_refund_note" = "Los reembolsos en TRON pueden requerir la asistencia del operador de Orchestra.";
 "usdt__deposit_refund_address_network" = "Dirección USDT en {network}";
+"usdt__error_bridge_minimum" = "La cantidad es inferior al mínimo de esta ruta. Pruebe con una cantidad mayor.";
+"usdt__error_bridge_maximum" = "La cantidad supera el máximo de esta ruta. Pruebe con una cantidad menor.";
+"usdt__error_bridge_liquidity" = "No se puede completar la transferencia por esta ruta en este momento. Pruebe con otra red o inténtelo más tarde.";
 "usdt__error_quote_refreshed" = "La estimación de la comisión ha caducado y se ha actualizado. Revise la comisión y deslice de nuevo.";
 "usdt__error_balance_spending" = "Los bitcoins de su saldo para gastos no bastan para cubrir la cantidad y las comisiones.";
 "usdt__spending_debit" = "Cargo al saldo para gastos";

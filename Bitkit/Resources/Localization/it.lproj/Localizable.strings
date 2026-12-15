@@ -2073,10 +2073,13 @@
 "usdt__deposit_refund_confirmation" = "Richiedere il rimborso del deposito di {amount} USDT?\n\nRete:\n{network}\n\nIndirizzo di rimborso:\n{address}\n\nVerifica che questo indirizzo possa ricevere USDT su {shortNetwork}. Potrebbero essere applicate commissioni di rimborso.";
 "usdt__deposit_tron_refund_note" = "I rimborsi TRON possono richiedere l'intervento di un operatore Orchestra.";
 "usdt__deposit_refund_address_network" = "Indirizzo USDT su {network}";
+"usdt__error_bridge_minimum" = "L’importo è inferiore al minimo per questo percorso. Prova con un importo maggiore.";
+"usdt__error_bridge_maximum" = "L’importo supera il massimo per questo percorso. Prova con un importo minore.";
+"usdt__error_bridge_liquidity" = "Al momento non è possibile completare il trasferimento tramite questo percorso. Prova un’altra rete o riprova più tardi.";
 "usdt__error_quote_refreshed" = "La stima delle commissioni è scaduta ed è stata aggiornata. Controlla le commissioni e scorri di nuovo.";
-"usdt__error_balance_spending" = "I bitcoin nel saldo di spesa non bastano a coprire l’importo e le commissioni.";
-"usdt__spending_debit" = "Addebito sul saldo di spesa";
-"usdt__spending_refunded_description" = "Il pagamento è stato rimborsato sul tuo saldo di spesa.";
+"usdt__error_balance_spending" = "I bitcoin sul conto di spesa non bastano a coprire l’importo e le commissioni.";
+"usdt__spending_debit" = "Addebito sul conto di spesa";
+"usdt__spending_refunded_description" = "Il pagamento è stato rimborsato sul tuo conto di spesa.";
 "subscriptions__allowances" = "Plafond";
 "subscriptions__allowances_empty_headline" = "Imposta\n<accent>i plafond</accent>";
 "subscriptions__allowances_paused_description" = "I dati dei tuoi budget sono più vecchi di quelli che questo wallet ha già usato. Le richieste chiederanno la tua approvazione finché non riprendi.";

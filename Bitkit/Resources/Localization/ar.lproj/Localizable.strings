@@ -1541,8 +1541,11 @@
 "usdt__deposit_refund_confirmation" = "هل تريد طلب استرداد إيداع بقيمة {amount} USDT؟\n\nالشبكة:\n{network}\n\nعنوان الاسترداد:\n{address}\n\nتأكد من أن هذا العنوان يمكنه استلام USDT على {shortNetwork}. قد تُطبَّق رسوم على الاسترداد.";
 "usdt__deposit_tron_refund_note" = "قد تتطلب عمليات الاسترداد على TRON مساعدة من مشغّل Orchestra.";
 "usdt__deposit_refund_address_network" = "عنوان USDT على {network}";
+"usdt__error_bridge_minimum" = "المبلغ أقل من الحد الأدنى لهذا المسار. جرّب مبلغًا أكبر.";
+"usdt__error_bridge_maximum" = "المبلغ يتجاوز الحد الأقصى لهذا المسار. جرّب مبلغًا أقل.";
+"usdt__error_bridge_liquidity" = "لا يمكن إكمال التحويل عبر هذا المسار حاليًا. جرّب شبكة أخرى أو أعد المحاولة لاحقًا.";
 "usdt__error_quote_refreshed" = "انتهت صلاحية عرض الرسوم وتم تحديثه. تحقق من الرسوم واسحب مرة أخرى.";
-"usdt__error_balance_spending" = "رصيد Bitcoin في الإنفاق غير كافٍ لتغطية المبلغ والرسوم.";
+"usdt__error_balance_spending" = "رصيد الإنفاق لا يحتوي على ما يكفي من البيتكوين لتغطية المبلغ والرسوم.";
 "usdt__spending_debit" = "الخصم من رصيد الإنفاق";
 "usdt__spending_refunded_description" = "أُعيدت الدفعة إلى رصيد الإنفاق.";
 "wallet__payment_request" = "طلب دفع";

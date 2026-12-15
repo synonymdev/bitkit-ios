@@ -2094,10 +2094,13 @@
 "usdt__deposit_refund_confirmation" = "Запросить возврат депозита {amount} USDT?\n\nСеть:\n{network}\n\nАдрес для возврата:\n{address}\n\nУбедитесь, что этот адрес может получать USDT в сети {shortNetwork}. Может взиматься комиссия за возврат.";
 "usdt__deposit_tron_refund_note" = "Для возвратов в сети TRON может потребоваться помощь оператора Orchestra.";
 "usdt__deposit_refund_address_network" = "Адрес USDT в сети {network}";
+"usdt__error_bridge_minimum" = "Сумма меньше минимальной для этого маршрута. Попробуйте указать большую сумму.";
+"usdt__error_bridge_maximum" = "Сумма превышает максимум для этого маршрута. Попробуйте указать меньшую сумму.";
+"usdt__error_bridge_liquidity" = "Перевод по этому маршруту сейчас невозможен. Попробуйте выбрать другую сеть или повторите попытку позже.";
 "usdt__error_quote_refreshed" = "Срок действия расчёта комиссии истёк, и комиссия была пересчитана. Проверьте её и снова сдвиньте ползунок.";
-"usdt__error_balance_spending" = "На балансе для расходов недостаточно биткоинов для покрытия суммы и комиссий.";
-"usdt__spending_debit" = "Списание с баланса для расходов";
-"usdt__spending_refunded_description" = "Платёж возвращён на ваш баланс для расходов.";
+"usdt__error_balance_spending" = "На балансе расходов недостаточно биткоинов для покрытия суммы и комиссий.";
+"usdt__spending_debit" = "Списание с баланса расходов";
+"usdt__spending_refunded_description" = "Сумма платежа возвращена на ваш баланс расходов.";
 "subscriptions__allowances" = "Лимиты автооплаты";
 "subscriptions__allowances_empty_headline" = "Настройте\n<accent>лимиты автооплаты</accent>";
 "subscriptions__allowances_paused_description" = "Данные ваших бюджетов старше тех, что этот кошелёк уже использовал. Запросы будут ждать вашего подтверждения, пока вы не возобновите платежи.";

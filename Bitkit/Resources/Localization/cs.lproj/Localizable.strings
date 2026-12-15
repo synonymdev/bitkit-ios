@@ -2102,10 +2102,13 @@
 "usdt__deposit_refund_confirmation" = "Požádat o vrácení vkladu {amount} USDT?\n\nSíť:\n{network}\n\nAdresa pro vrácení:\n{address}\n\nPotvrďte, že tato adresa může přijímat USDT v síti {shortNetwork}. Mohou být účtovány poplatky za vrácení.";
 "usdt__deposit_tron_refund_note" = "Vrácení prostředků v síti TRON může vyžadovat pomoc operátora Orchestra.";
 "usdt__deposit_refund_address_network" = "Adresa USDT v síti {network}";
+"usdt__error_bridge_minimum" = "Částka je nižší než minimum pro tuto trasu. Zkuste vyšší částku.";
+"usdt__error_bridge_maximum" = "Částka překračuje maximum pro tuto trasu. Zkuste nižší částku.";
+"usdt__error_bridge_liquidity" = "Převod touto trasou teď nelze dokončit. Zkuste jinou síť nebo to zkuste později.";
 "usdt__error_quote_refreshed" = "Odhad poplatku vypršel a byl aktualizován. Zkontrolujte poplatek a znovu přejeďte prstem.";
-"usdt__error_balance_spending" = "V zůstatku na útraty nemáte dost bitcoinů na pokrytí částky a poplatků.";
-"usdt__spending_debit" = "Částka k odepsání ze zůstatku na útraty";
-"usdt__spending_refunded_description" = "Vrácená částka byla připsána zpět na váš zůstatek na útraty.";
+"usdt__error_balance_spending" = "Ve vašem disponibilním zůstatku není dost bitcoinů na pokrytí částky a poplatků.";
+"usdt__spending_debit" = "Částka k odepsání z disponibilního zůstatku";
+"usdt__spending_refunded_description" = "Vrácená částka byla připsána zpět na váš disponibilní zůstatek.";
 "subscriptions__allowances" = "Povolení plateb";
 "subscriptions__allowances_empty_headline" = "Nastavte\n<accent>povolení plateb</accent>";
 "subscriptions__allowances_paused_description" = "Záznamy vašich rozpočtů jsou starší než ty, které tato peněženka už použila. Požadavky budou čekat na vaše schválení, dokud platby neobnovíte.";
