@@ -84,7 +84,7 @@ class Logger {
         handle("PERF: \(message)", context: context, file: file, function: function, line: line)
     }
 
-    /// Writes the line to the session log file and, when `Env.isConsoleLogEnabled`, to the device console.
+    /// Prints the line, writes it to the session log file and, when `Env.isConsoleLogEnabled`, to the device console.
     /// Console lines go out at default level or above, which the console shows without extra flags.
     private static func handle(
         _ message: Any,
@@ -98,11 +98,10 @@ class Logger {
         let fileName = URL(fileURLWithPath: file).lastPathComponent
         let line = "\(message) \(context == "" ? "" : "- \(context) ")[\(fileName): \(function) line: \(line)]"
 
+        print(line)
         if Env.isConsoleLogEnabled {
             consoleLogger(category ?? URL(fileURLWithPath: fileName).deletingPathExtension().lastPathComponent)
                 .log(level: level, "\(line, privacy: .public)")
-        } else {
-            print(line)
         }
 
         queue.async {
