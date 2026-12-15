@@ -89,6 +89,7 @@ struct ChannelFreeRailPayment: Equatable {
     let preimage: String?
     var timestamp: UInt64 = 0
     var feeSats: UInt64 = 0
+    var amountSats: UInt64 = 0
 
     /// The attempt that decides an outbound payment of `paymentHash`: a retried invoice is listed once per attempt,
     /// so a pending or settled one wins over failed ones, then the newest.

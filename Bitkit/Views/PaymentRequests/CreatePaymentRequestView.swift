@@ -104,7 +104,7 @@ struct CreatePaymentRequestView: View {
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var contactsManager: ContactsManager
     @EnvironmentObject private var currency: CurrencyViewModel
-    @EnvironmentObject private var sheets: SheetViewModel
+    @EnvironmentObject private var navigation: NavigationViewModel
     @EnvironmentObject private var wallet: WalletViewModel
 
     let publicKey: String
@@ -158,7 +158,7 @@ struct CreatePaymentRequestView: View {
         GeometryReader { geometry in
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 0) {
-                    SheetHeader(title: t("wallet__payment_request_amount"), action: AnyView(avatar(size: 24)))
+                    SheetHeader(title: t("wallet__payment_request_amount"), showBackButton: true, action: AnyView(avatar(size: 24)))
 
                     NumberPadTextField(
                         viewModel: amountViewModel,
@@ -358,6 +358,8 @@ struct CreatePaymentRequestView: View {
             let order = try await host.sendRequest(to: publicKey, sats: sats, note: trimmedNote, expiresAt: expiresAt, endpoints: endpoints)
             sent = order
             step = .sent(order.id)
+        } catch is CancellationError {
+            // A wipe or sign-out ended the send; it has nothing to report.
         } catch {
             Logger.error("Failed to send payment request: \(error)", context: "CreatePaymentRequestView")
             app.toast(error)
@@ -393,8 +395,9 @@ struct CreatePaymentRequestView: View {
                 .accessibilityIdentifier("PaymentRequestSentCard")
                 .padding(.bottom, 16)
 
+            // This screen is pushed onto the contact's stack, so OK goes back to the contact.
             CustomButton(title: t("common__ok")) {
-                sheets.hideSheet(reason: "Payment request created")
+                navigation.navigateBack()
             }
             .accessibilityIdentifier("PaymentRequestSentOk")
         }

@@ -8,6 +8,7 @@ struct Header: View {
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
 
     @State private var payableRequests = 0
+    @State private var payableRequestCounts = 0
 
     /// When true, shows the widget edit button (only on the widgets tab).
     var showWidgetEditButton: Bool = false
@@ -110,7 +111,11 @@ struct Header: View {
 
     private func countPayableRequests() async {
         guard PaykitFeatureFlags.isUIEnabled else { return }
+        payableRequestCounts += 1
+        let count = payableRequestCounts
         let requests = await (try? PaykitWalletRequests.shared.incomingRequests()) ?? []
+        // An older count that ends later leaves the newer one.
+        guard count == payableRequestCounts else { return }
         payableRequests = requests.filter(\.isPayable).count
     }
 

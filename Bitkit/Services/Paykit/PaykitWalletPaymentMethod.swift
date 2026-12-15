@@ -30,8 +30,9 @@ protocol PaykitPaymentRails: Sendable {
     /// Where an on-chain send made under the attempt's key stands.
     func onchainSend(attemptId: String) async throws -> PaykitRailOnchainStatus
 
-    /// When this wallet received `paymentHash` over Lightning, in Unix milliseconds; nil when it hasn't settled here.
-    func receivedLightning(paymentHash: String) async throws -> UInt64?
+    /// When this wallet received `paymentHash` over Lightning for at least `msats`, in Unix milliseconds; nil when it
+    /// hasn't settled here for that much.
+    func receivedLightning(paymentHash: String, msats: UInt64) async throws -> UInt64?
     /// When `txid` paying at least `sats` to `address` confirmed, in Unix milliseconds; nil before it confirms.
     func receivedOnchain(txid: String, address: String, sats: UInt64) async throws -> UInt64?
 }
@@ -201,7 +202,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             throw MethodError.NotSubmitted(reason: "unsupported endpoint")
         }
         // The reviewed fee rate holds only for the payment the user reviewed: its rail and amount.
-        let plan = rails.stagedPlan().flatMap { $0.covers(rail) && $0.amountSats == (msats + 999) / 1000 ? $0 : nil }
+        let plan = rails.stagedPlan().flatMap { $0.covers(rail) && $0.amountSats == PaykitBitcoin.satsRoundedUp(msats: msats) ? $0 : nil }
         let fresh = PaykitMethodAttempt(
             attemptId: payment.attemptId, endpoint: payment.endpoint, payload: payment.payload, amountValue: payment.amount.value,
             rail: rail, createdAtMs: now(), satsPerVbyte: plan?.satsPerVbyte, viaSpending: rail == .onchain && plan?.viaSpending == true,
@@ -404,8 +405,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             case .pending:
                 return .pending
             case .failed:
-                // A failure from before this attempt began is an earlier payment of the same invoice, not this one.
-                guard payment.timestampMs.map({ $0 >= attempt.createdAtMs }) ?? true else { return .pending }
+                // A failure from before this attempt began is an earlier payment of the same invoice, not this one. Rails
+                // report whole seconds, so a failure in the attempt's own second counts as this one's.
+                guard payment.timestampMs.map({ $0 >= attempt.createdAtMs / 1000 * 1000 }) ?? true else { return .pending }
                 return try markFailed(attempt, reason: "lightning payment failed")
             case .succeeded:
                 guard let preimage = payment.preimage else { return .pending }
@@ -446,16 +448,17 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         guard let parsed = PaykitBitcoin.Proof(json: proof.proofJson), let rail = Self.rail(of: proof.endpoint) else { return nil }
         switch (rail, parsed.type) {
         case (.lightning, PaykitBitcoin.Proof.lightningType):
-            guard let hash = parsed.settlementId?.hex else { return nil }
+            // The preimage proves a payment of the hash, not its amount, which the received payment must cover.
+            guard let hash = parsed.settlementId?.hex, let msats = PaykitBitcoin.msats(proof.amount) else { return nil }
             if let invoice = proof.payload, proof.endpoint == PaykitBitcoin.lightningBolt11,
                rails.paymentHash(bolt11: invoice)?.lowercased() != hash
             {
                 return nil
             }
-            return try? await rails.receivedLightning(paymentHash: hash)
+            return try? await rails.receivedLightning(paymentHash: hash, msats: msats)
         case (.onchain, PaykitBitcoin.Proof.onchainType):
             guard let address = proof.payload, let msats = PaykitBitcoin.msats(proof.amount) else { return nil }
-            return try? await rails.receivedOnchain(txid: parsed.data, address: address, sats: (msats + 999) / 1000)
+            return try? await rails.receivedOnchain(txid: parsed.data, address: address, sats: PaykitBitcoin.satsRoundedUp(msats: msats))
         default:
             return nil
         }

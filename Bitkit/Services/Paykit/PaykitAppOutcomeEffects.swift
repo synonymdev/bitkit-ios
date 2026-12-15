@@ -195,8 +195,7 @@ struct PaykitUsdtContacts: @unchecked Sendable {
 
     /// The contact's name, or its shortened key, while Paykit's UI is on.
     static func displayName(forTransfer transferId: String, in contacts: [PubkyContact]) -> String? {
-        guard PaykitFeatureFlags.isUIAvailable, PaykitFeatureFlags.isUIEnabled,
-              let key = live.contact(forTransfer: transferId) else { return nil }
+        guard PaykitFeatureFlags.isUIEnabled, let key = live.contact(forTransfer: transferId) else { return nil }
         return contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, key) }?.displayName ?? PubkyPublicKeyFormat.displayTruncated(key)
     }
 

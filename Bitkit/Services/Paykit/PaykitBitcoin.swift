@@ -78,7 +78,12 @@ enum PaykitBitcoin {
 
     /// The whole sats `amount` pays, rounded up, for a rail that pays only whole sats.
     static func satsRoundedUp(_ amount: Amount) -> UInt64? {
-        msats(amount).map { ($0 + 999) / 1000 }
+        msats(amount).map(satsRoundedUp(msats:))
+    }
+
+    /// Whole sats for `msats`, rounded up without overflowing at the largest amounts.
+    static func satsRoundedUp(msats: UInt64) -> UInt64 {
+        msats / 1000 + (msats % 1000 == 0 ? 0 : 1)
     }
 
     /// The integer count of 10^-`digits` units in a plain decimal string; nil when it has more fraction digits or overflows.

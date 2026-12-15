@@ -74,6 +74,8 @@ final class PaykitWalletService: Sendable {
     /// to the identity signing out, so it goes too.
     func shutdown() async {
         await Self.shutdown(lifecycle, takeover: PaykitSignerTakeover.shared)
+        // The requests screens and the header's count reload, and show none once the wallet is gone.
+        NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.

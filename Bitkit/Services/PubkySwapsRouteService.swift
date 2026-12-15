@@ -81,13 +81,20 @@ enum PubkySwapsRouteService {
         return (providers + contacts).filter { seen.insert(PubkyPublicKeyFormat.normalized($0) ?? $0).inserted }
     }
 
-    /// The Lightning payments this node sent, pending or settled, by hash and the amount paid to the payee.
+    /// The Lightning payments this node and Spark sent, pending or settled, by hash and the amount paid to the payee.
     private static func sentPayments() async throws -> [PubkySwapSentPayment] {
+        // A hold invoice goes over Spark when the node has no channel, so its swap is listed there. A send Spark doesn't
+        // list yet carries no amount, so it proves nothing about a swap.
+        let rail = try await LightningService.shared.channelFreeRailPayments().compactMap { payment in
+            payment.direction == .outbound && payment.status != .failed && payment.amountSats > 0
+                ? PubkySwapSentPayment(paymentHashHex: payment.paymentHash, amountSat: payment.amountSats, settled: payment.status == .succeeded)
+                : nil
+        }
         // Without the node's payments no listed swap can be checked, so restore nothing rather than nothing silently.
         guard let payments = await LightningService.shared.listPayments() else {
             throw AppError(message: "Lightning node not running", debugMessage: "listPayments returned nil")
         }
-        return payments.compactMap { payment in
+        return rail + payments.compactMap { payment in
             guard payment.direction == .outbound, payment.status != .failed,
                   case let .bolt11(hash, _, _, _, _) = payment.kind,
                   let amountMsat = payment.amountMsat
@@ -161,9 +168,12 @@ enum PubkySwapsRouteService {
     ) async throws -> String {
         let deadline = Date().addingTimeInterval(timeout)
         var lastFailure: Error = AppError(message: "Swap \(swapId) not claimed yet", debugMessage: nil)
+        // A wipe, or a restore of another wallet, ends the polling: the swap is that earlier wallet's.
+        let wallet = try secrets().0.hashValue
         while true {
             try Task.checkCancellation()
             let (mnemonic, passphrase) = try secrets()
+            guard mnemonic.hashValue == wallet else { throw CancellationError() }
             let state: PubkySwapRouteState?
             do {
                 state = try await pubkySwapsAdvance(swapId: swapId, mnemonic: mnemonic, bip39Passphrase: passphrase).state
@@ -195,6 +205,7 @@ enum PubkySwapsRouteService {
         guard let mnemonic = try Keychain.loadString(key: .bip39Mnemonic(index: 0)) else {
             throw AppError(message: "Mnemonic not found", debugMessage: nil)
         }
-        return (mnemonic, try? Keychain.loadString(key: .bip39Passphrase(index: 0)))
+        // A failed read fails the swap; a missing passphrase reads as nil, so no read error derives other keys.
+        return try (mnemonic, Keychain.loadString(key: .bip39Passphrase(index: 0)))
     }
 }

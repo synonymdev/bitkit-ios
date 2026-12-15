@@ -123,8 +123,28 @@ struct PaykitSpendingOnchainFeeRow: View {
 struct PaykitPaymentCheckNote: View {
     let activityId: String
 
+    @State private var needsCheck = false
+
     var body: some View {
-        if PaykitFeatureFlags.isUIAvailable, PaykitFeatureFlags.isUIEnabled, PaykitPaymentChecks.live.check(activityId: activityId) != nil {
+        note
+            .task(id: activityId) {
+                // Read off the main thread, and again whenever a payment's outcome changes the checks.
+                needsCheck = await hasCheck()
+                for await _ in NotificationCenter.default.notifications(named: PaykitWalletRequests.changedNotification) {
+                    needsCheck = await hasCheck()
+                }
+            }
+    }
+
+    private func hasCheck() async -> Bool {
+        guard PaykitFeatureFlags.isUIEnabled else { return false }
+        let activityId = activityId
+        return await Task.detached { PaykitPaymentChecks.live.check(activityId: activityId) != nil }.value
+    }
+
+    @ViewBuilder
+    private var note: some View {
+        if needsCheck {
             HStack(alignment: .top, spacing: 8) {
                 Image("warning")
                     .resizable()
