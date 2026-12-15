@@ -189,7 +189,8 @@ struct ContactDetailView: View {
     // MARK: - Tag Persistence
 
     private func addTag(_ newTag: String) {
-        updateTags { $0 + [newTag] }
+        guard profile?.tags.contains(newTag) == false else { return }
+        updateTags { $0.contains(newTag) ? $0 : $0 + [newTag] }
     }
 
     private func removeTag(_ tag: String) {

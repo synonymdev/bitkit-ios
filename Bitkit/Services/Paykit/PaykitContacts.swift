@@ -25,9 +25,18 @@ protocol PaykitContactsHost: Sendable {
     func unblock(publicKey: String) async throws
 }
 
-enum PaykitContactsError: Error, Equatable {
+enum PaykitContactsError: LocalizedError, Equatable {
     /// The Paykit wallet isn't open (flag off, not enrolled yet, or signed out).
     case walletUnavailable
     /// The key isn't a valid Pubky public key.
     case invalidPublicKey
+
+    var errorDescription: String? {
+        switch self {
+        case .walletUnavailable:
+            t("contacts__error_unavailable")
+        case .invalidPublicKey:
+            t("contacts__add_error_invalid_key")
+        }
+    }
 }

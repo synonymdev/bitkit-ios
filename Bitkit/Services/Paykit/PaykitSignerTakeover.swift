@@ -12,27 +12,45 @@ final class PaykitSignerTakeover {
     /// Posted when enrollment starts waiting for the user's answer.
     nonisolated static let pendingNotification = Notification.Name("PaykitSignerTakeoverPending")
 
-    private(set) var isPending = false
-    @ObservationIgnored private var isApproved = false
+    private struct Approval {
+        let identity: String
+        let attempt: PaykitOpenAttempt
+    }
 
-    func ask() {
+    private(set) var isPending = false
+    @ObservationIgnored private var pendingIdentity: String?
+    @ObservationIgnored private var approval: Approval?
+
+    func ask(identity: String) {
+        pendingIdentity = identity
         isPending = true
         NotificationCenter.default.post(name: Self.pendingNotification, object: nil)
     }
 
-    func approve() {
-        isApproved = true
+    /// The yes holds for the identity that asked, and only within `attempt`.
+    func approve(attempt: PaykitOpenAttempt) {
+        approval = pendingIdentity.map { Approval(identity: $0, attempt: attempt) }
+        pendingIdentity = nil
         isPending = false
     }
 
     func decline() {
-        isApproved = false
+        approval = nil
+        pendingIdentity = nil
         isPending = false
     }
 
-    /// Returns the user's yes and clears it, so one yes restores the signer at most once.
-    func takeApproval() -> Bool {
-        defer { isApproved = false }
-        return isApproved
+    /// Whether the yes is for this identity and attempt; any yes is cleared, so one restores the signer at most once.
+    func takeApproval(identity: String, attempt: PaykitOpenAttempt) -> Bool {
+        defer { approval = nil }
+        guard let approval else { return false }
+        return approval.identity == identity && approval.attempt === attempt && attempt.isCurrent
+    }
+
+    /// Clears a yes the start it was given for did not use.
+    func dropApproval(for attempt: PaykitOpenAttempt) {
+        if approval?.attempt === attempt {
+            approval = nil
+        }
     }
 }

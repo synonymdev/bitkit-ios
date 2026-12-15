@@ -83,6 +83,30 @@ final class ProfileDestinationViewTests: XCTestCase {
         }
     }
 
+    func testContactsIntroShownUnderTheContactsRoutePushesNothing() async {
+        snapshotAppDefaultsDomain()
+        for authenticated in [true, false] {
+            let manager = ContactsRecoveryProfileManager()
+            manager.identityExists = false
+            manager.authState = authenticated ? .authenticated : .idle
+            manager.publicKey = authenticated ? "pubky_test_identity" : nil
+            let app = AppViewModel()
+            app.hasSeenContactsIntro = false
+            let contacts = ContactsManager()
+            let navigation = NavigationViewModel()
+            navigation.path = [.contacts]
+            let task = Task {
+                await ContactsIntroView.openContacts(app: app, navigation: navigation, pubkyProfile: manager, contactsManager: contacts)
+            }
+            await fulfillment(of: [manager.lookup.started], timeout: 3)
+            manager.lookup.finish()
+            await task.value
+            XCTAssertEqual(navigation.path, [.contacts], "The Contacts destination swaps the intro out in place")
+            XCTAssertEqual(contacts.shouldOpenAddContactSheet, authenticated)
+            XCTAssertTrue(app.hasSeenContactsIntro)
+        }
+    }
+
     func testContactsIntroDiscardsNavigationAfterLeavingOrCancellation() async {
         snapshotAppDefaultsDomain()
         for cancel in [false, true] {

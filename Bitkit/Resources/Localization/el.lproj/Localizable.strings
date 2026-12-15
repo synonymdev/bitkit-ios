@@ -1101,6 +1101,7 @@
 "contacts__intro_title" = "Δυναμικές\n<accent>επαφές</accent>";
 "contacts__my_profile" = "ΤΟ ΠΡΟΦΙΛ ΜΟΥ";
 "contacts__error_loading" = "Αποτυχία φόρτωσης επαφών";
+"contacts__error_unavailable" = "Οι επαφές δεν είναι διαθέσιμες αυτή τη στιγμή. Δοκίμασε ξανά αργότερα.";
 "contacts__nav_title" = "Επαφές";
 "contacts__add_title" = "Προσθήκη Επαφής";
 "contacts__add_description" = "Προσθέστε μια νέα επαφή σαρώνοντας το QR της ή επικολλώντας το pubky της παρακάτω.";

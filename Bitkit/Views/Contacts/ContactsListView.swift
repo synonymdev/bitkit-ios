@@ -54,13 +54,19 @@ struct ContactsListView: View {
         }
         .alert(t("contacts__signer_takeover_title"), isPresented: isSignerTakeoverPending) {
             Button(t("contacts__signer_takeover_confirm")) {
-                Task { await PaykitWalletService.shared.confirmSignerTakeover() }
+                Task {
+                    await PaykitWalletService.shared.confirmSignerTakeover()
+                    loadGeneration += 1
+                }
             }
             Button(t("common__cancel"), role: .cancel) {
                 Task { await PaykitWalletService.shared.declineSignerTakeover() }
             }
         } message: {
             Text(t("contacts__signer_takeover_text"))
+        }
+        .onReceive(PaykitWalletService.walletOpenedPublisher) {
+            loadGeneration += 1
         }
         .sheet(isPresented: $showAddContactSheet) {
             AddContactSheet(

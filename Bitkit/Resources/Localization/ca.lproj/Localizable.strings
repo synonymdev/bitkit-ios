@@ -1182,6 +1182,7 @@
 "contacts__intro_title" = "Contactes\n<accent>dinàmics</accent>";
 "contacts__my_profile" = "EL MEU PERFIL";
 "contacts__error_loading" = "No s'han pogut carregar els contactes";
+"contacts__error_unavailable" = "Els contactes no estan disponibles ara mateix. Torna-ho a provar més tard.";
 "contacts__nav_title" = "Contactes";
 "contacts__add_title" = "Afegir contacte";
 "contacts__add_description" = "Afegeix un contacte nou escanejant el seu QR o enganxant el seu pubky a continuació.";

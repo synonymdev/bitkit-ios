@@ -321,6 +321,9 @@ struct AppScene: View {
             .onReceive(PubkyProfileManager.sessionSettledPublisher) {
                 Task { await refreshForegroundContacts() }
             }
+            .onReceive(PaykitWalletService.walletOpenedPublisher) {
+                Task { await refreshForegroundContacts() }
+            }
             .onChange(of: navigation.currentRoute) { oldRoute, newRoute in
                 guard shouldDiscardPendingImport(currentRoute: oldRoute, destination: newRoute) else { return }
                 contactsManager.clearPendingImport()

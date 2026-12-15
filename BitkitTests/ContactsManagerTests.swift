@@ -280,8 +280,16 @@ final class ContactsManagerTests: XCTestCase {
             try await empty.loadContacts(for: "owner")
             XCTFail("The wallet is not open")
         } catch PaykitContactsError.walletUnavailable {}
-        XCTAssertNotNil(empty.loadErrorMessage)
+        XCTAssertEqual(empty.loadErrorMessage, t("contacts__error_unavailable"), "The list shows a readable error, not the enum case")
         XCTAssertFalse(empty.hasLoaded)
+    }
+
+    func testContactsHostErrorsDescribeThemselvesInTheAppsWords() {
+        XCTAssertEqual(PaykitContactsError.walletUnavailable.localizedDescription, t("contacts__error_unavailable"))
+        XCTAssertEqual(PaykitContactsError.invalidPublicKey.localizedDescription, t("contacts__add_error_invalid_key"))
+        for error in [PaykitContactsError.walletUnavailable, .invalidPublicKey] {
+            XCTAssertFalse(error.localizedDescription.contains("PaykitContactsError"), "\(error)")
+        }
     }
 
     func testResetStopsAnInvalidatedContactLoad() async throws {
@@ -484,6 +492,32 @@ final class ContactsManagerTests: XCTestCase {
         await assertAddFails(manager, bobKey, own: nil, with: .alreadyExists)
         let saved = await host.savedKeys
         XCTAssertTrue(saved.isEmpty)
+    }
+
+    func testAddContactThatAResetOvertakesSavesAndListsNothing() async {
+        let lookups = HeldProfileLookups(publishedProfiles: [publishedContactProfile])
+        await lookups.hold()
+        let host = FakeContactsHost(saved: [])
+        let manager = makeManager(host: host, lookups: lookups)
+        let lookupAdd = Task { try await manager.addContact(publicKey: aliceKey) }
+        while await lookups.heldCount < 1 {
+            await Task.yield()
+        }
+        manager.reset()
+        await lookups.release()
+        await assertCancelled(lookupAdd)
+        let attempts = await host.saveAttempts
+        XCTAssertTrue(attempts.isEmpty, "An add a reset overtook during its lookup saves nothing")
+
+        await host.holdSaves()
+        let saveAdd = Task { try await manager.addContact(publicKey: aliceKey, existingProfile: publishedContactProfile) }
+        while await host.heldSaves < 1 {
+            await Task.yield()
+        }
+        manager.reset()
+        await host.releaseSaves()
+        await assertCancelled(saveAdd)
+        XCTAssertTrue(manager.contacts.isEmpty, "An add a reset overtook during its save adds nothing to the cleared list")
     }
 
     // MARK: - Import
@@ -1155,6 +1189,15 @@ final class ContactsManagerTests: XCTestCase {
             XCTAssertEqual(error, expected, file: file, line: line)
         } catch {
             XCTFail("Unexpected \(error)", file: file, line: line)
+        }
+    }
+
+    private func assertCancelled(_ task: Task<Void, Error>, file: StaticString = #filePath, line: UInt = #line) async {
+        do {
+            try await task.value
+            XCTFail("The add should stop with CancellationError", file: file, line: line)
+        } catch {
+            XCTAssertTrue(error is CancellationError, "Unexpected \(error)", file: file, line: line)
         }
     }
 

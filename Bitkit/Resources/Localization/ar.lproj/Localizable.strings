@@ -1088,6 +1088,7 @@
 "contacts__intro_title" = "جهات اتصال\n<accent>ديناميكية</accent>";
 "contacts__my_profile" = "ملفي الشخصي";
 "contacts__error_loading" = "فشل تحميل جهات الاتصال";
+"contacts__error_unavailable" = "جهات الاتصال غير متاحة حاليًا. يُرجى المحاولة مرة أخرى لاحقًا.";
 "contacts__nav_title" = "جهات الاتصال";
 "contacts__add_title" = "إضافة جهة اتصال";
 "contacts__add_description" = "أضف جهة اتصال جديدة بمسح رمز QR الخاص بها أو بلصق pubky الخاص بها أدناه.";
