@@ -130,40 +130,13 @@ struct PaykitSpendingOnchainFeeRow: View {
 }
 
 /// Says a payment may already have been paid and needs checking, while Paykit keeps it as a check.
+/// The note on an activity whose Paykit payment needs a check. The caller's own container keeps `isShown` current with
+/// `paykitPaymentCheck(activityId:needsCheck:)`, so a hidden note adds no gap to the caller's stack.
 struct PaykitPaymentCheckNote: View {
-    let activityId: String
-
-    @State private var needsCheck = false
+    let isShown: Bool
 
     var body: some View {
-        // The stack stays in the hierarchy while the note is hidden, so its task runs.
-        VStack(spacing: 0) {
-            note
-        }
-        .task(id: activityId) {
-            // Read off the main thread, and again whenever a payment's outcome changes the checks.
-            await refresh()
-            for await _ in NotificationCenter.default.notifications(named: PaykitWalletRequests.changedNotification) {
-                await refresh()
-            }
-        }
-    }
-
-    private func refresh() async {
-        let hasCheck = await hasCheck()
-        guard !Task.isCancelled else { return }
-        needsCheck = hasCheck
-    }
-
-    private func hasCheck() async -> Bool {
-        guard PaykitFeatureFlags.isUIEnabled else { return false }
-        let activityId = activityId
-        return await Task.detached { PaykitPaymentChecks.live.check(activityId: activityId) != nil }.value
-    }
-
-    @ViewBuilder
-    private var note: some View {
-        if needsCheck {
+        if isShown {
             HStack(alignment: .top, spacing: 8) {
                 Image("warning")
                     .resizable()
@@ -176,6 +149,36 @@ struct PaykitPaymentCheckNote: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("PaykitPaymentCheckNote")
         }
+    }
+}
+
+extension View {
+    /// Keeps `needsCheck` current for the activity: read off the main thread, and again whenever a payment's outcome
+    /// changes the checks.
+    func paykitPaymentCheck(activityId: String, needsCheck: Binding<Bool>) -> some View {
+        modifier(PaykitPaymentCheckRefresh(activityId: activityId, needsCheck: needsCheck))
+    }
+}
+
+private struct PaykitPaymentCheckRefresh: ViewModifier {
+    let activityId: String
+    @Binding var needsCheck: Bool
+
+    func body(content: Content) -> some View {
+        content.task(id: activityId) {
+            await refresh()
+            for await _ in NotificationCenter.default.notifications(named: PaykitWalletRequests.changedNotification) {
+                await refresh()
+            }
+        }
+    }
+
+    private func refresh() async {
+        guard PaykitFeatureFlags.isUIEnabled else { return }
+        let activityId = activityId
+        let hasCheck = await Task.detached { PaykitPaymentChecks.live.check(activityId: activityId) != nil }.value
+        guard !Task.isCancelled else { return }
+        needsCheck = hasCheck
     }
 }
 

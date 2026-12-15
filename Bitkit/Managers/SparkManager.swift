@@ -1505,7 +1505,7 @@ final class SparkManager: ChannelFreeLightningRail {
         let resolution = SparkContactWithdrawalResolution(attempt: pending.attempt, txId: txId)
         lastContactWithdrawalResolution = resolution
         // A Paykit send keeps how it closed, since Spark keeps no record of it, even when no Paykit wallet is open.
-        PaykitRailOnchainSends().settle(resolution)
+        PaykitRailOnchainSends.shared.settle(resolution)
         contactWithdrawalResolutionSubject.send(resolution)
     }
 

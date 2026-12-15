@@ -55,6 +55,8 @@ struct ContactPaymentSheet: View {
     @State private var isPaying = false
     @State private var question: PaykitPaymentConfirmation?
     @State private var confirmed: [PaymentRefusal] = []
+    /// The plan the user reviewed and authorized; a confirmation pays it, not one a later fee estimate changed.
+    @State private var reviewedPlan: PaykitPaymentPlan?
     @State private var authorization = PaymentAuthorization()
 
     private var publicKey: String {
@@ -113,7 +115,8 @@ struct ContactPaymentSheet: View {
         }
         .paykitConfirmation($question, onCancel: { confirmed = [] }) { refusal in
             confirmed.append(refusal)
-            Task { await pay() }
+            guard let reviewedPlan else { return }
+            Task { await pay(reviewedPlan) }
         }
     }
 
@@ -267,11 +270,12 @@ struct ContactPaymentSheet: View {
         let isAuthorized = await authorization.authorize(settings: settings)
         isPaying = false
         guard isAuthorized else { return }
+        reviewedPlan = reviewed
         await pay(reviewed)
     }
 
-    private func pay(_ reviewed: PaykitPaymentPlan? = nil) async {
-        guard let plan = reviewed ?? plan, !isPaying else { return }
+    private func pay(_ plan: PaykitPaymentPlan) async {
+        guard !isPaying else { return }
         isPaying = true
         defer { isPaying = false }
         do {

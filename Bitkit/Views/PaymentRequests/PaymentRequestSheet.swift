@@ -93,6 +93,8 @@ struct PaymentRequestSheet: View {
     @State private var isDeclining = false
     @State private var question: PaykitPaymentConfirmation?
     @State private var confirmed: [PaymentRefusal] = []
+    /// The plan the user reviewed and authorized; a confirmation pays it, not one a later fee estimate changed.
+    @State private var reviewedPlan: PaykitPaymentPlan?
 
     private var request: PaykitIncomingRequest {
         config.request
@@ -143,7 +145,8 @@ struct PaymentRequestSheet: View {
                 } catch {
                     // Without a reviewed fee cap the payment can't go out, so the user learns why Pay stays off.
                     Logger.warn("Failed to quote the USDT payment request fee: \(error)", context: "PaymentRequestSheet")
-                    app.toast(error)
+                    guard !Task.isCancelled else { return }
+                    app.toast(type: .error, title: t("wallet__payment_request"), description: t("wallet__payment_request_refused"))
                 }
                 return
             }
@@ -156,7 +159,8 @@ struct PaymentRequestSheet: View {
         }
         .paykitConfirmation($question, onCancel: { confirmed = [] }) { refusal in
             confirmed.append(refusal)
-            Task { await pay() }
+            guard let reviewedPlan else { return }
+            Task { await pay(reviewedPlan) }
         }
     }
 
@@ -227,11 +231,12 @@ struct PaymentRequestSheet: View {
         let isAuthorized = await authorization.authorize(settings: settings)
         isPaying = false
         guard isAuthorized else { return }
+        reviewedPlan = reviewed
         await pay(reviewed)
     }
 
-    private func pay(_ reviewed: PaykitPaymentPlan? = nil) async {
-        guard let plan = reviewed ?? plan, !isPaying else { return }
+    private func pay(_ plan: PaykitPaymentPlan) async {
+        guard !isPaying else { return }
         isPaying = true
         defer { isPaying = false }
         do {

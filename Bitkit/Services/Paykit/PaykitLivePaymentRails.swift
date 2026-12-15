@@ -23,7 +23,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         lightning: LightningService = .shared,
         balances: UserDefaults = .standard,
         plans: PaykitPaymentPlans = .shared,
-        sends: PaykitRailOnchainSends = PaykitRailOnchainSends()
+        sends: PaykitRailOnchainSends = .shared
     ) {
         self.lightning = lightning
         self.balances = balances
@@ -493,6 +493,8 @@ struct PaykitRailOnchainSend: Codable, Equatable {
 /// The attempts' on-chain sends, by attempt ID.
 final class PaykitRailOnchainSends: @unchecked Sendable {
     static let key = "paykitRailOnchainSends"
+    /// The app's one store: every read-modify-write of the record goes through its lock, so none overwrites another.
+    static let shared = PaykitRailOnchainSends()
 
     private let defaults: UserDefaults
     private let lock = NSLock()
