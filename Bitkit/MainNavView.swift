@@ -29,6 +29,8 @@ struct MainNavView: View {
     @State private var isPreparingPendingContactDeepLink = false
     /// A contact link's wait for the Paykit wallet; it ends when this view leaves, as behind the app lock.
     @State private var contactLinkWalletWait: Task<ContactLinkWalletWait, Error>?
+    /// False once the app lock or a teardown took this view away, so a contact link's wait started late ends too.
+    @State private var isMounted = false
     @State private var retryPendingContactAfterDeletion = false
     init(canHandleDeepLinks: Bool = true) {
         self.canHandleDeepLinks = canHandleDeepLinks
@@ -395,7 +397,11 @@ struct MainNavView: View {
                     Task { await WakeManager.shared.unregister() }
                 }
             }
-            .onDisappear { contactLinkWalletWait?.cancel() }
+            .onAppear { isMounted = true }
+            .onDisappear {
+                isMounted = false
+                contactLinkWalletWait?.cancel()
+            }
             .task(id: canHandleDeepLinks) {
                 guard canHandleDeepLinks else { return }
                 await handlePendingDeepLink()
@@ -815,20 +821,27 @@ struct MainNavView: View {
 
     private func prepareContactLinkAfterWallet(_ url: URL) async -> Bool {
         let session = pubkyProfile.currentSession
+        let isWanted: @MainActor () -> Bool = {
+            isMounted && app.pendingDeepLinkURL == url && pubkyProfile.currentSession == session && !pubkyProfile.isDeletingProfile
+        }
+        guard isWanted() else { return false }
         let waiting = Task { @MainActor in
-            try await awaitContactLinkWallet(isWanted: {
-                app.pendingDeepLinkURL == url && pubkyProfile.currentSession == session && !pubkyProfile.isDeletingProfile
-            })
+            try await awaitContactLinkWallet(isWanted: isWanted)
         }
         contactLinkWalletWait = waiting
         defer { contactLinkWalletWait = nil }
         let wait: ContactLinkWalletWait
         do {
-            wait = try await waiting.value
+            // Leaving the task that waits (the scene going inactive) ends the wait too.
+            wait = try await withTaskCancellationHandler {
+                try await waiting.value
+            } onCancel: {
+                waiting.cancel()
+            }
         } catch {
             return false
         }
-        guard app.pendingDeepLinkURL == url else { return false }
+        guard isWanted() else { return false }
         switch wait {
         case .open:
             do {
@@ -845,7 +858,7 @@ struct MainNavView: View {
         case .timedOut:
             break
         }
-        guard app.pendingDeepLinkURL == url else { return false }
+        guard isWanted() else { return false }
         app.dropPendingDeepLink(url)
         app.toast(type: .error, title: t("contacts__nav_title"), description: t("contacts__error_unavailable"))
         return false
@@ -860,10 +873,12 @@ struct MainNavView: View {
         else { return true }
 
         guard !pubkyProfile.isDeletingProfile else { return false }
+        let session = pubkyProfile.currentSession
         isPreparingPendingContactDeepLink = true
         defer {
             isPreparingPendingContactDeepLink = false
-            if app.pendingDeepLinkURL != url {
+            // A sign-out or newer session ended this link's preparation, so it routes again for the state now.
+            if app.pendingDeepLinkURL != url || pubkyProfile.currentSession != session {
                 Task { await handlePendingDeepLink() }
             }
         }

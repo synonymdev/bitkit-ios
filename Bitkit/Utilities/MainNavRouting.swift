@@ -53,7 +53,10 @@ func awaitContactLinkWallet(
     let deadline = clock.now.advanced(by: limit)
     while true {
         guard await isWanted() else { throw CancellationError() }
-        if await isOpen() {
+        let isOpen = await isOpen()
+        // The check can outlast a sign-out or deletion, whose link then gets no answer.
+        guard await isWanted() else { throw CancellationError() }
+        if isOpen {
             return .open
         }
         if await isTakeoverPending() {
