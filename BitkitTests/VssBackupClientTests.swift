@@ -51,6 +51,44 @@ final class VssBackupClientTests: XCTestCase {
         XCTAssertTrue(bridge.failure is CancellationError)
     }
 
+    func testACancelledTasksMergedCallsStartNothing() async {
+        let ran = expectation(description: "a closure ran")
+        ran.isInverted = true
+        let client = Bitkit.VssBackupClient.shared
+
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await XCTAssertThrowsCancellation {
+                _ = try await client.putMerged(
+                    key: "METADATA", seen: Bitkit.MergedCopy(version: 0, digest: nil),
+                    merge: { _ in ran.fulfill() }, build: { ran.fulfill(); return Data() }
+                )
+            }
+            await XCTAssertThrowsCancellation {
+                _ = try await client.mergeStored(key: "METADATA", seen: Bitkit.MergedCopy(version: 0, digest: nil)) { _ in ran.fulfill() }
+            }
+        }
+        await task.value
+
+        await fulfillment(of: [ran], timeout: 0.5)
+    }
+
+    func testCancellingARunningMergeStopsItsClosure() {
+        let started = DispatchSemaphore(value: 0)
+        let bridge = Bitkit.VssMergeBridge(key: "METADATA", merge: { _ in
+            started.signal()
+            try await Task.sleep(nanoseconds: 30_000_000_000)
+        }, build: nil)
+        DispatchQueue.global().async {
+            started.wait()
+            bridge.cancel()
+        }
+
+        XCTAssertThrowsError(try onClientThread { try bridge.merge(stored: Data()) })
+        XCTAssertTrue(bridge.failure is CancellationError)
+        XCTAssertTrue(bridge.isCancelled)
+    }
+
     /// Calls the bridge the way the client does: blocking a thread outside the cooperative pool and the main thread.
     private func onClientThread<T>(_ call: @escaping () throws -> T) throws -> T {
         let result = ResultSlot<T>()
@@ -72,6 +110,26 @@ final class VssBackupClientTests: XCTestCase {
     }
 }
 
+/// Guarded, as a call still running after the wait times out writes it late.
 private final class ResultSlot<T>: @unchecked Sendable {
-    var value: Result<T, Error>?
+    private let lock = NSLock()
+    private var stored: Result<T, Error>?
+
+    var value: Result<T, Error>? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
+private func XCTAssertThrowsCancellation(
+    _ call: () async throws -> Void,
+    file: StaticString = #filePath,
+    line: UInt = #line
+) async {
+    do {
+        try await call()
+        XCTFail("expected a cancellation", file: file, line: line)
+    } catch {
+        XCTAssertTrue(error is CancellationError, "\(error)", file: file, line: line)
+    }
 }

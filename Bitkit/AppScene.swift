@@ -502,7 +502,7 @@ struct AppScene: View {
         AppUpdateService.shared.availableUpdate?.critical == true && !Env.isDebug
     }
 
-    init() {
+    init(sessionManager: SessionManager) {
         let sheetViewModel = SheetViewModel()
         let navigationViewModel = NavigationViewModel()
         let transferService = TransferService(
@@ -523,7 +523,8 @@ struct AppScene: View {
             transferService: transferService,
             sheetViewModel: sheetViewModel,
             feeEstimatesManager: feeEstimatesManager,
-            pubkyProfile: pubkyProfile
+            pubkyProfile: pubkyProfile,
+            receiveSessionIsCurrent: sessionManager.receiveSessionIsCurrent
         )
         _app = StateObject(wrappedValue: AppViewModel(
             sheetViewModel: sheetViewModel,

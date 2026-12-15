@@ -1063,6 +1063,151 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         XCTAssertEqual(URLComponents(string: wallet.bip21)?.queryItems?.first(where: { $0.name == "message" })?.value, "retry & note")
     }
 
+    func testVisibleReceivePublishesSavingsWhenLightningInvoiceCreationFails() async throws {
+        let wallet = GatedReceiveWallet()
+        wallet.onchainAddress = "bcrt1qprevious"
+        wallet.bip21 = "bitcoin:bcrt1qprevious?amount=0.00000123&lightning=ln-previous"
+        wallet.bolt11 = "ln-previous"
+        wallet.invoiceAmountSats = 2000
+        wallet.invoiceNote = "current request"
+        wallet.failNextInvoice = true
+
+        let published = try await wallet.refreshReceiveRequest(
+            forceRefreshBolt11: true, syncPublicPaykit: false, resetTags: true, allowsBitcoinFallback: true
+        )
+
+        XCTAssertTrue(published)
+        XCTAssertEqual(wallet.onchainAddress, "bcrt1qreceive")
+        let request = try XCTUnwrap(URLComponents(string: wallet.bip21))
+        XCTAssertEqual(request.path, "bcrt1qreceive")
+        XCTAssertEqual(request.queryItems?.first(where: { $0.name == "amount" })?.value, "0.00002")
+        XCTAssertEqual(request.queryItems?.first(where: { $0.name == "message" })?.value, "current request")
+        XCTAssertFalse(request.queryItems?.contains(where: { $0.name == "lightning" }) ?? false)
+        XCTAssertTrue(wallet.bolt11.isEmpty)
+        XCTAssertNotNil(wallet.receiveInvoiceError)
+        XCTAssertFalse(wallet.isReceiveInvoiceUpdating)
+
+        let retried = try await wallet.refreshReceiveRequest(forceRefreshBolt11: false, syncPublicPaykit: false, allowsBitcoinFallback: true)
+        XCTAssertTrue(retried)
+        XCTAssertTrue(wallet.hasCoherentReceiveInvoice)
+        XCTAssertNil(wallet.receiveInvoiceError)
+    }
+
+    func testOpeningReceiveAllowsEditAfterAddressValidationWhileLightningIsPending() async throws {
+        try await assertOpeningCanEditWhileLightningIsPending(resetTags: true)
+    }
+
+    func testReturningFromEditStillAllowsEditWithoutResettingTagsAgain() async throws {
+        try await assertOpeningCanEditWhileLightningIsPending(resetTags: false)
+    }
+
+    func testOpeningRefreshCannotPublishAfterEditTakesOwnership() async throws {
+        let wallet = GatedReceiveWallet()
+        wallet.invoiceAmountSats = 1000
+        let opening = Task {
+            try await wallet.refreshReceiveRequest(
+                forceRefreshBolt11: true, syncPublicPaykit: false, preparesOpeningRequestForEdit: true
+            )
+        }
+        defer { wallet.releaseOlderInvoice() }
+
+        await fulfillment(of: [wallet.olderStarted], timeout: 5)
+        XCTAssertTrue(wallet.cancelOpeningReceiveRefreshForEdit())
+        XCTAssertFalse(wallet.isReceiveInvoiceUpdating)
+        wallet.releaseOlderInvoice()
+        let published = try await opening.value
+        XCTAssertFalse(published)
+        XCTAssertTrue(wallet.bip21.isEmpty)
+
+        wallet.invoiceAmountSats = 2000
+        let replacement = try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false)
+        XCTAssertTrue(replacement)
+        let request = try XCTUnwrap(URLComponents(string: wallet.bip21))
+        XCTAssertEqual(request.queryItems?.first(where: { $0.name == "amount" })?.value, "0.00002")
+    }
+
+    func testOpeningRequestCanPublishDraftTagsWithoutExistingMetadata() async throws {
+        let wallet = TaggedReceiveWallet()
+        wallet.gateFirstHash = false
+        wallet.metadata.removeAll()
+        wallet.metadataAddresses.removeAll()
+        wallet.invoiceAmountSats = 2000
+
+        let published = try await wallet.refreshReceiveRequest(
+            forceRefreshBolt11: true, syncPublicPaykit: false, preparesOpeningRequestForEdit: true, draftTags: ["Dinner"]
+        )
+
+        XCTAssertTrue(published)
+        XCTAssertEqual(wallet.metadata["ln-first"], ["Dinner"])
+        XCTAssertEqual(wallet.metadataAddresses["ln-first"], "bcrt1qreceive")
+    }
+
+    func testOpeningRequestCanRetryAfterDraftTagsFailToPersist() async throws {
+        try await assertOpeningRequestRetriesDraftMetadataWrite(draftTags: ["Dinner"])
+    }
+
+    func testOpeningRequestDoesNotRestoreRemovedTagsAfterDraftWriteFails() async throws {
+        try await assertOpeningRequestRetriesDraftMetadataWrite(draftTags: [])
+    }
+
+    private func assertOpeningRequestRetriesDraftMetadataWrite(draftTags: [String]) async throws {
+        let wallet = TaggedReceiveWallet()
+        wallet.gateFirstHash = false
+        let previousMetadata = wallet.metadata
+        wallet.failNextMetadataWrite = true
+        wallet.invoiceAmountSats = 2000
+
+        do {
+            _ = try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, draftTags: draftTags)
+            XCTFail("Expected draft tag persistence to fail")
+        } catch {
+            XCTAssertTrue(wallet.bip21.isEmpty)
+            XCTAssertEqual(wallet.metadata, previousMetadata)
+        }
+
+        let retried = try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, draftTags: draftTags)
+        XCTAssertTrue(retried)
+        XCTAssertEqual(wallet.metadata, ["ln-second": draftTags])
+        XCTAssertEqual(wallet.metadataAddresses, ["ln-second": "bcrt1qreceive"])
+    }
+
+    private func assertOpeningCanEditWhileLightningIsPending(resetTags: Bool) async throws {
+        let wallet = GatedReceiveWallet()
+        wallet.invoiceAmountSats = 1000
+        let opening = Task {
+            try await wallet.refreshReceiveRequest(
+                forceRefreshBolt11: true,
+                syncPublicPaykit: false,
+                resetTags: resetTags,
+                allowsBitcoinFallback: true,
+                preparesOpeningRequestForEdit: true
+            )
+        }
+        defer { wallet.releaseOlderInvoice() }
+
+        await fulfillment(of: [wallet.olderStarted], timeout: 5)
+        XCTAssertTrue(wallet.isOpeningReceiveReadyForEdit)
+        XCTAssertTrue(wallet.bip21.isEmpty)
+        wallet.releaseOlderInvoice()
+        let published = try await opening.value
+        XCTAssertTrue(published)
+        XCTAssertFalse(wallet.isOpeningReceiveReadyForEdit)
+    }
+
+    func testVisibleReceiveDoesNotPublishFallbackOnLightningCancellation() async throws {
+        let wallet = GatedReceiveWallet()
+        wallet.invoiceAmountSats = 2000
+        wallet.invoiceCreation = { throw CancellationError() }
+
+        do {
+            try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, allowsBitcoinFallback: true)
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+
+        XCTAssertTrue(wallet.bip21.isEmpty)
+        XCTAssertTrue(wallet.onchainAddress.isEmpty)
+    }
+
     func testCancelledNewestRequestDoesNotStrandPendingOrRepublishStaleInvoice() async throws {
         let wallet = GatedReceiveWallet()
         wallet.invoiceAmountSats = 1000
@@ -1723,7 +1868,9 @@ private final class GatedReceiveWallet: WalletViewModel {
     }
 
     override func persistPreActivityMetadata(tags: [String] = []) async {}
-    override func persistPreActivityMetadata(paymentId: String, paymentHash: String?, address: String, tags: [String]) async {}
+    override func persistPreActivityMetadata(
+        paymentId: String, paymentHash: String?, address: String, tags: [String], isCurrent: @escaping @Sendable () -> Bool
+    ) async {}
     override func canCreateReceiveLightningInvoice(amountSats: UInt64?) -> Bool {
         true
     }
@@ -1842,6 +1989,8 @@ private final class TaggedReceiveWallet: WalletViewModel {
     }
 
     var addressReads = 0
+    var failNextMetadataWrite = false
+
     override func receiveInvoiceTags(paymentId: String, searchByAddress: Bool = false) async -> [String]? {
         if searchByAddress {
             addressReads += 1
@@ -1879,7 +2028,13 @@ private final class TaggedReceiveWallet: WalletViewModel {
         return invoice
     }
 
-    override func persistPreActivityMetadata(paymentId: String, paymentHash: String?, address: String, tags: [String]) async {
+    override func persistPreActivityMetadata(
+        paymentId: String, paymentHash: String?, address: String, tags: [String], isCurrent: @escaping @Sendable () -> Bool
+    ) async throws {
+        if failNextMetadataWrite {
+            failNextMetadataWrite = false
+            throw TestError.metadataWriteFailed
+        }
         for key in metadataAddresses.filter({ $0.value == address }).map(\.key) {
             metadata.removeValue(forKey: key)
             metadataAddresses.removeValue(forKey: key)
@@ -1904,7 +2059,7 @@ private final class TaggedReceiveWallet: WalletViewModel {
         }
     }
 
-    private enum TestError: Error { case missingMetadata }
+    private enum TestError: Error { case missingMetadata, metadataWriteFailed }
 
     func releaseFirstWrite() {
         firstWrite?.resume()

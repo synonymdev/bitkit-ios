@@ -17,15 +17,15 @@ actor PrivatePaykitAddressReservationStore {
     static let legacyPublicAddressesKey = "publicPaykitLegacyAddresses"
 
     struct AddressOperations {
-        var next: (LDKNode.AddressType) async throws -> LightningService.AddressDerivationInfo
+        var next: (LDKNode.AddressType, @escaping @Sendable () -> Bool) async throws -> LightningService.AddressDerivationInfo
         var resolve: (LDKNode.AddressType, UInt32) async throws -> String
-        var reveal: (LDKNode.AddressType, UInt32) async throws -> Void
+        var reveal: (LDKNode.AddressType, UInt32, @escaping @Sendable () -> Bool) async throws -> Void
         var isUsed: (String) async throws -> Bool
 
         static let live = AddressOperations(
-            next: { try await LightningService.shared.newAddressInfoForType($0) },
+            next: { try await LightningService.shared.newAddressInfoForType($0, isCurrent: $1) },
             resolve: { try await LightningService.shared.addressInfoForType($0, atIndex: $1).address },
-            reveal: { try await LightningService.shared.revealReceiveAddresses(to: $1, forType: $0) },
+            reveal: { try await LightningService.shared.revealReceiveAddresses(to: $1, forType: $0, isCurrent: $2) },
             isUsed: { try await CoreService.shared.utility.isAddressUsed(address: $0) }
         )
     }
@@ -346,10 +346,11 @@ actor PrivatePaykitAddressReservationStore {
         await clearReusableOnchainAddressIfReserved()
     }
 
-    func nextNonReservedReceiveAddress(addressType: LDKNode.AddressType) async throws -> String {
-        try await prepareReusableReceive(addressType: addressType)
-
-        let addressInfo = try await nextAvailableAddressInfo(addressType: addressType)
+    func nextNonReservedReceiveAddress(
+        addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws -> String {
+        try await prepareReusableReceive(addressType: addressType, isCurrent: isCurrent)
+        let addressInfo = try await nextAvailableAddressInfo(addressType: addressType, isCurrent: isCurrent)
         return addressInfo.address
     }
 
@@ -390,12 +391,20 @@ actor PrivatePaykitAddressReservationStore {
         return false
     }
 
-    private func prepareReusableReceive(addressType: LDKNode.AddressType) async throws {
+    private func prepareReusableReceive(
+        addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws {
+        try checkAddressAllocation(isCurrent: isCurrent)
         if let highestReserved = highestReservedReceiveIndexByAddressType()[addressType.stringValue] {
-            try await reconcileAddressTypeWithLdk(addressType, highestReserved: highestReserved)
+            try await reconcileAddressTypeWithLdk(addressType, highestReserved: highestReserved, isCurrent: isCurrent)
         }
 
-        await clearReusableOnchainAddressIfReserved()
+        await clearReusableOnchainAddressIfReserved(isCurrent: isCurrent)
+    }
+
+    private func checkAddressAllocation(isCurrent: @Sendable () -> Bool) throws {
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
     }
 
     private func isUnavailableForReusableReceive(receiveIndex: UInt32, addressType: LDKNode.AddressType) -> Bool {
@@ -533,15 +542,21 @@ actor PrivatePaykitAddressReservationStore {
         ledger.reservedReceiveIndexesByAddressType[addressType.stringValue, default: []].insert(index)
     }
 
-    private func nextAvailableAddressInfo(addressType: LDKNode.AddressType) async throws -> LightningService.AddressDerivationInfo {
-        var info = try await operations.next(addressType)
+    private func nextAvailableAddressInfo(
+        addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws -> LightningService.AddressDerivationInfo {
+        try checkAddressAllocation(isCurrent: isCurrent)
+        var info = try await operations.next(addressType, isCurrent)
+        try checkAddressAllocation(isCurrent: isCurrent)
         while legacyPublicAddressesSnapshot()?.contains(info.address) == true {
             reserve(info.index, addressType: addressType)
             persist()
             markWalletBackupDataChanged()
-            try await reconcileAddressTypeWithLdk(addressType, highestReserved: info.index)
+            try await reconcileAddressTypeWithLdk(addressType, highestReserved: info.index, isCurrent: isCurrent)
             let previousIndex = info.index
-            info = try await operations.next(addressType)
+            try checkAddressAllocation(isCurrent: isCurrent)
+            info = try await operations.next(addressType, isCurrent)
+            try checkAddressAllocation(isCurrent: isCurrent)
             guard info.index > previousIndex else { throw AppError(message: "Unable to advance reserved payment address", debugMessage: nil) }
         }
         guard !isUnavailableForReusableReceive(receiveIndex: info.index, addressType: addressType) else {
@@ -560,8 +575,10 @@ actor PrivatePaykitAddressReservationStore {
 
     // MARK: - LDK Address Index APIs
 
-    private func reconcileAddressTypeWithLdk(_ addressType: LDKNode.AddressType, highestReserved: UInt32) async throws {
-        try await operations.reveal(addressType, highestReserved)
+    private func reconcileAddressTypeWithLdk(
+        _ addressType: LDKNode.AddressType, highestReserved: UInt32, isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws {
+        try await operations.reveal(addressType, highestReserved, isCurrent)
     }
 
     private func address(for addressType: LDKNode.AddressType, receiveIndex: UInt32) async throws -> String {
@@ -601,13 +618,13 @@ actor PrivatePaykitAddressReservationStore {
         }
     }
 
-    private func clearReusableOnchainAddressIfReserved() async {
+    private func clearReusableOnchainAddressIfReserved(isCurrent: @Sendable () -> Bool = { true }) async {
         let reusableAddress = reusableOnchainAddress
-        guard !reusableAddress.isEmpty else { return }
+        guard !reusableAddress.isEmpty, await isUnavailableForReusableReceive(address: reusableAddress),
+              !Task.isCancelled, isCurrent(), reusableAddress == reusableOnchainAddress
+        else { return }
 
-        if await isUnavailableForReusableReceive(address: reusableAddress) {
-            defaults.set("", forKey: "onchainAddress")
-        }
+        defaults.set("", forKey: "onchainAddress")
     }
 
     // MARK: - Address Type Monitoring

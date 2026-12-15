@@ -25,9 +25,9 @@ final class VssClientCoordinatorTests: XCTestCase {
         do {
             try await coordinator.withClient(domain: .ldk, setup: { XCTFail("Admission during drain") }, operation: {})
             XCTFail("Admission during reset must fail")
-        } catch is CancellationError {} catch { XCTFail("Unexpected error: \(error)") }
+        } catch is VssSetupSupersededError {} catch { XCTFail("Unexpected error: \(error)") }
         await gate.release()
-        await assertCancelled(old)
+        await assertSuperseded(old)
         await reset.value
         await fulfillment(of: [retired], timeout: 2)
         let replacement = expectation(description: "Replacement setup runs")
@@ -61,11 +61,11 @@ final class VssClientCoordinatorTests: XCTestCase {
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(shutdowns.value, 0)
         await appGate.release()
-        await assertCancelled(app)
+        await assertSuperseded(app)
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(shutdowns.value, 0)
         await ldkGate.release()
-        await assertCancelled(ldk)
+        await assertSuperseded(ldk)
         await reset.value
         await fulfillment(of: [retired], timeout: 2)
     }
@@ -89,7 +89,7 @@ final class VssClientCoordinatorTests: XCTestCase {
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(shutdowns.value, 0)
         await gate.release()
-        await assertCancelled(old)
+        await assertSuperseded(old)
         await reset.value
         await fulfillment(of: [retired], timeout: 2)
         XCTAssertEqual(shutdowns.value, 1)
@@ -107,7 +107,7 @@ final class VssClientCoordinatorTests: XCTestCase {
                             XCTFail("Old credentials must not be read")
                         }, operation: {})
                         XCTFail("Wallet transition must keep admission closed")
-                    } catch is CancellationError {} catch { XCTFail("Unexpected error: \(error)") }
+                    } catch is VssSetupSupersededError {} catch { XCTFail("Unexpected error: \(error)") }
                 }
                 throw URLError(.cannotWriteToFile)
             })
@@ -182,7 +182,7 @@ final class VssClientCoordinatorTests: XCTestCase {
             XCTAssertEqual(store.pin, "1234")
             await assertClosed(clients)
             await oldGate.release()
-            await assertCancelled(old)
+            await assertSuperseded(old)
             await reset?.value
             await fulfillment(of: [credentialsRemoved], timeout: 2)
 
@@ -207,7 +207,7 @@ final class VssClientCoordinatorTests: XCTestCase {
         }
     }
 
-    func testRetiredNativeFailureIsCancellationRatherThanNewOwnerAuthFailure() async {
+    func testRetiredNativeFailureIsSupersededRatherThanNewOwnerAuthFailure() async {
         let coordinator = VssClientCoordinator()
         let gate = Gate()
         let started = expectation(description: "Old call admitted")
@@ -222,8 +222,26 @@ final class VssClientCoordinatorTests: XCTestCase {
         let reset = Task { await coordinator.reset {} }
         await waitForClosedAdmission(coordinator)
         await gate.release()
-        await assertCancelled(old)
+        await assertSuperseded(old)
         await reset.value
+    }
+
+    /// The wipe's keychain step resets the client while the wipe keeps it suspended; waiting for the suspension to end
+    /// would never return.
+    func testAResetInsideASuspensionShutsDownWithoutWaitingForIt() async throws {
+        let coordinator = VssClientCoordinator()
+        let shutdowns = Counter()
+        try await coordinator.withSuspendedClients(shutdown: { shutdowns.increment() }, operation: {
+            let before = await coordinator.resets
+            await coordinator.reset { shutdowns.increment() }
+            let after = await coordinator.resets
+            XCTAssertEqual(after, before + 1)
+            await assertClosed(coordinator)
+        })
+        XCTAssertEqual(shutdowns.value, 2)
+        let setup = expectation(description: "The next call sets up again")
+        try await coordinator.withClient(domain: .app, setup: { setup.fulfill() }, operation: {})
+        await fulfillment(of: [setup], timeout: 2)
     }
 
     func testConcurrentCallsShareSetupAndRemainConcurrent() async throws {
@@ -275,6 +293,14 @@ final class VssClientCoordinatorTests: XCTestCase {
         try await coordinator.withClient(domain: .app, setup: { XCTFail("Setup already succeeded") }, operation: {})
     }
 
+    /// A call a reset retired fails as superseded, which its caller makes again for the wallet in use now.
+    private func assertSuperseded(_ task: Task<Void, Error>, file: StaticString = #filePath, line: UInt = #line) async {
+        do {
+            try await task.value
+            XCTFail("Retired call must fail", file: file, line: line)
+        } catch is VssSetupSupersededError {} catch { XCTFail("Unexpected error: \(error)", file: file, line: line) }
+    }
+
     private func assertCancelled(_ task: Task<Void, Error>, file: StaticString = #filePath, line: UInt = #line) async {
         do {
             try await task.value
@@ -286,7 +312,7 @@ final class VssClientCoordinatorTests: XCTestCase {
     private func waitForClosedAdmission(_ coordinator: VssClientCoordinator, domain: VssClientCoordinator.Domain = .app) async -> Bool {
         for _ in 0 ..< 100 {
             do { try await coordinator.withClient(domain: domain, setup: {}, operation: {}) }
-            catch is CancellationError { return true }
+            catch is VssSetupSupersededError { return true }
             catch { XCTFail("Unexpected error: \(error)"); return false }
             await Task.yield()
         }
@@ -301,7 +327,7 @@ final class VssClientCoordinatorTests: XCTestCase {
                     XCTFail("Credentials must not be read during the wipe")
                 }, operation: { XCTFail("Native work must not start during the wipe") })
                 XCTFail("Admission must stay closed through commit")
-            } catch is CancellationError {} catch { XCTFail("Unexpected error: \(error)") }
+            } catch is VssSetupSupersededError {} catch { XCTFail("Unexpected error: \(error)") }
         }
     }
 

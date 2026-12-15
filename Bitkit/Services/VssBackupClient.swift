@@ -2,6 +2,14 @@ import CryptoKit
 import Foundation
 import VssRustClientFfi
 
+/// A setup was still running when the client was reset. Whether it then finished, failed, or was cancelled by the reset,
+/// what it set up belongs to the wallet before the reset, and the call is to be made again.
+struct VssSetupSupersededError: LocalizedError {
+    var errorDescription: String? {
+        "VSS client was reset during its setup"
+    }
+}
+
 /// Owns setup and calls until both native slots can be retired together.
 /// Calls remain concurrent; reset closes admission and waits without holding a network lock.
 actor VssClientCoordinator {
@@ -17,6 +25,10 @@ actor VssClientCoordinator {
     private var ready: Set<Domain> = []
     private var activeCalls = 0
     private var resetting = false
+    /// Admission is closed by `withSuspendedClients`, whose operation may itself reset the client.
+    private var suspended = false
+    /// How many times admission was closed, so the clients set up before were retired.
+    private(set) var resets = 0
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var resetWaiters: [CheckedContinuation<Void, Never>] = []
 
@@ -26,7 +38,8 @@ actor VssClientCoordinator {
         operation: () async throws -> T
     ) async throws -> T {
         try Task.checkCancellation()
-        guard !resetting else { throw CancellationError() }
+        // A reset in progress retires whatever this call would set up or reach; the call is made again after it.
+        guard !resetting else { throw VssSetupSupersededError() }
         let owner = generation
         activeCalls += 1
         defer { finishCall() }
@@ -46,6 +59,14 @@ actor VssClientCoordinator {
     /// Cancellation of the caller cannot abandon retirement. Native calls already
     /// admitted may finish, but their results cannot escape into the next owner.
     func reset(shutdown: () -> Void) async {
+        // Inside a suspension admission is already closed and nothing admitted runs, so there is nothing to wait for:
+        // waiting for the suspension to end would never return, as it ends only once its operation, this reset's
+        // caller, does.
+        if suspended {
+            shutdown()
+            resets += 1
+            return
+        }
         if resetting {
             await withCheckedContinuation { resetWaiters.append($0) }
             return
@@ -62,12 +83,17 @@ actor VssClientCoordinator {
         }
         await closeAdmission()
         shutdown()
-        defer { reopenAdmission() }
+        suspended = true
+        defer {
+            suspended = false
+            reopenAdmission()
+        }
         return try await operation()
     }
 
     private func closeAdmission() async {
         resetting = true
+        resets += 1
         generation = UUID()
         setups.values.forEach { $0.task.cancel() }
         if activeCalls > 0 {
@@ -97,13 +123,15 @@ actor VssClientCoordinator {
         }
         do {
             try await setup.task.value
-            guard !resetting, generation == owner else { throw CancellationError() }
+            guard !resetting, generation == owner else { throw VssSetupSupersededError() }
             if setups[domain]?.id == setup.id {
                 ready.insert(domain)
                 setups[domain] = nil
             }
         } catch {
-            if generation == owner, setups[domain]?.id == setup.id {
+            // A reset cancels the setup, which then fails with a cancellation the caller would not retry.
+            guard !resetting, generation == owner else { throw VssSetupSupersededError() }
+            if setups[domain]?.id == setup.id {
                 setups[domain] = nil
             }
             throw error
@@ -112,7 +140,7 @@ actor VssClientCoordinator {
 
     private func validate(_ owner: UUID) throws {
         try Task.checkCancellation()
-        guard !resetting, generation == owner else { throw CancellationError() }
+        guard !resetting, generation == owner else { throw VssSetupSupersededError() }
     }
 
     private func finishCall() {
@@ -153,6 +181,11 @@ class VssBackupClient {
     static let ldkSchemaVersionKey = "vss_schema_version"
 
     private init() {}
+
+    /// How many times the app client was reset.
+    var setupGeneration: Int {
+        get async { await coordinator.resets }
+    }
 
     func reset() async {
         await coordinator.reset { shutdownClients() }
@@ -207,6 +240,9 @@ class VssBackupClient {
                 )
                 Logger.info("VSS client setup with server: '\(vssUrl)'", context: "VssBackupClient")
             }
+        } catch is CancellationError {
+            Logger.debug("VSS client setup cancelled", context: "VssBackupClient")
+            throw CancellationError()
         } catch {
             Logger.error("VSS client setup error: \(error)", context: "VssBackupClient")
             throw error
@@ -234,6 +270,9 @@ class VssBackupClient {
                 let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
                 Logger.info("VSS LDK client setup with server: '\(params.vssUrl)' in \(elapsedMs) ms", context: "VssBackupClient")
             }
+        } catch is CancellationError {
+            Logger.debug("VSS LDK client setup cancelled", context: "VssBackupClient")
+            throw CancellationError()
         } catch {
             Logger.error("VSS LDK client setup error: \(error)", context: "VssBackupClient")
             throw error
@@ -305,6 +344,11 @@ class VssBackupClient {
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
                     Self.mergeQueue.async {
+                        // Cancelled while queued: the call never starts.
+                        guard !handler.isCancelled else {
+                            continuation.resume(throwing: CancellationError())
+                            return
+                        }
                         do {
                             try continuation.resume(returning: call())
                         } catch let error as VssMergeError {
@@ -524,7 +568,7 @@ final class VssMergeBridge: VssMergeHandler, @unchecked Sendable {
     private let mergeClosure: (Data) async throws -> Void
     private let buildClosure: (() async throws -> Data)?
     private let lock = NSLock()
-    private var isCancelled = false
+    private var cancelled = false
     private var running: Task<Void, Never>?
     private var lastFailure: Error?
 
@@ -538,9 +582,13 @@ final class VssMergeBridge: VssMergeHandler, @unchecked Sendable {
         lock.withLock { lastFailure }
     }
 
+    var isCancelled: Bool {
+        lock.withLock { cancelled }
+    }
+
     func cancel() {
         lock.withLock {
-            isCancelled = true
+            cancelled = true
             running?.cancel()
         }
     }
@@ -585,7 +633,7 @@ final class VssMergeBridge: VssMergeHandler, @unchecked Sendable {
         let result = ResultBox<T>()
         let done = DispatchSemaphore(value: 0)
         try lock.withLock {
-            guard !isCancelled else {
+            guard !cancelled else {
                 lastFailure = CancellationError()
                 throw CancellationError()
             }

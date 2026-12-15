@@ -191,7 +191,7 @@ final class AppReset: WipeStepExecutor {
             // Clear any live Pubky runtime state and cached profile images.
             try await PubkyProfileManager.clearLocalState(scope: .walletWipe)
         case .wipeKeychain:
-            try Self.wipeKeychain()
+            try await Self.wipeKeychainAndResetVssClient()
             try SharedPubkyKeychain.removeAllOwnOrThrow()
             PaykitUsdtPaymentService.shared.resetForWipe()
             PaykitReceiptService.shared.resetForWipe()
@@ -271,12 +271,23 @@ final class AppReset: WipeStepExecutor {
     /// to clear them keeps the wipe pending without keeping a seed.
     static func wipeKeychain() throws {
         try Keychain.wipeEntireKeychain(retaining: [.securityPin, .pinFailedAttempts, .wipePending])
+        // Again, now that the seed is gone: a read since the earlier clear cached the wiped wallet's id, which a wallet
+        // restored in this process would otherwise get.
+        VssStoreIdProvider.shared.clearCache()
         // With the seed, not only with the settings: a wipe that fails before the settings step must not leave the
         // wiped wallet's routing data cleanup marked done for the wallet restored next.
         UserDefaults.standard.removeObject(forKey: WalletViewModel.routingDataCleanupDoneKey(walletIndex: 0))
         UserDefaults.standard.removeObject(forKey: WalletViewModel.routingDataCleanupAttemptsKey(walletIndex: 0))
         WalletViewModel.forgetRoutingDataCleanupFailureOfThisLaunch()
         try TrezorCredentialStorage.deleteAll()
+    }
+
+    /// The keychain step also resets the VSS client again. A VSS call since the wipe's earlier reset set the client up
+    /// for the wallet being wiped, and a wallet created next in this process, which resets nothing, would back up
+    /// through it into the wiped wallet's store.
+    static func wipeKeychainAndResetVssClient() async throws {
+        try wipeKeychain()
+        await VssBackupClient.shared.reset()
     }
 
     private static func wipeLogs() throws {

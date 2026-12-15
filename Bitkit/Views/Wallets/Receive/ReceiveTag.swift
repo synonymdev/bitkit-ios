@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ReceiveTag: View {
     @Binding var navigationPath: [ReceiveRoute]
+    let keepsTagsInDraft: Bool
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var tagManager: TagManager
     @EnvironmentObject private var wallet: WalletViewModel
@@ -43,7 +44,9 @@ struct ReceiveTag: View {
         defer { isLoading = false }
 
         do {
-            try await wallet.mutateReceiveTags(.add([tag]))
+            if !keepsTagsInDraft {
+                try await wallet.mutateReceiveTags(.add([tag]))
+            }
 
             tagManager.addTagToSelection(tag)
 
