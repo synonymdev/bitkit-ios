@@ -31,6 +31,11 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         try? await run(.open(currentAttempt()))
     }
 
+    /// Starts within `attempt` only, so a start for an attempt shutdown or wipe ended opens nothing.
+    func start(in attempt: PaykitOpenAttempt) async {
+        try? await run(.open(attempt))
+    }
+
     /// The attempt the next start runs in, until shutdown or wipe ends it.
     func currentAttempt() -> PaykitOpenAttempt {
         let current = attempt ?? PaykitOpenAttempt()

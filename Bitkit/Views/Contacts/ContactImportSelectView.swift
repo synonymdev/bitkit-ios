@@ -185,6 +185,9 @@ struct ContactImportSelectView: View {
             if contactsManager.completePendingImport() {
                 navigation.path = [.profile]
             }
+        } catch is CancellationError {
+            // A sign-out or reset stopped the import; it failed nothing the user can retry.
+            return
         } catch {
             app.toast(type: .error, title: t("contacts__import_error"))
         }

@@ -441,6 +441,10 @@ struct MainNavView: View {
                 guard canHandleDeepLinks, isReady else { return }
                 Task { await handlePendingDeepLink() }
             }
+            .onReceive(PaykitWalletService.walletOpenedPublisher) {
+                guard canHandleDeepLinks, let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url) else { return }
+                Task { await handlePendingDeepLink() }
+            }
             .alert(
                 t("other__clipboard_redirect_title"),
                 isPresented: $showClipboardAlert
@@ -830,6 +834,9 @@ struct MainNavView: View {
         do {
             return try await preparePubkyContactLink(profile: pubkyProfile, contacts: contactsManager)
         } catch is CancellationError {
+            return false
+        } catch PaykitContactsError.walletUnavailable {
+            // The Paykit wallet is still opening; the link stays pending and routes once it opens.
             return false
         } catch {
             Logger.warn("Failed to load contacts before routing contact link: \(error)", context: "MainNavView")

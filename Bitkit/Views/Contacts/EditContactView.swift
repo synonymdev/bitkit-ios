@@ -138,6 +138,9 @@ struct EditContactView: View {
                 title: t("contacts__delete_success"),
                 accessibilityIdentifier: "ContactDeletedToast"
             )
+        } catch is CancellationError {
+            // A sign-out or reset overtook the delete, so this screen's contact belongs to a session that ended.
+            return
         } catch {
             Logger.error("Failed to delete contact: \(error)", context: "EditContactView")
             app.toast(type: .error, title: t("contacts__delete_error"))
@@ -159,6 +162,7 @@ struct EditContactView: View {
 
         isSaving = true
         defer { isSaving = false }
+        let origin = navigation.path
 
         do {
             let savedProfile = try await contactsManager.saveContactEdit(
@@ -181,6 +185,8 @@ struct EditContactView: View {
                 title: t("contacts__edit_saved"),
                 accessibilityIdentifier: "ContactUpdatedToast"
             )
+            // The user may have left while it saved; only this screen goes back.
+            guard navigation.path == origin else { return }
             navigation.navigateBack()
         } catch {
             Logger.error("Failed to save contact: \(error)", context: "EditContactView")

@@ -732,6 +732,27 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertFalse(takeover.isPending)
         XCTAssertFalse(takeover.takeApproval(identity: "pubkyA", attempt: attempt))
     }
+
+    func testAStartInAnAttemptAShutdownEndedOpensNothing() async {
+        let opens = Recorder()
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { attempt in
+                _ = opens.opening(attempt)
+                return "wallet"
+            },
+            close: { _ in },
+            feed: { _ in },
+            removeStore: {}
+        ))
+        let attempt = await lifecycle.currentAttempt()
+
+        await lifecycle.shutdown()
+        await lifecycle.start(in: attempt)
+
+        XCTAssertNil(opens.attempt)
+        let wallet = await lifecycle.wallet
+        XCTAssertNil(wallet)
+    }
 }
 
 final class PaykitWalletServiceTests: XCTestCase {

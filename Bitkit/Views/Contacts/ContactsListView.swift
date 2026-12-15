@@ -20,10 +20,13 @@ struct ContactsListView: View {
             NavigationBar(title: t("contacts__nav_title"))
                 .padding(.horizontal, 16)
 
-            searchAndAddBar
-                .padding(.horizontal, 16)
-                .padding(.top, 16)
-                .padding(.bottom, 8)
+            // A Ring identity has no contacts here, so there is nothing to search or add.
+            if !pubkyProfile.isRingAdoptedIdentity {
+                searchAndAddBar
+                    .padding(.horizontal, 16)
+                    .padding(.top, 16)
+                    .padding(.bottom, 8)
+            }
 
             Group {
                 if pubkyProfile.isRingAdoptedIdentity {
@@ -82,8 +85,8 @@ struct ContactsListView: View {
         }
         .onChange(of: contactsManager.shouldOpenAddContactSheet, initial: true) { _, shouldOpen in
             guard shouldOpen else { return }
-            showAddContactSheet = true
             contactsManager.shouldOpenAddContactSheet = false
+            showAddContactSheet = !pubkyProfile.isRingAdoptedIdentity
         }
     }
 
