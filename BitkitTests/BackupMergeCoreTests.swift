@@ -701,6 +701,10 @@ final class BackupMergeCoreTests: XCTestCase {
     private func digestService(defaults: UserDefaults, server: DigestStore) -> BackupService {
         BackupService(
             defaults: defaults,
+            // Its own removal marker, so the host app's profile state cannot reach these tests.
+            profileAdmission: ProfileOperationAdmission(store: ProfileRemovalStore(
+                url: FileManager.default.temporaryDirectory.appendingPathComponent("BackupMergeCoreTests-\(UUID().uuidString).json")
+            )),
             backupData: { [self] category in
                 guard category == .metadata else { return Data() }
                 return try await metadataCopy(Bitkit.CoreService.shared.activity.getAllPreActivityMetadata(), createdAt: 2)
