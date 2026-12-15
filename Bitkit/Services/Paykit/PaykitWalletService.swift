@@ -40,16 +40,7 @@ final class PaykitWalletService: Sendable {
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.
     func wipe() async throws {
-        // The question goes first, so a yes given while the wipe runs starts nothing.
-        await PaykitSignerTakeover.shared.decline()
-        do {
-            try await lifecycle.wipe()
-        } catch {
-            await PaykitSignerTakeover.shared.decline()
-            throw error
-        }
-        // As at a shutdown, a question an open already under way asked goes too.
-        await PaykitSignerTakeover.shared.decline()
+        try await Self.wipe(lifecycle, takeover: PaykitSignerTakeover.shared)
     }
 
     /// The user agreed that this device takes over signing from the identity's other signer: enrollment runs again with
@@ -66,6 +57,19 @@ final class PaykitWalletService: Sendable {
         // The question goes first, so a yes given while the shutdown runs starts nothing.
         await takeover.decline()
         await lifecycle.shutdown()
+        await takeover.decline()
+    }
+
+    static func wipe(_ lifecycle: PaykitWalletLifecycle<some Sendable>, takeover: PaykitSignerTakeover) async throws {
+        // The question goes first, so a yes given while the wipe runs starts nothing.
+        await takeover.decline()
+        do {
+            try await lifecycle.wipe()
+        } catch {
+            await takeover.decline()
+            throw error
+        }
+        // As at a shutdown, a question an open already under way asked goes too.
         await takeover.decline()
     }
 

@@ -26,12 +26,6 @@ struct MainNavView: View {
     @State private var showClipboardAlert = false
     @State private var clipboardUri: String?
     @State private var didResumePendingPubkyProfileSetup = false
-    @State private var isPreparingPendingContactDeepLink = false
-    /// A contact link's wait for the Paykit wallet; it ends when this view leaves, as behind the app lock.
-    @State private var contactLinkWalletWait: Task<ContactLinkWalletWait, Error>?
-    /// False once the app lock or a teardown took this view away, so a contact link's wait started late ends too.
-    @State private var isMounted = false
-    @State private var retryPendingContactAfterDeletion = false
     init(canHandleDeepLinks: Bool = true) {
         self.canHandleDeepLinks = canHandleDeepLinks
     }
@@ -397,11 +391,8 @@ struct MainNavView: View {
                     Task { await WakeManager.shared.unregister() }
                 }
             }
-            .onAppear { isMounted = true }
-            .onDisappear {
-                isMounted = false
-                contactLinkWalletWait?.cancel()
-            }
+            .onAppear { app.contactLinks.mounted() }
+            .onDisappear { app.contactLinks.unmounted() }
             .task(id: canHandleDeepLinks) {
                 guard canHandleDeepLinks else { return }
                 await handlePendingDeepLink()
@@ -414,11 +405,6 @@ struct MainNavView: View {
                 guard !isDeleting, canHandleDeepLinks,
                       let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url)
                 else { return }
-                retryPendingContactAfterDeletion = true
-                Task { await handlePendingDeepLink() }
-            }
-            .onChange(of: isPreparingPendingContactDeepLink) { _, isPreparing in
-                guard !isPreparing, retryPendingContactAfterDeletion, !pubkyProfile.isDeletingProfile else { return }
                 Task { await handlePendingDeepLink() }
             }
             .onChange(of: sheets.isPubkyAuthApprovalShownOrPending) { _, isShownOrPending in
@@ -802,13 +788,7 @@ struct MainNavView: View {
     }
 
     private func handlePendingDeepLink() async {
-        guard !isPreparingPendingContactDeepLink else { return }
-        retryPendingContactAfterDeletion = false
-        var contactsReady = true
-        await prepareAndRoutePendingDeepLink {
-            contactsReady = await loadContactsForPendingDeepLinkIfNeeded()
-        } routing: {
-            guard contactsReady else { return }
+        await app.contactLinks.handle(app: app, profile: pubkyProfile, contacts: contactsManager) {
             await app.routePendingDeepLinkIfReady(
                 canHandleDeepLinks,
                 nodeIsRunning: wallet.nodeLifecycleState == .running,
@@ -816,91 +796,6 @@ struct MainNavView: View {
             ) { url in
                 await handleDeepLink(url)
             }
-        }
-    }
-
-    private func prepareContactLinkAfterWallet(_ url: URL) async -> Bool {
-        let session = pubkyProfile.currentSession
-        let isWanted: @MainActor () -> Bool = {
-            isMounted && app.pendingDeepLinkURL == url && pubkyProfile.currentSession == session && !pubkyProfile.isDeletingProfile
-        }
-        guard isWanted() else { return false }
-        let waiting = Task { @MainActor in
-            try await awaitContactLinkWallet(isWanted: isWanted)
-        }
-        contactLinkWalletWait = waiting
-        defer { contactLinkWalletWait = nil }
-        let wait: ContactLinkWalletWait
-        do {
-            // Leaving the task that waits (the scene going inactive) ends the wait too.
-            wait = try await withTaskCancellationHandler {
-                try await waiting.value
-            } onCancel: {
-                waiting.cancel()
-            }
-        } catch {
-            return false
-        }
-        guard isWanted() else { return false }
-        switch wait {
-        case .open:
-            do {
-                return try await preparePubkyContactLink(profile: pubkyProfile, contacts: contactsManager)
-            } catch is CancellationError {
-                return false
-            } catch {
-                Logger.warn("Failed to load contacts once the wallet opened: \(error)", context: "MainNavView")
-            }
-        case .takeoverPending:
-            app.dropPendingDeepLink(url)
-            app.toast(type: .error, title: t("contacts__signer_takeover_title"), description: t("contacts__signer_takeover_text"))
-            return false
-        case .timedOut:
-            break
-        }
-        guard isWanted() else { return false }
-        app.dropPendingDeepLink(url)
-        app.toast(type: .error, title: t("contacts__nav_title"), description: t("contacts__error_unavailable"))
-        return false
-    }
-
-    private func loadContactsForPendingDeepLinkIfNeeded() async -> Bool {
-        guard PaykitFeatureFlags.isUIEnabled,
-              pubkyProfile.isInitialized,
-              !isPreparingPendingContactDeepLink,
-              let url = app.pendingDeepLinkURL,
-              PubkyContactLink.publicKey(from: url) != nil
-        else { return true }
-
-        guard !pubkyProfile.isDeletingProfile else { return false }
-        let session = pubkyProfile.currentSession
-        isPreparingPendingContactDeepLink = true
-        defer {
-            isPreparingPendingContactDeepLink = false
-            // A sign-out or newer session ended this link's preparation, so it routes again for the state now.
-            if app.pendingDeepLinkURL != url || pubkyProfile.currentSession != session {
-                Task { await handlePendingDeepLink() }
-            }
-        }
-
-        do {
-            return try await preparePubkyContactLink(profile: pubkyProfile, contacts: contactsManager)
-        } catch is CancellationError {
-            return false
-        } catch PaykitContactsError.walletUnavailable {
-            // The Paykit wallet may still be opening: the link waits for it within its limit, then routes or fails.
-            return await prepareContactLinkAfterWallet(url)
-        } catch {
-            Logger.warn("Failed to load contacts before routing contact link: \(error)", context: "MainNavView")
-            if app.pendingDeepLinkURL == url {
-                if case ContactsManagerError.ringIdentity = error {
-                    app.dropPendingDeepLink(url)
-                    app.toast(type: .error, title: t("contacts__nav_title"), description: error.localizedDescription)
-                } else {
-                    showScanError()
-                }
-            }
-            return false
         }
     }
 
