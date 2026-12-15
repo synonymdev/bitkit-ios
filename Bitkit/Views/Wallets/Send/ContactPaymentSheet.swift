@@ -1,0 +1,294 @@
+import Paykit
+import SwiftUI
+
+struct ContactPaymentSheetItem: SheetItem {
+    let id: SheetID = .contactPayment
+    let size: SheetSize = .large
+    let publicKey: String
+}
+
+enum ContactPaymentRefusal {
+    static let clockBehind = "waiting_for_list_clock_behind"
+
+    /// Refusals that leave the contact's public endpoints as the user's other way to pay.
+    static func offersPublicEndpoints(_ code: String) -> Bool {
+        ["waiting_for_list", clockBehind, "no_destination"].contains(code)
+    }
+
+    /// The public endpoints this wallet can pay, Lightning first.
+    static func payable(_ endpoints: [PaykitPublicEndpoint]) -> [PaykitPublicEndpoint] {
+        endpoints
+            .filter { PaykitPaymentOption(endpoint: $0.identifier) != nil }
+            .sorted { PaykitBitcoin.isLightning($0.identifier) && !PaykitBitcoin.isLightning($1.identifier) }
+    }
+}
+
+private enum ContactPaymentRoute: Hashable {
+    case review
+    case fee
+    case publicEndpoints
+}
+
+/// Pays a contact without a request: the amount, then spending or savings (with a reviewed fee rate), then Paykit pays
+/// the contact's private list. When the contact has none for this wallet, the user may pick one of its public endpoints.
+struct ContactPaymentSheet: View {
+    @EnvironmentObject private var app: AppViewModel
+    @EnvironmentObject private var contactsManager: ContactsManager
+    @EnvironmentObject private var currency: CurrencyViewModel
+    @EnvironmentObject private var feeEstimatesManager: FeeEstimatesManager
+    @EnvironmentObject private var settings: SettingsViewModel
+    @EnvironmentObject private var sheets: SheetViewModel
+    @EnvironmentObject private var wallet: WalletViewModel
+
+    let config: ContactPaymentSheetItem
+    var host: PaykitRequestsHost = PaykitWalletRequests.shared
+
+    @State private var path: [ContactPaymentRoute] = []
+    @State private var amountViewModel = AmountInputViewModel()
+    @State private var sats: UInt64 = 0
+    @State private var option: PaykitPaymentOption?
+    @State private var speed: TransactionSpeed = .normal
+    @State private var publicEndpoint: PaykitPublicEndpoint?
+    @State private var publicEndpoints: [PaykitPublicEndpoint] = []
+    @State private var isClockBehind = false
+    @State private var isPaying = false
+    @State private var question: PaykitPaymentConfirmation?
+    @State private var confirmed: [PaymentRefusal] = []
+
+    private var publicKey: String {
+        config.publicKey
+    }
+
+    private var contactName: String {
+        contactsManager.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) }?.displayName
+            ?? PubkyPublicKeyFormat.displayTruncated(publicKey)
+    }
+
+    private var feeRate: UInt32? {
+        feeEstimatesManager.estimates.map { speed.getFeeRate(from: $0) }
+    }
+
+    private func estimatedFee(_ speed: TransactionSpeed) -> UInt64? {
+        feeEstimatesManager.estimates.map { PaykitPaymentChoice.estimatedFee(satsPerVbyte: speed.getFeeRate(from: $0)) }
+    }
+
+    private var plan: PaykitPaymentPlan? {
+        PaykitPaymentChoice.plan(sats: sats, option: option, satsPerVbyte: feeRate)
+    }
+
+    var body: some View {
+        Sheet(id: .contactPayment, data: config) {
+            NavigationStack(path: $path) {
+                amountStep
+                    .navigationDestination(for: ContactPaymentRoute.self) { route in
+                        switch route {
+                        case .review:
+                            review
+                        case .fee:
+                            PaykitFeeSpeedView(speed: $speed, fee: estimatedFee) { path.removeLast() }
+                        case .publicEndpoints:
+                            publicEndpointsStep
+                        }
+                    }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ContactPaymentSheet")
+        .interactiveDismissDisabled(isPaying)
+        .task {
+            speed = settings.defaultTransactionSpeed == .instant ? .normal : settings.defaultTransactionSpeed
+            await feeEstimatesManager.getEstimates()
+        }
+        .paykitConfirmation($question, onCancel: { confirmed = [] }) { refusal in
+            confirmed.append(refusal)
+            Task { await pay() }
+        }
+    }
+
+    // MARK: Amount
+
+    private var amountStep: some View {
+        VStack(spacing: 0) {
+            SheetHeader(title: t("wallet__send_amount"), action: AnyView(SendContactHeaderAvatar(publicKey: publicKey)))
+
+            NumberPadTextField(viewModel: amountViewModel, isFocused: true, testIdentifier: "ContactPaymentAmount")
+
+            Spacer(minLength: 12)
+
+            HStack {
+                Spacer(minLength: 0)
+                NumberPadActionButton(
+                    text: currency.primaryDisplay == .bitcoin ? "Bitcoin" : currency.selectedCurrency,
+                    imageName: "arrow-up-down", color: .brandAccent
+                ) {
+                    withAnimation { amountViewModel.togglePrimaryDisplay(currency: currency) }
+                }
+                .accessibilityIdentifier("ContactPaymentAmountUnit")
+            }
+            .padding(.bottom, 12)
+
+            CustomDivider()
+
+            NumberPad(type: amountViewModel.getNumberPadType(currency: currency), errorKey: amountViewModel.errorKey) { key in
+                amountViewModel.handleNumberPadInput(key, currency: currency)
+            }
+
+            CustomButton(title: t("common__continue"), isDisabled: amountViewModel.amountSats == 0) {
+                sats = amountViewModel.amountSats
+                publicEndpoint = nil
+                option = PaykitPaymentChoice.defaultOption(sats: sats, spendingSats: UInt64(max(wallet.maxSendLightningSats, 0)))
+                path.append(.review)
+            }
+            .accessibilityIdentifier("ContactPaymentAmountContinue")
+        }
+        .padding(.horizontal, 16)
+        .navigationBarHidden(true)
+        .sheetBackground()
+    }
+
+    // MARK: Review
+
+    private var review: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(title: t("wallet__send_review"), showBackButton: !isPaying)
+
+            VStack(alignment: .leading, spacing: 32) {
+                MoneyText(sats: Int(clamping: sats), size: .display, symbol: true, symbolColor: .textSecondary, fillsWidth: false)
+                    .accessibilityIdentifier("ContactPaymentReviewAmount")
+
+                SendSectionView(t("wallet__send_to")) {
+                    HStack(spacing: 8) {
+                        SendContactHeaderAvatar(publicKey: publicKey)
+                        BodySSBText(contactName)
+                            .lineLimit(1)
+                    }
+                }
+
+                if let publicEndpoint, let rail = PaykitPaymentOption(endpoint: publicEndpoint.identifier) {
+                    SendSectionView(t("wallet__contact_pay_public_title")) {
+                        BodySSBText(rail.title, textColor: rail.color)
+                            .accessibilityIdentifier("ContactPaymentPublicEndpoint")
+                    }
+                } else {
+                    PaykitPayFromPicker(option: $option, identifierPrefix: "ContactPayment")
+                }
+
+                if option == .savings {
+                    PaykitFeeRow(speed: speed, fee: estimatedFee(speed), identifier: "ContactPaymentFee") { path.append(.fee) }
+                }
+            }
+
+            Spacer(minLength: 16)
+
+            CustomButton(title: t("common__pay"), isDisabled: plan == nil, isLoading: isPaying) {
+                confirmed = []
+                await pay()
+            }
+            .accessibilityIdentifier("ContactPaymentPay")
+        }
+        .padding(.horizontal, 16)
+        .navigationBarHidden(true)
+        .sheetBackground()
+    }
+
+    // MARK: Public endpoints
+
+    private var publicEndpointsStep: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(title: t("wallet__contact_pay_public_title"), showBackButton: true)
+
+            BodyMText(t("wallet__contact_pay_public_description", variables: ["name": contactName]), textColor: .white64)
+                .padding(.bottom, isClockBehind ? 8 : 24)
+
+            if isClockBehind {
+                BodyMText(t("wallet__contact_pay_clock_behind"), textColor: .yellowAccent)
+                    .padding(.bottom, 24)
+            }
+
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 0) {
+                    ForEach(publicEndpoints, id: \.payload) { endpoint in
+                        publicEndpointRow(endpoint)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .navigationBarHidden(true)
+        .sheetBackground()
+    }
+
+    @ViewBuilder
+    private func publicEndpointRow(_ endpoint: PaykitPublicEndpoint) -> some View {
+        if let rail = PaykitPaymentOption(endpoint: endpoint.identifier) {
+            Button {
+                // The rail follows the endpoint; the user reviews it, and the fee for an on-chain one, before paying.
+                publicEndpoint = endpoint
+                option = rail
+                path = [.review]
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    BodyMSBText(rail.title, textColor: rail.color)
+                    CaptionText(endpoint.payload, textColor: .white64)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 16)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("ContactPaymentPublic-\(endpoint.identifier)")
+            CustomDivider()
+        }
+    }
+
+    // MARK: Paying
+
+    private func pay() async {
+        guard let plan, !isPaying else { return }
+        isPaying = true
+        defer { isPaying = false }
+        do {
+            switch try await host.payContact(publicKey, plan: plan, publicEndpoint: publicEndpoint, confirmed: confirmed) {
+            case let .outcome(outcome):
+                // A paid or failed outcome is shown by the app's outcome effects; one still open is on its way.
+                if PaykitOutcomeRank(outcome) == .open {
+                    app.toast(type: .info, title: contactName, description: t("wallet__payment_request_on_its_way"))
+                }
+                sheets.hideSheetIfActive(.contactPayment, reason: "Contact paid")
+            case let .needsConfirmation(next):
+                question = next
+            case let .refused(code):
+                confirmed = []
+                if publicEndpoint == nil, ContactPaymentRefusal.offersPublicEndpoints(code) {
+                    await offerPublicEndpoints(isClockBehind: code == ContactPaymentRefusal.clockBehind)
+                } else {
+                    app.toast(type: .error, title: t("slashtags__error_pay_title"), description: t("wallet__contact_pay_refused"))
+                }
+            }
+        } catch {
+            confirmed = []
+            app.toast(error)
+        }
+    }
+
+    private func offerPublicEndpoints(isClockBehind: Bool) async {
+        do {
+            let endpoints = try await ContactPaymentRefusal.payable(host.publicEndpoints(of: publicKey))
+            guard !endpoints.isEmpty else {
+                app.toast(
+                    type: .warning,
+                    title: t("slashtags__error_pay_title"),
+                    description: t(isClockBehind ? "wallet__contact_pay_clock_behind" : "slashtags__error_pay_not_opened_msg")
+                )
+                return
+            }
+            publicEndpoints = endpoints
+            self.isClockBehind = isClockBehind
+            path.append(.publicEndpoints)
+        } catch {
+            app.toast(error)
+        }
+    }
+}

@@ -1,0 +1,308 @@
+import Paykit
+import SwiftUI
+
+enum PaymentRequestDisplay {
+    static func statusKey(_ status: PaykitIncomingRequest.Status) -> String {
+        switch status {
+        case .payable: "wallet__payment_request_waiting"
+        case .beingPaid, .handledElsewhere: "wallet__payment_request_status_pending"
+        case .mayBePaid, .held, .blocked: "wallet__payment_request_status_action_required"
+        case .paid: "wallet__payment_request_status_paid"
+        case .declined: "wallet__payment_request_status_rejected"
+        case .cancelled: "wallet__payment_request_status_canceled"
+        case .expired: "wallet__payment_request_status_expired"
+        case .unavailable: "wallet__payment_request_status_unavailable"
+        }
+    }
+
+    static func statusKey(_ status: PaykitSentRequest.Status) -> String {
+        switch status {
+        case .sending: "wallet__payment_request_sending"
+        case .requested: "wallet__payment_request_waiting"
+        case .accepted: "wallet__payment_request_status_accepted"
+        case .declined: "wallet__payment_request_status_rejected"
+        case .cancelled: "wallet__payment_request_status_canceled"
+        case .proofReceived: "wallet__payment_request_status_proof_submitted"
+        case .paid: "wallet__payment_request_status_paid"
+        case .failed: "wallet__payment_request_status_unavailable"
+        }
+    }
+
+    /// Whether a request still waits on someone: the user to pay an incoming one, the payer to pay a sent one.
+    static func isActive(_ status: PaykitIncomingRequest.Status) -> Bool {
+        switch status {
+        case .payable, .mayBePaid, .beingPaid, .handledElsewhere, .held, .blocked: true
+        case .paid, .declined, .cancelled, .expired, .unavailable: false
+        }
+    }
+
+    static func isActive(_ status: PaykitSentRequest.Status) -> Bool {
+        switch status {
+        case .sending, .requested, .accepted, .proofReceived: true
+        case .declined, .cancelled, .paid, .failed: false
+        }
+    }
+}
+
+/// The requests this identity received and sent, read through `PaykitWalletRequests` and reloaded when they change.
+@Observable @MainActor
+final class PaymentRequestsModel {
+    private(set) var incoming: [PaykitIncomingRequest] = []
+    private(set) var sent: [PaykitSentRequest] = []
+    private(set) var hasLoaded = false
+
+    private let host: PaykitRequestsHost
+
+    init(host: PaykitRequestsHost = PaykitWalletRequests.shared) {
+        self.host = host
+    }
+
+    func load() async {
+        do {
+            incoming = try await host.incomingRequests()
+            sent = try await host.sentRequests()
+        } catch PaykitRequestsError.walletUnavailable {
+            // The wallet opens after the node; the next change notification loads it.
+        } catch {
+            Logger.warn("Payment requests not loaded: \(error)", context: "PaymentRequestsModel")
+        }
+        hasLoaded = true
+    }
+
+    func decline(_ request: PaykitIncomingRequest) async throws {
+        try await host.decline(request.id)
+        await load()
+    }
+}
+
+struct PaymentRequestCard: View {
+    @EnvironmentObject private var contactsManager: ContactsManager
+
+    let counterparty: String
+    let amount: Amount
+    let note: String
+    let status: String?
+    var isHighlighted = true
+    var accessibilityId: String
+    var onPay: (() -> Void)?
+    var onDecline: (() async -> Void)?
+
+    @State private var isDeclining = false
+
+    private var contact: PubkyContact? {
+        contactsManager.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, counterparty) }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("PaymentRequestRow-\(accessibilityId)")
+
+            if onPay != nil || onDecline != nil {
+                actions
+            } else if let status {
+                CustomDivider()
+                HStack {
+                    CaptionMText(status, textColor: .brandAccent)
+                    Spacer()
+                }
+                .padding(16)
+            }
+        }
+        .background(Color.gray6)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(isHighlighted ? Color.brand50 : Color.clear, lineWidth: 1)
+        }
+        .shadow(color: isHighlighted ? .brandAccent.opacity(0.16) : .clear, radius: 64)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var header: some View {
+        HStack(spacing: 16) {
+            if let contact {
+                PubkyContactAvatar(contact: contact, size: 40)
+            } else {
+                ContactAvatarLetter(source: counterparty, size: 40)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                BodyMSBText(contact?.displayName ?? PubkyPublicKeyFormat.displayTruncated(counterparty))
+                    .lineLimit(1)
+                CaptionText(note.isEmpty ? t("wallet__payment_request") : note, textColor: .white64)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            PaykitAmountText(amount: amount)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .padding(16)
+    }
+
+    private var actions: some View {
+        HStack(spacing: 16) {
+            if let onDecline {
+                CustomButton(
+                    title: t("wallet__payment_request_dismiss"),
+                    variant: .secondary,
+                    size: .small,
+                    icon: Image("x-mark").resizable().frame(width: 16, height: 16),
+                    isLoading: isDeclining,
+                    shouldExpand: true
+                ) {
+                    guard !isDeclining else { return }
+                    isDeclining = true
+                    await onDecline()
+                    isDeclining = false
+                }
+                .accessibilityIdentifier("PaymentRequestDismiss-\(accessibilityId)")
+            }
+
+            if let onPay {
+                CustomButton(
+                    title: t("common__pay"),
+                    size: .small,
+                    icon: Image("coins").resizable().frame(width: 16, height: 16),
+                    isDisabled: isDeclining,
+                    shouldExpand: true
+                ) {
+                    onPay()
+                }
+                .accessibilityIdentifier("PaymentRequestPay-\(accessibilityId)")
+            }
+        }
+        .padding(16)
+        .background(Color.gray5)
+    }
+}
+
+/// The payment requests screen: the list, and Request Payment pinned at the bottom.
+struct PaymentRequestsScreen: View {
+    @EnvironmentObject private var navigation: NavigationViewModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            NavigationBar(title: t("wallet__payment_requests"))
+
+            ScrollView(showsIndicators: false) {
+                PaymentRequestsView()
+            }
+
+            // A request goes to a contact, so the user picks one and requests from its screen.
+            CustomButton(title: t("wallet__payment_request_request_payment")) {
+                navigation.navigate(.contacts)
+            }
+            .accessibilityIdentifier("PaymentRequestRequestPayment")
+            .padding(.top, 16)
+        }
+        .padding(.horizontal, 16)
+        .bottomSafeAreaPadding()
+        .background(Color.customBlack)
+        .navigationBarHidden(true)
+    }
+}
+
+struct PaymentRequestsView: View {
+    @EnvironmentObject private var app: AppViewModel
+    @EnvironmentObject private var sheets: SheetViewModel
+
+    @State private var model = PaymentRequestsModel()
+
+    private var activeIncoming: [PaykitIncomingRequest] {
+        model.incoming.filter { PaymentRequestDisplay.isActive($0.status) }
+    }
+
+    private var activeSent: [PaykitSentRequest] {
+        model.sent.filter { PaymentRequestDisplay.isActive($0.status) }
+    }
+
+    private var pastIncoming: [PaykitIncomingRequest] {
+        model.incoming.filter { !PaymentRequestDisplay.isActive($0.status) }
+    }
+
+    private var pastSent: [PaykitSentRequest] {
+        model.sent.filter { !PaymentRequestDisplay.isActive($0.status) }
+    }
+
+    var body: some View {
+        Group {
+            if model.hasLoaded, model.incoming.isEmpty, model.sent.isEmpty {
+                emptyState
+            } else {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    if !activeIncoming.isEmpty || !activeSent.isEmpty {
+                        CaptionMText(t("wallet__payment_requests").localizedUppercase, textColor: .white64)
+                        ForEach(activeIncoming) { incomingCard($0) }
+                        ForEach(activeSent) { sentCard($0) }
+                    }
+
+                    if !pastIncoming.isEmpty || !pastSent.isEmpty {
+                        CaptionMText(t("other__earlier").localizedUppercase, textColor: .white64)
+                            .padding(.top, 8)
+                        ForEach(pastIncoming) { incomingCard($0) }
+                        ForEach(pastSent) { sentCard($0) }
+                    }
+                }
+                .padding(.top, 24)
+                .padding(.bottom, 16)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("PaymentRequestsScreen")
+        .task { await model.load() }
+        .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
+            Task { await model.load() }
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Image("restore")
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 256, height: 256)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 32)
+                .accessibilityHidden(true)
+
+            DisplayText(t("wallet__payment_requests_empty_headline"), accentColor: .purpleAccent)
+            Spacer().frame(height: 12)
+            BodyMText(t("wallet__payment_requests_empty_description"), textColor: .white64)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func incomingCard(_ request: PaykitIncomingRequest) -> some View {
+        PaymentRequestCard(
+            counterparty: request.payee,
+            amount: request.amount,
+            note: request.note,
+            status: t(PaymentRequestDisplay.statusKey(request.status)),
+            isHighlighted: request.isPayable,
+            accessibilityId: request.id.requestHash.hex,
+            onPay: request.isPayable ? { sheets.showSheet(.paymentRequest, data: request) } : nil,
+            onDecline: request.isPayable ? { await decline(request) } : nil
+        )
+    }
+
+    private func sentCard(_ request: PaykitSentRequest) -> some View {
+        PaymentRequestCard(
+            counterparty: request.payer,
+            amount: request.usdtUnits.map(PaykitUsdt.amount(units:)) ?? PaykitBitcoin.amount(sats: request.sats),
+            note: request.note,
+            status: t(PaymentRequestDisplay.statusKey(request.status)),
+            isHighlighted: false,
+            accessibilityId: request.id.uuidString
+        )
+    }
+
+    private func decline(_ request: PaykitIncomingRequest) async {
+        do {
+            try await model.decline(request)
+        } catch {
+            app.toast(error)
+        }
+    }
+}

@@ -13,6 +13,8 @@ enum SheetID: String, CaseIterable {
     case lnurlWithdraw
     case pubkyAuthApproval
     case notifications
+    case paymentRequest
+    case contactPayment
     case quickpay
     case nfcIntro
     case usdtIntro
@@ -387,6 +389,32 @@ class SheetViewModel: ObservableObject {
         get {
             guard let config = activeSheetConfiguration, config.id == .notifications else { return nil }
             return NotificationsSheetItem()
+        }
+        set {
+            if newValue == nil {
+                activeSheetConfiguration = nil
+            }
+        }
+    }
+
+    var paymentRequestSheetItem: PaymentRequestSheetItem? {
+        get {
+            guard let config = activeSheetConfiguration, config.id == .paymentRequest,
+                  let request = config.data as? PaykitIncomingRequest
+            else { return nil }
+            return PaymentRequestSheetItem(request: request)
+        }
+        set {
+            if newValue == nil {
+                activeSheetConfiguration = nil
+            }
+        }
+    }
+
+    var contactPaymentSheetItem: ContactPaymentSheetItem? {
+        get {
+            guard let config = activeSheetConfiguration, config.id == .contactPayment else { return nil }
+            return config.data as? ContactPaymentSheetItem
         }
         set {
             if newValue == nil {

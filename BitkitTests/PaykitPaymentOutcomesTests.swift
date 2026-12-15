@@ -1,0 +1,152 @@
+@testable import Bitkit
+import Foundation
+import Paykit
+import XCTest
+
+final class PaykitPaymentOutcomesTests: XCTestCase {
+    private enum Event: Equatable {
+        case apply(PaymentOutcome)
+        case acknowledge(PaymentOutcome)
+    }
+
+    private struct ApplyFailed: Error {}
+
+    private final class Recorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var recorded: [Event] = []
+        private var failing = false
+
+        var events: [Event] {
+            lock.withLock { recorded }
+        }
+
+        func failApplies(_ fail: Bool) {
+            lock.withLock { failing = fail }
+        }
+
+        func apply(_ outcome: PaymentOutcome) throws {
+            try lock.withLock {
+                if failing {
+                    throw ApplyFailed()
+                }
+                recorded.append(.apply(outcome))
+            }
+        }
+
+        func acknowledge(_ outcome: PaymentOutcome) {
+            lock.withLock { recorded.append(.acknowledge(outcome)) }
+        }
+    }
+
+    private let paid = PaymentOutcome.paid(attemptId: "a1", proofMessageId: nil)
+    private let failed = PaymentOutcome.failed(attemptId: "a1", reason: "no route")
+    private let pending = PaymentOutcome.pending(attemptId: "a1")
+
+    private func outcomes(_ ledger: PaykitMemoryLedger, _ recorder: Recorder) -> PaykitPaymentOutcomes {
+        PaykitPaymentOutcomes(
+            ledger: ledger,
+            apply: { try recorder.apply($0) },
+            acknowledge: { recorder.acknowledge($0) }
+        )
+    }
+
+    func testAnOutcomeIsActedOnThenAcknowledged() async throws {
+        let ledger = PaykitMemoryLedger()
+        let recorder = Recorder()
+
+        try await outcomes(ledger, recorder).handle([paid])
+
+        XCTAssertEqual(recorder.events, [.apply(paid), .acknowledge(paid)])
+        XCTAssertEqual(ledger.saved, ["a1": .paid])
+    }
+
+    func testAWeakerOrEqualRepeatIsOnlyAcknowledged() async throws {
+        let ledger = PaykitMemoryLedger(["a1": .paid])
+        let recorder = Recorder()
+        let repeats = [failed, pending, paid, PaymentOutcome.paidUnreported(attemptId: "a1")]
+
+        try await outcomes(ledger, recorder).handle(repeats)
+
+        XCTAssertEqual(recorder.events, repeats.map { .acknowledge($0) })
+        XCTAssertEqual(ledger.saved, ["a1": .paid])
+    }
+
+    func testPaidAfterFailedIsActedOnAndAcknowledgedAgain() async throws {
+        let ledger = PaykitMemoryLedger()
+        let recorder = Recorder()
+
+        try await outcomes(ledger, recorder).handle([pending])
+        try await outcomes(ledger, recorder).handle([pending, failed])
+        try await outcomes(ledger, recorder).handle([paid])
+
+        XCTAssertEqual(recorder.events, [
+            .apply(pending), .acknowledge(pending),
+            .acknowledge(pending), .apply(failed), .acknowledge(failed),
+            .apply(paid), .acknowledge(paid),
+        ])
+        XCTAssertEqual(ledger.saved, ["a1": .paid])
+    }
+
+    func testRestoredDuplicatesAreActedOnOnce() async throws {
+        let ledger = PaykitMemoryLedger()
+        let recorder = Recorder()
+        let other = PaymentOutcome.paid(attemptId: "a2", proofMessageId: "m2")
+
+        try await outcomes(ledger, recorder).handle([paid, paid, other])
+        try await outcomes(ledger, recorder).handle([paid, other])
+
+        XCTAssertEqual(recorder.events, [
+            .apply(paid), .acknowledge(paid), .acknowledge(paid), .apply(other), .acknowledge(other),
+            .acknowledge(paid), .acknowledge(other),
+        ])
+        XCTAssertEqual(ledger.saved, ["a1": .paid, "a2": .paid])
+    }
+
+    func testAnOutcomeWhoseEffectFailsIsNeitherAcknowledgedNorRemembered() async throws {
+        let ledger = PaykitMemoryLedger()
+        let recorder = Recorder()
+        recorder.failApplies(true)
+
+        do {
+            try await outcomes(ledger, recorder).handle([paid])
+            XCTFail("A failed effect must stop the pass")
+        } catch is ApplyFailed {}
+        XCTAssertEqual(recorder.events, [])
+        XCTAssertEqual(ledger.saved, [:])
+
+        recorder.failApplies(false)
+        try await outcomes(ledger, recorder).handle([paid])
+        XCTAssertEqual(recorder.events, [.apply(paid), .acknowledge(paid)])
+    }
+
+    func testRanksOrderOpenFailedPaid() {
+        let cases: [(PaymentOutcome, PaykitOutcomeRank)] = [
+            (paid, .paid),
+            (.paidUnreported(attemptId: "a1"), .paid),
+            (.paidOutcomeUnwritten(attemptId: "a1"), .paid),
+            (.recordHeld(attemptId: "a1"), .paid),
+            (.recordDivergent(attemptId: "a1", record: Data([1])), .paid),
+            (failed, .failed),
+            (pending, .open),
+            (.uncertain(attemptId: "a1"), .open),
+            (.resolved(attemptId: "a1"), .open),
+            (.other(attemptId: "a1"), .open),
+        ]
+        for (outcome, rank) in cases {
+            XCTAssertEqual(PaykitOutcomeRank(outcome), rank)
+            XCTAssertEqual(PaykitOutcomeRank.attemptId(outcome), "a1")
+        }
+        XCTAssertLessThan(PaykitOutcomeRank.open, .failed)
+        XCTAssertLessThan(PaykitOutcomeRank.failed, .paid)
+    }
+
+    func testLedgerFileRoundTrips() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = PaykitOutcomeLedgerFile(url: directory.appendingPathComponent("outcomes.json"))
+
+        XCTAssertEqual(try file.load(), [:])
+        try file.save(["a1": .paid, "a2": .failed])
+        XCTAssertEqual(try file.load(), ["a1": .paid, "a2": .failed])
+    }
+}

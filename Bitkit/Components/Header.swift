@@ -7,6 +7,8 @@ struct Header: View {
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
 
+    @State private var payableRequests = 0
+
     /// When true, shows the widget edit button (only on the widgets tab).
     var showWidgetEditButton: Bool = false
     /// Binding to widgets edit state; used when showWidgetEditButton is true.
@@ -34,6 +36,27 @@ struct Header: View {
                         navigation.navigate(.appStatus)
                     }
                 )
+
+                if PaykitFeatureFlags.isUIEnabled, payableRequests > 0 {
+                    Button {
+                        if dismissCalculatorIfNeeded() {
+                            return
+                        }
+                        navigation.navigate(.paymentRequests)
+                    } label: {
+                        Image("bell")
+                            .resizable()
+                            .scaledToFit()
+                            .foregroundColor(.brandAccent)
+                            .frame(width: 24, height: 24)
+                            .frame(width: 32, height: ScreenLayout.headerHeight)
+                            .contentShape(Rectangle())
+                            .shadow(color: .brandAccent.opacity(0.5), radius: 8)
+                    }
+                    .accessibilityLabel(t("wallet__payment_requests"))
+                    .accessibilityValue(t("wallet__payment_requests_pending_count", variables: ["count": "\(payableRequests)"]))
+                    .accessibilityIdentifier("PaymentRequestsBell")
+                }
 
                 if showWidgetEditButton {
                     Button(action: {
@@ -79,6 +102,16 @@ struct Header: View {
         .onTapGesture {
             _ = dismissCalculatorIfNeeded()
         }
+        .task { await countPayableRequests() }
+        .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: RunLoop.main)) { _ in
+            Task { await countPayableRequests() }
+        }
+    }
+
+    private func countPayableRequests() async {
+        guard PaykitFeatureFlags.isUIEnabled else { return }
+        let requests = await (try? PaykitWalletRequests.shared.incomingRequests()) ?? []
+        payableRequests = requests.filter(\.isPayable).count
     }
 
     private var profileButton: some View {

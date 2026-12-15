@@ -229,9 +229,9 @@ final class PaykitWalletService: Sendable {
         let host = try WalletHost(
             store: store,
             homeserver: PaykitHomeserver(),
-            method: PaykitRefusingPaymentMethod(),
-            declaration: PaykitRefusingPaymentMethod.declaration,
-            endpoints: PaykitRefusingPaymentMethod.endpoints
+            method: PaykitWalletPaymentMethod(rails: PaykitLivePaymentRails.shared),
+            declaration: PaykitWalletPaymentMethod.declaration,
+            endpoints: PaykitWalletPaymentMethod.endpoints
         )
         if let appId = state?.appId {
             return try await host.load(appId: appId)
@@ -283,6 +283,7 @@ final class PaykitWalletService: Sendable {
         do {
             let outcomes = try await wallet.resumePayments()
             Logger.info("Resumed Paykit payments, outcomes=\(outcomes.count)", context: context)
+            try await PaykitWalletRequests.shared.handleOutcomes(outcomes, wallet: wallet)
         } catch {
             Logger.warn("Paykit payments did not resume: \(describe(error))", context: context)
         }
@@ -293,6 +294,7 @@ final class PaykitWalletService: Sendable {
                     Logger.debug("Paykit event \(eventName(event.data))", context: context)
                 }
                 try await acknowledgeHandled(wallet.unacknowledgedEvents(), wallet: wallet)
+                await PaykitWalletRequests.shared.afterReceive(wallet)
                 try await wallet.flush()
                 for notice in try await wallet.notices() {
                     Logger.info("Paykit notice \(noticeName(notice.kind)) subject=\(subjectName(notice.settlement))", context: context)

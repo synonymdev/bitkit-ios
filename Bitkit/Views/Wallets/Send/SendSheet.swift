@@ -45,6 +45,7 @@ struct SendFailureContext: Hashable {
 enum SendRoute: Hashable {
     case options
     case comingSoon
+    case contact
     case manual
     case amount
     case usdt(recipient: String, amount: String)
@@ -693,6 +694,8 @@ struct SendSheet: View {
             SendOptionsView(navigationPath: $flow.navigationPath, hwSend: hwSend)
         case .comingSoon:
             SendComingSoonView()
+        case .contact:
+            SendContactSelectView()
         case .manual:
             SendEnterManuallyView(navigationPath: $flow.navigationPath, hwSend: hwSend)
         case .amount:

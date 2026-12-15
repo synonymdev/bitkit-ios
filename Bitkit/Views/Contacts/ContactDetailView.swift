@@ -5,6 +5,7 @@ struct ContactDetailView: View {
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var contactsManager: ContactsManager
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
+    @EnvironmentObject var sheets: SheetViewModel
 
     let publicKey: String
     var showsDeleteAction = false
@@ -112,8 +113,21 @@ struct ContactDetailView: View {
     // MARK: - Action Buttons
 
     private var contactActions: some View {
-        // Paying a contact comes with the Paykit payment flows; until then the contact screen has no Pay action.
         HStack(spacing: 16) {
+            if PaykitFeatureFlags.isUIEnabled, PaykitFeatureFlags.canPayWithoutRequest {
+                GradientCircleButton(icon: "paper-plane-tilt", accessibilityLabel: t("common__pay")) {
+                    sheets.showSheet(.contactPayment, data: ContactPaymentSheetItem(publicKey: publicKey))
+                }
+                .accessibilityIdentifier("ContactPay")
+            }
+
+            if PaykitFeatureFlags.isUIEnabled {
+                GradientCircleButton(icon: "coins", accessibilityLabel: t("wallet__payment_request_request")) {
+                    navigation.navigate(.createPaymentRequest(publicKey: publicKey))
+                }
+                .accessibilityIdentifier("ContactRequest")
+            }
+
             GradientCircleButton(icon: "activity-regular", accessibilityLabel: t("wallet__activity")) {
                 navigation.navigate(.contactActivity(publicKey: publicKey))
             }
@@ -309,6 +323,7 @@ struct ContactDetailView: View {
             .environmentObject(NavigationViewModel())
             .environmentObject(ContactsManager())
             .environmentObject(PubkyProfileManager())
+            .environmentObject(SheetViewModel())
     }
     .preferredColorScheme(.dark)
 }

@@ -163,7 +163,7 @@ struct ContactImportSelectView: View {
 
         guard !selected.isEmpty else {
             contactsManager.clearPendingImport()
-            navigation.path = [.profile]
+            navigation.path = [.payContacts]
             return
         }
 
@@ -173,7 +173,7 @@ struct ContactImportSelectView: View {
         do {
             try await contactsManager.importContacts(contacts: selected)
             if contactsManager.completePendingImport() {
-                navigation.path = [.profile]
+                navigation.path = [.payContacts]
             }
         } catch is CancellationError {
             // A sign-out or reset stopped the import; it failed nothing the user can retry.
