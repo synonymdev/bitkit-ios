@@ -1367,6 +1367,20 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(AppViewModel.isWithdrawReceivedOnRail(withdraw(min: 0, max: 0), isRailReady: true))
     }
 
+    func testSendOpensAWithdrawalSparkReceivesWithoutTheNode() {
+        let fixed = LnurlWithdrawData(
+            uri: "lnurl", callback: "callback", k1: "k1", defaultDescription: "desc",
+            minWithdrawable: 222_000, maxWithdrawable: 222_000, tag: "withdraw"
+        )
+        XCTAssertTrue(SendSheet.sparkReceivesWithdraw(route: .lnurlWithdrawConfirm, withdraw: fixed, isRailReady: true))
+        XCTAssertTrue(SendSheet.sparkReceivesWithdraw(route: .lnurlWithdrawAmount, withdraw: fixed, isRailReady: true))
+        // Without Spark the node still has to run to receive it
+        XCTAssertFalse(SendSheet.sparkReceivesWithdraw(route: .lnurlWithdrawConfirm, withdraw: fixed, isRailReady: false))
+        // A payment step left over with withdrawal data behind it keeps its own wait
+        XCTAssertFalse(SendSheet.sparkReceivesWithdraw(route: .confirm, withdraw: fixed, isRailReady: true))
+        XCTAssertFalse(SendSheet.sparkReceivesWithdraw(route: .lnurlWithdrawConfirm, withdraw: nil, isRailReady: true))
+    }
+
     func testWhileTheNodeIsDownOnlyTheRailsCachedInvoiceIsKept() async throws {
         let railInvoice = try await Bitkit.LightningService.shared.receive(amountSats: 1000, description: "")
         let wallet = WalletViewModel()

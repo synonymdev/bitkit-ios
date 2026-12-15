@@ -1,3 +1,4 @@
+import BitkitCore
 import SwiftUI
 
 enum SendRetryRoute: Hashable {
@@ -512,6 +513,12 @@ struct SendSheet: View {
             return true
         }
 
+        // Spark receives a withdrawal without the node, as the standalone scanner does
+        let spark = SparkManager.shared
+        if Self.sparkReceivesWithdraw(route: route, withdraw: app.lnurlWithdrawData, isRailReady: spark.isReady && !spark.isExiting) {
+            return false
+        }
+
         let isLightningPayment = Self.isLightningPayment(
             hasLightningInvoice: app.scannedLightningInvoice != nil,
             hasLnurlPay: app.lnurlPayData != nil,
@@ -549,6 +556,17 @@ struct SendSheet: View {
         switch route {
         case .usdt, .usdtAddress: return false
         default: return !isRecipientStep(route)
+        }
+    }
+
+    /// A withdrawal has no outgoing invoice. When Spark can receive it, its steps need no node.
+    static func sparkReceivesWithdraw(route: SendRoute, withdraw: LnurlWithdrawData?, isRailReady: Bool) -> Bool {
+        switch route {
+        case .lnurlWithdrawAmount, .lnurlWithdrawConfirm:
+            guard let withdraw else { return false }
+            return AppViewModel.isWithdrawReceivedOnRail(withdraw, isRailReady: isRailReady)
+        default:
+            return false
         }
     }
 
