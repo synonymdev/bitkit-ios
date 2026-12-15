@@ -1190,6 +1190,7 @@ class PubkyProfileManager: ObservableObject {
         forgetSessionAccess: @escaping () async throws -> Void
     ) async {
         // Sign-up may have started the Paykit wallet on this session, so it stops before the session goes, as at sign-out.
+        await Self.beginProfileTeardown()
         await Self.stopPaykitWallet()
         do {
             try await revokeSessionAccess()
@@ -1201,6 +1202,7 @@ class PubkyProfileManager: ObservableObject {
                 Logger.warn("Failed to forget abandoned Pubky session access: \(error)", context: "PubkyProfileManager")
             }
         }
+        await Self.endProfileTeardown()
     }
 
     #if DEBUG
@@ -1504,6 +1506,7 @@ class PubkyProfileManager: ObservableObject {
         try? beginSessionMutation(allowDuringProfileDeletion: true)
         defer { endSessionMutation() }
         // The Paykit wallet runs on this identity's key and session, so it stops before they go, as at sign-out.
+        await beginProfileTeardown()
         await stopPaykitWallet()
         do {
             try await PubkyService.forgetSessionAccess()
@@ -1512,6 +1515,7 @@ class PubkyProfileManager: ObservableObject {
             try? PubkySessionAccessTeardown.clear { try Keychain.delete(key: $0) }
         }
         await clearLocalAppState()
+        await endProfileTeardown()
     }
 
     private static func clearLocalAppState() async {
@@ -1582,14 +1586,20 @@ class PubkyProfileManager: ObservableObject {
             readOnlySignOutRevision = nil
             Self.endSessionMutation()
         }
-        try await Task.detached {
-            // The Paykit wallet runs on this identity's key and session, so it stops before they go. Session work in flight
-            // is voided first, so an open the shutdown waits for cannot sign in again.
-            await PubkySessionService.shared.invalidatePendingWork()
-            await PaykitWalletService.shared.shutdown()
-            try await performSessionCleanup()
-            await Self.clearLocalAppState()
-        }.value
+        // The Paykit wallet runs on this identity's key and session, so it stops before they go, and nothing signs in or
+        // opens it again until they are gone.
+        await Self.beginProfileTeardown()
+        await Self.stopPaykitWallet()
+        do {
+            try await Task.detached {
+                try await performSessionCleanup()
+                await Self.clearLocalAppState()
+            }.value
+        } catch {
+            await Self.endProfileTeardown()
+            throw error
+        }
+        await Self.endProfileTeardown()
 
         setProfileSetupPending(false)
         hasUnrestoredSession = false
@@ -1662,6 +1672,10 @@ class PubkyProfileManager: ObservableObject {
     static var isNodeRunning: @MainActor () -> Bool = { LightningService.shared.status?.isRunning == true }
     /// Starts the Paykit wallet; a test seam.
     static var startPaykitWallet: @MainActor () -> Void = { Task.detached { await PaykitWalletService.shared.start() } }
+    /// Starts a profile teardown, from which nothing signs in or opens the Paykit wallet until it ends; a test seam.
+    static var beginProfileTeardown: @MainActor () async -> Void = { await PubkySessionService.shared.beginProfileTeardown() }
+    /// Ends it once the identity's keys, session and local state are gone; a test seam.
+    static var endProfileTeardown: @MainActor () async -> Void = { await PubkySessionService.shared.endProfileTeardown() }
     /// Voids session work in flight, then stops the Paykit wallet; a test seam.
     static var stopPaykitWallet: @MainActor () async -> Void = {
         await Task.detached {

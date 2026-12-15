@@ -85,6 +85,39 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertNil(session)
     }
 
+    func testNothingSignsInOrPersistsDuringAProfileTeardown() async throws {
+        let gate = Gate()
+        let service = PubkySessionService(backend: .stub(signIn: { _ in
+            await gate.pass()
+            return Self.grantSession(secret: "new-secret")
+        }))
+
+        let racing = Task { try await service.signIn(secretKeyHex: "secret-key") }
+        await gate.waitUntilEntered()
+        await service.beginProfileTeardown()
+        gate.open()
+        do {
+            _ = try await racing.value
+            XCTFail("A sign-in a teardown overtook must not activate")
+        } catch PubkyServiceError.identityChanged {}
+
+        do {
+            try await service.ensureDispatchSession(secretKeyHex: "secret-key")
+            XCTFail("A wallet start during a teardown must not sign in")
+        } catch PubkyServiceError.identityChanged {}
+        let isRunning = await service.isProfileTeardownRunning
+        XCTAssertTrue(isRunning, "The Paykit wallet opens nothing while it runs")
+        XCTAssertNil(try Keychain.loadString(key: .paykitSession))
+        XCTAssertNil(try Keychain.loadString(key: .pubkySecretKey))
+        let session = await service.session
+        XCTAssertNil(session)
+
+        await service.endProfileTeardown()
+        gate.open()
+        try await service.ensureDispatchSession(secretKeyHex: "secret-key")
+        XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "new-secret")
+    }
+
     func testSignInStartedWhileAWipeRunsDoesNotPersistSession() async throws {
         let service = PubkySessionService(backend: .stub(signIn: { _ in Self.grantSession(secret: "new-secret") }))
         await service.resetForWalletWipe(isWiping: true)

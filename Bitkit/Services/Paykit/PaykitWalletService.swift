@@ -78,7 +78,9 @@ final class PaykitWalletService: Sendable {
     }
 
     private static func openWallet(_ attempt: PaykitOpenAttempt) async throws -> NativeWallet? {
-        guard PaykitFeatureFlags.isUIEnabled,
+        // A sign-out or reset is taking the identity's keys and session away; a start meanwhile opens nothing.
+        guard await !PubkySessionService.shared.isProfileTeardownRunning,
+              PaykitFeatureFlags.isUIEnabled,
               let dispatchOrigin = Env.paykitDispatchOrigin,
               let secretKeyHex = PubkyProfileManager.activeSecretKeyHex()
         else { return nil }

@@ -11,6 +11,41 @@ final class PubkyProfileManagerTests: XCTestCase {
         case signOut
     }
 
+    /// Teardowns reach the live session service and Paykit wallet only through these seams, so no test drives them.
+    override func setUp() async throws {
+        try await super.setUp()
+        await TeardownSeams.stub()
+    }
+
+    override func tearDown() async throws {
+        await TeardownSeams.restore()
+        try await super.tearDown()
+    }
+
+    @MainActor
+    func testEveryTeardownHoldsTheGateUntilTheSessionIsGone() async throws {
+        let events = TeardownEvents()
+        PubkyProfileManager.beginProfileTeardown = { events.record("begin") }
+        PubkyProfileManager.stopPaykitWallet = { events.record("stop") }
+        PubkyProfileManager.endProfileTeardown = { events.record("end") }
+
+        try await withEmptyIdentityStorage {
+            try await PubkyProfileManager().signOut(performSessionCleanup: { events.record("cleanup") })
+        }
+        XCTAssertEqual(events.take(), ["begin", "stop", "cleanup", "end"])
+
+        await XCTAssertThrowsErrorAsync {
+            try await PubkyProfileManager().signOut(performSessionCleanup: { throw KeychainError.failedToDelete })
+        }
+        XCTAssertEqual(events.take(), ["begin", "stop", "end"], "A failed sign-out still opens the gate")
+
+        await PubkyProfileManager().discardAbandonedSessionForTesting(
+            revokeSessionAccess: { events.record("revoke") },
+            forgetSessionAccess: { events.record("forget") }
+        )
+        XCTAssertEqual(events.take(), ["begin", "stop", "revoke", "end"])
+    }
+
     @MainActor
     func testProfileDeletionPausesAutomaticWorkWithoutEndingTheSession() async throws {
         for outcome in ["success", "failure", "cancellation"] {
@@ -4434,5 +4469,44 @@ private final class LockedCalls: @unchecked Sendable {
 
     func append(_ call: String) {
         lock.withLock { calls.append(call) }
+    }
+}
+
+/// The teardown seams the live app uses, kept while a test runs with them stubbed.
+@MainActor
+private enum TeardownSeams {
+    typealias Seam = @MainActor () async -> Void
+    private static var saved: (begin: Seam, stop: Seam, end: Seam)?
+
+    static func stub() {
+        saved = (PubkyProfileManager.beginProfileTeardown, PubkyProfileManager.stopPaykitWallet, PubkyProfileManager.endProfileTeardown)
+        PubkyProfileManager.beginProfileTeardown = {}
+        PubkyProfileManager.stopPaykitWallet = {}
+        PubkyProfileManager.endProfileTeardown = {}
+    }
+
+    static func restore() {
+        guard let saved else { return }
+        PubkyProfileManager.beginProfileTeardown = saved.begin
+        PubkyProfileManager.stopPaykitWallet = saved.stop
+        PubkyProfileManager.endProfileTeardown = saved.end
+        self.saved = nil
+    }
+}
+
+private final class TeardownEvents: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [String] = []
+
+    func record(_ event: String) {
+        lock.withLock { events.append(event) }
+    }
+
+    /// The events so far, which it then forgets.
+    func take() -> [String] {
+        lock.withLock {
+            defer { events = [] }
+            return events
+        }
     }
 }

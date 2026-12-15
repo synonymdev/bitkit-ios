@@ -442,6 +442,14 @@ actor PubkySessionService {
     /// or persists a session, so a call that resumes after any of them cannot bring the identity back.
     private var walletGeneration = 0
     private var isWalletWipeRunning = false
+    /// Sign-outs, discards and local resets in progress. While one runs nothing signs in, persists a session or opens the
+    /// Paykit wallet, so a start that races the teardown cannot bring the identity back.
+    private var profileTeardowns = 0
+
+    /// Whether a profile teardown runs now; the Paykit wallet opens nothing meanwhile.
+    var isProfileTeardownRunning: Bool {
+        profileTeardowns > 0
+    }
 
     init(backend: Backend = .live) {
         self.backend = backend
@@ -540,8 +548,21 @@ actor PubkySessionService {
     /// scope lacks them, so it is replaced by a fresh sign-in, never kept beside a second one. The Paykit open that calls
     /// this is what starts the wallet, so the sign-in does not start it again.
     func ensureDispatchSession(secretKeyHex: String) async throws {
+        guard !isProfileTeardownRunning, !isWalletWipeRunning else { throw PubkyServiceError.identityChanged }
         guard session?.capabilities.contains(Self.dispatchCapabilities) != true else { return }
         _ = try await signIn(secretKeyHex: secretKeyHex, generation: walletGeneration, startsPaykitWallet: false)
+    }
+
+    /// Starts a profile teardown: work already running is voided, and until `endProfileTeardown` nothing new signs in or
+    /// persists a session.
+    func beginProfileTeardown() {
+        walletGeneration += 1
+        profileTeardowns += 1
+    }
+
+    /// Ends a teardown once its keys, session and local identity state are gone.
+    func endProfileTeardown() {
+        profileTeardowns = max(profileTeardowns - 1, 0)
     }
 
     func signOut() async throws {
@@ -567,11 +588,15 @@ actor PubkySessionService {
 
     private func signIn(secretKeyHex: String, generation: Int, startsPaykitWallet: Bool = true) async throws -> PubkyGrantSession {
         // A grant issued now could never activate, and nothing would revoke it.
-        guard generation == walletGeneration, !isWalletWipeRunning else { throw PubkyServiceError.identityChanged }
+        guard mayPersist(generation) else { throw PubkyServiceError.identityChanged }
         try await configureClient()
         let session = try await backend.signIn(secretKeyHex)
         try await activate(session, generation: generation, secretKeyHex: secretKeyHex, startsPaykitWallet: startsPaykitWallet)
         return session
+    }
+
+    private func mayPersist(_ generation: Int) -> Bool {
+        generation == walletGeneration && !isWalletWipeRunning && !isProfileTeardownRunning
     }
 
     private static func normalizedPublicKey(_ publicKey: String) throws -> String {
@@ -586,7 +611,7 @@ actor PubkySessionService {
     private func activate(
         _ newSession: PubkyGrantSession, generation: Int, secretKeyHex: String? = nil, startsPaykitWallet: Bool = true
     ) async throws {
-        guard generation == walletGeneration, !isWalletWipeRunning else { throw PubkyServiceError.identityChanged }
+        guard mayPersist(generation) else { throw PubkyServiceError.identityChanged }
         let previousPublicKey = publicKey
         try Keychain.upsert(key: .paykitSession, data: Data(newSession.sessionSecret.utf8))
         if AdoptedPubkyReference.current == nil, let secretKeyHex {
@@ -596,7 +621,7 @@ actor PubkySessionService {
         if let publicKey {
             await backend.activateCachedIdentity(publicKey, previousPublicKey)
             // The hop to the main actor lets a sign-out or wipe run; one that did owns the state from here.
-            guard generation == walletGeneration else { throw PubkyServiceError.identityChanged }
+            guard mayPersist(generation) else { throw PubkyServiceError.identityChanged }
         }
         if AdoptedPubkyReference.current != nil {
             SharedPubkyKeychain.removeAllOwn()
