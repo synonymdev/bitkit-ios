@@ -112,12 +112,13 @@ final class ProfileRecoveryUITests: XCTestCase {
         XCTAssertEqual(result, .completed)
     }
 
-    /// Reads the toast's title from the fixture, since the toast itself can hide before a slow query sees it.
+    /// The fixture holds the toast until it is dragged away, so a slow query still sees it and a toast that never showed fails.
     private func waitForErrorToast(_ title: String) {
-        let fail = app.buttons["ProfileFixtureFail"]
-        let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", title), object: fail)
-        XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: uiTimeout), .completed)
-        XCTAssertTrue(app.staticTexts[title].waitForNonExistence(timeout: uiTimeout))
+        let toast = app.staticTexts[title]
+        XCTAssertTrue(toast.waitForExistence(timeout: uiTimeout))
+        let start = toast.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.2, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -150)))
+        XCTAssertTrue(toast.waitForNonExistence(timeout: uiTimeout))
     }
 
     private func waitForClipboard(_ value: String) {
