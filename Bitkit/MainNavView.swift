@@ -441,10 +441,6 @@ struct MainNavView: View {
                 guard canHandleDeepLinks, isReady else { return }
                 Task { await handlePendingDeepLink() }
             }
-            .onReceive(PaykitWalletService.walletOpenedPublisher) {
-                guard canHandleDeepLinks, let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url) else { return }
-                Task { await handlePendingDeepLink() }
-            }
             .alert(
                 t("other__clipboard_redirect_title"),
                 isPresented: $showClipboardAlert
@@ -814,6 +810,36 @@ struct MainNavView: View {
         }
     }
 
+    private func prepareContactLinkAfterWallet(_ url: URL) async -> Bool {
+        let wait: ContactLinkWalletWait
+        do {
+            wait = try await awaitContactLinkWallet()
+        } catch {
+            return false
+        }
+        guard app.pendingDeepLinkURL == url else { return false }
+        switch wait {
+        case .open:
+            do {
+                return try await preparePubkyContactLink(profile: pubkyProfile, contacts: contactsManager)
+            } catch is CancellationError {
+                return false
+            } catch {
+                Logger.warn("Failed to load contacts once the wallet opened: \(error)", context: "MainNavView")
+            }
+        case .takeoverPending:
+            app.dropPendingDeepLink(url)
+            app.toast(type: .error, title: t("contacts__signer_takeover_title"), description: t("contacts__signer_takeover_text"))
+            return false
+        case .timedOut:
+            break
+        }
+        guard app.pendingDeepLinkURL == url else { return false }
+        app.dropPendingDeepLink(url)
+        app.toast(type: .error, title: t("contacts__nav_title"), description: t("contacts__error_unavailable"))
+        return false
+    }
+
     private func loadContactsForPendingDeepLinkIfNeeded() async -> Bool {
         guard PaykitFeatureFlags.isUIEnabled,
               pubkyProfile.isInitialized,
@@ -836,8 +862,8 @@ struct MainNavView: View {
         } catch is CancellationError {
             return false
         } catch PaykitContactsError.walletUnavailable {
-            // The Paykit wallet is still opening; the link stays pending and routes once it opens.
-            return false
+            // The Paykit wallet may still be opening: the link waits for it within its limit, then routes or fails.
+            return await prepareContactLinkAfterWallet(url)
         } catch {
             Logger.warn("Failed to load contacts before routing contact link: \(error)", context: "MainNavView")
             if app.pendingDeepLinkURL == url {
