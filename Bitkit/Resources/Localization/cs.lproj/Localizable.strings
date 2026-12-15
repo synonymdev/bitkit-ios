@@ -2104,8 +2104,8 @@
 "usdt__deposit_refund_address_network" = "Adresa USDT v síti {network}";
 "usdt__error_quote_refreshed" = "Odhad poplatku vypršel a byl aktualizován. Zkontrolujte poplatek a znovu přejeďte prstem.";
 "usdt__error_balance_spending" = "V zůstatku na útraty nemáte dost bitcoinů na pokrytí částky a poplatků.";
-"usdt__spending_debit" = "Odpočet ze zůstatku na útraty";
-"usdt__spending_refunded_description" = "Platba byla vrácena do vašeho zůstatku na útraty.";
+"usdt__spending_debit" = "Částka k odepsání ze zůstatku na útraty";
+"usdt__spending_refunded_description" = "Vrácená částka byla připsána zpět na váš zůstatek na útraty.";
 "subscriptions__allowances" = "Povolení plateb";
 "subscriptions__allowances_empty_headline" = "Nastavte\n<accent>povolení plateb</accent>";
 "subscriptions__allowances_paused_description" = "Záznamy vašich rozpočtů jsou starší než ty, které tato peněženka už použila. Požadavky budou čekat na vaše schválení, dokud platby neobnovíte.";

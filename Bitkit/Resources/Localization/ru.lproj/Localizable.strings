@@ -93,7 +93,7 @@
 "hardware__pairing_text" = "Введите 6-значный код, показанный на аппаратном устройстве.";
 "hardware__qr_address_text" = "Отсканируйте этот адрес с помощью Jade. На экране устройства появится подтверждение, что адрес ему принадлежит.";
 "hardware__qr_pair_text" = "На Jade последовательно откройте Options, Wallet и Export Xpub, затем отсканируйте QR-код с экрана. Если Jade сначала попросит разблокировать устройство, отсканируйте QR-код для разблокировки.";
-"hardware__qr_progress" = "Отсканировано: {percent}%";
+"hardware__qr_progress" = "Отсканировано: {percent} %";
 "hardware__qr_scan_error" = "Это не первый аккаунт Native SegWit на вашем Jade. На устройстве последовательно откройте Options, Wallet и Export Xpub, затем попробуйте ещё раз.";
 "hardware__qr_sign_error" = "Это не подписанная транзакция. Отсканируйте QR-код, который Jade покажет после подтверждения транзакции.";
 "hardware__qr_sign_scan_button" = "Сканировать подписанную транзакцию";
@@ -2094,7 +2094,7 @@
 "usdt__deposit_refund_confirmation" = "Запросить возврат депозита {amount} USDT?\n\nСеть:\n{network}\n\nАдрес для возврата:\n{address}\n\nУбедитесь, что этот адрес может получать USDT в сети {shortNetwork}. Может взиматься комиссия за возврат.";
 "usdt__deposit_tron_refund_note" = "Для возвратов в сети TRON может потребоваться помощь оператора Orchestra.";
 "usdt__deposit_refund_address_network" = "Адрес USDT в сети {network}";
-"usdt__error_quote_refreshed" = "Срок действия расчёта комиссии истёк, и комиссия была пересчитана. Проверьте её и снова смахните ползунок.";
+"usdt__error_quote_refreshed" = "Срок действия расчёта комиссии истёк, и комиссия была пересчитана. Проверьте её и снова сдвиньте ползунок.";
 "usdt__error_balance_spending" = "На балансе для расходов недостаточно биткоинов для покрытия суммы и комиссий.";
 "usdt__spending_debit" = "Списание с баланса для расходов";
 "usdt__spending_refunded_description" = "Платёж возвращён на ваш баланс для расходов.";

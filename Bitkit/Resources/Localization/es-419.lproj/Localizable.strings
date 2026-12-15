@@ -2106,9 +2106,9 @@
 "usdt__deposit_tron_refund_note" = "Los reembolsos en TRON pueden requerir la asistencia del operador de Orchestra.";
 "usdt__deposit_refund_address_network" = "Dirección USDT en {network}";
 "usdt__error_quote_refreshed" = "La estimación de la comisión venció y se actualizó. Revise la comisión y vuelva a deslizar.";
-"usdt__error_balance_spending" = "No tiene suficientes bitcoins en el saldo de gasto para cubrir el monto y las comisiones.";
-"usdt__spending_debit" = "Cargo al saldo de gasto";
-"usdt__spending_refunded_description" = "El pago se devolvió a su saldo de gasto.";
+"usdt__error_balance_spending" = "Los bitcoins de su saldo para gastos no bastan para cubrir el monto y las comisiones.";
+"usdt__spending_debit" = "Cargo al saldo para gastos";
+"usdt__spending_refunded_description" = "El pago se devolvió a su saldo para gastos.";
 "subscriptions__allowances" = "Asignaciones";
 "subscriptions__allowances_empty_headline" = "Configure\n<accent>asignaciones</accent>";
 "subscriptions__allowances_paused_description" = "Tus registros de asignaciones son más antiguos que otros que esta billetera ya usó. Las solicitudes pedirán tu aprobación hasta que reanudes.";
