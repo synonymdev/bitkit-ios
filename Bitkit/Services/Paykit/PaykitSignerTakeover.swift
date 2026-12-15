@@ -18,23 +18,35 @@ final class PaykitSignerTakeover {
     }
 
     private(set) var isPending = false
+    /// Counts the noes, so an enrollment that ran across one doesn't ask again.
+    @ObservationIgnored private(set) var declines = 0
     @ObservationIgnored private var pendingIdentity: String?
     @ObservationIgnored private var approval: Approval?
 
-    func ask(identity: String) {
+    func ask(identity: String, unlessDeclinedSince declined: Int? = nil) {
+        guard declined.map({ $0 == declines }) ?? true else { return }
         pendingIdentity = identity
         isPending = true
         NotificationCenter.default.post(name: Self.pendingNotification, object: nil)
     }
 
-    /// The yes holds for the identity that asked, and only within `attempt`.
-    func approve(attempt: PaykitOpenAttempt) {
+    /// The yes holds for the identity that asked, and only within `attempt`. Returns whether a question was open.
+    @discardableResult
+    func approve(attempt: PaykitOpenAttempt) -> Bool {
         approval = pendingIdentity.map { Approval(identity: $0, attempt: attempt) }
+        pendingIdentity = nil
+        isPending = false
+        return approval != nil
+    }
+
+    /// Clears a question an open wallet no longer needs; unlike a no, it leaves later enrollments free to ask.
+    func clearQuestion() {
         pendingIdentity = nil
         isPending = false
     }
 
     func decline() {
+        declines += 1
         approval = nil
         pendingIdentity = nil
         isPending = false

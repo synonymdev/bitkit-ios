@@ -59,12 +59,12 @@ struct AssignActivityContactView: View {
         guard selectedContactKey == nil else { return }
         selectedContactKey = contact.publicKey
         defer { selectedContactKey = nil }
-        let origin = navigation.path
+        let visit = navigation.pathGeneration
 
         do {
             try await activityList.setContact(contact.publicKey, forPaymentId: activityId, walletId: walletId)
             // The user may have left while it saved; only this screen goes back.
-            guard navigation.path == origin else { return }
+            guard navigation.pathGeneration == visit else { return }
             navigation.navigateBack()
         } catch {
             Logger.error("Failed to assign contact to activity \(activityId): \(error)", context: "AssignActivityContactView")

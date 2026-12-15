@@ -40,16 +40,19 @@ enum ContactLinkWalletWait: Equatable {
 }
 
 /// Waits up to `limit` for the Paykit wallet a contact link needs, as Android does, and stops at once when a signer
-/// takeover holds it. Throws `CancellationError` when the caller is cancelled.
+/// takeover holds it. Throws `CancellationError` when the caller is cancelled or the link is no longer wanted, such as
+/// after a newer link, a sign-out or a profile deletion.
 func awaitContactLinkWallet(
     limit: Duration = .seconds(30),
     poll: Duration = .milliseconds(250),
+    isWanted: @MainActor () -> Bool = { true },
     isOpen: () async -> Bool = { await PaykitWalletService.shared.nativeWallet != nil },
     isTakeoverPending: @MainActor () -> Bool = { PaykitSignerTakeover.shared.isPending }
 ) async throws -> ContactLinkWalletWait {
     let clock = ContinuousClock()
     let deadline = clock.now.advanced(by: limit)
     while true {
+        guard await isWanted() else { throw CancellationError() }
         if await isOpen() {
             return .open
         }

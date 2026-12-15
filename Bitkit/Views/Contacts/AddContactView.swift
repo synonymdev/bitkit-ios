@@ -219,11 +219,16 @@ struct AddContactView: View {
         guard !isSaving else { return }
         isSaving = true
         defer { isSaving = false }
-        let origin = navigation.path
+        let visit = navigation.pathGeneration
 
         do {
             guard let normalizedPublicKey else {
                 app.toast(type: .error, title: t("contacts__add_error_invalid_key"))
+                return
+            }
+            // A scanned, pasted or typed key reaches this screen for a Ring identity too, whose contacts never load.
+            guard !pubkyProfile.isRingAdoptedIdentity else {
+                app.toast(type: .error, title: t("contacts__nav_title"), description: t("contacts__unavailable_ring"))
                 return
             }
 
@@ -233,7 +238,7 @@ struct AddContactView: View {
                 ownPublicKey: pubkyProfile.publicKey
             )
             // The user may have left while it saved; only this screen moves on.
-            guard navigation.path == origin else { return }
+            guard navigation.pathGeneration == visit else { return }
             navigation.path = [.contacts, .contactSaved(publicKey: normalizedPublicKey)]
         } catch is CancellationError {
             Logger.info("Contact save stopped by a session change", context: "AddContactView")

@@ -162,7 +162,7 @@ struct EditContactView: View {
 
         isSaving = true
         defer { isSaving = false }
-        let origin = navigation.path
+        let visit = navigation.pathGeneration
 
         do {
             let savedProfile = try await contactsManager.saveContactEdit(
@@ -186,7 +186,7 @@ struct EditContactView: View {
                 accessibilityIdentifier: "ContactUpdatedToast"
             )
             // The user may have left while it saved; only this screen goes back.
-            guard navigation.path == origin else { return }
+            guard navigation.pathGeneration == visit else { return }
             navigation.navigateBack()
         } catch {
             Logger.error("Failed to save contact: \(error)", context: "EditContactView")
