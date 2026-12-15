@@ -230,9 +230,9 @@ struct PendingHwWalletName: Equatable {
 /// reads and writes only its own slice; the wallet names and their backup span every vendor.
 /// THP credentials remain in Keychain via TrezorCredentialStorage.
 enum HwKnownDeviceStorage {
-    /// Fires when the set of hardware wallet names changes, so the metadata backup can be marked
-    /// stale. Every connect rewrites the device list to refresh `lastConnectedAt`, and reconnect
-    /// traffic must not re-upload the whole envelope, so this only fires on a real name change.
+    /// Fires when the set of hardware wallet names, or of Jade wallets whose data was dropped, changes, so the
+    /// metadata backup can be marked stale. Every connect rewrites the device list to refresh `lastConnectedAt`, and
+    /// reconnect traffic must not re-upload the whole envelope, so this only fires on a real change.
     static let namesChangedPublisher = namesChangedSubject.eraseToAnyPublisher()
 
     // Named before other vendors existed; renaming them would unpair every stored wallet.
@@ -322,9 +322,23 @@ enum HwKnownDeviceStorage {
     /// Never cleared but by `removeAll`: data a later removal keeps goes under this same id, which pairing still
     /// adopts, and a wired connect that failed to drop the older data tries again on the next one.
     static func markJadeWalletDataDropped(walletId: String) {
-        var ids = droppedJadeWalletIds()
-        guard ids.insert(walletId).inserted else { return }
-        UserDefaults.standard.set(ids.sorted(), forKey: droppedJadeWalletIdsKey)
+        restoreDroppedJadeWalletIds([walletId])
+    }
+
+    /// Adds marks from a backup to this install's, so a restore on a fresh install honours a removal made before it.
+    /// Backed up with the names: the data it drops is in the same backup.
+    /// - Parameter notify: false when the caller uploads the merged envelope itself, as a merge of a stored copy does.
+    /// - Returns: whether a mark was added.
+    @discardableResult
+    static func restoreDroppedJadeWalletIds(_ walletIds: [String], notify: Bool = true) -> Bool {
+        let ids = droppedJadeWalletIds()
+        let merged = ids.union(walletIds.filter { !$0.isEmpty })
+        guard merged != ids else { return false }
+        UserDefaults.standard.set(merged.sorted(), forKey: droppedJadeWalletIdsKey)
+        if notify {
+            namesChangedSubject.send()
+        }
+        return true
     }
 
     /// Whether a device is known, among `vendor`'s entries or among every vendor's when nil.

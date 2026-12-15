@@ -346,10 +346,21 @@ final class HwKnownDeviceStorageTests: XCTestCase {
     }
 
     func testADroppedJadeWalletStaysMarkedUntilEverythingIsRemoved() {
+        var fires = 0
+        HwKnownDeviceStorage.namesChangedPublisher
+            .sink { fires += 1 }
+            .store(in: &cancellables)
+
         HwKnownDeviceStorage.markJadeWalletDataDropped(walletId: "jade:ns")
         HwKnownDeviceStorage.markJadeWalletDataDropped(walletId: "jade:ns")
+        HwKnownDeviceStorage.markJadeWalletDataDropped(walletId: "")
+        XCTAssertEqual(fires, 1, "only a new mark re-uploads the metadata envelope")
+        XCTAssertFalse(HwKnownDeviceStorage.restoreDroppedJadeWalletIds(["jade:ns"], notify: false))
 
         XCTAssertEqual(HwKnownDeviceStorage.droppedJadeWalletIds(), ["jade:ns"])
+        HwKnownDeviceStorage.restoreDroppedJadeWalletIds(["jade:restored", ""])
+        XCTAssertEqual(HwKnownDeviceStorage.droppedJadeWalletIds(), ["jade:ns", "jade:restored"])
+        XCTAssertEqual(fires, 2)
         HwKnownDeviceStorage.removeAll()
         XCTAssertTrue(HwKnownDeviceStorage.droppedJadeWalletIds().isEmpty)
     }
