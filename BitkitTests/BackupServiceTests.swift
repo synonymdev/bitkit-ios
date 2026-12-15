@@ -905,3 +905,113 @@ private actor SeenCopies {
         return Bitkit.MergedCopy.of(written, version: Int64(copies.count))
     }
 }
+
+final class LegacyPaykitWalletBackupTests: XCTestCase {
+    private let wallet = OnchainSendAttemptBackup.Wallet(
+        kind: "software", network: "regtest", binding: String(repeating: "12", count: 32), sourceIndex: "0"
+    )
+
+    /// A wallet backup as Bitkit wrote it with Paykit v0.1, with every v0.1 field set and an unresolved ordinary send.
+    private let masterBackup = Data(#"""
+    {"version":1,"createdAt":1,"transfers":[],
+     "privatePaykitHighestReservedReceiveIndexByAddressType":{"nativeSegwit":7},
+     "paykitSdkBackupState":"{\"sdkState\":\"opaque\",\"consumedPrivatePaymentListVersions\":{}}",
+     "publicPaykitLegacyAddresses":["bcrt1qlegacy"],
+     "paykitPaymentState":{
+       "subscriptions":{"sub":{"acceptances":[{"id":"a","acceptedAt":"2025-01-01T00:00:00.123Z"}],"presentedProposalIds":[]}},
+       "pendingProofs":[{"identity":"payer","kind":"lightning","paymentStarted":true,"amount":18446744073709551615,"rate":0.5}],
+       "usdt":{"attempts":[],"receipts":[{"amountAtomic":12,"verified":true}]},
+       "acceptedOneTimeRequests":{"payer":[{"paymentRequestId":"r","counterparty":"c","billingPeriodStartsAt":null}]},
+       "allowances":{"payer":{"label":"USD"}},
+       "sentReceipts":{"payer":["receipt"]},
+       "activeOnchainAttempt":{
+         "version":1,
+         "wallet":{"kind":"software","network":"regtest","binding":"1212121212121212121212121212121212121212121212121212121212121212",
+                   "sourceIndex":"0"},
+         "attemptId":"6f1c2b5e-0d9a-4f3e-8b7a-2c1d0e9f8a7b","address":"bcrt1qoriginal","amountSats":"1000","isMaxAmount":false,
+         "status":"unknown","txid":"abababababababababababababababababababababababababababababababab",
+         "originalInputs":[{"txid":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","vout":"0"}],
+         "candidateTxids":["abababababababababababababababababababababababababababababababab"],"feeRateSatsPerVByte":"1",
+         "candidateMiningFees":{"abababababababababababababababababababababababababababababababab":"100"},
+         "followup":{"feeSats":"100","tags":[],"createdAtMillis":"123456"}
+       }
+     }}
+    """#.utf8)
+
+    func testRestoredPaykitFieldsGoBackUpUnchangedWithTheLiveOnchainAttempt() async throws {
+        let payload = try JSONDecoder().decode(WalletBackupV1.self, from: masterBackup)
+        let storage = MemoryLegacyStorage()
+        // Restore: the attempt goes to the journal, the v0.1 fields to the device.
+        let attempts = OnchainSendAttemptService(store: MemoryAttemptStore())
+        try await attempts.restoreBackup(XCTUnwrap(payload.paykitPaymentState?.activeOnchainAttempt).restored(wallet: wallet))
+        try LegacyPaykitWalletBackup(payload).save(to: storage.storage)
+
+        // Backup: the kept fields and a fresh snapshot of the attempt.
+        let retained = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) {
+            XCTFail("A restored wallet never reads its remote backup again")
+            return nil
+        }
+        let attempt = try await attempts.backupSnapshot(wallet: wallet)
+        let rewritten = try JSONEncoder().encode(WalletBackupV1(
+            version: 1, createdAt: 2, transfers: [], watchOnlyAccounts: nil, watchOnlyAccountAllocationState: nil,
+            privatePaykitHighestReservedReceiveIndexByAddressType: payload.privatePaykitHighestReservedReceiveIndexByAddressType,
+            paykitSdkBackupState: retained.paykitSdkBackupState,
+            paykitPaymentState: retained.paymentState(activeOnchainAttempt: attempt),
+            publicPaykitLegacyAddresses: payload.publicPaykitLegacyAddresses
+        ))
+
+        let before = try JSONDecoder().decode([String: JSONValue].self, from: masterBackup)
+        let after = try JSONDecoder().decode([String: JSONValue].self, from: rewritten)
+        for key in ["paykitPaymentState", "paykitSdkBackupState", "privatePaykitHighestReservedReceiveIndexByAddressType",
+                    "publicPaykitLegacyAddresses"]
+        {
+            XCTAssertEqual(after[key], before[key], key)
+        }
+        // A v0.1 reader still decodes the payment state as it did.
+        XCTAssertEqual(try JSONDecoder().decode(WalletBackupV1.self, from: rewritten).paykitPaymentState, payload.paykitPaymentState)
+    }
+
+    func testAnUpdatedWalletTakesThePaykitFieldsFromItsRemoteBackupOnce() async throws {
+        let storage = MemoryLegacyStorage()
+        do {
+            _ = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { throw URLError(.notConnectedToInternet) }
+            XCTFail("An unread remote backup must defer the upload")
+        } catch is URLError {}
+        XCTAssertNil(storage.data, "Nothing is kept until the remote backup was read")
+
+        var fetches = 0
+        for _ in 0 ..< 2 {
+            let retained = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) {
+                fetches += 1
+                return self.masterBackup
+            }
+            let payload = try JSONDecoder().decode(WalletBackupV1.self, from: masterBackup)
+            XCTAssertEqual(retained, LegacyPaykitWalletBackup(payload))
+            XCTAssertNil(retained.paykitPaymentState?["activeOnchainAttempt"], "The attempt comes from the live journal")
+        }
+        XCTAssertEqual(fetches, 1)
+    }
+
+    func testAWalletWithoutPaykitStateWritesOnlyItsAttemptInTheV01Shape() async throws {
+        let storage = MemoryLegacyStorage()
+        let retained = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
+        XCTAssertEqual(retained, LegacyPaykitWalletBackup())
+        XCTAssertNil(retained.paymentState(activeOnchainAttempt: nil))
+
+        let payload = try JSONDecoder().decode(WalletBackupV1.self, from: masterBackup)
+        let attempt = try XCTUnwrap(payload.paykitPaymentState?.activeOnchainAttempt)
+        let encoded = try JSONEncoder().encode(retained.paymentState(activeOnchainAttempt: attempt))
+        let object = try JSONDecoder().decode([String: JSONValue].self, from: encoded)
+        XCTAssertEqual(object["subscriptions"], .object([:]))
+        XCTAssertEqual(object["pendingProofs"], .array([]))
+        XCTAssertEqual(Set(object.keys), ["subscriptions", "pendingProofs", "activeOnchainAttempt"])
+    }
+}
+
+private final class MemoryLegacyStorage: @unchecked Sendable {
+    var data: Data?
+
+    var storage: LegacyPaykitWalletBackup.Storage {
+        LegacyPaykitWalletBackup.Storage(load: { self.data }, save: { self.data = $0 })
+    }
+}

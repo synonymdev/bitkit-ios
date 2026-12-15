@@ -874,7 +874,17 @@ class BackupService {
             try await performRestore(category: .wallet, retainedData: retainedWalletBackup) { dataBytes in
                 try walletRestoreGate.retain(dataBytes)
                 let payload = try JSONDecoder().decode(WalletBackupV1.self, from: dataBytes)
+                if let paymentState = payload.paykitPaymentState {
+                    // VssBackupClient's existing custom backup namespace is explicitly wallet index 0.
+                    let backupWallet = try await OnchainSendAttemptBackup.Wallet.backupNamespace(index: 0)
+                    try await OnchainSendAttemptService.shared.restoreBackup(paymentState.activeOnchainAttempt?.restored(wallet: backupWallet))
+                }
+                try LegacyPaykitWalletBackup(payload).save()
                 try TransferStorage.shared.upsertList(payload.transfers)
+                await ReceiveAddressReservationStore.shared.restoreBackup(
+                    payload.privatePaykitHighestReservedReceiveIndexByAddressType,
+                    legacyPublicAddresses: payload.publicPaykitLegacyAddresses
+                )
                 try await WatchOnlyAccountManager.shared.restore(
                     payload.watchOnlyAccounts,
                     allocationState: payload.watchOnlyAccountAllocationState
@@ -1453,9 +1463,16 @@ class BackupService {
 
         case .wallet:
             let changes = WalletBackupChangeTracker()
+            try walletRestoreGate.requireReplacementBackupAllowed()
+            let legacyPaykit = try await LegacyPaykitWalletBackup.retained {
+                try await self.fetchBackup(BackupCategory.wallet.rawValue)
+            }
+            let attemptWallet = try await OnchainSendAttemptBackup.Wallet.backupNamespace(index: 0)
             return try await changes.capture {
                 try walletRestoreGate.requireReplacementBackupAllowed()
                 let transfers = try TransferStorage.shared.getAll()
+                let reservedReceiveIndexes = await ReceiveAddressReservationStore.shared.backupSnapshot()
+                let legacyPublicAddresses = await ReceiveAddressReservationStore.shared.legacyPublicAddressesSnapshot()
                 let watchOnlyAccountSnapshot = try WatchOnlyAccountStore.backupSnapshot()
                 let usdtSnapshot: String?
                 if let wallet = await usdtWallet {
@@ -1464,13 +1481,18 @@ class BackupService {
                     guard !Env.isUsdtEnabled else { throw UsdtError.BackupUnavailable }
                     usdtSnapshot = nil
                 }
+                let activeOnchainAttempt = try await OnchainSendAttemptService.shared.backupSnapshot(wallet: attemptWallet)
                 let payload = WalletBackupV1(
                     version: 1,
                     createdAt: UInt64(Date().timeIntervalSince1970 * 1000),
                     transfers: transfers,
                     watchOnlyAccounts: watchOnlyAccountSnapshot.accounts,
                     watchOnlyAccountAllocationState: watchOnlyAccountSnapshot.allocationState,
-                    usdtWallet: usdtSnapshot
+                    usdtWallet: usdtSnapshot,
+                    privatePaykitHighestReservedReceiveIndexByAddressType: reservedReceiveIndexes,
+                    paykitSdkBackupState: legacyPaykit.paykitSdkBackupState,
+                    paykitPaymentState: legacyPaykit.paymentState(activeOnchainAttempt: activeOnchainAttempt),
+                    publicPaykitLegacyAddresses: legacyPublicAddresses
                 )
                 let data = try JSONEncoder().encode(payload)
                 try walletRestoreGate.requireReplacementBackupAllowed()

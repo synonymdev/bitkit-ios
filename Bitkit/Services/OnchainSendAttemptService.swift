@@ -600,6 +600,22 @@ actor OnchainSendAttemptService {
         self.store = store
     }
 
+    /// The unresolved send the wallet backup carries, nil once nothing blocks a new send. An unsigned send defers the
+    /// backup: it may still be broadcast, and a backup without its prepared receipt could not recover it.
+    func backupSnapshot(wallet: OnchainSendAttemptBackup.Wallet) throws -> OnchainSendAttemptBackup? {
+        guard nativeDispatchInProgress == nil else { throw OnchainSendAttemptError.unresolved }
+        guard let attempt = try currentAttempt(), attempt.blocksNewSend else { return nil }
+        if attempt.status == .pending, attempt.txid == nil,
+           attempt.recoveryContext?.inputs.isEmpty != false,
+           attempt.recoveryContext?.candidateTxids.isEmpty != false
+        {
+            throw OnchainSendAttemptError.unresolved
+        }
+        let wire = try OnchainSendAttemptBackup(attempt, wallet: wallet)
+        _ = try wire.restored(wallet: wallet)
+        return wire
+    }
+
     func restoreBackup(_ attempt: OnchainSendAttempt?) throws {
         guard nativeDispatchInProgress == nil else { throw OnchainSendAttemptError.unresolved }
         if var previous = try currentAttempt(), previous.blocksNewSend {
@@ -1212,6 +1228,24 @@ actor OnchainSendAttemptService {
     func acceptedRequestAttempt() throws -> OnchainSendAttempt? {
         guard nativeDispatchInProgress == nil else { return nil }
         return try currentAttempt().flatMap { $0.requestId != nil && $0.status == .accepted && !$0.localFollowupComplete ? $0 : nil }
+    }
+
+    /// A Paykit v0.1 request payment the network accepted, whose request this version can no longer pay or prove. Only its
+    /// sent activity is saved, so the attempt resolves and stops sending every new send to Send Pending.
+    func resolveAcceptedRequestSend(context: OnchainSendPendingContext) async throws -> OnchainSendLocalResolution? {
+        guard nativeDispatchInProgress == nil, requestFollowupInProgress == nil,
+              var attempt = try pendingAttempt(context: context), attempt.requestId != nil, attempt.orderId == nil,
+              attempt.status == .accepted, !attempt.localFollowupComplete, let txid = attempt.txid
+        else { return nil }
+        requestFollowupInProgress = attempt.id
+        defer { requestFollowupInProgress = nil }
+        attempt = try await winningFollowupAttempt(attempt)
+        let activity = try await localFollowup.save(attempt)
+        try acknowledgeLocalFollowup(txid: txid)
+        return OnchainSendLocalResolution(
+            attemptId: attempt.id, walletId: attempt.walletId, txid: txid, amountSats: activity.value, contact: activity.contact,
+            activity: activity
+        )
     }
 
     @discardableResult

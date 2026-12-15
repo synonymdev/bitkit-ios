@@ -115,6 +115,29 @@ final class ShopPaymentRequestTests: XCTestCase {
         }
     }
 
+    func testSignupScannerRoutesRequireApproval() async throws {
+        let previousAdopted = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = previousAdopted }
+        AdoptedPubkyReference.current = nil
+        XCTAssertFalse(try PubkyProfileManager.hasStoredIdentity())
+
+        for url in [pubkySignupUrl, directPubkySignupUrl, directPubkySignupUrl.replacingOccurrences(of: "direct_signup", with: "signup")] {
+            let sheets = SheetViewModel()
+            let app = AppViewModel(
+                sheetViewModel: sheets,
+                navigationViewModel: NavigationViewModel()
+            )
+
+            try await app.handleScannedData(url)
+
+            XCTAssertEqual(sheets.activeSheetConfiguration?.id, .pubkyAuthApproval)
+            let config = try XCTUnwrap(sheets.activeSheetConfiguration?.data as? PubkyAuthApprovalConfig)
+            XCTAssertTrue(config.request.isSignup)
+            XCTAssertEqual(config.request.homeserverPublicKey, "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo")
+            XCTAssertFalse(try PubkyProfileManager.hasStoredIdentity())
+        }
+    }
+
     private var lightningInvoice: LightningInvoice {
         LightningInvoice(
             bolt11: "test-invoice",

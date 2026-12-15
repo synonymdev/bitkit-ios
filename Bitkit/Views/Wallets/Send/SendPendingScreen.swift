@@ -443,8 +443,12 @@ struct SendPendingScreen: View {
     @MainActor
     private func refreshOriginalOutcome(context: OnchainSendPendingContext) async throws {
         onchainAttempt = try await attemptService.pendingAttempt(context: context)
-        guard let original = onchainAttempt, original.status == .accepted, original.txid != nil, original.requestId == nil else { return }
-        if original.orderId != nil {
+        guard let original = onchainAttempt, original.status == .accepted, original.txid != nil else { return }
+        if original.requestId != nil {
+            if let resolution = try await attemptService.resolveAcceptedRequestSend(context: context) {
+                applyOrdinarySendResolution(resolution)
+            }
+        } else if original.orderId != nil {
             if let resolution = try await wallet.resolvedAcceptedOnchainTransfer(context: context, attempts: attemptService) {
                 applyOrdinarySendResolution(resolution)
             }
@@ -487,9 +491,16 @@ struct SendPendingScreen: View {
         } else {
             try await service.unresolvedAttempt(walletId: walletId)
         }
-        if let attempt, attempt.requestId == nil {
+        if let attempt {
             do {
-                let resolution = try await service.resumeAcceptedOrdinarySend(walletId: attempt.walletId, pendingContext: context)
+                // A Paykit v0.1 request this version can no longer pay resolves once its transaction was accepted.
+                let resolution = if attempt.requestId != nil {
+                    try await service.resolveAcceptedRequestSend(context: context ?? OnchainSendPendingContext(
+                        attemptId: attempt.id, walletId: attempt.walletId, txid: attempt.txid
+                    ))
+                } else {
+                    try await service.resumeAcceptedOrdinarySend(walletId: attempt.walletId, pendingContext: context)
+                }
                 return (attempt, resolution, false)
             } catch {
                 // Retain original txid/amount/status even if durable local follow-up is unavailable.
@@ -501,9 +512,7 @@ struct SendPendingScreen: View {
 
     @MainActor
     private func refreshVisibleOrdinaryOutcome() async {
-        guard paymentHash == nil, !ordinarySendResolved, !refreshingOrdinaryOutcome, let original = onchainAttempt,
-              original.requestId == nil
-        else { return }
+        guard paymentHash == nil, !ordinarySendResolved, !refreshingOrdinaryOutcome, let original = onchainAttempt else { return }
         refreshingOrdinaryOutcome = true
         defer { refreshingOrdinaryOutcome = false }
         let context = ordinaryPendingContext ?? OnchainSendPendingContext(
@@ -539,7 +548,7 @@ struct SendPendingScreen: View {
     static func matchesLocalResolution(_ resolution: OnchainSendLocalResolution, attempt: OnchainSendAttempt?,
                                        context: OnchainSendPendingContext?, walletId: String) -> Bool
     {
-        guard let attempt, attempt.requestId == nil, attempt.id == resolution.attemptId,
+        guard let attempt, attempt.id == resolution.attemptId,
               attempt.walletId == resolution.walletId, resolution.walletId == (context?.walletId ?? walletId),
               context == nil || context?.attemptId == attempt.id,
               attempt.containsCandidate(resolution.txid),

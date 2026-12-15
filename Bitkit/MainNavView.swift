@@ -4,8 +4,6 @@ import SwiftUI
 struct MainNavView: View {
     private let canHandleDeepLinks: Bool
 
-    private let isPaykitUIEnabled = PaykitFeatureFlags.isUIEnabled
-
     @EnvironmentObject private var app: AppViewModel
     @Environment(CameraManager.self) private var cameraManager
     @EnvironmentObject private var currency: CurrencyViewModel
@@ -31,14 +29,9 @@ struct MainNavView: View {
         self.canHandleDeepLinks = canHandleDeepLinks
     }
 
-    private var isPaykitUIActive: Bool {
-        PaykitFeatureFlags.isUIAvailable && isPaykitUIEnabled
-    }
-
     private var pendingProfileSetupResumeState: PendingProfileSetupResumeState {
         resolvePendingProfileSetupResumeState(
             isProfileSetupPending: pubkyProfile.isProfileSetupPending,
-            isPaykitUIActive: isPaykitUIActive,
             isAuthenticated: pubkyProfile.isAuthenticated,
             hasActiveSheet: sheets.activeSheetConfiguration != nil,
             isReplacingSheet: sheets.isReplacingSheet,
@@ -496,39 +489,18 @@ struct MainNavView: View {
                 case .contactsIntro:
                     ComingSoonScreen()
                 case .profile:
-                    if !isPaykitUIActive {
-                        ComingSoonScreen()
-                    } else if let initializationErrorMessage = pubkyProfile.initializationErrorMessage {
+                    if let initializationErrorMessage = pubkyProfile.initializationErrorMessage {
                         pubkyInitializationErrorView(message: initializationErrorMessage)
                     } else if !pubkyProfile.isInitialized {
                         pubkyLoadingView
                     } else {
                         ProfileDestinationView(hasSeenIntro: app.hasSeenProfileIntro)
                     }
-                case .profileIntro:
-                    if isPaykitUIActive {
-                        ProfileIntroView()
-                    } else {
-                        ComingSoonScreen()
-                    }
-                case .pubkyChoice:
-                    if isPaykitUIActive {
-                        PubkyChoiceView()
-                    } else {
-                        paykitDisabledRedirectView
-                    }
-                case .createProfile:
-                    if isPaykitUIActive {
-                        CreateProfileView()
-                    } else {
-                        paykitDisabledRedirectView
-                    }
-                case .editProfile:
-                    if isPaykitUIActive {
-                        EditProfileView()
-                    } else {
-                        paykitDisabledRedirectView
-                    }
+                case .profileIntro: ProfileIntroView()
+                case .pubkyChoice: PubkyChoiceView()
+                case .createProfile: CreateProfileView()
+                case .editProfile: EditProfileView()
+
                 // Shop
                 case .shopIntro: ShopIntro()
                 case .shopDiscover: ShopDiscover()
@@ -595,13 +567,6 @@ struct MainNavView: View {
                 case .logs: LogView()
                 case .trezor: TrezorRootView()
                 }
-            }
-    }
-
-    private var paykitDisabledRedirectView: some View {
-        Color.customBlack
-            .task {
-                navigation.reset()
             }
     }
 

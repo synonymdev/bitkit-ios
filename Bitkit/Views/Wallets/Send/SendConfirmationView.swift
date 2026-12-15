@@ -172,6 +172,13 @@ struct SendConfirmationView: View {
         retainedOrdinarySignedTx
     }
 
+    /// A fixed-amount invoice is paid only for the amount it names.
+    static func checkLightningAmount(invoiceAmountSats: UInt64, reviewedAmountSats: UInt64) throws {
+        guard invoiceAmountSats == 0 || invoiceAmountSats == reviewedAmountSats else {
+            throw AppError(message: t("common__error"), debugMessage: "The send amount differs from the invoice amount")
+        }
+    }
+
     static func confirmationFeeRate(retained: HwFundingSignedTx?, selected: UInt32?) -> UInt32? {
         guard let retained else { return selected }
         return UInt32(exactly: retained.feeRate.rounded(.up))
@@ -1054,9 +1061,7 @@ struct SendConfirmationView: View {
         do {
             if app.selectedWalletToPayFrom == .lightning, let invoice = app.scannedLightningInvoice {
                 let amount = wallet.sendAmountSats ?? invoice.amountSatoshis
-                guard invoice.amountSatoshis == 0 || invoice.amountSatoshis == amount else {
-                    throw AppError(message: t("common__error"), debugMessage: "The send amount differs from the invoice amount")
-                }
+                try Self.checkLightningAmount(invoiceAmountSats: invoice.amountSatoshis, reviewedAmountSats: amount)
                 // Set the amount for other screens
                 wallet.sendAmountSats = amount
 

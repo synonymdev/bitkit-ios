@@ -815,15 +815,6 @@ extension AppViewModel {
             guard scope == .unrestricted else {
                 throw ScanHandlingError.pubkyAuthRequest
             }
-            guard PaykitFeatureFlags.isUIEnabled else {
-                toast(
-                    type: .error,
-                    title: t("other__scan_err_decoding"),
-                    description: t("other__scan__error__generic"),
-                    accessibilityIdentifier: "InvalidAddressToast"
-                )
-                return
-            }
             await handlePubkyAuthApproval(sourceURI)
             return
         }
@@ -1002,15 +993,6 @@ extension AppViewModel {
         case .pubkyAuth:
             guard PubkyAuthRequest.isProtocolURL(rawUri) else {
                 throw ScanHandlingError.pubkyAuthRequest
-            }
-            guard PaykitFeatureFlags.isUIEnabled else {
-                toast(
-                    type: .error,
-                    title: t("other__scan_err_decoding"),
-                    description: t("other__scan__error__generic"),
-                    accessibilityIdentifier: "InvalidAddressToast"
-                )
-                return
             }
             await handlePubkyAuthApproval(sourceURI)
         default:

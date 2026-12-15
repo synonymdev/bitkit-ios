@@ -68,6 +68,21 @@ final class SendConfirmationViewTests: XCTestCase {
         XCTAssertFalse(review.covers(address: "bcrt1qexample", amountSats: 19788, feeRate: 1, utxos: nil))
     }
 
+    func testLightningPaymentRejectsAmountsThatDifferFromTheFixedInvoice() {
+        for (invoiceAmount, reviewedAmount, expectedSend) in [(10000, 1000, false), (10000, 10000, true), (0, 1000, true)] {
+            do {
+                try SendConfirmationView.checkLightningAmount(
+                    invoiceAmountSats: UInt64(invoiceAmount),
+                    reviewedAmountSats: UInt64(reviewedAmount)
+                )
+                XCTAssertTrue(expectedSend)
+            } catch {
+                XCTAssertFalse(expectedSend)
+                XCTAssertEqual((error as? Bitkit.AppError)?.debugMessage, "The send amount differs from the invoice amount")
+            }
+        }
+    }
+
     func testRetainedHardwareConfirmationLocksSignedFeeRateDespitePresetEdits() {
         let signed = HwFundingSignedTx(serializedTx: "original", miningFeeSats: 181, feeRate: 2.25, totalSpent: 42181)
         for preset: UInt32? in [1, 17, 99, nil] {

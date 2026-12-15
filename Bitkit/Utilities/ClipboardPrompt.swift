@@ -65,10 +65,7 @@ enum ClipboardPromptValidator {
         if SamRockSetupRequest.parse(uri) != nil {
             return true
         }
-        if PaykitFeatureFlags.isUIEnabled,
-           PubkyAuthRequest.isProtocolURL(uri),
-           (try? PubkyAuthRequest.parse(url: uri)) != nil
-        {
+        if PubkyAuthRequest.isProtocolURL(uri), (try? PubkyAuthRequest.parse(url: uri)) != nil {
             return true
         }
 

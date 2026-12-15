@@ -2785,6 +2785,48 @@ final class HwFundingSignerTests: XCTestCase {
         }
     }
 
+    func testRecreatedCoordinatorCannotSignUntilCancelledOwnerFinishes() async throws {
+        let funding = MockHwFunding()
+        let manager = HwWalletManager()
+        let ownership = HardwarePaymentOwnership()
+        let firstCoordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
+        let reopenedCoordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
+        let authorization = AsyncGate()
+        var authorizationStarted = false
+        let first = Task {
+            try await ownership.withHardwarePaymentOwnership(walletId: "jade:wallet") {
+                try await firstCoordinator.signAndBroadcast(
+                    manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2,
+                    beforeBroadcastAttempt: {
+                        authorizationStarted = true
+                        await authorization.wait()
+                    }
+                )
+            }
+        }
+        await waitUntil { authorizationStarted }
+        XCTAssertTrue(authorizationStarted)
+        firstCoordinator.cancel()
+        let sendFromReopenedSheet = {
+            try await ownership.withHardwarePaymentOwnership(walletId: "jade:wallet") {
+                try await reopenedCoordinator.signAndBroadcast(manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2)
+            }
+        }
+        await assertThrowsAsync { _ = try await sendFromReopenedSheet() } _: { error in
+            XCTAssertEqual(error as? HardwarePaymentInProgressError, HardwarePaymentInProgressError())
+        }
+        XCTAssertEqual(funding.signCalls, 1, "the recreated sheet must not sign while the old owner runs")
+        XCTAssertEqual(funding.broadcastCalls, 0)
+        let otherWallet = try await ownership.withHardwarePaymentOwnership(walletId: "jade:other-wallet") { true }
+        XCTAssertTrue(otherWallet, "ownership is scoped to the original hardware wallet")
+        authorization.open()
+        await assertThrowsAsync { _ = try await first.value } _: { error in
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        _ = try await sendFromReopenedSheet()
+        XCTAssertEqual(funding.broadcastCalls, 1)
+    }
+
     func testCancelledOrdinaryBroadcastStaysACancellation() async {
         let funding = MockHwFunding()
         let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())

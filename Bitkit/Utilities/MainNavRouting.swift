@@ -17,14 +17,13 @@ enum PendingProfileSetupResumeState {
 
 func resolvePendingProfileSetupResumeState(
     isProfileSetupPending: Bool,
-    isPaykitUIActive: Bool,
     isAuthenticated: Bool,
     hasActiveSheet: Bool,
     isReplacingSheet: Bool,
     currentRoute: Route?
 ) -> PendingProfileSetupResumeState {
     guard isProfileSetupPending else { return .inactive }
-    guard isPaykitUIActive, isAuthenticated, !hasActiveSheet, !isReplacingSheet, currentRoute != .createProfile else {
+    guard isAuthenticated, !hasActiveSheet, !isReplacingSheet, currentRoute != .createProfile else {
         return .waiting
     }
     return .ready

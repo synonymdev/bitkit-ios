@@ -128,6 +128,31 @@ final class UsdtRecoveryBackupTests: XCTestCase {
         let restored = try await store(remote).snapshots()
         XCTAssertEqual(restored.count, 2)
         XCTAssertEqual(Set(restored.map(\.usdtWallet)), [#"{"identity":"42161:0x1111111111111111111111111111111111111111","transfers":[]}"#])
+        XCTAssertTrue(restored.allSatisfy { $0.paykitUsdtState == UsdtRecoveryBackupV1.emptyPaykitUsdtState })
+    }
+
+    func testPaykitUsdtStateIsKeptAsWrittenAndNewRecordsStayReadableByTheV01Format() async throws {
+        let state = #"{"attempts":[{"quoteId":"q1","paymentStarted":true,"amountAtomic":18446744073709551615}],"receipts":[]}"#
+        let masterRecord = Data(#"{"version":1,"usdtWallet":"master","paykitUsdtState":\#(state)}"#.utf8)
+        let master = try JSONDecoder().decode(UsdtRecoveryBackupV1.self, from: masterRecord)
+        let expected = try JSONDecoder().decode(JSONValue.self, from: Data(state.utf8))
+        XCTAssertEqual(master.paykitUsdtState, expected)
+        let reencoded = try JSONDecoder().decode(UsdtRecoveryBackupV1.self, from: JSONEncoder().encode(master))
+        XCTAssertEqual(reencoded.paykitUsdtState, expected, "The v0.1 state survives a round trip unchanged")
+        let dropped = try JSONDecoder().decode(UsdtRecoveryBackupV1.self, from: Data(#"{"version":1,"usdtWallet":"dropped"}"#.utf8))
+        XCTAssertNil(dropped.paykitUsdtState)
+
+        let written = RecoveryRemote()
+        try await store(written).persist(snapshot: "new")
+        let keys = await written.list()
+        let key = try XCTUnwrap(keys.first)
+        let stored = await written.read(key)
+        let data = try XCTUnwrap(stored)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(object["paykitUsdtState"] as? NSDictionary, ["attempts": [Any](), "receipts": [Any]()] as NSDictionary)
+        var restored: [String] = []
+        try await store(written).restore(legacyWallet: nil) { restored.append($0) }
+        XCTAssertEqual(restored, ["new"])
     }
 
     func testFailedMigrationRetainsLegacyPayloadAndBlocksReplacementAcrossRestart() async throws {

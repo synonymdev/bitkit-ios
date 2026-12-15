@@ -5,6 +5,11 @@ import Foundation
 struct UsdtRecoveryBackupV1: Codable {
     let version: Int
     let usdtWallet: String
+    /// Paykit v0.1 USDT payment state. Older records keep theirs until a later version migrates them; new records write an
+    /// empty one, as readers of the v0.1 format require it. Absent from records written while it was dropped.
+    var paykitUsdtState: JSONValue? = nil
+
+    static let emptyPaykitUsdtState = JSONValue.object(["attempts": .array([]), "receipts": .array([])])
 }
 
 /// Immutable, encrypted VSS records. VSS's unconditional writes cannot safely replace a shared
@@ -25,7 +30,9 @@ struct UsdtRecoveryBackupStore {
     func persist(snapshot: String) async throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        let data = try encoder.encode(UsdtRecoveryBackupV1(version: 1, usdtWallet: snapshot))
+        let data = try encoder.encode(UsdtRecoveryBackupV1(
+            version: 1, usdtWallet: snapshot, paykitUsdtState: UsdtRecoveryBackupV1.emptyPaykitUsdtState
+        ))
         try await put(Self.key(for: data), data)
     }
 

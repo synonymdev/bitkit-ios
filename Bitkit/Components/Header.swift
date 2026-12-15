@@ -3,8 +3,6 @@ import SwiftUI
 struct Header: View {
     @Environment(CalculatorInputManager.self) private var calculatorInput
 
-    private let isPaykitUIEnabled = PaykitFeatureFlags.isUIEnabled
-
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
@@ -14,10 +12,6 @@ struct Header: View {
     /// Binding to widgets edit state; used when showWidgetEditButton is true.
     @Binding var isEditingWidgets: Bool
 
-    private var isPaykitUIActive: Bool {
-        PaykitFeatureFlags.isUIAvailable && isPaykitUIEnabled
-    }
-
     init(showWidgetEditButton: Bool = false, isEditingWidgets: Binding<Bool> = .constant(false)) {
         self.showWidgetEditButton = showWidgetEditButton
         _isEditingWidgets = isEditingWidgets
@@ -25,9 +19,7 @@ struct Header: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 0) {
-            if isPaykitUIActive {
-                profileButton
-            }
+            profileButton
 
             Spacer()
 

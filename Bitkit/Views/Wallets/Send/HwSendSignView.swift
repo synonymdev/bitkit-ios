@@ -135,12 +135,14 @@ struct HwSendSignView: View {
                 ) else {
                     throw AppError(message: t("other__try_again"), debugMessage: "No fee rate for the hardware send")
                 }
-                let result = try await hwSend.signAndBroadcast(
-                    manager: hwWalletManager,
-                    address: invoice.address,
-                    sats: amount,
-                    satsPerVByte: UInt64(feeRate)
-                )
+                let result = try await HardwarePaymentOwnership.shared.withHardwarePaymentOwnership(walletId: walletId) {
+                    try await hwSend.signAndBroadcast(
+                        manager: hwWalletManager,
+                        address: invoice.address,
+                        sats: amount,
+                        satsPerVByte: UInt64(feeRate)
+                    )
+                }
                 await Self.recordPaymentResult(result, walletId: walletId, address: invoice.address, amount: amount, tags: tags)
                 hwSend.completeBroadcast()
                 navigationPath.append(.success(paymentId: result.txId, walletId: walletId))

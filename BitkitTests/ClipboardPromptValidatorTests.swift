@@ -299,6 +299,16 @@ final class ClipboardPromptValidatorTests: XCTestCase {
         XCTAssertTrue(supported, uri)
     }
 
+    func testPubkyAuthLinksAreOfferedWithoutInvokingDecoder() async {
+        let uri = "pubkyauth://signin_grant?caps=/pub/example/:rw&relay=https%3A%2F%2Fhttprelay.pubky.app%2Finbox%2F" +
+            "&secret=e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3s&cid=paykit.test&cpk=5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
+        let supported = await ClipboardPromptValidator.isSupportedURI(uri, isUsdtEnabled: false) { _ in
+            XCTFail("A Pubky auth link must be recognized locally")
+            return false
+        }
+        XCTAssertTrue(supported)
+    }
+
     private func wrappedLnurls(_ lnurl: String) -> [String] {
         [
             lnurl,

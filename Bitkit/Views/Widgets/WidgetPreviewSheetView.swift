@@ -17,8 +17,6 @@ struct WidgetPreviewSheetView: View {
     @EnvironmentObject private var wallet: WalletViewModel
     @EnvironmentObject private var widgets: WidgetsViewModel
 
-    private let isPaykitUIEnabled = PaykitFeatureFlags.isUIEnabled
-
     @State private var carouselPage: Int
     @State private var showDeleteAlert = false
 
@@ -62,10 +60,6 @@ struct WidgetPreviewSheetView: View {
         carouselPage == 0 && supportsSmall ? .small : .wide
     }
 
-    private var isPaykitUIActive: Bool {
-        PaykitFeatureFlags.isUIAvailable && isPaykitUIEnabled
-    }
-
     /// Whether the Suggestions widget would currently show no cards (mirrors what the live
     /// `Suggestions` view renders, including the `pubkyProfile` completion check).
     private var suggestionsAreEmpty: Bool {
@@ -75,8 +69,7 @@ struct WidgetPreviewSheetView: View {
             settings: settings,
             suggestionsManager: suggestionsManager,
             pubkyProfile: pubkyProfile,
-            hasHardwareWallet: !hwWalletManager.wallets.isEmpty,
-            isPaykitUIEnabled: isPaykitUIActive
+            hasHardwareWallet: !hwWalletManager.wallets.isEmpty
         ).isEmpty
     }
 

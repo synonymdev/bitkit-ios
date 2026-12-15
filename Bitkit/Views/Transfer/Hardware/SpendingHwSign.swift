@@ -269,12 +269,14 @@ struct SpendingHwSign: View {
     private func sign(_ quote: SparkTransferQuote) async {
         hasSignedOnThisScreen = true
         do {
-            let result = try await hwSend.signAndBroadcast(
-                manager: hwWalletManager,
-                address: quote.address,
-                sats: quote.depositSats,
-                satsPerVByte: UInt64(quote.satsPerVbyte)
-            )
+            let result = try await HardwarePaymentOwnership.shared.withHardwarePaymentOwnership(walletId: walletId) {
+                try await hwSend.signAndBroadcast(
+                    manager: hwWalletManager,
+                    address: quote.address,
+                    sats: quote.depositSats,
+                    satsPerVByte: UInt64(quote.satsPerVbyte)
+                )
+            }
             await CoreService.shared.activity.createSentOnchainActivityFromSendResult(
                 txid: result.txId,
                 address: quote.address,

@@ -37,10 +37,6 @@ enum PubkyService {
         try await PubkySessionService.shared.configureClient()
     }
 
-    static func republishIdentityIfNeeded(publicKey: String? = nil) async {
-        await PubkySessionService.shared.republishIdentityIfNeeded(publicKey: publicKey)
-    }
-
     /// Rebroadcasts the identity record when one exists. Returns false only when the network reports none.
     static func hasIdentityRecord(publicKey: String) async throws -> Bool {
         try await BitkitCore.pubkyRepublishIdentity(publicKey: BitkitCore.rawPubkyPublicKey(value: publicKey))
@@ -63,10 +59,11 @@ enum PubkyService {
         authUrl: String,
         expectedCapabilities: String,
         approvedClientID: String,
-        secretKeyHex: String
+        secretKeyHex: String,
+        republisher: PubkyIdentityRepublisher = .shared
     ) async throws {
         try PubkyAuthRequest.requireExpectedSigner(authUrl: authUrl) { try pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex) }
-        try await republishIdentityIfNeeded(publicKey: pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex))
+        try await republisher.republishBeforeApproval(publicKey: pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex))
         try Task.checkCancellation()
         try await BitkitCore.pubkyApproveGrantAuth(
             authUrl: authUrl,
@@ -76,8 +73,8 @@ enum PubkyService {
         )
     }
 
-    static func approveRingAuth(authUrl: String, secretKeyHex: String) async throws {
-        try await republishIdentityIfNeeded(publicKey: pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex))
+    static func approveRingAuth(authUrl: String, secretKeyHex: String, republisher: PubkyIdentityRepublisher = .shared) async throws {
+        try await republisher.republishBeforeApproval(publicKey: pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex))
         try Task.checkCancellation()
         try await ServiceQueue.background(.core) {
             try await BitkitCore.approvePubkyAuth(authUrl: authUrl, secretKeyHex: secretKeyHex)
@@ -89,10 +86,11 @@ enum PubkyService {
         approvedClientID: String,
         claim: PubkyAuthClaim,
         accountPayload: Data?,
-        secretKeyHex: String
+        secretKeyHex: String,
+        republisher: PubkyIdentityRepublisher = .shared
     ) async throws {
         try PubkyAuthRequest.requireExpectedSigner(authUrl: authUrl) { try pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex) }
-        try await republishIdentityIfNeeded(publicKey: pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex))
+        try await republisher.republishBeforeApproval(publicKey: pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex))
         try Task.checkCancellation()
         try await BitkitCore.pubkyApproveAuthWithCompanionClaim(
             authUrl: authUrl,
@@ -297,6 +295,32 @@ enum PubkyService {
         return try await BitkitCore.fetchPubkyProfileWithRevision(publicKey: rawKey, sessionSecret: sessionSecret)
     }
 
+    /// Bitkit's own profile copy, which Paykit v0.1 wrote and a profile created there before pubky.app may be held in only.
+    static let bitkitProfileCopyPath = "/pub/paykit/profile.json"
+    private static let bitkitProfileCopyMaxBytes: UInt64 = 256 * 1024
+
+    /// The raw Bitkit profile copy of `publicKey`, or nil when it has none.
+    static func fetchBitkitProfileCopy(publicKey: String) async throws -> Data? {
+        let rawKey = try BitkitCore.rawPubkyPublicKey(value: publicKey)
+        if let sessionSecret = await PubkySessionService.shared.sessionSecret(for: rawKey) {
+            return try await BitkitCore.pubkySessionGet(
+                sessionSecret: sessionSecret, path: bitkitProfileCopyPath, maxBytes: bitkitProfileCopyMaxBytes
+            )
+        }
+        return try await BitkitCore.fetchPubkyFileBounded(
+            uri: "pubky://\(rawKey)\(bitkitProfileCopyPath)", maxBytes: bitkitProfileCopyMaxBytes
+        )
+    }
+
+    /// Deletes the Bitkit profile copy, if any, only while `expectedIdentity` is signed in.
+    static func deleteBitkitProfileCopy(expectedIdentity: String) async throws {
+        let sessionSecret = try await PubkySessionService.shared.requireSessionSecret(expectedIdentity: expectedIdentity)
+        guard try await BitkitCore.pubkySessionGet(sessionSecret: sessionSecret, path: bitkitProfileCopyPath, maxBytes: bitkitProfileCopyMaxBytes)
+            != nil
+        else { return }
+        try await BitkitCore.pubkySessionDelete(sessionSecret: sessionSecret, path: bitkitProfileCopyPath)
+    }
+
     static func publishPubkyProfile(
         _ update: PubkyProfileUpdate,
         expectedRevision: String?,
@@ -360,8 +384,6 @@ actor PubkySessionService {
     private(set) var session: PubkyGrantSession?
     private var isClientConfigured = false
     private var walletGeneration = 0
-    private var republishedIdentity: String?
-    private var nextIdentityRepublishAt = Date.distantPast
 
     var publicKey: String? {
         session.flatMap { PubkyPublicKeyFormat.normalized($0.publicKey) }
@@ -390,7 +412,7 @@ actor PubkySessionService {
     /// Restores the stored session, or signs in again with the stored key. Called once per launch.
     func restorePersistedSession() async throws -> PubkyProfileManager.SessionInitializationResult {
         try await configureClient()
-        Task { await republishIdentityIfNeeded() }
+        PubkyIdentityRepublisher.shared.startRepublish()
         let savedSessionSecret = try Keychain.loadString(key: .paykitSession)
         let storedSecretKeyHex = PubkyProfileManager.activeSecretKeyHex()
         return await PubkyProfileManager.resolveSessionInitialization(
@@ -484,24 +506,6 @@ actor PubkySessionService {
         session = nil
     }
 
-    func republishIdentityIfNeeded(publicKey: String? = nil, now: Date = Date()) async {
-        do {
-            let identity = try publicKey ?? session?.publicKey ?? PubkyProfileManager.activeSecretKeyHex().map {
-                try BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: $0)
-            }
-            guard let identity, let rawIdentity = try? BitkitCore.rawPubkyPublicKey(value: identity),
-                  rawIdentity != republishedIdentity || now >= nextIdentityRepublishAt
-            else { return }
-            republishedIdentity = rawIdentity
-            nextIdentityRepublishAt = now.addingTimeInterval(60)
-            if try await BitkitCore.pubkyRepublishIdentity(publicKey: rawIdentity) {
-                nextIdentityRepublishAt = now.addingTimeInterval(30 * 60)
-            }
-        } catch {
-            Logger.warn("Failed to republish Pubky identity: \(error)", context: "PubkySessionService")
-        }
-    }
-
     private func activate(_ newSession: PubkyGrantSession, secretKeyHex: String? = nil) async throws {
         let previousPublicKey = publicKey
         try Keychain.upsert(key: .paykitSession, data: Data(newSession.sessionSecret.utf8))
@@ -515,6 +519,7 @@ actor PubkySessionService {
         if AdoptedPubkyReference.current != nil {
             SharedPubkyKeychain.removeAllOwn()
         }
+        PubkyIdentityRepublisher.shared.startRepublish(publicKey: newSession.publicKey)
     }
 }
 

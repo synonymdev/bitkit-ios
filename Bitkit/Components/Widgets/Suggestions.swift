@@ -181,12 +181,7 @@ struct Suggestions: View {
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
     @Environment(HwWalletManager.self) private var hwWalletManager
 
-    private let isPaykitUIEnabled = PaykitFeatureFlags.isUIEnabled
     @State private var showShareSheet = false
-
-    private var isPaykitUIActive: Bool {
-        PaykitFeatureFlags.isUIAvailable && isPaykitUIEnabled
-    }
 
     /// Which suggestion cards to show.
     /// Up to 4 for current wallet state, in priority order; completed and dismissed are skipped.
@@ -198,7 +193,6 @@ struct Suggestions: View {
         suggestionsManager: SuggestionsManager,
         pubkyProfile: PubkyProfileManager? = nil,
         hasHardwareWallet: Bool = false,
-        isPaykitUIEnabled: Bool = PaykitFeatureFlags.isUIEnabled,
         isPreview: Bool = false,
         previewCardIds: [String]? = nil
     ) -> [SuggestionCardData] {
@@ -219,9 +213,6 @@ struct Suggestions: View {
         var result: [SuggestionCardData] = []
         for id in orderedIds {
             guard let card = cardsById[id] else { continue }
-            if !isPaykitUIEnabled, card.isPaykitCard {
-                continue
-            }
             if isCardCompleted(card, app: app, settings: settings, pubkyProfile: pubkyProfile, hasHardwareWallet: hasHardwareWallet) {
                 continue
             }
@@ -260,7 +251,6 @@ struct Suggestions: View {
             suggestionsManager: suggestionsManager,
             pubkyProfile: pubkyProfile,
             hasHardwareWallet: isPreview ? false : !hwWalletManager.wallets.isEmpty,
-            isPaykitUIEnabled: isPaykitUIActive,
             isPreview: isPreview,
             previewCardIds: previewCardIds
         )
@@ -278,7 +268,6 @@ struct Suggestions: View {
             settings: settings,
             suggestionsManager: suggestionsManager,
             pubkyProfile: pubkyProfile,
-            isPaykitUIEnabled: isPaykitUIActive,
             isPreview: true,
             previewCardIds: Self.previewSheetCardIds
         )
@@ -337,9 +326,6 @@ struct Suggestions: View {
     }
 
     private func onItemTap(_ card: SuggestionCardData) {
-        if card.isPaykitCard, !PaykitFeatureFlags.isUIEnabled {
-            return
-        }
         var route: Route?
 
         switch card.action {
@@ -390,12 +376,6 @@ struct Suggestions: View {
         withAnimation(.easeInOut(duration: 0.3)) {
             suggestionsManager.dismiss(card.id)
         }
-    }
-}
-
-private extension SuggestionCardData {
-    var isPaykitCard: Bool {
-        action == .profile
     }
 }
 

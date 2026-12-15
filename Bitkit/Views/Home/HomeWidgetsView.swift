@@ -14,8 +14,6 @@ struct HomeWidgetsView: View {
 
     @Binding var isEditingWidgets: Bool
 
-    private let isPaykitUIEnabled = PaykitFeatureFlags.isUIEnabled
-
     /// Global frame of the (single) calculator widget card, reported via preference key.
     /// Used to compute how far to lift content so the focused calculator sits above the keypad.
     @State private var calculatorFrame: CGRect?
@@ -29,10 +27,6 @@ struct HomeWidgetsView: View {
     private static let focusAnimation = Animation.easeOut(duration: focusAnimationDuration)
     private static let focusAnimationDuration = 0.12
     private static let focusDismissDragMinimumDistance: CGFloat = 8
-
-    private var isPaykitUIActive: Bool {
-        PaykitFeatureFlags.isUIAvailable && isPaykitUIEnabled
-    }
 
     private var bottomPadding: CGFloat {
         // Keep the calculator widget fully scrollable above the keyboard.
@@ -54,8 +48,7 @@ struct HomeWidgetsView: View {
                 app: app,
                 settings: settings,
                 suggestionsManager: suggestionsManager,
-                hasHardwareWallet: !hwWalletManager.wallets.isEmpty,
-                isPaykitUIEnabled: isPaykitUIActive
+                hasHardwareWallet: !hwWalletManager.wallets.isEmpty
             ).isEmpty
         }
     }

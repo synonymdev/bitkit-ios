@@ -748,7 +748,9 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     private func generateAndUpdateAddress(addressType: AddressScriptType, wallet: WalletViewModel?) async {
         do {
-            let newAddress = try await lightningService.newAddressForType(addressType)
+            let newAddress = try await ReceiveAddressReservationStore.shared.nextNonReservedReceiveAddress(addressType: addressType) {
+                try await LightningService.shared.newAddressInfoForType($0, isCurrent: $1)
+            }
             guard addressType.matchesAddressFormat(newAddress, network: Env.network) else {
                 Logger.error("Generated address did not match expected format for \(addressType.stringValue): \(newAddress)")
                 return
@@ -1084,6 +1086,13 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     /// Restores app cache data from backup
     func restoreAppCacheData(_ cache: AppCacheData) {
+        // The restored receive address may have been published as a Paykit endpoint, so Receive must not hand it out again.
+        if let address = cache.onchainAddress, !address.isEmpty {
+            var addresses = Set(defaults.stringArray(forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey) ?? [])
+            addresses.insert(address)
+            defaults.set(addresses.sorted(), forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey)
+        }
+
         defaults.set(cache.hasSeenContactsIntro, forKey: "hasSeenContactsIntro")
         defaults.set(cache.hasSeenProfileIntro, forKey: "hasSeenProfileIntro")
         defaults.set(cache.hasSeenNotificationsIntro, forKey: "hasSeenNotificationsIntro")

@@ -1,0 +1,161 @@
+@testable import Bitkit
+import LDKNode
+import XCTest
+
+final class ReceiveAddressReservationStoreTests: XCTestCase {
+    private let bob = "pubky7don8zi885feihpjsyx7t53srod6z1n4xjiyaaxucpqarm6sh85o"
+
+    func testReservedAddressesStayOutOfReceiveAndAcrossABackupRestore() async throws {
+        let defaults = try makeIsolatedDefaults()
+        try seedLedger(defaults, reservedIndexes: [0, 1])
+        let wallet = AddressWallet()
+        defaults.set(AddressWallet.address(5), forKey: "onchainAddress")
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: wallet.operations)
+
+        let receive = try await store.nextNonReservedReceiveAddress(addressType: .nativeSegwit, derive: wallet.derive)
+        let firstUnavailable = await store.isUnavailableForReusableReceive(address: AddressWallet.address(0))
+        let secondUnavailable = await store.isUnavailableForReusableReceive(address: AddressWallet.address(1))
+        let receiveUnavailable = await store.isUnavailableForReusableReceive(address: receive)
+        XCTAssertEqual(receive, AddressWallet.address(2))
+        XCTAssertTrue(firstUnavailable)
+        XCTAssertTrue(secondUnavailable)
+        XCTAssertFalse(receiveUnavailable)
+        XCTAssertEqual(defaults.string(forKey: "onchainAddress"), AddressWallet.address(5), "An unreserved cached address stays")
+
+        let snapshot = await store.backupSnapshot()
+        XCTAssertEqual(snapshot, ["nativeSegwit": 1])
+        let restoredWallet = AddressWallet()
+        let restored = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: restoredWallet.operations)
+        await restored.restoreBackup(snapshot)
+        let restoredReceive = try await restored.nextNonReservedReceiveAddress(addressType: .nativeSegwit, derive: restoredWallet.derive)
+        XCTAssertFalse([AddressWallet.address(0), AddressWallet.address(1)].contains(restoredReceive))
+    }
+
+    func testOlderBackupCannotReleaseKnownPublicExclusions() async throws {
+        let defaults = try makeIsolatedDefaults()
+        try seedLedger(defaults, reservedIndexes: [0, 1])
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: AddressWallet().operations)
+        defaults.set([AddressWallet.address(8)], forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey)
+        let originalFloor = await store.backupSnapshot()
+        for incoming in [nil, ["nativeSegwit": UInt32(0)]] {
+            defaults.set(AddressWallet.address(0), forKey: "onchainAddress")
+            await store.restoreBackup(incoming, legacyPublicAddresses: [AddressWallet.address(9)])
+            let retainedFloor = await store.backupSnapshot()
+            let retainedLegacy = await store.legacyPublicAddressesSnapshot()
+            XCTAssertEqual(retainedFloor, originalFloor)
+            XCTAssertEqual(retainedLegacy, [AddressWallet.address(8), AddressWallet.address(9)])
+            XCTAssertNil(defaults.string(forKey: "onchainAddress"))
+        }
+        await store.restoreBackup(nil)
+        let wallet = AddressWallet()
+        let restarted = ReceiveAddressReservationStore(defaults: defaults, operations: wallet.operations)
+        let receive = try await restarted.nextNonReservedReceiveAddress(addressType: .nativeSegwit, derive: wallet.derive)
+        XCTAssertFalse([AddressWallet.address(0), AddressWallet.address(1)].contains(receive))
+        let retainedLegacy = await restarted.legacyPublicAddressesSnapshot()
+        XCTAssertEqual(retainedLegacy, [AddressWallet.address(8), AddressWallet.address(9)])
+    }
+
+    func testLegacyPublicAddressIsExcludedFromReceive() async throws {
+        let defaults = try makeIsolatedDefaults()
+        let wallet = AddressWallet()
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: wallet.operations)
+        await store.restoreBackup(nil, legacyPublicAddresses: [AddressWallet.address(0)])
+
+        let unavailable = await store.isUnavailableForReusableReceive(address: AddressWallet.address(0))
+        let receive = try await store.nextNonReservedReceiveAddress(addressType: .nativeSegwit, derive: wallet.derive)
+        XCTAssertTrue(unavailable)
+        XCTAssertEqual(receive, AddressWallet.address(1))
+        let floor = await store.backupSnapshot()
+        XCTAssertEqual(floor, ["nativeSegwit": 0], "The skipped legacy index is kept in the backup floor")
+        let legacy = await store.legacyPublicAddressesSnapshot()
+        XCTAssertEqual(legacy, [AddressWallet.address(0)])
+    }
+
+    func testExistingPaykitLedgerRemainsCompatible() async throws {
+        let defaults = try makeIsolatedDefaults()
+        let oldLedger: [String: Any] = [
+            "version": 1,
+            "reservedReceiveIndexesByAddressType": ["nativeSegwit": [0]],
+            "contactAssignments": [bob: ["addressType": "nativeSegwit", "receiveIndex": 0]],
+            "contactAssignmentHistory": [:],
+            "restoredReservedReceiveIndexCeilingsByAddressType": [:],
+            "publicAssignments": ["pubky" + String(repeating: "y", count: 52): ["addressType": "nativeSegwit", "receiveIndex": 0]],
+        ]
+        try defaults.set(JSONSerialization.data(withJSONObject: oldLedger), forKey: "privatePaykitAddressReservations")
+        let wallet = AddressWallet()
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: wallet.operations)
+
+        let unavailable = await store.isUnavailableForReusableReceive(address: AddressWallet.address(0))
+        let receive = try await store.nextNonReservedReceiveAddress(addressType: .nativeSegwit, derive: wallet.derive)
+        let snapshot = await store.backupSnapshot()
+        XCTAssertTrue(unavailable)
+        XCTAssertNotEqual(receive, AddressWallet.address(0))
+        XCTAssertEqual(snapshot, ["nativeSegwit": 0])
+    }
+
+    func testClearReleasesReservationsAndLegacyAddresses() async throws {
+        let defaults = try makeIsolatedDefaults()
+        try seedLedger(defaults, reservedIndexes: [0])
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: AddressWallet().operations)
+        await store.restoreBackup(nil, legacyPublicAddresses: [AddressWallet.address(3)])
+
+        await store.clear()
+
+        let snapshot = await store.backupSnapshot()
+        let legacy = await store.legacyPublicAddressesSnapshot()
+        XCTAssertNil(snapshot)
+        XCTAssertNil(legacy)
+        XCTAssertNil(defaults.data(forKey: "privatePaykitAddressReservations"))
+    }
+
+    private func makeIsolatedDefaults() throws -> UserDefaults {
+        try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+    }
+
+    private func seedLedger(_ defaults: UserDefaults, reservedIndexes: [UInt32]) throws {
+        let ledger: [String: Any] = [
+            "version": 1,
+            "reservedReceiveIndexesByAddressType": ["nativeSegwit": reservedIndexes],
+            "contactAssignments": [:],
+            "contactAssignmentHistory": [:],
+            "restoredReservedReceiveIndexCeilingsByAddressType": [:],
+        ]
+        try defaults.set(JSONSerialization.data(withJSONObject: ledger), forKey: "privatePaykitAddressReservations")
+    }
+
+    /// Derives addresses the way LDK does: a reveal moves the next index past it.
+    private actor AddressWallet {
+        private var nextIndex: UInt32 = 0
+
+        nonisolated var operations: ReceiveAddressReservationStore.AddressOperations {
+            .init(
+                resolve: { addressType, index in Self.address(index, addressType: addressType) },
+                reveal: { _, index, _ in await self.reveal(index) }
+            )
+        }
+
+        nonisolated var derive: ReceiveAddressReservationStore.Derive {
+            { addressType, _ in await self.next(addressType: addressType) }
+        }
+
+        static func address(_ index: UInt32, addressType: LDKNode.AddressType = .nativeSegwit) -> String {
+            let isMainnet = Env.network == .bitcoin
+            let prefix: String = switch addressType {
+            case .legacy: isMainnet ? "1" : "m"
+            case .nestedSegwit: isMainnet ? "3" : "2"
+            case .nativeSegwit: isMainnet ? "bc1q" : "bcrt1q"
+            case .taproot: isMainnet ? "bc1p" : "bcrt1p"
+            }
+            return "\(prefix)reserved\(index)"
+        }
+
+        func next(addressType: LDKNode.AddressType) -> Bitkit.LightningService.AddressDerivationInfo {
+            defer { nextIndex += 1 }
+            return .init(address: Self.address(nextIndex, addressType: addressType), index: nextIndex)
+        }
+
+        func reveal(_ index: UInt32) {
+            nextIndex = max(nextIndex, index + 1)
+        }
+    }
+}

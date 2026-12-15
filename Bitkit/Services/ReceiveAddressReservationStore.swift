@@ -1,0 +1,205 @@
+import Foundation
+import LDKNode
+
+/// Receive addresses that Paykit v0.1 handed to contacts or published as public endpoints, which stay published on
+/// homeservers, so ordinary Receive must never offer them. Reads the ledger and legacy list Paykit v0.1 wrote.
+actor ReceiveAddressReservationStore {
+    static let shared = ReceiveAddressReservationStore()
+
+    private static let defaultsKey = "privatePaykitAddressReservations"
+    private static let schemaVersion = 1
+    static let legacyPublicAddressesKey = "publicPaykitLegacyAddresses"
+
+    typealias Derive = @Sendable (LDKNode.AddressType, @escaping @Sendable () -> Bool) async throws -> LightningService.AddressDerivationInfo
+
+    struct AddressOperations {
+        var resolve: (LDKNode.AddressType, UInt32) async throws -> String
+        var reveal: (LDKNode.AddressType, UInt32, @escaping @Sendable () -> Bool) async throws -> Void
+
+        static let live = AddressOperations(
+            resolve: { try await LightningService.shared.addressInfoForType($0, atIndex: $1).address },
+            reveal: { try await LightningService.shared.revealReceiveAddresses(to: $1, forType: $0, isCurrent: $2) }
+        )
+    }
+
+    private let defaults: UserDefaults
+    private let operations: AddressOperations
+    private var ledger: Ledger
+
+    init(defaults: UserDefaults = .standard, operations: AddressOperations = .live) {
+        self.defaults = defaults
+        self.operations = operations
+        if let data = defaults.data(forKey: Self.defaultsKey), let decoded = try? JSONDecoder().decode(Ledger.self, from: data) {
+            ledger = decoded
+        } else {
+            ledger = .empty
+        }
+    }
+
+    // MARK: - Backup
+
+    func backupSnapshot() -> [String: UInt32]? {
+        let highest = highestReservedReceiveIndexByAddressType()
+        return highest.isEmpty ? nil : highest
+    }
+
+    func legacyPublicAddressesSnapshot() -> [String]? {
+        let addresses = defaults.stringArray(forKey: Self.legacyPublicAddressesKey) ?? []
+        return addresses.isEmpty ? nil : addresses
+    }
+
+    func restoreBackup(_ highestReservedReceiveIndexByAddressType: [String: UInt32]?, legacyPublicAddresses: [String]? = nil) {
+        let legacyAddresses = Set(legacyPublicAddressesSnapshot() ?? []).union(legacyPublicAddresses ?? [])
+        defaults.set(legacyAddresses.sorted(), forKey: Self.legacyPublicAddressesKey)
+        var ceilings = self.highestReservedReceiveIndexByAddressType()
+        for (addressType, ceiling) in highestReservedReceiveIndexByAddressType ?? [:] {
+            ceilings[addressType] = max(ceilings[addressType] ?? 0, ceiling)
+        }
+
+        // An older backup cannot release addresses that this wallet already exposed.
+        ledger = Ledger(
+            version: Self.schemaVersion,
+            reservedReceiveIndexesByAddressType: [:],
+            contactAssignments: [:],
+            contactAssignmentHistory: [:],
+            restoredReservedReceiveIndexCeilingsByAddressType: ceilings
+        )
+        persist()
+
+        if !ceilings.isEmpty || !legacyAddresses.isEmpty {
+            defaults.removeObject(forKey: "onchainAddress")
+        }
+    }
+
+    func clear() {
+        defaults.removeObject(forKey: Self.legacyPublicAddressesKey)
+        ledger = .empty
+        defaults.removeObject(forKey: Self.defaultsKey)
+    }
+
+    // MARK: - Reusable Receive
+
+    /// Derives the next receive address past every reserved index and legacy public address.
+    func nextNonReservedReceiveAddress(
+        addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }, derive: Derive
+    ) async throws -> String {
+        try checkAddressAllocation(isCurrent: isCurrent)
+        if let highestReserved = highestReservedReceiveIndexByAddressType()[addressType.stringValue] {
+            try await operations.reveal(addressType, highestReserved, isCurrent)
+        }
+        await clearReusableOnchainAddressIfReserved(isCurrent: isCurrent)
+
+        try checkAddressAllocation(isCurrent: isCurrent)
+        var info = try await derive(addressType, isCurrent)
+        try checkAddressAllocation(isCurrent: isCurrent)
+        while legacyPublicAddressesSnapshot()?.contains(info.address) == true {
+            reserve(info.index, addressType: addressType)
+            persist()
+            try await operations.reveal(addressType, info.index, isCurrent)
+            let previousIndex = info.index
+            try checkAddressAllocation(isCurrent: isCurrent)
+            info = try await derive(addressType, isCurrent)
+            try checkAddressAllocation(isCurrent: isCurrent)
+            guard info.index > previousIndex else { throw AppError(message: "Unable to advance reserved payment address", debugMessage: nil) }
+        }
+        guard !isReserved(receiveIndex: info.index, addressType: addressType) else {
+            throw AppError(message: "Unable to allocate reserved payment address", debugMessage: nil)
+        }
+        return info.address
+    }
+
+    func isUnavailableForReusableReceive(address: String) async -> Bool {
+        guard !address.isEmpty else { return false }
+        if legacyPublicAddressesSnapshot()?.contains(address) == true {
+            return true
+        }
+
+        for addressTypeString in highestReservedReceiveIndexByAddressType().keys {
+            guard let addressType = LDKNode.AddressType.from(string: addressTypeString),
+                  addressType.matchesAddressFormat(address, network: Env.network)
+            else { continue }
+
+            for receiveIndex in ledger.reservedReceiveIndexesByAddressType[addressTypeString] ?? [] {
+                if let reservedAddress = try? await operations.resolve(addressType, receiveIndex), reservedAddress == address {
+                    return true
+                }
+            }
+        }
+
+        return false
+    }
+
+    private func checkAddressAllocation(isCurrent: @Sendable () -> Bool) throws {
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
+    }
+
+    private func highestReservedReceiveIndexByAddressType() -> [String: UInt32] {
+        var highest = ledger.reservedReceiveIndexesByAddressType.compactMapValues { $0.max() }
+        for (addressType, ceiling) in ledger.restoredReservedReceiveIndexCeilingsByAddressType {
+            highest[addressType] = max(highest[addressType] ?? 0, ceiling)
+        }
+        return highest
+    }
+
+    private func isReserved(receiveIndex: UInt32, addressType: LDKNode.AddressType) -> Bool {
+        let addressTypeKey = addressType.stringValue
+        if ledger.reservedReceiveIndexesByAddressType[addressTypeKey]?.contains(receiveIndex) == true {
+            return true
+        }
+        if let restoredCeiling = ledger.restoredReservedReceiveIndexCeilingsByAddressType[addressTypeKey] {
+            return receiveIndex <= restoredCeiling
+        }
+        return false
+    }
+
+    private func reserve(_ index: UInt32, addressType: LDKNode.AddressType) {
+        ledger.reservedReceiveIndexesByAddressType[addressType.stringValue, default: []].insert(index)
+    }
+
+    private func clearReusableOnchainAddressIfReserved(isCurrent: @Sendable () -> Bool) async {
+        let reusableAddress = reusableOnchainAddress
+        guard !reusableAddress.isEmpty, await isUnavailableForReusableReceive(address: reusableAddress),
+              !Task.isCancelled, isCurrent(), reusableAddress == reusableOnchainAddress
+        else { return }
+
+        defaults.set("", forKey: "onchainAddress")
+    }
+
+    private var reusableOnchainAddress: String {
+        defaults.string(forKey: "onchainAddress") ?? ""
+    }
+
+    // MARK: - Persistence
+
+    private func persist() {
+        do {
+            try defaults.set(JSONEncoder().encode(ledger), forKey: Self.defaultsKey)
+        } catch {
+            Logger.error("Failed to persist receive address reservations: \(error)", context: "ReceiveAddressReservationStore")
+        }
+    }
+
+    /// The schema Paykit v0.1 wrote; contact and public assignments are kept only so a write does not drop them.
+    private struct Ledger: Codable {
+        static let empty = Ledger(
+            version: ReceiveAddressReservationStore.schemaVersion,
+            reservedReceiveIndexesByAddressType: [:],
+            contactAssignments: [:],
+            contactAssignmentHistory: [:],
+            restoredReservedReceiveIndexCeilingsByAddressType: [:]
+        )
+
+        var version: Int
+        var reservedReceiveIndexesByAddressType: [String: Set<UInt32>]
+        var contactAssignments: [String: StoredAssignment]
+        var contactAssignmentHistory: [String: [StoredAssignment]]
+        var restoredReservedReceiveIndexCeilingsByAddressType: [String: UInt32]
+        var publicAssignments: [String: StoredAssignment]?
+    }
+
+    private struct StoredAssignment: Codable {
+        var addressType: String
+        var receiveIndex: UInt32
+    }
+}

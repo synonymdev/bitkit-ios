@@ -103,6 +103,7 @@ class WalletViewModel: ObservableObject {
 
     private let nodeLifecycleWipeTimeout: Duration
     private let lightningService: LightningService
+    private let receiveAddressReservations: ReceiveAddressReservationStore
     private let nodeLifecycle: NodeLifecycleService
     private let coreService: CoreService
     private let electrumConfigService: ElectrumConfigService
@@ -174,11 +175,13 @@ class WalletViewModel: ObservableObject {
         pubkyProfile: PubkyProfileManager? = nil,
         usdtWallet: UsdtWalletManager? = nil,
         nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout,
+        receiveAddressReservations: ReceiveAddressReservationStore = .shared,
         receiveSessionIsCurrent: OSAllocatedUnfairLock<Bool> = OSAllocatedUnfairLock(initialState: true)
     ) {
         self.nodeLifecycleWipeTimeout = nodeLifecycleWipeTimeout
         self.usdtWallet = usdtWallet ?? UsdtWalletManager()
         self.lightningService = lightningService
+        self.receiveAddressReservations = receiveAddressReservations
         self.receiveSessionIsCurrent = receiveSessionIsCurrent
         self.nodeLifecycle = nodeLifecycle ?? lightningService
         self.coreService = coreService
@@ -1746,10 +1749,11 @@ class WalletViewModel: ObservableObject {
         let refreshID = receiveRefreshID
         try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
         var address = onchainAddress
-        // While the node starts an unused cached address is kept, as Spark's invoice needs no node. A new address comes
+        // The reservation check resolves addresses through the node, so while it starts an unused cached address is
+        // kept, as Spark's invoice needs no node; the refresh once the node runs checks it again. A new address comes
         // from the node, so it is waited for, and another refresh may have set one meanwhile.
         if nodeLifecycleState != .running {
-            if !address.isEmpty, try await !coreService.utility.isAddressUsed(address: address) {
+            if !address.isEmpty, try await !isReceiveAddressUsed(address) {
                 try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
                 return address
             }
@@ -1757,7 +1761,8 @@ class WalletViewModel: ObservableObject {
             try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
             address = onchainAddress
         }
-        guard !address.isEmpty, try await !coreService.utility.isAddressUsed(address: address) else {
+        let isUnavailable = await receiveAddressReservations.isUnavailableForReusableReceive(address: address)
+        guard !address.isEmpty, !isUnavailable, try await !isReceiveAddressUsed(address) else {
             return try await allocateReusableReceiveAddress(addressType: addressType, refreshID: refreshID)
         }
         try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
@@ -1771,9 +1776,10 @@ class WalletViewModel: ObservableObject {
         while let pending = pendingReceiveAddress, pending.addressType == addressType {
             let address = try await pending.task.value
             try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
-            let isUsed = try await coreService.utility.isAddressUsed(address: address)
+            let isUnavailable = await receiveAddressReservations.isUnavailableForReusableReceive(address: address)
+            let isUsed = isUnavailable ? false : try await isReceiveAddressUsed(address)
             try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
-            if !isUsed {
+            if !isUnavailable, !isUsed {
                 return address
             }
             if pendingReceiveAddress?.id == pending.id {
@@ -1783,11 +1789,25 @@ class WalletViewModel: ObservableObject {
 
         pendingReceiveAddress?.task.cancel()
         let id = UUID()
+        let storedAddressType = UserDefaults.standard.string(forKey: "selectedAddressType")
+        let wipe = WipeCoordinator.shared
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        // Checked again in the LDK queue, so a refresh retired while its derivation waits there does not advance the index.
+        let canAllocate: @Sendable () -> Bool = { [receiveSessionIsCurrent] in
+            !cancelled.withLock { $0 } && receiveSessionIsCurrent.withLock { $0 } && wipe.allowsWalletWork &&
+                UserDefaults.standard.string(forKey: "selectedAddressType") == storedAddressType
+        }
         let task = Task {
             do {
-                try Task.checkCancellation()
-                guard isReceiveWorkAvailable else { throw CancellationError() }
-                return try await lightningService.newAddressForType(addressType)
+                return try await withTaskCancellationHandler {
+                    try Task.checkCancellation()
+                    guard isReceiveWorkAvailable else { throw CancellationError() }
+                    return try await receiveAddressReservations.nextNonReservedReceiveAddress(
+                        addressType: addressType, isCurrent: canAllocate
+                    ) { try await self.deriveReceiveAddress(addressType: $0, isCurrent: $1) }
+                } onCancel: {
+                    cancelled.withLock { $0 = true }
+                }
             } catch {
                 if pendingReceiveAddress?.id == id {
                     pendingReceiveAddress = nil
@@ -1799,6 +1819,17 @@ class WalletViewModel: ObservableObject {
         let address = try await task.value
         try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
         return address
+    }
+
+    /// Derives the next receive address; `isCurrent` is checked in the LDK queue right before the index advances.
+    func deriveReceiveAddress(
+        addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool
+    ) async throws -> LightningService.AddressDerivationInfo {
+        try await lightningService.newAddressInfoForType(addressType, isCurrent: isCurrent)
+    }
+
+    func isReceiveAddressUsed(_ address: String) async throws -> Bool {
+        try await coreService.utility.isAddressUsed(address: address)
     }
 
     private func isReceiveRefreshCurrent(_ refreshID: UUID, addressType: LDKNode.AddressType) -> Bool {
