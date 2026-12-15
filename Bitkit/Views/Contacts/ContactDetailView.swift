@@ -231,6 +231,9 @@ struct ContactDetailView: View {
                 title: t("contacts__delete_success"),
                 accessibilityIdentifier: "ContactDeletedToast"
             )
+        } catch is CancellationError {
+            // A sign-out or reset overtook the delete, so this screen's contact belongs to a session that ended.
+            return
         } catch {
             Logger.error("Failed to delete contact: \(error)", context: "ContactDetailView")
             app.toast(type: .error, title: t("contacts__delete_error"))

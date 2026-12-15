@@ -143,7 +143,8 @@ struct ContactActivityView: View {
             isLoading = true
         }
         defer {
-            if showLoading {
+            // A cancelled load leaves the flag to the reload that replaced it.
+            if showLoading, !Task.isCancelled {
                 isLoading = false
             }
         }

@@ -882,10 +882,12 @@ struct AppScene: View {
         }
     }
 
-    /// The signed-in session whose contacts the foreground keeps current, while contacts are on.
+    /// The signed-in session whose contacts the foreground keeps current, while contacts are on. A Ring identity has no
+    /// contacts here, and nothing refreshes while a wipe runs.
     private var foregroundContactSession: PubkyProfileManager.SignedInSession? {
         guard isContactRefreshForeground, network.isConnected, PaykitFeatureFlags.isUIEnabled,
-              wallet.walletExists == true, pubkyProfile.authState == .authenticated
+              wallet.walletExists == true, !wipeCoordinator.isGateUp, pubkyProfile.authState == .authenticated,
+              !pubkyProfile.isRingAdoptedIdentity
         else { return nil }
         return pubkyProfile.currentSession
     }

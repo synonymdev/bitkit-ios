@@ -219,6 +219,7 @@ struct AddContactView: View {
         guard !isSaving else { return }
         isSaving = true
         defer { isSaving = false }
+        let origin = navigation.path
 
         do {
             guard let normalizedPublicKey else {
@@ -231,6 +232,8 @@ struct AddContactView: View {
                 existingProfile: fetchedProfile,
                 ownPublicKey: pubkyProfile.publicKey
             )
+            // The user may have left while it saved; only this screen moves on.
+            guard navigation.path == origin else { return }
             navigation.path = [.contacts, .contactSaved(publicKey: normalizedPublicKey)]
         } catch is CancellationError {
             Logger.info("Contact save stopped by a session change", context: "AddContactView")

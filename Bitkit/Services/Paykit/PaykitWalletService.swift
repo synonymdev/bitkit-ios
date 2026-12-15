@@ -64,11 +64,12 @@ final class PaykitWalletService: Sendable {
         await takeover.decline()
     }
 
-    /// The yes holds for the asking identity within the start it triggers; a yes that start did not use is dropped.
+    /// The yes holds for the asking identity within the start it triggers; a yes that start did not use is dropped. A
+    /// shutdown or wipe before that start ends its attempt, so the yes opens nothing after them.
     static func confirmSignerTakeover(_ lifecycle: PaykitWalletLifecycle<some Sendable>, takeover: PaykitSignerTakeover) async {
         let attempt = await lifecycle.currentAttempt()
         await takeover.approve(attempt: attempt)
-        await lifecycle.start()
+        await lifecycle.start(in: attempt)
         await takeover.dropApproval(for: attempt)
     }
 

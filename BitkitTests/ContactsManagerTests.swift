@@ -771,6 +771,22 @@ final class ContactsManagerTests: XCTestCase {
         await manager.waitForProfileRefreshForTesting()
     }
 
+    func testAnAddDuringTheSessionsFirstLoadIsKept() async throws {
+        let host = FakeContactsHost(saved: [])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        await host.holdSaves()
+
+        let add = Task { try await manager.addContact(publicKey: aliceKey, existingProfile: makeProfile(publicKey: aliceKey)) }
+        while await host.heldSaves < 1 {
+            await Task.yield()
+        }
+        try await manager.loadContacts(for: "owner")
+        await host.releaseSaves()
+        try await add.value
+
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
+    }
+
     func testContactRemovalLeavesTheContactsOfASessionThatStartedMeanwhile() async throws {
         let host = FakeContactsHost(saved: [aliceKey])
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
@@ -785,7 +801,10 @@ final class ContactsManagerTests: XCTestCase {
         manager.reset()
         manager.contacts = [makeContact(publicKey: aliceKey)]
         await host.releaseRemovals()
-        try await removal.value
+        do {
+            try await removal.value
+            XCTFail("An overtaken removal reports it was cancelled")
+        } catch is CancellationError {}
 
         XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey], "The next session's list is left as it is")
         XCTAssertFalse(manager.isRemoving(publicKey: aliceKey))

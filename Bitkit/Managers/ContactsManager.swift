@@ -572,9 +572,12 @@ class ContactsManager: ObservableObject {
     private func useResolvedProfiles(of ownerPublicKey: String) {
         let owner = PubkyPublicKeyFormat.normalized(ownerPublicKey) ?? ownerPublicKey
         guard owner != resolvedProfilesOwner else { return }
-        if resolvedProfilesOwner != nil {
-            endRemovalSession()
+        guard resolvedProfilesOwner != nil else {
+            // The session's first load: a reset already cleared the last owner's state, and work this session started stays.
+            resolvedProfilesOwner = owner
+            return
         }
+        endRemovalSession()
         forgetResolvedProfiles(owner: owner)
     }
 
@@ -868,7 +871,8 @@ class ContactsManager: ObservableObject {
     }
 
     /// Removes the contact from the allow list and blocks it, so it does not come back on its own, then drops its
-    /// override. Also stops the profile lookups of the contact, the running refresh's and any a screen started.
+    /// override. Also stops the profile lookups of the contact, the running refresh's and any a screen started. Throws
+    /// `CancellationError` when a reset overtook the removal, leaving the next session's state as it is.
     func removeContact(publicKey: String) async throws {
         guard let prefixedKey = PubkyPublicKeyFormat.normalized(publicKey) else {
             throw ContactsManagerError.invalidPublicKey
@@ -884,11 +888,11 @@ class ContactsManager: ObservableObject {
         }
 
         try await contactsHost.removeContact(publicKey: prefixedKey)
-        stopProfileLookups(for: [prefixedKey])
         guard session == removalSession else {
             Logger.info("Kept the contacts a reset loaded during a contact removal", context: "ContactsManager")
-            return
+            throw CancellationError()
         }
+        stopProfileLookups(for: [prefixedKey])
         removedContactKeys.insert(prefixedKey)
         tagChanges[prefixedKey]?.cancel()
         tagChanges[prefixedKey] = nil
@@ -900,8 +904,10 @@ class ContactsManager: ObservableObject {
 
     /// Stops the running profile refresh and every lookup a screen started first: every contact is going, their reads would
     /// only compete with the removals, and a contact can be added back with a newer profile before one returns. Removes
-    /// every contact it can and throws the first failure, leaving listed only the contacts still saved.
+    /// every contact it can and throws the first failure, leaving listed only the contacts still saved. Throws
+    /// `CancellationError` when a reset overtook it, leaving the next session's state as it is.
     func deleteAllContacts() async throws {
+        let session = removalSession
         stopProfileRefresh()
         stopPendingProfileLookups()
         let entries = try await contactsHost.contacts()
@@ -915,6 +921,14 @@ class ContactsManager: ObservableObject {
             } catch {
                 failure = failure ?? error
             }
+        }
+        guard session == removalSession else {
+            Logger.info("Kept the contacts a reset loaded while deleting all contacts", context: "ContactsManager")
+            throw CancellationError()
+        }
+        for key in deletedKeys {
+            tagChanges[key]?.cancel()
+            tagChanges[key] = nil
         }
         removedContactKeys.formUnion(deletedKeys)
         Self.removeContactProfileOverrides(publicKeys: deletedKeys)
@@ -932,6 +946,8 @@ class ContactsManager: ObservableObject {
     func deleteAllContactsBestEffort() async {
         do {
             try await deleteAllContacts()
+        } catch is CancellationError {
+            return
         } catch {
             Logger.warn("Continuing after contact cleanup failed: \(error)", context: "ContactsManager")
             Self.clearContactProfileOverrides()
