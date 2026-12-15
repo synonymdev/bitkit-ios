@@ -1,3 +1,4 @@
+import BitkitCore
 import Paykit
 import SwiftUI
 
@@ -66,14 +67,42 @@ enum PaykitPaymentChoice {
     }
 }
 
-@MainActor
 extension PaykitPaymentChoice {
-    /// What paying `sats` on-chain from spending costs now, quoted to the wallet's own address since the payee's is
-    /// known only once Paykit picks the endpoint; nil when Spark can't quote it.
-    static func spendingOnchainFeeSats(sats: UInt64, quoteAddress: String) async -> UInt64? {
+    /// The on-chain fee from spending the user reviews: Spark's withdrawal fee, else, when Spark can't quote or cover the
+    /// amount, the Lightning-funded Pubky Swap's own fee; nil when neither quotes.
+    static func spendingOnchainFeeSats(sparkFee: () async -> UInt64?, swapFee: () async -> UInt64?) async -> UInt64? {
+        if let fee = await sparkFee() {
+            return fee
+        }
+        return await swapFee()
+    }
+
+    /// Quotes to the wallet's own address, since the payee's is known only once Paykit picks the endpoint.
+    @MainActor
+    static func spendingOnchainFeeSats(sats: UInt64, lightningSats: UInt64, quoteAddress: String) async -> UInt64? {
+        guard sats > 0, !quoteAddress.isEmpty else { return nil }
         let spark = SparkManager.shared
-        guard sats > 0, !quoteAddress.isEmpty, spark.isReady, spark.sendableSats >= sats else { return nil }
-        return try? await spark.withdrawalFeeSats(to: quoteAddress, amountSats: sats)
+        return await spendingOnchainFeeSats(
+            sparkFee: {
+                guard spark.isReady, spark.sendableSats >= sats else { return nil }
+                return try? await spark.withdrawalFeeSats(to: quoteAddress, amountSats: sats)
+            },
+            swapFee: { await swapFeeSats(sats: sats, lightningSats: lightningSats, address: quoteAddress) }
+        )
+    }
+
+    private static func swapFeeSats(sats: UInt64, lightningSats: UInt64, address: String) async -> UInt64? {
+        guard PubkySwapsRouteService.isEnabled, let identifier = PaykitBitcoin.onchainIdentifier(address: address),
+              let route = try? await PubkySwapsRouteService.quote(
+                  amountSats: sats,
+                  endpoint: BitkitCore.PaykitEndpoint(methodId: identifier, value: address),
+                  lightningSpendableSats: lightningSats,
+                  onchainSpendableSats: 0,
+                  contacts: []
+              ),
+              case let .swap(quote) = route, quote.deliveredSat == sats, quote.debitSat >= sats
+        else { return nil }
+        return quote.debitSat - sats
     }
 }
 

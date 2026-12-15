@@ -102,7 +102,9 @@ struct ContactPaymentSheet: View {
         }
         .task(id: sats) {
             spendingOnchainFee = nil
-            spendingOnchainFee = await PaykitPaymentChoice.spendingOnchainFeeSats(sats: sats, quoteAddress: wallet.onchainAddress)
+            spendingOnchainFee = await PaykitPaymentChoice.spendingOnchainFeeSats(
+                sats: sats, lightningSats: UInt64(max(wallet.maxSendLightningSats, 0)), quoteAddress: wallet.onchainAddress
+            )
         }
         .paykitConfirmation($question, onCancel: { confirmed = [] }) { refusal in
             confirmed.append(refusal)
