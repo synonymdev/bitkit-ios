@@ -49,6 +49,13 @@ struct WalletBackupRestoreGate {
         self.clear = clear
     }
 
+    /// Whether a retried wallet start restores the backup first. Only an unfinished restore does: one whose pending
+    /// marker is still set, or one begun in this process that has not finished. Once a restore finished, a retry starts
+    /// the wallet the way it starts an existing one, with no second fetch that could fail and block the start.
+    static func retryNeedsRestore(isRestoringWallet: Bool, didCompleteRestore: Bool, hasPendingRestore: Bool) -> Bool {
+        hasPendingRestore || isRestoringWallet && !didCompleteRestore
+    }
+
     static func blocksWalletStart(
         isRestoreRunning: Bool,
         hasPendingRestore: Bool,

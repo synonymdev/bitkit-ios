@@ -1355,6 +1355,15 @@ final class PaykitPaymentStateBackupTests: XCTestCase {
         ))
     }
 
+    func testARetriedStartRestoresOnlyAnUnfinishedRestore() {
+        // A restore that finished leaves only the node to start, even while the wallet still shows as restoring.
+        XCTAssertFalse(WalletBackupRestoreGate.retryNeedsRestore(isRestoringWallet: true, didCompleteRestore: true, hasPendingRestore: false))
+        XCTAssertTrue(WalletBackupRestoreGate.retryNeedsRestore(isRestoringWallet: true, didCompleteRestore: false, hasPendingRestore: false))
+        XCTAssertTrue(WalletBackupRestoreGate.retryNeedsRestore(isRestoringWallet: true, didCompleteRestore: true, hasPendingRestore: true))
+        XCTAssertTrue(WalletBackupRestoreGate.retryNeedsRestore(isRestoringWallet: false, didCompleteRestore: false, hasPendingRestore: true))
+        XCTAssertFalse(WalletBackupRestoreGate.retryNeedsRestore(isRestoringWallet: false, didCompleteRestore: false, hasPendingRestore: false))
+    }
+
     func testWalletBackupRestoreGateRetainsFailuresAndReplaysPayloadUntilCompletion() async throws {
         var storedPayload: Data?
         let gate = WalletBackupRestoreGate(
