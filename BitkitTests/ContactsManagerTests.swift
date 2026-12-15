@@ -518,6 +518,16 @@ final class ContactsManagerTests: XCTestCase {
         await host.releaseSaves()
         await assertCancelled(saveAdd)
         XCTAssertTrue(manager.contacts.isEmpty, "An add a reset overtook during its save adds nothing to the cleared list")
+
+        await host.failSaves(of: [aliceKey])
+        await host.holdSaves()
+        let failedAdd = Task { try await manager.addContact(publicKey: aliceKey, existingProfile: publishedContactProfile) }
+        while await host.heldSaves < 1 {
+            await Task.yield()
+        }
+        manager.reset()
+        await host.releaseSaves()
+        await assertCancelled(failedAdd)
     }
 
     // MARK: - Import

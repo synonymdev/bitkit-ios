@@ -1338,7 +1338,7 @@ extension AppViewModel {
             return
         }
 
-        if PubkyPublicKeyFormat.normalized(normalized) != nil {
+        if PubkyPublicKeyFormat.normalized(normalized) != nil || URL(string: normalized).flatMap(PubkyContactLink.publicKey(from:)) != nil {
             guard currentSequence == manualEntryValidationSequence else { return }
             if PaykitFeatureFlags.isUIEnabled {
                 manualEntryValidationResult = .valid

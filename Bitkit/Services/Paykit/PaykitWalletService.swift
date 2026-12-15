@@ -42,7 +42,14 @@ final class PaykitWalletService: Sendable {
     func wipe() async throws {
         // The question goes first, so a yes given while the wipe runs starts nothing.
         await PaykitSignerTakeover.shared.decline()
-        try await lifecycle.wipe()
+        do {
+            try await lifecycle.wipe()
+        } catch {
+            await PaykitSignerTakeover.shared.decline()
+            throw error
+        }
+        // As at a shutdown, a question an open already under way asked goes too.
+        await PaykitSignerTakeover.shared.decline()
     }
 
     /// The user agreed that this device takes over signing from the identity's other signer: enrollment runs again with
@@ -142,6 +149,8 @@ final class PaykitWalletService: Sendable {
     }
 
     private static func openWallet(_ attempt: PaykitOpenAttempt) async throws -> NativeWallet? {
+        // Read before the session check, so a no the user gives meanwhile answers this open too.
+        let declinesAtStart = await MainActor.run { PaykitSignerTakeover.shared.declines }
         guard await allowsOpen(),
               PaykitFeatureFlags.isUIEnabled,
               let dispatchOrigin = Env.paykitDispatchOrigin,
@@ -193,7 +202,8 @@ final class PaykitWalletService: Sendable {
             identity: identity
         )
         return try await enroll(
-            flow, identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, attempt: attempt, takeover: PaykitSignerTakeover.shared
+            flow, identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, attempt: attempt, takeover: PaykitSignerTakeover.shared,
+            declinesAtStart: declinesAtStart
         )
     }
 
@@ -204,10 +214,14 @@ final class PaykitWalletService: Sendable {
         identitySecret: Data,
         dispatchOrigin: String,
         attempt: PaykitOpenAttempt,
-        takeover: PaykitSignerTakeover
+        takeover: PaykitSignerTakeover,
+        declinesAtStart: Int? = nil
     ) async throws -> Steps.Wallet? {
         let approved = await takeover.takeApproval(identity: flow.identity, attempt: attempt)
-        let declines = await takeover.declines
+        var declines = declinesAtStart
+        if declines == nil {
+            declines = await takeover.declines
+        }
         do {
             return try await flow.enroll(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, confirmSignerTakeover: { approved })
         } catch WalletError.SignerRestoreRequired {
