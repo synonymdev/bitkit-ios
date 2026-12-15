@@ -1752,6 +1752,8 @@
 "wallet__payment_request_priced_by_rate" = "Het bedrag van dit verzoek hangt af van een wisselkoers. Betalen tegen de huidige koers?";
 "wallet__payment_request_refused" = "Dit verzoek kan nu niet worden betaald. Er is niets verzonden.";
 "wallet__payment_request_on_its_way" = "Je betaling is onderweg.";
+"wallet__payment_request_needs_check" = "Deze betaling is mogelijk al betaald. Controleer hem voordat je opnieuw betaalt.";
+"wallet__payment_request_spending_onchain_fee" = "Kosten bij on-chain betaling";
 "wallet__payment_request_paid" = "Je betaling is gelukt.";
 "wallet__payment_request_failed" = "Je betaling is niet gelukt. Er is niets verzonden.";
 "wallet__contact_pay_public_title" = "Openbaar adres";

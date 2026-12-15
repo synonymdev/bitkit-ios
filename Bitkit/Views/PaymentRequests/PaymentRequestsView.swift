@@ -49,18 +49,23 @@ enum PaymentRequestDisplay {
 final class PaymentRequestsModel {
     private(set) var incoming: [PaykitIncomingRequest] = []
     private(set) var sent: [PaykitSentRequest] = []
+    /// Requests whose payment may already have been paid and needs checking.
+    private(set) var checked: Set<Data> = []
     private(set) var hasLoaded = false
 
     private let host: PaykitRequestsHost
+    private let checks: PaykitPaymentChecks
 
-    init(host: PaykitRequestsHost = PaykitWalletRequests.shared) {
+    init(host: PaykitRequestsHost = PaykitWalletRequests.shared, checks: PaykitPaymentChecks = .live) {
         self.host = host
+        self.checks = checks
     }
 
     func load() async {
         do {
             incoming = try await host.incomingRequests()
             sent = try await host.sentRequests()
+            checked = Set(checks.all().compactMap(\.requestHash))
         } catch PaykitRequestsError.walletUnavailable {
             // The wallet opens after the node; the next change notification loads it.
         } catch {
@@ -210,7 +215,7 @@ struct PaymentRequestsView: View {
     @State private var model = PaymentRequestsModel()
 
     private var activeIncoming: [PaykitIncomingRequest] {
-        model.incoming.filter { PaymentRequestDisplay.isActive($0.status) }
+        model.incoming.filter { PaymentRequestDisplay.isActive($0.status) || needsCheck($0) }
     }
 
     private var activeSent: [PaykitSentRequest] {
@@ -218,7 +223,11 @@ struct PaymentRequestsView: View {
     }
 
     private var pastIncoming: [PaykitIncomingRequest] {
-        model.incoming.filter { !PaymentRequestDisplay.isActive($0.status) }
+        model.incoming.filter { !PaymentRequestDisplay.isActive($0.status) && !needsCheck($0) }
+    }
+
+    private func needsCheck(_ request: PaykitIncomingRequest) -> Bool {
+        model.checked.contains(request.id.requestHash)
     }
 
     private var pastSent: [PaykitSentRequest] {
@@ -275,15 +284,17 @@ struct PaymentRequestsView: View {
     }
 
     private func incomingCard(_ request: PaykitIncomingRequest) -> some View {
-        PaymentRequestCard(
+        // A payment that may already have gone out is never offered again.
+        let isPayable = request.isPayable && !needsCheck(request)
+        return PaymentRequestCard(
             counterparty: request.payee,
             amount: request.amount,
             note: request.note,
-            status: t(PaymentRequestDisplay.statusKey(request.status)),
-            isHighlighted: request.isPayable,
+            status: t(needsCheck(request) ? "wallet__payment_request_needs_check" : PaymentRequestDisplay.statusKey(request.status)),
+            isHighlighted: isPayable,
             accessibilityId: request.id.requestHash.hex,
-            onPay: request.isPayable ? { sheets.showSheet(.paymentRequest, data: request) } : nil,
-            onDecline: request.isPayable ? { await decline(request) } : nil
+            onPay: isPayable ? { sheets.showSheet(.paymentRequest, data: request) } : nil,
+            onDecline: isPayable ? { await decline(request) } : nil
         )
     }
 

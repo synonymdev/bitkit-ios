@@ -119,16 +119,16 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         XCTAssertEqual(recorder.events, [.apply(paid), .acknowledge(paid)])
     }
 
-    func testRanksOrderOpenFailedPaid() {
+    func testRanksOrderOpenNeedsCheckFailedPaid() {
         let cases: [(PaymentOutcome, PaykitOutcomeRank)] = [
             (paid, .paid),
             (.paidUnreported(attemptId: "a1"), .paid),
             (.paidOutcomeUnwritten(attemptId: "a1"), .paid),
             (.recordHeld(attemptId: "a1"), .paid),
-            (.recordDivergent(attemptId: "a1", record: Data([1])), .paid),
+            (.recordDivergent(attemptId: "a1", record: Data([1])), .needsCheck),
             (failed, .failed),
             (pending, .open),
-            (.uncertain(attemptId: "a1"), .open),
+            (.uncertain(attemptId: "a1"), .needsCheck),
             (.resolved(attemptId: "a1"), .open),
             (.other(attemptId: "a1"), .open),
         ]
@@ -136,7 +136,8 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
             XCTAssertEqual(PaykitOutcomeRank(outcome), rank)
             XCTAssertEqual(PaykitOutcomeRank.attemptId(outcome), "a1")
         }
-        XCTAssertLessThan(PaykitOutcomeRank.open, .failed)
+        XCTAssertLessThan(PaykitOutcomeRank.open, .needsCheck)
+        XCTAssertLessThan(PaykitOutcomeRank.needsCheck, .failed)
         XCTAssertLessThan(PaykitOutcomeRank.failed, .paid)
     }
 
@@ -148,5 +149,52 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         XCTAssertEqual(try file.load(), [:])
         try file.save(["a1": .paid, "a2": .failed])
         XCTAssertEqual(try file.load(), ["a1": .paid, "a2": .failed])
+    }
+
+    func testAPaymentThatMayHavePaidStaysACheckUntilAConclusiveOutcome() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let checks = PaykitPaymentChecks(url: directory.appendingPathComponent("payment-checks.json"))
+        let notices = NoticeRecorder()
+        let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { notices.record($0) })
+        var attempt = PaykitMethodAttempt(
+            attemptId: "a1", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.00001", rail: .lightning, createdAtMs: 1
+        )
+        attempt.paymentHash = "abcd"
+
+        try await effects.apply(.uncertain(attemptId: "a1"), payment: nil, attempt: attempt)
+        XCTAssertEqual(checks.check(activityId: "ABCD")?.attemptId, "a1")
+
+        try await effects.apply(failed, payment: nil, attempt: attempt)
+        XCTAssertTrue(checks.all().isEmpty)
+        XCTAssertEqual(notices.notices, [.needsCheck, .failed])
+    }
+
+    func testAUsdtPaymentLinksItsTransfer() throws {
+        var attempt = PaykitMethodAttempt(
+            attemptId: "a1", endpoint: PaykitUsdt.identifier, payload: "0xabc", amountValue: "1", rail: .usdt, createdAtMs: 1
+        )
+        attempt.usdtQuoteId = "quote-1"
+        XCTAssertEqual(PaykitAppOutcomeEffects.activity(attempt), .usdt(transferId: "quote-1"))
+
+        let suite = "PaykitUsdtContactsTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let contacts = PaykitUsdtContacts(defaults: defaults)
+        contacts.set("pk1", forTransfer: "quote-1")
+        XCTAssertEqual(contacts.contact(forTransfer: "quote-1"), "pk1")
+    }
+}
+
+private final class NoticeRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [PaykitAppOutcomeEffects.Notice] = []
+
+    var notices: [PaykitAppOutcomeEffects.Notice] {
+        lock.withLock { recorded }
+    }
+
+    func record(_ notice: PaykitAppOutcomeEffects.Notice) {
+        lock.withLock { recorded.append(notice) }
     }
 }

@@ -1741,6 +1741,8 @@
 "wallet__payment_request_priced_by_rate" = "Сумма этого запроса зависит от обменного курса. Оплатить по текущему курсу?";
 "wallet__payment_request_refused" = "Этот запрос сейчас нельзя оплатить. Ничего не отправлено.";
 "wallet__payment_request_on_its_way" = "Ваш платёж в пути.";
+"wallet__payment_request_needs_check" = "Возможно, этот платёж уже оплачен. Проверьте его, прежде чем платить снова.";
+"wallet__payment_request_spending_onchain_fee" = "Комиссия при оплате в блокчейне";
 "wallet__payment_request_paid" = "Ваш платёж прошёл.";
 "wallet__payment_request_failed" = "Ваш платёж не прошёл. Ничего не отправлено.";
 "wallet__contact_pay_public_title" = "Публичный адрес";

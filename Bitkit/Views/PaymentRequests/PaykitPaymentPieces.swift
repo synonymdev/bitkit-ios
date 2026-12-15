@@ -47,15 +47,66 @@ enum PaykitPaymentChoice {
         return spendingSats >= sats ? .spending : .savings
     }
 
-    /// Spending pays over Lightning; savings pays on-chain, never without a reviewed fee rate.
-    static func plan(sats: UInt64?, option: PaykitPaymentOption?, satsPerVbyte: UInt32?) -> PaykitPaymentPlan? {
+    /// Spending pays over Lightning, or an on-chain endpoint within the reviewed `spendingOnchainFeeSats`; savings pays
+    /// on-chain, never without a reviewed fee rate.
+    static func plan(
+        sats: UInt64?,
+        option: PaykitPaymentOption?,
+        satsPerVbyte: UInt32?,
+        spendingOnchainFeeSats: UInt64?
+    ) -> PaykitPaymentPlan? {
         guard let sats, sats > 0, let option else { return nil }
         switch option {
         case .spending:
-            return PaykitPaymentPlan(rail: .lightning, amountSats: sats)
+            return .spending(sats: sats, onchainFeeCapSats: spendingOnchainFeeSats)
         case .savings:
             guard let satsPerVbyte else { return nil }
             return PaykitPaymentPlan(rail: .onchain, amountSats: sats, satsPerVbyte: satsPerVbyte)
+        }
+    }
+}
+
+@MainActor
+extension PaykitPaymentChoice {
+    /// What paying `sats` on-chain from spending costs now, quoted to the wallet's own address since the payee's is
+    /// known only once Paykit picks the endpoint; nil when Spark can't quote it.
+    static func spendingOnchainFeeSats(sats: UInt64, quoteAddress: String) async -> UInt64? {
+        let spark = SparkManager.shared
+        guard sats > 0, !quoteAddress.isEmpty, spark.isReady, spark.sendableSats >= sats else { return nil }
+        return try? await spark.withdrawalFeeSats(to: quoteAddress, amountSats: sats)
+    }
+}
+
+/// The most paying from spending costs when the payee takes only on-chain.
+struct PaykitSpendingOnchainFeeRow: View {
+    let fee: UInt64
+    let identifier: String
+
+    var body: some View {
+        SendSectionView(t("wallet__payment_request_spending_onchain_fee")) {
+            MoneyText(sats: Int(clamping: fee), size: .bodySSB, symbol: true, prefix: "≤", fillsWidth: false)
+                .accessibilityIdentifier(identifier)
+        }
+    }
+}
+
+/// Says a payment may already have been paid and needs checking, while Paykit keeps it as a check.
+struct PaykitPaymentCheckNote: View {
+    let activityId: String
+
+    var body: some View {
+        if PaykitFeatureFlags.isUIAvailable, PaykitFeatureFlags.isUIEnabled, PaykitPaymentChecks.live.check(activityId: activityId) != nil {
+            HStack(alignment: .top, spacing: 8) {
+                Image("warning")
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundColor(.yellowAccent)
+                    .frame(width: 16, height: 16)
+                CaptionText(t("wallet__payment_request_needs_check"), textColor: .white64)
+            }
+            .padding(.vertical, 16)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("PaykitPaymentCheckNote")
         }
     }
 }

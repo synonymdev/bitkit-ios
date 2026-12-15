@@ -1749,6 +1749,8 @@
 "wallet__payment_request_priced_by_rate" = "El monto de esta solicitud depende de un tipo de cambio. ¿Pagarla al tipo actual?";
 "wallet__payment_request_refused" = "Esta solicitud no se puede pagar en este momento. No se envió nada.";
 "wallet__payment_request_on_its_way" = "Tu pago está en camino.";
+"wallet__payment_request_needs_check" = "Es posible que este pago ya se haya realizado. Revísalo antes de volver a pagar.";
+"wallet__payment_request_spending_onchain_fee" = "Comisión si se paga on-chain";
 "wallet__payment_request_paid" = "Tu pago se completó.";
 "wallet__payment_request_failed" = "Tu pago no se completó. No se envió nada.";
 "wallet__contact_pay_public_title" = "Dirección pública";
