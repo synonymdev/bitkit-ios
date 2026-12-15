@@ -418,10 +418,10 @@ struct MainNavView: View {
                     await handlePendingDeepLink()
                 }
             }
+            .onChange(of: scenePhase) { _, phase in
+                app.contactLinks.sceneChanged(isActive: phase == .active)
+            }
             .task(id: scenePhase == .active) {
-                // A task cancelled before its first turn belongs to a view already gone.
-                guard !Task.isCancelled else { return }
-                app.contactLinks.sceneChanged(isActive: scenePhase == .active)
                 guard scenePhase == .active, canHandleDeepLinks,
                       let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url)
                 else { return }
@@ -436,11 +436,11 @@ struct MainNavView: View {
                 await handlePendingDeepLink()
             }
             .onChange(of: canPrepareContactDeepLink) { _, canPrepare in
-                guard canHandleDeepLinks, canPrepare else { return }
+                guard canHandleDeepLinks, canPrepare, let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url) else { return }
                 Task { await handlePendingDeepLink() }
             }
             .onChange(of: isContactDeepLinkReady) { _, isReady in
-                guard canHandleDeepLinks, isReady else { return }
+                guard canHandleDeepLinks, isReady, let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url) else { return }
                 Task { await handlePendingDeepLink() }
             }
             .alert(
