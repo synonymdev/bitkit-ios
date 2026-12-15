@@ -205,6 +205,42 @@ final class JadeManagerTests: XCTestCase {
         XCTAssertEqual(store.paymentMoves, ["\(legacyWalletId)->\(JadeFixtures.walletId)"])
     }
 
+    func testAWiredConnectLeavesThePaymentsOfAnOlderIdAnotherPairingStillHolds() async throws {
+        store.devices = [JadeFixtures.knownEntry()]
+        service.stubs.scanned = [JadeFixtures.device()]
+        let moves = SnapshotPersistQueue()
+        let sut = makeManager(keptTagMoves: moves)
+        try await sut.connectKnownDevice(deviceId: JadeFixtures.deviceId)
+        await moves.drain(walletId: JadeFixtures.walletId)
+        let saved = try XCTUnwrap(store.saves.last)
+        let savedXpubs = try XCTUnwrap(saved.first?.xpubs)
+        let legacyWalletId = try HwWalletId.derive(xpubs: savedXpubs, vendor: .blockstream)
+        // Another Jade whose stored id is this one's older id.
+        let holder = HwKnownDevice(
+            id: "jade:other",
+            name: "Jade OTHER",
+            path: "ble:other",
+            transportType: "bluetooth",
+            model: "Jade",
+            lastConnectedAt: Date(timeIntervalSince1970: 0),
+            xpubs: ["nativeSegwit": "zOther"],
+            walletId: legacyWalletId,
+            vendor: .blockstream,
+            jadeDeviceId: "other"
+        )
+        store.devices = saved + [holder]
+        store.paymentIds = [legacyWalletId]
+        store.taggedIds = [legacyWalletId]
+        store.pendingNames = [legacyWalletId: "Other Jade"]
+
+        try await sut.connectKnownDevice(deviceId: JadeFixtures.deviceId)
+        await moves.drain(walletId: JadeFixtures.walletId)
+
+        XCTAssertEqual(store.paymentMoves, [])
+        XCTAssertEqual(store.tagMoves, [])
+        XCTAssertNil(store.saves.last?.first { $0.id == JadeFixtures.deviceId }?.customLabel, "the other pairing keeps its name")
+    }
+
     /// A Jade added by QR code and removed without its data could not name the older all-accounts id; the next
     /// wired connect drops what was kept there instead of bringing it back.
     func testAWiredConnectOfAWalletRemovedWithoutItsDataDropsWhatWasKeptUnderTheOlderId() async throws {

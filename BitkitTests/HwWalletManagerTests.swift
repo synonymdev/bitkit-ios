@@ -14,6 +14,7 @@ final class HwWalletManagerTests: XCTestCase {
         private let lock = NSLock()
 
         private(set) var startedParams: [WatcherParams] = []
+        private(set) var startedListeners: [EventListener] = []
         private(set) var stoppedWatcherIds: [String] = []
         var stopShouldFail = false
 
@@ -30,9 +31,10 @@ final class HwWalletManagerTests: XCTestCase {
         struct StopError: Error {}
         struct StartError: Error {}
 
-        func startWatcher(params: WatcherParams, listener _: EventListener) async throws {
+        func startWatcher(params: WatcherParams, listener: EventListener) async throws {
             let (shouldFail, shouldHold) = lock.withLock {
                 startedParams.append(params)
+                startedListeners.append(listener)
                 return (startFailures.contains(params.watcherId), holdStart)
             }
 
@@ -1275,6 +1277,43 @@ final class HwWalletManagerTests: XCTestCase {
         ))
         await vm.drainPendingPersists()
         XCTAssertEqual(persistedSnapshots.last?.isComplete, false)
+    }
+
+    func testACallbackQueuedByAReplacedWatcherIsDropped() async {
+        let mock = MockWatcherService()
+        var electrum = "ssl://a:1"
+        let vm = HwWalletManager(
+            watcherService: mock,
+            monitoredTypes: { ["nativeSegwit"] },
+            electrumUrl: { electrum },
+            network: { .regtest },
+            persistSnapshot: { _ in },
+            deleteActivities: { _ in },
+            keptTagMoves: SnapshotPersistQueue(),
+            retainedSends: .inMemory()
+        )
+        let device = makeDevice(id: "dev1", xpubs: ["nativeSegwit": "zNS"])
+        vm.updateDevices(knownDevices: [device], connectedDeviceId: nil)
+        await waitUntil { mock.startedParams.count == 1 }
+        electrum = "ssl://b:2"
+        vm.reconcileForSettingsChange()
+        await waitUntil { mock.startedParams.count == 2 }
+        let id = watcherId("dev1", "nativeSegwit")
+        XCTAssertEqual(mock.startedParams.last?.watcherId, id, "the restart reuses the watcher id")
+
+        mock.startedListeners[0].onEvent(watcherId: id, event: makeEvent(
+            [makeActivity(txId: "old", value: 40000, txType: .received)], total: 40000
+        ))
+        mock.startedListeners[1].onEvent(watcherId: id, event: makeEvent(
+            [makeActivity(txId: "new", value: 50000, txType: .received)], total: 50000
+        ))
+        await waitUntil { vm.wallets.first?.balanceSats == 50000 }
+        mock.startedListeners[0].onEvent(watcherId: id, event: makeEvent(
+            [makeActivity(txId: "old", value: 40000, txType: .received)], total: 40000
+        ))
+        try? await Task.sleep(nanoseconds: 100_000_000)
+
+        XCTAssertEqual(vm.wallets.first?.balanceSats, 50000)
     }
 
     func testUnmonitoringAddressTypeKeepsGroupComplete() async {

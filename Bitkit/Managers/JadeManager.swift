@@ -461,7 +461,13 @@ final class JadeManager {
         // Only names are read here, so a reconnect never waits on Core for tag rows; a first add reads them in
         // `resolvedWalletId`, to find a derived id's kept tags.
         let pendingNames = store.loadPendingNames()
-        let legacyNameIds = HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: walletId, keptWalletIds: Set(pendingNames.keys))
+        // An older id another pairing still holds keeps its name: it belongs to that pairing.
+        let heldIds = Set(devices.compactMap(\.resolvedWalletId))
+        let legacyNameIds = HwKnownDeviceMatching.legacyJadeWalletIds(
+            xpubs: xpubs,
+            walletId: walletId,
+            keptWalletIds: Set(pendingNames.keys).subtracting(heldIds)
+        )
         let pendingNameOf = { (id: String?) in id.flatMap { pendingNames[$0] }.flatMap { $0.isEmpty ? nil : $0 } }
         let pendingName = pendingNameOf(walletId) ?? (isDropped ? nil : legacyNameIds.lazy.compactMap(pendingNameOf).first)
 
@@ -491,8 +497,10 @@ final class JadeManager {
             // Off the connect path, so the connect never waits on Core for the move or outlives a disconnect while it runs.
             // Queued per wallet, so a removal of this wallet waits for it instead of racing it.
             let store = store
+            // An id another pairing still holds keeps its tags and payments: they belong to that pairing.
+            let held = Set(updated.compactMap(\.resolvedWalletId))
             keptTagMoves.enqueue(walletId: walletId) {
-                let tagged = await store.taggedWalletIds()
+                let tagged = await store.taggedWalletIds().subtracting(held)
                 for legacyWalletId in HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: walletId, keptWalletIds: tagged) {
                     if isDropped {
                         await store.deleteKeptTags(walletId: legacyWalletId)
@@ -501,7 +509,7 @@ final class JadeManager {
                     }
                 }
                 // A payment sent from this Jade under its older id is reconciled only under the id it holds now.
-                let paying = await store.paymentWalletIds()
+                let paying = await store.paymentWalletIds().subtracting(held)
                 for legacyWalletId in HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: walletId, keptWalletIds: paying) {
                     await store.movePayments(fromWalletId: legacyWalletId, toWalletId: walletId)
                 }

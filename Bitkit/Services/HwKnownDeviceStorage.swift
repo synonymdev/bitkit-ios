@@ -239,6 +239,7 @@ enum HwKnownDeviceStorage {
     private static let key = "trezor.knownDevices"
     private static let pendingNamesKey = "trezor.pendingWalletNames"
     private static let droppedJadeWalletIdsKey = "jade.droppedWalletIds"
+    private static let pairedDroppedJadeWalletIdsKey = "jade.pairedDroppedWalletIds"
     private static let namesChangedSubject = PassthroughSubject<Void, Never>()
 
     /// Load the known devices of `vendor`, or of every vendor when nil, most recently connected first.
@@ -307,6 +308,7 @@ enum HwKnownDeviceStorage {
         UserDefaults.standard.removeObject(forKey: key)
         UserDefaults.standard.removeObject(forKey: pendingNamesKey)
         UserDefaults.standard.removeObject(forKey: droppedJadeWalletIdsKey)
+        UserDefaults.standard.removeObject(forKey: pairedDroppedJadeWalletIdsKey)
         notifyIfNamesChanged(from: previousNames)
     }
 
@@ -322,19 +324,43 @@ enum HwKnownDeviceStorage {
     /// Never cleared but by `removeAll`: data a later removal keeps goes under this same id, which pairing still
     /// adopts, and a wired connect that failed to drop the older data tries again on the next one.
     static func markJadeWalletDataDropped(walletId: String) {
-        restoreDroppedJadeWalletIds([walletId])
+        add(Set([walletId]), toKey: droppedJadeWalletIdsKey, notify: true)
+    }
+
+    /// Every dropped-Jade mark a backup carries: the ones applied here and the ones held for a wallet paired here.
+    static func backedUpDroppedJadeWalletIds() -> Set<String> {
+        droppedJadeWalletIds().union(UserDefaults.standard.stringArray(forKey: pairedDroppedJadeWalletIdsKey) ?? [])
     }
 
     /// Adds marks from a backup to this install's, so a restore on a fresh install honours a removal made before it.
-    /// Backed up with the names: the data it drops is in the same backup.
+    /// Backed up with the names: the data it drops is in the same backup. A mark for a wallet paired here, under either
+    /// of its ids, is held for the next backup instead of applied: another device's removal must not drop what this
+    /// pairing still holds, and must still survive this install's next upload.
     /// - Parameter notify: false when the caller uploads the merged envelope itself, as a merge of a stored copy does.
     /// - Returns: whether a mark was added.
     @discardableResult
     static func restoreDroppedJadeWalletIds(_ walletIds: [String], notify: Bool = true) -> Bool {
-        let ids = droppedJadeWalletIds()
+        let paired = Set(loadAll().flatMap { device in
+            [device.resolvedWalletId, HwKnownDeviceMatching.jadeFundingWalletId(xpubs: device.xpubs, vendor: device.vendor)]
+                .compactMap { $0 }
+        })
+        let added = Set(walletIds.filter { !$0.isEmpty })
+        // A mark already applied here needs no held copy: the backup carries it either way.
+        let held = add(added.intersection(paired).subtracting(droppedJadeWalletIds()), toKey: pairedDroppedJadeWalletIdsKey, notify: false)
+        let applied = add(added.subtracting(paired), toKey: droppedJadeWalletIdsKey, notify: false)
+        guard held || applied else { return false }
+        if notify {
+            namesChangedSubject.send()
+        }
+        return true
+    }
+
+    @discardableResult
+    private static func add(_ walletIds: Set<String>, toKey key: String, notify: Bool) -> Bool {
+        let ids = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
         let merged = ids.union(walletIds.filter { !$0.isEmpty })
         guard merged != ids else { return false }
-        UserDefaults.standard.set(merged.sorted(), forKey: droppedJadeWalletIdsKey)
+        UserDefaults.standard.set(merged.sorted(), forKey: key)
         if notify {
             namesChangedSubject.send()
         }
