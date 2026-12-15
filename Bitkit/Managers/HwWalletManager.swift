@@ -92,6 +92,9 @@ final class HwWalletManager: Sendable {
     /// racing would resurrect the wallet `removeDevice` just wiped.
     private let persistQueue = SnapshotPersistQueue()
 
+    /// Moves of a Jade's kept tags onto its wallet id, which a removal of that wallet waits out.
+    private let keptTagMoves: SnapshotPersistQueue
+
     // MARK: - Internal state
 
     private var knownDevices: [HwKnownDevice] = []
@@ -166,6 +169,7 @@ final class HwWalletManager: Sendable {
         deleteActivities: (@MainActor (String) async throws -> Void)? = nil,
         readTagMetadata: (@MainActor (String) async throws -> [PreActivityMetadata])? = nil,
         writeTagMetadata: (@MainActor ([PreActivityMetadata]) async throws -> Void)? = nil,
+        keptTagMoves: SnapshotPersistQueue? = nil,
         retainedSends: HwRetainedSendService = .shared
     ) {
         self.trezorSession = trezorSession
@@ -199,6 +203,7 @@ final class HwWalletManager: Sendable {
         self.writeTagMetadata = writeTagMetadata ?? { records in
             try await CoreService.shared.activity.upsertPreActivityMetadata(records)
         }
+        self.keptTagMoves = keptTagMoves ?? .keptTagMoves
         self.retainedSends = retainedSends
         // The transport publishes on its Bluetooth queue.
         jadeBluetoothPoweredOnSubscription = jadeBluetoothPoweredOn
@@ -295,20 +300,28 @@ final class HwWalletManager: Sendable {
         // Everything here reads; nothing has been deleted yet, so a failure leaves the wallet whole.
         var keptName: String?
         var keptMetadata: [PreActivityMetadata] = []
-        if keepBackupData {
-            keptName = entries(for: walletId)
-                .lazy
-                .compactMap { $0.customLabel?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .first { !$0.isEmpty }
-            do {
-                keptMetadata = try await readTagMetadata(walletId)
-            } catch {
-                // Refused rather than reported as a failed removal: the wallet is untouched, so the
-                // choice stays with the user — retry, or remove it without keeping the data.
-                Logger.error("Failed to read tag metadata of HW wallet '\(walletId)': \(error)", context: "HwWalletManager")
-                throw HwWalletRemovalError.backupDataUnreadable
+        var queuedMoves: Int
+        repeat {
+            // A tag move a wired connect queued for this wallet lands first, so its tags follow the keep-or-drop
+            // choice: read into the kept rows, or taken by the delete. Run after the delete instead, it would be
+            // wiped with the wallet or write dropped tags back. A move queued while the rows are read reads them again.
+            await keptTagMoves.drain(walletId: walletId)
+            queuedMoves = keptTagMoves.queuedCount(walletId: walletId)
+            if keepBackupData {
+                keptName = entries(for: walletId)
+                    .lazy
+                    .compactMap { $0.customLabel?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .first { !$0.isEmpty }
+                do {
+                    keptMetadata = try await readTagMetadata(walletId)
+                } catch {
+                    // Refused rather than reported as a failed removal: the wallet is untouched, so the
+                    // choice stays with the user — retry, or remove it without keeping the data.
+                    Logger.error("Failed to read tag metadata of HW wallet '\(walletId)': \(error)", context: "HwWalletManager")
+                    throw HwWalletRemovalError.backupDataUnreadable
+                }
             }
-        }
+        } while keptTagMoves.queuedCount(walletId: walletId) != queuedMoves
 
         // A Jade paired before its id came from its native segwit account alone is kept under that id
         // instead, the one a QR export can reach: it holds no other account to rebuild this id.
@@ -1730,12 +1743,27 @@ private extension AddressScriptType {
 @MainActor
 final class SnapshotPersistQueue {
     private var tails: [String: Task<Void, Never>] = [:]
+    private var counts: [String: Int] = [:]
 
     func enqueue(walletId: String, _ work: @escaping @MainActor () async -> Void) {
+        counts[walletId, default: 0] += 1
         let previous = tails[walletId]
         tails[walletId] = Task { @MainActor in
             await previous?.value
             await work()
+        }
+    }
+
+    /// How much work was ever queued for `walletId`, so a caller can tell whether more arrived.
+    func queuedCount(walletId: String) -> Int {
+        counts[walletId] ?? 0
+    }
+
+    /// Await the work queued for `walletId`, including any queued while waiting.
+    func drain(walletId: String) async {
+        while let tail = tails[walletId] {
+            await tail.value
+            guard tails[walletId] != tail else { return }
         }
     }
 
@@ -1745,6 +1773,12 @@ final class SnapshotPersistQueue {
             await task.value
         }
     }
+}
+
+extension SnapshotPersistQueue {
+    /// Moves of a Jade's kept tags, shared by `JadeManager`, which queues them, and `HwWalletManager`,
+    /// whose removal of a wallet waits for its moves. Both take it by default; tests pass their own.
+    static let keptTagMoves = SnapshotPersistQueue()
 }
 
 /// Failures of a hardware-wallet removal the user can act on.

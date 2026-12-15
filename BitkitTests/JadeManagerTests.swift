@@ -156,6 +156,31 @@ final class JadeManagerTests: XCTestCase {
         XCTAssertEqual(saved.first?.walletId, JadeFixtures.walletId)
     }
 
+    /// The move of tags kept under the older all-accounts id runs on its wallet's queue, which a removal of
+    /// that wallet waits on, never as a task of its own.
+    func testAWiredConnectQueuesTheKeptTagMoveOnItsWallet() async throws {
+        store.devices = [JadeFixtures.knownEntry()]
+        service.stubs.scanned = [JadeFixtures.device()]
+        let moves = SnapshotPersistQueue()
+        var release: CheckedContinuation<Void, Never>?
+        moves.enqueue(walletId: JadeFixtures.walletId) {
+            await withCheckedContinuation { release = $0 }
+        }
+        let sut = makeManager(keptTagMoves: moves)
+
+        try await sut.connectKnownDevice(deviceId: JadeFixtures.deviceId)
+        let xpubs = try XCTUnwrap(store.saves.last?.first?.xpubs)
+        let legacyWalletId = try HwWalletId.derive(xpubs: xpubs, vendor: .blockstream)
+        store.taggedIds = [legacyWalletId]
+        let gateStarted = await waitUntil { release != nil }
+        XCTAssertTrue(gateStarted)
+        XCTAssertTrue(store.tagMoves.isEmpty, "the move waits behind the wallet's earlier queued work")
+        release?.resume()
+        await moves.drain(walletId: JadeFixtures.walletId)
+
+        XCTAssertEqual(store.tagMoves, ["\(legacyWalletId)->\(JadeFixtures.walletId)"])
+    }
+
     // MARK: - QR mode
 
     func testQrExportSharingAKeyWithAPairedJadeJoinsItsWallet() throws {
@@ -1174,7 +1199,10 @@ final class JadeManagerTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func makeManager(timing: JadeManager.Timing = JadeManagerTests.fastTiming) -> JadeManager {
+    private func makeManager(
+        timing: JadeManager.Timing = JadeManagerTests.fastTiming,
+        keptTagMoves: SnapshotPersistQueue? = nil
+    ) -> JadeManager {
         JadeManager(
             service: service,
             transport: transport,
@@ -1182,7 +1210,8 @@ final class JadeManagerTests: XCTestCase {
             backgroundTasks: backgroundTasks,
             timing: timing,
             now: { Date(timeIntervalSince1970: 1000) },
-            network: { .regtest }
+            network: { .regtest },
+            keptTagMoves: keptTagMoves ?? SnapshotPersistQueue()
         )
     }
 

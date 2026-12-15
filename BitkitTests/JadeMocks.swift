@@ -473,6 +473,8 @@ final class FakeJadeTransportControl: JadeTransportControlling, @unchecked Senda
 final class InMemoryJadeKnownDeviceStore: JadeKnownDeviceStoring {
     var devices: [HwKnownDevice]
     var pendingNames: [String: String] = [:]
+    var taggedIds: Set<String> = []
+    private(set) var tagMoves: [String] = []
     private(set) var saves: [[HwKnownDevice]] = []
     private(set) var pendingNameUpdates: [PendingHwWalletName?] = []
 
@@ -500,6 +502,14 @@ final class InMemoryJadeKnownDeviceStore: JadeKnownDeviceStoring {
 
     func setPendingName(walletId: String, name: String?) {
         pendingNames[walletId] = name.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    func taggedWalletIds() async -> Set<String> {
+        taggedIds
+    }
+
+    func moveKeptTags(fromWalletId: String, toWalletId: String) async {
+        tagMoves.append("\(fromWalletId)->\(toWalletId)")
     }
 }
 

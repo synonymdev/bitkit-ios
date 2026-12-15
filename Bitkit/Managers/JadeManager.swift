@@ -92,6 +92,9 @@ final class JadeManager {
         case unlocking
     }
 
+    /// Where a wired connect queues the move of a Jade's kept tags; `HwWalletManager` waits on it to remove the wallet.
+    private let keptTagMoves: SnapshotPersistQueue
+
     init(
         service: JadeServicing = JadeService.shared,
         transport: JadeTransportControlling = JadeTransport.shared,
@@ -99,8 +102,10 @@ final class JadeManager {
         backgroundTasks: BackgroundTaskScheduling? = nil,
         timing: Timing = Timing(),
         now: @escaping () -> Date = Date.init,
-        network: @escaping () -> LDKNode.Network = { Env.network }
+        network: @escaping () -> LDKNode.Network = { Env.network },
+        keptTagMoves: SnapshotPersistQueue? = nil
     ) {
+        self.keptTagMoves = keptTagMoves ?? .keptTagMoves
         self.service = service
         self.transport = transport
         self.store = store
@@ -479,8 +484,9 @@ final class JadeManager {
                 store.setPendingName(walletId: legacyWalletId, name: nil)
             }
             // Off the connect path, so the connect never waits on Core for the move or outlives a disconnect while it runs.
+            // Queued per wallet, so a removal of this wallet waits for it instead of racing it.
             let store = store
-            Task {
+            keptTagMoves.enqueue(walletId: walletId) {
                 let tagged = await store.taggedWalletIds()
                 for legacyWalletId in HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: walletId, keptWalletIds: tagged) {
                     await store.moveKeptTags(fromWalletId: legacyWalletId, toWalletId: walletId)
