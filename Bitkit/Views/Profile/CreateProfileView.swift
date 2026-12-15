@@ -237,7 +237,11 @@ struct CreateProfileView: View {
                 baseTagsUnread: existingProfile?.tagsUnread ?? false,
                 avatarImage: avatarImage
             )
-            navigation.path = [.profile]
+            if PaykitFeatureFlags.isUIEnabled {
+                navigation.navigate(.payContacts)
+            } else {
+                navigation.path = [.profile]
+            }
         } catch is CancellationError {
             return
         } catch PubkyAppProfileError.changedElsewhere {

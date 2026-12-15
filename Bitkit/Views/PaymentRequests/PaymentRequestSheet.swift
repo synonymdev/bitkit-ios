@@ -1,0 +1,221 @@
+import Paykit
+import SwiftUI
+
+struct PaymentRequestSheetItem: SheetItem {
+    let id: SheetID = .paymentRequest
+    let size: SheetSize = .large
+    let request: PaykitIncomingRequest
+}
+
+/// The copy for each question Paykit asks before it pays a request.
+enum PaymentRequestConfirmationCopy {
+    static func messageKey(_ reason: PaykitPaymentConfirmation.Reason) -> String {
+        switch reason {
+        case let .mayBePaid(otherAppFailed, pendingAtMethod, unknown):
+            if pendingAtMethod > 0 {
+                "wallet__payment_request_still_pending"
+            } else if otherAppFailed > 0, unknown == 0 {
+                "wallet__payment_request_other_wallet_failed"
+            } else {
+                "wallet__payment_request_may_be_paid"
+            }
+        case .blocked: "wallet__payment_request_blocked"
+        case .heldAfterRestore: "wallet__payment_request_held_after_restore"
+        case .transfer: "wallet__payment_request_transfer"
+        case .other: "wallet__payment_request_priced_by_rate"
+        }
+    }
+}
+
+/// Opens the sheet for each new payable request once, when nothing else is on screen.
+@Observable @MainActor
+final class PaymentRequestPresenter {
+    private var presented: Set<RequestId> = []
+    private var isChecking = false
+    private let host: PaykitRequestsHost
+
+    init(host: PaykitRequestsHost = PaykitWalletRequests.shared) {
+        self.host = host
+    }
+
+    /// The first request nothing has paid yet that wasn't shown before. A request that may already be paid waits in the
+    /// list, where the user opens it on purpose.
+    static func next(_ requests: [PaykitIncomingRequest], presented: Set<RequestId>) -> PaykitIncomingRequest? {
+        requests.first { $0.status == .payable && !presented.contains($0.id) }
+    }
+
+    func presentNext(canPresent: () -> Bool, present: (PaykitIncomingRequest) -> Void) async {
+        guard !isChecking, canPresent() else { return }
+        isChecking = true
+        defer { isChecking = false }
+        guard let requests = try? await host.incomingRequests(),
+              let request = Self.next(requests, presented: presented),
+              canPresent()
+        else { return }
+        presented.insert(request.id)
+        present(request)
+    }
+
+    func reset() {
+        presented = []
+    }
+}
+
+private enum PaymentRequestPayRoute: Hashable {
+    case fee
+}
+
+/// Reviews an incoming request and pays it: the user picks spending or savings, and for savings the fee rate, then
+/// Paykit pays through the wallet's method with that choice staged.
+struct PaymentRequestSheet: View {
+    @EnvironmentObject private var app: AppViewModel
+    @EnvironmentObject private var contactsManager: ContactsManager
+    @EnvironmentObject private var feeEstimatesManager: FeeEstimatesManager
+    @EnvironmentObject private var settings: SettingsViewModel
+    @EnvironmentObject private var sheets: SheetViewModel
+    @EnvironmentObject private var wallet: WalletViewModel
+
+    let config: PaymentRequestSheetItem
+    var host: PaykitRequestsHost = PaykitWalletRequests.shared
+
+    @State private var path: [PaymentRequestPayRoute] = []
+    @State private var option: PaykitPaymentOption?
+    @State private var speed: TransactionSpeed = .normal
+    @State private var isPaying = false
+    @State private var isDeclining = false
+    @State private var question: PaykitPaymentConfirmation?
+    @State private var confirmed: [PaymentRefusal] = []
+
+    private var request: PaykitIncomingRequest {
+        config.request
+    }
+
+    private var sats: UInt64? {
+        request.sats ?? PaykitBitcoin.satsRoundedUp(request.amount)
+    }
+
+    private var contactName: String {
+        contactsManager.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, request.payee) }?.displayName
+            ?? PubkyPublicKeyFormat.displayTruncated(request.payee)
+    }
+
+    private var feeRate: UInt32? {
+        feeEstimatesManager.estimates.map { speed.getFeeRate(from: $0) }
+    }
+
+    private func estimatedFee(_ speed: TransactionSpeed) -> UInt64? {
+        feeEstimatesManager.estimates.map { PaykitPaymentChoice.estimatedFee(satsPerVbyte: speed.getFeeRate(from: $0)) }
+    }
+
+    private var plan: PaykitPaymentPlan? {
+        PaykitPaymentChoice.plan(sats: sats, option: option, satsPerVbyte: feeRate)
+    }
+
+    var body: some View {
+        Sheet(id: .paymentRequest, data: config) {
+            NavigationStack(path: $path) {
+                review
+                    .navigationDestination(for: PaymentRequestPayRoute.self) { _ in
+                        PaykitFeeSpeedView(speed: $speed, fee: estimatedFee) { path.removeLast() }
+                    }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("PaymentRequestSheet")
+        .task {
+            speed = settings.defaultTransactionSpeed == .instant ? .normal : settings.defaultTransactionSpeed
+            option = PaykitPaymentChoice.defaultOption(sats: sats, spendingSats: UInt64(max(wallet.maxSendLightningSats, 0)))
+            await feeEstimatesManager.getEstimates()
+        }
+        .paykitConfirmation($question, onCancel: { confirmed = [] }) { refusal in
+            confirmed.append(refusal)
+            Task { await pay() }
+        }
+    }
+
+    private var review: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(title: t("wallet__payment_request"))
+
+            VStack(alignment: .leading, spacing: 32) {
+                PaykitAmountText(amount: request.amount, size: .display)
+                    .accessibilityIdentifier("PaymentRequestAmount")
+
+                PaymentRequestSummary(
+                    contactName: contactName,
+                    note: request.note.isEmpty ? nil : request.note,
+                    accentColor: option?.color ?? .purpleAccent
+                )
+
+                PaykitPayFromPicker(option: $option, identifierPrefix: "PaymentRequest")
+
+                if option == .savings {
+                    PaykitFeeRow(speed: speed, fee: estimatedFee(speed), identifier: "PaymentRequestFee") { path.append(.fee) }
+                }
+            }
+
+            Spacer(minLength: 16)
+
+            HStack(spacing: 16) {
+                CustomButton(
+                    title: t("wallet__payment_request_dismiss"),
+                    variant: .secondary,
+                    isDisabled: isPaying,
+                    isLoading: isDeclining
+                ) {
+                    await decline()
+                }
+                .accessibilityIdentifier("PaymentRequestDecline")
+
+                CustomButton(
+                    title: t("common__pay"),
+                    isDisabled: plan == nil || isDeclining,
+                    isLoading: isPaying
+                ) {
+                    confirmed = []
+                    await pay()
+                }
+                .accessibilityIdentifier("PaymentRequestConfirmPay")
+            }
+        }
+        .padding(.horizontal, 16)
+        .navigationBarHidden(true)
+        .sheetBackground()
+    }
+
+    private func pay() async {
+        guard let plan, !isPaying else { return }
+        isPaying = true
+        defer { isPaying = false }
+        do {
+            switch try await host.pay(request.id, plan: plan, confirmed: confirmed) {
+            case let .outcome(outcome):
+                // A paid or failed outcome is shown by the app's outcome effects; one still open is on its way.
+                if PaykitOutcomeRank(outcome) == .open {
+                    app.toast(type: .info, title: t("wallet__payment_request"), description: t("wallet__payment_request_on_its_way"))
+                }
+                sheets.hideSheetIfActive(.paymentRequest, reason: "Payment request paid")
+            case let .needsConfirmation(next):
+                question = next
+            case .refused:
+                confirmed = []
+                app.toast(type: .error, title: t("wallet__payment_request"), description: t("wallet__payment_request_refused"))
+            }
+        } catch {
+            confirmed = []
+            app.toast(error)
+        }
+    }
+
+    private func decline() async {
+        guard !isDeclining else { return }
+        isDeclining = true
+        defer { isDeclining = false }
+        do {
+            try await host.decline(request.id)
+            sheets.hideSheetIfActive(.paymentRequest, reason: "Payment request declined")
+        } catch {
+            app.toast(error)
+        }
+    }
+}

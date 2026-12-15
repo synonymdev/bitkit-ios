@@ -88,7 +88,7 @@ struct PubkyChoiceView: View {
             contactsManager.clearPendingImport()
             return nil
         }
-        return hasImport ? .contactImportOverview : .profile
+        return hasImport ? .contactImportOverview : .payContacts
     }
 
     var body: some View {

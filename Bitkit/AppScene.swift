@@ -88,6 +88,7 @@ struct AppScene: View {
     @State private var failedStartRetry = FailedStartRetry()
     @State private var isContactRefreshForeground = false
     @State private var shopContactImport: (id: UUID, task: Task<Void, Never>)?
+    @State private var paymentRequestPresenter = PaymentRequestPresenter()
 
     private var nodeRestarter: NodeRestarter {
         NodeRestarter(
@@ -115,6 +116,8 @@ struct AppScene: View {
 
         // Run app data migrations before any feature code loads migrated state
         AppDataMigrations.run()
+        // Before any receive can hand Paykit's payment outcomes to the host, which acknowledges each one it handles.
+        PaykitOutcomeEffectsRegistry.shared.effects = PaykitAppOutcomeEffects.live
 
         _sheets = StateObject(wrappedValue: sheetViewModel)
         _navigation = StateObject(wrappedValue: navigationViewModel)
@@ -250,6 +253,7 @@ struct AppScene: View {
             .onChange(of: isPinVerified) { _, verified in
                 if verified {
                     showPendingProfileUpdateToast()
+                    presentIncomingPaymentRequest()
                     Task { await hwWalletManager.reconnectOnForeground() }
                 }
             }
@@ -310,6 +314,10 @@ struct AppScene: View {
             }
             .onChange(of: scenePhase) {
                 showPendingProfileUpdateToast()
+                presentIncomingPaymentRequest()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
+                presentIncomingPaymentRequest()
             }
             .onChange(of: pubkyProfile.sessionRestorationFailed) { _, failed in
                 if failed {
@@ -321,6 +329,7 @@ struct AppScene: View {
             .onChange(of: pubkyProfile.authState) { _, authState in
                 if authState == .idle {
                     contactsManager.reset()
+                    paymentRequestPresenter.reset()
                 }
             }
             .onReceive(PubkyProfileManager.sessionSettledPublisher) {
@@ -786,6 +795,37 @@ struct AppScene: View {
         widgets.objectWillChange.send()
         await pubkyProfile.initialize()
         await startWallet(completingBackupRestore: true)
+        restorePubkySwaps()
+    }
+
+    /// Finishes swap routes a restored wallet left in flight. A swap rebuilt from its provider's listing is claimed to
+    /// Savings, since the payee's address did not survive the restore, so the user learns the payment came back; a
+    /// swap still on record keeps its destination and is finished silently.
+    private func restorePubkySwaps() {
+        guard PubkySwapsRouteService.isEnabled else { return }
+        Task {
+            // Contacts load in the Paykit session's own task, and a saved provider among them recovers its swaps.
+            await contactsManager.waitUntilLoaded(timeout: .seconds(15))
+            let contacts = contactsManager.contacts.map(\.publicKey)
+            let swaps: (restored: [String], known: [String])
+            do {
+                swaps = try await PubkySwapsRouteService.restoreSwaps(contacts: contacts)
+            } catch {
+                Logger.warn("Failed to restore Pubky Swaps routes: \(error)", context: "AppScene")
+                return
+            }
+            Logger.info("Restored \(swaps.restored.count) Pubky Swaps routes, \(swaps.known.count) known", context: "AppScene")
+            // A known swap keeps the destination it was committed with, such as the payee, so it is driven silently.
+            for swapId in swaps.known {
+                Task { _ = try? await PubkySwapsRouteService.awaitClaim(swapId: swapId) }
+            }
+            for swapId in swaps.restored {
+                Task {
+                    guard await (try? PubkySwapsRouteService.awaitClaim(swapId: swapId)) != nil else { return }
+                    app.toast(type: .info, title: t("wallet__swap_route_restored_title"), description: t("wallet__swap_route_restored_text"))
+                }
+            }
+        }
     }
 
     private func retryWalletStart() async {
@@ -1033,6 +1073,20 @@ struct AppScene: View {
             notificationsEnabled: settings.enableNotifications,
             pubkyPublicKey: pubkyProfile.publicKey
         )
+    }
+
+    private var canPresentPaymentRequest: Bool {
+        PaykitFeatureFlags.isUIEnabled && scenePhase == .active && wallet.walletExists == true && !wipeCoordinator.isGateUp &&
+            (isPinVerified || !settings.pinEnabled) && sheets.activeSheetConfiguration == nil && !sheets.isReplacingSheet
+    }
+
+    private func presentIncomingPaymentRequest() {
+        guard canPresentPaymentRequest else { return }
+        Task {
+            await paymentRequestPresenter.presentNext(canPresent: { canPresentPaymentRequest }) { request in
+                sheets.showSheet(.paymentRequest, data: request)
+            }
+        }
     }
 
     private func showPendingProfileUpdateToast() {

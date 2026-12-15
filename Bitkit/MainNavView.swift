@@ -181,6 +181,22 @@ struct MainNavView: View {
     private var navigationWithReceiveSheets: some View {
         navigationWithGeneralSheets
             .sheet(
+                item: $sheets.paymentRequestSheetItem,
+                onDismiss: {
+                    sheets.hideSheetIfActive(.paymentRequest, reason: "Payment request sheet dismissed")
+                }
+            ) {
+                config in PaymentRequestSheet(config: config)
+            }
+            .sheet(
+                item: $sheets.contactPaymentSheetItem,
+                onDismiss: {
+                    sheets.hideSheetIfActive(.contactPayment, reason: "Contact payment sheet dismissed")
+                }
+            ) {
+                config in ContactPaymentSheet(config: config)
+            }
+            .sheet(
                 item: $sheets.receiveSheetItem,
                 onDismiss: {
                     sheets.hideSheetIfActive(.receive, reason: "Receive sheet dismissed")
@@ -533,7 +549,7 @@ struct MainNavView: View {
         switch route {
         case .contacts, .contactsIntro, .contactDetail, .contactSaved, .contactActivity, .assignActivityContact,
              .contactImportOverview, .contactImportSelect, .addContact, .editContact, .profile, .profileIntro,
-             .pubkyChoice, .createProfile, .editProfile:
+             .pubkyChoice, .createProfile, .editProfile, .payContacts, .paymentRequests, .createPaymentRequest:
             contactsDestination(route)
         case .settings, .support, .languageSettings, .currencySettings, .unitSettings, .transactionSpeedSettings,
              .quickpay, .quickpayIntro, .customSpeedSettings, .tagSettings, .widgetsSettings, .notifications,
@@ -706,6 +722,30 @@ struct MainNavView: View {
         case .pubkyChoice: return AnyView(PubkyChoiceView())
         case .createProfile: return AnyView(CreateProfileView())
         case .editProfile: return AnyView(EditProfileView())
+        case .payContacts:
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    PayContactsView()
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
+        case .paymentRequests:
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    PaymentRequestsScreen()
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
+        case let .createPaymentRequest(publicKey):
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    CreatePaymentRequestView(publicKey: publicKey)
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
         default:
             assertionFailure("No destination for \(route)")
             return AnyView(EmptyView())

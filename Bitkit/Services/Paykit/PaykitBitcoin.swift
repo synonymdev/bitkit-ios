@@ -1,0 +1,178 @@
+import CryptoKit
+import Foundation
+import LDKNode
+import Paykit
+
+/// Bitcoin amounts, endpoint identifiers and proofs as Paykit names them (Payment Endpoint Identifier table version 1).
+enum PaykitBitcoin {
+    static let asset = "btc"
+    static let lightningBolt11 = "btc-lightning-bolt11"
+    static let lightningLnurl = "btc-lightning-lnurl"
+    static let lightningFractionDigits: UInt32 = 11
+    static let onchainFractionDigits: UInt32 = 8
+
+    /// The on-chain identifiers of `network`, in the order the wallet prefers to pay them.
+    static func onchainIdentifiers(network: LDKNode.Network = Env.network) -> [String] {
+        ["p2wpkh", "p2tr", "p2sh", "p2pkh"].map { "btc-\(networkSegment(network))-\($0)" }
+    }
+
+    static func isOnchain(_ identifier: String, network: LDKNode.Network = Env.network) -> Bool {
+        onchainIdentifiers(network: network).contains(identifier)
+    }
+
+    static func isLightning(_ identifier: String) -> Bool {
+        identifier == lightningBolt11 || identifier == lightningLnurl
+    }
+
+    /// The identifier of an on-chain `address` of `network`, read from its prefix; nil for one Paykit doesn't name.
+    static func onchainIdentifier(address: String, network: LDKNode.Network = Env.network) -> String? {
+        let lower = address.lowercased()
+        let kind: String? = if lower.hasPrefix("bc1q") || lower.hasPrefix("tb1q") || lower.hasPrefix("bcrt1q") {
+            "p2wpkh"
+        } else if lower.hasPrefix("bc1p") || lower.hasPrefix("tb1p") || lower.hasPrefix("bcrt1p") {
+            "p2tr"
+        } else if address.hasPrefix("3") || address.hasPrefix("2") {
+            "p2sh"
+        } else if address.hasPrefix("1") || address.hasPrefix("m") || address.hasPrefix("n") {
+            "p2pkh"
+        } else {
+            nil
+        }
+        return kind.map { "btc-\(networkSegment(network))-\($0)" }
+    }
+
+    /// Every endpoint the wallet pays, each with the fraction digits its rail carries.
+    static func endpointSupport(network: LDKNode.Network = Env.network) -> [EndpointSupport] {
+        [
+            EndpointSupport(identifier: lightningBolt11, fractionDigits: lightningFractionDigits),
+            EndpointSupport(identifier: lightningLnurl, fractionDigits: lightningFractionDigits),
+        ] + onchainIdentifiers(network: network).map { EndpointSupport(identifier: $0, fractionDigits: onchainFractionDigits) }
+    }
+
+    private static func networkSegment(_ network: LDKNode.Network) -> String {
+        switch network {
+        case .bitcoin: "bitcoin"
+        case .testnet: "testnet"
+        case .signet: "signet"
+        case .regtest: "regtest"
+        }
+    }
+
+    // MARK: Amounts
+
+    /// `sats` as a Paykit amount.
+    static func amount(sats: UInt64) -> Amount {
+        Amount(asset: asset, value: decimalString(units: sats, digits: 8))
+    }
+
+    /// The exact whole sats of a bitcoin `amount`; nil for another asset, a fraction of a sat or a malformed value.
+    static func sats(_ amount: Amount) -> UInt64? {
+        msats(amount).flatMap { $0 % 1000 == 0 ? $0 / 1000 : nil }
+    }
+
+    /// The exact millisats of a bitcoin `amount`; nil for another asset, a fraction of a millisat or a malformed value.
+    static func msats(_ amount: Amount) -> UInt64? {
+        guard amount.asset == asset else { return nil }
+        return units(amount.value, digits: 11)
+    }
+
+    /// The whole sats `amount` pays, rounded up, for a rail that pays only whole sats.
+    static func satsRoundedUp(_ amount: Amount) -> UInt64? {
+        msats(amount).map { ($0 + 999) / 1000 }
+    }
+
+    /// The integer count of 10^-`digits` units in a plain decimal string; nil when it has more fraction digits or overflows.
+    static func units(_ value: String, digits: Int) -> UInt64? {
+        let parts = value.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1 ... 2).contains(parts.count), let whole = parts.first, !whole.isEmpty,
+              whole.allSatisfy(\.isASCII), whole.allSatisfy(\.isNumber)
+        else { return nil }
+        let fraction = parts.count == 2 ? String(parts[1]) : ""
+        guard parts.count == 1 || !fraction.isEmpty, fraction.allSatisfy(\.isASCII), fraction.allSatisfy(\.isNumber),
+              fraction.count <= digits || fraction.dropFirst(digits).allSatisfy({ $0 == "0" })
+        else { return nil }
+        let padded = String((fraction + String(repeating: "0", count: digits)).prefix(digits))
+        guard let wholeUnits = UInt64(whole), let fractionUnits = UInt64(padded.isEmpty ? "0" : padded) else { return nil }
+        var scale: UInt64 = 1
+        for _ in 0 ..< digits {
+            scale *= 10
+        }
+        let (product, overflow) = wholeUnits.multipliedReportingOverflow(by: scale)
+        let (sum, sumOverflow) = product.addingReportingOverflow(fractionUnits)
+        return overflow || sumOverflow ? nil : sum
+    }
+
+    static func decimalString(units: UInt64, digits: Int) -> String {
+        let text = String(units)
+        guard digits > 0 else { return text }
+        let padded = String(repeating: "0", count: max(0, digits + 1 - text.count)) + text
+        let whole = padded.dropLast(digits)
+        let fraction = padded.suffix(digits).replacingOccurrences(of: "0+$", with: "", options: .regularExpression)
+        return fraction.isEmpty ? String(whole) : "\(whole).\(fraction)"
+    }
+
+    // MARK: Proofs
+
+    /// The proof a bitcoin payment carries in `paykit.payment_proof` (Paykit wire 4.11): its `type` names the profile,
+    /// and `data` holds the BOLT11 preimage or the transaction ID, lowercase hex.
+    struct Proof: Codable, Equatable {
+        static let lightningType = "bitcoin-bolt11-preimage"
+        static let onchainType = "bitcoin-onchain-txid"
+
+        let type: String
+        let data: String
+
+        static func lightning(preimage: String) -> Proof {
+            Proof(type: lightningType, data: preimage.lowercased())
+        }
+
+        static func onchain(txid: String) -> Proof {
+            Proof(type: onchainType, data: txid.lowercased())
+        }
+
+        var json: Data {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            return (try? encoder.encode(self)) ?? Data()
+        }
+
+        init(type: String, data: String) {
+            self.type = type
+            self.data = data
+        }
+
+        init?(json: Data) {
+            guard let proof = try? JSONDecoder().decode(Proof.self, from: json), proof.data.count == 64,
+                  proof.data.allSatisfy(\.isHexDigit), [Self.lightningType, Self.onchainType].contains(proof.type)
+            else { return nil }
+            self = proof
+        }
+
+        /// The settlement the proof names: the payment hash of a preimage, the transaction ID of an on-chain payment.
+        /// A transaction is one settlement whatever its outputs, so every proof of it names the same ID.
+        var settlementId: Data? {
+            guard let bytes = Data(hex: data) else { return nil }
+            switch type {
+            case Self.lightningType: return Data(SHA256.hash(data: bytes))
+            case Self.onchainType: return Data([0x01]) + bytes
+            default: return nil
+            }
+        }
+    }
+}
+
+private extension Data {
+    init?(hex: String) {
+        guard hex.count.isMultiple(of: 2) else { return nil }
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(hex.count / 2)
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            guard let byte = UInt8(hex[index ..< next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        self.init(bytes)
+    }
+}
