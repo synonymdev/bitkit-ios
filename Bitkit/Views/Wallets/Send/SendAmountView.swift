@@ -22,7 +22,7 @@ struct SendAmountView: View {
     @Binding var navigationPath: [SendRoute]
     let hwSend: HwSendCoordinator
 
-    @State private var amountViewModel = AmountInputViewModel()
+    @State private var amountViewModel: AmountInputViewModel
     @State private var maxSendableAmount: UInt64?
     @State private var routingFee: UInt64 = 0
     @State private var isContinuing = false
@@ -31,6 +31,12 @@ struct SendAmountView: View {
     @State private var conversionError: String?
     @State private var showingFundingSources = false
     @State private var retainedRetrySats: UInt64?
+
+    init(navigationPath: Binding<[SendRoute]>, hwSend: HwSendCoordinator, amountViewModel: AmountInputViewModel? = nil) {
+        _navigationPath = navigationPath
+        self.hwSend = hwSend
+        _amountViewModel = State(initialValue: amountViewModel ?? AmountInputViewModel())
+    }
 
     var amountSats: UInt64 {
         amountViewModel.amountSats

@@ -139,8 +139,10 @@ final class SendPresentationState {
     var didFinish = false
     var onDismiss: (() -> Void)?
     @ObservationIgnored var hwSend: HwSendCoordinator?
-    @ObservationIgnored private(set) var lnurlAmountInput: AmountInputViewModel?
-    @ObservationIgnored private var lnurlAmountGeneration: UUID?
+    /// The keypad of this send's Amount step. The sheet keeps it, so the step showing again for the same recipient, such as
+    /// after the sync overlay covered it, keeps the amount typed so far.
+    @ObservationIgnored private(set) var draftAmountInput: AmountInputViewModel?
+    @ObservationIgnored private var draftAmountGeneration: UUID?
 
     var amountNavigationPath: Binding<[SendRoute]> {
         Binding(
@@ -167,12 +169,12 @@ final class SendPresentationState {
 
     @MainActor
     func amountInput(for generation: UUID) -> AmountInputViewModel {
-        if lnurlAmountGeneration == generation, let lnurlAmountInput {
-            return lnurlAmountInput
+        if draftAmountGeneration == generation, let draftAmountInput {
+            return draftAmountInput
         }
         let input = AmountInputViewModel()
-        lnurlAmountInput = input
-        lnurlAmountGeneration = generation
+        draftAmountInput = input
+        draftAmountGeneration = generation
         return input
     }
 
@@ -1728,7 +1730,12 @@ struct SendSheet: View {
                 }
             })
         case .amount:
-            SendAmountView(navigationPath: flow.amountNavigationPath, hwSend: hwSend)
+            SendAmountView(
+                navigationPath: flow.amountNavigationPath,
+                hwSend: hwSend,
+                amountViewModel: flow.amountInput(for: app.sendStateGeneration)
+            )
+            .id(app.sendStateGeneration)
         case let .usdt(recipient, amount):
             UsdtSendView(onDetails: { id in
                 flow.usdtDetails = id

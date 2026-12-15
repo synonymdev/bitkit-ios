@@ -246,7 +246,7 @@ final class SendSheetLifecycleTests: XCTestCase {
         sheets.showSheet(.send, data: SendConfig(view: .lnurlPayAmount))
         try await Task.sleep(for: .seconds(1))
         let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
-        let input = try XCTUnwrap(flow.lnurlAmountInput)
+        let input = try XCTUnwrap(flow.draftAmountInput)
         input.updateFromSats(150, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()))
         wallet.sendAmountSats = 150
         flow.navigationPath = [.lnurlPayConfirm]
@@ -258,8 +258,8 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertTrue(sheets.sendSheetItem?.state === flow)
         XCTAssertEqual(flow.rootRoute, .lnurlPayAmount)
         XCTAssertEqual(flow.navigationPath, [.lnurlPayConfirm])
-        XCTAssertEqual(flow.lnurlAmountInput?.amountSats, 150)
-        XCTAssertTrue(flow.lnurlAmountInput === input)
+        XCTAssertEqual(flow.draftAmountInput?.amountSats, 150)
+        XCTAssertTrue(flow.draftAmountInput === input)
         XCTAssertTrue(flow.routingCacheResetAttempted)
         XCTAssertEqual(wallet.sendAmountSats, 150)
         XCTAssertEqual(app.lnurlPayData?.minSendable, 149_500)
@@ -267,6 +267,29 @@ final class SendSheetLifecycleTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertNil(app.lnurlPayData)
         XCTAssertNil(wallet.sendAmountSats)
+    }
+
+    func testAmountKeepsItsTypedDraftWhenTheStepIsRebuilt() async throws {
+        let (app, sheets, prompt, window, _) = makeHost()
+        defer { sheets.hideSheet(reason: "Test cleanup"); window.isHidden = true; window.rootViewController = nil }
+        app.scannedLightningInvoice = LightningInvoice(
+            bolt11: "amountless", paymentHash: Data(), amountSatoshis: 0, timestampSeconds: 0, expirySeconds: 0,
+            isExpired: false, description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+        app.selectedWalletToPayFrom = .lightning
+        sheets.showSheet(.send, data: SendConfig(view: .amount))
+        try await Task.sleep(for: .seconds(1))
+        let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+        let input = try XCTUnwrap(flow.draftAmountInput, "Amount must type into the sheet's draft")
+        input.updateFromSats(123, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()))
+        // The sync overlay covering Amount rebuilds the step, as unmounting the sheet does
+        prompt.isSendMounted = false
+        try await Task.sleep(for: .milliseconds(500))
+        prompt.isSendMounted = true
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(flow.draftAmountInput === input)
+        XCTAssertEqual(flow.draftAmountInput?.amountSats, 123)
+        sheets.hideSheet(reason: "Close rebuilt amount")
     }
 
     func testNewScanStartsANewAmountDraftWithinTheSamePresentation() async throws {
@@ -277,13 +300,13 @@ final class SendSheetLifecycleTests: XCTestCase {
         sheets.showSheet(.send, data: SendConfig(view: .lnurlPayAmount))
         try await Task.sleep(for: .seconds(1))
         let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
-        let first = try XCTUnwrap(flow.lnurlAmountInput)
+        let first = try XCTUnwrap(flow.draftAmountInput)
         first.updateFromSats(150, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()))
         app.resetSendState(ownerID: sheets.activeSheetConfiguration?.presentationID)
         app.lnurlPayData = makeLnurlData()
         app.selectedWalletToPayFrom = .lightning
         try await Task.sleep(for: .milliseconds(500))
-        let second = try XCTUnwrap(flow.lnurlAmountInput)
+        let second = try XCTUnwrap(flow.draftAmountInput)
         XCTAssertFalse(first === second, "A distinct scan must not inherit the old amount draft")
         XCTAssertEqual(second.amountSats, 0)
         sheets.hideSheet(reason: "Close new scan")
@@ -438,6 +461,7 @@ final class SendSheetLifecycleTests: XCTestCase {
             .environment(PaykitPaymentRequestManager())
             .environment(HwWalletManager())
             .environment(TrezorManager())
+            .environment(UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw CancellationError() }))
             .environment(camera)
             .environmentObject(app)
             .environmentObject(wallet)
