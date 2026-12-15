@@ -4,7 +4,7 @@ struct ContentView: View {
     @StateObject private var session = SessionManager()
 
     var body: some View {
-        AppScene()
+        AppScene(sessionManager: session)
             .id(session.id)
             .environmentObject(session)
     }

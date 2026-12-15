@@ -1,6 +1,7 @@
 import BitkitCore
 import Combine
 import LDKNode
+import os
 import SwiftUI
 
 @MainActor
@@ -23,8 +24,30 @@ class WalletViewModel: ObservableObject {
     @AppStorage("bolt11") var bolt11 = ""
     @AppStorage("bip21") var bip21 = ""
     @Published private(set) var isReceiveInvoiceUpdating = false
+    @Published private(set) var isOpeningReceiveReadyForEdit = false
     @Published private(set) var receiveInvoiceError: String?
-    private var receiveRefreshID = UUID()
+    private let receiveRefreshRevision = OSAllocatedUnfairLock(initialState: UUID())
+    private var receiveRefreshID: UUID {
+        get { receiveRefreshRevision.withLock { $0 } }
+        set { receiveRefreshRevision.withLock { $0 = newValue } }
+    }
+
+    private let receiveSessionIsCurrent: OSAllocatedUnfairLock<Bool>
+    @Published private var receiveAddressTypeChange = ReceiveAddressTypeChange.ready(UUID())
+    private var pendingReceiveAddress: ReceiveAddressAllocation?
+
+    private enum ReceiveAddressTypeChange {
+        case ready(UUID)
+        case changing
+        case awaitingRequest(UUID)
+    }
+
+    private struct ReceiveAddressAllocation {
+        let id: UUID
+        let addressType: LDKNode.AddressType
+        let task: Task<String, Error>
+    }
+
     private var sparkReadiness = SparkReadinessTransition()
     private var receiveCommitID = UUID()
 
@@ -93,6 +116,7 @@ class WalletViewModel: ObservableObject {
 
     private let nodeLifecycleWipeTimeout: Duration
     private let lightningService: LightningService
+    private let receiveAddressReservations: PrivatePaykitAddressReservationStore
     private let nodeLifecycle: NodeLifecycleService
     private let coreService: CoreService
     private let electrumConfigService: ElectrumConfigService
@@ -163,11 +187,15 @@ class WalletViewModel: ObservableObject {
         onchainAttemptService: OnchainSendAttemptService = .shared,
         pubkyProfile: PubkyProfileManager? = nil,
         usdtWallet: UsdtWalletManager? = nil,
-        nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout
+        nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout,
+        receiveAddressReservations: PrivatePaykitAddressReservationStore = .shared,
+        receiveSessionIsCurrent: OSAllocatedUnfairLock<Bool> = OSAllocatedUnfairLock(initialState: true)
     ) {
         self.nodeLifecycleWipeTimeout = nodeLifecycleWipeTimeout
         self.usdtWallet = usdtWallet ?? UsdtWalletManager()
         self.lightningService = lightningService
+        self.receiveAddressReservations = receiveAddressReservations
+        self.receiveSessionIsCurrent = receiveSessionIsCurrent
         self.nodeLifecycle = nodeLifecycle ?? lightningService
         self.coreService = coreService
         self.electrumConfigService = electrumConfigService
@@ -543,6 +571,7 @@ class WalletViewModel: ObservableObject {
 
     func closeStartAdmissionForWipe() {
         isStartAdmissionClosedForWipe = true
+        invalidateReceiveAddressWork()
         cancelPaykitPostSync()
     }
 
@@ -1790,29 +1819,140 @@ class WalletViewModel: ObservableObject {
         )
     }
 
+    private var receiveAddressType: LDKNode.AddressType {
+        LDKNode.AddressType.fromStorage(UserDefaults.standard.string(forKey: "selectedAddressType"))
+    }
+
+    var receiveAddressTypeRefreshID: UUID? {
+        switch receiveAddressTypeChange {
+        case let .ready(id), let .awaitingRequest(id):
+            id
+        case .changing:
+            nil
+        }
+    }
+
+    var isReceiveAddressTypeRefreshPending: Bool {
+        if case .ready = receiveAddressTypeChange {
+            return false
+        }
+        return true
+    }
+
+    var isReceiveWorkAvailable: Bool {
+        receiveSessionIsCurrent.withLock { $0 } && receiveAddressTypeRefreshID != nil &&
+            !isStartAdmissionClosedForWipe && !WipeCoordinator.shared.isGateUp
+    }
+
+    func setReceiveAddressTypeChanging(_ changing: Bool) {
+        if changing {
+            receiveAddressTypeChange = .changing
+            invalidateReceiveAddressWork()
+        } else if case .changing = receiveAddressTypeChange {
+            receiveAddressTypeChange = .awaitingRequest(UUID())
+        }
+    }
+
+    func cancelOpeningReceiveRefreshForEdit() -> Bool {
+        guard isOpeningReceiveReadyForEdit, isReceiveWorkAvailable else { return false }
+        // Invalidate invoice publication before pushing Edit so its draft can reuse the validated address.
+        receiveRefreshID = UUID()
+        isOpeningReceiveReadyForEdit = false
+        isReceiveInvoiceUpdating = false
+        return true
+    }
+
+    private func invalidateReceiveAddressWork() {
+        receiveRefreshID = UUID()
+        pendingReceiveAddress?.task.cancel()
+        pendingReceiveAddress = nil
+        isOpeningReceiveReadyForEdit = false
+        isReceiveInvoiceUpdating = false
+        receiveInvoiceError = nil
+    }
+
     @discardableResult
     func refreshReusableOnchainAddress() async throws -> String {
-        let addressType = LDKNode.AddressType.fromStorage(UserDefaults.standard.string(forKey: "selectedAddressType"))
+        let addressType = receiveAddressType
+        let refreshID = receiveRefreshID
+        try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
         var address = onchainAddress
         // The reservation check resolves addresses through the node, so while it starts an unused cached address is
         // kept, as Spark's invoice needs no node; the refresh once the node runs checks it again. A new address comes
         // from the node, so it is waited for, and another refresh may have set one meanwhile.
         if nodeLifecycleState != .running {
             if !address.isEmpty, try await !coreService.utility.isAddressUsed(address: address) {
+                try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
                 return address
             }
             _ = await waitForNodeToRun()
-            try Task.checkCancellation()
+            try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
             address = onchainAddress
         }
-        let isUnavailable = await PrivatePaykitAddressReservationStore.shared.isUnavailableForReusableReceive(address: address)
-        if address.isEmpty || isUnavailable {
-            return try await PrivatePaykitAddressReservationStore.shared.nextNonReservedReceiveAddress(addressType: addressType)
+        let isUnavailable = await receiveAddressReservations.isUnavailableForReusableReceive(address: address)
+        guard !address.isEmpty, !isUnavailable, try await !coreService.utility.isAddressUsed(address: address) else {
+            return try await allocateReusableReceiveAddress(addressType: addressType, refreshID: refreshID)
         }
-        if try await coreService.utility.isAddressUsed(address: address) {
-            return try await PrivatePaykitAddressReservationStore.shared.nextNonReservedReceiveAddress(addressType: addressType)
-        }
+        try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
         return address
+    }
+
+    /// Keep an allocation available until the BIP21 refresh commits. A newer refresh can supersede an older refresh
+    /// while it waits on its Lightning invoice or metadata, after LDK has already advanced the receive index.
+    private func allocateReusableReceiveAddress(addressType: LDKNode.AddressType, refreshID: UUID) async throws -> String {
+        try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
+        while let pending = pendingReceiveAddress, pending.addressType == addressType {
+            let address = try await pending.task.value
+            try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
+            let isUnavailable = await receiveAddressReservations.isUnavailableForReusableReceive(address: address)
+            let isUsed = isUnavailable ? false : try await coreService.utility.isAddressUsed(address: address)
+            try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
+            if !isUnavailable, !isUsed {
+                return address
+            }
+            if pendingReceiveAddress?.id == pending.id {
+                pendingReceiveAddress = nil
+            }
+        }
+
+        pendingReceiveAddress?.task.cancel()
+        let id = UUID()
+        let storedAddressType = UserDefaults.standard.string(forKey: "selectedAddressType")
+        let wipe = WipeCoordinator.shared
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        let canAllocate: @Sendable () -> Bool = { [receiveSessionIsCurrent] in
+            !cancelled.withLock { $0 } && receiveSessionIsCurrent.withLock { $0 } && wipe.allowsWalletWork &&
+                UserDefaults.standard.string(forKey: "selectedAddressType") == storedAddressType
+        }
+        let task = Task {
+            do {
+                return try await withTaskCancellationHandler {
+                    try Task.checkCancellation()
+                    guard isReceiveWorkAvailable else { throw CancellationError() }
+                    return try await receiveAddressReservations.nextNonReservedReceiveAddress(addressType: addressType, isCurrent: canAllocate)
+                } onCancel: {
+                    cancelled.withLock { $0 = true }
+                }
+            } catch {
+                if pendingReceiveAddress?.id == id {
+                    pendingReceiveAddress = nil
+                }
+                throw error
+            }
+        }
+        pendingReceiveAddress = ReceiveAddressAllocation(id: id, addressType: addressType, task: task)
+        let address = try await task.value
+        try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
+        return address
+    }
+
+    private func isReceiveRefreshCurrent(_ refreshID: UUID, addressType: LDKNode.AddressType) -> Bool {
+        receiveRefreshID == refreshID && receiveAddressType == addressType && isReceiveWorkAvailable
+    }
+
+    private func checkReceiveAddressAllocation(addressType: LDKNode.AddressType, refreshID: UUID) throws {
+        try Task.checkCancellation()
+        guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { throw CancellationError() }
     }
 
     struct PublicPaykitEndpoints {
@@ -2058,10 +2198,36 @@ class WalletViewModel: ObservableObject {
     }
 
     func refreshBip21(forceRefreshBolt11: Bool = false, syncPublicPaykit: Bool = true, reportsError: Bool = true) async throws {
+        _ = try await refreshReceiveRequest(forceRefreshBolt11: forceRefreshBolt11, syncPublicPaykit: syncPublicPaykit, reportsError: reportsError)
+    }
+
+    @discardableResult
+    func refreshReceiveRequest(
+        forceRefreshBolt11: Bool,
+        syncPublicPaykit: Bool = true,
+        reportsError: Bool = true,
+        resetTags: Bool = false,
+        allowsLightning: Bool = true,
+        allowsBitcoinFallback: Bool = false,
+        preparesOpeningRequestForEdit: Bool = false,
+        draftTags: [String]? = nil
+    ) async throws -> Bool {
+        try Task.checkCancellation()
+        guard isReceiveWorkAvailable else { return false }
         let isSessionCurrent = publicPaykitPublicationAdmission()
+        let addressType = receiveAddressType
+        let storedAddressType = UserDefaults.standard.string(forKey: "selectedAddressType")
         let refreshID = UUID()
+        let wipe = WipeCoordinator.shared
+        let metadataCancelled = OSAllocatedUnfairLock(initialState: false)
+        let canPersistMetadata: @Sendable () -> Bool = { [receiveSessionIsCurrent, receiveRefreshRevision] in
+            !metadataCancelled.withLock { $0 } && receiveSessionIsCurrent.withLock { $0 } && wipe.allowsWalletWork &&
+                receiveRefreshRevision.withLock { $0 == refreshID } &&
+                UserDefaults.standard.string(forKey: "selectedAddressType") == storedAddressType
+        }
         let wasUpdating = isReceiveInvoiceUpdating
         receiveRefreshID = refreshID
+        isOpeningReceiveReadyForEdit = false
         isReceiveInvoiceUpdating = true
         receiveInvoiceError = nil
         let amountSats = invoiceAmountSats > 0 ? invoiceAmountSats : nil
@@ -2076,14 +2242,24 @@ class WalletViewModel: ObservableObject {
         let hasMatchingInputs = cachedAmount == amountSats.map(Self.formatBitcoinAmount) && cachedNote == note && hasCoherentReceiveInvoice
         defer {
             if receiveRefreshID == refreshID {
+                isOpeningReceiveReadyForEdit = false
                 isReceiveInvoiceUpdating = false
             }
         }
 
         do {
             let oldPaymentId = await paymentId()
-            var tagsToMigrate: [String] = []
-            if let oldPaymentId, !oldPaymentId.isEmpty {
+            var tagsToMigrate = draftTags ?? []
+            if resetTags {
+                try Task.checkCancellation()
+                guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
+                await withTaskCancellationHandler {
+                    await resetReceiveInvoiceTags(paymentId: oldPaymentId, address: committedAddress, isCurrent: canPersistMetadata)
+                } onCancel: {
+                    metadataCancelled.withLock { $0 = true }
+                }
+            }
+            if draftTags == nil, let oldPaymentId, !oldPaymentId.isEmpty {
                 if let tags = await receiveInvoiceTags(paymentId: oldPaymentId) {
                     tagsToMigrate = tags
                 } else if !committedAddress.isEmpty {
@@ -2092,18 +2268,25 @@ class WalletViewModel: ObservableObject {
             }
 
             try Task.checkCancellation()
-            guard receiveRefreshID == refreshID else { return }
+            guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
             let address = try await refreshReusableOnchainAddress()
             try Task.checkCancellation()
-            guard receiveRefreshID == refreshID else { return }
+            guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
+            isOpeningReceiveReadyForEdit = preparesOpeningRequestForEdit
             var invoice = ""
-            if canCreateReceiveLightningInvoice(amountSats: amountSats) {
-                if forceRefreshBolt11 || wasUpdating || !hasMatchingInputs || cachedInvoice.isEmpty {
-                    invoice = try await createInvoice(amountSats: amountSats, note: note)
-                } else if try await isReceiveInvoiceReusable(cachedInvoice) {
-                    invoice = cachedInvoice
-                } else {
-                    invoice = try await createInvoice(amountSats: amountSats, note: note)
+            var lightningError: Error?
+            if allowsLightning, canCreateReceiveLightningInvoice(amountSats: amountSats) {
+                do {
+                    if forceRefreshBolt11 || wasUpdating || !hasMatchingInputs || cachedInvoice.isEmpty {
+                        invoice = try await createInvoice(amountSats: amountSats, note: note)
+                    } else if try await isReceiveInvoiceReusable(cachedInvoice) {
+                        invoice = cachedInvoice
+                    } else {
+                        invoice = try await createInvoice(amountSats: amountSats, note: note)
+                    }
+                } catch {
+                    guard allowsBitcoinFallback, !(error is CancellationError) else { throw error }
+                    lightningError = error
                 }
             }
 
@@ -2123,38 +2306,60 @@ class WalletViewModel: ObservableObject {
             components.queryItems = query.isEmpty ? nil : query
 
             try Task.checkCancellation()
-            guard receiveRefreshID == refreshID, invoice != cachedInvoice || bolt11 == cachedInvoice else { return }
+            guard isReceiveRefreshCurrent(refreshID, addressType: addressType),
+                  invoice != cachedInvoice || bolt11 == cachedInvoice else { return false }
             let hash = await receiveInvoicePaymentHash(invoice: invoice)
             try Task.checkCancellation()
-            guard receiveRefreshID == refreshID else { return }
-            await persistPreActivityMetadata(paymentId: hash ?? address, paymentHash: hash, address: address, tags: tagsToMigrate)
+            guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
+            do {
+                try await withTaskCancellationHandler {
+                    try await persistPreActivityMetadata(
+                        paymentId: hash ?? address, paymentHash: hash, address: address, tags: tagsToMigrate, isCurrent: canPersistMetadata
+                    )
+                } onCancel: {
+                    metadataCancelled.withLock { $0 = true }
+                }
+            } catch {
+                // Keep an explicit tag draft available for Retry until those tags are stored.
+                if draftTags != nil {
+                    throw error
+                }
+            }
             try Task.checkCancellation()
-            guard receiveRefreshID == refreshID, invoice != cachedInvoice || bolt11 == cachedInvoice else { return }
+            guard isReceiveRefreshCurrent(refreshID, addressType: addressType),
+                  invoice != cachedInvoice || bolt11 == cachedInvoice else { return false }
             onchainAddress = address
+            pendingReceiveAddress = nil
             bolt11 = invoice
             bip21 = components.string ?? ""
+            if case let .awaitingRequest(id) = receiveAddressTypeChange {
+                // This completes the QR task without changing its identity.
+                receiveAddressTypeChange = .ready(id)
+            }
             receiveCommitID = UUID()
+            receiveInvoiceError = lightningError?.localizedDescription
             isReceiveInvoiceUpdating = false
 
             if syncPublicPaykit, isSessionCurrent() {
                 PublicPaykitService.queueEndpointReconciliation()
             }
+            return true
         } catch {
-            guard receiveRefreshID == refreshID else {
-                if error is CancellationError {
+            guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else {
+                if Task.isCancelled {
                     throw error
                 }
-                return
+                return false
             }
             if !reportsError, hasMatchingInputs, bolt11 == cachedInvoice, hasCoherentReceiveInvoice,
                invoiceAmountSats == (amountSats ?? 0), invoiceNote == note
             {
                 let reusable = await (try? isReceiveInvoiceReusable(cachedInvoice)) == true
-                guard receiveRefreshID == refreshID else {
-                    if error is CancellationError {
+                guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else {
+                    if Task.isCancelled {
                         throw error
                     }
-                    return
+                    return false
                 }
                 if reusable, bolt11 == cachedInvoice, hasCoherentReceiveInvoice,
                    invoiceAmountSats == (amountSats ?? 0), invoiceNote == note
@@ -2169,6 +2374,7 @@ class WalletViewModel: ObservableObject {
 
     func invalidateReceiveInvoice() {
         receiveRefreshID = UUID()
+        isOpeningReceiveReadyForEdit = false
         isReceiveInvoiceUpdating = false
         receiveInvoiceError = nil
         bolt11 = ""
@@ -2230,6 +2436,12 @@ class WalletViewModel: ObservableObject {
         return onchainAddress.isEmpty ? nil : onchainAddress
     }
 
+    func resetReceiveInvoiceTags(paymentId: String?, address: String, isCurrent: @escaping @Sendable () -> Bool) async {
+        try? await coreService.activity.mutateReceiveMetadataTags(
+            paymentId: paymentId, address: address, mutation: .reset, isCurrent: isCurrent
+        )
+    }
+
     func mutateReceiveTags(_ mutation: ReceiveTagMutation) async throws {
         let invoice = bolt11
         let components = URLComponents(string: bip21)
@@ -2248,10 +2460,12 @@ class WalletViewModel: ObservableObject {
 
         let paymentHash = await paymentHash()
 
-        await persistPreActivityMetadata(paymentId: paymentId, paymentHash: paymentHash, address: onchainAddress, tags: tags)
+        try? await persistPreActivityMetadata(paymentId: paymentId, paymentHash: paymentHash, address: onchainAddress, tags: tags)
     }
 
-    func persistPreActivityMetadata(paymentId: String, paymentHash: String?, address: String, tags: [String]) async {
+    func persistPreActivityMetadata(
+        paymentId: String, paymentHash: String?, address: String, tags: [String], isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws {
         let currentTime = UInt64(Date().timeIntervalSince1970)
         let preActivityMetadata = BitkitCore.PreActivityMetadata(
             walletId: WalletScope.default,
@@ -2267,7 +2481,7 @@ class WalletViewModel: ObservableObject {
             createdAt: currentTime
         )
 
-        try? await coreService.activity.addPreActivityMetadata(preActivityMetadata)
+        try await coreService.activity.addPreActivityMetadata(preActivityMetadata, isCurrent: isCurrent)
     }
 
     /// Formats satoshi amount to Bitcoin decimal format for BIP21 URIs

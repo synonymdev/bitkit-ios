@@ -354,6 +354,11 @@ final class BackupServiceTests: XCTestCase {
         XCTAssertFalse(BackupService.isTemporaryBackupFailure(VssError.GetError(errorDetails: "undecryptable")))
     }
 
+    func testASetupSupersededByAResetIsATemporaryBackupFailure() {
+        // The app's own type, which its backup service checks; the file is also compiled into the test bundle.
+        XCTAssertTrue(BackupService.isTemporaryBackupFailure(Bitkit.VssSetupSupersededError()))
+    }
+
     func testAMergedWritePassesBackTheCopyItLastWroteAcrossARestart() async throws {
         let defaults = try makeIsolatedDefaults()
         let seen = SeenCopies()

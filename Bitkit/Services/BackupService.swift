@@ -768,7 +768,8 @@ class BackupService {
         switch error {
         case let error as AppError:
             return error.underlyingError is VssBackupClient.SetupTimeout
-        case is VssMergeConflict, VssMergeError.OutcomeUnknown, VssMergeError.Unavailable, VssMergeError.ClientNotInitialized:
+        case is VssMergeConflict, is VssSetupSupersededError,
+             VssMergeError.OutcomeUnknown, VssMergeError.Unavailable, VssMergeError.ClientNotInitialized:
             return true
         case is WalletBackupIdentityPending:
             return true
@@ -1787,10 +1788,8 @@ class BackupService {
         // before metadata, so a metadata copy read here may belong with activities stored after the first read.
         for category in [BackupCategory.activity, .metadata, .activity] {
             guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
-            let didMerge = MergeFlag()
             do {
                 let stored = try await mergeStoredCopy(category.rawValue, mergedCopy(category)) { [self] data in
-                    didMerge.set()
                     guard isCurrent(), !shouldSkipBackup(category: category) else { throw StartupMergeStopped() }
                     // No activity upload here: a metadata copy's rows join the stored tag rows as it merges, so the next
                     // metadata write uploads the activities before it drops a row this moved onto one.
@@ -1801,9 +1800,8 @@ class BackupService {
                     }
                 }
                 guard let stored else { continue }
-                // A copy this device already holds is not handed to the merge, so its version waits for the same check. A
-                // wipe since stops it either way: the version belongs to the wallet wiped.
-                guard isCurrent(), didMerge.isSet || !shouldSkipBackup(category: category) else { return true }
+                // Observing may have moved on while the call returned, merged or not: the next merge reads the copy again.
+                guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
                 try setMergedCopy(stored, category: category, wipeGeneration: wipeGeneration)
                 Logger.info("Merged stored '\(category.rawValue)' at version \(stored.version)", context: "BackupService")
             } catch is StartupMergeStopped {
@@ -1812,6 +1810,8 @@ class BackupService {
                 // Observing stopped or a wipe started, which stops this merge: nothing failed.
                 return true
             } catch {
+                // A read that failed because observing stopped is no failure to retry.
+                guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
                 Logger.warn("Failed to merge stored '\(category.rawValue)': \(error)", context: "BackupService")
                 // A copy that can't be read or decoded stays so on every retry, so the other category merges without it;
                 // otherwise metadata waits for its activities, so its tag rows find them.
@@ -1828,19 +1828,6 @@ class BackupService {
 
     /// Stops a startup merge that observing moved past, before the client counts the stored copy as merged.
     private struct StartupMergeStopped: Error {}
-
-    private final class MergeFlag: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value = false
-
-        var isSet: Bool {
-            lock.withLock { value }
-        }
-
-        func set() {
-            lock.withLock { value = true }
-        }
-    }
 
     /// Uploads the activity backup before a metadata write drops a tag row the stored copy holds: a payment may have
     /// taken the row's tags onto its activity, which only the activity backup then carries. A failed upload fails the

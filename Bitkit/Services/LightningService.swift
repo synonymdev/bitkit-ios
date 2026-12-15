@@ -1277,12 +1277,15 @@ class LightningService: NodeLifecycleService {
         let index: UInt32
     }
 
-    func newAddressInfoForType(_ addressType: LDKNode.AddressType) async throws -> AddressDerivationInfo {
+    func newAddressInfoForType(
+        _ addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws -> AddressDerivationInfo {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
         }
 
         return try await ServiceQueue.background(.ldk) {
+            guard isCurrent() else { throw CancellationError() }
             let addressInfo = try node.onchainPayment().newAddressInfoForType(addressType: addressType)
             return AddressDerivationInfo(address: addressInfo.address, index: addressInfo.index)
         }
@@ -1333,12 +1336,15 @@ class LightningService: NodeLifecycleService {
         }
     }
 
-    func revealReceiveAddresses(to receiveIndex: UInt32, forType addressType: LDKNode.AddressType) async throws {
+    func revealReceiveAddresses(
+        to receiveIndex: UInt32, forType addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
         }
 
         try await ServiceQueue.background(.ldk) {
+            guard isCurrent() else { throw CancellationError() }
             try node.onchainPayment().revealReceiveAddressesTo(addressType: addressType, index: receiveIndex)
         }
     }
