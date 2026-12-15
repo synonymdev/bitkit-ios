@@ -44,7 +44,7 @@ final class ContactsRoutingTests: XCTestCase {
         } catch is CancellationError {}
     }
 
-    func testOnlyAContactLinkWaitsForTheMainView() async throws {
+    func testEveryLinkWaitsForTheMainViewAndOnlyAContactLinkForAnActiveScene() async throws {
         var prepared = 0
         let router = ContactLinkRouter(isPaykitUIEnabled: { true }) { _, _, _, _, _ in
             prepared += 1
@@ -58,19 +58,49 @@ final class ContactsRoutingTests: XCTestCase {
             await router.handle(app: app, profile: profile, contacts: ContactsManager()) { routes += 1 }
         }
 
+        await handle()
         try app.retainDeepLink(XCTUnwrap(URL(string: "bitcoin:bcrt1qtest")))
         await handle()
-        XCTAssertEqual(routes, 1, "A link delivered while the scene is inactive routes as it always has")
+        XCTAssertEqual(routes, 0, "No link, and no link waiting on a Pubky auth, routes until the main view is shown")
+
+        router.mounted()
+        await handle()
+        XCTAssertEqual(routes, 1)
+        try app.dropPendingDeepLink(XCTUnwrap(app.pendingDeepLinkURL))
+        await handle()
+        XCTAssertEqual(routes, 2, "With no link pending the route still runs, so a link held for a Pubky auth gets its turn")
+
+        router.sceneChanged(isActive: false)
+        try app.retainDeepLink(XCTUnwrap(URL(string: "bitcoin:bcrt1qtest")))
+        await handle()
+        XCTAssertEqual(routes, 3, "An inactive scene leaves other links to the view's own gating")
 
         try app.retainDeepLink(XCTUnwrap(URL(string: "bitkit://contact?pubky=\(contactKey)")))
         await handle()
-        XCTAssertEqual(prepared, 0, "A contact link waits until the main view is shown")
-        router.mounted()
+        XCTAssertEqual(prepared, 0, "A contact link waits for an active scene")
+        router.sceneChanged(isActive: true)
         await handle()
-        for _ in 0 ..< 50 where routes < 2 {
+        for _ in 0 ..< 50 where routes < 4 {
             await Task.yield()
         }
-        XCTAssertEqual(routes, 2)
+        XCTAssertEqual(prepared, 1)
+        XCTAssertEqual(routes, 4)
+
+        let held = try XCTUnwrap(URL(string: "bitcoin:bcrt1qheld"))
+        func promote() async {
+            await router.handle(app: app, profile: profile, contacts: ContactsManager()) {
+                await app.routePendingDeepLinkIfReady(true) { _ in }
+            }
+        }
+        router.unmounted()
+        try app.retainDeepLink(XCTUnwrap(URL(string: "pubkyauth://signin?caps=/pub/bitkit.to/:rw")))
+        app.retainDeepLink(held)
+        try app.dropPendingDeepLink(XCTUnwrap(app.pendingDeepLinkURL))
+        await promote()
+        XCTAssertNil(app.pendingDeepLinkURL, "A link held for a Pubky auth waits for the main view")
+        router.mounted()
+        await promote()
+        XCTAssertEqual(app.pendingDeepLinkURL, held)
     }
 
     func testAProfileDeletionEndsAContactLinksPreparationAndItsEndRestartsIt() async throws {
@@ -114,7 +144,7 @@ final class ContactsRoutingTests: XCTestCase {
         XCTAssertEqual(routes, 1, "The deletion's end prepares the link again")
     }
 
-    func testAContactLinkRoutesOnlyIfItsViewAndSessionOutlastItsPreparation() async throws {
+    func testAContactLinkRoutesOnlyIfItsViewSceneAndSessionOutlastItsPreparation() async throws {
         let gate = PreparationGate()
         let router = ContactLinkRouter(isPaykitUIEnabled: { true }) { _, _, _, _, isCurrent in
             await gate.pass()
@@ -148,6 +178,14 @@ final class ContactsRoutingTests: XCTestCase {
         router.mounted()
         await handle()
         await settle { gate.started == 2 }
+        router.sceneChanged(isActive: false)
+        gate.open()
+        await settle()
+        XCTAssertEqual(routes, 0, "An inactive scene ends the preparation under way")
+
+        router.sceneChanged(isActive: true)
+        await handle()
+        await settle { gate.started == 3 }
         profile.publicKey = contactKey
         gate.isHolding = false
         gate.open()
