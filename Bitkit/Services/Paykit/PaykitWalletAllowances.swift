@@ -107,7 +107,8 @@ enum PaykitAllowanceError: LocalizedError {
 final class PaykitWalletAllowances: @unchecked Sendable {
     static let shared = PaykitWalletAllowances()
 
-    /// Posted when an Allowance changed, so screens that show them reload.
+    /// Posted when an Allowance changed, or the wallet closed, so screens that show them reload. Only a change also marks
+    /// the wallet backup.
     static let changedNotification = Notification.Name("PaykitAllowancesChanged")
 
     /// Bitkit's terms: a per-payment range up to a maximum and a limit per anchored UTC calendar month.
@@ -187,7 +188,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             notResumed.removeAll()
             shownAlarm = nil
         }
-        notifyChanged()
+        NotificationCenter.default.post(name: Self.changedNotification, object: nil)
     }
 
     /// Verified usage, or nil when it is unknown, as it is while the payment history is incomplete.
@@ -212,11 +213,13 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             Logger.warn("Allowances not read: \(PaykitWalletService.describe(error))", context: Self.context)
             return
         }
+        var resumed = false
         for allowance in allowances where Self.needsResume(allowance) && !lock.withLock({ notResumed.contains(allowance.record) }) {
             // A feed that teardown cancelled resumes nothing more on the closing wallet.
             guard !Task.isCancelled else { return }
             do {
                 try await wallet.resumeAllowanceExecutor(record: allowance.record)
+                resumed = true
             } catch {
                 if Self.isNotResumed(error) {
                     lock.withLock { _ = notResumed.insert(allowance.record) }
@@ -224,7 +227,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
                 Logger.warn("Allowance executor not resumed: \(PaykitWalletService.describe(error))", context: Self.context)
             }
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, resumed else { return }
         notifyChanged()
     }
 
@@ -305,5 +308,6 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     private func notifyChanged() {
         NotificationCenter.default.post(name: Self.changedNotification, object: nil)
+        PaykitWalletService.markBackupChanged()
     }
 }

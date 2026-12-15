@@ -47,6 +47,7 @@ struct PaykitWalletContacts: PaykitContactsHost {
         try await Self.unblockIfDenied(peer, in: wallet)
         try await wallet.keepPeer(peer: peer)
         try await wallet.allowConnect(payee: peer)
+        PaykitWalletService.markBackupChanged()
     }
 
     /// Removes the reply admission, blocks the peer, and drops it from the kept peers last, each only when it applies. A
@@ -56,6 +57,8 @@ struct PaykitWalletContacts: PaykitContactsHost {
         let wallet = try await openWallet()
         let list = try await wallet.allowList()
         let allowed = list.peers.first { $0.pubky == peer }
+        // A delete cut short has still changed the wallet.
+        defer { PaykitWalletService.markBackupChanged() }
         if allowed?.reply != nil {
             try await wallet.removeReply(peer: peer)
         }
@@ -70,11 +73,13 @@ struct PaykitWalletContacts: PaykitContactsHost {
     func block(publicKey: String) async throws {
         let peer = try Self.peer(publicKey)
         try await openWallet().block(peer: peer)
+        PaykitWalletService.markBackupChanged()
     }
 
     func unblock(publicKey: String) async throws {
         let peer = try Self.peer(publicKey)
         try await Self.unblockIfDenied(peer, in: openWallet())
+        PaykitWalletService.markBackupChanged()
     }
 
     private func openWallet() async throws -> PaykitContactsWallet {

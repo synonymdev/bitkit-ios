@@ -34,7 +34,8 @@ struct ContactsListView: View {
                     .padding(.bottom, 8)
             }
 
-            Group {
+            // A stack, not a Group: a Group would give each branch its own alert and state.
+            VStack(spacing: 0) {
                 if pubkyProfile.isRingAdoptedIdentity {
                     ringUnavailableContent
                 } else if contactsManager.isAwaitingFirstLoad {
@@ -56,6 +57,9 @@ struct ContactsListView: View {
                     }
                 }
             }
+            // Apart from the takeover's alert: one view presents one alert reliably.
+            // UIKit drops an alert raised over the add sheet, so the restore's questions wait for it to close too.
+            .modifier(PaykitRestoreAlert(isHeld: showAddContactSheet || isAddContactSheetUp))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.customBlack)
@@ -107,6 +111,7 @@ struct ContactsListView: View {
             guard shouldOpen else { return }
             contactsManager.shouldOpenAddContactSheet = false
             showAddContactSheet = !pubkyProfile.isRingAdoptedIdentity && !signerTakeover.isPending
+                && PaykitWalletRestore.shared.question == nil
         }
     }
 

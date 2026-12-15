@@ -888,6 +888,8 @@ class BackupService {
                     try await OnchainSendAttemptService.shared.restoreBackup(paymentState.activeOnchainAttempt?.restored(wallet: backupWallet))
                 }
                 try LegacyPaykitWalletBackup(payload).save()
+                // Installed once Paykit opens and the user says who has the device the backup came from.
+                try payload.paykitWallet.map { try PaykitWalletBackupRecord(backup: $0, restorePending: true).save() }
                 try TransferStorage.shared.upsertList(payload.transfers)
                 await ReceiveAddressReservationStore.shared.restoreBackup(
                     payload.privatePaykitHighestReservedReceiveIndexByAddressType,
@@ -1062,6 +1064,14 @@ class BackupService {
 
         // Record requirements synchronously; the scheduled upload already has a debounce.
         WalletBackupChangeTracker.localChanges
+            .sink { @Sendable [weak self] _ in
+                guard let self, !self.shouldSkipBackup() else { return }
+                markBackupRequired(category: .wallet)
+            }
+            .store(in: cancellables)
+
+        // Apart from the snapshot's change tracking, so a busy Paykit feed never fails a wallet snapshot.
+        NotificationCenter.default.publisher(for: PaykitWalletService.backupChangedNotification)
             .sink { @Sendable [weak self] _ in
                 guard let self, !self.shouldSkipBackup() else { return }
                 markBackupRequired(category: .wallet)
@@ -1491,6 +1501,9 @@ class BackupService {
                     usdtSnapshot = nil
                 }
                 let activeOnchainAttempt = try await OnchainSendAttemptService.shared.backupSnapshot(wallet: attemptWallet)
+                let paykitWallet = try await PaykitWalletBackupRecord.forUpload(open: { try await PaykitWalletService.shared.backup() }, stored: {
+                    try await self.fetchBackup(BackupCategory.wallet.rawValue)
+                })
                 let payload = try WalletBackupV1(
                     version: 1,
                     createdAt: UInt64(Date().timeIntervalSince1970 * 1000),
@@ -1503,7 +1516,8 @@ class BackupService {
                     paykitPaymentState: legacyPaykit.paymentState(
                         activeOnchainAttempt: activeOnchainAttempt, localProofs: LegacyPaykitWalletBackup.localProofs()
                     ),
-                    publicPaykitLegacyAddresses: legacyPublicAddresses
+                    publicPaykitLegacyAddresses: legacyPublicAddresses,
+                    paykitWallet: paykitWallet
                 )
                 let data = try JSONEncoder().encode(payload)
                 try walletRestoreGate.requireReplacementBackupAllowed()

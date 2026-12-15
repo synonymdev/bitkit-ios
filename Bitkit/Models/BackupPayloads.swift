@@ -17,6 +17,8 @@ struct WalletBackupV1: Codable {
     var paykitPaymentState: WalletBackupPaymentState? = nil
     /// Addresses Paykit v0.1 published as public endpoints, which Receive must never offer again.
     var publicPaykitLegacyAddresses: [String]? = nil
+    /// Paykit v0.2's wallet, shared with bitkit-android (`PaykitWalletBackup`).
+    var paykitWallet: PaykitWalletBackup? = nil
 }
 
 struct MetadataBackupV1: Codable {

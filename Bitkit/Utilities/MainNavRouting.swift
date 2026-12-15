@@ -228,6 +228,15 @@ final class ContactLinkRouter {
             app.dropPendingDeepLink(url)
             app.toast(type: .error, title: t("contacts__signer_takeover_title"), description: t("contacts__signer_takeover_text"))
             return false
+        case .restorePending:
+            app.dropPendingDeepLink(url)
+            // The restore stopped on the question it is waiting for.
+            if PaykitWalletRestore.shared.isNamingKeyRefused {
+                app.toast(type: .error, title: t("paykit__restore_naming_key_title"), description: t("paykit__restore_naming_key_text"))
+            } else {
+                app.toast(type: .error, title: t("paykit__restore_device_title"), description: t("paykit__restore_device_text"))
+            }
+            return false
         case .timedOut:
             break
         }
