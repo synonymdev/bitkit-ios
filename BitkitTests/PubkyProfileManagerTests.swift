@@ -45,10 +45,11 @@ final class PubkyProfileManagerTests: XCTestCase {
         )
         XCTAssertEqual(events.take(), ["begin", "stop", "revoke", "end"])
 
-        try await withEmptyIdentityStorage {
-            await PubkyProfileManager.clearLocalState()
-        }
-        XCTAssertEqual(events.take(), ["begin", "stop", "end"])
+        await PubkyProfileManager.clearLocalState(
+            forgetSessionAccess: { events.record("forget") },
+            clearAppState: { events.record("clear") }
+        )
+        XCTAssertEqual(events.take(), ["begin", "stop", "forget", "clear", "end"])
     }
 
     @MainActor

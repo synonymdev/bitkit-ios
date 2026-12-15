@@ -1501,7 +1501,10 @@ class PubkyProfileManager: ObservableObject {
 
     // MARK: - Sign Out
 
-    static func clearLocalState() async {
+    static func clearLocalState(
+        forgetSessionAccess: () async throws -> Void = { try await PubkyService.forgetSessionAccess() },
+        clearAppState: () async -> Void = { await clearLocalAppState() }
+    ) async {
         // A wallet reset may revoke deletion's owner, but no replacement identity can start until deletion drains.
         try? beginSessionMutation(allowDuringProfileDeletion: true)
         defer { endSessionMutation() }
@@ -1509,16 +1512,16 @@ class PubkyProfileManager: ObservableObject {
         await beginProfileTeardown()
         await stopPaykitWallet()
         do {
-            try await PubkyService.forgetSessionAccess()
+            try await forgetSessionAccess()
         } catch {
             Logger.warn("Failed to forget local Pubky session access: \(error)", context: "PubkyProfileManager")
             try? PubkySessionAccessTeardown.clear { try Keychain.delete(key: $0) }
         }
-        await clearLocalAppState()
+        await clearAppState()
         await endProfileTeardown()
     }
 
-    private static func clearLocalAppState() async {
+    static func clearLocalAppState() async {
         SharedPubkyKeychain.removeAllOwn()
         AdoptedPubkyReference.current = nil
         await PubkyImageCache.shared.clear()

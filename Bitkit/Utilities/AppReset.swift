@@ -55,6 +55,8 @@ final class AppReset: WipeStepExecutor {
             TrezorTransport.shared.allowPairingCodeRequests()
         }
         try await Self.withPubkySessionsHeld(PubkySessionService.shared) {
+            // As at a sign-out, the Paykit wallet stops before anything goes, so an open already under way ends too.
+            await PaykitWalletService.shared.shutdown()
             // A server switch restarts the node, so one under way finishes first, and no new one starts until the wipe ends.
             defer { SettingsViewModel.shared.endServerSettingsWipe() }
             try await Self.bounded("server settings") { await SettingsViewModel.shared.beginServerSettingsWipe() }

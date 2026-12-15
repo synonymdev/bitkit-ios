@@ -553,7 +553,7 @@ actor PubkySessionService {
     /// scope lacks them, so it is replaced by a fresh sign-in, never kept beside a second one. The Paykit open that calls
     /// this is what starts the wallet, so the sign-in does not start it again.
     func ensureDispatchSession(secretKeyHex: String) async throws {
-        guard !isProfileTeardownRunning, !isWalletWipeRunning else { throw PubkyServiceError.identityChanged }
+        guard !isTeardownRunning else { throw PubkyServiceError.identityChanged }
         guard session?.capabilities.contains(Self.dispatchCapabilities) != true else { return }
         _ = try await signIn(secretKeyHex: secretKeyHex, generation: walletGeneration, startsPaykitWallet: false)
     }
@@ -601,7 +601,7 @@ actor PubkySessionService {
     }
 
     private func mayPersist(_ generation: Int) -> Bool {
-        generation == walletGeneration && !isWalletWipeRunning && !isProfileTeardownRunning
+        generation == walletGeneration && !isTeardownRunning
     }
 
     private static func normalizedPublicKey(_ publicKey: String) throws -> String {
