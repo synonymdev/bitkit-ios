@@ -203,11 +203,12 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         }
         // The reviewed fee rate holds only for the payment the user reviewed: its rail and amount.
         let plan = rails.stagedPlan().flatMap { $0.covers(rail) && $0.amountSats == PaykitBitcoin.satsRoundedUp(msats: msats) ? $0 : nil }
-        let fresh = PaykitMethodAttempt(
+        var fresh = PaykitMethodAttempt(
             attemptId: payment.attemptId, endpoint: payment.endpoint, payload: payment.payload, amountValue: payment.amount.value,
             rail: rail, createdAtMs: now(), satsPerVbyte: plan?.satsPerVbyte, viaSpending: rail == .onchain && plan?.viaSpending == true,
             spendingFeeCapSats: plan?.spendingFeeCapSats
         )
+        fresh.note = payment.paymentReference.map(PaykitPaymentReference.note).flatMap { $0.isEmpty ? nil : $0 }
         let begun: (attempt: PaykitMethodAttempt, isNew: Bool)
         do {
             begun = try journal.begin(fresh)

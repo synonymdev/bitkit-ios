@@ -493,6 +493,29 @@ struct PaykitRailOnchainSend: Codable, Equatable {
     }
 }
 
+/// How a Pubky Swap's Lightning hold payment shows in the activity: the amount that reached the payee, what the swap
+/// cost on top as its fee, and the payment's note instead of the provider's invoice text.
+struct PaykitSwapHold: Equatable {
+    let deliveredSats: UInt64
+    let note: String
+
+    static func live(paymentHash: String) -> PaykitSwapHold? {
+        guard let (attemptId, send) = PaykitRailOnchainSends.shared.swap(holdHash: paymentHash) else { return nil }
+        let attempt = try? PaykitMethodJournal(store: PaykitMethodJournalFile.live).attempt(attemptId)
+        return PaykitSwapHold(deliveredSats: send.sats, note: attempt?.note ?? "")
+    }
+
+    /// `activity` with the swap's split: the hold payment's amount is the delivered amount plus the swap's cost.
+    func shown(_ activity: LightningActivity) -> LightningActivity {
+        var shown = activity
+        let delivered = min(deliveredSats, activity.value)
+        shown.value = delivered
+        shown.fee = (activity.fee ?? 0) + (activity.value - delivered)
+        shown.message = note
+        return shown
+    }
+}
+
 /// The attempts' on-chain sends, by attempt ID.
 final class PaykitRailOnchainSends: @unchecked Sendable {
     static let key = "paykitRailOnchainSends"
@@ -515,6 +538,13 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
             var sends = load()
             sends[attemptId] = send
             try store(sends)
+        }
+    }
+
+    /// The swap whose hold invoice has `holdHash`, with its attempt's ID.
+    func swap(holdHash: String) -> (attemptId: String, send: PaykitRailOnchainSend)? {
+        lock.withLock {
+            load().first { $0.value.holdHash?.caseInsensitiveCompare(holdHash) == .orderedSame }.map { ($0.key, $0.value) }
         }
     }
 

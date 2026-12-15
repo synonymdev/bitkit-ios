@@ -157,6 +157,7 @@ struct BitkitApp: App {
             try? TrezorCredentialStorage.deleteAll()
         }
         _ = ToastWindowManager.shared
+        ActivityService.swapHoldActivity = { PaykitSwapHold.live(paymentHash: $0.id)?.shown($0) }
     }
 
     var body: some Scene {

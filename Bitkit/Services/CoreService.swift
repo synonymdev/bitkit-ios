@@ -982,6 +982,8 @@ class ActivityService {
     /// Contacts of Lightning sends, by payment hash, kept from before the payment goes out until its activity is saved,
     /// so a send recorded after the app was killed mid-payment still names its contact.
     nonisolated(unsafe) static var sentPaymentContacts = SentPaymentContacts(defaults: .standard)
+    /// How a sent Lightning payment shows when it is a Paykit payment's Pubky Swap hold payment; nil for others. Set at launch.
+    nonisolated(unsafe) static var swapHoldActivity: (LightningActivity) -> LightningActivity? = { _ in nil }
 
     /// Whether a Lightning activity keeps its status against an update: a settled payment stays settled, and a failure
     /// from the rail that didn't carry the latest attempt is stale.
@@ -1096,6 +1098,9 @@ class ActivityService {
             seenAt: existingLightning?.seenAt
         )
         ln.crossChain = Self.storedCrossChain(crossChain, over: existingLightning?.crossChain)
+        if payment.direction == .outbound, let shown = Self.swapHoldActivity(ln) {
+            ln = shown
+        }
 
         try await ServiceQueue.background(.core) {
             let latestActivity = try getActivityById(walletId: ln.walletId, activityId: payment.id)
