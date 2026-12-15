@@ -31,6 +31,36 @@ func preparePubkyContactLink(
     return !profile.isDeletingProfile && profile.currentSession == session && !Task.isCancelled
 }
 
+/// How a contact link's wait for the Paykit wallet ended.
+enum ContactLinkWalletWait: Equatable {
+    case open
+    /// The wallet is held until the user answers the signer takeover question.
+    case takeoverPending
+    case timedOut
+}
+
+/// Waits up to `limit` for the Paykit wallet a contact link needs, as Android does, and stops at once when a signer
+/// takeover holds it. Throws `CancellationError` when the caller is cancelled.
+func awaitContactLinkWallet(
+    limit: Duration = .seconds(30),
+    poll: Duration = .milliseconds(250),
+    isOpen: () async -> Bool = { await PaykitWalletService.shared.nativeWallet != nil },
+    isTakeoverPending: @MainActor () -> Bool = { PaykitSignerTakeover.shared.isPending }
+) async throws -> ContactLinkWalletWait {
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: limit)
+    while true {
+        if await isOpen() {
+            return .open
+        }
+        if await isTakeoverPending() {
+            return .takeoverPending
+        }
+        guard clock.now < deadline else { return .timedOut }
+        try await Task.sleep(for: poll)
+    }
+}
+
 func pubkyContactPublicKeyForRouting(from url: URL, isPaykitUIActive: Bool) throws -> String? {
     guard isPaykitUIActive else { return nil }
     guard let publicKey = PubkyContactLink.publicKey(from: url) else {

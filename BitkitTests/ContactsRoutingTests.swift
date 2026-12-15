@@ -6,6 +6,26 @@ final class ContactsRoutingTests: XCTestCase {
     private let ownKey = "pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
     private let contactKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
 
+    func testAContactLinkWaitsForTheWalletOnlyWithinItsLimit() async throws {
+        var checks = 0
+        let opened = try await awaitContactLinkWallet(limit: .seconds(5), poll: .milliseconds(1), isOpen: {
+            checks += 1
+            return checks >= 3
+        }, isTakeoverPending: { false })
+        XCTAssertEqual(opened, .open)
+
+        let held = try await awaitContactLinkWallet(limit: .seconds(5), isOpen: { false }, isTakeoverPending: { true })
+        XCTAssertEqual(held, .takeoverPending, "A takeover question stops the wait at once")
+
+        let timedOut = try await awaitContactLinkWallet(
+            limit: .milliseconds(20),
+            poll: .milliseconds(5),
+            isOpen: { false },
+            isTakeoverPending: { false }
+        )
+        XCTAssertEqual(timedOut, .timedOut)
+    }
+
     func testPastedOwnKeyOpensProfile() {
         XCTAssertEqual(resolvePastedPubkyRoute(input: ownKey, ownPublicKey: ownKey, contacts: [], isEnabled: true), .profile)
     }
