@@ -14,7 +14,7 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
             let held = expectation(description: "Public address derivation entered")
             var finish: CheckedContinuation<Void, Never>?
             var operations = wallet.operations
-            operations.next = { type in
+            operations.next = { type, _ in
                 let info = await wallet.next(addressType: type)
                 await withCheckedContinuation {
                     finish = $0
