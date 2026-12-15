@@ -9,6 +9,15 @@ final class ReceiveNearbyOfferTests: XCTestCase {
         XCTAssertFalse(ReceiveQr.showsRequest(needsInvoiceRefresh: false, isReceiveUnavailable: true))
     }
 
+    func testReceiveUsesACachedBitcoinAddressUntilTheNodeOrSparkIsAvailable() {
+        XCTAssertNil(ReceiveQr.RequestSource(isNodeRunning: false, canReceiveWithSpark: false, hasCachedAddress: false))
+        XCTAssertEqual(
+            ReceiveQr.RequestSource(isNodeRunning: false, canReceiveWithSpark: false, hasCachedAddress: true), .cachedBitcoin
+        )
+        XCTAssertEqual(ReceiveQr.RequestSource(isNodeRunning: false, canReceiveWithSpark: true, hasCachedAddress: true), .spark)
+        XCTAssertEqual(ReceiveQr.RequestSource(isNodeRunning: true, canReceiveWithSpark: true, hasCachedAddress: true), .node)
+    }
+
     func testUsdtRequestIsNotOfferedBehindTheConnectionIssuesScreen() {
         let uri = "ethereum:0xabc@42161"
         func offered(isCovered: Bool) -> String? {

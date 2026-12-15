@@ -1,8 +1,17 @@
+import CryptoKit
 import Foundation
 import VssRustClientFfi
 
+/// A setup was still running when the client was reset. Whether it then finished, failed, or was cancelled by the reset,
+/// what it set up belongs to the wallet before the reset, and the call is to be made again.
+struct VssSetupSupersededError: LocalizedError {
+    var errorDescription: String? {
+        "VSS client was reset during its setup"
+    }
+}
+
 /// Actor to coordinate VSS client setup (ensures only one setup runs at a time)
-private actor VssSetupCoordinator {
+actor VssSetupCoordinator {
     private enum SetupState {
         case idle
         case inProgress(Task<Void, Error>)
@@ -10,6 +19,8 @@ private actor VssSetupCoordinator {
     }
 
     private var state: SetupState = .idle
+    /// Raised by every reset. A setup counts only if this is unchanged since it began.
+    private(set) var generation = 0
 
     func awaitSetup(setupAction: @escaping () async throws -> Void) async throws {
         switch state {
@@ -19,7 +30,15 @@ private actor VssSetupCoordinator {
 
         case let .inProgress(existingTask):
             Logger.debug("VssSetupCoordinator: setup in progress, waiting for existing task", context: "VssBackupClient")
-            try await existingTask.value
+            let startGeneration = generation
+            do {
+                try await existingTask.value
+            } catch {
+                // A reset cancels the setup, which then fails with a cancellation the caller would not retry.
+                guard generation == startGeneration else { throw VssSetupSupersededError() }
+                throw error
+            }
+            guard generation == startGeneration else { throw VssSetupSupersededError() }
             Logger.debug("VssSetupCoordinator: existing task completed", context: "VssBackupClient")
             return
 
@@ -29,17 +48,30 @@ private actor VssSetupCoordinator {
                 try await setupAction()
             }
             state = .inProgress(task)
+            let startGeneration = generation
 
             do {
                 try await task.value
-                state = .completed
-                Logger.debug("VssSetupCoordinator: setup completed successfully", context: "VssBackupClient")
             } catch {
+                // A reset already made way for a newer setup. It cancelled this one, which fails with a cancellation
+                // the caller would not retry.
+                guard generation == startGeneration else {
+                    Logger.debug("VssSetupCoordinator: setup failed after a reset, state left as is", context: "VssBackupClient")
+                    throw VssSetupSupersededError()
+                }
                 // Reset on any error to allow retry attempts
                 state = .idle
                 Logger.debug("VssSetupCoordinator: setup failed, resetting to idle", context: "VssBackupClient")
                 throw error
             }
+            // Reset while it ran: what it set up is the previous wallet's client, so it is not marked as set up and
+            // the caller's request is not sent through it.
+            guard generation == startGeneration else {
+                Logger.debug("VssSetupCoordinator: setup finished after a reset, not marking completed", context: "VssBackupClient")
+                throw VssSetupSupersededError()
+            }
+            state = .completed
+            Logger.debug("VssSetupCoordinator: setup completed successfully", context: "VssBackupClient")
         }
     }
 
@@ -48,6 +80,7 @@ private actor VssSetupCoordinator {
         if case let .inProgress(task) = state {
             task.cancel()
         }
+        generation += 1
         state = .idle
     }
 }
@@ -110,6 +143,11 @@ class VssBackupClient {
 
     private init() {}
 
+    /// How many times the app client was reset.
+    var setupGeneration: Int {
+        get async { await setupCoordinator.generation }
+    }
+
     func reset() async {
         await setupCoordinator.reset()
         await ldkSetupCoordinator.reset()
@@ -151,6 +189,9 @@ class VssBackupClient {
                 )
                 Logger.info("VSS client setup with server: '\(vssUrl)'", context: "VssBackupClient")
             }
+        } catch is CancellationError {
+            Logger.debug("VSS client setup cancelled", context: "VssBackupClient")
+            throw CancellationError()
         } catch {
             Logger.error("VSS client setup error: \(error)", context: "VssBackupClient")
             throw error
@@ -180,6 +221,9 @@ class VssBackupClient {
                 let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
                 Logger.info("VSS LDK client setup with server: '\(params.vssUrl)' in \(elapsedMs) ms", context: "VssBackupClient")
             }
+        } catch is CancellationError {
+            Logger.debug("VSS LDK client setup cancelled", context: "VssBackupClient")
+            throw CancellationError()
         } catch {
             Logger.error("VSS LDK client setup error: \(error)", context: "VssBackupClient")
             throw error
@@ -202,31 +246,33 @@ class VssBackupClient {
     }
 
     /// Uploads `key` only over the stored copy it has just read, so a copy another device on the same wallet stored in
-    /// the meantime is never replaced unseen. The client lists the stored version and, unless it is `seenVersion` (the
-    /// version this device last wrote or merged), hands a copy this device has not seen to `merge` to fold into local
-    /// state first; then it stores what `build` returns over that copy's version, retrying on a concurrent write. A copy
-    /// this build cannot read or decode is written over, so it never blocks the upload. Returns the version stored.
+    /// the meantime is never replaced unseen. The client reads the stored copy and, unless this device holds it (`seen`
+    /// is the copy it last wrote or merged, whose digest tells it from another device's copy at the same version),
+    /// hands it to `merge` to fold into local state first; then it stores what `build` returns over that copy's version,
+    /// retrying on a concurrent write. A copy this build cannot read or decode is written over, so it never blocks the
+    /// upload. Returns the copy stored, to save as the next `seen`.
     func putMerged(
         key: String,
-        seenVersion: Int64,
+        seen: MergedCopy,
         merge: @escaping (Data) async throws -> Void,
         build: @escaping () async throws -> Data
-    ) async throws -> Int64 {
+    ) async throws -> MergedCopy {
         let handler = VssMergeBridge(key: key, merge: merge, build: build)
-        let version = try await runBlocking(key: key, handler: handler) {
-            try vssPutMerged(key: key, seenVersion: seenVersion, seenDigest: nil, handler: handler).version
+        let stored = try await runBlocking(key: key, handler: handler) {
+            try vssPutMerged(key: key, seenVersion: seen.version, seenDigest: seen.digest, handler: handler)
         }
-        Logger.debug("VSS 'putMerged' success for '\(key)' at version: \(version)", context: "VssBackupClient")
-        return version
+        Logger.debug("VSS 'putMerged' success for '\(key)' at version: \(stored.version)", context: "VssBackupClient")
+        return MergedCopy(version: stored.version, digest: stored.digest)
     }
 
-    /// Hands a stored copy of `key` this device has not seen to `merge`, without writing. Returns the stored version to
-    /// save as the next `seenVersion`, or nil when nothing new is stored.
-    func mergeStored(key: String, seenVersion: Int64, merge: @escaping (Data) async throws -> Void) async throws -> Int64? {
+    /// Hands a stored copy of `key` this device does not hold to `merge`, without writing. Returns the stored copy to
+    /// save as the next `seen`, or nil when nothing new is stored.
+    func mergeStored(key: String, seen: MergedCopy, merge: @escaping (Data) async throws -> Void) async throws -> MergedCopy? {
         let handler = VssMergeBridge(key: key, merge: merge, build: nil)
-        return try await runBlocking(key: key, handler: handler) {
-            try vssMergeStored(key: key, seenVersion: seenVersion, seenDigest: nil, handler: handler)?.version
+        let stored = try await runBlocking(key: key, handler: handler) {
+            try vssMergeStored(key: key, seenVersion: seen.version, seenDigest: seen.digest, handler: handler)
         }
+        return stored.map { MergedCopy(version: $0.version, digest: $0.digest) }
     }
 
     /// Records `value` as a copy of `key` this device holds, such as one it restored, so later merges skip it.
@@ -241,12 +287,18 @@ class VssBackupClient {
     /// Runs a blocking merge call on its own thread, never on the cooperative pool its handler's closures run on. The
     /// merge queue is concurrent: a handler may start another merge (the metadata merge backs up activities).
     private func runBlocking<T>(key: String, handler: VssMergeBridge, _ call: @escaping () throws -> T) async throws -> T {
+        // A task cancelled already starts no network call, before or after setup.
+        try Task.checkCancellation()
         try await awaitSetup()
-        // A task cancelled already starts no network call.
         try Task.checkCancellation()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 Self.mergeQueue.async {
+                    // Cancelled while queued: the call never starts.
+                    guard !handler.isCancelled else {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
                     do {
                         try continuation.resume(returning: call())
                     } catch let error as VssMergeError {
@@ -480,7 +532,7 @@ final class VssMergeBridge: VssMergeHandler, @unchecked Sendable {
     private let mergeClosure: (Data) async throws -> Void
     private let buildClosure: (() async throws -> Data)?
     private let lock = NSLock()
-    private var isCancelled = false
+    private var cancelled = false
     private var running: Task<Void, Never>?
     private var lastFailure: Error?
 
@@ -494,9 +546,13 @@ final class VssMergeBridge: VssMergeHandler, @unchecked Sendable {
         lock.withLock { lastFailure }
     }
 
+    var isCancelled: Bool {
+        lock.withLock { cancelled }
+    }
+
     func cancel() {
         lock.withLock {
-            isCancelled = true
+            cancelled = true
             running?.cancel()
         }
     }
@@ -541,7 +597,7 @@ final class VssMergeBridge: VssMergeHandler, @unchecked Sendable {
         let result = ResultBox<T>()
         let done = DispatchSemaphore(value: 0)
         try lock.withLock {
-            guard !isCancelled else {
+            guard !cancelled else {
                 lastFailure = CancellationError()
                 throw CancellationError()
             }
@@ -583,6 +639,17 @@ private final class ResultBox<T>: @unchecked Sendable {
 
     func set(_ result: Result<T, Error>) {
         lock.withLock { stored = result }
+    }
+}
+
+/// A stored copy of a key this device holds: its VSS version and the SHA-256 digest of its bytes, nil when unknown, as
+/// before the first write that saves it.
+struct MergedCopy: Equatable {
+    let version: Int64
+    let digest: Data?
+
+    static func of(_ value: Data, version: Int64) -> MergedCopy {
+        MergedCopy(version: version, digest: Data(SHA256.hash(data: value)))
     }
 }
 

@@ -24,6 +24,20 @@ final class BackupMergeCoreTests: XCTestCase {
         try await super.tearDown()
     }
 
+    func testPreActivityTagResetRequiresOwnershipOnTheCoreQueue() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        let paymentId = "receive-tag-reset"
+        try await activity.addPreActivityMetadata(receive(paymentId: paymentId, address: "bc1qtest", createdAt: 1, tags: ["existing"]))
+
+        try await activity.mutateReceiveMetadataTags(paymentId: nil, address: "bc1qtest", mutation: .reset, isCurrent: { false })
+        let retained = try await activity.getPreActivityMetadata(searchKey: paymentId)
+        XCTAssertEqual(retained?.tags, ["existing"])
+
+        try await activity.mutateReceiveMetadataTags(paymentId: nil, address: "bc1qtest", mutation: .reset, isCurrent: { true })
+        let reset = try await activity.getPreActivityMetadata(searchKey: paymentId)
+        XCTAssertEqual(reset?.tags, [])
+    }
+
     func testStoredNoteFillsOnlyAnEmptyNoteAndKeepsTheStatus() async throws {
         let activity = Bitkit.CoreService.shared.activity
         try await activity.insert(lightning(id: "ln1", message: "", status: .succeeded))
@@ -541,6 +555,147 @@ final class BackupMergeCoreTests: XCTestCase {
         await service.stopObservingBackups()
     }
 
+    func testAfterARestartAnotherPhonesCopyAtTheSameVersionIsMergedAndKept() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        let run = UUID().uuidString
+        let defaults = try isolatedDefaults(run)
+        let server = DigestStore()
+        let first = digestService(defaults: defaults, server: server)
+        let firstOutcome = await first.triggerBackup(category: .metadata)
+        XCTAssertTrue(firstOutcome == .completed)
+        first.setWiping(true)
+        await first.stopObservingBackups()
+
+        // Another phone writes its own copy, which the server holds at the version this phone saw.
+        let theirs = metadata(paymentId: "ln-\(run)", tags: ["rent"])
+        let theirCopy = try metadataCopy([theirs], createdAt: 5)
+        await server.replaceKeepingVersion(key: BackupCategory.metadata.rawValue, value: theirCopy)
+        let restarted = digestService(defaults: defaults, server: server)
+
+        let merged = await restarted.mergeStoredCopies(generation: 0)
+        XCTAssertTrue(merged)
+        let rows = try await activity.getAllPreActivityMetadata()
+        XCTAssertEqual(rows.first { $0.paymentId == theirs.paymentId }?.tags, ["rent"])
+        let outcome = await restarted.triggerBackup(category: .metadata)
+        XCTAssertTrue(outcome == .completed)
+        let written = await server.value(BackupCategory.metadata.rawValue)
+        let kept = try JSONDecoder().decode(MetadataBackupV1.self, from: XCTUnwrap(written)).tagMetadata
+        XCTAssertEqual(kept.first { $0.paymentId == theirs.paymentId }?.tags, ["rent"])
+        restarted.setWiping(true)
+        await restarted.stopObservingBackups()
+    }
+
+    func testAfterARestartAWriteMeetingAnotherPhonesCopyBeforeTheStartupMergeKeepsIt() async throws {
+        let run = UUID().uuidString
+        let defaults = try isolatedDefaults(run)
+        let server = DigestStore()
+        let first = digestService(defaults: defaults, server: server)
+        let firstOutcome = await first.triggerBackup(category: .metadata)
+        XCTAssertTrue(firstOutcome == .completed)
+        first.setWiping(true)
+        await first.stopObservingBackups()
+
+        let theirs = metadata(paymentId: "ln-\(run)", tags: ["gift"])
+        let theirCopy = try metadataCopy([theirs], createdAt: 5)
+        await server.replaceKeepingVersion(key: BackupCategory.metadata.rawValue, value: theirCopy)
+        let restarted = digestService(defaults: defaults, server: server)
+
+        let outcome = await restarted.triggerBackup(category: .metadata)
+        XCTAssertTrue(outcome == .completed)
+        let written = await server.value(BackupCategory.metadata.rawValue)
+        let kept = try JSONDecoder().decode(MetadataBackupV1.self, from: XCTUnwrap(written)).tagMetadata
+        XCTAssertEqual(kept.first { $0.paymentId == theirs.paymentId }?.tags, ["gift"])
+        restarted.setWiping(true)
+        await restarted.stopObservingBackups()
+    }
+
+    func testAStartupMergeThatObservingLeftSavesNothingAndFailsNothing() async throws {
+        let defaults = try isolatedDefaults(UUID().uuidString)
+        let empty = try metadataCopy([], createdAt: 5)
+        let seen = SeenLog()
+        let step = StartupMergeStep()
+        let service = BackupService(
+            defaults: defaults,
+            uploadBackup: { _, _ in },
+            putMerged: { _, _, _, _ in Bitkit.MergedCopy(version: 1, digest: nil) },
+            mergeStoredCopy: { key, copy, merge in
+                guard key == BackupCategory.metadata.rawValue else { return nil }
+                await seen.add(copy.version)
+                try await merge(empty)
+                await step.afterMerge?()
+                if let failure = step.failure {
+                    throw failure
+                }
+                return Bitkit.MergedCopy(version: step.version, digest: Data([UInt8(step.version)]))
+            }
+        )
+
+        // Observing stops while the copy merges: the merge ends without saving the copy.
+        step.afterMerge = { service.setWiping(true) }
+        let stopped = await service.mergeStoredCopies(generation: 0)
+        XCTAssertTrue(stopped)
+        // A read failing once observing stopped is no failure to retry.
+        service.setWiping(false)
+        step.failure = URLError(.notConnectedToInternet)
+        let failedAfterStop = await service.mergeStoredCopies(generation: 0)
+        XCTAssertTrue(failedAfterStop)
+        // The same failure while observing is current is one.
+        step.afterMerge = nil
+        service.setWiping(false)
+        let failed = await service.mergeStoredCopies(generation: 0)
+        XCTAssertFalse(failed)
+        step.failure = nil
+        let merged = await service.mergeStoredCopies(generation: 0)
+        XCTAssertTrue(merged)
+        _ = await service.mergeStoredCopies(generation: 0)
+        // Observing stops while the next copy merges: that copy is not saved either.
+        step.version = 9
+        step.afterMerge = { await service.stopObservingBackups() }
+        let stoppedObserving = await service.mergeStoredCopies(generation: 0)
+        XCTAssertTrue(stoppedObserving)
+        step.afterMerge = nil
+        _ = await service.mergeStoredCopies(generation: 1)
+
+        // Only the merges that finished with observing current saved their copy, so the next merge passes it back.
+        let versions = await seen.versions
+        XCTAssertEqual(versions, [0, 0, 0, 0, 7, 7, 7])
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
+    /// Defaults of their own, removed when the test ends.
+    private func isolatedDefaults(_ run: String) throws -> UserDefaults {
+        let name = "BackupMergeCoreTests-\(run)"
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: name) }
+        return try XCTUnwrap(UserDefaults(suiteName: name))
+    }
+
+    /// A service on `defaults` whose merged calls follow the VSS client's rule against `server`: a stored copy merges
+    /// unless its digest is the one this phone saved, whatever its version.
+    private func digestService(defaults: UserDefaults, server: DigestStore) -> BackupService {
+        BackupService(
+            defaults: defaults,
+            backupData: { [self] category in
+                guard category == .metadata else { return Data() }
+                return try await metadataCopy(Bitkit.CoreService.shared.activity.getAllPreActivityMetadata(), createdAt: 2)
+            },
+            uploadBackup: { _, _ in },
+            putMerged: { key, seen, merge, build in
+                if let stored = await server.copy(key), stored.digest != seen.digest {
+                    try await merge(stored.value)
+                }
+                return try await server.write(key: key, value: build())
+            },
+            mergeStoredCopy: { key, seen, merge in
+                guard let stored = await server.copy(key) else { return nil }
+                if stored.digest != seen.digest {
+                    try await merge(stored.value)
+                }
+                return Bitkit.MergedCopy(version: stored.version, digest: stored.digest)
+            }
+        )
+    }
+
     /// A service whose merged writes merge `stored` as the stored metadata copy and record each key written. Its metadata
     /// snapshot holds the tag rows in Core when built.
     private func mergingService(
@@ -551,7 +706,7 @@ final class BackupMergeCoreTests: XCTestCase {
     ) throws -> BackupService {
         let copy = try metadataCopy(stored, createdAt: 1)
         return try BackupService(
-            defaults: XCTUnwrap(UserDefaults(suiteName: "BackupMergeCoreTests-\(UUID().uuidString)")),
+            defaults: isolatedDefaults(UUID().uuidString),
             backupData: { [self] category in
                 guard category == .metadata else { return Data() }
                 let snapshot = try await metadataCopy(Bitkit.CoreService.shared.activity.getAllPreActivityMetadata(), createdAt: 2)
@@ -574,15 +729,15 @@ final class BackupMergeCoreTests: XCTestCase {
                 if key == BackupCategory.activity.rawValue {
                     await store.afterActivityUpload()
                 }
-                return 2
+                return .of(Data(), version: 2)
             },
             // The client's version rule: a copy merges when its version is not the one this device last merged.
-            mergeStoredCopy: { key, seenVersion, merge in
+            mergeStoredCopy: { key, seen, merge in
                 guard let stored = try await getStoredBackup(key) else { return nil }
-                if stored.version != seenVersion || stored.version == 1 {
+                if stored.version != seen.version || stored.version == 1 {
                     try await merge(stored.value)
                 }
-                return stored.version
+                return .of(stored.value, version: stored.version)
             }
         )
     }
@@ -647,6 +802,21 @@ final class BackupMergeCoreTests: XCTestCase {
     }
 }
 
+private actor SeenLog {
+    private(set) var versions: [Int64] = []
+
+    func add(_ version: Int64) {
+        versions.append(version)
+    }
+}
+
+/// What a test's stored-copy merge does after merging, set between calls.
+private final class StartupMergeStep: @unchecked Sendable {
+    var afterMerge: (() async -> Void)?
+    var failure: Error?
+    var version: Int64 = 7
+}
+
 private actor WriteLog {
     private(set) var keys: [String] = []
 
@@ -686,6 +856,29 @@ private actor ActivityReads {
     func next() -> (Data, Int64) {
         version += 1
         return (copies.count > 1 ? copies.removeFirst() : copies[0], version)
+    }
+}
+
+/// Stored copies by key, each at a version, as a VSS server holds them.
+private actor DigestStore {
+    private var copies: [String: (value: Data, version: Int64)] = [:]
+
+    func copy(_ key: String) -> (value: Data, version: Int64, digest: Data)? {
+        copies[key].map { ($0.value, $0.version, Bitkit.MergedCopy.of($0.value, version: $0.version).digest ?? Data()) }
+    }
+
+    func value(_ key: String) -> Data? {
+        copies[key]?.value
+    }
+
+    func write(key: String, value: Data) -> Bitkit.MergedCopy {
+        let version = (copies[key]?.version ?? 0) + 1
+        copies[key] = (value, version)
+        return .of(value, version: version)
+    }
+
+    func replaceKeepingVersion(key: String, value: Data) {
+        copies[key] = (value, copies[key]?.version ?? 1)
     }
 }
 
