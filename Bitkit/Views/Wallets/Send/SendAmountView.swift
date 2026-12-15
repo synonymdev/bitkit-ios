@@ -633,8 +633,10 @@ struct SendAmountView: View {
         return SendFundingSourceMenu(
             options: sources.map { source in
                 var isConnected: Bool?
-                if case let .hardware(walletId) = source {
-                    isConnected = hwWalletManager.wallets.first { $0.walletId == walletId }?.isConnected
+                var isQr = false
+                if case let .hardware(walletId) = source, let wallet = hwWalletManager.wallets.first(where: { $0.walletId == walletId }) {
+                    isConnected = wallet.isConnected
+                    isQr = wallet.isQr
                 }
                 return SendFundingSourceOption(
                     source: source,
@@ -643,7 +645,8 @@ struct SendAmountView: View {
                     color: fundingSourceColor(source),
                     balance: source == .usdt ? .usdt(usdt.balance) : .sats(fundingSourceBalance(source)),
                     isEnabled: fundingSources.contains(source),
-                    isConnected: isConnected
+                    isConnected: isConnected,
+                    isQr: isQr
                 )
             },
             selected: selectedFundingSource,

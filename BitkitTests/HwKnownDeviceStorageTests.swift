@@ -8,6 +8,8 @@ import XCTest
 final class HwKnownDeviceStorageTests: XCTestCase {
     private static let storageKey = "trezor.knownDevices"
     private static let pendingNamesKey = "trezor.pendingWalletNames"
+    private static let droppedJadeIdsKey = "jade.droppedWalletIds"
+    private var savedDroppedJadeIds: [String]?
     private var savedDefaults: Data?
     private var savedPendingNames: [String: String]?
     private var cancellables: Set<AnyCancellable> = []
@@ -16,6 +18,7 @@ final class HwKnownDeviceStorageTests: XCTestCase {
         super.setUp()
         savedDefaults = UserDefaults.standard.data(forKey: Self.storageKey)
         savedPendingNames = UserDefaults.standard.dictionary(forKey: Self.pendingNamesKey) as? [String: String]
+        savedDroppedJadeIds = UserDefaults.standard.stringArray(forKey: Self.droppedJadeIdsKey)
         cancellables = []
         HwKnownDeviceStorage.removeAll()
     }
@@ -28,6 +31,9 @@ final class HwKnownDeviceStorageTests: XCTestCase {
         }
         if let savedPendingNames {
             UserDefaults.standard.set(savedPendingNames, forKey: Self.pendingNamesKey)
+        }
+        if let savedDroppedJadeIds {
+            UserDefaults.standard.set(savedDroppedJadeIds, forKey: Self.droppedJadeIdsKey)
         }
         super.tearDown()
     }
@@ -337,5 +343,25 @@ final class HwKnownDeviceStorageTests: XCTestCase {
 
     private func storeRawEntries(_ entries: [[String: Any]]) throws {
         try UserDefaults.standard.set(JSONSerialization.data(withJSONObject: entries), forKey: Self.storageKey)
+    }
+
+    func testADroppedJadeWalletStaysMarkedUntilEverythingIsRemoved() {
+        var fires = 0
+        HwKnownDeviceStorage.namesChangedPublisher
+            .sink { fires += 1 }
+            .store(in: &cancellables)
+
+        HwKnownDeviceStorage.markJadeWalletDataDropped(walletId: "jade:ns")
+        HwKnownDeviceStorage.markJadeWalletDataDropped(walletId: "jade:ns")
+        HwKnownDeviceStorage.markJadeWalletDataDropped(walletId: "")
+        XCTAssertEqual(fires, 1, "only a new mark re-uploads the metadata envelope")
+        XCTAssertFalse(HwKnownDeviceStorage.restoreDroppedJadeWalletIds(["jade:ns"], notify: false))
+
+        XCTAssertEqual(HwKnownDeviceStorage.droppedJadeWalletIds(), ["jade:ns"])
+        HwKnownDeviceStorage.restoreDroppedJadeWalletIds(["jade:restored", ""])
+        XCTAssertEqual(HwKnownDeviceStorage.droppedJadeWalletIds(), ["jade:ns", "jade:restored"])
+        XCTAssertEqual(fires, 2)
+        HwKnownDeviceStorage.removeAll()
+        XCTAssertTrue(HwKnownDeviceStorage.droppedJadeWalletIds().isEmpty)
     }
 }

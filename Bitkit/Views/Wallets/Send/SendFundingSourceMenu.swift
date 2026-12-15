@@ -15,6 +15,8 @@ struct SendFundingSourceOption {
     let isEnabled: Bool
     /// A hardware wallet's connection, shown next to its name.
     var isConnected: Bool?
+    /// Whether that hardware wallet signs by QR code, which its connection icon shows.
+    var isQr = false
 }
 
 /// The funding-source picker: every wallet with its balance, the selected one checked and the ones that can't pay dimmed.
@@ -50,7 +52,7 @@ struct SendFundingSourceMenu: View {
                         HStack(spacing: 8) {
                             CaptionMText(option.label, kerning: 1, lineHeight: 18).lineLimit(1)
                             if let isConnected = option.isConnected {
-                                HwWalletConnectionIcon(isConnected: isConnected)
+                                HwWalletConnectionIcon(isConnected: isConnected, isQr: option.isQr)
                                     .frame(width: 16, height: 16)
                             }
                         }

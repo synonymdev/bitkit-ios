@@ -1106,6 +1106,7 @@ class BackupService {
                 // App-owned, so it takes no part in the core field migration above and never sets
                 // needsRewrite. Restored names wait as pending ones until each wallet is paired again.
                 HwKnownDeviceStorage.restoreNames(payload.hwWalletNames ?? [:])
+                HwKnownDeviceStorage.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds ?? [])
                 SparkExitEarlierAddressBackup.restore(payload.sparkExitEarlierAddresses, network: "\(Env.network)") {
                     SparkExitEarlierAddressStore(walletIndex: $0)
                 }
@@ -1236,7 +1237,7 @@ class BackupService {
             }
             .store(in: &listeners)
 
-        // METADATA (hardware wallet names). Scoped to the names alone: the known-device store is also
+        // METADATA (hardware wallet names and dropped Jade wallets). Scoped to those alone: the known-device store is also
         // rewritten by every connect, and reconnect traffic must not re-upload the whole envelope.
         HwKnownDeviceStorage.namesChangedPublisher
             .sink { @Sendable [weak self] _ in
@@ -1717,6 +1718,7 @@ class BackupService {
             // case to guard against. Nil rather than an empty map when nothing is named, so an
             // envelope this app writes stays byte-comparable with one bitkit-android writes.
             let hwWalletNames = HwKnownDeviceStorage.backupSnapshot()
+            let droppedJadeWalletIds = HwKnownDeviceStorage.droppedJadeWalletIds()
 
             let payload = MetadataBackupV1(
                 version: 1,
@@ -1729,7 +1731,8 @@ class BackupService {
                 sparkExitEarlierAddresses: SparkExitEarlierAddressBackup.backup(
                     SparkExitEarlierAddressStore(walletIndex: LightningService.shared.currentWalletIndex),
                     walletKey: SparkExitFundingIndexes.walletKey(network: "\(Env.network)", walletIndex: LightningService.shared.currentWalletIndex)
-                )
+                ),
+                droppedJadeWalletIds: droppedJadeWalletIds.isEmpty ? nil : droppedJadeWalletIds.sorted()
             )
             return try JSONEncoder().encode(payload)
 
@@ -1902,7 +1905,9 @@ class BackupService {
             // folded into this device's row for its address counts as that row, which now holds its tags.
             let rows = Self.tagRowIds(payload.tagMetadata)
             try addStoredTagRows(Set(rows.map { merged.folded[$0] ?? $0 }), wipeGeneration: wipeGeneration)
-            return merged.changed
+            // Another device's removal of a Jade must hold here too, and survive this device's next upload.
+            let marked = HwKnownDeviceStorage.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds ?? [], notify: false)
+            return merged.changed || marked
         case .activity:
             let migration = BackupFieldMigration.apply(data, fieldMigrations: [
                 "activities": migrateBackupActivitiesJson,
