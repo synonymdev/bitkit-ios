@@ -35,6 +35,13 @@ struct WalletBackupRestoreGate {
         self.clear = clear
     }
 
+    /// The message a failed Try Again shows: the restore's own failure, else the offline explanation while offline, since
+    /// an offline start is skipped, not failed, and the saved connection waits for the network. Nil leaves the screen's
+    /// node start failure.
+    static func retryFailureMessage(restoreFailure: String?, isOnline: Bool) -> String? {
+        restoreFailure ?? (isOnline ? nil : t("other__connection_issue_explain"))
+    }
+
     /// Whether a retried wallet start restores the backup first. Only an unfinished restore does: one whose pending
     /// marker is still set, or one begun in this process that has not finished. Once a restore finished, a retry starts
     /// the wallet the way it starts an existing one, with no second fetch that could fail and block the start.
