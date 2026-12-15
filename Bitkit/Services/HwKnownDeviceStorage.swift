@@ -34,6 +34,9 @@ struct HwKnownDevice: Codable, Equatable, Identifiable {
     let vendor: HwWalletVendor
     /// The Jade's own device id (its efuse MAC), which outlives a change of Bluetooth identifier.
     var jadeDeviceId: String?
+    /// Root fingerprint read from the device's QR export. A QR wallet never connects, so composing its
+    /// PSBTs takes the key origins from here instead of asking the device.
+    var masterFingerprint: String?
     /// The stored vendor of an entry a newer build wrote for a vendor this one does not know. Such an
     /// entry belongs to no vendor's slice and is written back with its vendor unchanged, so rolling
     /// back never drops a wallet paired on the newer build.
@@ -53,7 +56,8 @@ struct HwKnownDevice: Codable, Equatable, Identifiable {
         passphraseProtected: Bool = false,
         trezorDeviceId: String? = nil,
         vendor: HwWalletVendor = .trezor,
-        jadeDeviceId: String? = nil
+        jadeDeviceId: String? = nil,
+        masterFingerprint: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -69,6 +73,7 @@ struct HwKnownDevice: Codable, Equatable, Identifiable {
         self.trezorDeviceId = trezorDeviceId
         self.vendor = vendor
         self.jadeDeviceId = jadeDeviceId
+        self.masterFingerprint = masterFingerprint
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -86,6 +91,7 @@ struct HwKnownDevice: Codable, Equatable, Identifiable {
         case trezorDeviceId
         case vendor
         case jadeDeviceId
+        case masterFingerprint
     }
 
     init(from decoder: any Decoder) throws {
@@ -103,6 +109,7 @@ struct HwKnownDevice: Codable, Equatable, Identifiable {
         passphraseProtected = try container.decodeIfPresent(Bool.self, forKey: .passphraseProtected) ?? false
         trezorDeviceId = try container.decodeIfPresent(String.self, forKey: .trezorDeviceId)
         jadeDeviceId = try container.decodeIfPresent(String.self, forKey: .jadeDeviceId)
+        masterFingerprint = try container.decodeIfPresent(String.self, forKey: .masterFingerprint)
 
         // Decoded as a string, not as the enum: an unknown value would otherwise fail the whole
         // device list, and the next write would then drop every paired wallet.
@@ -127,6 +134,7 @@ struct HwKnownDevice: Codable, Equatable, Identifiable {
         try container.encodeIfPresent(trezorDeviceId, forKey: .trezorDeviceId)
         try container.encode(unknownVendor ?? vendor.rawValue, forKey: .vendor)
         try container.encodeIfPresent(jadeDeviceId, forKey: .jadeDeviceId)
+        try container.encodeIfPresent(masterFingerprint, forKey: .masterFingerprint)
     }
 
     private static func inferredVendor(id: String, walletId: String?) -> HwWalletVendor {
@@ -136,6 +144,19 @@ struct HwKnownDevice: Codable, Equatable, Identifiable {
 }
 
 extension HwKnownDevice {
+    /// Transport of a wallet added by scanning the device's QR code; it signs by QR codes too.
+    static let qrTransport = "qr"
+
+    /// Whether this entry was added by QR code and has no link to connect over.
+    var isQr: Bool {
+        transportType == Self.qrTransport
+    }
+
+    /// Whether this entry holds the same key as `xpubs` for an address type both of them carry.
+    func sharesAccount(with xpubs: [String: String]) -> Bool {
+        xpubs.contains { self.xpubs[$0.key] == $0.value }
+    }
+
     /// Identity of the key material this entry holds: entries sharing it are the same wallet, on
     /// this device or on another transport. An entry read before any xpub was captured has no key
     /// material to compare, so it falls back to its transport id.
@@ -191,7 +212,8 @@ extension HwKnownDevice {
             passphraseProtected: passphraseProtected,
             trezorDeviceId: trezorDeviceId,
             vendor: vendor,
-            jadeDeviceId: jadeDeviceId
+            jadeDeviceId: jadeDeviceId,
+            masterFingerprint: masterFingerprint
         )
         refreshed.unknownVendor = unknownVendor
         return refreshed
@@ -208,14 +230,15 @@ struct PendingHwWalletName: Equatable {
 /// reads and writes only its own slice; the wallet names and their backup span every vendor.
 /// THP credentials remain in Keychain via TrezorCredentialStorage.
 enum HwKnownDeviceStorage {
-    /// Fires when the set of hardware wallet names changes, so the metadata backup can be marked
-    /// stale. Every connect rewrites the device list to refresh `lastConnectedAt`, and reconnect
-    /// traffic must not re-upload the whole envelope, so this only fires on a real name change.
+    /// Fires when the set of hardware wallet names, or of Jade wallets whose data was dropped, changes, so the
+    /// metadata backup can be marked stale. Every connect rewrites the device list to refresh `lastConnectedAt`, and
+    /// reconnect traffic must not re-upload the whole envelope, so this only fires on a real change.
     static let namesChangedPublisher = namesChangedSubject.eraseToAnyPublisher()
 
     // Named before other vendors existed; renaming them would unpair every stored wallet.
     private static let key = "trezor.knownDevices"
     private static let pendingNamesKey = "trezor.pendingWalletNames"
+    private static let droppedJadeWalletIdsKey = "jade.droppedWalletIds"
     private static let namesChangedSubject = PassthroughSubject<Void, Never>()
 
     /// Load the known devices of `vendor`, or of every vendor when nil, most recently connected first.
@@ -283,7 +306,39 @@ enum HwKnownDeviceStorage {
         let previousNames = backupSnapshot()
         UserDefaults.standard.removeObject(forKey: key)
         UserDefaults.standard.removeObject(forKey: pendingNamesKey)
+        UserDefaults.standard.removeObject(forKey: droppedJadeWalletIdsKey)
         notifyIfNamesChanged(from: previousNames)
+    }
+
+    // MARK: - Jade data the user dropped
+
+    /// Native segwit ids of Jade wallets removed without keeping their data at least once. An older version may have kept
+    /// that data under the Jade's all-accounts id, which a QR export cannot name: the next wired connect,
+    /// which can, drops it instead of adopting it.
+    static func droppedJadeWalletIds() -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: droppedJadeWalletIdsKey) ?? [])
+    }
+
+    /// Never cleared but by `removeAll`: data a later removal keeps goes under this same id, which pairing still
+    /// adopts, and a wired connect that failed to drop the older data tries again on the next one.
+    static func markJadeWalletDataDropped(walletId: String) {
+        restoreDroppedJadeWalletIds([walletId])
+    }
+
+    /// Adds marks from a backup to this install's, so a restore on a fresh install honours a removal made before it.
+    /// Backed up with the names: the data it drops is in the same backup.
+    /// - Parameter notify: false when the caller uploads the merged envelope itself, as a merge of a stored copy does.
+    /// - Returns: whether a mark was added.
+    @discardableResult
+    static func restoreDroppedJadeWalletIds(_ walletIds: [String], notify: Bool = true) -> Bool {
+        let ids = droppedJadeWalletIds()
+        let merged = ids.union(walletIds.filter { !$0.isEmpty })
+        guard merged != ids else { return false }
+        UserDefaults.standard.set(merged.sorted(), forKey: droppedJadeWalletIdsKey)
+        if notify {
+            namesChangedSubject.send()
+        }
+        return true
     }
 
     /// Whether a device is known, among `vendor`'s entries or among every vendor's when nil.

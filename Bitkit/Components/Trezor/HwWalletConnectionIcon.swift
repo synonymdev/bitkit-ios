@@ -1,22 +1,29 @@
 import SwiftUI
 
-/// Bluetooth connection indicator for a paired hardware wallet. iOS supports Bluetooth only,
-/// so there is a single transport glyph — tinted green when connected, gray when disconnected.
-/// Mirrors bitkit-android's `HwWalletConnectionIcon` (BLE branch).
+/// Connection indicator for a paired hardware wallet: the Bluetooth glyph, tinted green when
+/// connected and gray when disconnected, or the scan glyph for a wallet added by QR code.
+/// Mirrors bitkit-android's `HwWalletConnectionIcon`.
 struct HwWalletConnectionIcon: View {
     let isConnected: Bool
+    var isQr = false
 
     var body: some View {
-        Image("bluetooth-connected")
+        Image(isQr ? "scan" : "bluetooth-connected")
             .renderingMode(.template)
             .resizable()
             .scaledToFit()
-            .foregroundColor(isConnected ? .greenAccent : .gray1)
-            .accessibilityLabel(
-                isConnected
-                    ? t("hardware__connection_badge_connected_bluetooth")
-                    : t("hardware__connection_badge_disconnected_bluetooth")
-            )
+            // A QR wallet has no link to show; it is always ready to sign by QR codes.
+            .foregroundColor(isConnected || isQr ? .greenAccent : .gray1)
+            .accessibilityLabel(accessibilityLabel)
+    }
+
+    private var accessibilityLabel: String {
+        if isQr {
+            return t("hardware__connection_badge_qr")
+        }
+        return isConnected
+            ? t("hardware__connection_badge_connected_bluetooth")
+            : t("hardware__connection_badge_disconnected_bluetooth")
     }
 }
 
