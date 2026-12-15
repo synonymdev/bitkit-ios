@@ -391,7 +391,11 @@ struct MainNavView: View {
                     Task { await WakeManager.shared.unregister() }
                 }
             }
-            .onAppear { app.contactLinks.mounted() }
+            .onAppear {
+                if scenePhase == .active {
+                    app.contactLinks.mounted()
+                }
+            }
             .onDisappear { app.contactLinks.unmounted() }
             .task(id: canHandleDeepLinks) {
                 guard canHandleDeepLinks else { return }
@@ -401,10 +405,14 @@ struct MainNavView: View {
                 guard canHandleDeepLinks, url != nil else { return }
                 Task { await handlePendingDeepLink() }
             }
-            .onChange(of: pubkyProfile.isDeletingProfile) { _, isDeleting in
-                guard !isDeleting, canHandleDeepLinks,
-                      let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url)
-                else { return }
+            .onChange(of: pubkyProfile.isDeletingProfile) {
+                // A deletion that starts ends a contact link's preparation; one that ends starts it again.
+                guard canHandleDeepLinks, let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url) else { return }
+                Task { await handlePendingDeepLink() }
+            }
+            .onReceive(PubkyProfileManager.sessionSettledPublisher) { _ in
+                // A contact link a sign-out or sign-in overtook routes for the session it settled on.
+                guard canHandleDeepLinks, let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url) else { return }
                 Task { await handlePendingDeepLink() }
             }
             .onChange(of: sheets.isPubkyAuthApprovalShownOrPending) { _, isShownOrPending in
@@ -415,9 +423,13 @@ struct MainNavView: View {
                 }
             }
             .task(id: scenePhase == .active) {
-                guard scenePhase == .active, canHandleDeepLinks,
-                      let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url)
-                else { return }
+                // An inactive or background scene ends a contact link's preparation, as leaving this view does.
+                guard scenePhase == .active else {
+                    app.contactLinks.unmounted()
+                    return
+                }
+                app.contactLinks.mounted()
+                guard canHandleDeepLinks, let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url) else { return }
                 await handlePendingDeepLink()
             }
             .task(id: wallet.nodeLifecycleState == .running) {

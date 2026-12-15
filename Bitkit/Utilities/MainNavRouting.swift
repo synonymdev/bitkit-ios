@@ -91,7 +91,8 @@ func routePublicContactIfSignedOut(
 
 /// The one owner of the pending contact link's preparation: loading the contacts, and waiting for the Paykit wallet
 /// while it opens, run in a single task. The link routes only while the main view is mounted (not behind the app lock or
-/// a wipe) and the link and session it started with are still current; a newer link or session starts over.
+/// a wipe) in an active scene, and the link and session it started with are still current; a newer link or session starts
+/// over, and a profile deletion ends it.
 @MainActor
 final class ContactLinkRouter {
     private struct Preparation {

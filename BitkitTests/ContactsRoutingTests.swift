@@ -103,6 +103,49 @@ final class ContactsRoutingTests: XCTestCase {
         XCTAssertEqual(routes, 1, "The link routes once, prepared again for the session now, not for the one that ended")
     }
 
+    func testRepeatedCallsShareOnePreparationAndANewerLinkReplacesIt() async throws {
+        let gate = PreparationGate()
+        var prepared: [URL] = []
+        let router = ContactLinkRouter(isPaykitUIEnabled: { true }) { url, _, _, _, isCurrent in
+            prepared.append(url)
+            await gate.pass()
+            return isCurrent()
+        }
+        let app = AppViewModel()
+        let profile = PubkyProfileManager()
+        profile.isInitialized = true
+        profile.publicKey = ownKey
+        profile.authState = .authenticated
+        let contacts = ContactsManager()
+        let first = try XCTUnwrap(URL(string: "bitkit://contact?pubky=\(contactKey)"))
+        let newer = try XCTUnwrap(URL(string: "bitkit://contact?pubky=\(ownKey)"))
+        var routed: [URL?] = []
+        func handle() async {
+            await router.handle(app: app, profile: profile, contacts: contacts) { routed.append(app.pendingDeepLinkURL) }
+        }
+        router.mounted()
+
+        app.retainDeepLink(first)
+        await handle()
+        await handle()
+        for _ in 0 ..< 50 where gate.started < 1 {
+            await Task.yield()
+        }
+        XCTAssertEqual(prepared, [first], "Calls for the same link and session share its one preparation")
+
+        app.retainDeepLink(newer)
+        await handle()
+        for _ in 0 ..< 50 where gate.started < 2 {
+            await Task.yield()
+        }
+        gate.open()
+        for _ in 0 ..< 50 where routed.isEmpty {
+            await Task.yield()
+        }
+        XCTAssertEqual(prepared, [first, newer])
+        XCTAssertEqual(routed, [newer], "Only the newer link routes")
+    }
+
     func testManualEntryTakesAPubkyKeyOrContactLinkOnlyWhilePaykitIsOn() {
         for input in [contactKey, "bitkit://contact?pubky=\(contactKey)"] {
             XCTAssertEqual(AppViewModel.pubkyManualEntryResult(input, isPaykitUIEnabled: true), .valid, input)
@@ -260,16 +303,16 @@ private final class DiscoveryCountingContactsManager: ContactsManager {
 private final class PreparationGate {
     var isHolding = true
     private(set) var started = 0
-    private var waiting: CheckedContinuation<Void, Never>?
+    private var waiting: [CheckedContinuation<Void, Never>] = []
 
     func pass() async {
         started += 1
         guard isHolding else { return }
-        await withCheckedContinuation { waiting = $0 }
+        await withCheckedContinuation { waiting.append($0) }
     }
 
     func open() {
-        waiting?.resume()
-        waiting = nil
+        waiting.forEach { $0.resume() }
+        waiting = []
     }
 }
