@@ -1189,6 +1189,8 @@ class PubkyProfileManager: ObservableObject {
         revokeSessionAccess: @escaping () async throws -> Void,
         forgetSessionAccess: @escaping () async throws -> Void
     ) async {
+        // Sign-up may have started the Paykit wallet on this session, so it stops before the session goes, as at sign-out.
+        await Self.stopPaykitWallet()
         do {
             try await revokeSessionAccess()
         } catch {
@@ -1501,6 +1503,8 @@ class PubkyProfileManager: ObservableObject {
         // A wallet reset may revoke deletion's owner, but no replacement identity can start until deletion drains.
         try? beginSessionMutation(allowDuringProfileDeletion: true)
         defer { endSessionMutation() }
+        // The Paykit wallet runs on this identity's key and session, so it stops before they go, as at sign-out.
+        await stopPaykitWallet()
         do {
             try await PubkyService.forgetSessionAccess()
         } catch {
@@ -1658,6 +1662,13 @@ class PubkyProfileManager: ObservableObject {
     static var isNodeRunning: @MainActor () -> Bool = { LightningService.shared.status?.isRunning == true }
     /// Starts the Paykit wallet; a test seam.
     static var startPaykitWallet: @MainActor () -> Void = { Task.detached { await PaykitWalletService.shared.start() } }
+    /// Voids session work in flight, then stops the Paykit wallet; a test seam.
+    static var stopPaykitWallet: @MainActor () async -> Void = {
+        await Task.detached {
+            await PubkySessionService.shared.invalidatePendingWork()
+            await PaykitWalletService.shared.shutdown()
+        }.value
+    }
 
     static func activateCachedIdentity(publicKey: String, previousPublicKey: String?) {
         let owner = UserDefaults.standard.string(forKey: cachedIdentityKey) ?? previousPublicKey

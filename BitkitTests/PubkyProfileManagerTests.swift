@@ -800,7 +800,12 @@ final class PubkyProfileManagerTests: XCTestCase {
             }
         }
         await fulfillment(of: [started], timeout: 2)
+        let savedStop = PubkyProfileManager.stopPaykitWallet
+        defer { PubkyProfileManager.stopPaykitWallet = savedStop }
+        var walletStops = 0
+        PubkyProfileManager.stopPaykitWallet = { walletStops += 1 }
         await PubkyProfileManager.clearLocalState()
+        XCTAssertEqual(walletStops, 1, "The Paykit wallet stops before the identity's session goes")
         XCTAssertNil(AdoptedPubkyReference.current)
         continuation.finish()
         await adoption.value
@@ -1722,6 +1727,21 @@ final class PubkyProfileManagerTests: XCTestCase {
         AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, ringKeyA)
         manager.publicKey = nil
         XCTAssertFalse(manager.isRingAdoptedIdentity, "Signed out")
+    }
+
+    @MainActor
+    func testDiscardingAnAbandonedSessionStopsThePaykitWalletFirst() async {
+        let savedStop = PubkyProfileManager.stopPaykitWallet
+        defer { PubkyProfileManager.stopPaykitWallet = savedStop }
+        var events: [String] = []
+        PubkyProfileManager.stopPaykitWallet = { events.append("stop") }
+
+        await PubkyProfileManager().discardAbandonedSessionForTesting(
+            revokeSessionAccess: { events.append("revoke") },
+            forgetSessionAccess: { events.append("forget") }
+        )
+
+        XCTAssertEqual(events, ["stop", "revoke"])
     }
 
     @MainActor
