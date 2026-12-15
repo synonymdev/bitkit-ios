@@ -2233,3 +2233,4 @@
 "contacts__signer_takeover_title" = "Use this device for payments?";
 "contacts__signer_takeover_text" = "Your payments identity is set up on another device. Bitkit can take over signing here; the other device then stops making payments for this identity.";
 "contacts__signer_takeover_confirm" = "Use this device";
+"contacts__unavailable_ring" = "Contacts aren't available yet for a pubky linked from Pubky Ring.";

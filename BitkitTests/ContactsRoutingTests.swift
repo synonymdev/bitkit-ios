@@ -81,6 +81,54 @@ final class ContactsRoutingTests: XCTestCase {
         XCTAssertEqual(contacts.preparedImports, 0)
     }
 
+    func testAdoptionOfAKeyNoLongerSignedInAfterDiscoveryOpensNothing() async {
+        let profile = PubkyProfileManager()
+        let contacts = DiscoveryCountingContactsManager()
+        let destination = await PubkyChoiceView.destinationAfterAdoption(
+            of: makeContact(ownKey).profile,
+            pubkyProfile: profile,
+            contactsManager: contacts,
+            isContactsEnabled: true
+        )
+        XCTAssertNil(destination, "No identity is signed in once discovery ends, so nothing opens")
+        XCTAssertFalse(contacts.hasPendingImport)
+    }
+
+    func testAdoptionOfARingIdentityOffersNoImport() async {
+        let savedReference = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = savedReference }
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, ownKey)
+        let profile = PubkyProfileManager()
+        profile.publicKey = ownKey
+        let contacts = DiscoveryCountingContactsManager()
+
+        _ = await PubkyChoiceView.destinationAfterAdoption(
+            of: makeContact(ownKey).profile,
+            pubkyProfile: profile,
+            contactsManager: contacts,
+            isContactsEnabled: true
+        )
+
+        XCTAssertEqual(contacts.preparedImports, 0)
+    }
+
+    func testAContactLinkFailsAtOnceForARingIdentity() async {
+        let savedReference = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = savedReference }
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, ownKey)
+        let profile = PubkyProfileManager()
+        profile.publicKey = ownKey
+        profile.isInitialized = true
+        let contacts = DiscoveryCountingContactsManager()
+
+        do {
+            _ = try await preparePubkyContactLink(profile: profile, contacts: contacts)
+            XCTFail("A Ring identity's contact link must fail")
+        } catch {
+            XCTAssertEqual(error as? ContactsManagerError, .ringIdentity)
+        }
+    }
+
     private func makeContact(_ publicKey: String) -> PubkyContact {
         PubkyContact(
             publicKey: publicKey,

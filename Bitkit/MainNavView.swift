@@ -834,7 +834,12 @@ struct MainNavView: View {
         } catch {
             Logger.warn("Failed to load contacts before routing contact link: \(error)", context: "MainNavView")
             if app.pendingDeepLinkURL == url {
-                showScanError()
+                if case ContactsManagerError.ringIdentity = error {
+                    app.dropPendingDeepLink(url)
+                    app.toast(type: .error, title: t("contacts__nav_title"), description: error.localizedDescription)
+                } else {
+                    showScanError()
+                }
             }
             return false
         }

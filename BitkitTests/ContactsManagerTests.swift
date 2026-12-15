@@ -681,7 +681,62 @@ final class ContactsManagerTests: XCTestCase {
         }
     }
 
+    func testAnImportThatAResetOvertakesLeavesNothingPending() async {
+        final class ManagerBox: @unchecked Sendable {
+            weak var manager: ContactsManager?
+        }
+        let box = ManagerBox()
+        let manager = ContactsManager(
+            contactsHost: FakeContactsHost(saved: []),
+            fetchFollows: { _ in
+                await MainActor.run { box.manager?.reset() }
+                return [aliceKey]
+            },
+            fetchRemoteProfile: { _ in nil },
+            shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false })
+        )
+        box.manager = manager
+
+        let hasImport = await manager.prepareImport(profile: nil, publicKey: carolKey)
+
+        XCTAssertFalse(hasImport)
+        XCTAssertFalse(manager.hasPendingImport)
+        XCTAssertTrue(manager.pendingImportContacts.isEmpty)
+    }
+
     // MARK: - Remove
+
+    func testRemovingAndImportingTakeKeysInAnyCase() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: "owner")
+
+        try await manager.removeContact(publicKey: " " + String(aliceKey.dropFirst(5)).uppercased())
+        try await manager.importContacts(contacts: [makeContact(publicKey: bobKey.uppercased()), makeContact(publicKey: "not-a-key")])
+
+        let blocked = await host.blockedKeys
+        XCTAssertEqual(blocked, [aliceKey])
+        let saved = await host.savedKeys
+        XCTAssertEqual(saved, [bobKey], "The import saves the canonical key and skips an invalid one")
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [bobKey])
+    }
+
+    func testEditsAfterARemovalWriteNoOverride() async throws {
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: "owner")
+        let shown = try XCTUnwrap(manager.contacts.first?.profile)
+
+        try await manager.removeContact(publicKey: aliceKey)
+        try await manager.updateContactTags(
+            publicKey: aliceKey, shownProfile: shown, expectedIdentity: ownerKey, isSessionCurrent: { true }
+        ) { $0 + ["friend"] }.value
+        let saved = try await manager.saveContactEdit(publicKey: aliceKey, expectedIdentity: ownerKey, isSessionCurrent: { true }) {
+            ContactEdit(name: "Mine", bio: "", imageUrl: nil, links: [], tags: [])
+        }
+
+        XCTAssertNil(saved)
+        XCTAssertNil(BackupService.storedContactProfileOverrides(), "A removed contact's override stays gone")
+    }
 
     func testRemovingAContactBlocksItAndDropsItsOverride() async throws {
         storeOverrides([aliceKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])

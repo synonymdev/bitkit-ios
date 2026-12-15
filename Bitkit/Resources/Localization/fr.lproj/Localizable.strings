@@ -2155,3 +2155,4 @@
 "contacts__signer_takeover_title" = "Utiliser cet appareil pour les paiements ?";
 "contacts__signer_takeover_text" = "Votre identité de paiement est configurée sur un autre appareil. Bitkit peut reprendre la signature ici ; l'autre appareil cesse alors d'effectuer des paiements pour cette identité.";
 "contacts__signer_takeover_confirm" = "Utiliser cet appareil";
+"contacts__unavailable_ring" = "Les contacts ne sont pas encore disponibles pour un pubky lié depuis Pubky Ring.";

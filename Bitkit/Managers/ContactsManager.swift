@@ -78,9 +78,13 @@ enum ContactsManagerError: LocalizedError {
     case invalidPublicKey
     case cannotAddYourself
     case alreadyExists
+    /// A pubky adopted from Pubky Ring: Bitkit holds no key of its own to enroll its Paykit wallet with.
+    case ringIdentity
 
     var errorDescription: String? {
         switch self {
+        case .ringIdentity:
+            return t("contacts__unavailable_ring")
         case .invalidPublicKey:
             return t("contacts__add_error_invalid_key")
         case .cannotAddYourself:
@@ -167,6 +171,8 @@ class ContactsManager: ObservableObject {
     private var resolvedProfiles: [String: ResolvedContactProfile] = [:]
     private var resolvedProfilesOwner: String?
     private var resolvedProfilesGeneration = 0
+    /// Contacts removed in this session, so an edit or tag change still queued for one writes no override back.
+    private var removedContactKeys: Set<String> = []
     private let contactsHost: any PaykitContactsHost
     private let fetchFollows: @Sendable (String) async throws -> [String]
     private let fetchRemoteProfile: @Sendable (String) async throws -> PubkyProfile?
@@ -382,7 +388,7 @@ class ContactsManager: ObservableObject {
                 guard contactsRevision == revision else { continue }
 
                 var seen = Set<String>()
-                let keys = entries.map { Self.contactKey(for: $0.publicKey) }.filter { seen.insert($0).inserted }
+                let keys = entries.compactMap { PubkyPublicKeyFormat.normalized($0.publicKey) }.filter { seen.insert($0).inserted }
                 let overrides = Self.loadContactProfileOverrides()
                 contacts = keys.map { savedContact(publicKey: $0, overrides: overrides) }.sorted(by: Self.isOrderedByName)
                 hasLoaded = true
@@ -579,6 +585,7 @@ class ContactsManager: ObservableObject {
         stopProfileRefresh()
         stopPendingProfileLookups()
         tagChanges = [:]
+        removedContactKeys = []
         resolvedProfiles = [:]
         resolvedProfilesOwner = owner
     }
@@ -643,6 +650,7 @@ class ContactsManager: ObservableObject {
         }
 
         Logger.info("Added contact \(PubkyPublicKeyFormat.redacted(prefixedKey))", context: "ContactsManager")
+        removedContactKeys.remove(prefixedKey)
 
         rememberResolvedProfile(profile, for: prefixedKey)
         guard !contacts.contains(where: { $0.publicKey == prefixedKey }) else { return }
@@ -661,7 +669,10 @@ class ContactsManager: ObservableObject {
     func importContacts(contacts selected: [PubkyContact]) async throws {
         let profilesGeneration = resolvedProfilesGeneration
         var existingKeys = Set(contacts.map(\.publicKey))
-        let candidates = selected.filter { existingKeys.insert($0.publicKey).inserted }
+        let candidates = selected.compactMap { contact -> PubkyContact? in
+            guard let key = PubkyPublicKeyFormat.normalized(contact.publicKey), existingKeys.insert(key).inserted else { return nil }
+            return key == contact.publicKey ? contact : PubkyContact(publicKey: key, profile: contact.profile)
+        }
         try Task.checkCancellation()
         guard !candidates.isEmpty else { return }
 
@@ -684,6 +695,7 @@ class ContactsManager: ObservableObject {
             return
         }
         for contact in imported {
+            removedContactKeys.remove(contact.publicKey)
             rememberResolvedProfile(contact.profile, for: contact.publicKey)
         }
         let currentKeys = Set(contacts.map(\.publicKey))
@@ -763,7 +775,7 @@ class ContactsManager: ObservableObject {
         expectedIdentity: String,
         isCurrent: @MainActor () -> Bool
     ) async -> PubkyProfile? {
-        let prefixedKey = Self.contactKey(for: publicKey)
+        guard let prefixedKey = PubkyPublicKeyFormat.normalized(publicKey) else { return nil }
 
         let contactData = PubkyProfileData(
             name: name,
@@ -781,6 +793,10 @@ class ContactsManager: ObservableObject {
         }
         guard PubkyPublicKeyFormat.matches(identity, expectedIdentity) else {
             Logger.info("Dropped a contact update for an identity that is no longer signed in", context: "ContactsManager")
+            return nil
+        }
+        guard !removedContactKeys.contains(prefixedKey) else {
+            Logger.info("Dropped a contact update for a removed contact", context: "ContactsManager")
             return nil
         }
         Self.upsertContactProfileOverride(publicKey: prefixedKey, data: contactData)
@@ -854,7 +870,9 @@ class ContactsManager: ObservableObject {
     /// Removes the contact from the allow list and blocks it, so it does not come back on its own, then drops its
     /// override. Also stops the profile lookups of the contact, the running refresh's and any a screen started.
     func removeContact(publicKey: String) async throws {
-        let prefixedKey = Self.contactKey(for: publicKey)
+        guard let prefixedKey = PubkyPublicKeyFormat.normalized(publicKey) else {
+            throw ContactsManagerError.invalidPublicKey
+        }
         let session = removalSession
         let removal = UUID()
         runningRemovals[prefixedKey, default: []].insert(removal)
@@ -871,6 +889,9 @@ class ContactsManager: ObservableObject {
             Logger.info("Kept the contacts a reset loaded during a contact removal", context: "ContactsManager")
             return
         }
+        removedContactKeys.insert(prefixedKey)
+        tagChanges[prefixedKey]?.cancel()
+        tagChanges[prefixedKey] = nil
         Self.removeContactProfileOverrides(publicKeys: [prefixedKey])
         contacts.removeAll { $0.publicKey == prefixedKey }
 
@@ -895,6 +916,7 @@ class ContactsManager: ObservableObject {
                 failure = failure ?? error
             }
         }
+        removedContactKeys.formUnion(deletedKeys)
         Self.removeContactProfileOverrides(publicKeys: deletedKeys)
         contacts.removeAll { deletedKeys.contains($0.publicKey) }
         if let failure {
@@ -919,12 +941,18 @@ class ContactsManager: ObservableObject {
 
     // MARK: - Remote Contact Discovery
 
+    /// Stops quietly, with nothing pending, when a sign-out or another identity's load overtakes the discovery.
     @discardableResult
     func prepareImport(profile: PubkyProfile?, publicKey: String) async -> Bool {
         clearPendingImport()
         useResolvedProfiles(of: publicKey)
+        let generation = resolvedProfilesGeneration
         await discoverRemoteContacts(publicKey: publicKey)
 
+        guard generation == resolvedProfilesGeneration, !Task.isCancelled else {
+            clearPendingImport()
+            return false
+        }
         guard !pendingImportContacts.isEmpty else {
             return false
         }
@@ -949,6 +977,8 @@ class ContactsManager: ObservableObject {
         resolveProfile: @escaping @Sendable (String) async throws -> PubkyProfile
     ) async {
         let prefixedKey = ensurePubkyPrefix(publicKey)
+        let generation = resolvedProfilesGeneration
+        let isCurrent = { @MainActor [weak self] in self?.resolvedProfilesGeneration == generation && !Task.isCancelled }
 
         do {
             let contactKeys = try await Task.detached {
@@ -959,8 +989,9 @@ class ContactsManager: ObservableObject {
 
             let discoveryResult: (contacts: [PubkyContact], failures: Int) = await withTaskGroup(of: Result<PubkyContact, Error>.self) { group in
                 for key in contactKeys {
-                    let pk = ensurePubkyPrefix(key)
-                    guard !PubkyPublicKeyFormat.matches(pk, prefixedKey), !PubkyModerationBot.matches(pk) else { continue }
+                    guard let pk = PubkyPublicKeyFormat.normalized(key), !PubkyPublicKeyFormat.matches(pk, prefixedKey),
+                          !PubkyModerationBot.matches(pk)
+                    else { continue }
                     group.addTask {
                         do {
                             let profile = try await resolveProfile(pk)
@@ -990,8 +1021,10 @@ class ContactsManager: ObservableObject {
                 Logger.warn("Skipped \(discoveryResult.failures) remote contacts during discovery", context: "ContactsManager")
             }
 
+            guard isCurrent() else { return }
             pendingImportContacts = discoveryResult.contacts.sorted(by: Self.isOrderedByName)
         } catch {
+            guard isCurrent() else { return }
             Logger.warn("Failed to discover remote contacts: \(error)", context: "ContactsManager")
             pendingImportContacts = []
         }

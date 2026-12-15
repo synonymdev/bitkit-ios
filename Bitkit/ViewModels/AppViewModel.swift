@@ -302,6 +302,13 @@ class AppViewModel: ObservableObject {
         pendingDeepLinkURL = url
     }
 
+    /// Drops a held link that can't be routed, so it isn't tried again.
+    func dropPendingDeepLink(_ url: URL) {
+        guard pendingDeepLinkURL == url else { return }
+        pendingDeepLinkURL = nil
+        deepLinksRetainedWhileLocked.remove(url)
+    }
+
     func routePendingDeepLinkIfReady(
         _ isReady: Bool,
         nodeIsRunning: Bool = false,
