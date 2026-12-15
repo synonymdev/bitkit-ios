@@ -39,6 +39,8 @@ struct PaykitMethodAttempt: Codable, Equatable {
     /// The USDT quote sent, saved before it is sent; the transfer it makes has the same ID.
     var usdtQuoteId: String?
     var usdtProof: PaykitUsdt.Proof?
+    /// The note the payment carries, shown on a swap's activity in place of the provider's invoice text.
+    var note: String?
 }
 
 /// Where the journal keeps its attempts.

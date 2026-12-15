@@ -560,6 +560,38 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
     // MARK: On-chain
 
+    func testASwapHoldPaymentShowsTheDeliveredAmountTheSwapFeeAndTheNote() async throws {
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500)
+        for (reference, note) in [("Lunch", "Lunch"), ("bitkit-0123abcd", nil)] {
+            let attemptId = "attempt-\(reference)"
+            _ = try await method().pay(payment: MethodPayment(
+                endpoint: p2wpkh, payload: address, amount: PaykitBitcoin.amount(sats: 1500), attemptId: attemptId,
+                paymentReference: reference
+            ))
+            XCTAssertEqual(store.saved.first { $0.attemptId == attemptId }?.note, note, "A generated reference is no note")
+        }
+
+        let suite = "PaykitRailOnchainSendsTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sends = PaykitRailOnchainSends(defaults: defaults)
+        try sends.save("swap", PaykitRailOnchainSend(
+            route: .swap, address: address, sats: 20000, startedAt: 1, swapId: "s1", holdHash: "abcd"
+        ))
+        XCTAssertEqual(sends.swap(holdHash: "ABCD")?.attemptId, "swap")
+        XCTAssertNil(sends.swap(holdHash: "ef01"))
+
+        let hold = LightningActivity(
+            walletId: WalletScope.default, id: "abcd", txType: .sent, status: .succeeded, value: 20986, fee: 2,
+            invoice: "lnbcrt1", message: "pubky-swap reverse 1", timestamp: 1, preimage: nil, contact: nil, createdAt: 1,
+            updatedAt: 1, seenAt: nil
+        )
+        let shown = PaykitSwapHold(deliveredSats: 20000, note: "Lunch").shown(hold)
+        XCTAssertEqual(shown.value, 20000)
+        XCTAssertEqual(shown.fee, 988, "The swap's cost joins the routing fee")
+        XCTAssertEqual(shown.message, "Lunch")
+    }
+
     func testAnOnchainPaymentWithoutAReviewedFeeRateIsNeverSent() async throws {
         rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500)
 
