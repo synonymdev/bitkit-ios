@@ -63,14 +63,13 @@ final class ContactsRoutingTests: XCTestCase {
         await handle()
         XCTAssertEqual(routes, 0, "No link, and no link waiting on a Pubky auth, routes until the main view is shown")
 
-        router.mounted()
+        router.mounted(isSceneActive: false)
         await handle()
-        XCTAssertEqual(routes, 1)
+        XCTAssertEqual(routes, 1, "A view shown in an inactive scene routes other links at once")
         try app.dropPendingDeepLink(XCTUnwrap(app.pendingDeepLinkURL))
         await handle()
         XCTAssertEqual(routes, 2, "With no link pending the route still runs, so a link held for a Pubky auth gets its turn")
 
-        router.sceneChanged(isActive: false)
         try app.retainDeepLink(XCTUnwrap(URL(string: "bitcoin:bcrt1qtest")))
         await handle()
         XCTAssertEqual(routes, 3, "An inactive scene leaves other links to the view's own gating")
