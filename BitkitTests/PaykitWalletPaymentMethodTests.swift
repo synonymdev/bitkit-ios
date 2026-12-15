@@ -590,6 +590,9 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(shown.value, 20000)
         XCTAssertEqual(shown.fee, 988, "The swap's cost joins the routing fee")
         XCTAssertEqual(shown.message, "Lunch")
+        let overpaid = PaykitSwapHold(deliveredSats: 30000, note: "").shown(hold)
+        XCTAssertEqual(overpaid.value, 20986, "A hold payment never shows more delivered than it paid")
+        XCTAssertEqual(overpaid.fee, 2)
     }
 
     func testAnOnchainPaymentWithoutAReviewedFeeRateIsNeverSent() async throws {
