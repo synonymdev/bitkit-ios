@@ -75,8 +75,11 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
     let enrollment: WalletEnrollment
     let host: WalletHost
 
-    /// Pay and contacts, with no extensions, so `paykit_prune` is never requested.
-    static let scopes = WalletScopes(pay: true, contacts: true, manageContacts: true)
+    /// Every scope the Paykit flows use, asked for at the first enrollment: a different set enrolls anew and drops the
+    /// store, so no later flow adds one. No extensions, so `paykit_prune` is never requested.
+    static let scopes = WalletScopes(
+        pay: true, request: true, allowance: true, allowanceExecute: true, contacts: true, manageContacts: true, recovery: true
+    )
 
     func begin(reference: Data) async throws -> EnrollmentInfo {
         try await enrollment.beginEnrollment(reference: reference)
@@ -185,8 +188,8 @@ extension WalletScopes {
     var recordKey: String {
         var parts: [String] = []
         let flags = [
-            ("pay", pay), ("request", request), ("allowance", allowance), ("allowance_execute", allowanceExecute),
-            ("contacts", contacts), ("manage_contacts", manageContacts), ("recovery", recovery),
+            ("pay", pay), ("request", request), ("allowance", allowance), ("allowanceExecute", allowanceExecute),
+            ("contacts", contacts), ("manageContacts", manageContacts), ("recovery", recovery),
         ]
         parts += flags.compactMap { $0.1 ? $0.0 : nil }
         parts += requestLabels.map { "request_label:\($0)" }

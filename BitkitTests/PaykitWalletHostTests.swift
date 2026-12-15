@@ -389,8 +389,11 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         _ = try await enroll(current)
 
         XCTAssertNotEqual(stateStore.state?.reference, firstReference)
-        XCTAssertEqual(stateStore.state?.scopes, "pay,contacts,manage_contacts")
-        XCTAssertEqual(PaykitSdkEnrollmentSteps.scopes.recordKey, "pay,contacts,manage_contacts")
+        XCTAssertEqual(stateStore.state?.scopes, PaykitSdkEnrollmentSteps.scopes.recordKey)
+        XCTAssertEqual(
+            PaykitSdkEnrollmentSteps.scopes.recordKey,
+            "pay,request,allowance,allowanceExecute,contacts,manageContacts,recovery"
+        )
     }
 
     func testAMarkerSavedWithoutScopesStillDecodesAndEnrollsAfresh() async throws {
