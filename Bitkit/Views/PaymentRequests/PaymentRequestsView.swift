@@ -75,7 +75,8 @@ final class PaymentRequestsModel {
             let checked = await Task.detached { Set(checks.all().compactMap(\.requestHash)) }.value
             guard load == loads else { return }
             self.incoming = incoming
-            self.sent = sent
+            // Sent subscriptions show only under Subscriptions.
+            self.sent = sent.filter { $0.frequency == nil }
             self.checked = checked
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             // No wallet, as after a sign-out or one that closed while this read, shows no requests; the next change
@@ -98,6 +99,24 @@ final class PaymentRequestsModel {
     }
 }
 
+@MainActor
+extension ContactsManager {
+    /// The contact's name, or the shortened key; while the first contacts load runs, a saved contact's key doesn't stand
+    /// in for its name. Offline no load runs, so the key shows.
+    func shownName(_ counterparty: String) -> String {
+        if let contact = contacts.first(where: { PubkyPublicKeyFormat.matches($0.publicKey, counterparty) }) {
+            return contact.displayName
+        }
+        return isAwaitingFirstLoad && !hasLoaded ? "" : PubkyPublicKeyFormat.displayTruncated(counterparty)
+    }
+
+    /// The name inside a sentence, which can't be left blank while the contacts load.
+    func nameInText(_ counterparty: String) -> String {
+        let name = shownName(counterparty)
+        return name.isEmpty ? PubkyPublicKeyFormat.displayTruncated(counterparty) : name
+    }
+}
+
 struct PaymentRequestCard: View {
     @EnvironmentObject private var contactsManager: ContactsManager
 
@@ -105,8 +124,12 @@ struct PaymentRequestCard: View {
     let amount: Amount
     let note: String
     let status: String?
+    /// A subscription's periods, so its card says it is one and how often it pays.
+    var recurrence: Recurrence?
     var isHighlighted = true
     var accessibilityId: String
+    /// Tapping the card opens what it shows.
+    var onOpen: (() -> Void)?
     var onPay: (() -> Void)?
     var onDecline: (() async -> Void)?
     /// Shown above the buttons, for a request the user must look at before paying it.
@@ -118,11 +141,30 @@ struct PaymentRequestCard: View {
         contactsManager.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, counterparty) }
     }
 
+    private var name: String {
+        contactsManager.shownName(counterparty)
+    }
+
+    private var subtitle: String {
+        if let recurrence {
+            let title = SubscriptionFrequency.title(recurrence)
+            return note.isEmpty ? title : "\(title) · \(note)"
+        }
+        return note.isEmpty ? t("wallet__payment_request") : note
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            header
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("PaymentRequestRow-\(accessibilityId)")
+            Group {
+                if let onOpen {
+                    Button(action: onOpen) { header.contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                } else {
+                    header
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("PaymentRequestRow-\(accessibilityId)")
 
             if onPay != nil || onDecline != nil {
                 if let actionStatus {
@@ -151,14 +193,19 @@ struct PaymentRequestCard: View {
                 ContactAvatarLetter(source: counterparty, size: 40)
             }
             VStack(alignment: .leading, spacing: 4) {
-                BodyMSBText(contact?.displayName ?? PubkyPublicKeyFormat.displayTruncated(counterparty))
+                BodyMSBText(name)
                     .lineLimit(1)
-                CaptionText(note.isEmpty ? t("wallet__payment_request") : note, textColor: .white64)
+                CaptionText(subtitle, textColor: .white64)
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            PaykitAmountText(amount: amount)
-                .fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .trailing, spacing: 4) {
+                PaykitAmountText(amount: amount)
+                    .fixedSize(horizontal: true, vertical: false)
+                if let recurrence {
+                    CaptionText(SubscriptionFrequency.cadence(recurrence), textColor: .white64)
+                }
+            }
         }
         .padding(16)
     }
@@ -293,6 +340,10 @@ struct PaymentRequestsView: View {
         .task { await model.load() }
         .onAppear { isShown = true }
         .onDisappear { isShown = false }
+        // Opened before the wallet, the screen loads again once it opens.
+        .onReceive(PaykitWalletService.walletOpenedPublisher) {
+            Task { await model.load() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
             Task { await model.load() }
         }
@@ -326,10 +377,12 @@ struct PaymentRequestsView: View {
             amount: request.amount,
             note: request.note,
             status: t(needsCheck(request) ? "wallet__payment_request_needs_check" : PaymentRequestDisplay.statusKey(request.status)),
+            recurrence: request.recurrence,
             isHighlighted: isPayable,
             accessibilityId: request.id.requestHash.hex,
             onPay: canPay ? { sheets.showSheet(.paymentRequest, data: request) } : nil,
-            onDecline: isPayable ? { await decline(request) } : nil,
+            // Dismissing a subscription would cancel it; that has its own screen under Subscriptions.
+            onDecline: isPayable && !request.isSubscribed ? { await decline(request) } : nil,
             actionStatus: needsAction ? t(PaymentRequestDisplay.statusKey(request.status)) : nil
         )
     }

@@ -2163,3 +2163,11 @@
 "contacts__signer_takeover_text" = "Deine Zahlungsidentität ist auf einem anderen Gerät eingerichtet. Bitkit kann das Signieren hier übernehmen; das andere Gerät führt dann keine Zahlungen mehr für diese Identität aus.";
 "contacts__signer_takeover_confirm" = "Dieses Gerät verwenden";
 "contacts__unavailable_ring" = "Kontakte sind für ein aus Pubky Ring verknüpftes pubky noch nicht verfügbar.";
+"subscriptions__allowances_paused_history_description" = "Bitkit kann noch nicht jede Zahlung aus deinem Wallet prüfen, daher zahlen Freibeträge nicht automatisch. Bezahle jede Anfrage selbst.";
+"subscriptions__allowance_usage_unknown" = "Unbekannt";
+"subscriptions__v01_notice_title" = "Abos und Freibeträge zurückgesetzt";
+"subscriptions__v01_notice_description" = "Abos und Freibeträge aus der vorherigen Bitkit-Version werden nicht übernommen. Richte sie mit deinen Kontakten neu ein.";
+"paykit__ledger_alarm_title" = "Zahlungen pausiert";
+"paykit__ledger_alarm_description" = "Dein Pubky-Server hat ein Problem gemeldet, daher sind Zahlungen pausiert. Verschiebe dein Profil auf einen anderen Server, um wieder zu zahlen.";
+"subscriptions__allowance_unsupported_terms" = "Dieses Kontingent hat Limits, die Bitkit nicht anzeigen kann, daher kann es hier nicht angenommen oder bestätigt werden. Bitte um ein Limit pro Zahlung und pro Monat in Bitcoin.";
+"subscriptions__no_contacts" = "Füge zuerst einen Kontakt hinzu. Abos werden deinen Kontakten vorgeschlagen.";

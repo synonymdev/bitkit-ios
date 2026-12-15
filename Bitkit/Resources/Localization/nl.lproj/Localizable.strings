@@ -2171,3 +2171,11 @@
 "contacts__signer_takeover_text" = "Je betalingsidentiteit is ingesteld op een ander apparaat. Bitkit kan het ondertekenen hier overnemen; het andere apparaat doet dan geen betalingen meer voor deze identiteit.";
 "contacts__signer_takeover_confirm" = "Dit apparaat gebruiken";
 "contacts__unavailable_ring" = "Contacten zijn nog niet beschikbaar voor een pubky die via Pubky Ring is gekoppeld.";
+"subscriptions__allowances_paused_history_description" = "Bitkit kan nog niet elke betaling uit je wallet controleren, dus toelagen betalen niet automatisch. Betaal elk verzoek zelf.";
+"subscriptions__allowance_usage_unknown" = "Onbekend";
+"subscriptions__v01_notice_title" = "Abonnementen en toelagen gereset";
+"subscriptions__v01_notice_description" = "Abonnementen en toelagen uit de vorige versie van Bitkit worden niet overgenomen. Stel ze opnieuw in met je contacten.";
+"paykit__ledger_alarm_title" = "Betalingen gepauzeerd";
+"paykit__ledger_alarm_description" = "Je Pubky-server meldde een probleem, dus betalingen zijn gepauzeerd. Verplaats je profiel naar een andere server om weer te betalen.";
+"subscriptions__allowance_unsupported_terms" = "Deze toelage heeft limieten die Bitkit niet kan tonen, dus ze kan hier niet worden geaccepteerd of bevestigd. Vraag om een limiet per betaling en per maand in bitcoin.";
+"subscriptions__no_contacts" = "Voeg eerst een contact toe. Abonnementen worden aan je contacten voorgesteld.";

@@ -93,7 +93,8 @@ enum PaymentRequestEndpoints {
     }
 }
 
-/// Requests a payment from a contact: the amount, then a note, expiry and where it may be paid, then the sent request.
+/// Requests a payment from a contact: the amount, then a note, expiry and where it may be paid, then the sent request. As a
+/// subscription it asks the amount each period instead, paid to this wallet's public endpoints.
 struct CreatePaymentRequestView: View {
     private enum Step: Equatable {
         case amount
@@ -108,6 +109,7 @@ struct CreatePaymentRequestView: View {
     @EnvironmentObject private var wallet: WalletViewModel
 
     let publicKey: String
+    var isSubscription = false
     var host: PaykitRequestsHost = PaykitWalletRequests.shared
 
     @State private var step = Step.amount
@@ -115,6 +117,7 @@ struct CreatePaymentRequestView: View {
     @State private var sats: UInt64 = 0
     @State private var note = ""
     @State private var expiration = PaymentRequestExpiration.week
+    @State private var frequency = SubscriptionFrequency.monthly
     @State private var excludedRails: Set<PaymentRequestRail> = []
     @State private var isSending = false
     @State private var sent: PaykitSentRequest?
@@ -126,7 +129,7 @@ struct CreatePaymentRequestView: View {
     }
 
     private var contactName: String {
-        contact?.displayName ?? PubkyPublicKeyFormat.displayTruncated(publicKey)
+        contactsManager.shownName(publicKey)
     }
 
     private var availableRails: [PaymentRequestRail] {
@@ -220,7 +223,7 @@ struct CreatePaymentRequestView: View {
     private var detailsStep: some View {
         VStack(spacing: 0) {
             SheetHeader(
-                title: t("wallet__payment_request"),
+                title: isSubscription ? t("subscriptions__create_subscription") : t("wallet__payment_request"),
                 showBackButton: !isSending,
                 topPadding: 28,
                 bottomPadding: 22,
@@ -233,16 +236,20 @@ struct CreatePaymentRequestView: View {
                     amountSummary
                     noteInput
                     recipient
-                    expirationPicker
-                    acceptedRails
+                    if isSubscription {
+                        frequencyPicker
+                    } else {
+                        expirationPicker
+                        acceptedRails
+                    }
                 }
                 .padding(.bottom, 24)
             }
 
             CustomButton(
-                title: t("wallet__payment_request_send_request"),
+                title: isSubscription ? t("subscriptions__propose_subscription") : t("wallet__payment_request_send_request"),
                 icon: Image("paper-plane-tilt").resizable().frame(width: 16, height: 16),
-                isDisabled: selectedRails.isEmpty,
+                isDisabled: !isSubscription && selectedRails.isEmpty,
                 isLoading: isSending,
                 titleKerning: 0,
                 titleLineHeight: 20
@@ -319,6 +326,19 @@ struct CreatePaymentRequestView: View {
         }
     }
 
+    private var frequencyPicker: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            CaptionMText(t("subscriptions__frequency").localizedUppercase, textColor: .white64, lineHeight: 18)
+            SegmentedControl(
+                selectedTab: $frequency,
+                tabs: SubscriptionFrequency.allCases,
+                inactiveColor: .white.opacity(0.5),
+                labelKerning: 0,
+                labelLineHeight: 18
+            )
+        }
+    }
+
     private var acceptedRails: some View {
         VStack(alignment: .leading, spacing: 8) {
             CaptionMText(t("wallet__payment_request_accepted_methods"), textColor: .white64, lineHeight: 18)
@@ -354,6 +374,12 @@ struct CreatePaymentRequestView: View {
         let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
         let expiresAt = expiration.date(from: Date())
         do {
+            if isSubscription {
+                let order = try await host.sendSubscription(to: publicKey, sats: sats, note: trimmedNote, frequency: frequency)
+                sent = order
+                step = .sent(order.id)
+                return
+            }
             let endpoints = try await PaymentRequestEndpoints.build(
                 sats: sats,
                 note: trimmedNote,
@@ -399,11 +425,17 @@ struct CreatePaymentRequestView: View {
 
             Spacer(minLength: 8)
 
-            DisplayText(t("wallet__payment_request_sent_headline"), accentColor: .purpleAccent)
-                .padding(.bottom, 8)
+            DisplayText(
+                isSubscription ? t("subscriptions__proposal_sent_headline") : t("wallet__payment_request_sent_headline"),
+                accentColor: .purpleAccent
+            )
+            .padding(.bottom, 8)
 
-            BodyMText(t("wallet__payment_request_sent_description"), textColor: .white64)
-                .padding(.bottom, 32)
+            BodyMText(
+                isSubscription ? t("subscriptions__proposal_sent_description") : t("wallet__payment_request_sent_description"),
+                textColor: .white64
+            )
+            .padding(.bottom, 32)
 
             CaptionMText(t("wallet__payment_request_recipient").localizedUppercase, textColor: .white64, lineHeight: 18)
                 .padding(.bottom, 8)

@@ -177,8 +177,7 @@ struct PaymentRequestSheet: View {
     }
 
     private var contactName: String {
-        contactsManager.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, request.payee) }?.displayName
-            ?? PubkyPublicKeyFormat.displayTruncated(request.payee)
+        contactsManager.shownName(request.payee)
     }
 
     private var feeRates: [UInt32]? {
@@ -286,11 +285,18 @@ struct PaymentRequestSheet: View {
 
     private var review: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SheetHeader(title: t("wallet__payment_request"))
+            // Paying a subscription's period accepts the subscription, so the sheet says it is one and how often it pays.
+            SheetHeader(title: request.recurrence.map(SubscriptionFrequency.title) ?? t("wallet__payment_request"))
 
             VStack(alignment: .leading, spacing: 32) {
-                PaykitAmountText(amount: request.amount, size: .display)
-                    .accessibilityIdentifier("PaymentRequestAmount")
+                VStack(alignment: .leading, spacing: 8) {
+                    PaykitAmountText(amount: request.amount, size: .display)
+                        .accessibilityIdentifier("PaymentRequestAmount")
+                    if let recurrence = request.recurrence {
+                        BodyMText(SubscriptionFrequency.cadence(recurrence), textColor: .white64)
+                            .accessibilityIdentifier("PaymentRequestFrequency")
+                    }
+                }
 
                 PaymentRequestSummary(
                     contactName: contactName,
@@ -322,15 +328,19 @@ struct PaymentRequestSheet: View {
             Spacer(minLength: 16)
 
             HStack(spacing: 16) {
-                CustomButton(
-                    title: t("wallet__payment_request_dismiss"),
-                    variant: .secondary,
-                    isDisabled: isPaying,
-                    isLoading: isDeclining
-                ) {
-                    await decline()
+                // A recurring request is declined from its card and cancelled from its detail; here a failed payment may
+                // already have accepted it, so dismissing could cancel a subscription.
+                if request.recurrence == nil {
+                    CustomButton(
+                        title: t("wallet__payment_request_dismiss"),
+                        variant: .secondary,
+                        isDisabled: isPaying,
+                        isLoading: isDeclining
+                    ) {
+                        await decline()
+                    }
+                    .accessibilityIdentifier("PaymentRequestDecline")
                 }
-                .accessibilityIdentifier("PaymentRequestDecline")
 
                 if !isUsdtUnavailable {
                     CustomButton(
@@ -391,7 +401,12 @@ struct PaymentRequestSheet: View {
         isPaying = true
         defer { isPaying = false }
         do {
-            let result = try await host.pay(request.id, plan: plan, confirmed: confirmed)
+            // A recurring request pays only its current period; one without a due period has nothing to pay.
+            let result = if request.recurrence != nil {
+                try await host.payPeriod(of: request, plan: plan, confirmed: confirmed)
+            } else {
+                try await host.pay(request.id, plan: plan, confirmed: confirmed)
+            }
             // A sheet closed meanwhile, as by a wipe or a sign-out, shows nothing more.
             guard isShown else { return }
             switch result {

@@ -78,8 +78,7 @@ struct ContactPaymentSheet: View {
     }
 
     private var contactName: String {
-        contactsManager.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) }?.displayName
-            ?? PubkyPublicKeyFormat.displayTruncated(publicKey)
+        contactsManager.shownName(publicKey)
     }
 
     private var feeRates: [UInt32]? {
@@ -251,7 +250,7 @@ struct ContactPaymentSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             SheetHeader(title: t("wallet__contact_pay_public_title"), showBackButton: true)
 
-            BodyMText(t("wallet__contact_pay_public_description", variables: ["name": contactName]), textColor: .white64)
+            BodyMText(t("wallet__contact_pay_public_description", variables: ["name": contactsManager.nameInText(publicKey)]), textColor: .white64)
                 .padding(.bottom, isClockBehind ? 8 : 24)
 
             if isClockBehind {
@@ -348,7 +347,7 @@ struct ContactPaymentSheet: View {
             case let .outcome(outcome):
                 // A paid or failed outcome is shown by the app's outcome effects; one still open is on its way.
                 if PaykitOutcomeRank(outcome) == .open {
-                    app.toast(type: .info, title: contactName, description: t("wallet__payment_request_on_its_way"))
+                    app.toast(type: .info, title: contactsManager.nameInText(publicKey), description: t("wallet__payment_request_on_its_way"))
                 }
                 sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Contact paid")
             case .unknown:

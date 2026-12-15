@@ -20,7 +20,12 @@ struct AssignActivityContactView: View {
             NavigationBar(title: t("slashtags__contact_assign"))
                 .padding(.horizontal, 16)
 
-            if contacts.isEmpty {
+            if contactsManager.isAwaitingFirstLoad {
+                Spacer()
+                ActivityIndicator(size: 32)
+                    .frame(maxWidth: .infinity)
+                Spacer()
+            } else if contacts.isEmpty {
                 Spacer()
                 BodyMText(t("slashtags__contacts_no_found"), textColor: .white64)
                 Spacer()

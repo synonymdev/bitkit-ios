@@ -139,7 +139,15 @@ final class PaykitWalletService: Sendable {
         await Self.shutdown(lifecycle, takeover: PaykitSignerTakeover.shared) {
             await Self.withdrawPublicEndpoints($0, from: .shared)
         }
-        // The requests screens and the header's count reload, and show none once the wallet is gone.
+        await Self.forgetIdentityState()
+    }
+
+    /// The identity's reminders and the allowance state kept in memory go with it; the requests screens, the header's
+    /// count and the allowances reload, and show none once the wallet is gone.
+    private static func forgetIdentityState() async {
+        await PaykitSubscriptionReminders.removeAll()
+        await MainActor.run { PaykitSubscriptionReminders.Tap.shared.opensSubscriptions = false }
+        PaykitWalletAllowances.shared.reset()
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 
@@ -147,6 +155,7 @@ final class PaykitWalletService: Sendable {
     /// stopped the wallet, while the session was still there.
     func wipe() async throws {
         try await Self.wipe(lifecycle, takeover: PaykitSignerTakeover.shared)
+        await Self.forgetIdentityState()
     }
 
     /// The user agreed that this device takes over signing from the identity's other signer: enrollment runs again with
@@ -395,6 +404,8 @@ final class PaykitWalletService: Sendable {
     private static func runFeed(_ wallet: NativeWallet, attempt: PaykitOpenAttempt) async {
         await PaykitPublicEndpoints.shared.resume(attempt)
         guard !Task.isCancelled else { return }
+        await PaykitWalletAllowances.shared.showLedgerAlarm(wallet)
+        guard !Task.isCancelled else { return }
         do {
             let outcomes = try await wallet.resumePayments()
             // Paykit calls don't stop for cancellation, so a feed that teardown cancelled meanwhile handles nothing more.
@@ -419,6 +430,13 @@ final class PaykitWalletService: Sendable {
                 await PaykitWalletRequests.shared.afterReceive(wallet)
                 guard !Task.isCancelled else { return }
                 await PaykitPublicEndpoints.shared.afterReceive(wallet, in: attempt)
+                guard !Task.isCancelled else { return }
+                await PaykitWalletAllowances.shared.afterReceive(wallet)
+                guard !Task.isCancelled else { return }
+                // An alarm raised while the app was closed, or by an `AccountEvent.alarm` this read handed over.
+                await PaykitWalletAllowances.shared.showLedgerAlarm(wallet)
+                guard !Task.isCancelled else { return }
+                await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.incomingRequests() }
                 guard !Task.isCancelled else { return }
                 try await wallet.flush()
                 guard !Task.isCancelled else { return }

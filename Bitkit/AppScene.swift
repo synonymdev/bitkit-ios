@@ -235,6 +235,15 @@ struct AppScene: View {
                     navigation.navigate(.sparkExitProgress)
                 }
             }
+            .task(id: [PaykitSubscriptionReminders.Tap.shared.opensSubscriptions, isLockedForDeepLinks, wallet.walletExists == true]) {
+                // A tapped subscription reminder opens the subscriptions once the wallet is unlocked.
+                let tap = PaykitSubscriptionReminders.Tap.shared
+                guard tap.opensSubscriptions, wallet.walletExists == true, !isLockedForDeepLinks else { return }
+                tap.opensSubscriptions = false
+                guard PaykitFeatureFlags.isUIEnabled else { return }
+                navigation.reset()
+                navigation.navigate(.subscriptions)
+            }
             .task(id: wakeRegistrationInputs) { await WakeManager.shared.registerIfAllowed(wakeRegistrationInputs) }
             // The allow list is local, so contacts load offline too; going online again reads pubky.app.
             .task(id: [localContactSession, foregroundContactSession]) {

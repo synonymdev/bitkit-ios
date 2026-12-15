@@ -1846,3 +1846,11 @@
 "contacts__signer_takeover_text" = "تم إعداد هوية المدفوعات الخاصة بك على جهاز آخر. يمكن لـ Bitkit تولي التوقيع هنا، وعندها يتوقف الجهاز الآخر عن إجراء المدفوعات لهذه الهوية.";
 "contacts__signer_takeover_confirm" = "استخدام هذا الجهاز";
 "contacts__unavailable_ring" = "جهات الاتصال غير متاحة بعد لمعرّف pubky المرتبط من Pubky Ring.";
+"subscriptions__allowances_paused_history_description" = "لا يستطيع Bitkit بعد التحقق من كل دفعة من محفظتك، لذلك لا تدفع المخصصات تلقائيًا. ادفع كل طلب بنفسك.";
+"subscriptions__allowance_usage_unknown" = "غير معروف";
+"subscriptions__v01_notice_title" = "تمت إعادة تعيين الاشتراكات والمخصصات";
+"subscriptions__v01_notice_description" = "لا تنتقل الاشتراكات والمخصصات من الإصدار السابق من Bitkit. أعد إعدادها مع جهات اتصالك.";
+"paykit__ledger_alarm_title" = "المدفوعات متوقفة مؤقتًا";
+"paykit__ledger_alarm_description" = "أبلغ خادم Pubky الخاص بك عن مشكلة، لذلك توقفت المدفوعات مؤقتًا. انقل ملفك الشخصي إلى خادم آخر لتتمكن من الدفع مجددًا.";
+"subscriptions__allowance_unsupported_terms" = "هذا المخصص له حدود لا يستطيع Bitkit عرضها، لذا لا يمكن قبوله أو تأكيده هنا. اطلب حدًا لكل دفعة وحدًا شهريًا بالبيتكوين.";
+"subscriptions__no_contacts" = "أضف جهة اتصال أولًا. تُقترح الاشتراكات على جهات اتصالك.";

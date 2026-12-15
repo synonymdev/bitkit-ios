@@ -427,6 +427,7 @@ struct MainNavView: View {
                 if newStatus == .authorized {
                     settings.enableNotifications = true
                     notificationManager.requestPermission()
+                    refreshSubscriptionReminders()
                 } else {
                     settings.enableNotifications = false
                     notificationManager.unregister()
@@ -438,10 +439,12 @@ struct MainNavView: View {
                 if newValue {
                     // Request permission in case user was not prompted yet
                     notificationManager.requestPermission()
+                    refreshSubscriptionReminders()
                 } else {
                     // Disable notifications (unregister)
                     notificationManager.unregister()
                     Task { await WakeManager.shared.unregister() }
+                    PaykitSubscriptionReminders.fromScreen(refresh: false)
                 }
             }
     }
@@ -559,7 +562,8 @@ struct MainNavView: View {
         switch route {
         case .contacts, .contactsIntro, .contactDetail, .contactSaved, .contactActivity, .assignActivityContact,
              .contactImportOverview, .contactImportSelect, .addContact, .editContact, .profile, .profileIntro,
-             .pubkyChoice, .createProfile, .editProfile, .payContacts, .paymentRequests, .createPaymentRequest:
+             .pubkyChoice, .createProfile, .editProfile, .payContacts, .paymentRequests, .createPaymentRequest,
+             .subscriptions, .createSubscription, .subscriptionDetail:
             contactsDestination(route)
         case .settings, .support, .languageSettings, .currencySettings, .unitSettings, .transactionSpeedSettings,
              .quickpay, .quickpayIntro, .customSpeedSettings, .tagSettings, .widgetsSettings, .notifications,
@@ -756,6 +760,30 @@ struct MainNavView: View {
                     paykitDisabledRedirectView
                 }
             })
+        case .subscriptions:
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    SubscriptionsView()
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
+        case let .createSubscription(publicKey):
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    CreatePaymentRequestView(publicKey: publicKey, isSubscription: true)
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
+        case let .subscriptionDetail(requestHash):
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    SubscriptionDetailView(requestHash: requestHash)
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
         default:
             assertionFailure("No destination for \(route)")
             return AnyView(EmptyView())
@@ -843,6 +871,10 @@ struct MainNavView: View {
             .task {
                 navigation.reset()
             }
+    }
+
+    private func refreshSubscriptionReminders() {
+        PaykitSubscriptionReminders.fromScreen(refresh: true)
     }
 
     private func handleClipboardIfEnabled() {
