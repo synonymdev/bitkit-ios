@@ -87,6 +87,27 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "new-secret")
     }
 
+    @MainActor
+    func testSignInStartsThePaykitWalletOnlyWhileTheNodeRuns() async throws {
+        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
+        let savedStart = PubkyProfileManager.startPaykitWallet
+        defer {
+            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
+            PubkyProfileManager.startPaykitWallet = savedStart
+        }
+        var starts = 0
+        PubkyProfileManager.startPaykitWallet = { starts += 1 }
+        let service = PubkySessionService(backend: .stub(signIn: { _ in Self.grantSession(secret: "new-secret") }))
+
+        PubkyProfileManager.isNodeRunning = { false }
+        _ = try await service.signIn(secretKeyHex: "secret-key")
+        XCTAssertEqual(starts, 0)
+
+        PubkyProfileManager.isNodeRunning = { true }
+        _ = try await service.signIn(secretKeyHex: "secret-key")
+        XCTAssertEqual(starts, 1)
+    }
+
     func testSignOutVoidsRegisteredIdentity() async throws {
         let service = PubkySessionService(backend: .stub(signUp: { _, _, _ in Self.grantSession(secret: "signup-secret") }))
         let identity = try await service.registerIdentity(secretKeyHex: "secret-key", homeserverPublicKey: Self.rawPublicKey, signupCode: nil)

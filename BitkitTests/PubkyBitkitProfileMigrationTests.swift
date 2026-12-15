@@ -138,6 +138,33 @@ final class PubkyBitkitProfileMigrationTests: XCTestCase {
         XCTAssertEqual(saved?.tags, ["friend"])
     }
 
+    func testPubkyAppNameChangeRefreshesCopyKeepingTags() async throws {
+        let io = ProfileIOStub(copy: .success(copy), pubkyProfile: snapshot(revision: "r0", name: "Alicia"))
+        let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: publicKey))
+
+        let profile = try await store.load(publicKey: publicKey)
+        _ = try await store.load(publicKey: publicKey)
+
+        XCTAssertEqual(profile.name, "Alicia")
+        XCTAssertEqual(profile.tags, ["friend"])
+        let copyWrites = await io.copyWrites
+        XCTAssertEqual(copyWrites.map(\.name), ["Alicia"], "A copy that matches pubky.app again is not rewritten")
+        XCTAssertEqual(copyWrites.map(\.tags), [["friend"]])
+        XCTAssertEqual(copyWrites.first?.bio, "Bio")
+        let published = await io.published
+        XCTAssertTrue(published.isEmpty, "A refresh writes only Bitkit's copy")
+    }
+
+    func testSignedOutIdentityDoesNotRefreshCopy() async throws {
+        let io = ProfileIOStub(copy: .success(copy), pubkyProfile: snapshot(revision: "r0", name: "Alicia"))
+        let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: nil))
+
+        _ = try await store.load(publicKey: publicKey)
+
+        let copyWrites = await io.copyWrites
+        XCTAssertTrue(copyWrites.isEmpty)
+    }
+
     func testSignedOutIdentityShowsBitkitProfileWithoutWriting() async throws {
         let io = ProfileIOStub(copy: .success(copy))
         let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: nil))
@@ -232,11 +259,11 @@ final class PubkyBitkitProfileMigrationTests: XCTestCase {
         XCTAssertNil(blankName["display_name"])
     }
 
-    private func snapshot(revision: String) -> PubkyProfileSnapshot {
+    private func snapshot(revision: String, name: String? = nil) -> PubkyProfileSnapshot {
         PubkyProfileSnapshot(
             publicKey: publicKey,
             profile: BitkitCore.PubkyProfile(
-                name: copy.name,
+                name: name ?? copy.name,
                 bio: copy.bio,
                 image: copy.image,
                 links: copy.links.map { BitkitCore.PubkyProfileLink(title: $0.label, url: $0.url) },

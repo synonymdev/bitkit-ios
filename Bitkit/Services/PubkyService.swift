@@ -579,6 +579,7 @@ actor PubkySessionService {
             SharedPubkyKeychain.removeAllOwn()
         }
         backend.startRepublish(publicKey ?? newSession.publicKey)
+        await PubkyProfileManager.startPaykitWalletIfNodeRunning()
     }
 }
 

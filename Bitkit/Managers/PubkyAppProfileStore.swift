@@ -16,9 +16,12 @@ enum PubkyAppProfileError: LocalizedError {
 }
 
 /// Orders profile writes with profile deletion per identity. A deletion refuses every write until it ends and every
-/// later write of a load or save that started before it, and waits for the writes already under way.
+/// later write of a load or save that started before it, and waits for the writes already under way. A load refreshes
+/// Bitkit's copy only when no save started since it read the copy, so it never writes back tags a save replaced.
 struct ProfileWriteGate {
     private var generations: [String: Int] = [:]
+    private var copyEpochs: [String: Int] = [:]
+    private var savesRunning: [String: Int] = [:]
     private var deleting: Set<String> = []
     private var writesInFlight: [String: Int] = [:]
     private var writesSettled: [String: [CheckedContinuation<Void, Never>]] = [:]
@@ -59,6 +62,27 @@ struct ProfileWriteGate {
         deleting.remove(key)
     }
 
+    /// The copy epoch a load reads Bitkit's copy at; it moves on when a save starts and when it ends.
+    func copyEpoch(_ key: String) -> Int {
+        copyEpochs[key, default: 0]
+    }
+
+    mutating func beginSave(_ key: String) {
+        copyEpochs[key, default: 0] += 1
+        savesRunning[key, default: 0] += 1
+    }
+
+    mutating func endSave(_ key: String) {
+        copyEpochs[key, default: 0] += 1
+        let remaining = savesRunning[key, default: 1] - 1
+        savesRunning[key] = remaining > 0 ? remaining : nil
+    }
+
+    /// Whether a load that read Bitkit's copy at `epoch` may write it back: no save ran since or was running then.
+    func mayRefreshCopy(_ key: String, epoch: Int) -> Bool {
+        savesRunning[key, default: 0] == 0 && copyEpochs[key, default: 0] == epoch
+    }
+
     func hasWritesInFlight(_ key: String) -> Bool {
         writesInFlight[key, default: 0] > 0
     }
@@ -71,7 +95,7 @@ struct ProfileWriteGate {
 /// The identity's own pubky.app profile, which Bitkit reads and edits directly. A save writes only the fields that differ
 /// from the loaded profile, at the revision it was loaded at, so an edit made in pubky.app is never overwritten. A profile
 /// held only in Bitkit's own copy, from before Bitkit wrote pubky.app, is moved there. Profile tags have no pubky.app
-/// field: they live in Bitkit's copy, which each save rewrites.
+/// field: they live in Bitkit's copy, which each save rewrites and a load refreshes when pubky.app changed the profile.
 actor PubkyAppProfileStore {
     static let shared = PubkyAppProfileStore()
 
@@ -143,14 +167,18 @@ actor PubkyAppProfileStore {
     /// set it since the save began.
     private var tagsReadEpochs: [String: Int] = [:]
     private var writeGate = ProfileWriteGate()
+    /// Copy refreshes under way, which a save waits for before it writes the copy.
+    private var copyRefreshes: [String: [UUID: Task<Void, Never>]] = [:]
     private static let rememberedRevisions = 8
 
     /// Loads the profile, with its tags from Bitkit's copy. An identity that is signed in and has only Bitkit's copy moves
     /// it to pubky.app first; until that move happens (signed out, or it cannot finish) the copy is shown and the next
-    /// save creates the pubky.app profile. The copy stays, as it holds the tags.
+    /// save creates the pubky.app profile. The copy stays, as it holds the tags, and follows pubky.app: a signed-in load
+    /// rewrites it, with its tags, when the pubky.app profile differs from it.
     func load(publicKey: String) async throws -> PubkyProfile {
         let key = Self.normalized(publicKey)
         let generation = writeGate.generation(key)
+        let copyEpoch = writeGate.copyEpoch(key)
         let copy: PubkyProfileData?
         var copyReadError: Error?
         do {
@@ -191,6 +219,18 @@ actor PubkyAppProfileStore {
         var profile = Self.profile(publicKey: key, snapshot: snapshot).withTags(copy?.tags ?? [])
         profile.tagsUnread = copyReadError != nil
         remember(profile, for: key)
+        // The copy keeps an avatar still to move, so it is left as is until the move. The gate is checked last, after
+        // the await, so no save starts between the check and the refresh being tracked.
+        if let copy, copy != PubkyProfileData.from(profile: profile), !Self.pubkyAppAvatarPending.contains(key),
+           await isSignedIn(key), writeGate.mayRefreshCopy(key, epoch: copyEpoch)
+        {
+            let id = UUID()
+            let refreshed = profile
+            let refresh = Task { _ = try? await publishCopy(refreshed, expectedIdentity: key, generation: generation) }
+            copyRefreshes[key, default: [:]][id] = refresh
+            await refresh.value
+            copyRefreshes[key]?[id] = nil
+        }
         return profile
     }
 
@@ -202,6 +242,8 @@ actor PubkyAppProfileStore {
         let data = Self.normalized(data)
         let key = try await identity(expectedIdentity)
         let generation = writeGate.generation(key)
+        writeGate.beginSave(key)
+        defer { writeGate.endSave(key) }
         // Unread when the edit began or now: either way the form's tags are not the stored ones.
         let copyUnread = data.baseTagsUnread || tagsUnavailable.contains(key)
         let readEpoch = tagsReadEpochs[key, default: 0]
@@ -261,6 +303,10 @@ actor PubkyAppProfileStore {
         let profile = published.withTags(tags ?? previousTags)
         var copyError: Error?
         if tags != nil {
+            // A copy refresh begun before this save started would otherwise land after it with the old tags.
+            for refresh in copyRefreshes[key, default: [:]].values {
+                await refresh.value
+            }
             do {
                 try await publishCopy(profile.withImageUrl(pendingAvatar ?? profile.imageUrl), expectedIdentity: key, generation: generation)
                 if copyUnread, tagsReadEpochs[key, default: 0] == readEpoch {

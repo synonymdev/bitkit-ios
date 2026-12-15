@@ -1652,12 +1652,24 @@ class PubkyProfileManager: ObservableObject {
         UserDefaults.standard.set(profile.publicKey, forKey: Self.cachedProfileOwnerKey)
     }
 
+    /// Whether the node runs now; a test seam.
+    static var isNodeRunning: @MainActor () -> Bool = { LightningService.shared.status?.isRunning == true }
+    /// Starts the Paykit wallet; a test seam.
+    static var startPaykitWallet: @MainActor () -> Void = { Task.detached { await PaykitWalletService.shared.start() } }
+
     static func activateCachedIdentity(publicKey: String, previousPublicKey: String?) {
         let owner = UserDefaults.standard.string(forKey: cachedIdentityKey) ?? previousPublicKey
         if let owner, !PubkyPublicKeyFormat.matches(owner, publicKey) {
             clearCachedIdentityMetadata()
         }
         UserDefaults.standard.set(publicKey, forKey: cachedIdentityKey)
+    }
+
+    /// A node start opens the Paykit wallet; an identity that becomes active after that (sign-in, create, adopt) opens it here.
+    static func startPaykitWalletIfNodeRunning() {
+        if isNodeRunning() {
+            startPaykitWallet()
+        }
     }
 
     static func clearCachedIdentityMetadata() {
