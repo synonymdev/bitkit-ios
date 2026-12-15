@@ -5,17 +5,26 @@ import Security
 /// What self-enrollment keeps across a kill: the reference and the three auth values every retry must repeat, and, once
 /// installed, the App ID. It lives in the keychain as this-device-only, so it is the marker naming this installation's
 /// App ID: a store copied to another device, or restored from a backup, finds no marker there and enrolls anew.
-/// `identity` names the Pubky public key it enrolled; a marker for another identity, or one saved before identities were
-/// recorded, starts a fresh enrollment.
+/// `identity` names the Pubky public key it enrolled and `scopes` the scopes it asked for (`WalletScopes.recordKey`); a
+/// marker for another identity or other scopes, or one saved before either was recorded, starts a fresh enrollment.
 struct PaykitEnrollmentState: Codable, Equatable {
     var reference: Data
     var clientKey: Data
     var authSecret: Data
     var appId: Data?
     var identity: String?
+    var scopes: String?
 
-    static func fresh(identity: String, random: (Int) throws -> Data = PaykitEnrollmentState.secureRandom) throws -> Self {
-        try Self(reference: random(16), clientKey: random(32), authSecret: random(32), appId: nil, identity: identity)
+    static func fresh(
+        identity: String,
+        scopes: String,
+        random: (Int) throws -> Data = PaykitEnrollmentState.secureRandom
+    ) throws -> Self {
+        try Self(reference: random(16), clientKey: random(32), authSecret: random(32), appId: nil, identity: identity, scopes: scopes)
+    }
+
+    func matches(identity: String, scopes: String) -> Bool {
+        self.identity == identity && self.scopes == scopes
     }
 
     static func secureRandom(_ count: Int) throws -> Data {
@@ -66,8 +75,8 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
     let enrollment: WalletEnrollment
     let host: WalletHost
 
-    /// Pay only, with no extensions, so `paykit_prune` is never requested.
-    static let scopes = WalletScopes(pay: true)
+    /// Pay and contacts, with no extensions, so `paykit_prune` is never requested.
+    static let scopes = WalletScopes(pay: true, contacts: true, manageContacts: true)
 
     func begin(reference: Data) async throws -> EnrollmentInfo {
         try await enrollment.beginEnrollment(reference: reference)
@@ -123,6 +132,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     let stateStore: PaykitEnrollmentStateStore
     let clientId: String
     let identity: String
+    var scopes = PaykitSdkEnrollmentSteps.scopes.recordKey
     var random: (Int) throws -> Data = PaykitEnrollmentState.secureRandom
 
     /// `confirmSignerTakeover` asks the user whether this device takes over signing from the identity's other signer;
@@ -132,8 +142,8 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         dispatchOrigin: String,
         confirmSignerTakeover: () async -> Bool
     ) async throws -> Steps.Wallet {
-        let saved = try stateStore.load().flatMap { $0.identity == identity ? $0 : nil }
-        var state = try saved ?? PaykitEnrollmentState.fresh(identity: identity, random: random)
+        let saved = try stateStore.load().flatMap { $0.matches(identity: identity, scopes: scopes) ? $0 : nil }
+        var state = try saved ?? PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
         try stateStore.save(state)
 
         let info = try await steps.begin(reference: state.reference)
@@ -167,5 +177,20 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
             throw error
         }
         return wallet
+    }
+}
+
+extension WalletScopes {
+    /// Every scope, in a fixed order, so an enrollment marker can tell whether it asked for the scopes this build asks for.
+    var recordKey: String {
+        var parts: [String] = []
+        let flags = [
+            ("pay", pay), ("request", request), ("allowance", allowance), ("allowance_execute", allowanceExecute),
+            ("contacts", contacts), ("manage_contacts", manageContacts), ("recovery", recovery),
+        ]
+        parts += flags.compactMap { $0.1 ? $0.0 : nil }
+        parts += requestLabels.map { "request_label:\($0)" }
+        parts += extensions.map { "extension:\($0)" }
+        return parts.joined(separator: ",")
     }
 }

@@ -14,6 +14,13 @@ struct PubkyContactAvatar: View {
         self.cornerRadius = cornerRadius
     }
 
+    init(contact: PubkyContact, size: CGFloat, cornerRadius: CGFloat? = nil) {
+        name = contact.displayName
+        imageUrl = contact.profile.imageUrl
+        self.size = size
+        self.cornerRadius = cornerRadius
+    }
+
     var body: some View {
         Group {
             if let imageUrl {

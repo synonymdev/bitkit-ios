@@ -370,6 +370,121 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertNotEqual(stateStore.state?.reference, decoded.reference)
         XCTAssertEqual(stateStore.state?.identity, "pubkyA")
     }
+
+    func testAPendingMarkerForOtherScopesStartsAFreshEnrollmentWithTheCurrentScopes() async throws {
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        var payOnly = flow(steps, stateStore)
+        payOnly.scopes = WalletScopes(pay: true).recordKey
+        _ = try await enroll(payOnly)
+        let firstReference = try XCTUnwrap(stateStore.state?.reference)
+        XCTAssertEqual(stateStore.state?.scopes, "pay")
+        stateStore.state?.appId = nil
+
+        var counter: UInt8 = 100
+        let current = PaykitEnrollmentFlow(steps: steps, stateStore: stateStore, clientId: "bitkit.to", identity: "pubkyA", random: { count in
+            counter += 1
+            return Data(repeating: counter, count: count)
+        })
+        _ = try await enroll(current)
+
+        XCTAssertNotEqual(stateStore.state?.reference, firstReference)
+        XCTAssertEqual(stateStore.state?.scopes, "pay,contacts,manage_contacts")
+        XCTAssertEqual(PaykitSdkEnrollmentSteps.scopes.recordKey, "pay,contacts,manage_contacts")
+    }
+
+    func testAMarkerSavedWithoutScopesStillDecodesAndEnrollsAfresh() async throws {
+        let legacy = Data(#"{"reference":"AQ==","clientKey":"Ag==","authSecret":"Aw==","identity":"pubkyA"}"#.utf8)
+        let decoded = try JSONDecoder().decode(PaykitEnrollmentState.self, from: legacy)
+        XCTAssertNil(decoded.scopes)
+
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        stateStore.state = decoded
+        _ = try await enroll(flow(steps, stateStore))
+
+        XCTAssertNotEqual(stateStore.state?.reference, decoded.reference)
+        XCTAssertEqual(stateStore.state?.scopes, PaykitSdkEnrollmentSteps.scopes.recordKey)
+    }
+
+    // MARK: - Signer takeover
+
+    private func enroll(
+        _ flow: PaykitEnrollmentFlow<FakeSteps>,
+        takeover: PaykitSignerTakeover,
+        attempt: PaykitOpenAttempt = PaykitOpenAttempt()
+    ) async throws -> String? {
+        try await PaykitWalletService.enroll(
+            flow, identitySecret: Data([9]), dispatchOrigin: "https://dispatch.example", attempt: attempt, takeover: takeover
+        )
+    }
+
+    @MainActor
+    func testWithoutAYesTheTakeoverWaitsAndRestoresNoSigner() async throws {
+        let steps = FakeSteps()
+        steps.signerRestoreRequired = true
+        let takeover = PaykitSignerTakeover()
+
+        let wallet = try await enroll(flow(steps, MemoryStateStore()), takeover: takeover)
+
+        XCTAssertNil(wallet)
+        XCTAssertTrue(takeover.isPending)
+        XCTAssertFalse(steps.calls.contains(.restoreSigner))
+    }
+
+    @MainActor
+    func testAYesRestoresTheSignerExactlyOnce() async throws {
+        let steps = FakeSteps()
+        steps.signerRestoreRequired = true
+        let stateStore = MemoryStateStore()
+        let takeover = PaykitSignerTakeover()
+        _ = try await enroll(flow(steps, stateStore), takeover: takeover)
+
+        takeover.approve()
+        XCTAssertFalse(takeover.isPending)
+        let wallet = try await enroll(flow(steps, stateStore), takeover: takeover)
+
+        XCTAssertEqual(wallet, "wallet")
+        XCTAssertEqual(steps.calls.filter { $0 == .restoreSigner }.count, 1)
+
+        steps.signerRestoreRequired = true
+        let again = try await enroll(flow(steps, stateStore), takeover: takeover)
+
+        XCTAssertNil(again)
+        XCTAssertTrue(takeover.isPending)
+        XCTAssertEqual(steps.calls.filter { $0 == .restoreSigner }.count, 1)
+    }
+
+    @MainActor
+    func testDeclineClearsTheTakeover() async throws {
+        let steps = FakeSteps()
+        steps.signerRestoreRequired = true
+        let takeover = PaykitSignerTakeover()
+        _ = try await enroll(flow(steps, MemoryStateStore()), takeover: takeover)
+        XCTAssertTrue(takeover.isPending)
+
+        takeover.approve()
+        takeover.decline()
+
+        XCTAssertFalse(takeover.isPending)
+        XCTAssertFalse(takeover.takeApproval())
+    }
+
+    @MainActor
+    func testAnEndedAttemptRaisesNoTakeover() async throws {
+        let steps = FakeSteps()
+        steps.signerRestoreRequired = true
+        let takeover = PaykitSignerTakeover()
+        let attempt = PaykitOpenAttempt()
+        attempt.end()
+
+        do {
+            _ = try await enroll(flow(steps, MemoryStateStore()), takeover: takeover, attempt: attempt)
+            XCTFail("expected the ended attempt to stop enrollment")
+        } catch is CancellationError {}
+
+        XCTAssertFalse(takeover.isPending)
+    }
 }
 
 final class PaykitWalletLifecycleTests: XCTestCase {
@@ -523,7 +638,8 @@ final class PaykitWalletServiceTests: XCTestCase {
 
     func testOpeningClearsAStoreThatIsNotThisIdentitysLiveWallet() {
         let marker = PaykitEnrollmentState(
-            reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: "pubkyA"
+            reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: "pubkyA",
+            scopes: PaykitSdkEnrollmentSteps.scopes.recordKey
         )
         typealias Reset = PaykitWalletService.StoreReset
         func reset(_ state: PaykitEnrollmentState?, _ identity: String = "pubkyA", store: Bool = true, database: Bool = true) -> Reset {
@@ -537,6 +653,12 @@ final class PaykitWalletServiceTests: XCTestCase {
         var legacy = marker
         legacy.identity = nil
         XCTAssertEqual(reset(legacy), Reset(removeStore: true, dropMarker: true))
+        var payOnly = marker
+        payOnly.scopes = WalletScopes(pay: true).recordKey
+        XCTAssertEqual(reset(payOnly), Reset(removeStore: true, dropMarker: true))
+        var withoutScopes = marker
+        withoutScopes.scopes = nil
+        XCTAssertEqual(reset(withoutScopes), Reset(removeStore: true, dropMarker: true))
         XCTAssertEqual(reset(marker, database: false), Reset(removeStore: true, dropMarker: true))
         XCTAssertEqual(reset(marker, store: false, database: false), Reset(dropMarker: true))
     }

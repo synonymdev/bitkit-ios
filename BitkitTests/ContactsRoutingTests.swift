@@ -1,0 +1,100 @@
+@testable import Bitkit
+import XCTest
+
+@MainActor
+final class ContactsRoutingTests: XCTestCase {
+    private let ownKey = "pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+    private let contactKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+
+    func testPastedOwnKeyOpensProfile() {
+        XCTAssertEqual(resolvePastedPubkyRoute(input: ownKey, ownPublicKey: ownKey, contacts: [], isEnabled: true), .profile)
+    }
+
+    func testPastedSavedContactOpensItsDetail() {
+        for input in [contactKey, "  \(contactKey)\n"] {
+            XCTAssertEqual(
+                resolvePastedPubkyRoute(input: input, ownPublicKey: ownKey, contacts: [makeContact(contactKey)], isEnabled: true),
+                .contactDetail(publicKey: contactKey)
+            )
+        }
+    }
+
+    func testPastedUnknownKeyOpensAddContact() {
+        XCTAssertEqual(
+            resolvePastedPubkyRoute(input: contactKey, ownPublicKey: ownKey, contacts: [], isEnabled: true),
+            .addContact(publicKey: contactKey)
+        )
+    }
+
+    func testPastedInputThatIsNoKeyIsNotRouted() {
+        XCTAssertNil(resolvePastedPubkyRoute(input: "not-a-pubky", ownPublicKey: nil, contacts: [], isEnabled: true))
+    }
+
+    func testPubkyKeysAreNotRoutedWhileContactsAreOff() {
+        XCTAssertNil(resolvePastedPubkyRoute(input: contactKey, ownPublicKey: nil, contacts: [makeContact(contactKey)], isEnabled: false))
+        XCTAssertNil(resolvePubkyRoute(input: ownKey, ownPublicKey: ownKey, contacts: [], isEnabled: false))
+    }
+
+    func testPendingImportIsDiscardedOnlyWhenLeavingTheImportFlow() {
+        XCTAssertTrue(shouldDiscardPendingImport(currentRoute: .contactImportOverview, destination: .contacts))
+        XCTAssertTrue(shouldDiscardPendingImport(currentRoute: .contactImportSelect, destination: nil))
+        XCTAssertFalse(shouldDiscardPendingImport(currentRoute: .contactImportOverview, destination: .contactImportSelect))
+        XCTAssertFalse(shouldDiscardPendingImport(currentRoute: .contacts, destination: .profile))
+    }
+
+    func testMissingPendingImportFallsBackToContacts() {
+        XCTAssertEqual(fallbackRouteForMissingPendingImport(hasPendingImport: false), .contacts)
+        XCTAssertNil(fallbackRouteForMissingPendingImport(hasPendingImport: true))
+    }
+
+    func testRemovingAContactReturnsToTheContactsOverview() {
+        let navigation = NavigationViewModel()
+        navigation.path = [.settings, .contacts, .contactDetail(publicKey: contactKey), .editContact(publicKey: contactKey)]
+        navigation.returnToContactsAfterRemoving(publicKey: contactKey)
+        XCTAssertEqual(navigation.path, [.settings, .contacts])
+
+        navigation.path = [.contactSaved(publicKey: contactKey), .addContact(publicKey: ownKey)]
+        navigation.returnToContactsAfterRemoving(publicKey: contactKey)
+        XCTAssertEqual(navigation.path, [.contacts, .addContact(publicKey: ownKey)])
+    }
+
+    func testContactRoutesCountAsPubkyIdentityRoutes() {
+        for route in [
+            Route.contacts, .contactDetail(publicKey: contactKey), .contactSaved(publicKey: contactKey),
+            .addContact(publicKey: contactKey), .editContact(publicKey: contactKey), .contactImportOverview, .contactImportSelect,
+        ] {
+            XCTAssertTrue(route.isPubkyIdentityRoute, "\(route)")
+        }
+        XCTAssertFalse(Route.contactActivity(publicKey: contactKey).isPubkyIdentityRoute)
+    }
+
+    func testAdoptionWithContactsOffOpensProfileWithoutDiscovery() async {
+        let profile = PubkyProfileManager()
+        let contacts = DiscoveryCountingContactsManager()
+        let destination = await PubkyChoiceView.destinationAfterAdoption(
+            of: makeContact(ownKey).profile,
+            pubkyProfile: profile,
+            contactsManager: contacts,
+            isContactsEnabled: false
+        )
+        XCTAssertEqual(destination, profile.isProfileSetupPending ? nil : .profile)
+        XCTAssertEqual(contacts.preparedImports, 0)
+    }
+
+    private func makeContact(_ publicKey: String) -> PubkyContact {
+        PubkyContact(
+            publicKey: publicKey,
+            profile: PubkyProfile(publicKey: publicKey, name: "Alice", bio: "", imageUrl: nil, links: [], status: nil)
+        )
+    }
+}
+
+@MainActor
+private final class DiscoveryCountingContactsManager: ContactsManager {
+    private(set) var preparedImports = 0
+
+    override func prepareImport(profile: PubkyProfile?, publicKey: String) async -> Bool {
+        preparedImports += 1
+        return false
+    }
+}

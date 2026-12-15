@@ -1,0 +1,1499 @@
+@testable import Bitkit
+import Combine
+import XCTest
+
+@MainActor
+final class ContactsManagerTests: XCTestCase {
+    private static let overridesKey = "pubkyContactProfileOverrides"
+
+    override func setUp() {
+        super.setUp()
+        snapshotAppDefaults(Self.overridesKey)
+        UserDefaults.standard.removeObject(forKey: Self.overridesKey)
+    }
+
+    // MARK: - Loading
+
+    func testLoadPublishesSavedContactsBeforeTheirProfilesResolve() async throws {
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        let lookups = HeldProfileLookups(profiles: [aliceKey: "Alice"])
+        await lookups.hold()
+        let manager = makeManager(host: host, lookups: lookups)
+
+        try await manager.loadContacts(for: "owner")
+
+        XCTAssertTrue(manager.hasLoaded)
+        XCTAssertFalse(manager.isLoading)
+        XCTAssertEqual(manager.contacts.map(\.displayName), [placeholderName(aliceKey), placeholderName(bobKey)], "Rows show key placeholders")
+
+        await lookups.release()
+        await manager.waitForProfileRefreshForTesting()
+        XCTAssertEqual(manager.contacts.map(\.displayName), ["Alice", placeholderName(bobKey)], "A failed lookup keeps the placeholder")
+    }
+
+    func testLoadListsEachSavedContactOnce() async throws {
+        let host = FakeContactsHost(saved: [aliceKey, String(aliceKey.dropFirst(5))])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+
+        try await manager.loadContacts(for: "owner")
+
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
+        XCTAssertEqual(manager.contacts.first?.displayName, Bitkit.PubkyProfile.placeholder(publicKey: aliceKey).name)
+    }
+
+    func testLoadShowsALocalOverrideWithoutLookingTheContactUp() async throws {
+        storeOverrides([aliceKey: PubkyProfileData(name: "My Alice", bio: "note", image: nil, links: [], tags: ["friend"])])
+        let lookups = HeldProfileLookups(profiles: [aliceKey: "Alice"])
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), lookups: lookups)
+
+        try await manager.loadContacts(for: "owner")
+        await manager.waitForProfileRefreshForTesting()
+
+        XCTAssertEqual(manager.contacts.first?.profile.name, "My Alice")
+        XCTAssertEqual(manager.contacts.first?.profile.tags, ["friend"])
+        let fetched = await lookups.fetchedKeys
+        XCTAssertTrue(fetched.isEmpty, "An edited contact keeps its edit and is not looked up")
+    }
+
+    func testReloadShowsProfilesResolvedEarlierThisSessionWhenItsLookupsFail() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        let lookups = SwitchableProfileLookups(profiles: [aliceKey: "Alice"])
+        let clock = TestClock()
+        let manager = makeManager(host: host, fetch: { try await lookups.fetch($0) }, clock: clock)
+        try await manager.loadContacts(for: "owner")
+        await manager.waitForProfileRefreshForTesting()
+        XCTAssertEqual(manager.contacts.map(\.displayName), ["Alice"])
+
+        await lookups.fail()
+        clock.advance(by: ContactsManager.contactProfileFreshness)
+        try await manager.loadContacts(for: "owner")
+        XCTAssertEqual(manager.contacts.map(\.displayName), ["Alice"], "A reload starts from the profile resolved earlier")
+        await manager.waitForProfileRefreshForTesting()
+        XCTAssertEqual(manager.contacts.map(\.displayName), ["Alice"], "A failed lookup leaves the row as it is")
+        XCTAssertNil(manager.loadErrorMessage)
+    }
+
+    func testResolvedProfilesAreForgottenOnResetAndForAnotherOwner() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        let lookups = SwitchableProfileLookups(profiles: [aliceKey: "Alice"])
+        let manager = makeManager(host: host, fetch: { try await lookups.fetch($0) })
+        try await manager.loadContacts(for: "owner")
+        await manager.waitForProfileRefreshForTesting()
+        XCTAssertEqual(manager.contacts.map(\.displayName), ["Alice"])
+
+        await lookups.fail()
+        try await manager.loadContacts(for: "another-owner")
+        XCTAssertEqual(
+            manager.contacts.map(\.displayName),
+            [placeholderName(aliceKey)],
+            "Another owner's load must not show the first owner's profiles"
+        )
+        await manager.waitForProfileRefreshForTesting()
+
+        await lookups.succeed()
+        try await manager.loadContacts(for: "owner")
+        await manager.waitForProfileRefreshForTesting()
+        await lookups.fail()
+        manager.reset()
+        try await manager.loadContacts(for: "owner")
+        XCTAssertEqual(manager.contacts.map(\.displayName), [placeholderName(aliceKey)], "Reset forgets the profiles resolved before it")
+        await manager.waitForProfileRefreshForTesting()
+    }
+
+    func testProfileRefreshStartedBeforeResetIsIgnored() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        let lookups = HeldProfileLookups(profiles: [aliceKey: "Alice"])
+        await lookups.hold()
+        let manager = makeManager(host: host, lookups: lookups)
+        try await manager.loadContacts(for: "owner")
+        while await lookups.heldCount < 1 {
+            await Task.yield()
+        }
+
+        manager.reset()
+        await lookups.fail()
+        try await manager.loadContacts(for: "next-owner")
+        await lookups.release()
+        await manager.waitForProfileRefreshForTesting()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(manager.contacts.map(\.displayName), [placeholderName(aliceKey)], "A refresh from before the reset must not update rows")
+    }
+
+    func testReloadLooksUpOnlyContactsWithoutAProfileResolvedInTheLastTenMinutes() async throws {
+        let clock = TestClock()
+        let lookups = HeldProfileLookups(profiles: [aliceKey: "Alice"])
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey, bobKey]), lookups: lookups, clock: clock)
+        let load: @MainActor () async throws -> Void = {
+            try await manager.loadContacts(for: "owner")
+            await manager.waitForProfileRefreshForTesting()
+        }
+        let lookupCounts: () async -> [String: Int] = {
+            await lookups.fetchedKeys.reduce(into: [:]) { counts, key in counts[key, default: 0] += 1 }
+        }
+
+        try await load()
+        var counts = await lookupCounts()
+        XCTAssertEqual(counts, [aliceKey: 1, bobKey: 1])
+
+        clock.advance(by: ContactsManager.contactProfileFreshness - 1)
+        try await load()
+        counts = await lookupCounts()
+        XCTAssertEqual(counts, [aliceKey: 1, bobKey: 2], "Only the contact without a resolved profile is looked up again")
+        XCTAssertEqual(manager.contacts.map(\.displayName), ["Alice", placeholderName(bobKey)])
+
+        clock.advance(by: 1)
+        try await load()
+        counts = await lookupCounts()
+        XCTAssertEqual(counts, [aliceKey: 2, bobKey: 3], "A profile resolved ten minutes ago is looked up again")
+    }
+
+    func testRefreshPublishesNothingForProfilesTheRowsAlreadyShow() async throws {
+        let clock = TestClock()
+        let keys = ["e", "j", "k", "m", "c"].map(key)
+        let lookups = HeldProfileLookups(profiles: Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($1, "Name \($0)") }))
+        let manager = makeManager(host: FakeContactsHost(saved: keys), lookups: lookups, clock: clock)
+        try await manager.loadContacts(for: "owner")
+        await manager.waitForProfileRefreshForTesting()
+        XCTAssertEqual(manager.contacts.map(\.displayName), (0 ..< 5).map { "Name \($0)" })
+
+        clock.advance(by: ContactsManager.contactProfileFreshness)
+        var publishes = 0
+        let subscription = manager.$contacts.dropFirst().sink { _ in publishes += 1 }
+        defer { subscription.cancel() }
+        try await manager.loadContacts(for: "owner")
+        await manager.waitForProfileRefreshForTesting()
+
+        let fetchedKeys = await lookups.fetchedKeys
+        XCTAssertEqual(fetchedKeys.count, 10, "Every profile was looked up again once ten minutes passed")
+        XCTAssertEqual(publishes, 1, "Only the load publishes; lookups that find what the rows already show publish nothing")
+    }
+
+    func testRefreshAppliesManyResultsInFewPublishesAndEndsWithTheWholeListSorted() async throws {
+        let alphabet = Array("ybndrfg8ejkmcpqxot1uwisza345h769")
+        let keys = (0 ..< 20).map { "pubky" + String(repeating: "q", count: 51) + String(alphabet[$0]) }
+        let names = Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($1, String(format: "Name %02d", 19 - $0)) })
+        let lookups = HeldProfileLookups(profiles: names)
+        await lookups.hold()
+        let manager = makeManager(host: FakeContactsHost(saved: keys), lookups: lookups)
+        try await manager.loadContacts(for: "owner")
+        while await lookups.heldCount < keys.count {
+            await Task.yield()
+        }
+
+        var publishes = 0
+        let subscription = manager.$contacts.dropFirst().sink { _ in publishes += 1 }
+        defer { subscription.cancel() }
+        await lookups.release()
+        await manager.waitForProfileRefreshForTesting()
+
+        XCTAssertLessThanOrEqual(publishes, 3, "20 resolved profiles are applied in a few batches, not one publish each")
+        XCTAssertGreaterThanOrEqual(publishes, 1)
+        XCTAssertEqual(manager.contacts.map(\.displayName), (0 ..< 20).map { String(format: "Name %02d", $0) })
+    }
+
+    func testBatchOvertakenByAResetIsDropped() async throws {
+        let heldKey = key("r")
+        let lookups = PartlyHeldProfileLookups(profiles: [aliceKey: "Alice", bobKey: "Bob", heldKey: "Carol"], holding: [heldKey])
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey, bobKey, heldKey]), fetch: { try await lookups.fetch($0) })
+        try await manager.loadContacts(for: "owner")
+        try await waitUntil { manager.batchedProfileCountForTesting == 2 }
+        XCTAssertEqual(
+            Set(manager.contacts.map(\.displayName)),
+            [placeholderName(aliceKey), placeholderName(bobKey), placeholderName(heldKey)],
+            "The two profiles wait for their batch"
+        )
+
+        var published: [Set<String>] = []
+        let subscription = manager.$contacts.dropFirst().sink { published.append(Set($0.map(\.displayName))) }
+        defer { subscription.cancel() }
+        manager.reset()
+        await lookups.failAll()
+        try await manager.loadContacts(for: "next-owner")
+        try await Task.sleep(for: ContactsManager.contactRefreshBatchWindow * 2)
+
+        XCTAssertFalse(published.contains { $0.contains("Alice") || $0.contains("Bob") }, "A batch from before the reset must never publish")
+        await lookups.release()
+        await manager.waitForProfileRefreshForTesting()
+        XCTAssertEqual(Set(manager.contacts.map(\.displayName)), [placeholderName(aliceKey), placeholderName(bobKey), placeholderName(heldKey)])
+    }
+
+    func testContactScreenGetsAProfileHeldForTheNextBatchAtOnce() async throws {
+        let heldKey = key("r")
+        let lookups = PartlyHeldProfileLookups(publishedProfiles: [publishedContactProfile], holding: [heldKey])
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey, heldKey]), fetch: { try await lookups.fetch($0) })
+        try await manager.loadContacts(for: "owner")
+        try await waitUntil { manager.batchedProfileCountForTesting == 1 }
+        XCTAssertEqual(manager.contacts.first { $0.publicKey == aliceKey }?.displayName, placeholderName(aliceKey))
+
+        await manager.resolvePendingContactProfile(publicKey: aliceKey)
+
+        let row = manager.contacts.first { $0.publicKey == aliceKey }?.profile
+        XCTAssertEqual(row?.name, "Alice", "The screen gets the profile its batch holds without waiting for the batch")
+        XCTAssertEqual(row?.bio, "Hello", "An edit made now keeps the bio the refresh found")
+        let fetched = await lookups.fetchedKeys.filter { $0 == aliceKey }
+        XCTAssertEqual(fetched.count, 1, "A profile the refresh already found is not looked up again")
+        await lookups.release()
+        await manager.waitForProfileRefreshForTesting()
+    }
+
+    func testInitialLoadPreservesUnchangedContactsAfterLocalMutations() async throws {
+        for deletesContact in [true, false] {
+            let host = FakeContactsHost(saved: [aliceKey, bobKey])
+            await host.pauseNextRead()
+            let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+            let load = Task { try await manager.loadContacts(for: "owner") }
+            while await !(host.isReadPaused) {
+                await Task.yield()
+            }
+            let expected: [String]
+            if deletesContact {
+                manager.contacts.removeAll { $0.publicKey == bobKey }
+                expected = [aliceKey]
+            } else {
+                manager.contacts.append(makeContact(publicKey: carolKey))
+                expected = [aliceKey, bobKey, carolKey]
+            }
+            await host.resumeRead(with: expected)
+            try await load.value
+            XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), Set(expected), "A change made during the read reads the list again")
+            XCTAssertTrue(manager.hasLoaded)
+            XCTAssertFalse(manager.isLoading)
+        }
+    }
+
+    func testFailedLoadKeepsLoadedContactsAndReportsAnErrorOnlyForAnEmptyList() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: "owner")
+
+        await host.failReads(with: PaykitContactsError.walletUnavailable)
+        do {
+            try await manager.loadObservedContacts(for: "owner")
+            XCTFail("A failed read must not become an empty contact list")
+        } catch {}
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
+        XCTAssertTrue(manager.hasLoaded)
+        XCTAssertNil(manager.loadErrorMessage)
+
+        let empty = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        do {
+            try await empty.loadContacts(for: "owner")
+            XCTFail("The wallet is not open")
+        } catch PaykitContactsError.walletUnavailable {}
+        XCTAssertNotNil(empty.loadErrorMessage)
+        XCTAssertFalse(empty.hasLoaded)
+    }
+
+    func testResetStopsAnInvalidatedContactLoad() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        await host.pauseNextRead()
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        let load = Task { try await manager.loadContacts(for: "owner") }
+        while await !(host.isReadPaused) {
+            await Task.yield()
+        }
+        manager.reset()
+        await host.resumeRead(with: [aliceKey])
+        try await load.value
+        XCTAssertTrue(manager.contacts.isEmpty)
+        XCTAssertFalse(manager.hasLoaded)
+        XCTAssertFalse(manager.isLoading)
+    }
+
+    func testWaitUntilLoadedWaitsForARunningLoadOrTheTimeout() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        await host.pauseNextRead()
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        let load = Task { try await manager.loadContacts(for: "owner") }
+        while await !(host.isReadPaused) {
+            await Task.yield()
+        }
+        let wait = Task { await manager.waitUntilLoaded(timeout: .seconds(30)) }
+        await host.resumeRead(with: [aliceKey])
+        await wait.value
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
+        try await load.value
+
+        let idle = makeManager(host: FakeContactsHost(saved: []), lookups: HeldProfileLookups(profiles: [:]))
+        let start = ContinuousClock.now
+        await idle.waitUntilLoaded(timeout: .milliseconds(50))
+        XCTAssertFalse(idle.hasLoaded)
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(5))
+    }
+
+    func testLoadContactsIfNeededFinishesAfterTheLoadItWaitedOnIsCancelled() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        await host.pauseNextRead()
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        let cancelledLoad = Task { try await manager.loadContacts(for: "owner") }
+        while await !(host.isReadPaused) {
+            await Task.yield()
+        }
+        let enable = Task { try await manager.loadContactsIfNeeded(for: "owner") }
+        await Task.yield()
+        cancelledLoad.cancel()
+        await host.resumeRead(with: [aliceKey])
+
+        let cancelledResult = await cancelledLoad.result
+        XCTAssertNoThrow(try cancelledResult.get(), "A cancelled load reports no error")
+        let enableResult = await enable.result
+        XCTAssertNoThrow(try enableResult.get())
+        XCTAssertTrue(manager.hasLoaded)
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
+        XCTAssertFalse(manager.isLoading)
+    }
+
+    func testAlreadyCancelledContactsLoadPreservesRowsAndCanReload() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [aliceKey: "Alice"]))
+        let original = makeContact(publicKey: aliceKey)
+        manager.contacts = [original]
+
+        let cancelledLoad = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await manager.loadContacts(for: "owner")
+        }
+        let result = await cancelledLoad.result
+        XCTAssertNoThrow(try result.get())
+        let reads = await host.reads
+        XCTAssertEqual(reads, 0, "A load cancelled before entry must not read the contacts")
+        XCTAssertEqual(manager.contacts, [original])
+        XCTAssertFalse(manager.hasLoaded)
+
+        try await manager.loadContacts(for: "owner")
+        XCTAssertTrue(manager.hasLoaded)
+        XCTAssertFalse(manager.isLoading)
+    }
+
+    // MARK: - Refresh
+
+    func testRefreshCoalescesOverlappingReads() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: "owner")
+        await host.pauseNextRead()
+
+        let foreground = Task { try await manager.refreshContacts(for: "owner") }
+        while await !(host.isReadPaused) {
+            await Task.yield()
+        }
+        var checkoutStarted = false
+        let checkout = Task {
+            checkoutStarted = true
+            try await manager.refreshContacts(for: "owner")
+        }
+        while !checkoutStarted {
+            await Task.yield()
+        }
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
+        await host.resumeRead(with: [aliceKey, bobKey])
+        try await foreground.value
+        try await checkout.value
+
+        var reads = await host.reads
+        XCTAssertEqual(reads, 2, "The two refreshes share one read")
+        XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), [aliceKey, bobKey])
+        try await manager.refreshContacts(for: "owner")
+        reads = await host.reads
+        XCTAssertEqual(reads, 3)
+    }
+
+    func testCancellingOneRefreshDoesNotCancelAnotherWaiter() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        await host.pauseNextRead()
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        let foreground = Task { try await manager.refreshContacts(for: "owner") }
+        while await !(host.isReadPaused) {
+            await Task.yield()
+        }
+        var checkoutStarted = false
+        let checkout = Task {
+            checkoutStarted = true
+            try await manager.refreshContacts(for: "owner")
+        }
+        while !checkoutStarted {
+            await Task.yield()
+        }
+        foreground.cancel()
+        let cancelled = await foreground.result
+        XCTAssertThrowsError(try cancelled.get()) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertTrue(manager.isLoading)
+        await host.resumeRead(with: [aliceKey])
+        try await checkout.value
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
+        let reads = await host.reads
+        XCTAssertEqual(reads, 1)
+    }
+
+    func testRefreshWaitsForOlderLoadThenReadsFreshContacts() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        await host.pauseNextRead()
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        let older = Task { try await manager.loadContacts(for: "owner") }
+        while await !(host.isReadPaused) {
+            await Task.yield()
+        }
+        let refresh = Task { try await manager.refreshContacts(for: "owner") }
+        await Task.yield()
+        await host.resumeRead(with: [aliceKey, bobKey])
+        try await older.value
+        try await refresh.value
+        let reads = await host.reads
+        XCTAssertEqual(reads, 2, "The refresh reads again once the older load ends")
+        XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), [aliceKey, bobKey])
+    }
+
+    // MARK: - Add
+
+    func testAddContactSavesItOnTheHost() async throws {
+        let host = FakeContactsHost(saved: [], blocked: [aliceKey])
+        let manager = makeManager(host: host, fetch: { _ in publishedContactProfile })
+
+        try await manager.addContact(publicKey: String(aliceKey.dropFirst(5)))
+
+        let saved = await host.savedKeys
+        XCTAssertEqual(saved, [aliceKey])
+        let blocked = await host.blockedKeys
+        XCTAssertTrue(blocked.isEmpty, "Adding a removed contact again unblocks it")
+        XCTAssertEqual(manager.contacts.map(\.displayName), ["Alice"])
+
+        let reloaded = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await reloaded.loadContacts(for: "owner")
+        XCTAssertEqual(reloaded.contacts.map(\.displayName), [placeholderName(aliceKey)], "Only pubky.app names a contact")
+    }
+
+    func testAddContactKeepsAPassedProfileAndFallsBackToAPlaceholder() async throws {
+        let host = FakeContactsHost(saved: [])
+        let manager = makeManager(host: host, fetch: { _ in throw PubkyServiceError.profileNotFound })
+
+        try await manager.addContact(publicKey: aliceKey, existingProfile: makeProfile(publicKey: "other"))
+        try await manager.addContact(publicKey: bobKey)
+
+        XCTAssertEqual(manager.contacts.first { $0.publicKey == aliceKey }?.profile.publicKey, aliceKey)
+        XCTAssertEqual(manager.contacts.first { $0.publicKey == aliceKey }?.displayName, "Alice")
+        XCTAssertTrue(try XCTUnwrap(manager.contacts.first { $0.publicKey == bobKey }).profile.isPlaceholder)
+    }
+
+    func testAddContactRefusesInvalidOwnAndExistingKeys() async {
+        let host = FakeContactsHost(saved: [])
+        let manager = makeManager(host: host, fetch: { _ in publishedContactProfile })
+        manager.contacts = [makeContact(publicKey: bobKey)]
+
+        await assertAddFails(manager, "pubkyinvalid", own: nil, with: .invalidPublicKey)
+        await assertAddFails(manager, aliceKey, own: aliceKey, with: .cannotAddYourself)
+        await assertAddFails(manager, bobKey, own: nil, with: .alreadyExists)
+        let saved = await host.savedKeys
+        XCTAssertTrue(saved.isEmpty)
+    }
+
+    // MARK: - Import
+
+    func testImportSavesSelectedContactsSkippingDuplicates() async throws {
+        let host = FakeContactsHost(saved: [])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        let prepared = [aliceKey, bobKey, carolKey].map(makeContact)
+
+        try await manager.importContacts(contacts: prepared + prepared)
+
+        let saved = await host.saveAttempts
+        XCTAssertEqual(saved, prepared.map(\.publicKey))
+        XCTAssertEqual(Set(manager.contacts), Set(prepared))
+    }
+
+    func testImportListsTheContactsSavedBeforeAFailureAndRetriesTheRest() async throws {
+        let host = FakeContactsHost(saved: [])
+        await host.failSaves(of: [bobKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        let existing = makeContact(publicKey: dianaKey)
+        manager.contacts = [existing]
+        let prepared = [aliceKey, bobKey, carolKey].map(makeContact)
+
+        do {
+            try await manager.importContacts(contacts: [existing] + prepared)
+            XCTFail("Import should report the failed save")
+        } catch {}
+        XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), [dianaKey, aliceKey], "The contact saved before the failure is listed")
+
+        await host.failSaves(of: [])
+        try await manager.importContacts(contacts: [existing] + prepared)
+        let attempts = await host.saveAttempts
+        XCTAssertEqual(attempts, [aliceKey, bobKey, bobKey, carolKey])
+        XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), [dianaKey, aliceKey, bobKey, carolKey])
+    }
+
+    func testImportThatAResetOvertakesDoesNotPublishOrReportFailure() async throws {
+        for saveFails in [false, true] {
+            let host = FakeContactsHost(saved: [])
+            if saveFails {
+                await host.failSaves(of: [aliceKey])
+            }
+            await host.holdSaves()
+            let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+            let importTask = Task { try await manager.importContacts(contacts: [aliceKey, bobKey].map(makeContact)) }
+            while await host.heldSaves < 1 {
+                await Task.yield()
+            }
+            manager.reset()
+            await host.releaseSaves()
+            try await importTask.value
+            let attempts = await host.saveAttempts
+            XCTAssertEqual(attempts, [aliceKey], "The import stops saving once a reset overtakes it")
+            XCTAssertTrue(manager.contacts.isEmpty, "An import a reset overtook adds nothing to the cleared list")
+        }
+    }
+
+    func testImportedProfilesShowOnReloadButPlaceholdersAreLookedUp() async throws {
+        let host = FakeContactsHost(saved: [])
+        let lookups = HeldProfileLookups(profiles: [:])
+        let manager = makeManager(host: host, lookups: lookups)
+        let placeholder = Bitkit.PubkyContact(publicKey: bobKey, profile: .placeholder(publicKey: bobKey))
+        try await manager.loadContacts(for: "owner")
+        try await manager.importContacts(contacts: [makeContact(publicKey: aliceKey), placeholder])
+
+        try await manager.loadContacts(for: "owner")
+        await manager.waitForProfileRefreshForTesting()
+
+        let fetched = await lookups.fetchedKeys
+        XCTAssertEqual(fetched, [bobKey], "Only the follow whose profile was not found is looked up")
+        XCTAssertEqual(manager.contacts.first { $0.publicKey == aliceKey }?.displayName, "Alice")
+    }
+
+    // MARK: - Discovery
+
+    func testDiscoveryExcludesSelfFollowsBeforeResolvingAndImportingContacts() async throws {
+        let ownKey = String(aliceKey.dropFirst(5))
+        let friend = makeContact(publicKey: bobKey)
+        let cases: [([String], [Bitkit.PubkyContact])] = [
+            ([ownKey, aliceKey, friend.publicKey], [friend]),
+            ([ownKey, aliceKey], []),
+        ]
+
+        for (followKeys, expected) in cases {
+            let host = FakeContactsHost(saved: [])
+            let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+            await manager.discoverRemoteContacts(publicKey: ownKey, fetchContactKeys: { publicKey in
+                XCTAssertEqual(publicKey, aliceKey)
+                return followKeys
+            }, resolveProfile: { publicKey in
+                XCTAssertFalse(PubkyPublicKeyFormat.matches(publicKey, aliceKey))
+                return friend.profile
+            })
+
+            XCTAssertEqual(manager.pendingImportContacts, expected)
+            try await manager.importContacts(contacts: manager.pendingImportContacts)
+            let saved = await host.savedKeys
+            XCTAssertEqual(saved, expected.map(\.publicKey))
+        }
+    }
+
+    func testDiscoveryLeavesOutPubkyAppModerationAccounts() async {
+        let moderationKeys = [
+            "pubkyeuarj183st16psbzusb44usk8i1k5foubnw7zt3n3j8h9zxg6hro",
+            "nto4u7kkagk5hfjk4wgueemzy61nssic811hid1ty9u81uatmqzy",
+        ]
+        let friend = makeContact(publicKey: bobKey)
+        let cases: [([String], [Bitkit.PubkyContact])] = [
+            (moderationKeys + [friend.publicKey], [friend]),
+            (moderationKeys, []),
+        ]
+
+        for (followKeys, expected) in cases {
+            let manager = makeManager(host: FakeContactsHost(saved: []), lookups: HeldProfileLookups(profiles: [:]))
+            await manager.discoverRemoteContacts(publicKey: aliceKey, fetchContactKeys: { _ in followKeys }, resolveProfile: { publicKey in
+                XCTAssertFalse(moderationKeys.contains { PubkyPublicKeyFormat.matches(publicKey, $0) })
+                return friend.profile
+            })
+
+            XCTAssertEqual(manager.pendingImportContacts, expected)
+        }
+    }
+
+    func testPreparingAnImportReadsFollowsAndShowsAPlaceholderForAMissingProfile() async throws {
+        let lookups = HeldProfileLookups(publishedProfiles: [publishedContactProfile])
+        let manager = ContactsManager(
+            contactsHost: FakeContactsHost(saved: []),
+            fetchFollows: { owner in
+                XCTAssertEqual(owner, carolKey)
+                return [aliceKey, bobKey]
+            },
+            fetchRemoteProfile: { try await lookups.fetch($0) },
+            shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false })
+        )
+
+        let hasImport = await manager.prepareImport(profile: nil, publicKey: carolKey)
+
+        XCTAssertTrue(hasImport)
+        XCTAssertTrue(manager.hasPendingImport)
+        XCTAssertEqual(manager.pendingImportProfile?.publicKey, carolKey)
+        XCTAssertEqual(manager.pendingImportContacts.map(\.publicKey), [aliceKey, bobKey])
+        XCTAssertTrue(try XCTUnwrap(manager.pendingImportContacts.last).profile.isPlaceholder)
+    }
+
+    func testPreparingAnImportWithoutFollowsHasNothingToImport() async {
+        for follows in [Result<[String], Error>.success([]), .failure(PubkyServiceError.profileNotFound)] {
+            let manager = ContactsManager(
+                contactsHost: FakeContactsHost(saved: []),
+                fetchFollows: { _ in try follows.get() },
+                fetchRemoteProfile: { _ in nil },
+                shopContactImporter: ShopContactImporter(
+                    listPage: { _, _, _ in [] },
+                    fetchFile: { _, _ in Data() },
+                    saveContacts: { _, _, _ in false }
+                )
+            )
+            let hasImport = await manager.prepareImport(profile: makeProfile(publicKey: carolKey), publicKey: carolKey)
+            XCTAssertFalse(hasImport)
+            XCTAssertFalse(manager.hasPendingImport)
+        }
+    }
+
+    // MARK: - Remove
+
+    func testRemovingAContactBlocksItAndDropsItsOverride() async throws {
+        storeOverrides([aliceKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: "owner")
+
+        try await manager.removeContact(publicKey: aliceKey)
+
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [bobKey])
+        let saved = await host.savedKeys
+        XCTAssertEqual(saved, [bobKey])
+        let blocked = await host.blockedKeys
+        XCTAssertEqual(blocked, [aliceKey])
+        XCTAssertNil(BackupService.storedContactProfileOverrides())
+        XCTAssertFalse(manager.isRemoving(publicKey: aliceKey))
+        await manager.waitForProfileRefreshForTesting()
+    }
+
+    func testFailedContactRemovalKeepsTheContactAndEndsItsRunningMark() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        await host.failRemovals(of: [aliceKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: "owner")
+
+        do {
+            try await manager.removeContact(publicKey: aliceKey)
+            XCTFail("The removal failed")
+        } catch {}
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
+        XCTAssertFalse(manager.isRemoving(publicKey: aliceKey))
+        await manager.waitForProfileRefreshForTesting()
+    }
+
+    func testContactRemovalLeavesTheContactsOfASessionThatStartedMeanwhile() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: "owner")
+        await host.holdRemovals()
+
+        let removal = Task { try await manager.removeContact(publicKey: aliceKey) }
+        while await host.heldRemovals < 1 {
+            await Task.yield()
+        }
+        XCTAssertTrue(manager.isRemoving(publicKey: aliceKey))
+        manager.reset()
+        manager.contacts = [makeContact(publicKey: aliceKey)]
+        await host.releaseRemovals()
+        try await removal.value
+
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey], "The next session's list is left as it is")
+        XCTAssertFalse(manager.isRemoving(publicKey: aliceKey))
+    }
+
+    func testRemovingAContactStopsItsQueuedProfileLookup() async throws {
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        let lookups = HeldProfileLookups(profiles: [aliceKey: "Alice", bobKey: "Bob"])
+        await lookups.hold()
+        let manager = makeManager(host: host, lookups: lookups)
+        try await manager.loadContacts(for: "owner")
+        while await lookups.heldCount < 2 {
+            await Task.yield()
+        }
+
+        try await manager.removeContact(publicKey: aliceKey)
+        manager.contacts.append(Bitkit.PubkyContact(
+            publicKey: aliceKey,
+            profile: .forDisplay(publicKey: aliceKey, name: "Added back", imageUrl: nil)
+        ))
+        await lookups.release()
+        await manager.waitForProfileRefreshForTesting()
+
+        XCTAssertEqual(manager.contacts.first { $0.publicKey == aliceKey }?.displayName, "Added back", "A removed contact's lookup never lands")
+        XCTAssertEqual(manager.contacts.first { $0.publicKey == bobKey }?.displayName, "Bob")
+    }
+
+    func testDeleteAllContactsRemovesEveryContactAndItsLocalData() async throws {
+        storeOverrides([bobKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        let lookups = HeldProfileLookups(profiles: [aliceKey: "Alice"])
+        await lookups.hold()
+        let manager = makeManager(host: host, lookups: lookups)
+        try await manager.loadContacts(for: "owner")
+
+        try await manager.deleteAllContacts()
+        await lookups.release()
+
+        XCTAssertTrue(manager.contacts.isEmpty)
+        let saved = await host.savedKeys
+        XCTAssertTrue(saved.isEmpty)
+        XCTAssertNil(BackupService.storedContactProfileOverrides())
+    }
+
+    func testDeleteAllContactsKeepsTheContactsItCouldNotRemove() async throws {
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        await host.failRemovals(of: [bobKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: "owner")
+
+        do {
+            try await manager.deleteAllContacts()
+            XCTFail("One removal failed")
+        } catch {}
+
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [bobKey])
+    }
+
+    func testBestEffortDeleteClearsLocalContactsWhenTheWalletIsUnavailable() async throws {
+        storeOverrides([aliceKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])
+        let host = FakeContactsHost(saved: [aliceKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: "owner")
+        await host.failReads(with: PaykitContactsError.walletUnavailable)
+
+        do {
+            try await manager.deleteAllContacts()
+            XCTFail("The wallet is not open")
+        } catch PaykitContactsError.walletUnavailable {}
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
+
+        await manager.deleteAllContactsBestEffort()
+        XCTAssertTrue(manager.contacts.isEmpty)
+        XCTAssertNil(BackupService.storedContactProfileOverrides())
+    }
+
+    // MARK: - Edit and tags
+
+    func testContactEditWritesALocalOverrideThatAReloadKeeps() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        let manager = makeManager(host: host, fetch: { _ in publishedContactProfile })
+        try await manager.loadContacts(for: "owner")
+        await manager.waitForProfileRefreshForTesting()
+
+        let saved = try await manager.saveContactEdit(publicKey: aliceKey, expectedIdentity: ownerKey, isSessionCurrent: { true }) {
+            ContactEdit(name: "Ally", bio: "Met at a meetup", imageUrl: nil, links: [], tags: ["friend"])
+        }
+
+        XCTAssertEqual(saved?.name, "Ally")
+        XCTAssertEqual(manager.contacts.first?.profile.bio, "Met at a meetup")
+        XCTAssertEqual(BackupService.storedContactProfileOverrides()?[aliceKey]?.tags, ["friend"])
+        let hostSaves = await host.saveAttempts
+        XCTAssertTrue(hostSaves.isEmpty, "An edit stays in the app")
+
+        try await manager.loadContacts(for: "owner")
+        XCTAssertEqual(manager.contacts.first?.displayName, "Ally", "The edit wins over the remote profile")
+    }
+
+    func testContactEditWaitsForTheContactsLookupAndSavesOverTheProfileItFinds() async throws {
+        let lookups = HeldProfileLookups(publishedProfiles: [publishedContactProfile])
+        await lookups.hold()
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), lookups: lookups)
+        try await manager.loadContacts(for: "owner")
+        while await lookups.heldCount < 1 {
+            await Task.yield()
+        }
+
+        let edit = Task {
+            try await manager.saveContactEdit(publicKey: aliceKey, expectedIdentity: ownerKey, isSessionCurrent: { true }) {
+                let row = try XCTUnwrap(manager.contacts.first?.profile)
+                return ContactEdit(name: row.name, bio: row.bio, imageUrl: row.imageUrl, links: row.links, tags: ["friend"])
+            }
+        }
+        while await lookups.heldCount < 2 {
+            await Task.yield()
+        }
+        await lookups.release()
+        let saved = try await edit.value
+
+        XCTAssertEqual(saved?.name, "Alice")
+        XCTAssertEqual(saved?.bio, "Hello")
+        XCTAssertEqual(saved?.imageUrl, "pubky://alice/avatar")
+        XCTAssertEqual(saved?.tags, ["friend"])
+        await manager.waitForProfileRefreshForTesting()
+    }
+
+    func testContactEditForAnIdentityNoLongerSignedInIsDroppedQuietly() async throws {
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), fetch: { _ in publishedContactProfile }, identity: bobKey)
+        try await manager.loadContacts(for: "owner")
+        await manager.waitForProfileRefreshForTesting()
+
+        let saved = try await manager.saveContactEdit(publicKey: aliceKey, expectedIdentity: ownerKey, isSessionCurrent: { true }) {
+            ContactEdit(name: "Ally", bio: "", imageUrl: nil, links: [], tags: [])
+        }
+
+        XCTAssertNil(saved)
+        XCTAssertNil(BackupService.storedContactProfileOverrides())
+        XCTAssertEqual(manager.contacts.first?.displayName, "Alice")
+    }
+
+    func testContactEditStopsOnceItsSessionEndsOrContactsReset() async throws {
+        for resets in [false, true] {
+            UserDefaults.standard.removeObject(forKey: Self.overridesKey)
+            let session = TestPubkySession()
+            let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), fetch: { _ in publishedContactProfile })
+            try await manager.loadContacts(for: "owner")
+            await manager.waitForProfileRefreshForTesting()
+
+            var makeEditRan = false
+            let saved = try await manager.saveContactEdit(publicKey: aliceKey, expectedIdentity: ownerKey, isSessionCurrent: session.check()) {
+                makeEditRan = true
+                if resets {
+                    manager.reset()
+                } else {
+                    session.change()
+                }
+                throw PubkyServiceError.sessionNotActive
+            }
+
+            XCTAssertTrue(makeEditRan)
+            XCTAssertNil(saved, "An edit whose session ended reports no error")
+            XCTAssertNil(BackupService.storedContactProfileOverrides())
+        }
+    }
+
+    func testAvatarUploadRefusedForAnotherIdentityDropsTheEditQuietly() async throws {
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), fetch: { _ in publishedContactProfile })
+        try await manager.loadContacts(for: "owner")
+        await manager.waitForProfileRefreshForTesting()
+
+        let saved = try await manager.saveContactEdit(publicKey: aliceKey, expectedIdentity: ownerKey, isSessionCurrent: { true }) {
+            throw PubkyServiceError.identityChanged
+        }
+
+        XCTAssertNil(saved)
+        XCTAssertNil(BackupService.storedContactProfileOverrides())
+    }
+
+    func testTagChangesQueuedDuringTheContactsLookupKeepTheProfileItFindsAndEachOther() async throws {
+        let lookups = HeldProfileLookups(publishedProfiles: [publishedContactProfile])
+        await lookups.hold()
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), lookups: lookups)
+        try await manager.loadContacts(for: "owner")
+        while await lookups.heldCount < 1 {
+            await Task.yield()
+        }
+
+        let screenLookup = Task { await manager.resolvePendingContactProfile(publicKey: aliceKey) }
+        while await lookups.heldCount < 2 {
+            await Task.yield()
+        }
+        let shown = try XCTUnwrap(manager.contacts.first?.profile)
+        let first = manager.updateContactTags(
+            publicKey: aliceKey, shownProfile: shown, expectedIdentity: ownerKey, isSessionCurrent: { true }
+        ) { $0 + ["friend"] }
+        let second = manager.updateContactTags(
+            publicKey: aliceKey, shownProfile: shown.withTags(["friend"]), expectedIdentity: ownerKey, isSessionCurrent: { true }
+        ) { $0 + ["work"] }
+        await lookups.release()
+        await screenLookup.value
+        try await first.value
+        try await second.value
+
+        let saved = try XCTUnwrap(BackupService.storedContactProfileOverrides()?[aliceKey])
+        XCTAssertEqual(saved.tags, ["friend", "work"], "The second change saves over the first, so neither tag is lost")
+        XCTAssertEqual(saved.name, "Alice", "The changes wait for the lookup, so they save over the profile it finds")
+        XCTAssertEqual(saved.bio, "Hello")
+        XCTAssertEqual(saved.image, "pubky://alice/avatar")
+        XCTAssertEqual(saved.links.map(\.url), ["https://alice.example"])
+        XCTAssertEqual(manager.contacts.first.map { PubkyProfileData.from(profile: $0.profile) }, saved, "The row shows what was saved")
+        await manager.waitForProfileRefreshForTesting()
+    }
+
+    func testQueuedTagChangeStopsOnceContactsReset() async throws {
+        let lookups = HeldProfileLookups(publishedProfiles: [publishedContactProfile])
+        await lookups.hold()
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), lookups: lookups)
+        try await manager.loadContacts(for: "owner")
+        while await lookups.heldCount < 1 {
+            await Task.yield()
+        }
+        let screenLookup = Task { await manager.resolvePendingContactProfile(publicKey: aliceKey) }
+        while await lookups.heldCount < 2 {
+            await Task.yield()
+        }
+
+        let shown = try XCTUnwrap(manager.contacts.first?.profile)
+        let change = manager.updateContactTags(
+            publicKey: aliceKey, shownProfile: shown, expectedIdentity: ownerKey, isSessionCurrent: { true }
+        ) { $0 + ["friend"] }
+        manager.reset()
+        await lookups.release()
+        await screenLookup.value
+        try await change.value
+
+        XCTAssertNil(BackupService.storedContactProfileOverrides(), "A change from before the reset writes nothing")
+    }
+
+    // MARK: - Profile lookup
+
+    func testContactProfileLookupDoesNotRetryMissingProfile() async throws {
+        for outcome: Result<Bitkit.PubkyProfile?, Error> in [.success(nil), .failure(PubkyServiceError.profileNotFound)] {
+            let stub = ContactProfileFetchStub([outcome, .success(makeProfile(publicKey: aliceKey))])
+
+            do {
+                _ = try await ContactsManager.resolveContactProfile(
+                    publicKey: aliceKey,
+                    retryTransient: true,
+                    fetchRemoteProfile: { try await stub.fetch($0) }
+                )
+                XCTFail("Expected a missing profile to throw")
+            } catch PubkyServiceError.profileNotFound {}
+
+            let attempts = await stub.attempts
+            XCTAssertEqual(attempts, 1)
+        }
+    }
+
+    func testBackgroundContactProfileLookupDoesNotRetryTransportError() async throws {
+        let stub = ContactProfileFetchStub([.failure(TransportError()), .success(makeProfile(publicKey: aliceKey))])
+
+        let profile = try await ContactsManager.resolveContactProfile(
+            publicKey: aliceKey,
+            includePlaceholder: true,
+            fetchRemoteProfile: { try await stub.fetch($0) }
+        )
+
+        XCTAssertTrue(profile.isPlaceholder)
+        let attempts = await stub.attempts
+        XCTAssertEqual(attempts, 1)
+    }
+
+    func testUserInitiatedContactProfileLookupRetriesATransportErrorOnlyOnce() async {
+        let placeholderName = Bitkit.PubkyProfile.placeholder(publicKey: aliceKey).name
+        let found: Result<Bitkit.PubkyProfile?, Error> = .success(makeProfile(publicKey: aliceKey))
+        let cases: [(name: String, outcomes: [Result<Bitkit.PubkyProfile?, Error>], expectedName: String)] = [
+            ("user-initiated lookup retries once", [.failure(TransportError()), found], "Alice"),
+            ("user-initiated lookup falls back to the placeholder after one retry", [.failure(TransportError())], placeholderName),
+        ]
+        for testCase in cases {
+            let stub = ContactProfileFetchStub(testCase.outcomes)
+            let manager = makeManager(host: FakeContactsHost(saved: []), fetch: { try await stub.fetch($0) })
+
+            let profile = await manager.fetchContactProfile(publicKey: aliceKey, includePlaceholder: true, retryTransient: true)
+
+            XCTAssertEqual(profile?.name, testCase.expectedName, testCase.name)
+            let attempts = await stub.attempts
+            XCTAssertEqual(attempts, 2, testCase.name)
+        }
+    }
+
+    func testContactProfileRetryStopsWhenCancelledDuringBackoff() async {
+        let stub = ContactProfileFetchStub([.failure(TransportError()), .success(makeProfile(publicKey: aliceKey))])
+
+        let lookup = Task {
+            try await ContactsManager.resolveContactProfile(
+                publicKey: aliceKey,
+                includePlaceholder: true,
+                retryTransient: true,
+                fetchRemoteProfile: { publicKey in
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return try await stub.fetch(publicKey)
+                }
+            )
+        }
+
+        let result = await lookup.result
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError, "Expected cancellation, got \($0)") }
+        let attempts = await stub.attempts
+        XCTAssertEqual(attempts, 1)
+    }
+
+    func testFetchContactProfileRejectsAnInvalidKey() async {
+        let stub = ContactProfileFetchStub([.success(makeProfile(publicKey: aliceKey))])
+        let manager = makeManager(host: FakeContactsHost(saved: []), fetch: { try await stub.fetch($0) })
+
+        let profile = await manager.fetchContactProfile(publicKey: "pubkyinvalid", includePlaceholder: true)
+
+        XCTAssertNil(profile)
+        let attempts = await stub.attempts
+        XCTAssertEqual(attempts, 0)
+    }
+
+    // MARK: - Reset and pending import
+
+    func testResetClearsListAndPendingImport() async throws {
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: "owner")
+        manager.shouldOpenAddContactSheet = true
+        manager.pendingImportProfile = makeProfile(publicKey: ownerKey)
+        manager.pendingImportContacts = [makeContact(publicKey: bobKey)]
+
+        manager.reset()
+
+        XCTAssertTrue(manager.contacts.isEmpty)
+        XCTAssertFalse(manager.hasLoaded)
+        XCTAssertFalse(manager.isLoading)
+        XCTAssertFalse(manager.shouldOpenAddContactSheet)
+        XCTAssertFalse(manager.hasPendingImport)
+    }
+
+    func testClearPendingImportOnlyClearsTemporaryImportState() {
+        let manager = makeManager(host: FakeContactsHost(saved: []), lookups: HeldProfileLookups(profiles: [:]))
+        let contact = makeContact(publicKey: aliceKey)
+
+        manager.contacts = [contact]
+        manager.hasLoaded = true
+        manager.loadErrorMessage = "still here"
+        manager.shouldOpenAddContactSheet = true
+        manager.pendingImportProfile = makeProfile(publicKey: ownerKey)
+        manager.pendingImportContacts = [contact]
+
+        manager.clearPendingImport()
+
+        XCTAssertEqual(manager.contacts, [contact])
+        XCTAssertTrue(manager.hasLoaded)
+        XCTAssertEqual(manager.loadErrorMessage, "still here")
+        XCTAssertTrue(manager.shouldOpenAddContactSheet)
+        XCTAssertNil(manager.pendingImportProfile)
+        XCTAssertTrue(manager.pendingImportContacts.isEmpty)
+    }
+
+    func testHasPendingImportRequiresProfileAndContacts() {
+        let manager = makeManager(host: FakeContactsHost(saved: []), lookups: HeldProfileLookups(profiles: [:]))
+
+        manager.pendingImportProfile = makeProfile(publicKey: ownerKey)
+        XCTAssertFalse(manager.hasPendingImport)
+
+        manager.pendingImportContacts = [makeContact(publicKey: aliceKey)]
+        XCTAssertTrue(manager.hasPendingImport)
+    }
+
+    func testFinishedImportOpensPayContactsOnlyWhileItsImportIsStillPending() {
+        let manager = makeManager(host: FakeContactsHost(saved: []), lookups: HeldProfileLookups(profiles: [:]))
+        manager.pendingImportProfile = makeProfile(publicKey: ownerKey)
+        manager.pendingImportContacts = [makeContact(publicKey: aliceKey)]
+        XCTAssertTrue(manager.completePendingImport())
+        XCTAssertFalse(manager.hasPendingImport)
+        XCTAssertFalse(manager.completePendingImport(), "An import that finishes after the user left must not pull them away")
+    }
+
+    // MARK: - Validation
+
+    func testResolveAddContactValidation() {
+        let rawKey = String(aliceKey.dropFirst(5))
+        XCTAssertEqual(resolveAddContactValidation(input: "   ", ownPublicKey: nil), .empty)
+        XCTAssertEqual(resolveAddContactValidation(input: "pubkyinvalid", ownPublicKey: nil), .invalidKey)
+        XCTAssertEqual(resolveAddContactValidation(input: rawKey, ownPublicKey: aliceKey), .ownKey)
+        XCTAssertEqual(
+            resolveAddContactValidation(input: rawKey, ownPublicKey: nil, existingContacts: [makeContact(publicKey: aliceKey)]),
+            .existingContact
+        )
+        XCTAssertEqual(resolveAddContactValidation(input: " \(rawKey) ", ownPublicKey: nil), .valid(normalizedKey: aliceKey))
+    }
+
+    func testIsMissingContactsDataError() {
+        let missing: [Error] = [
+            NSError(domain: NSCocoaErrorDomain, code: CocoaError.Code.fileNoSuchFile.rawValue),
+            NSError(domain: "BitkitTests", code: 99, userInfo: [
+                NSUnderlyingErrorKey: NSError(domain: NSCocoaErrorDomain, code: CocoaError.Code.fileReadNoSuchFile.rawValue),
+            ]),
+            AppError(message: "App Error", debugMessage: "Fetch failed: 404 Not Found"),
+            AppError(message: "App Error", debugMessage: "BitkitCore.PubkyError.ProfileNotFound"),
+            PubkyServiceError.profileNotFound,
+        ]
+        for error in missing {
+            XCTAssertTrue(ContactsManager.isMissingContactsDataError(error), "\(error)")
+        }
+        let present: [Error] = [
+            AppError(message: "App Error", debugMessage: "Resolution failed: relay host not found"),
+            NSError(domain: NSCocoaErrorDomain, code: CocoaError.Code.fileReadCorruptFile.rawValue),
+        ]
+        for error in present {
+            XCTAssertFalse(ContactsManager.isMissingContactsDataError(error), "\(error)")
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func makeManager(
+        host: FakeContactsHost,
+        lookups: HeldProfileLookups,
+        clock: TestClock = TestClock()
+    ) -> ContactsManager {
+        makeManager(host: host, fetch: { try await lookups.fetch($0) }, clock: clock)
+    }
+
+    private func makeManager(
+        host: FakeContactsHost,
+        fetch: @escaping @Sendable (String) async throws -> Bitkit.PubkyProfile?,
+        clock: TestClock = TestClock(),
+        identity: String = ownerKey
+    ) -> ContactsManager {
+        ContactsManager(
+            contactsHost: host,
+            fetchFollows: { _ in [] },
+            fetchRemoteProfile: fetch,
+            currentIdentity: { identity },
+            currentDate: { clock.now() },
+            shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false })
+        )
+    }
+
+    private func assertAddFails(
+        _ manager: ContactsManager,
+        _ publicKey: String,
+        own: String?,
+        with expected: ContactsManagerError,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        do {
+            try await manager.addContact(publicKey: publicKey, ownPublicKey: own)
+            XCTFail("Adding \(publicKey) should fail", file: file, line: line)
+        } catch let error as ContactsManagerError {
+            XCTAssertEqual(error, expected, file: file, line: line)
+        } catch {
+            XCTFail("Unexpected \(error)", file: file, line: line)
+        }
+    }
+
+    private func storeOverrides(_ overrides: [String: PubkyProfileData]) {
+        BackupService.restoreContactProfileOverrides(overrides)
+    }
+
+    private func waitUntil(timeout: Duration = .seconds(2), _ condition: @MainActor () -> Bool) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("Timed out waiting for the condition")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    private func makeProfile(publicKey: String) -> Bitkit.PubkyProfile {
+        Bitkit.PubkyProfile(publicKey: publicKey, name: "Alice", bio: "bio", imageUrl: nil, links: [], tags: [], status: nil)
+    }
+
+    private func makeContact(publicKey: String) -> Bitkit.PubkyContact {
+        Bitkit.PubkyContact(publicKey: publicKey, profile: makeProfile(publicKey: publicKey))
+    }
+}
+
+private func key(_ character: String) -> String {
+    "pubky" + String(repeating: character, count: 52)
+}
+
+private func placeholderName(_ publicKey: String) -> String {
+    Bitkit.PubkyProfile.placeholder(publicKey: publicKey).name
+}
+
+private let aliceKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+private let bobKey = key("y")
+private let carolKey = key("b")
+private let dianaKey = key("n")
+private let ownerKey = key("o")
+
+private struct TransportError: Error {}
+
+private let publishedContactProfile = Bitkit.PubkyProfile(
+    publicKey: aliceKey,
+    name: "Alice",
+    bio: "Hello",
+    imageUrl: "pubky://alice/avatar",
+    links: [PubkyProfileLink(label: "Site", url: "https://alice.example")],
+    tags: [],
+    status: nil
+)
+
+/// The wallet's contact calls: saved keys in allow-list order and the deny list, as `PaykitWalletContacts` keeps them.
+/// It can pause the next contacts read, fail reads, saves or removals, and hold saves or removals until released.
+private actor FakeContactsHost: PaykitContactsHost {
+    private(set) var savedKeys: [String]
+    private(set) var blockedKeys: [String]
+    private(set) var reads = 0
+    private(set) var saveAttempts: [String] = []
+    private var readError: Error?
+    private var failingSaves: Set<String> = []
+    private var failingRemovals: Set<String> = []
+    private var pausesNextRead = false
+    private var pausedRead: CheckedContinuation<Void, Never>?
+    private var isHoldingSaves = false
+    private var heldSaveContinuations: [CheckedContinuation<Void, Never>] = []
+    private var isHoldingRemovals = false
+    private var heldRemovalContinuations: [CheckedContinuation<Void, Never>] = []
+
+    var isReadPaused: Bool {
+        pausedRead != nil
+    }
+
+    var heldSaves: Int {
+        heldSaveContinuations.count
+    }
+
+    var heldRemovals: Int {
+        heldRemovalContinuations.count
+    }
+
+    init(saved: [String], blocked: [String] = []) {
+        savedKeys = saved
+        blockedKeys = blocked
+    }
+
+    func pauseNextRead() {
+        pausesNextRead = true
+    }
+
+    /// Saves `keys`, which the paused read and every later one return.
+    func resumeRead(with keys: [String]) {
+        savedKeys = keys
+        pausedRead?.resume()
+        pausedRead = nil
+    }
+
+    func failReads(with error: Error) {
+        readError = error
+    }
+
+    func failSaves(of keys: Set<String>) {
+        failingSaves = keys
+    }
+
+    func failRemovals(of keys: Set<String>) {
+        failingRemovals = keys
+    }
+
+    func holdSaves() {
+        isHoldingSaves = true
+    }
+
+    func releaseSaves() {
+        isHoldingSaves = false
+        heldSaveContinuations.forEach { $0.resume() }
+        heldSaveContinuations.removeAll()
+    }
+
+    func holdRemovals() {
+        isHoldingRemovals = true
+    }
+
+    func releaseRemovals() {
+        isHoldingRemovals = false
+        heldRemovalContinuations.forEach { $0.resume() }
+        heldRemovalContinuations.removeAll()
+    }
+
+    func contacts() async throws -> [PaykitContactEntry] {
+        reads += 1
+        if let readError {
+            throw readError
+        }
+        if pausesNextRead {
+            pausesNextRead = false
+            await withCheckedContinuation { pausedRead = $0 }
+        }
+        return savedKeys.map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
+    }
+
+    func blocked() async throws -> [String] {
+        if let readError {
+            throw readError
+        }
+        return blockedKeys
+    }
+
+    func saveContact(publicKey: String) async throws {
+        saveAttempts.append(publicKey)
+        if isHoldingSaves {
+            await withCheckedContinuation { heldSaveContinuations.append($0) }
+        }
+        if failingSaves.contains(publicKey) {
+            throw TransportError()
+        }
+        blockedKeys.removeAll { $0 == publicKey }
+        if !savedKeys.contains(publicKey) {
+            savedKeys.append(publicKey)
+        }
+    }
+
+    func removeContact(publicKey: String) async throws {
+        if isHoldingRemovals {
+            await withCheckedContinuation { heldRemovalContinuations.append($0) }
+        }
+        if failingRemovals.contains(publicKey) {
+            throw TransportError()
+        }
+        savedKeys.removeAll { $0 == publicKey }
+        try await block(publicKey: publicKey)
+    }
+
+    func block(publicKey: String) async throws {
+        if !blockedKeys.contains(publicKey) {
+            blockedKeys.append(publicKey)
+        }
+    }
+
+    func unblock(publicKey: String) async throws {
+        blockedKeys.removeAll { $0 == publicKey }
+    }
+}
+
+/// Answers profile lookups with the scripted profiles, failing for any other key like a key with no profile, and can hold
+/// lookups until released.
+private actor HeldProfileLookups {
+    private let profiles: [String: Bitkit.PubkyProfile]
+    private(set) var fetchedKeys: [String] = []
+    private var isHolding = false
+    private var isFailing = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+
+    var heldCount: Int {
+        held.count
+    }
+
+    init(profiles names: [String: String]) {
+        profiles = Dictionary(uniqueKeysWithValues: names.map { publicKey, name in
+            (publicKey, Bitkit.PubkyProfile(publicKey: publicKey, name: name, bio: "", imageUrl: nil, links: [], status: nil))
+        })
+    }
+
+    init(publishedProfiles: [Bitkit.PubkyProfile]) {
+        profiles = Dictionary(uniqueKeysWithValues: publishedProfiles.map { ($0.publicKey, $0) })
+    }
+
+    func hold() {
+        isHolding = true
+    }
+
+    /// Lookups that start from now on fail; those already held still answer.
+    func fail() {
+        isFailing = true
+    }
+
+    func release() {
+        isHolding = false
+        held.forEach { $0.resume() }
+        held.removeAll()
+    }
+
+    func fetch(_ publicKey: String) async throws -> Bitkit.PubkyProfile? {
+        fetchedKeys.append(publicKey)
+        guard !isFailing else { throw TransportError() }
+        if isHolding {
+            await withCheckedContinuation { held.append($0) }
+        }
+        guard let profile = profiles[publicKey] else { throw TransportError() }
+        return profile
+    }
+}
+
+/// Answers profile lookups at once, failing for any other key, except for the held keys, whose lookups wait until released.
+private actor PartlyHeldProfileLookups {
+    private let profiles: [String: Bitkit.PubkyProfile]
+    private let heldKeys: Set<String>
+    private(set) var fetchedKeys: [String] = []
+    private var isFailing = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+
+    init(profiles names: [String: String], holding heldKeys: Set<String>) {
+        profiles = Dictionary(uniqueKeysWithValues: names.map { publicKey, name in
+            (publicKey, Bitkit.PubkyProfile(publicKey: publicKey, name: name, bio: "", imageUrl: nil, links: [], status: nil))
+        })
+        self.heldKeys = heldKeys
+    }
+
+    init(publishedProfiles: [Bitkit.PubkyProfile], holding heldKeys: Set<String>) {
+        profiles = Dictionary(uniqueKeysWithValues: publishedProfiles.map { ($0.publicKey, $0) })
+        self.heldKeys = heldKeys
+    }
+
+    func failAll() {
+        isFailing = true
+    }
+
+    func release() {
+        held.forEach { $0.resume() }
+        held.removeAll()
+    }
+
+    func fetch(_ publicKey: String) async throws -> Bitkit.PubkyProfile? {
+        fetchedKeys.append(publicKey)
+        if heldKeys.contains(publicKey) {
+            await withCheckedContinuation { held.append($0) }
+        }
+        guard !isFailing, let profile = profiles[publicKey] else { throw TransportError() }
+        return profile
+    }
+}
+
+/// Answers lookups with the scripted profiles until told to fail, and again once told to succeed.
+private actor SwitchableProfileLookups {
+    private let profiles: [String: Bitkit.PubkyProfile]
+    private var isFailing = false
+
+    init(profiles names: [String: String]) {
+        profiles = Dictionary(uniqueKeysWithValues: names.map { publicKey, name in
+            (publicKey, Bitkit.PubkyProfile(publicKey: publicKey, name: name, bio: "", imageUrl: nil, links: [], status: nil))
+        })
+    }
+
+    func fail() {
+        isFailing = true
+    }
+
+    func succeed() {
+        isFailing = false
+    }
+
+    func fetch(_ publicKey: String) throws -> Bitkit.PubkyProfile? {
+        guard !isFailing, let profile = profiles[publicKey] else { throw TransportError() }
+        return profile
+    }
+}
+
+/// A clock the test moves by hand, for the time a contact profile was resolved.
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = Date(timeIntervalSince1970: 1_790_000_000)
+
+    func now() -> Date {
+        lock.withLock { current }
+    }
+
+    func advance(by interval: TimeInterval) {
+        lock.withLock { current += interval }
+    }
+}
+
+/// Answers each fetch with the next scripted outcome, repeating the last one once the script runs out.
+private actor ContactProfileFetchStub {
+    private(set) var attempts = 0
+    private var outcomes: [Result<Bitkit.PubkyProfile?, Error>]
+
+    init(_ outcomes: [Result<Bitkit.PubkyProfile?, Error>]) {
+        self.outcomes = outcomes
+    }
+
+    func fetch(_: String) throws -> Bitkit.PubkyProfile? {
+        attempts += 1
+        let outcome = outcomes.count > 1 ? outcomes.removeFirst() : outcomes[0]
+        return try outcome.get()
+    }
+}
+
+/// Stands in for `PubkyProfileManager.currentSession`: every sign-in and sign-out starts a new session.
+@MainActor
+private final class TestPubkySession {
+    private var revision = 0
+
+    func change() {
+        revision += 1
+    }
+
+    func check() -> @MainActor () -> Bool {
+        let started = revision
+        return { self.revision == started }
+    }
+}

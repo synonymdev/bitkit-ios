@@ -305,6 +305,7 @@ class AppViewModel: ObservableObject {
     func routePendingDeepLinkIfReady(
         _ isReady: Bool,
         nodeIsRunning: Bool = false,
+        pubkyContactsAreReady: Bool = true,
         handler: (URL) async -> Void
     ) async {
         guard isReady else { return }
@@ -313,6 +314,9 @@ class AppViewModel: ObservableObject {
         // restore or a deletion.
         guard !promoteDeepLinkAfterPubkyAuthIfIdle(), let url = pendingDeepLinkURL else { return }
         if sheetViewModel.isPubkyAuthApprovalShownOrPending, !Self.isPubkyAuthDeepLink(url) {
+            return
+        }
+        if PubkyContactLink.publicKey(from: url) != nil, !pubkyContactsAreReady {
             return
         }
         if Self.requiresLightningNode(url), !nodeIsRunning {

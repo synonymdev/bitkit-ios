@@ -228,6 +228,7 @@ final class SendQuickpayLnurlRemountTests: XCTestCase {
             .environmentObject(TagManager())
             .environmentObject(PubkyProfileManager())
             .environmentObject(ActivityListViewModel())
+            .environmentObject(ContactsManager())
             .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
             .environmentObject(FeeEstimatesManager())
             .environmentObject(ScannerManager())

@@ -2143,3 +2143,6 @@
 "subscriptions__allowance_auto_paid" = "Pagado automáticamente";
 
 "wallet__balance_updating" = "Actualizando saldo…";
+"contacts__signer_takeover_title" = "¿Usar este dispositivo para pagos?";
+"contacts__signer_takeover_text" = "Tu identidad de pagos está configurada en otro dispositivo. Bitkit puede encargarse de firmar aquí; el otro dispositivo dejará de hacer pagos para esta identidad.";
+"contacts__signer_takeover_confirm" = "Usar este dispositivo";

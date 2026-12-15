@@ -533,6 +533,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         .environmentObject(wallet)
         .environmentObject(sheets)
         .environmentObject(ActivityListViewModel())
+        .environmentObject(ContactsManager())
         .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
         .environmentObject(FeeEstimatesManager())
         .environmentObject(SettingsViewModel.shared)
