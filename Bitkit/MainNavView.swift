@@ -428,8 +428,10 @@ struct MainNavView: View {
                     app.contactLinks.unmounted()
                     return
                 }
+                // A task cancelled before its first turn belongs to a view already gone.
+                guard !Task.isCancelled else { return }
                 app.contactLinks.mounted()
-                guard canHandleDeepLinks, let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url) else { return }
+                guard canHandleDeepLinks, app.pendingDeepLinkURL != nil else { return }
                 await handlePendingDeepLink()
             }
             .task(id: wallet.nodeLifecycleState == .running) {
