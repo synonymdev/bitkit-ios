@@ -72,6 +72,25 @@ final class SparkRelaunchActivityTests: XCTestCase {
         XCTAssertNil(ActivityService.sentPaymentContacts.contact(forPaymentHash: hash), "The remembered contact outlived its activity")
     }
 
+    func testASwapHoldPaymentIsRecordedWithTheSwapsAmountFeeAndNote() async throws {
+        let previous = ActivityService.swapHoldActivity
+        defer { ActivityService.swapHoldActivity = previous }
+        let hash = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + String(repeating: "a9", count: 16)
+        ActivityService.swapHoldActivity = { $0.id == hash ? PaykitSwapHold(deliveredSats: 200, note: "").shown($0) : nil }
+
+        try await CoreService.shared.activity.recordChannelFreeRailPayment(PaymentDetails(
+            id: hash,
+            kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: "pubky-swap reverse 1", bolt11: "lnbcrt1"),
+            amountMsat: 300_000, feePaidMsat: 1000, direction: .outbound, status: .succeeded, latestUpdateTimestamp: 100
+        ))
+
+        let activity = try await CoreService.shared.activity.getActivity(id: hash)
+        guard case let .lightning(lightning)? = activity else { return XCTFail("The send wasn't recorded") }
+        XCTAssertEqual(lightning.value, 200)
+        XCTAssertEqual(lightning.fee, 101, "The swap's cost joins the routing fee")
+        XCTAssertEqual(lightning.message, "", "The provider's invoice text gives way to the payment's note, here none")
+    }
+
     func testASendRecordedPendingBeforeTheKillGetsItsContactWhenItSettles() async throws {
         let suite = "SparkRelaunchActivityTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
