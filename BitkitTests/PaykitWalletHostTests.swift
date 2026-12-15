@@ -423,6 +423,23 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testANoGivenBeforeTheEnrollmentStartedAnswersItsQuestion() async throws {
+        let steps = FakeSteps()
+        steps.signerRestoreRequired = true
+        let takeover = PaykitSignerTakeover()
+        let declinesAtStart = takeover.declines
+        takeover.decline()
+
+        let wallet = try await PaykitWalletService.enroll(
+            flow(steps, MemoryStateStore()), identitySecret: Data([9]), dispatchOrigin: "https://dispatch.example",
+            attempt: PaykitOpenAttempt(), takeover: takeover, declinesAtStart: declinesAtStart
+        )
+
+        XCTAssertNil(wallet)
+        XCTAssertFalse(takeover.isPending, "A no given while the open signed in answers it too")
+    }
+
+    @MainActor
     func testWithoutAYesTheTakeoverWaitsAndRestoresNoSigner() async throws {
         let steps = FakeSteps()
         steps.signerRestoreRequired = true
@@ -694,6 +711,40 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         let next = await lifecycle.currentAttempt()
         takeover.approve(attempt: next)
         XCTAssertFalse(takeover.takeApproval(identity: "pubkyA", attempt: next))
+    }
+
+    @MainActor
+    func testAWipeClearsATakeoverAnOpenUnderWayAsked() async throws {
+        let takeover = PaykitSignerTakeover()
+        let (opened, openStarted) = AsyncStream.makeStream(of: Void.self)
+        let (release, releaseOpen) = AsyncStream.makeStream(of: Void.self)
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { _ in
+                openStarted.yield()
+                for await _ in release {
+                    break
+                }
+                await takeover.ask(identity: "pubkyA")
+                return nil
+            },
+            close: { _ in },
+            feed: { _ in },
+            removeStore: {}
+        ))
+        let opening = Task { await lifecycle.start() }
+        for await _ in opened {
+            break
+        }
+
+        let wiping = Task { try await PaykitWalletService.wipe(lifecycle, takeover: takeover) }
+        while takeover.declines == 0 {
+            await Task.yield()
+        }
+        releaseOpen.yield()
+        try await wiping.value
+        await opening.value
+
+        XCTAssertFalse(takeover.isPending, "The question the open asked during the wipe goes too")
     }
 
     @MainActor

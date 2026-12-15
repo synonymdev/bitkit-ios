@@ -33,6 +33,84 @@ final class ContactsRoutingTests: XCTestCase {
             }, isTakeoverPending: { false })
             XCTFail("A link that is no longer wanted stops waiting")
         } catch is CancellationError {}
+
+        wanted = true
+        do {
+            _ = try await awaitContactLinkWallet(limit: .seconds(5), isWanted: { wanted }, isOpen: {
+                wanted = false
+                return true
+            }, isTakeoverPending: { false })
+            XCTFail("A wallet that opened after a sign-out answers no link")
+        } catch is CancellationError {}
+    }
+
+    func testAPendingLinkRoutesOnlyWhileTheMainViewIsMounted() async {
+        let router = ContactLinkRouter()
+        let app = AppViewModel()
+        var routes = 0
+        func handle() async {
+            await router.handle(app: app, profile: PubkyProfileManager(), contacts: ContactsManager()) { routes += 1 }
+        }
+
+        await handle()
+        XCTAssertEqual(routes, 0, "Nothing routes before the main view is mounted")
+        router.mounted()
+        await handle()
+        XCTAssertEqual(routes, 1)
+        router.unmounted()
+        await handle()
+        XCTAssertEqual(routes, 1, "Nothing routes behind the app lock")
+    }
+
+    func testAContactLinkRoutesOnlyIfItsViewAndSessionOutlastItsPreparation() async throws {
+        let gate = PreparationGate()
+        let router = ContactLinkRouter(isPaykitUIEnabled: { true }) { _, _, _, _, isCurrent in
+            await gate.pass()
+            return isCurrent()
+        }
+        let app = AppViewModel()
+        let profile = PubkyProfileManager()
+        profile.isInitialized = true
+        profile.publicKey = ownKey
+        profile.authState = .authenticated
+        let contacts = ContactsManager()
+        try app.retainDeepLink(XCTUnwrap(URL(string: "bitkit://contact?pubky=\(contactKey)")))
+        var routes = 0
+        func handle() async {
+            await router.handle(app: app, profile: profile, contacts: contacts) { routes += 1 }
+        }
+        func settle(until done: () -> Bool = { false }) async {
+            for _ in 0 ..< 50 where !done() {
+                await Task.yield()
+            }
+        }
+
+        router.mounted()
+        await handle()
+        await settle { gate.started == 1 }
+        router.unmounted()
+        gate.open()
+        await settle()
+        XCTAssertEqual(routes, 0, "A link whose view left behind the app lock routes nothing")
+
+        router.mounted()
+        await handle()
+        await settle { gate.started == 2 }
+        profile.publicKey = contactKey
+        gate.isHolding = false
+        gate.open()
+        await settle { routes > 0 }
+        XCTAssertEqual(routes, 1, "The link routes once, prepared again for the session now, not for the one that ended")
+    }
+
+    func testManualEntryTakesAPubkyKeyOrContactLinkOnlyWhilePaykitIsOn() {
+        for input in [contactKey, "bitkit://contact?pubky=\(contactKey)"] {
+            XCTAssertEqual(AppViewModel.pubkyManualEntryResult(input, isPaykitUIEnabled: true), .valid, input)
+            XCTAssertEqual(AppViewModel.pubkyManualEntryResult(input, isPaykitUIEnabled: false), .invalid, input)
+        }
+        for input in ["bitkit://contact?pubky=nokey", "bitkit://send?pubky=\(contactKey)", "lnbc1"] {
+            XCTAssertNil(AppViewModel.pubkyManualEntryResult(input, isPaykitUIEnabled: true), input)
+        }
     }
 
     func testPastedOwnKeyOpensProfile() {
@@ -175,5 +253,23 @@ private final class DiscoveryCountingContactsManager: ContactsManager {
     override func prepareImport(profile: PubkyProfile?, publicKey: String) async -> Bool {
         preparedImports += 1
         return false
+    }
+}
+
+@MainActor
+private final class PreparationGate {
+    var isHolding = true
+    private(set) var started = 0
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    func pass() async {
+        started += 1
+        guard isHolding else { return }
+        await withCheckedContinuation { waiting = $0 }
+    }
+
+    func open() {
+        waiting?.resume()
+        waiting = nil
     }
 }
