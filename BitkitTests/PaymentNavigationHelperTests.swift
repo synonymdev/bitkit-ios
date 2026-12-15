@@ -236,6 +236,33 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertTrue(app.hasSendPaymentTarget)
     }
 
+    func testAnAbandonedManualContinueLeavesTheReplacementRecipient() async throws {
+        let abandoned = "bcrt1qabandonedmanualrecipient"
+        let app = contactPayApp(sheets: SheetViewModel()) { uri in
+            .onChain(invoice: OnChainInvoice(address: uri, amountSatoshis: uri == abandoned ? 111 : 222, label: nil, message: nil, params: nil))
+        }
+        // Continue on Manual, then Back before its fee lookup returns
+        let visit = SendEnterManuallyView.Visit()
+        let pathAtContinue: [SendRoute] = [.manual]
+        visit.isShowing = false
+        // Paste on Send options opens the replacement's Confirm
+        app.scannedOnchainInvoice = OnChainInvoice(address: contactPayAddress, amountSatoshis: 222, label: nil, message: nil, params: nil)
+        let path: [SendRoute] = [.confirm]
+        let replacementGeneration = app.sendStateGeneration
+
+        // The old Continue resumes and scans with the visit check it now carries
+        do {
+            try await app.handleScannedData(abandoned, isCurrentScan: {
+                SendEnterManuallyView.continueOwnsVisit(isShowing: visit.isShowing, pathAtContinue: pathAtContinue, path: path)
+            })
+            XCTFail("An abandoned Manual Continue must not scan")
+        } catch is CancellationError {}
+
+        XCTAssertEqual(app.scannedOnchainInvoice?.address, contactPayAddress)
+        XCTAssertEqual(app.scannedOnchainInvoice?.amountSatoshis, 222)
+        XCTAssertEqual(app.sendStateGeneration, replacementGeneration)
+    }
+
     func testLockCheckTurnsFalseOnceTheAppLocks() {
         let app = AppViewModel()
         let isBeforeLock = app.lockCheck()

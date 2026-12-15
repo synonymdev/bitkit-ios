@@ -141,16 +141,23 @@ struct SendEnterManuallyView: View {
         // Back while the lookup runs abandons it, so its target must not open on top of the step the payer went to
         let pathAtContinue = navigationPath
         let visit = visit
+        // A recipient pasted or scanned after Back owns the send; the abandoned Continue must not write its fee or target
+        let ownsVisit = { Self.continueOwnsVisit(isShowing: visit.isShowing, pathAtContinue: pathAtContinue, path: navigationPath) }
+        let isCurrentContinue = { isBeforeLock() && ownsVisit() }
         do {
             wallet.resetSendState(speed: settings.defaultTransactionSpeed)
 
             do {
-                try await wallet.setFeeRate(speed: settings.defaultTransactionSpeed)
+                try await wallet.setFeeRate(speed: settings.defaultTransactionSpeed, isCurrentSend: isCurrentContinue)
             } catch {
                 Logger.error("Failed to set default fee rate: \(error)")
             }
 
             guard sheets.activeSheetConfiguration?.presentationID == presentationID, isBeforeLock() else { return }
+            guard ownsVisit() else {
+                onAbandonedContinue()
+                return
+            }
             try await app.handleScannedData(
                 uri,
                 scope: hwSend.isActive ? .onchainPayments : .unrestricted,
@@ -158,11 +165,11 @@ struct SendEnterManuallyView: View {
                 // Manual entry admits a request before the first sync, so its Savings refusal waits for that sync too
                 hasSyncedSavings: hwSend.isActive || wallet.hasSyncedOnchainSinceStart,
                 sendPresentationID: presentationID,
-                isCurrentScan: isBeforeLock
+                isCurrentScan: isCurrentContinue
             )
 
             guard isBeforeLock() else { return }
-            guard Self.continueOwnsVisit(isShowing: visit.isShowing, pathAtContinue: pathAtContinue, path: navigationPath) else {
+            guard ownsVisit() else {
                 onAbandonedContinue()
                 return
             }
@@ -177,6 +184,10 @@ struct SendEnterManuallyView: View {
             Logger.error(error, context: "Failed to read data from clipboard")
             // A lookup from before a lock that fails after the unlock is dropped without a toast.
             guard isBeforeLock() else { return }
+            guard ownsVisit() else {
+                onAbandonedContinue()
+                return
+            }
             app.toast(error)
         }
     }
