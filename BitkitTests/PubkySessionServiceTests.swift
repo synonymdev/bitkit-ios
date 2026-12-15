@@ -255,9 +255,23 @@ final class PubkySessionServiceTests: XCTestCase {
             try await AppReset.withPubkySessionsHeld(service, stopPaykitWallet: {}) { throw CancellationError() }
             XCTFail("expected the wipe attempt to fail")
         } catch is CancellationError {}
+
         _ = try await service.signIn(secretKeyHex: "secret-key")
         let session = await service.session
         XCTAssertEqual(session?.sessionSecret, "new-secret")
+
+        do {
+            try await AppReset.withPubkySessionsHeld(service, stopPaykitWallet: {
+                try? await Task.sleep(for: .seconds(60))
+            }, timeout: .milliseconds(20)) {
+                events.record("body")
+            }
+            XCTFail("A Paykit wallet that doesn't stop in time fails the attempt")
+        } catch is WipeWaitTimeoutError {}
+        XCTAssertEqual(events.take(), [], "No step runs after a stop that ran out")
+        _ = try await service.signIn(secretKeyHex: "secret-key")
+        let afterTimeout = await service.session
+        XCTAssertEqual(afterTimeout?.sessionSecret, "new-secret", "A stop that ran out releases the hold too")
     }
 
     func testSignOutVoidsRegisteredIdentity() async throws {

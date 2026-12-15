@@ -68,11 +68,12 @@ final class AppReset: WipeStepExecutor {
     static func withPubkySessionsHeld(
         _ service: PubkySessionService,
         stopPaykitWallet: @escaping () async -> Void = { await PaykitWalletService.shared.shutdown() },
+        timeout: Duration = waitTimeout,
         _ body: () async throws -> Void
     ) async throws {
         await service.resetForWalletWipe(isWiping: true)
         do {
-            try await bounded("paykit wallet", stopPaykitWallet)
+            try await bounded("paykit wallet", timeout: timeout, stopPaykitWallet)
             try await body()
         } catch {
             await service.resetForWalletWipe()
