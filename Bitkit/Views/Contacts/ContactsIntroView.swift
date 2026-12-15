@@ -41,9 +41,9 @@ struct ContactsIntroView: View {
         pubkyProfile: PubkyProfileManager,
         contactsManager: ContactsManager
     ) async {
-        let origin = navigation.path
+        let visit = navigation.pathGeneration
         let hasExistingIdentity = await pubkyProfile.hasExistingIdentityForNavigation()
-        guard !Task.isCancelled, navigation.path == origin else { return }
+        guard !Task.isCancelled, navigation.pathGeneration == visit else { return }
         app.hasSeenContactsIntro = true
         if pubkyProfile.isAuthenticated, !pubkyProfile.isRingAdoptedIdentity {
             contactsManager.shouldOpenAddContactSheet = true

@@ -733,6 +733,44 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertFalse(takeover.takeApproval(identity: "pubkyA", attempt: attempt))
     }
 
+    @MainActor
+    func testAYesWithNoQuestionOpenStartsNothing() async {
+        let opens = Recorder()
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { attempt in
+                _ = opens.opening(attempt)
+                return "wallet"
+            },
+            close: { _ in },
+            feed: { _ in },
+            removeStore: {}
+        ))
+        let takeover = PaykitSignerTakeover()
+        takeover.ask(identity: "pubkyA")
+        await PaykitWalletService.shutdown(lifecycle, takeover: takeover)
+
+        await PaykitWalletService.confirmSignerTakeover(lifecycle, takeover: takeover)
+
+        XCTAssertNil(opens.attempt, "A yes after the shutdown cleared the question opens nothing")
+        let wallet = await lifecycle.wallet
+        XCTAssertNil(wallet)
+    }
+
+    @MainActor
+    func testAnEnrollmentThatRanAcrossANoDoesntAskAgain() {
+        let takeover = PaykitSignerTakeover()
+        let declines = takeover.declines
+        takeover.decline()
+
+        takeover.ask(identity: "pubkyA", unlessDeclinedSince: declines)
+        XCTAssertFalse(takeover.isPending)
+
+        takeover.ask(identity: "pubkyA", unlessDeclinedSince: takeover.declines)
+        XCTAssertTrue(takeover.isPending)
+        takeover.clearQuestion()
+        XCTAssertFalse(takeover.isPending)
+    }
+
     func testAStartInAnAttemptAShutdownEndedOpensNothing() async {
         let opens = Recorder()
         let lifecycle = PaykitWalletLifecycle<String>(operations: .init(

@@ -639,14 +639,18 @@ class ContactsManager: ObservableObject {
                 status: existingProfile.status
             )
         } else {
-            try await resolveContactProfile(publicKey: prefixedKey, includePlaceholder: true, retryTransient: true)
+            try await overtakenAdd(since: profilesGeneration) {
+                try await resolveContactProfile(publicKey: prefixedKey, includePlaceholder: true, retryTransient: true)
+            }
         }
 
         guard profilesGeneration == resolvedProfilesGeneration else {
             Logger.info("Dropped a contact add that a reset overtook", context: "ContactsManager")
             throw CancellationError()
         }
-        try await contactsHost.saveContact(publicKey: prefixedKey)
+        try await overtakenAdd(since: profilesGeneration) {
+            try await contactsHost.saveContact(publicKey: prefixedKey)
+        }
         guard profilesGeneration == resolvedProfilesGeneration else {
             Logger.info("Kept a contact add that a reset overtook out of the list", context: "ContactsManager")
             throw CancellationError()
@@ -659,6 +663,16 @@ class ContactsManager: ObservableObject {
         guard !contacts.contains(where: { $0.publicKey == prefixedKey }) else { return }
         contacts.append(PubkyContact(publicKey: prefixedKey, profile: profile))
         contacts.sort(by: Self.isOrderedByName)
+    }
+
+    private func overtakenAdd<T>(since generation: Int, _ body: () async throws -> T) async throws -> T {
+        do {
+            return try await body()
+        } catch {
+            // A reset that closed the wallet fails the call with a wallet error; that is the reset's cancellation.
+            guard generation == resolvedProfilesGeneration else { throw CancellationError() }
+            throw error
+        }
     }
 
     // MARK: - Import Contacts
@@ -887,7 +901,13 @@ class ContactsManager: ObservableObject {
             }
         }
 
-        try await contactsHost.removeContact(publicKey: prefixedKey)
+        do {
+            try await contactsHost.removeContact(publicKey: prefixedKey)
+        } catch {
+            // A reset that closed the wallet fails the removal with a wallet error; that is the reset's cancellation.
+            guard session == removalSession else { throw CancellationError() }
+            throw error
+        }
         guard session == removalSession else {
             Logger.info("Kept the contacts a reset loaded during a contact removal", context: "ContactsManager")
             throw CancellationError()
@@ -910,11 +930,18 @@ class ContactsManager: ObservableObject {
         let session = removalSession
         stopProfileRefresh()
         stopPendingProfileLookups()
-        let entries = try await contactsHost.contacts()
+        let entries: [PaykitContactEntry]
+        do {
+            entries = try await contactsHost.contacts()
+        } catch {
+            guard session == removalSession else { throw CancellationError() }
+            throw error
+        }
 
         var deletedKeys = Set<String>()
         var failure: Error?
-        for entry in entries {
+        // A reset or another identity's wallet may take over meanwhile; nothing removes that session's contacts.
+        for entry in entries where session == removalSession {
             do {
                 try await contactsHost.removeContact(publicKey: entry.publicKey)
                 deletedKeys.insert(Self.contactKey(for: entry.publicKey))

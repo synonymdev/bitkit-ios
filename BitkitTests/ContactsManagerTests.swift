@@ -849,6 +849,59 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertNil(BackupService.storedContactProfileOverrides())
     }
 
+    func testAResetStopsDeletingAllContactsAndTurnsTheirWalletErrorsIntoCancellation() async throws {
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: "owner")
+        await host.holdRemovals()
+
+        let deletion = Task { try await manager.deleteAllContacts() }
+        while await host.heldRemovals < 1 {
+            await Task.yield()
+        }
+        manager.reset()
+        manager.contacts = [makeContact(publicKey: bobKey)]
+        await host.releaseRemovals()
+        do {
+            try await deletion.value
+            XCTFail("An overtaken deletion reports it was cancelled")
+        } catch is CancellationError {}
+        let saved = await host.savedKeys
+        XCTAssertEqual(saved.count, 1, "Nothing is removed after the reset")
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [bobKey], "The next session's list is left as it is")
+
+        await host.pauseNextRead()
+        let cleanup = Task { await manager.deleteAllContactsBestEffort() }
+        while await !host.isReadPaused {
+            await Task.yield()
+        }
+        await host.failReads(with: PaykitContactsError.walletUnavailable)
+        manager.reset()
+        manager.contacts = [makeContact(publicKey: bobKey)]
+        await host.resumeRead(with: [bobKey])
+        await cleanup.value
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [bobKey], "A best-effort cleanup keeps the next session's list")
+    }
+
+    func testAContactRemovalFailedByAResetIsCancelled() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: "owner")
+        await host.holdRemovals()
+        await host.failRemovals(of: [aliceKey])
+
+        let removal = Task { try await manager.removeContact(publicKey: aliceKey) }
+        while await host.heldRemovals < 1 {
+            await Task.yield()
+        }
+        manager.reset()
+        await host.releaseRemovals()
+        do {
+            try await removal.value
+            XCTFail("A removal a reset failed reports it was cancelled")
+        } catch is CancellationError {}
+    }
+
     func testDeleteAllContactsKeepsTheContactsItCouldNotRemove() async throws {
         let host = FakeContactsHost(saved: [aliceKey, bobKey])
         await host.failRemovals(of: [bobKey])
@@ -1404,12 +1457,12 @@ private actor FakeContactsHost: PaykitContactsHost {
 
     func contacts() async throws -> [PaykitContactEntry] {
         reads += 1
-        if let readError {
-            throw readError
-        }
         if pausesNextRead {
             pausesNextRead = false
             await withCheckedContinuation { pausedRead = $0 }
+        }
+        if let readError {
+            throw readError
         }
         return savedKeys.map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
     }

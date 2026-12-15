@@ -174,7 +174,9 @@ func resolvePubkyRoute(
     contacts: [PubkyContact],
     isEnabled: Bool = PaykitFeatureFlags.isUIEnabled
 ) -> Route? {
-    guard isEnabled, let normalizedKey = PubkyPublicKeyFormat.normalized(input) else {
+    // A scanned or pasted contact link carries the key as well as a bare key does.
+    let contactLinkKey = URL(string: input.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap(PubkyContactLink.publicKey)
+    guard isEnabled, let normalizedKey = contactLinkKey ?? PubkyPublicKeyFormat.normalized(input) else {
         return nil
     }
 

@@ -40,13 +40,9 @@ final class PaykitWalletService: Sendable {
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.
     func wipe() async throws {
-        do {
-            try await lifecycle.wipe()
-        } catch {
-            await PaykitSignerTakeover.shared.decline()
-            throw error
-        }
+        // The question goes first, so a yes given while the wipe runs starts nothing.
         await PaykitSignerTakeover.shared.decline()
+        try await lifecycle.wipe()
     }
 
     /// The user agreed that this device takes over signing from the identity's other signer: enrollment runs again with
@@ -60,15 +56,18 @@ final class PaykitWalletService: Sendable {
     }
 
     static func shutdown(_ lifecycle: PaykitWalletLifecycle<some Sendable>, takeover: PaykitSignerTakeover) async {
+        // The question goes first, so a yes given while the shutdown runs starts nothing.
+        await takeover.decline()
         await lifecycle.shutdown()
         await takeover.decline()
     }
 
     /// The yes holds for the asking identity within the start it triggers; a yes that start did not use is dropped. A
-    /// shutdown or wipe before that start ends its attempt, so the yes opens nothing after them.
+    /// shutdown or wipe before that start ends its attempt, so the yes opens nothing after them, and a yes with no
+    /// question open, as after either, starts nothing.
     static func confirmSignerTakeover(_ lifecycle: PaykitWalletLifecycle<some Sendable>, takeover: PaykitSignerTakeover) async {
         let attempt = await lifecycle.currentAttempt()
-        await takeover.approve(attempt: attempt)
+        guard await takeover.approve(attempt: attempt) else { return }
         await lifecycle.start(in: attempt)
         await takeover.dropApproval(for: attempt)
     }
@@ -88,7 +87,11 @@ final class PaykitWalletService: Sendable {
                 try FileManager.default.removeItem(at: Env.paykitStorage)
             }
         },
-        opened: { NotificationCenter.default.post(name: PaykitWalletService.walletOpenedNotification, object: nil) }
+        opened: {
+            // An open wallet has nothing left to take over, whatever question an earlier start left open.
+            Task { @MainActor in PaykitSignerTakeover.shared.clearQuestion() }
+            NotificationCenter.default.post(name: PaykitWalletService.walletOpenedNotification, object: nil)
+        }
     )
 
     /// What opening must clear before it enrolls anew.
@@ -204,12 +207,14 @@ final class PaykitWalletService: Sendable {
         takeover: PaykitSignerTakeover
     ) async throws -> Steps.Wallet? {
         let approved = await takeover.takeApproval(identity: flow.identity, attempt: attempt)
+        let declines = await takeover.declines
         do {
             return try await flow.enroll(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, confirmSignerTakeover: { approved })
         } catch WalletError.SignerRestoreRequired {
             try attempt.check()
             Logger.info("Paykit enrollment waits for the user to confirm the signer takeover", context: context)
-            await takeover.ask(identity: flow.identity)
+            // A no given while this enrollment ran answers it too, so the question doesn't come back at once.
+            await takeover.ask(identity: flow.identity, unlessDeclinedSince: declines)
             return nil
         }
     }

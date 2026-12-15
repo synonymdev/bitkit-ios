@@ -24,6 +24,15 @@ final class ContactsRoutingTests: XCTestCase {
             isTakeoverPending: { false }
         )
         XCTAssertEqual(timedOut, .timedOut)
+
+        var wanted = true
+        do {
+            _ = try await awaitContactLinkWallet(limit: .seconds(5), poll: .milliseconds(1), isWanted: { wanted }, isOpen: {
+                wanted = false
+                return false
+            }, isTakeoverPending: { false })
+            XCTFail("A link that is no longer wanted stops waiting")
+        } catch is CancellationError {}
     }
 
     func testPastedOwnKeyOpensProfile() {
@@ -40,10 +49,12 @@ final class ContactsRoutingTests: XCTestCase {
     }
 
     func testPastedUnknownKeyOpensAddContact() {
-        XCTAssertEqual(
-            resolvePastedPubkyRoute(input: contactKey, ownPublicKey: ownKey, contacts: [], isEnabled: true),
-            .addContact(publicKey: contactKey)
-        )
+        for input in [contactKey, "bitkit://contact?pubky=\(contactKey)"] {
+            XCTAssertEqual(
+                resolvePastedPubkyRoute(input: input, ownPublicKey: ownKey, contacts: [], isEnabled: true),
+                .addContact(publicKey: contactKey)
+            )
+        }
     }
 
     func testPastedInputThatIsNoKeyIsNotRouted() {

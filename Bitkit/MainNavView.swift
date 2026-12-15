@@ -27,6 +27,8 @@ struct MainNavView: View {
     @State private var clipboardUri: String?
     @State private var didResumePendingPubkyProfileSetup = false
     @State private var isPreparingPendingContactDeepLink = false
+    /// A contact link's wait for the Paykit wallet; it ends when this view leaves, as behind the app lock.
+    @State private var contactLinkWalletWait: Task<ContactLinkWalletWait, Error>?
     @State private var retryPendingContactAfterDeletion = false
     init(canHandleDeepLinks: Bool = true) {
         self.canHandleDeepLinks = canHandleDeepLinks
@@ -393,6 +395,7 @@ struct MainNavView: View {
                     Task { await WakeManager.shared.unregister() }
                 }
             }
+            .onDisappear { contactLinkWalletWait?.cancel() }
             .task(id: canHandleDeepLinks) {
                 guard canHandleDeepLinks else { return }
                 await handlePendingDeepLink()
@@ -811,9 +814,17 @@ struct MainNavView: View {
     }
 
     private func prepareContactLinkAfterWallet(_ url: URL) async -> Bool {
+        let session = pubkyProfile.currentSession
+        let waiting = Task { @MainActor in
+            try await awaitContactLinkWallet(isWanted: {
+                app.pendingDeepLinkURL == url && pubkyProfile.currentSession == session && !pubkyProfile.isDeletingProfile
+            })
+        }
+        contactLinkWalletWait = waiting
+        defer { contactLinkWalletWait = nil }
         let wait: ContactLinkWalletWait
         do {
-            wait = try await awaitContactLinkWallet()
+            wait = try await waiting.value
         } catch {
             return false
         }
