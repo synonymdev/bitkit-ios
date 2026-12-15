@@ -36,9 +36,11 @@ final class HwQrUnlockViewModel {
     }
 
     /// Answers the Jade's unlock QR code with the PIN server's reply, kept only while `requestId` is open.
-    func onPinRequestScanned(_ cbor: Data, requestId: UInt64) {
-        // The camera or photo picker can answer after its step ended.
-        guard signer.isOpen(requestId) else { return }
+    /// `fromUnlockStep` marks a scan from the unlock step's own scanner, which counts only while that step shows.
+    func onPinRequestScanned(_ cbor: Data, requestId: UInt64, fromUnlockStep: Bool = false) {
+        // The camera or photo picker can answer after its step ended: a photo decoded after Back must not
+        // open the unlock again.
+        guard signer.isOpen(requestId), !fromUnlockStep || state?.requestId == requestId else { return }
         if let state, state.requestId == requestId, state.isFetching || state.reply != nil {
             return
         }

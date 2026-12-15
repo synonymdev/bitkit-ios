@@ -139,6 +139,7 @@ final class HwWalletManagerVendorTests: XCTestCase {
         private(set) var staleDisconnects: [String] = []
         private(set) var warmUpCalls: [String] = []
         private(set) var forgottenWalletIds: [String] = []
+        private(set) var droppedNameIds: [String] = []
         private(set) var renameCalls: [(walletId: String, newName: String)] = []
         private(set) var releaseCalls = 0
         private(set) var startAutoReconnectCalls = 0
@@ -211,6 +212,10 @@ final class HwWalletManagerVendorTests: XCTestCase {
         func forgetWallet(walletId: String, pendingName _: PendingHwWalletName?) async {
             forgottenWalletIds.append(walletId)
             storedDevices.removeAll { $0.resolvedWalletId == walletId }
+        }
+
+        func dropKeptNames(walletIds: [String]) {
+            droppedNameIds.append(contentsOf: walletIds)
         }
 
         func renameWallet(walletId: String, newName: String) {
@@ -863,6 +868,47 @@ final class HwWalletManagerVendorTests: XCTestCase {
         XCTAssertTrue(trezor.forgottenWalletIds.isEmpty)
     }
 
+    func testRemovingAJadeKeepingNothingDropsWhatAnOlderVersionKeptUnderItsOtherIds() async throws {
+        let xpubs = ["nativeSegwit": "zJade", "taproot": "zJadeTr"]
+        jade.storedDevices = [makeJadeEntry(xpubs: xpubs)]
+        let deleted = CallLog()
+        let manager = makeManager(deleteActivities: { deleted.record($0) })
+        let olderIds = HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: jadeWalletId, keptWalletIds: nil)
+        XCTAssertEqual(olderIds.count, 2, "the all-accounts id, and the one without taproot")
+
+        try await manager.removeWallet(walletId: jadeWalletId, keepBackupData: false)
+        await manager.drainPendingPersists()
+
+        XCTAssertEqual(jade.droppedNameIds, olderIds)
+        XCTAssertEqual(Set(deleted.entries), Set([jadeWalletId] + olderIds))
+    }
+
+    func testRemovingAJadeKeepingItsDataLeavesItsOtherIdsAlone() async throws {
+        jade.storedDevices = [makeJadeEntry(xpubs: ["nativeSegwit": "zJade", "taproot": "zJadeTr"])]
+        let deleted = CallLog()
+        let manager = makeManager(deleteActivities: { deleted.record($0) })
+
+        try await manager.removeWallet(walletId: jadeWalletId, keepBackupData: true)
+        await manager.drainPendingPersists()
+
+        XCTAssertTrue(jade.droppedNameIds.isEmpty)
+        XCTAssertEqual(deleted.entries, [jadeWalletId])
+    }
+
+    func testRemovingAJadeLeavesAnOtherIdThatAPairedWalletHolds() async throws {
+        let xpubs = ["nativeSegwit": "zJade", "taproot": "zJadeTr"]
+        let olderIds = HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: jadeWalletId, keptWalletIds: nil)
+        jade.storedDevices = [makeJadeEntry(xpubs: xpubs), makeJadeEntry(xpubs: ["nativeSegwit": "zOther"], walletId: olderIds[0])]
+        let deleted = CallLog()
+        let manager = makeManager(deleteActivities: { deleted.record($0) })
+
+        try await manager.removeWallet(walletId: jadeWalletId, keepBackupData: false)
+        await manager.drainPendingPersists()
+
+        XCTAssertEqual(jade.droppedNameIds, Array(olderIds.dropFirst()))
+        XCTAssertFalse(deleted.entries.contains(olderIds[0]))
+    }
+
     func testWarmUpSkipsWhileTheOtherVendorIsActive() {
         jade.storedDevices = [makeJadeEntry()]
         trezor.isSessionActive = true
@@ -941,7 +987,8 @@ final class HwWalletManagerVendorTests: XCTestCase {
 
     private func makeManager(
         addressProvider: @escaping HwWalletManager.AddressProvider = { _ in throw TrezorError.DeviceDisconnected },
-        composeProvider: @escaping HwWalletManager.ComposeProvider = { _ in [] }
+        composeProvider: @escaping HwWalletManager.ComposeProvider = { _ in [] },
+        deleteActivities: @escaping @MainActor (String) async throws -> Void = { _ in }
     ) -> HwWalletManager {
         HwWalletManager(
             trezorSession: trezor,
@@ -954,7 +1001,11 @@ final class HwWalletManagerVendorTests: XCTestCase {
             addressProvider: addressProvider,
             composeProvider: composeProvider,
             persistSnapshot: { _ in },
-            deleteActivities: { _ in }
+            deleteActivities: deleteActivities,
+            readTagMetadata: { _ in [] },
+            writeTagMetadata: { _ in },
+            keptTagMoves: SnapshotPersistQueue(),
+            retainedSends: .inMemory()
         )
     }
 

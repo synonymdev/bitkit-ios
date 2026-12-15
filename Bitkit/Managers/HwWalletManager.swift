@@ -102,7 +102,8 @@ final class HwWalletManager: Sendable {
     private var connectedWalletId: String?
     private var watcherData: [String: HwWatcherData] = [:]
     private var activeWatchers: Set<String> = []
-    private var activeWatcherElectrumUrls: [String: String] = [:]
+    /// The server and key each running watcher started with; a change to either restarts it.
+    private var activeWatcherSources: [String: WatcherSource] = [:]
     private var retryingWatcherStarts: Set<String> = []
 
     /// Watchers whose async start is dispatched but not yet confirmed in `activeWatchers`.
@@ -335,9 +336,19 @@ final class HwWalletManager: Sendable {
             return moved
         }
 
+        // A Jade added by QR code leaves a name and tags an older version kept under its all-accounts id
+        // there: that id is reached only by a wired connect. Keeping nothing drops them too, or they would
+        // stay in backups and come back on the next Bluetooth pairing.
+        let olderJadeIds = keepBackupData ? [] : olderJadeWalletIds(of: walletId)
+
         // Read before the removal: without sessions the vendor comes from the entries it drops.
         let vendor = vendor(walletId: walletId)
         removeDevice(walletId: walletId, keptMetadata: keptMetadata)
+        for olderId in olderJadeIds {
+            // Tags an earlier removal kept for that id in this session would be written back after the delete.
+            keptBackupMetadata[olderId] = nil
+            delete(walletId: olderId)
+        }
         // The name rides the same store write that forgets the entries carrying it. A nil name is
         // passed deliberately when keeping nothing: it drops a name an earlier removal kept.
         let pendingName = PendingHwWalletName(walletId: keptWalletId, name: keptName)
@@ -345,6 +356,7 @@ final class HwWalletManager: Sendable {
         case .trezor:
             await trezorSession?.forgetWallet(walletId: walletId, pendingName: pendingName)
         case .blockstream:
+            jadeSession?.dropKeptNames(walletIds: olderJadeIds)
             await jadeSession?.forgetWallet(walletId: walletId, pendingName: pendingName)
         }
         // Last, because suspending any earlier would let a device push re-add the wallet before its entries are forgotten.
@@ -372,6 +384,21 @@ final class HwWalletManager: Sendable {
     /// there before the `updateDevices(...)` push does.
     private func entries(for walletId: String) -> [HwKnownDevice] {
         storedDevices.filter { $0.resolvedWalletId == walletId }
+    }
+
+    /// The all-accounts ids of the Jade wallet `walletId` that no paired wallet holds: where an older version kept its data.
+    private func olderJadeWalletIds(of walletId: String) -> [String] {
+        let devices = storedDevices
+        let held = Set(devices.compactMap(\.resolvedWalletId))
+        var ids: [String] = []
+        for entry in devices where entry.vendor == .blockstream && entry.resolvedWalletId == walletId {
+            for id in HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: entry.xpubs, walletId: walletId, keptWalletIds: nil)
+                where !held.contains(id) && !ids.contains(id)
+            {
+                ids.append(id)
+            }
+        }
+        return ids
     }
 
     /// Every vendor's stored entries, read fresh from the sessions, or the pushed snapshot when there
@@ -841,7 +868,7 @@ final class HwWalletManager: Sendable {
                 continue
             }
             let isActive = activeWatchers.contains(spec.watcherId)
-            if isActive, activeWatcherElectrumUrls[spec.watcherId] == spec.electrumUrl {
+            if isActive, activeWatcherSources[spec.watcherId] == spec.source {
                 continue
             }
             if isActive, !stopActiveWatcher(spec.watcherId) {
@@ -870,7 +897,10 @@ final class HwWalletManager: Sendable {
 
         var seen = Set<String>()
         var specs: [WatcherSpec] = []
-        for device in knownDevices {
+        // A wallet's watcher takes its key from the first entry holding that address type. Entries the device
+        // itself reported come first, so a key read from a QR code never stands in for the one it gave.
+        let wiredFirst = knownDevices.filter { !$0.isQr } + knownDevices.filter(\.isQr)
+        for device in wiredFirst {
             guard let walletId = resolvedWalletId(for: device) else { continue }
             for (addressType, xpub) in device.xpubs where monitored.contains(addressType) {
                 let spec = WatcherSpec(walletId: walletId, addressType: addressType, xpub: xpub, electrumUrl: electrumUrl)
@@ -953,7 +983,7 @@ final class HwWalletManager: Sendable {
                 try await watcherService.startWatcher(params: params, listener: listener)
                 pendingWatcherStarts.remove(spec.watcherId)
                 activeWatchers.insert(spec.watcherId)
-                activeWatcherElectrumUrls[spec.watcherId] = spec.electrumUrl
+                activeWatcherSources[spec.watcherId] = spec.source
                 retryingWatcherStarts.remove(spec.watcherId)
                 syncWatchers()
             } catch {
@@ -970,7 +1000,7 @@ final class HwWalletManager: Sendable {
         do {
             try watcherService.stopWatcher(watcherId: watcherId)
             activeWatchers.remove(watcherId)
-            activeWatcherElectrumUrls[watcherId] = nil
+            activeWatcherSources[watcherId] = nil
             watcherData[watcherId] = nil
             listeners[watcherId] = nil
             return true
@@ -1700,6 +1730,15 @@ final class HwWalletManager: Sendable {
         var watcherId: String {
             "\(walletId)\(Constants.watcherIdSeparator)\(addressType)"
         }
+
+        var source: WatcherSource {
+            WatcherSource(electrumUrl: electrumUrl, xpub: xpub)
+        }
+    }
+
+    private struct WatcherSource: Equatable {
+        let electrumUrl: String
+        let xpub: String
     }
 
     private struct DeviceGroup {

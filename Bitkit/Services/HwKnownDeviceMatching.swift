@@ -61,6 +61,22 @@ enum HwKnownDeviceMatching {
         }
     }
 
+    /// A stored Jade wallet that a QR export's `xpubs` disagree with. An entry is checked when it shares a key
+    /// with the export or holds its native segwit account; it must then hold each key under the same address type
+    /// and no other key for a type both carry. A genuine export of a paired Jade always agrees, and one from
+    /// firmware without taproot only leaves that type out.
+    static func conflictingJade(in devices: [HwKnownDevice], xpubs: [String: String]) -> HwKnownDevice? {
+        let keys = Set(xpubs.values)
+        return devices.first { device in
+            guard device.vendor == .blockstream,
+                  !keys.isDisjoint(with: device.xpubs.values) || isSameWallet(device, as: xpubs)
+            else { return false }
+            return xpubs.contains { type, xpub in
+                device.xpubs[type].map { $0 != xpub } ?? device.xpubs.values.contains(xpub)
+            }
+        }
+    }
+
     /// The id for a wallet no stored entry holds. `keptWalletIds` still carry a removed or restored
     /// wallet's name or tags; a candidate among them wins, so that data comes back.
     ///
@@ -82,7 +98,7 @@ enum HwKnownDeviceMatching {
         return candidates.first(where: keptWalletIds.contains) ?? candidates.first
     }
 
-    /// The all-accounts ids of a Jade with `xpubs` that still have data kept under them (`keptWalletIds`) while
+    /// The all-accounts ids of a Jade with `xpubs` that still have data kept under them (`keptWalletIds`, or all when nil) while
     /// the wallet now has another `walletId`. A Jade first added by QR code gets its native segwit id, so a name or
     /// tags an older version kept under the all-accounts id can be moved over only once a wired connect reads
     /// every account. A Jade paired on firmware without taproot kept its data under the id of its other accounts,
@@ -90,14 +106,14 @@ enum HwKnownDeviceMatching {
     static func legacyJadeWalletIds(
         xpubs: [String: String],
         walletId: String?,
-        keptWalletIds: Set<String>,
+        keptWalletIds: Set<String>?,
         derive: ([String: String], HwWalletVendor) -> String? = { try? HwWalletId.derive(xpubs: $0, vendor: $1) }
     ) -> [String] {
         var withoutTaproot = xpubs
         withoutTaproot[AddressScriptType.taproot.stringValue] = nil
         var ids: [String] = []
         for accounts in [xpubs, withoutTaproot] where !accounts.isEmpty {
-            if let id = derive(accounts, .blockstream), !id.isEmpty, id != walletId, keptWalletIds.contains(id), !ids.contains(id) {
+            if let id = derive(accounts, .blockstream), !id.isEmpty, id != walletId, keptWalletIds?.contains(id) ?? true, !ids.contains(id) {
                 ids.append(id)
             }
         }

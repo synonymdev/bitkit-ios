@@ -22,6 +22,22 @@ final class HwQrUnlockViewModelTests: XCTestCase {
         try await shown.value
     }
 
+    func testAPhotoFromTheUnlockStepDecodedAfterBackIsIgnored() async throws {
+        let signer = HwQrSigner()
+        let sut = HwQrUnlockViewModel(signer: signer, fetchPinReply: { _ in ["ur:jade-pin/1-1/a"] })
+        let shown = Task { try await signer.showAddress("bcrt1qaddress") }
+        await waitFor { signer.request != nil }
+        let requestId = signer.requestId
+        sut.onUnlockTapped(requestId: requestId)
+        sut.onUnlockDone()
+
+        sut.onPinRequestScanned(Data([1]), requestId: requestId, fromUnlockStep: true)
+
+        XCTAssertNil(sut.state, "Back left the unlock step, so its late scan opens nothing")
+        signer.complete(requestId: requestId)
+        try await shown.value
+    }
+
     func testAReplyLandingAfterItsStepEndedIsDropped() async throws {
         let signer = HwQrSigner()
         let gate = AsyncStream<Void>.makeStream()

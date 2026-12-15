@@ -491,6 +491,11 @@ final class JadeManager {
                 for legacyWalletId in HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: walletId, keptWalletIds: tagged) {
                     await store.moveKeptTags(fromWalletId: legacyWalletId, toWalletId: walletId)
                 }
+                // A payment sent from this Jade under its older id is reconciled only under the id it holds now.
+                let paying = await store.paymentWalletIds()
+                for legacyWalletId in HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: walletId, keptWalletIds: paying) {
+                    await store.movePayments(fromWalletId: legacyWalletId, toWalletId: walletId)
+                }
             }
         }
         return known
@@ -590,6 +595,14 @@ final class JadeManager {
             throw AppError(message: t("hardware__jade_network_mismatch"), debugMessage: "The Jade QR export is for another network")
         }
         let devices = allKnownDevices()
+        // Checked before any id is carried over: an export that moves a paired Jade's keys to other address
+        // types, or pairs its account with other keys, would otherwise take that wallet's id and name.
+        if let conflicting = HwKnownDeviceMatching.conflictingJade(in: devices, xpubs: xpubs) {
+            throw AppError(
+                message: t("hardware__qr_scan_error"),
+                debugMessage: "The Jade QR export disagrees with the keys of wallet '\(conflicting.resolvedWalletId ?? conflicting.id)'"
+            )
+        }
         let id = "\(HwWalletVendor.blockstream.deviceType):qr:\(export.masterFingerprint)"
         let walletKey = HwKnownDevice.walletKey(for: xpubs, fallback: id)
         let previous = devices.first { $0.id == id && $0.walletKey == walletKey }
@@ -953,6 +966,12 @@ extension JadeManager: JadeSessioning {
 
         if let current = connected, forgotten.contains(where: { $0.id == current.id || $0.path == current.path }) {
             await disconnect()
+        }
+    }
+
+    func dropKeptNames(walletIds: [String]) {
+        for walletId in walletIds {
+            store.setPendingName(walletId: walletId, name: nil)
         }
     }
 

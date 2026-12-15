@@ -181,6 +181,30 @@ final class JadeManagerTests: XCTestCase {
         XCTAssertEqual(store.tagMoves, ["\(legacyWalletId)->\(JadeFixtures.walletId)"])
     }
 
+    /// A Jade an older version paired under its all-accounts id gets its native segwit id when re-paired; a
+    /// payment it sent under the older id moves along, or it would never be reconciled.
+    func testAWiredConnectMovesAPendingPaymentOffTheOlderId() async throws {
+        store.devices = [JadeFixtures.knownEntry()]
+        service.stubs.scanned = [JadeFixtures.device()]
+        let moves = SnapshotPersistQueue()
+        var release: CheckedContinuation<Void, Never>?
+        moves.enqueue(walletId: JadeFixtures.walletId) {
+            await withCheckedContinuation { release = $0 }
+        }
+        let sut = makeManager(keptTagMoves: moves)
+
+        try await sut.connectKnownDevice(deviceId: JadeFixtures.deviceId)
+        let xpubs = try XCTUnwrap(store.saves.last?.first?.xpubs)
+        let legacyWalletId = try HwWalletId.derive(xpubs: xpubs, vendor: .blockstream)
+        store.paymentIds = [legacyWalletId, "trezor:other"]
+        let gateStarted = await waitUntil { release != nil }
+        XCTAssertTrue(gateStarted)
+        release?.resume()
+        await moves.drain(walletId: JadeFixtures.walletId)
+
+        XCTAssertEqual(store.paymentMoves, ["\(legacyWalletId)->\(JadeFixtures.walletId)"])
+    }
+
     // MARK: - QR mode
 
     func testQrExportSharingAKeyWithAPairedJadeJoinsItsWallet() throws {
@@ -197,6 +221,42 @@ final class JadeManagerTests: XCTestCase {
         XCTAssertEqual(added.masterFingerprint, "deadbeef")
         XCTAssertEqual(added.walletId, JadeFixtures.walletId)
         XCTAssertEqual(store.devices.count, 2)
+    }
+
+    func testQrExportMovingAPairedJadesKeysToOtherAddressTypesIsRefused() {
+        var paired = JadeFixtures.knownEntry()
+        paired.xpubs["taproot"] = "tpubTr"
+        store.devices = [paired]
+        let export = JadeAccountExport(
+            masterFingerprint: "deadbeef",
+            accountIndex: 0,
+            accounts: [
+                JadeAccount(variant: .wpkh, xpub: "tpubTr", derivationPath: "m/84'/1'/0'"),
+                JadeAccount(variant: .tr, xpub: JadeFixtures.xpub, derivationPath: "m/86'/1'/0'"),
+            ]
+        )
+        let sut = makeManager()
+
+        XCTAssertThrowsError(try sut.addQrDevice(export: export))
+        XCTAssertTrue(store.saves.isEmpty)
+    }
+
+    func testQrExportPairingAJadesAccountWithAnotherKeyIsRefused() {
+        var paired = JadeFixtures.knownEntry()
+        paired.xpubs["taproot"] = "tpubTr"
+        store.devices = [paired]
+        let export = JadeAccountExport(
+            masterFingerprint: "deadbeef",
+            accountIndex: 0,
+            accounts: [
+                JadeAccount(variant: .wpkh, xpub: JadeFixtures.xpub, derivationPath: "m/84'/1'/0'"),
+                JadeAccount(variant: .tr, xpub: "tpubOther", derivationPath: "m/86'/1'/0'"),
+            ]
+        )
+        let sut = makeManager()
+
+        XCTAssertThrowsError(try sut.addQrDevice(export: export))
+        XCTAssertTrue(store.saves.isEmpty)
     }
 
     func testQrExportWithoutANativeSegwitAccountIsRefused() {

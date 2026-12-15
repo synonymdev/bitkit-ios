@@ -863,6 +863,38 @@ final class HwWalletManagerTests: XCTestCase {
         XCTAssertEqual(vm.wallets.first?.balanceSats, 0, "stale old-xpub balance is dropped until the new watcher reports")
     }
 
+    /// A QR code can carry a key the Jade never gave for an address type; once the Jade reports its own, the
+    /// wallet's watcher restarts on it.
+    func testAWalletsWatcherTakesItsKeyFromTheEntryTheDeviceReported() async {
+        let mock = MockWatcherService()
+        func jadeEntry(id: String, transport: String, taproot: String) -> HwKnownDevice {
+            HwKnownDevice(
+                id: id,
+                name: "Jade",
+                path: id,
+                transportType: transport,
+                model: nil,
+                lastConnectedAt: Date(timeIntervalSince1970: 1000),
+                xpubs: ["nativeSegwit": "zNS", "taproot": taproot],
+                walletId: "jade:wallet",
+                vendor: .blockstream
+            )
+        }
+        let scanned = jadeEntry(id: "jade:qr:deadbeef", transport: HwKnownDevice.qrTransport, taproot: "zTrScanned")
+        let reported = jadeEntry(id: "jade:bluetooth:aa", transport: "bluetooth", taproot: "zTr")
+        let vm = makeViewModel(watcherService: mock, monitored: ["taproot"])
+        vm.updateDevices(knownDevices: [scanned], connectedDeviceId: nil)
+        await waitUntil { mock.startedParams.count == 1 }
+        XCTAssertEqual(mock.startedParams.last?.extendedKey, "zTrScanned")
+
+        vm.updateDevices(knownDevices: [scanned, reported], connectedDeviceId: nil)
+        await waitUntil { mock.startedParams.count == 2 }
+
+        XCTAssertTrue(mock.stoppedWatcherIds.contains("jade:wallet|taproot"))
+        XCTAssertEqual(mock.startedParams.last?.watcherId, "jade:wallet|taproot")
+        XCTAssertEqual(mock.startedParams.last?.extendedKey, "zTr")
+    }
+
     func testReconcileForSettingsChangeSkipsUnchangedAndActsOnChange() async {
         let mock = MockWatcherService()
         var monitored: Set = ["nativeSegwit"]

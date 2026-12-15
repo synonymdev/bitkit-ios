@@ -99,6 +99,8 @@ protocol JadeSessioning: AnyObject, Sendable {
     /// Forgets every stored entry of `walletId`, closing the session when it holds that wallet. See
     /// `TrezorSessioning.forgetWallet` for `pendingName`.
     func forgetWallet(walletId: String, pendingName: PendingHwWalletName?) async
+    /// Drops names an older version kept under `walletIds`, a removed Jade's other ids, when its data is not kept.
+    func dropKeptNames(walletIds: [String])
     func renameWallet(walletId: String, newName: String)
     /// Starts a silent background reconnect of the most recently used Jade, unless one is running.
     /// Never unlocks.

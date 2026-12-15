@@ -212,7 +212,7 @@ struct HwQrOverlay: View {
                 if let state = unlock.state, state.requestId == requestId {
                     HwQrUnlockContent(
                         state: state,
-                        onPinRequest: { unlock.onPinRequestScanned($0, requestId: requestId) },
+                        onPinRequest: { unlock.onPinRequestScanned($0, requestId: requestId, fromUnlockStep: true) },
                         onDone: { unlock.onUnlockDone() }
                     )
                 } else {
@@ -264,6 +264,8 @@ private struct HwQrSignContent: View {
 
                 if isScanning {
                     UrFrameScanner { payload in
+                        // A photo decoded after Back answers a step that no longer shows.
+                        guard isScanning else { return }
                         switch payload {
                         case let .cryptoPsbt(psbt):
                             onSigned(psbt)

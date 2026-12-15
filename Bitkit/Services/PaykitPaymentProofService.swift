@@ -393,6 +393,26 @@ actor PaykitPaymentProofService {
         return try await operation()
     }
 
+    /// The hardware wallet ids that pending on-chain proofs are kept under.
+    func hardwareWalletIds() async -> Set<String> {
+        let proofs = await (try? loadProofs()) ?? []
+        return Set(proofs.lazy.filter(\.hasUnsupportedOnchainWallet).compactMap(\.onchainWalletId))
+    }
+
+    /// Moves the pending on-chain proofs of `fromWalletId` onto `toWalletId`: a hardware wallet re-paired under a
+    /// new id, whose payment would otherwise never be reconciled.
+    func moveHardwareProofs(fromWalletId: String, toWalletId: String) async throws {
+        try await mutationLock.withLock {
+            var proofs = try await loadProofs()
+            let moving = proofs.indices.filter { proofs[$0].hasUnsupportedOnchainWallet && proofs[$0].onchainWalletId == fromWalletId }
+            guard !moving.isEmpty else { return }
+            for index in moving {
+                proofs[index].onchainWalletId = toWalletId
+            }
+            try await persist(proofs)
+        }
+    }
+
     func backupSnapshot() async throws -> [PaykitPaymentStateBackup.Proof] {
         try await store.load().map(PaykitPaymentStateBackup.Proof.init)
     }
