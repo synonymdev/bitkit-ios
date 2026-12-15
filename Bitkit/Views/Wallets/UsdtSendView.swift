@@ -818,6 +818,7 @@ struct UsdtSendView: View {
                     }
                     .frame(minHeight: 20, alignment: .leading)
                 }
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("UsdtSpendingDebit")
             }
