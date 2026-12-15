@@ -170,6 +170,28 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         XCTAssertEqual(notices.notices, [.needsCheck, .failed])
     }
 
+    func testASwapRoutedOnchainPaymentUsesItsHoldPaymentsRow() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let checks = PaykitPaymentChecks(url: directory.appendingPathComponent("payment-checks.json"))
+        var effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in })
+        effects.swapHoldHash = { $0 == "swap" ? "feed" : nil }
+        var swap = PaykitMethodAttempt(
+            attemptId: "swap", endpoint: "bitcoin-p2wpkh", payload: "bcrt1q", amountValue: "0.00001", rail: .onchain, createdAtMs: 1
+        )
+        swap.txid = "claim"
+        var savings = PaykitMethodAttempt(
+            attemptId: "savings", endpoint: "bitcoin-p2wpkh", payload: "bcrt1q", amountValue: "0.00001", rail: .onchain, createdAtMs: 1
+        )
+        savings.txid = "tx"
+
+        XCTAssertEqual(effects.activity(of: swap), .wallet(id: "feed"), "The contact link goes on the row the activity shows")
+        XCTAssertEqual(effects.activity(of: savings), .wallet(id: "tx"))
+        try await effects.apply(.uncertain(attemptId: "swap"), payment: nil, attempt: swap)
+        XCTAssertEqual(checks.check(activityId: "feed")?.attemptId, "swap")
+        XCTAssertNil(checks.check(activityId: "claim"))
+    }
+
     func testAUsdtPaymentLinksItsTransfer() throws {
         var attempt = PaykitMethodAttempt(
             attemptId: "a1", endpoint: PaykitUsdt.identifier, payload: "0xabc", amountValue: "1", rail: .usdt, createdAtMs: 1

@@ -22,6 +22,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     let checks: PaykitPaymentChecks
     let linkContact: @Sendable (_ publicKey: String, _ activity: Activity) async throws -> Void
     let notify: @Sendable (Notice) async -> Void
+    /// The hold invoice hash of a swap-routed on-chain attempt, nil for others.
+    var swapHoldHash: @Sendable (_ attemptId: String) -> String? = { PaykitRailOnchainSends.shared.send($0)?.holdHash }
 
     static let live = PaykitAppOutcomeEffects(
         checks: .live,
@@ -57,7 +59,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
             try checks.save(PaykitPaymentCheck(
                 attemptId: attemptId,
                 requestHash: payment?.requestHash,
-                activity: attempt.flatMap(Self.activity)
+                activity: attempt.flatMap(activity(of:))
             ))
             await notify(.needsCheck)
         case .open:
@@ -74,8 +76,17 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         }
     }
 
+    /// The activity row an attempt shows as. A swap pays on-chain through a Lightning hold payment, the row the wallet's
+    /// activity lists for it, while its claim txid has none.
+    func activity(of attempt: PaykitMethodAttempt) -> Activity? {
+        if attempt.rail == .onchain, let holdHash = swapHoldHash(attempt.attemptId) {
+            return .wallet(id: holdHash)
+        }
+        return Self.activity(attempt)
+    }
+
     private func link(payment: PaymentEntry?, attempt: PaykitMethodAttempt?) async {
-        guard let payment, let attempt, let activity = Self.activity(attempt),
+        guard let payment, let attempt, let activity = activity(of: attempt),
               let publicKey = try? PaykitWalletContacts.publicKey(payment.payee)
         else { return }
         // A missing activity must not hold back the outcome: it is acknowledged either way, and the link is only lost.

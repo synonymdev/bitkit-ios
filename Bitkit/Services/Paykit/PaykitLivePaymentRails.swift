@@ -218,7 +218,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             throw PaykitRailError.notSent("swap pays another amount or address")
         }
         try persist(attemptId, PaykitRailOnchainSend(
-            route: .swap, address: address, sats: sats, startedAt: Self.nowSeconds(), swapId: payment.swapId
+            route: .swap, address: address, sats: sats, startedAt: Self.nowSeconds(), swapId: payment.swapId,
+            holdHash: paymentHash(bolt11: payment.invoice)
         ))
         do {
             _ = try await lightning.send(bolt11: payment.invoice)
@@ -477,6 +478,8 @@ struct PaykitRailOnchainSend: Codable, Equatable {
     let sats: UInt64
     let startedAt: UInt64
     var swapId: String?
+    /// A swap's hold invoice hash: the Lightning payment the wallet's activity shows for it.
+    var holdHash: String?
     var txid: String?
     /// A savings transaction whose broadcast outcome was unknown or refused.
     var candidateTxid: String?
