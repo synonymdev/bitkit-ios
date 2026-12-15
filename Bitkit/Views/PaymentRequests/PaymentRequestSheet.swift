@@ -32,6 +32,8 @@ enum PaymentRequestConfirmationCopy {
 final class PaymentRequestPresenter {
     private var presented: Set<RequestId> = []
     private var isChecking = false
+    /// Changes with each reset, so a check a sign-out overtook presents nothing.
+    private var generation = 0
     private let host: PaykitRequestsHost
 
     init(host: PaykitRequestsHost = PaykitWalletRequests.shared) {
@@ -48,7 +50,9 @@ final class PaymentRequestPresenter {
         guard !isChecking, canPresent() else { return }
         isChecking = true
         defer { isChecking = false }
+        let checked = generation
         guard let requests = try? await host.incomingRequests(),
+              checked == generation,
               let request = Self.next(requests, presented: presented),
               canPresent()
         else { return }
@@ -58,6 +62,7 @@ final class PaymentRequestPresenter {
 
     func reset() {
         presented = []
+        generation += 1
     }
 }
 
@@ -65,8 +70,8 @@ private enum PaymentRequestPayRoute: Hashable {
     case fee
 }
 
-/// Reviews an incoming request and pays it: the user picks spending or savings, and for savings the fee rate, then
-/// Paykit pays through the wallet's method with that choice staged.
+/// Reviews an incoming request and pays it: the user picks spending or savings, and for savings the fee rate, or for a
+/// USDT request reviews its fee cap, then Paykit pays through the wallet's method with that choice staged.
 struct PaymentRequestSheet: View {
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var contactsManager: ContactsManager
@@ -82,6 +87,8 @@ struct PaymentRequestSheet: View {
     @State private var option: PaykitPaymentOption?
     @State private var speed: TransactionSpeed = .normal
     @State private var spendingOnchainFee: UInt64?
+    @State private var usdtFeeCap: UInt64?
+    @State private var authorization = PaymentAuthorization()
     @State private var isPaying = false
     @State private var isDeclining = false
     @State private var question: PaykitPaymentConfirmation?
@@ -109,7 +116,10 @@ struct PaymentRequestSheet: View {
     }
 
     private var plan: PaykitPaymentPlan? {
-        PaykitPaymentChoice.plan(sats: sats, option: option, satsPerVbyte: feeRate, spendingOnchainFeeSats: spendingOnchainFee)
+        if let units = request.usdtUnits {
+            return usdtFeeCap.map { .usdt(units: units, feeCap: $0) }
+        }
+        return PaykitPaymentChoice.plan(sats: sats, option: option, satsPerVbyte: feeRate, spendingOnchainFeeSats: spendingOnchainFee)
     }
 
     var body: some View {
@@ -123,7 +133,13 @@ struct PaymentRequestSheet: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("PaymentRequestSheet")
+        .interactiveDismissDisabled(isPaying || isDeclining)
+        .paymentAuthorization(authorization)
         .task {
+            if let units = request.usdtUnits {
+                usdtFeeCap = try? await PaykitUsdtLiveRail.shared.feeCap(units: units)
+                return
+            }
             speed = settings.defaultTransactionSpeed == .instant ? .normal : settings.defaultTransactionSpeed
             option = PaykitPaymentChoice.defaultOption(sats: sats, spendingSats: UInt64(max(wallet.maxSendLightningSats, 0)))
             await feeEstimatesManager.getEstimates()
@@ -148,15 +164,22 @@ struct PaymentRequestSheet: View {
                 PaymentRequestSummary(
                     contactName: contactName,
                     note: request.note.isEmpty ? nil : request.note,
-                    accentColor: option?.color ?? .purpleAccent
+                    accentColor: request.isUsdt ? .usdtAccent : option?.color ?? .purpleAccent
                 )
 
-                PaykitPayFromPicker(option: $option, identifierPrefix: "PaymentRequest")
+                if request.isUsdt {
+                    if let usdtFeeCap {
+                        UsdtDetailCell(title: t("wallet__activity_fee"), value: usdtExactAmount(usdtFeeCap), icon: "speed-normal")
+                            .accessibilityIdentifier("PaymentRequestFee")
+                    }
+                } else {
+                    PaykitPayFromPicker(option: $option, identifierPrefix: "PaymentRequest")
 
-                if option == .savings {
-                    PaykitFeeRow(speed: speed, fee: estimatedFee(speed), identifier: "PaymentRequestFee") { path.append(.fee) }
-                } else if option == .spending, let spendingOnchainFee {
-                    PaykitSpendingOnchainFeeRow(fee: spendingOnchainFee, identifier: "PaymentRequestSpendingOnchainFee")
+                    if option == .savings {
+                        PaykitFeeRow(speed: speed, fee: estimatedFee(speed), identifier: "PaymentRequestFee") { path.append(.fee) }
+                    } else if option == .spending, let spendingOnchainFee {
+                        PaykitSpendingOnchainFeeRow(fee: spendingOnchainFee, identifier: "PaymentRequestSpendingOnchainFee")
+                    }
                 }
             }
 
@@ -179,6 +202,8 @@ struct PaymentRequestSheet: View {
                     isLoading: isPaying
                 ) {
                     confirmed = []
+                    // The same PIN or biometric check as any payment, when the user requires one.
+                    guard await authorization.authorize(settings: settings) else { return }
                     await pay()
                 }
                 .accessibilityIdentifier("PaymentRequestConfirmPay")
@@ -207,6 +232,9 @@ struct PaymentRequestSheet: View {
                 confirmed = []
                 app.toast(type: .error, title: t("wallet__payment_request"), description: t("wallet__payment_request_refused"))
             }
+        } catch is CancellationError {
+            // A wipe or sign-out ended the payment; it has nothing to report.
+            confirmed = []
         } catch {
             confirmed = []
             app.toast(error)
@@ -220,6 +248,8 @@ struct PaymentRequestSheet: View {
         do {
             try await host.decline(request.id)
             sheets.hideSheetIfActive(.paymentRequest, reason: "Payment request declined")
+        } catch is CancellationError {
+            // A wipe or sign-out ended the decline; it has nothing to report.
         } catch {
             app.toast(error)
         }

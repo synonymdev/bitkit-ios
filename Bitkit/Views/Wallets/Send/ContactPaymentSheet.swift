@@ -55,6 +55,7 @@ struct ContactPaymentSheet: View {
     @State private var isPaying = false
     @State private var question: PaykitPaymentConfirmation?
     @State private var confirmed: [PaymentRefusal] = []
+    @State private var authorization = PaymentAuthorization()
 
     private var publicKey: String {
         config.publicKey
@@ -96,15 +97,19 @@ struct ContactPaymentSheet: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ContactPaymentSheet")
         .interactiveDismissDisabled(isPaying)
+        .paymentAuthorization(authorization)
         .task {
             speed = settings.defaultTransactionSpeed == .instant ? .normal : settings.defaultTransactionSpeed
             await feeEstimatesManager.getEstimates()
         }
         .task(id: sats) {
             spendingOnchainFee = nil
-            spendingOnchainFee = await PaykitPaymentChoice.spendingOnchainFeeSats(
+            let fee = await PaykitPaymentChoice.spendingOnchainFeeSats(
                 sats: sats, lightningSats: UInt64(max(wallet.maxSendLightningSats, 0)), quoteAddress: wallet.onchainAddress
             )
+            // A quote for an amount the user changed meanwhile is not this one's.
+            guard !Task.isCancelled else { return }
+            spendingOnchainFee = fee
         }
         .paykitConfirmation($question, onCancel: { confirmed = [] }) { refusal in
             confirmed.append(refusal)
@@ -191,6 +196,8 @@ struct ContactPaymentSheet: View {
 
             CustomButton(title: t("common__pay"), isDisabled: plan == nil, isLoading: isPaying) {
                 confirmed = []
+                // The same PIN or biometric check as any payment, when the user requires one.
+                guard await authorization.authorize(settings: settings) else { return }
                 await pay()
             }
             .accessibilityIdentifier("ContactPaymentPay")
@@ -216,7 +223,7 @@ struct ContactPaymentSheet: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 0) {
-                    ForEach(publicEndpoints, id: \.payload) { endpoint in
+                    ForEach(publicEndpoints, id: \.self) { endpoint in
                         publicEndpointRow(endpoint)
                     }
                 }
@@ -276,6 +283,9 @@ struct ContactPaymentSheet: View {
                     app.toast(type: .error, title: t("slashtags__error_pay_title"), description: t("wallet__contact_pay_refused"))
                 }
             }
+        } catch is CancellationError {
+            // A wipe or sign-out ended the payment; it has nothing to report.
+            confirmed = []
         } catch {
             confirmed = []
             app.toast(error)
@@ -296,6 +306,8 @@ struct ContactPaymentSheet: View {
             publicEndpoints = endpoints
             self.isClockBehind = isClockBehind
             path.append(.publicEndpoints)
+        } catch is CancellationError {
+            // A wipe or sign-out ended the lookup; it has nothing to report.
         } catch {
             app.toast(error)
         }

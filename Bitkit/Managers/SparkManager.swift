@@ -31,7 +31,7 @@ final class SparkManager: ChannelFreeLightningRail {
 
     private nonisolated(unsafe) static let contactWithdrawalResolutionSubject = PassthroughSubject<SparkContactWithdrawalResolution, Never>()
     /// How each contact withdrawal's journal closes, which a pending send screen waits on.
-    static var contactWithdrawalResolutionPublisher: AnyPublisher<SparkContactWithdrawalResolution, Never> {
+    nonisolated static var contactWithdrawalResolutionPublisher: AnyPublisher<SparkContactWithdrawalResolution, Never> {
         contactWithdrawalResolutionSubject.eraseToAnyPublisher()
     }
 
@@ -948,7 +948,8 @@ final class SparkManager: ChannelFreeLightningRail {
             status: ldkStatus(payment.status),
             preimage: htlcDetails.preimage,
             timestamp: payment.timestamp,
-            feeSats: sats(payment.fees)
+            feeSats: sats(payment.fees),
+            amountSats: sats(payment.amount)
         )
     }
 
@@ -2917,6 +2918,9 @@ struct SparkWithdrawalAttempt: Hashable {
 struct SparkContactWithdrawalResolution: Equatable {
     let attempt: SparkWithdrawalAttempt
     let txId: String?
+    /// When the journal closed, in Unix seconds, so a later withdrawal of the same amount to the same address isn't read
+    /// as this one.
+    var resolvedAt = UInt64(Date().timeIntervalSince1970)
 }
 
 extension SparkContactWithdrawal {

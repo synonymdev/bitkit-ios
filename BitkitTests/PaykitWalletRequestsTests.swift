@@ -312,6 +312,35 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(ledger.saved, ["a1": .paid])
     }
 
+    func testASecondPaymentWaitsForTheFirstsPlanToEnd() async throws {
+        let first = PaykitPaymentPlan.spending(sats: 100, onchainFeeCapSats: nil)
+        let second = PaykitPaymentPlan(rail: .onchain, amountSats: 200, satsPerVbyte: 5)
+        let plans = try XCTUnwrap(plans)
+        let (started, firstStarted) = AsyncStream.makeStream(of: Void.self)
+        let (release, releaseFirst) = AsyncStream.makeStream(of: Void.self)
+
+        let paying = Task {
+            await plans.during(first) {
+                firstStarted.yield()
+                for await _ in release {
+                    break
+                }
+            }
+        }
+        for await _ in started {
+            break
+        }
+        let secondSaw = Task { await plans.during(second) { plans.current } }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(plans.current, first, "The second payment never stages its plan over the first's")
+
+        releaseFirst.yield()
+        await paying.value
+        let seen = await secondSaw.value
+        XCTAssertEqual(seen, second)
+        XCTAssertNil(plans.current)
+    }
+
     func testConfirmedRefusalsGoBackToPaykitAsTheSameRefusals() async throws {
         let refusal = PaykitFakeRefusal(.mayBePaid(doubt: doubt(unknown: 1)))
 

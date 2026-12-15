@@ -1,4 +1,5 @@
 import BitkitCore
+import Combine
 import Foundation
 import LDKNode
 
@@ -18,6 +19,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     private let balances: UserDefaults
     private let plans: PaykitPaymentPlans
     private let sends: PaykitRailOnchainSends
+    private var resolutions: AnyCancellable?
 
     init(
         lightning: LightningService = .shared,
@@ -29,6 +31,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         self.balances = balances
         self.plans = plans
         self.sends = sends
+        // A withdrawal Spark closes after `pay` returned is recorded as it closes, since Spark keeps no record of it.
+        resolutions = SparkManager.contactWithdrawalResolutionPublisher.sink { sends.settle($0) }
     }
 
     // MARK: Local reads
@@ -294,7 +298,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         if SparkManager.pendingContactWithdrawal?.attempt == attempt {
             return .pending
         }
-        if let resolution = await MainActor.run(body: { SparkManager.lastContactWithdrawalResolution }), resolution.attempt == attempt {
+        if let resolution = await MainActor.run(body: { SparkManager.lastContactWithdrawalResolution }), send.isSettled(by: resolution) {
             // The journal closed without a txid: Spark sent nothing.
             return resolution.txId.map { .sent(txid: $0) } ?? .failed
         }
@@ -309,18 +313,18 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
 
     // MARK: Received
 
-    func receivedLightning(paymentHash: String) async throws -> UInt64? {
+    func receivedLightning(paymentHash: String, msats: UInt64) async throws -> UInt64? {
         let ldk = await lightning.listPayments()
         if let payment = ldk?.first(where: {
             $0.direction == .inbound && $0.status == .succeeded && Self.hash(of: $0.kind)?.caseInsensitiveCompare(paymentHash) == .orderedSame
         }) {
-            return payment.latestUpdateTimestamp * 1000
+            return (payment.amountMsat ?? 0) >= msats ? payment.latestUpdateTimestamp * 1000 : nil
         }
         let rail = try? await lightning.channelFreeRailPayments()
         if let payment = rail?.first(where: {
             $0.direction == .inbound && $0.status == .succeeded && $0.paymentHash.caseInsensitiveCompare(paymentHash) == .orderedSame
         }) {
-            return payment.timestamp * 1000
+            return payment.amountSats >= PaykitBitcoin.satsRoundedUp(msats: msats) ? payment.timestamp * 1000 : nil
         }
         guard ldk != nil, rail != nil else { throw PaykitRailUnavailable() }
         return nil
@@ -350,11 +354,17 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     }
 
     /// One outcome from both rails, since an invoice retried on the other rail is listed by each. A settled payment is
-    /// settled whichever rail paid it; otherwise the rail that carried the latest attempt decides, and without one known
-    /// (after a restart) a pending attempt wins, then a rail that can't list (thrown), then a failure.
+    /// settled whichever rail paid it; then a pending attempt on either rail wins, then a rail that can't list (thrown),
+    /// so a failure is final only once neither rail may still pay. Of the failures, the latest attempt's rail decides.
     static func combined(ldk: LookedUp, rail: LookedUp, latestAttempt: LightningPaymentRail?) throws -> LookedUp {
         for state in [ldk, rail] where state.payment?.status == .succeeded {
             return state
+        }
+        if let pending = [ldk, rail].first(where: { $0.payment?.status == .pending }) {
+            return pending
+        }
+        if ldk == .unavailable || rail == .unavailable {
+            throw PaykitRailUnavailable()
         }
         let latest: LookedUp? = switch latestAttempt {
         case .ldk: ldk
@@ -363,12 +373,6 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         }
         if let latest, latest.payment != nil {
             return latest
-        }
-        if let pending = [ldk, rail].first(where: { $0.payment?.status == .pending }) {
-            return pending
-        }
-        if ldk == .unavailable || rail == .unavailable {
-            throw PaykitRailUnavailable()
         }
         return [ldk, rail].first { $0.payment?.status == .failed } ?? .unknown
     }
@@ -482,6 +486,12 @@ struct PaykitRailOnchainSend: Codable, Equatable {
     var candidateTxid: String?
     /// Ended without paying the payee.
     var failed = false
+
+    /// Whether `resolution` closed this Spark withdrawal: same address and amount, closed after it started. A resolution
+    /// from before it started is an earlier withdrawal's.
+    func isSettled(by resolution: SparkContactWithdrawalResolution) -> Bool {
+        route == .spark && resolution.attempt == SparkWithdrawalAttempt(address: address, amountSats: sats) && resolution.resolvedAt >= startedAt
+    }
 }
 
 /// The attempts' on-chain sends, by attempt ID.
@@ -513,6 +523,24 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
             guard var send = sends[attemptId] else { return }
             change(&send)
             sends[attemptId] = send
+            try? store(sends)
+        }
+    }
+
+    /// Records how Spark closed the open withdrawal `resolution` names, so the outcome survives a restart.
+    func settle(_ resolution: SparkContactWithdrawalResolution) {
+        lock.withLock {
+            var sends = load()
+            let open = sends.filter { $0.value.txid == nil && !$0.value.failed && $0.value.isSettled(by: resolution) }
+            // Spark runs one contact withdrawal at a time, so the latest one started before the close is the one it closed.
+            guard let (attemptId, send) = open.max(by: { $0.value.startedAt < $1.value.startedAt }) else { return }
+            var settled = send
+            if let txId = resolution.txId {
+                settled.txid = txId
+            } else {
+                settled.failed = true
+            }
+            sends[attemptId] = settled
             try? store(sends)
         }
     }

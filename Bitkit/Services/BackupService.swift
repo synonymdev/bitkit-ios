@@ -144,7 +144,15 @@ class BackupService {
     private let walletBackupWriter = WalletBackupWriter()
     private let usdtBackupWriter = WalletBackupWriter()
     private let usdtRecoveryBackup: UsdtRecoveryBackupStore
-    @MainActor weak var usdtWallet: UsdtWalletManager?
+    @MainActor weak var usdtWallet: UsdtWalletManager? {
+        didSet {
+            // A wallet recreated after a wipe replaces the one Paykit reads its USDT balance from.
+            if let usdtWallet, usdtWallet !== oldValue {
+                PaykitUsdtLiveRail.shared.track(usdtWallet)
+            }
+        }
+    }
+
     private var backupJobs: [BackupCategory: Task<Void, Never>] = [:]
     private var runningBackupTasks: [BackupCategory: Task<BackupOutcome, Never>] = [:]
     private var startupMergeTask: Task<Void, Never>?

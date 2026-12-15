@@ -187,6 +187,15 @@ final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
         try await wallet().receiveAddress()
     }
 
+    /// The most a USDT payment of `units` may pay in fees, as the user reviews it: the request names no endpoint before
+    /// Paykit picks one, and bitkit-core refuses a quote to the wallet's own address, so it is quoted to a fixed address
+    /// that holds no USDT, the costliest kind of recipient.
+    func feeCap(units: UInt64) async throws -> UInt64 {
+        try await quote(recipient: Self.feeQuoteRecipient, units: units).maximumFee
+    }
+
+    static let feeQuoteRecipient = "0x7a3f09c51d2e4b86a0c3e5f7d9b1a2c4e6f80913"
+
     func quote(recipient: String, units: UInt64) async throws -> UsdtQuote {
         let amount = PaykitBitcoin.decimalString(units: units, digits: Int(PaykitUsdt.fractionDigits))
         return try await wallet().quote(recipient: recipient, amount: amount, destination: .arbitrum)

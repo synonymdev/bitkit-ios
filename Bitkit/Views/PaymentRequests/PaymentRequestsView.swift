@@ -55,6 +55,8 @@ final class PaymentRequestsModel {
 
     private let host: PaykitRequestsHost
     private let checks: PaykitPaymentChecks
+    /// The latest load; an older one that ends later keeps its result to itself.
+    private var loads = 0
 
     init(host: PaykitRequestsHost = PaykitWalletRequests.shared, checks: PaykitPaymentChecks = .live) {
         self.host = host
@@ -62,15 +64,25 @@ final class PaymentRequestsModel {
     }
 
     func load() async {
+        loads += 1
+        let load = loads
         do {
-            incoming = try await host.incomingRequests()
-            sent = try await host.sentRequests()
+            let incoming = try await host.incomingRequests()
+            let sent = try await host.sentRequests()
+            guard load == loads else { return }
+            self.incoming = incoming
+            self.sent = sent
             checked = Set(checks.all().compactMap(\.requestHash))
         } catch PaykitRequestsError.walletUnavailable {
-            // The wallet opens after the node; the next change notification loads it.
+            // No wallet, as after a sign-out, shows no requests; the next change notification loads them once it opens.
+            guard load == loads else { return }
+            incoming = []
+            sent = []
+            checked = []
         } catch {
             Logger.warn("Payment requests not loaded: \(error)", context: "PaymentRequestsModel")
         }
+        guard load == loads else { return }
         hasLoaded = true
     }
 
@@ -312,6 +324,8 @@ struct PaymentRequestsView: View {
     private func decline(_ request: PaykitIncomingRequest) async {
         do {
             try await model.decline(request)
+        } catch is CancellationError {
+            // A wipe or sign-out ended the decline; it has nothing to report.
         } catch {
             app.toast(error)
         }

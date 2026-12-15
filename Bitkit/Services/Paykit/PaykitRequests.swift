@@ -155,7 +155,7 @@ struct PaykitSentRequest: Codable, Identifiable, Equatable {
 }
 
 /// A public endpoint a payee's app publishes, as the payer reads it.
-struct PaykitPublicEndpoint: Equatable {
+struct PaykitPublicEndpoint: Hashable {
     let appId: Data
     let identifier: String
     let payload: String
@@ -217,20 +217,42 @@ extension PaykitRequestsHost {
     }
 }
 
-/// The user's choice for the next payment, read by the method while Paykit pays. One payment runs at a time.
+/// The user's choice for the next payment, read by the method while Paykit pays. One payment runs at a time: a second
+/// waits for the first to end, so it never pays under the first one's rail or fee cap.
 final class PaykitPaymentPlans: @unchecked Sendable {
     static let shared = PaykitPaymentPlans()
 
     private let lock = NSLock()
     private var plan: PaykitPaymentPlan?
+    private var isPaying = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
 
     var current: PaykitPaymentPlan? {
         lock.withLock { plan }
     }
 
     func during<T>(_ plan: PaykitPaymentPlan, _ body: () async throws -> T) async rethrows -> T {
+        await withCheckedContinuation { turn in
+            lock.withLock {
+                if isPaying {
+                    waiting.append(turn)
+                } else {
+                    isPaying = true
+                    turn.resume()
+                }
+            }
+        }
         lock.withLock { self.plan = plan }
-        defer { lock.withLock { self.plan = nil } }
+        defer {
+            lock.withLock {
+                self.plan = nil
+                if waiting.isEmpty {
+                    isPaying = false
+                } else {
+                    waiting.removeFirst().resume()
+                }
+            }
+        }
         return try await body()
     }
 }
