@@ -127,7 +127,9 @@ struct PaymentRequestSheet: View {
             speed = settings.defaultTransactionSpeed == .instant ? .normal : settings.defaultTransactionSpeed
             option = PaykitPaymentChoice.defaultOption(sats: sats, spendingSats: UInt64(max(wallet.maxSendLightningSats, 0)))
             await feeEstimatesManager.getEstimates()
-            spendingOnchainFee = await PaykitPaymentChoice.spendingOnchainFeeSats(sats: sats ?? 0, quoteAddress: wallet.onchainAddress)
+            spendingOnchainFee = await PaykitPaymentChoice.spendingOnchainFeeSats(
+                sats: sats ?? 0, lightningSats: UInt64(max(wallet.maxSendLightningSats, 0)), quoteAddress: wallet.onchainAddress
+            )
         }
         .paykitConfirmation($question, onCancel: { confirmed = [] }) { refusal in
             confirmed.append(refusal)
