@@ -173,8 +173,8 @@ enum PubkySwapsRouteService {
         while true {
             try Task.checkCancellation()
             // A wipe, or a restore of another wallet, ends the polling: the swap is that earlier wallet's.
-            guard try walletFingerprint() == wallet else { throw CancellationError() }
             let (mnemonic, passphrase) = try secrets()
+            guard Self.fingerprint(mnemonic, passphrase) == wallet else { throw CancellationError() }
             let state: PubkySwapRouteState?
             do {
                 state = try await pubkySwapsAdvance(swapId: swapId, mnemonic: mnemonic, bip39Passphrase: passphrase).state
@@ -206,6 +206,10 @@ enum PubkySwapsRouteService {
     /// Tells wallets apart in this process by mnemonic and passphrase together, without keeping either.
     private static func walletFingerprint() throws -> Int {
         let (mnemonic, passphrase) = try secrets()
+        return fingerprint(mnemonic, passphrase)
+    }
+
+    private static func fingerprint(_ mnemonic: String, _ passphrase: String?) -> Int {
         var hasher = Hasher()
         hasher.combine(mnemonic)
         hasher.combine(passphrase)

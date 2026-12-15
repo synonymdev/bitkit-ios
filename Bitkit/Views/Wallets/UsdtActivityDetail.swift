@@ -56,6 +56,7 @@ struct UsdtActivityDetail: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var showDetails = false
+    @State private var needsPaykitCheck = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -123,6 +124,7 @@ struct UsdtActivityDetail: View {
         .padding(.horizontal, 16)
         .bottomSafeAreaPadding()
         .navigationBarHidden(true)
+        .paykitPaymentCheck(activityId: transferId, needsCheck: $needsPaykitCheck)
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
@@ -161,7 +163,7 @@ struct UsdtActivityDetail: View {
                 BodySSBText(name, lineHeight: 20)
             }
         }
-        PaykitPaymentCheckNote(activityId: transfer.id)
+        PaykitPaymentCheckNote(isShown: needsPaykitCheck)
     }
 
     @ViewBuilder
