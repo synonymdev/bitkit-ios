@@ -2,6 +2,8 @@ import XCTest
 
 final class ProfileRecoveryUITests: XCTestCase {
     private var app: XCUIApplication!
+    /// On CI one accessibility query can take over 4 s, so a 5 s wait can end before its first answer.
+    private let uiTimeout: TimeInterval = 30
 
     override func setUpWithError() throws {
         try super.setUpWithError()
@@ -18,7 +20,7 @@ final class ProfileRecoveryUITests: XCTestCase {
     }
 
     func testProfileControlsStayReadOnlyUntilSessionAndProfileRecover() {
-        XCTAssertTrue(app.staticTexts["ProfileViewName"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["ProfileViewName"].waitForExistence(timeout: uiTimeout))
         assertReadOnlyControls()
 
         let popup = app.descendants(matching: .any)["ProfilePubkyCopiedToast"].firstMatch
@@ -31,9 +33,9 @@ final class ProfileRecoveryUITests: XCTestCase {
             let copy = app.buttons[id]
             XCTAssertTrue(copy.isEnabled)
             copy.tap()
-            XCTAssertTrue(popup.waitForExistence(timeout: 5))
+            XCTAssertTrue(popup.waitForExistence(timeout: uiTimeout))
             popup.tap()
-            XCTAssertTrue(popup.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(popup.waitForNonExistence(timeout: uiTimeout))
             app.buttons["ProfileFixtureClipboard"].tap()
             waitForClipboard("profile-recovery-fixture")
         }
@@ -54,7 +56,7 @@ final class ProfileRecoveryUITests: XCTestCase {
             waitForStatus("Idle")
         }
 
-        XCTAssertTrue(app.buttons["ProfileRetry"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["ProfileRetry"].waitForNonExistence(timeout: uiTimeout))
         XCTAssertFalse(app.buttons["ProfileSignOut"].exists)
         XCTAssertTrue(app.buttons["ProfileAddTag"].isEnabled)
         XCTAssertTrue(app.buttons["Tag-public-tag-delete"].exists)
@@ -62,7 +64,7 @@ final class ProfileRecoveryUITests: XCTestCase {
         let edit = app.buttons["ProfileEdit"]
         XCTAssertTrue(edit.isEnabled)
         edit.tap()
-        XCTAssertTrue(app.staticTexts["ProfileFixtureEditing"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["ProfileFixtureEditing"].waitForExistence(timeout: uiTimeout))
     }
 
     func testRestoredProfileDisconnectReachesOriginalOwnerPreparation() {
@@ -117,7 +119,7 @@ final class ProfileRecoveryUITests: XCTestCase {
     private func assertReadOnlyControls() {
         scrollToBottom()
         let edit = app.buttons["ProfileEdit"]
-        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        XCTAssertTrue(edit.waitForExistence(timeout: uiTimeout))
         XCTAssertFalse(edit.isEnabled)
         XCTAssertTrue(app.scrollViews.firstMatch.frame.contains(edit.frame))
         edit.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -135,7 +137,7 @@ final class ProfileRecoveryUITests: XCTestCase {
     private func waitForStatus(_ value: String) {
         let status = app.staticTexts["ProfileFixtureStatus"]
         let matches = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", value), object: status)
-        let result = XCTWaiter.wait(for: [matches], timeout: 5)
+        let result = XCTWaiter.wait(for: [matches], timeout: uiTimeout)
         if result != .completed {
             let trace = XCTAttachment(string: "Expected: \(value)\nStatus: \(status.label)\n\(status.value as? String ?? "No fixture trace")")
             trace.name = "Profile recovery fixture events"
@@ -153,10 +155,19 @@ final class ProfileRecoveryUITests: XCTestCase {
         XCTAssertEqual(result, .completed)
     }
 
+    /// The fixture holds the toast until it is dragged away, so a slow query still sees it and a toast that never showed fails.
+    private func waitForErrorToast(_ title: String) {
+        let toast = app.staticTexts[title]
+        XCTAssertTrue(toast.waitForExistence(timeout: uiTimeout))
+        let start = toast.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.2, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -150)))
+        XCTAssertTrue(toast.waitForNonExistence(timeout: uiTimeout))
+    }
+
     private func waitForClipboard(_ value: String) {
         let clipboard = app.staticTexts["ProfileFixtureClipboardValue"]
         let matches = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", value), object: clipboard)
-        let result = XCTWaiter.wait(for: [matches], timeout: 5)
+        let result = XCTWaiter.wait(for: [matches], timeout: uiTimeout)
         if result != .completed {
             let trace = XCTAttachment(string: "Expected fixture value: \(value)\n\(clipboard.value as? String ?? "No clipboard trace")")
             trace.name = "Profile recovery clipboard events"

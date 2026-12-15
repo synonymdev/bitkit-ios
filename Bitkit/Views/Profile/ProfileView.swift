@@ -34,12 +34,25 @@ struct ProfileDestinationView: View {
     }
 }
 
+private struct CopiedPopupDurationKey: EnvironmentKey {
+    static let defaultValue: Duration = .seconds(3)
+}
+
+extension EnvironmentValues {
+    /// How long the copied pubky popup stays up. UI tests raise it, since one query on CI can outlast the default.
+    var copiedPopupDuration: Duration {
+        get { self[CopiedPopupDurationKey.self] }
+        set { self[CopiedPopupDurationKey.self] = newValue }
+    }
+}
+
 struct ProfileView: View {
     var automaticallyDismissCopyPopup = true
 
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
+    @Environment(\.copiedPopupDuration) private var copiedPopupDuration
 
     @State private var screenOwner: PubkyProfileManager.RemovalPresentationOwner?
     @State private var isRefreshing = true
@@ -209,7 +222,7 @@ struct ProfileView: View {
         hideCopiedPopupTask?.cancel()
         guard automaticallyDismissCopyPopup else { return }
         hideCopiedPopupTask = Task {
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: copiedPopupDuration)
             guard !Task.isCancelled else { return }
             copiedPublicKey = nil
         }
