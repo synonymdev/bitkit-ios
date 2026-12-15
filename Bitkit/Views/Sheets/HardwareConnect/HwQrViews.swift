@@ -109,8 +109,19 @@ struct UrFrameScanner: View {
         let frames = (scanned ?? "").split(whereSeparator: \.isWhitespace).map(String.init)
             .filter { $0.lowercased().hasPrefix("ur:") }
         for frame in frames {
-            // The decoder starts another code's frames afresh itself, and keeps its progress past a frame it refuses.
-            guard let status = try? decoder.receive(frame: frame) else {
+            // The decoder starts another code's frames afresh itself, and keeps its progress past a frame it refuses. It
+            // refuses a new code's frames as too large while it still holds many frames of a longer one: that code
+            // starts afresh here instead.
+            let status: UrDecoderStatus
+            do {
+                status = try decoder.receive(frame: frame)
+            } catch UrError.TooLarge {
+                // Tried on a fresh decoder first: a stray frame leaves the scan in progress.
+                let fresh = UrDecoder()
+                guard let restarted = try? fresh.receive(frame: frame) else { continue }
+                decoder = fresh
+                status = restarted
+            } catch {
                 Logger.debug("Dropped a UR frame the decoder refused", context: "UrFrameScanner")
                 continue
             }
