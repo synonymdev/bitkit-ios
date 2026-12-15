@@ -449,8 +449,9 @@ final class JadeManager {
         // The user removed this wallet without keeping its data while it was added by QR code, which could not
         // name the older id: that data is dropped here, not adopted.
         let dropped = droppedWalletId(xpubs: xpubs)
-        let isDropped = dropped != nil
         let walletId = resolvedWalletId(previous: previous, walletKey: walletKey, xpubs: xpubs, in: devices, dropped: dropped)
+        // A paired entry sharing a key wins over the mark, and then nothing is dropped: that wallet still holds its data.
+        let isDropped = dropped != nil && walletId == dropped
         // A name given to the same wallet added by QR code carries over.
         let named = HwKnownDeviceMatching.named(in: devices, previous: previous, walletKey: walletKey)
             ?? devices.first { walletId != nil && $0.resolvedWalletId == walletId && $0.customLabel != nil }
