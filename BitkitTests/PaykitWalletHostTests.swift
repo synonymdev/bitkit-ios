@@ -156,6 +156,8 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         var authValues: Set<[Data]> = []
         var killAt: Step?
         var signerRestoreRequired = false
+        var closed: [String] = []
+        var onComplete: () -> Void = {}
 
         private func run(_ step: Step) throws {
             calls.append(step)
@@ -212,18 +214,27 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         func complete(reference: Data) async throws -> String {
             references.insert(reference)
             try run(.complete)
+            onComplete()
             return "wallet"
+        }
+
+        func close(_ wallet: String) async {
+            closed.append(wallet)
         }
     }
 
     private final class MemoryStateStore: PaykitEnrollmentStateStore {
         var state: PaykitEnrollmentState?
+        var refusesInstalledState = false
 
         func load() throws -> PaykitEnrollmentState? {
             state
         }
 
         func save(_ state: PaykitEnrollmentState) throws {
+            if refusesInstalledState, state.appId != nil {
+                throw Killed()
+            }
             self.state = state
         }
     }
@@ -258,6 +269,35 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             XCTAssertEqual(steps.authValues.count, 1, "kill at \(killAt)")
             XCTAssertEqual(stateStore.state?.appId, Data([0xA1]))
         }
+    }
+
+    func testAFailedSaveAfterCompletionShutsTheWalletDown() async throws {
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        stateStore.refusesInstalledState = true
+
+        do {
+            _ = try await enroll(flow(steps, stateStore))
+            XCTFail("expected the save to fail")
+        } catch is Killed {}
+
+        XCTAssertEqual(steps.closed, ["wallet"])
+        XCTAssertNil(stateStore.state?.appId)
+    }
+
+    func testAnEndedAttemptShutsDownTheWalletItsEnrollmentCompleted() async throws {
+        let steps = FakeSteps()
+        let attempt = PaykitOpenAttempt()
+        let stateStore = PaykitAttemptStateStore(base: MemoryStateStore(), attempt: attempt)
+        let flow = PaykitEnrollmentFlow(steps: steps, stateStore: stateStore, clientId: "bitkit.to", identity: "pubkyA")
+        steps.onComplete = { attempt.end() }
+
+        do {
+            _ = try await flow.enroll(identitySecret: Data([9]), dispatchOrigin: "https://dispatch.example", confirmSignerTakeover: { false })
+            XCTFail("expected the ended attempt to refuse the save")
+        } catch is CancellationError {}
+
+        XCTAssertEqual(steps.closed, ["wallet"])
     }
 
     func testSignerRestoreRequiredRestoresAndApprovesAgainOnlyOnTheUsersYes() async throws {

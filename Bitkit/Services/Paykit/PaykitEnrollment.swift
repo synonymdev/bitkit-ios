@@ -59,6 +59,7 @@ protocol PaykitEnrollmentSteps {
     func restoreOwnSigner(identitySecret: Data) async throws
     func accept(reference: Data, identity: Data, claim: Data) async throws
     func complete(reference: Data) async throws -> Wallet
+    func close(_ wallet: Wallet) async
 }
 
 struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
@@ -105,6 +106,14 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
     func complete(reference: Data) async throws -> NativeWallet {
         try await host.completeEnrollment(reference: reference)
     }
+
+    func close(_ wallet: NativeWallet) async {
+        do {
+            try await wallet.shutdown()
+        } catch {
+            Logger.warn("Paykit wallet shutdown failed: \(PaykitWalletService.describe(error))", context: "PaykitWalletService")
+        }
+    }
 }
 
 /// Self-enrollment with the user's identity key (Paykit FFI README, "Enroll with the user's identity key"). Every step is
@@ -150,7 +159,13 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         try await steps.accept(reference: state.reference, identity: approval.identity, claim: approval.claim)
         let wallet = try await steps.complete(reference: state.reference)
         state.appId = info.appId
-        try stateStore.save(state)
+        do {
+            try stateStore.save(state)
+        } catch {
+            // The caller only closes a wallet it gets back, so one that never reaches it shuts down here.
+            await steps.close(wallet)
+            throw error
+        }
         return wallet
     }
 }

@@ -264,7 +264,7 @@ struct UsdtSendView: View {
             guard !Task.isCancelled, settings.isUsdtEnabled, !busy, !submitted, !hasReview, maximumQuote == nil, !paysFromSpending,
                   editingAmount, !showingNetworks,
                   !initialRecipient.isEmpty, recipient == initialRecipient, amount == initialAmount, destination == .arbitrum,
-                  (try? usdtParseAmount(value: amount)) != nil else { return }
+                  UsdtAmountInput.atomic(amount) != nil else { return }
             busy = true
             do { quote = try await prepareQuote() }
             catch { self.error = UsdtWalletManager.message(for: error) }
@@ -499,10 +499,11 @@ struct UsdtSendView: View {
                 onPress: enterAmount
             )
             CustomButton(title: t("common__continue"),
-                         isDisabled: busy || awaitsSpendingRoute || (try? usdtParseAmount(value: amount)) == nil,
+                         isDisabled: busy || awaitsSpendingRoute || UsdtAmountInput.atomic(amount) == nil,
                          isLoading: busy && !preparingMaximum, titleKerning: 0, titleLineHeight: 20)
             {
-                guard !busy, !hasReview else { return }
+                guard !busy, !hasReview, let normalized = UsdtAmountInput.normalized(amount) else { return }
+                amount = normalized
                 busy = true
                 error = nil
                 defer { busy = false }
@@ -1324,7 +1325,7 @@ struct UsdtSendView: View {
                 recipient: recipient, route: route, destination: destination, usdtAmount: nil, amountSats: nil
             )
         } else {
-            let usdtAmount = try usdtParseAmount(value: amount.replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: "."))
+            let usdtAmount = try UsdtAmountInput.parse(amount)
             guard let sats = SparkCrossChain.sats(usdtAtomic: usdtAmount, rate: currency.paykitRate) else {
                 throw PaykitAmountError.rateUnavailable
             }

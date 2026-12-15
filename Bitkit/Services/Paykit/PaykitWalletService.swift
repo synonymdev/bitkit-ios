@@ -103,6 +103,7 @@ final class PaykitWalletService: Sendable {
             }
             state = nil
         }
+        try attempt.check()
         try await PubkySessionService.shared.ensureDispatchSession(secretKeyHex: secretKeyHex)
         try attempt.check()
 
@@ -334,14 +335,5 @@ final class PaykitWalletService: Sendable {
     private static func describe(_ name: String, _ failure: WalletFailure) -> String {
         let refusal = failure.dispatchRefusal().map { " dispatch_refusal=\(refusalName($0.kind()))" } ?? ""
         return "\(name) code=\(failure.code()) context=\(failure.context())\(refusal)"
-    }
-}
-
-extension PubkySessionService {
-    /// Self-enrollment writes the Dispatch paths through the identity's own session. A session restored with the older
-    /// scope lacks them, so it is replaced by a fresh sign-in, never kept beside a second one.
-    func ensureDispatchSession(secretKeyHex: String) async throws {
-        guard session?.capabilities.contains(Self.dispatchCapabilities) != true else { return }
-        _ = try await signIn(secretKeyHex: secretKeyHex)
     }
 }

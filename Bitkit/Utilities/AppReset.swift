@@ -54,12 +54,25 @@ final class AppReset: WipeStepExecutor {
             TrezorUiHandler.shared.allowPinRequests()
             TrezorTransport.shared.allowPairingCodeRequests()
         }
-        await PubkySessionService.shared.resetForWalletWipe(isWiping: true)
-        defer { Task { await PubkySessionService.shared.resetForWalletWipe() } }
-        // A server switch restarts the node, so one under way finishes first, and no new one starts until the wipe ends.
-        defer { SettingsViewModel.shared.endServerSettingsWipe() }
-        try await Self.bounded("server settings") { await SettingsViewModel.shared.beginServerSettingsWipe() }
-        try await steps()
+        try await Self.withPubkySessionsHeld(PubkySessionService.shared) {
+            // A server switch restarts the node, so one under way finishes first, and no new one starts until the wipe ends.
+            defer { SettingsViewModel.shared.endServerSettingsWipe() }
+            try await Self.bounded("server settings") { await SettingsViewModel.shared.beginServerSettingsWipe() }
+            try await steps()
+        }
+    }
+
+    /// No Pubky session activates while `body` runs, and the hold ends before this returns, so a sign-in right after the
+    /// wipe, or the next attempt's hold, never races it.
+    static func withPubkySessionsHeld(_ service: PubkySessionService, _ body: () async throws -> Void) async throws {
+        await service.resetForWalletWipe(isWiping: true)
+        do {
+            try await body()
+        } catch {
+            await service.resetForWalletWipe()
+            throw error
+        }
+        await service.resetForWalletWipe()
     }
 
     func run(_ step: WipeStep) async throws {

@@ -395,6 +395,8 @@ actor PubkySessionService {
         var signUp: @Sendable (_ secretKeyHex: String, _ homeserverPublicKey: String, _ signupCode: String?) async throws -> PubkyGrantSession
         var revoke: @Sendable (_ sessionSecret: String) async throws -> Void
         var startRepublish: @Sendable (_ publicKey: String?) -> Void
+        var activateCachedIdentity: @Sendable (_ publicKey: String, _ previousPublicKey: String?) async -> Void
+        var startPaykitWalletIfNodeRunning: @Sendable () async -> Void
 
         static let live = Backend(
             configureClient: {
@@ -427,7 +429,9 @@ actor PubkySessionService {
                 )
             },
             revoke: { try await BitkitCore.pubkyRevokeGrantSession(sessionSecret: $0, clientId: PubkySessionService.clientID) },
-            startRepublish: { PubkyIdentityRepublisher.shared.startRepublish(publicKey: $0) }
+            startRepublish: { PubkyIdentityRepublisher.shared.startRepublish(publicKey: $0) },
+            activateCachedIdentity: { await PubkyProfileManager.activateCachedIdentity(publicKey: $0, previousPublicKey: $1) },
+            startPaykitWalletIfNodeRunning: { await PubkyProfileManager.startPaykitWalletIfNodeRunning() }
         )
     }
 
@@ -526,6 +530,20 @@ actor PubkySessionService {
         return try await signIn(secretKeyHex: secretKeyHex, generation: generation)
     }
 
+    /// Voids session work in flight without dropping the session. A sign-out calls it before it stops the Paykit wallet, so a
+    /// sign-in already running cannot activate while the wallet shuts down.
+    func invalidatePendingWork() {
+        walletGeneration += 1
+    }
+
+    /// Self-enrollment writes the Dispatch paths through the identity's own session. A session restored with the older
+    /// scope lacks them, so it is replaced by a fresh sign-in, never kept beside a second one. The Paykit open that calls
+    /// this is what starts the wallet, so the sign-in does not start it again.
+    func ensureDispatchSession(secretKeyHex: String) async throws {
+        guard session?.capabilities.contains(Self.dispatchCapabilities) != true else { return }
+        _ = try await signIn(secretKeyHex: secretKeyHex, generation: walletGeneration, startsPaykitWallet: false)
+    }
+
     func signOut() async throws {
         walletGeneration += 1
         if let session {
@@ -547,10 +565,12 @@ actor PubkySessionService {
         session = nil
     }
 
-    private func signIn(secretKeyHex: String, generation: Int) async throws -> PubkyGrantSession {
+    private func signIn(secretKeyHex: String, generation: Int, startsPaykitWallet: Bool = true) async throws -> PubkyGrantSession {
+        // A grant issued now could never activate, and nothing would revoke it.
+        guard generation == walletGeneration, !isWalletWipeRunning else { throw PubkyServiceError.identityChanged }
         try await configureClient()
         let session = try await backend.signIn(secretKeyHex)
-        try await activate(session, generation: generation, secretKeyHex: secretKeyHex)
+        try await activate(session, generation: generation, secretKeyHex: secretKeyHex, startsPaykitWallet: startsPaykitWallet)
         return session
     }
 
@@ -561,8 +581,11 @@ actor PubkySessionService {
         return normalized
     }
 
-    /// Throws `identityChanged` without persisting anything when a sign-out, forget or wipe ran since `generation`.
-    private func activate(_ newSession: PubkyGrantSession, generation: Int, secretKeyHex: String? = nil) async throws {
+    /// Throws `identityChanged` when a sign-out, forget or wipe ran since `generation`: without persisting anything, or, when
+    /// it ran during the hop to the main actor, leaving what was persisted to it.
+    private func activate(
+        _ newSession: PubkyGrantSession, generation: Int, secretKeyHex: String? = nil, startsPaykitWallet: Bool = true
+    ) async throws {
         guard generation == walletGeneration, !isWalletWipeRunning else { throw PubkyServiceError.identityChanged }
         let previousPublicKey = publicKey
         try Keychain.upsert(key: .paykitSession, data: Data(newSession.sessionSecret.utf8))
@@ -571,15 +594,17 @@ actor PubkySessionService {
         }
         session = newSession
         if let publicKey {
-            await PubkyProfileManager.activateCachedIdentity(publicKey: publicKey, previousPublicKey: previousPublicKey)
+            await backend.activateCachedIdentity(publicKey, previousPublicKey)
             // The hop to the main actor lets a sign-out or wipe run; one that did owns the state from here.
-            guard generation == walletGeneration else { return }
+            guard generation == walletGeneration else { throw PubkyServiceError.identityChanged }
         }
         if AdoptedPubkyReference.current != nil {
             SharedPubkyKeychain.removeAllOwn()
         }
         backend.startRepublish(publicKey ?? newSession.publicKey)
-        await PubkyProfileManager.startPaykitWalletIfNodeRunning()
+        if startsPaykitWallet {
+            await backend.startPaykitWalletIfNodeRunning()
+        }
     }
 }
 

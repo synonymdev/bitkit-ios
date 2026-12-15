@@ -1579,7 +1579,9 @@ class PubkyProfileManager: ObservableObject {
             Self.endSessionMutation()
         }
         try await Task.detached {
-            // The Paykit wallet runs on this identity's key and session, so it stops before they go.
+            // The Paykit wallet runs on this identity's key and session, so it stops before they go. Session work in flight
+            // is voided first, so an open the shutdown waits for cannot sign in again.
+            await PubkySessionService.shared.invalidatePendingWork()
             await PaykitWalletService.shared.shutdown()
             try await performSessionCleanup()
             await Self.clearLocalAppState()

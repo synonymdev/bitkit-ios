@@ -192,6 +192,48 @@ final class PubkyBitkitProfileMigrationTests: XCTestCase {
         XCTAssertTrue(published.isEmpty)
     }
 
+    func testProfileDeletedOnPubkyAppIsNotFoundEvenWithUnreadableCopy() async throws {
+        let owner = PubkyPublicKeyFormat.normalized(publicKey) ?? publicKey
+        UserDefaults.standard.set([owner], forKey: PubkyAppProfileStore.pubkyAppProfileOwnersKey)
+        let io = ProfileIOStub(copy: .failure(URLError(.notConnectedToInternet)))
+        let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: publicKey))
+
+        do {
+            _ = try await store.load(publicKey: publicKey)
+            XCTFail("A profile deleted on pubky.app is not found, whether or not Bitkit's copy reads")
+        } catch PubkyServiceError.profileNotFound {}
+    }
+
+    func testFailedLoadAfterEditBeganDoesNotUndoTagDeletion() async throws {
+        let io = ProfileIOStub(copy: .success(taggedCopy), pubkyProfile: snapshot(revision: "r0"))
+        let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: publicKey))
+        let form = try await formRemovingWork(store)
+
+        await io.failNextCopyRead(URLError(.notConnectedToInternet))
+        let failed = try await store.load(publicKey: publicKey)
+        XCTAssertTrue(failed.tagsUnread)
+        try await store.save(form, expectedIdentity: publicKey)
+
+        let copyWrites = await io.copyWrites
+        XCTAssertEqual(copyWrites.map(\.tags), [["friend"]], "A form loaded with the stored tags replaces them")
+    }
+
+    func testCancelledLoadIsRethrownAndDoesNotUndoTagDeletion() async throws {
+        let io = ProfileIOStub(copy: .success(taggedCopy), pubkyProfile: snapshot(revision: "r0"))
+        let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: publicKey))
+        let form = try await formRemovingWork(store)
+
+        await io.failNextCopyRead(CancellationError())
+        do {
+            _ = try await store.load(publicKey: publicKey)
+            XCTFail("Expected the load's cancellation")
+        } catch is CancellationError {}
+        try await store.save(form, expectedIdentity: publicKey)
+
+        let copyWrites = await io.copyWrites
+        XCTAssertEqual(copyWrites.map(\.tags), [["friend"]])
+    }
+
     func testMissingProfileEverywhereIsNotFound() async throws {
         let io = ProfileIOStub(copy: .success(nil))
         let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: publicKey))
@@ -259,6 +301,24 @@ final class PubkyBitkitProfileMigrationTests: XCTestCase {
         XCTAssertNil(blankName["display_name"])
     }
 
+    private var taggedCopy: PubkyProfileData {
+        var data = copy
+        data.tags = ["friend", "work"]
+        return data
+    }
+
+    /// Loads the profile with its stored tags and builds an edit form from it that removes the `work` tag.
+    private func formRemovingWork(_ store: PubkyAppProfileStore) async throws -> PubkyProfileData {
+        let loaded = try await store.load(publicKey: publicKey)
+        XCTAssertFalse(loaded.tagsUnread)
+        XCTAssertEqual(loaded.tags, ["friend", "work"])
+        var form = PubkyProfileData.from(profile: loaded)
+        form.baseRevision = loaded.revision
+        form.baseTagsUnread = loaded.tagsUnread
+        form.tags = ["friend"]
+        return form
+    }
+
     private func snapshot(revision: String, name: String? = nil) -> PubkyProfileSnapshot {
         PubkyProfileSnapshot(
             publicKey: publicKey,
@@ -279,6 +339,7 @@ private actor ProfileIOStub {
     private var copy: Result<PubkyProfileData?, Error>
     private var pubkyProfile: PubkyProfileSnapshot?
     private let copyWriteError: Error?
+    private var nextCopyReadError: Error?
     private(set) var published: [(update: PubkyProfileUpdate, revision: String?)] = []
     private(set) var copyWrites: [PubkyProfileData] = []
 
@@ -293,13 +354,26 @@ private actor ProfileIOStub {
             currentPublicKey: { signedIn },
             fetchPubkyProfile: { _ in await self.pubkyProfile },
             publishPubkyProfile: { update, revision, identity in await self.publish(update, revision: revision, identity: identity) },
-            fetchBitkitProfile: { _ in try await self.currentCopy() },
+            fetchBitkitProfile: { _ in try await self.readCopy() },
             publishBitkitProfile: { data, _ in try await self.writeCopy(data) }
         )
     }
 
     func currentCopy() throws -> PubkyProfileData? {
         try copy.get()
+    }
+
+    /// Makes the store's next read of the copy fail with `error`.
+    func failNextCopyRead(_ error: Error) {
+        nextCopyReadError = error
+    }
+
+    private func readCopy() throws -> PubkyProfileData? {
+        if let error = nextCopyReadError {
+            nextCopyReadError = nil
+            throw error
+        }
+        return try copy.get()
     }
 
     private func writeCopy(_ data: PubkyProfileData) throws {

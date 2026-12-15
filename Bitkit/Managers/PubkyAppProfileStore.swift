@@ -161,7 +161,7 @@ actor PubkyAppProfileStore {
     private var savedProfiles: [UUID: PubkyProfile] = [:]
     /// The avatar still to move to pubky.app, as the last load read it from Bitkit's copy, which a save keeps there.
     private var pendingAvatarUris: [String: String] = [:]
-    /// Identities whose copy the last load could not read, so their tags shown are not the stored ones.
+    /// Identities whose copy the last load could not read, so a form built without a loaded profile lacks the stored tags.
     private var tagsUnavailable: Set<String> = []
     /// Moved on each time a load records whether it read the copy, so a save clears `tagsUnavailable` only if no load
     /// set it since the save began.
@@ -184,6 +184,8 @@ actor PubkyAppProfileStore {
         do {
             copy = try await profileIO.fetchBitkitProfile(key)
             tagsUnavailable.remove(key)
+        } catch let error as CancellationError {
+            throw error
         } catch {
             Logger.warn("Failed to read Bitkit profile copy: \(error)", context: "PubkyAppProfileStore")
             copy = nil
@@ -201,12 +203,8 @@ actor PubkyAppProfileStore {
             }
         } else {
             // Once a pubky.app profile was seen, one missing there was deleted there, so it is not moved back.
-            guard !Self.pubkyAppProfileOwners.contains(key), let copy else {
-                if let copyReadError {
-                    throw copyReadError
-                }
-                throw PubkyServiceError.profileNotFound
-            }
+            guard !Self.pubkyAppProfileOwners.contains(key) else { throw PubkyServiceError.profileNotFound }
+            guard let copy else { throw copyReadError ?? PubkyServiceError.profileNotFound }
             guard await isSignedIn(key), let migrated = await migrate(copy, publicKey: key, generation: generation) else {
                 return copy.toProfile(publicKey: key)
             }
@@ -244,8 +242,9 @@ actor PubkyAppProfileStore {
         let generation = writeGate.generation(key)
         writeGate.beginSave(key)
         defer { writeGate.endSave(key) }
-        // Unread when the edit began or now: either way the form's tags are not the stored ones.
-        let copyUnread = data.baseTagsUnread || tagsUnavailable.contains(key)
+        // The form's own base decides: one loaded with the stored tags replaces them, so a later failed load cannot bring
+        // back tags it removed. A form without a base may have been built after a load that failed, without the tags.
+        let copyUnread = data.baseTagsUnread || (data.baseRevision == nil && tagsUnavailable.contains(key))
         let readEpoch = tagsReadEpochs[key, default: 0]
         var base: PubkyProfile?
         if let baseRevision = data.baseRevision {
@@ -561,8 +560,6 @@ actor PubkyAppProfileStore {
         return try await write()
     }
 
-    /// Sessions from builds before pubky.app profile writes lack its scope; sign in again once to gain it, only while
-    /// `identity` is still signed in, so a sign-out that lands meanwhile is never undone.
     private func publishCopy(_ profile: PubkyProfile, expectedIdentity: String, generation: Int) async throws {
         do {
             try await admitted(expectedIdentity, generation: generation) {
@@ -574,6 +571,8 @@ actor PubkyAppProfileStore {
         }
     }
 
+    /// Sessions from builds before pubky.app profile writes lack its scope; sign in again once to gain it, only while
+    /// `identity` is still signed in, so a sign-out that lands meanwhile is never undone.
     private func withPubkyAppScope<T>(_ identity: String, _ operation: () async throws -> T) async throws -> T {
         do {
             return try await operation()

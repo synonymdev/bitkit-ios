@@ -4,17 +4,31 @@ import XCTest
 
 final class PubkySessionServiceTests: XCTestCase {
     private static let rawPublicKey = "3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
-    private let cachedIdentityKey = "pubky_profile_identity"
+    private static let storedKeys: [KeychainEntryType] = [.paykitSession, .pubkySecretKey]
+
+    // The service writes the device's own keychain entries, so the ones there before a test come back after it.
+    private var savedKeychain: [(KeychainEntryType, Data?)] = []
+    private var savedAdoptedReference: (sourceApp: String, pubky: String)?
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        try clearStoredSession()
+        savedKeychain = try Self.storedKeys.map { try ($0, Keychain.load(key: $0)) }
+        for key in Self.storedKeys {
+            try Keychain.delete(key: key)
+        }
+        savedAdoptedReference = AdoptedPubkyReference.current
         AdoptedPubkyReference.current = nil
     }
 
     override func tearDownWithError() throws {
-        try clearStoredSession()
-        UserDefaults.standard.removeObject(forKey: cachedIdentityKey)
+        for (key, saved) in savedKeychain {
+            if let data = saved {
+                try Keychain.upsert(key: key, data: data)
+            } else {
+                try Keychain.delete(key: key)
+            }
+        }
+        AdoptedPubkyReference.current = savedAdoptedReference
         try super.tearDownWithError()
     }
 
@@ -97,7 +111,10 @@ final class PubkySessionServiceTests: XCTestCase {
         }
         var starts = 0
         PubkyProfileManager.startPaykitWallet = { starts += 1 }
-        let service = PubkySessionService(backend: .stub(signIn: { _ in Self.grantSession(secret: "new-secret") }))
+        let service = PubkySessionService(backend: .stub(
+            signIn: { _ in Self.grantSession(secret: "new-secret") },
+            startPaykitWallet: { await PubkyProfileManager.startPaykitWalletIfNodeRunning() }
+        ))
 
         PubkyProfileManager.isNodeRunning = { false }
         _ = try await service.signIn(secretKeyHex: "secret-key")
@@ -106,6 +123,98 @@ final class PubkySessionServiceTests: XCTestCase {
         PubkyProfileManager.isNodeRunning = { true }
         _ = try await service.signIn(secretKeyHex: "secret-key")
         XCTAssertEqual(starts, 1)
+    }
+
+    func testASignOutDuringTheHopToTheMainActorFailsTheSignIn() async throws {
+        let gate = Gate()
+        let calls = CallLog()
+        let service = PubkySessionService(backend: .stub(
+            signIn: { _ in Self.grantSession(secret: "new-secret") },
+            activateCachedIdentity: { _, _ in await gate.pass() },
+            startPaykitWallet: { await calls.record("start") }
+        ))
+
+        let signIn = Task { try await service.signIn(secretKeyHex: "secret-key") }
+        await gate.waitUntilEntered()
+        try await service.signOut()
+        gate.open()
+
+        do {
+            _ = try await signIn.value
+            XCTFail("A sign-in that a sign-out overtook must not report an active session")
+        } catch PubkyServiceError.identityChanged {}
+        let session = await service.session
+        XCTAssertNil(session)
+        XCTAssertNil(try Keychain.loadString(key: .paykitSession))
+        let recorded = await calls.entries
+        XCTAssertEqual(recorded, [])
+    }
+
+    func testASignOutDuringTheDispatchSignInNeitherActivatesNorStartsPaykit() async throws {
+        let gate = Gate()
+        let calls = CallLog()
+        let service = PubkySessionService(backend: .stub(
+            signIn: { _ in
+                await gate.pass()
+                return Self.grantSession(secret: "new-secret")
+            },
+            startPaykitWallet: { await calls.record("start") }
+        ))
+
+        let ensure = Task { try await service.ensureDispatchSession(secretKeyHex: "secret-key") }
+        await gate.waitUntilEntered()
+        // What a sign-out does before it shuts the Paykit wallet down.
+        await service.invalidatePendingWork()
+        gate.open()
+
+        do {
+            try await ensure.value
+            XCTFail("A dispatch sign-in that a sign-out overtook must not activate")
+        } catch PubkyServiceError.identityChanged {}
+        let session = await service.session
+        XCTAssertNil(session)
+        XCTAssertNil(try Keychain.loadString(key: .paykitSession))
+        let recorded = await calls.entries
+        XCTAssertEqual(recorded, [])
+    }
+
+    func testTheDispatchSignInNeverStartsPaykitAgain() async throws {
+        let calls = CallLog()
+        let service = PubkySessionService(backend: .stub(
+            signIn: { _ in Self.grantSession(secret: "new-secret") },
+            startPaykitWallet: { await calls.record("start") }
+        ))
+
+        try await service.ensureDispatchSession(secretKeyHex: "secret-key")
+        XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "new-secret")
+        let afterDispatch = await calls.entries
+        XCTAssertEqual(afterDispatch, [], "The Paykit open that asked for the session is what starts the wallet")
+
+        _ = try await service.signIn(secretKeyHex: "secret-key")
+        let afterSignIn = await calls.entries
+        XCTAssertEqual(afterSignIn, ["start"])
+    }
+
+    @MainActor
+    func testASignInRightAfterTheWipeScopeReturnsSucceeds() async throws {
+        let service = PubkySessionService(backend: .stub(signIn: { _ in Self.grantSession(secret: "new-secret") }))
+
+        try await AppReset.withPubkySessionsHeld(service) {
+            do {
+                _ = try await service.signIn(secretKeyHex: "secret-key")
+                XCTFail("A sign-in during a wipe must not activate")
+            } catch PubkyServiceError.identityChanged {}
+        }
+        _ = try await service.signIn(secretKeyHex: "secret-key")
+        XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "new-secret")
+
+        do {
+            try await AppReset.withPubkySessionsHeld(service) { throw CancellationError() }
+            XCTFail("expected the wipe attempt to fail")
+        } catch is CancellationError {}
+        _ = try await service.signIn(secretKeyHex: "secret-key")
+        let session = await service.session
+        XCTAssertEqual(session?.sessionSecret, "new-secret")
     }
 
     func testSignOutVoidsRegisteredIdentity() async throws {
@@ -146,11 +255,6 @@ final class PubkySessionServiceTests: XCTestCase {
     private static func grantSession(secret: String) -> PubkyGrantSession {
         PubkyGrantSession(sessionSecret: secret, publicKey: rawPublicKey, clientId: "", capabilities: "")
     }
-
-    private func clearStoredSession() throws {
-        try Keychain.delete(key: .paykitSession)
-        try Keychain.delete(key: .pubkySecretKey)
-    }
 }
 
 private extension PubkySessionService.Backend {
@@ -158,15 +262,20 @@ private extension PubkySessionService.Backend {
         configureClient: @escaping @Sendable () async throws -> Void = {},
         importSession: @escaping @Sendable (String, String?) async throws -> PubkyGrantSession = { _, _ in throw CancellationError() },
         signIn: @escaping @Sendable (String) async throws -> PubkyGrantSession = { _ in throw CancellationError() },
-        signUp: @escaping @Sendable (String, String, String?) async throws -> PubkyGrantSession = { _, _, _ in throw CancellationError() }
+        signUp: @escaping @Sendable (String, String, String?) async throws -> PubkyGrantSession = { _, _, _ in throw CancellationError() },
+        activateCachedIdentity: @escaping @Sendable (String, String?) async -> Void = { _, _ in },
+        startPaykitWallet: @escaping @Sendable () async -> Void = {}
     ) -> Self {
+        // The cached profile metadata and the Paykit wallet are the app's own; tests that need them pass them in.
         Self(
             configureClient: configureClient,
             importSession: importSession,
             signIn: signIn,
             signUp: signUp,
             revoke: { _ in },
-            startRepublish: { _ in }
+            startRepublish: { _ in },
+            activateCachedIdentity: activateCachedIdentity,
+            startPaykitWalletIfNodeRunning: startPaykitWallet
         )
     }
 }
