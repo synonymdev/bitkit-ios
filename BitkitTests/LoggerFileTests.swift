@@ -69,5 +69,6 @@ final class LoggerFileTests: XCTestCase {
         }
 
         XCTAssertNotEqual(Bitkit.Logger.sessionLogFile, firstFile)
+        try? FileManager.default.removeItem(atPath: firstFile)
     }
 }

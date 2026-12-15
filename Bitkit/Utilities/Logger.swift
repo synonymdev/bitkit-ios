@@ -29,7 +29,7 @@ class Logger {
 
         let baseDir = Env.logDirectory
         let contextPrefix = Env.currentExecutionContext.filenamePrefix
-        let part = logFileCount > 1 ? "_\(logFileCount)" : ""
+        let part = logFileCount > 1 ? ".\(logFileCount)" : ""
         let sessionLogPath = "\(baseDir)/bitkit_\(contextPrefix)_\(timestamp)\(part).log"
 
         // Create directory if it doesn't exist
@@ -118,7 +118,9 @@ class Logger {
 
     private static func consoleLogger(_ category: String) -> os.Logger {
         consoleLoggers.withLock { loggers in
-            if let logger = loggers[category] { return logger }
+            if let logger = loggers[category] {
+                return logger
+            }
             let logger = os.Logger(subsystem: consoleSubsystem, category: category)
             loggers[category] = logger
             return logger
