@@ -391,11 +391,7 @@ struct MainNavView: View {
                     Task { await WakeManager.shared.unregister() }
                 }
             }
-            .onAppear {
-                if scenePhase == .active {
-                    app.contactLinks.mounted()
-                }
-            }
+            .onAppear { app.contactLinks.mounted(isSceneActive: scenePhase == .active) }
             .onDisappear { app.contactLinks.unmounted() }
             .task(id: canHandleDeepLinks) {
                 guard canHandleDeepLinks else { return }
@@ -423,15 +419,12 @@ struct MainNavView: View {
                 }
             }
             .task(id: scenePhase == .active) {
-                // An inactive or background scene ends a contact link's preparation, as leaving this view does.
-                guard scenePhase == .active else {
-                    app.contactLinks.unmounted()
-                    return
-                }
                 // A task cancelled before its first turn belongs to a view already gone.
                 guard !Task.isCancelled else { return }
-                app.contactLinks.mounted()
-                guard canHandleDeepLinks, app.pendingDeepLinkURL != nil else { return }
+                app.contactLinks.sceneChanged(isActive: scenePhase == .active)
+                guard scenePhase == .active, canHandleDeepLinks,
+                      let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url)
+                else { return }
                 await handlePendingDeepLink()
             }
             .task(id: wallet.nodeLifecycleState == .running) {

@@ -107,6 +107,7 @@ final class ContactLinkRouter {
     private let isPaykitUIEnabled: () -> Bool
     private let prepare: Prepare
     private var isMounted = false
+    private var isSceneActive = false
     private var preparation: Preparation?
 
     init(isPaykitUIEnabled: @escaping () -> Bool = { PaykitFeatureFlags.isUIEnabled }, prepare: Prepare? = nil) {
@@ -116,14 +117,23 @@ final class ContactLinkRouter {
         }
     }
 
-    func mounted() {
+    func mounted(isSceneActive: Bool = true) {
         isMounted = true
+        self.isSceneActive = isSceneActive
     }
 
     func unmounted() {
         isMounted = false
-        preparation?.task?.cancel()
-        preparation = nil
+        isSceneActive = false
+        cancelPreparation()
+    }
+
+    /// An inactive or background scene ends a contact link's preparation; other links keep the view's own gating.
+    func sceneChanged(isActive: Bool) {
+        isSceneActive = isActive
+        if !isActive {
+            cancelPreparation()
+        }
     }
 
     /// Routes `app`'s pending link with `route`, once a contact link's contacts are ready.
@@ -136,12 +146,12 @@ final class ContactLinkRouter {
         guard isPaykitUIEnabled(), profile.isInitialized,
               let url = app.pendingDeepLinkURL, PubkyContactLink.publicKey(from: url) != nil
         else {
-            // Other links route as they always have; only a contact link's preparation waits for the view.
             cancelPreparation()
+            guard isMounted, !Task.isCancelled else { return }
             await route()
             return
         }
-        guard isMounted else { return }
+        guard isMounted, isSceneActive, !Task.isCancelled else { return }
         let session = profile.currentSession
         if let preparation, preparation.url == url, preparation.session == session, !profile.isDeletingProfile {
             return
@@ -151,7 +161,7 @@ final class ContactLinkRouter {
 
         let isCurrent: @MainActor () -> Bool = { [weak self, weak app, weak profile] in
             guard let self, let app, let profile else { return false }
-            return isMounted && app.pendingDeepLinkURL == url && profile.currentSession == session && !profile.isDeletingProfile
+            return isMounted && isSceneActive && app.pendingDeepLinkURL == url && profile.currentSession == session && !profile.isDeletingProfile
                 && !Task.isCancelled
         }
         var started = Preparation(url: url, session: session)
@@ -163,7 +173,7 @@ final class ContactLinkRouter {
             preparation = nil
             if isReady, isCurrent() {
                 await route()
-            } else if isMounted, app.pendingDeepLinkURL != url || profile.currentSession != session {
+            } else if isMounted, isSceneActive, app.pendingDeepLinkURL != url || profile.currentSession != session {
                 // A sign-out or newer link ended this preparation; the link now pending routes for the state now.
                 await handle(app: app, profile: profile, contacts: contacts, route: route)
             }
