@@ -90,8 +90,8 @@ func routePublicContactIfSignedOut(
 }
 
 /// The one owner of the pending contact link's preparation: loading the contacts, and waiting for the Paykit wallet
-/// while it opens, run in a single task. The link routes only while the main view is mounted (not behind the app lock or
-/// a wipe) in an active scene, and the link and session it started with are still current; a newer link or session starts
+/// while it opens, run in a single task. A contact link routes only while the main view is mounted (not behind the app
+/// lock or a wipe) in an active scene, and the link and session it started with are still current; a newer link or session starts
 /// over, and a profile deletion ends it.
 @MainActor
 final class ContactLinkRouter {
@@ -133,14 +133,15 @@ final class ContactLinkRouter {
         contacts: ContactsManager,
         route: @escaping @MainActor () async -> Void
     ) async {
-        guard isMounted else { return }
         guard isPaykitUIEnabled(), profile.isInitialized,
               let url = app.pendingDeepLinkURL, PubkyContactLink.publicKey(from: url) != nil
         else {
+            // Other links route as they always have; only a contact link's preparation waits for the view.
             cancelPreparation()
             await route()
             return
         }
+        guard isMounted else { return }
         let session = profile.currentSession
         if let preparation, preparation.url == url, preparation.session == session, !profile.isDeletingProfile {
             return

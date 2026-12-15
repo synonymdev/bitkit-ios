@@ -44,22 +44,74 @@ final class ContactsRoutingTests: XCTestCase {
         } catch is CancellationError {}
     }
 
-    func testAPendingLinkRoutesOnlyWhileTheMainViewIsMounted() async {
-        let router = ContactLinkRouter()
+    func testOnlyAContactLinkWaitsForTheMainView() async throws {
+        var prepared = 0
+        let router = ContactLinkRouter(isPaykitUIEnabled: { true }) { _, _, _, _, _ in
+            prepared += 1
+            return true
+        }
         let app = AppViewModel()
+        let profile = PubkyProfileManager()
+        profile.isInitialized = true
         var routes = 0
         func handle() async {
-            await router.handle(app: app, profile: PubkyProfileManager(), contacts: ContactsManager()) { routes += 1 }
+            await router.handle(app: app, profile: profile, contacts: ContactsManager()) { routes += 1 }
         }
 
+        try app.retainDeepLink(XCTUnwrap(URL(string: "bitcoin:bcrt1qtest")))
         await handle()
-        XCTAssertEqual(routes, 0, "Nothing routes before the main view is mounted")
+        XCTAssertEqual(routes, 1, "A link delivered while the scene is inactive routes as it always has")
+
+        try app.retainDeepLink(XCTUnwrap(URL(string: "bitkit://contact?pubky=\(contactKey)")))
+        await handle()
+        XCTAssertEqual(prepared, 0, "A contact link waits until the main view is shown")
         router.mounted()
         await handle()
-        XCTAssertEqual(routes, 1)
-        router.unmounted()
+        for _ in 0 ..< 50 where routes < 2 {
+            await Task.yield()
+        }
+        XCTAssertEqual(routes, 2)
+    }
+
+    func testAProfileDeletionEndsAContactLinksPreparationAndItsEndRestartsIt() async throws {
+        let gate = PreparationGate()
+        let router = ContactLinkRouter(isPaykitUIEnabled: { true }) { _, _, _, _, isCurrent in
+            await gate.pass()
+            return isCurrent()
+        }
+        let app = AppViewModel()
+        let profile = PubkyProfileManager()
+        profile.isInitialized = true
+        profile.publicKey = ownKey
+        profile.authState = .authenticated
+        let contacts = ContactsManager()
+        try app.retainDeepLink(XCTUnwrap(URL(string: "bitkit://contact?pubky=\(contactKey)")))
+        var routes = 0
+        func handle() async {
+            await router.handle(app: app, profile: profile, contacts: contacts) { routes += 1 }
+        }
+        router.mounted()
+
         await handle()
-        XCTAssertEqual(routes, 1, "Nothing routes behind the app lock")
+        for _ in 0 ..< 50 where gate.started < 1 {
+            await Task.yield()
+        }
+        try await profile.performProfileDeletion {
+            await handle()
+            gate.open()
+            for _ in 0 ..< 50 {
+                await Task.yield()
+            }
+        }
+        XCTAssertEqual(routes, 0, "A deletion ends the preparation under way")
+        XCTAssertEqual(gate.started, 1, "No preparation starts during a deletion")
+
+        gate.isHolding = false
+        await handle()
+        for _ in 0 ..< 50 where routes == 0 {
+            await Task.yield()
+        }
+        XCTAssertEqual(routes, 1, "The deletion's end prepares the link again")
     }
 
     func testAContactLinkRoutesOnlyIfItsViewAndSessionOutlastItsPreparation() async throws {
