@@ -105,7 +105,7 @@ final class PubkySessionServiceTests: XCTestCase {
             try await service.ensureDispatchSession(secretKeyHex: "secret-key")
             XCTFail("A wallet start during a teardown must not sign in")
         } catch PubkyServiceError.identityChanged {}
-        let isRunning = await service.isProfileTeardownRunning
+        let isRunning = await service.isTeardownRunning
         XCTAssertTrue(isRunning, "The Paykit wallet opens nothing while it runs")
         XCTAssertNil(try Keychain.loadString(key: .paykitSession))
         XCTAssertNil(try Keychain.loadString(key: .pubkySecretKey))
@@ -128,8 +128,12 @@ final class PubkySessionServiceTests: XCTestCase {
         } catch PubkyServiceError.identityChanged {}
         XCTAssertNil(try Keychain.loadString(key: .paykitSession))
         XCTAssertNil(try Keychain.loadString(key: .pubkySecretKey))
+        let isWiping = await service.isTeardownRunning
+        XCTAssertTrue(isWiping, "The Paykit wallet opens nothing during a wipe")
 
         await service.resetForWalletWipe()
+        let isDone = await service.isTeardownRunning
+        XCTAssertFalse(isDone)
         _ = try await service.signIn(secretKeyHex: "secret-key")
         XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "new-secret")
     }

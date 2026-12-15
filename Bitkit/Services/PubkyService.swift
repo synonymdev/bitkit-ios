@@ -446,7 +446,12 @@ actor PubkySessionService {
     /// Paykit wallet, so a start that races the teardown cannot bring the identity back.
     private var profileTeardowns = 0
 
-    /// Whether a profile teardown runs now; the Paykit wallet opens nothing meanwhile.
+    /// Whether a profile teardown or a wallet wipe runs now; the Paykit wallet opens nothing meanwhile.
+    var isTeardownRunning: Bool {
+        isProfileTeardownRunning || isWalletWipeRunning
+    }
+
+    /// Whether a profile teardown runs now.
     var isProfileTeardownRunning: Bool {
         profileTeardowns > 0
     }
