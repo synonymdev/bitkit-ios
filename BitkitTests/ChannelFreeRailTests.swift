@@ -2706,6 +2706,24 @@ extension ChannelFreeRailTests {
         XCTAssertTrue(SendSheet.timeoutShowsConnectionIssues(fallback: .waiting))
     }
 
+    func testTheFirstSyncRechecksAConfirmChannelsReleasedOnceTheyNoLongerCoverIt() {
+        func rechecks(
+            released: Bool = true, route: SendRoute = .confirm, paysFromSpending: Bool = true,
+            channelsCanPay: Bool = false, hasSubmitted: Bool = false
+        ) -> Bool {
+            SendSheet.rechecksChannelRelease(
+                released: released, route: route, paysFromSpending: paysFromSpending,
+                channelsCanPay: channelsCanPay, hasSubmitted: hasSubmitted
+            )
+        }
+        XCTAssertTrue(rechecks(), "The releasing channel went before the swipe")
+        XCTAssertFalse(rechecks(channelsCanPay: true), "A review Spending still pays stays")
+        XCTAssertFalse(rechecks(hasSubmitted: true), "A submitted payment stays")
+        XCTAssertFalse(rechecks(released: false), "A Confirm validated another way is not reopened")
+        XCTAssertFalse(rechecks(paysFromSpending: false), "Savings was already chosen")
+        XCTAssertFalse(rechecks(route: .amount))
+    }
+
     func testSparkAdmitsAFixedInvoiceOnItsOwnAmount() {
         XCTAssertEqual(SendSheet.sparkAdmissionAmount(invoiceSats: 5000, enteredSats: 1000), 5000)
         XCTAssertEqual(SendSheet.sparkAdmissionAmount(invoiceSats: 0, enteredSats: 1000), 1000)
