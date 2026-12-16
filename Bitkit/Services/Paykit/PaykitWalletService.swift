@@ -21,10 +21,10 @@ final class PaykitWalletStarts {
 
     /// Ends a start after the main run loop has delivered what it already queued, such as the wallet-opened notification,
     /// so a screen waiting on it starts its reload before the start counts as over.
-    nonisolated func end() {
+    nonisolated static func end() {
         RunLoop.main.perform {
             MainActor.assumeIsolated {
-                self.count -= 1
+                shared.count -= 1
             }
         }
     }
@@ -58,7 +58,7 @@ final class PaykitWalletService: Sendable {
     func start() async {
         await PaykitWalletStarts.shared.begin()
         await lifecycle.start()
-        PaykitWalletStarts.shared.end()
+        PaykitWalletStarts.end()
     }
 
     /// Ends the feed and releases the store's writer, so another handle can open it. A takeover question or yes belongs
@@ -77,7 +77,7 @@ final class PaykitWalletService: Sendable {
     func confirmSignerTakeover() async {
         await PaykitWalletStarts.shared.begin()
         await Self.confirmSignerTakeover(lifecycle, takeover: PaykitSignerTakeover.shared)
-        PaykitWalletStarts.shared.end()
+        PaykitWalletStarts.end()
     }
 
     func declineSignerTakeover() async {

@@ -409,18 +409,21 @@ final class ContactsRoutingTests: XCTestCase {
         profile.publicKey = ownKey
         profile.authState = .authenticated
         profile.isInitialized = true
-        var routes = 0
+        var routedLinks: [URL?] = []
 
         try app.retainDeepLink(XCTUnwrap(URL(string: "bitkit://contact?pubky=\(contactKey)")))
-        await router.handle(app: app, profile: profile, contacts: FailingRefreshContactsManager()) { routes += 1 }
+        await router.handle(app: app, profile: profile, contacts: FailingRefreshContactsManager()) {
+            routedLinks.append(app.pendingDeepLinkURL)
+        }
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(5))
-        while app.pendingDeepLinkURL != nil, clock.now < deadline {
+        while app.pendingDeepLinkURL != nil || routedLinks.isEmpty, clock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
 
         XCTAssertNil(app.pendingDeepLinkURL, "A failed link is dropped, so a later foreground doesn't route it again")
-        XCTAssertEqual(routes, 0)
+        // The route still runs once with no link pending, so a link held for a Pubky auth gets its turn.
+        XCTAssertEqual(routedLinks, [nil])
     }
 
     private func makeContact(_ publicKey: String) -> PubkyContact {
