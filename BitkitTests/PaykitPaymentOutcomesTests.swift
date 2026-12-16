@@ -185,8 +185,8 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         )
         savings.txid = "tx"
 
-        XCTAssertEqual(effects.activity(of: swap), .wallet(id: "feed"), "The contact link goes on the row the activity shows")
-        XCTAssertEqual(effects.activity(of: savings), .wallet(id: "tx"))
+        XCTAssertEqual(effects.activity(of: swap), .wallet(id: "feed", isLightning: true), "The contact link goes on the row the activity shows")
+        XCTAssertEqual(effects.activity(of: savings), .wallet(id: "tx", isLightning: false))
         try await effects.apply(.uncertain(attemptId: "swap"), payment: nil, attempt: swap)
         XCTAssertEqual(checks.check(activityId: "feed")?.attemptId, "swap")
         XCTAssertNil(checks.check(activityId: "claim"))

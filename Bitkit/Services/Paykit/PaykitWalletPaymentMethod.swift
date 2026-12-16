@@ -251,9 +251,13 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         guard let paymentHash = rails.paymentHash(bolt11: bolt11) else {
             return try markFailed(attempt, reason: "invalid invoice")
         }
+        let prior = try? await rails.lightningPayment(paymentHash: paymentHash)
         try save(attempt.attemptId) {
             $0.bolt11 = bolt11
             $0.paymentHash = paymentHash
+            if prior?.status == .failed {
+                $0.priorFailureAtMs = prior?.timestampMs ?? attempt.createdAtMs
+            }
         }
         do {
             try await rails.payLightning(bolt11: bolt11, amountMsats: msats, attemptId: attempt.attemptId)
@@ -438,9 +442,15 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 // A failure from before this attempt began is an earlier payment of the same invoice, not this one. Rails
                 // report whole seconds and Spark dates by its own clock, so a failure within the skew of the attempt's start
                 // counts as this one's.
+                // An earlier payment's failure seen before this attempt submitted moves the threshold past it and its skew,
+                // so an earlier attempt's failure never fails a live retry.
                 let skewMs = UInt64(LightningService.railClockSkewSeconds) * 1000
-                guard payment.timestampMs.map({ $0.saturatingAdd(skewMs) >= attempt.createdAtMs / 1000 * 1000 }) ?? true
-                else { return .pending }
+                let start = attempt.createdAtMs / 1000 * 1000
+                var threshold = start > skewMs ? start - skewMs : 0
+                if let prior = attempt.priorFailureAtMs {
+                    threshold = max(threshold, prior.saturatingAdd(skewMs).saturatingAdd(1000))
+                }
+                guard payment.timestampMs.map({ $0 >= threshold }) ?? (attempt.priorFailureAtMs == nil) else { return .pending }
                 return try markFailed(attempt, reason: "lightning payment failed")
             case .succeeded:
                 guard let preimage = payment.preimage else { return .pending }

@@ -402,7 +402,7 @@ class SheetViewModel: ObservableObject {
             guard let config = activeSheetConfiguration, config.id == .paymentRequest,
                   let request = config.data as? PaykitIncomingRequest
             else { return nil }
-            return PaymentRequestSheetItem(request: request)
+            return PaymentRequestSheetItem(request: request, presentationID: config.presentationID)
         }
         set {
             if newValue == nil {
