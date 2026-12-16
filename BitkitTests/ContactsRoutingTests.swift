@@ -389,11 +389,52 @@ final class ContactsRoutingTests: XCTestCase {
         }
     }
 
+    func testARingIdentitysLinksRouteWithoutWaitingForContactsThatNeverLoad() {
+        XCTAssertFalse(canRoutePubkyContactLink(
+            isPaykitUIActive: true, isPubkyInitialized: true, hasLoadedContacts: false, hasSignedInIdentity: true
+        ))
+        XCTAssertTrue(canRoutePubkyContactLink(
+            isPaykitUIActive: true, isPubkyInitialized: true, hasLoadedContacts: false, hasSignedInIdentity: true, isRingIdentity: true
+        ))
+    }
+
+    func testAContactLinkWhoseContactsFailToLoadIsDroppedWithoutRouting() async throws {
+        let savedReference = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = savedReference }
+        AdoptedPubkyReference.current = nil
+        let router = ContactLinkRouter(isPaykitUIEnabled: { true })
+        router.mounted(isSceneActive: true)
+        let app = AppViewModel()
+        let profile = PubkyProfileManager()
+        profile.publicKey = ownKey
+        profile.authState = .authenticated
+        profile.isInitialized = true
+        var routes = 0
+
+        try app.retainDeepLink(XCTUnwrap(URL(string: "bitkit://contact?pubky=\(contactKey)")))
+        await router.handle(app: app, profile: profile, contacts: FailingRefreshContactsManager()) { routes += 1 }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(5))
+        while app.pendingDeepLinkURL != nil, clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        XCTAssertNil(app.pendingDeepLinkURL, "A failed link is dropped, so a later foreground doesn't route it again")
+        XCTAssertEqual(routes, 0)
+    }
+
     private func makeContact(_ publicKey: String) -> PubkyContact {
         PubkyContact(
             publicKey: publicKey,
             profile: PubkyProfile(publicKey: publicKey, name: "Alice", bio: "", imageUrl: nil, links: [], status: nil)
         )
+    }
+}
+
+@MainActor
+private final class FailingRefreshContactsManager: ContactsManager {
+    override func refreshContacts(for _: String) async throws {
+        throw URLError(.notConnectedToInternet)
     }
 }
 

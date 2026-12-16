@@ -4,9 +4,11 @@ func canRoutePubkyContactLink(
     isPaykitUIActive: Bool,
     isPubkyInitialized: Bool,
     hasLoadedContacts: Bool,
-    hasSignedInIdentity: Bool
+    hasSignedInIdentity: Bool,
+    isRingIdentity: Bool = false
 ) -> Bool {
-    !isPaykitUIActive || (isPubkyInitialized && (!hasSignedInIdentity || hasLoadedContacts))
+    // A Ring identity's contacts never load, so its links route without them.
+    !isPaykitUIActive || (isPubkyInitialized && (!hasSignedInIdentity || isRingIdentity || hasLoadedContacts))
 }
 
 @MainActor

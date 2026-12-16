@@ -35,7 +35,8 @@ struct MainNavView: View {
             isPaykitUIActive: PaykitFeatureFlags.isUIEnabled,
             isPubkyInitialized: pubkyProfile.isInitialized,
             hasLoadedContacts: contactsManager.hasLoaded,
-            hasSignedInIdentity: pubkyProfile.isAuthenticated
+            hasSignedInIdentity: pubkyProfile.isAuthenticated,
+            isRingIdentity: pubkyProfile.isRingAdoptedIdentity
         )
     }
 
