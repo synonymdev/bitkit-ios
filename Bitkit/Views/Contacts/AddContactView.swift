@@ -222,7 +222,8 @@ struct AddContactView: View {
         let visit = navigation.pathGeneration
 
         do {
-            guard let normalizedPublicKey else {
+            // Any valid key: a contact that appeared or a key that became the user's own meanwhile is named by addContact.
+            guard let normalizedPublicKey = PubkyPublicKeyFormat.normalized(publicKey) else {
                 app.toast(type: .error, title: t("contacts__add_error_invalid_key"))
                 return
             }

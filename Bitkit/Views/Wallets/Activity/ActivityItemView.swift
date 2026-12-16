@@ -17,6 +17,7 @@ struct ActivityItemView: View {
     @StateObject private var viewModel: ActivityItemViewModel
     @State private var boostTxDoesExist: [String: Bool] = [:] // Maps boostTxId -> doesExist
     @State private var isCpfpChild: Bool = false
+    @State private var isDetachingContact = false
     /// Spark sent this transaction, so LDK holds no input of it to boost.
     @State private var isSparkWithdrawal = false
     /// The USDT delivery of a Spending payment to a USDT address.
@@ -570,9 +571,7 @@ struct ActivityItemView: View {
                                 .assignActivityContact(activityId: viewModel.activityId, walletId: viewModel.activity.walletId)
                             )
                         } else {
-                            Task {
-                                await detachContact()
-                            }
+                            await detachContact()
                         }
                     }
                     .accessibilityIdentifier(assignedContact == nil ? "ActivityAssignContact" : "ActivityDetachContact")
@@ -640,6 +639,9 @@ struct ActivityItemView: View {
     }
 
     private func detachContact() async {
+        guard !isDetachingContact else { return }
+        isDetachingContact = true
+        defer { isDetachingContact = false }
         do {
             try await activityList.setContact(nil, forPaymentId: viewModel.activityId, walletId: viewModel.activity.walletId)
             await viewModel.refreshActivity()

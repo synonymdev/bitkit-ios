@@ -317,22 +317,6 @@ class ContactsManager: ObservableObject {
         try Task.checkCancellation()
     }
 
-    func loadContactsIfNeeded(for publicKey: String) async throws {
-        while !hasLoaded {
-            try Task.checkCancellation()
-            if isLoading {
-                for await isLoading in $isLoading.values {
-                    try Task.checkCancellation()
-                    if !isLoading {
-                        break
-                    }
-                }
-            } else {
-                try await loadContacts(for: publicKey)
-            }
-        }
-    }
-
     /// Waits until the saved contacts have loaded, or until `timeout` passes, without starting a load itself.
     func waitUntilLoaded(timeout: Duration) async {
         guard !hasLoaded else { return }
@@ -754,6 +738,14 @@ class ContactsManager: ObservableObject {
         makeEdit: @MainActor () async throws -> ContactEdit
     ) async throws -> PubkyProfile? {
         let isCurrent = sessionCheck(isSessionCurrent)
+        // In line with the contact's tag changes: a change queued while this saves applies over it, and neither is lost.
+        let key = Self.contactKey(for: publicKey)
+        let previousChange = tagChanges[key]
+        let (saved, markSaved) = AsyncStream<Void>.makeStream()
+        tagChanges[key] = Task<Void, Error> { for await _ in saved {} }
+        defer { markSaved.finish() }
+        _ = await previousChange?.result
+        guard isCurrent() else { return nil }
         await resolvePendingContactProfile(publicKey: publicKey)
         guard isCurrent() else { return nil }
         let edit: ContactEdit

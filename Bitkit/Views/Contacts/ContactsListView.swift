@@ -86,7 +86,7 @@ struct ContactsListView: View {
         .onChange(of: contactsManager.shouldOpenAddContactSheet, initial: true) { _, shouldOpen in
             guard shouldOpen else { return }
             contactsManager.shouldOpenAddContactSheet = false
-            showAddContactSheet = !pubkyProfile.isRingAdoptedIdentity
+            showAddContactSheet = !pubkyProfile.isRingAdoptedIdentity && !signerTakeover.isPending
         }
     }
 
@@ -199,7 +199,7 @@ struct ContactsListView: View {
     private func contactRow(name: String, truncatedKey: String, imageUrl: String?, onTap: @escaping () -> Void) -> some View {
         Button(action: onTap) {
             HStack(spacing: 16) {
-                contactAvatar(name: name, imageUrl: imageUrl)
+                PubkyContactAvatar(name: name, imageUrl: imageUrl, size: 48)
 
                 VStack(alignment: .leading, spacing: 4) {
                     CaptionText(truncatedKey.localizedUppercase)
@@ -213,17 +213,6 @@ struct ContactsListView: View {
             .padding(.vertical, 24)
         }
         .accessibilityLabel(name)
-    }
-
-    private func contactAvatar(name: String, imageUrl: String?) -> some View {
-        Group {
-            if let imageUrl {
-                PubkyImage(uri: imageUrl, size: 48)
-            } else {
-                ContactAvatarLetter(source: name, size: 48)
-            }
-        }
-        .accessibilityHidden(true)
     }
 
     // MARK: - Filtered Contacts
@@ -328,7 +317,8 @@ struct ContactsListView: View {
     }
 
     private var isSignerTakeoverPending: Binding<Bool> {
-        Binding(get: { signerTakeover.isPending }, set: { _ in })
+        // UIKit drops an alert raised over the add sheet, so it waits for the sheet to close.
+        Binding(get: { signerTakeover.isPending && !showAddContactSheet }, set: { _ in })
     }
 
     private func loadContacts() async {

@@ -329,28 +329,6 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertLessThan(ContinuousClock.now - start, .seconds(5))
     }
 
-    func testLoadContactsIfNeededFinishesAfterTheLoadItWaitedOnIsCancelled() async throws {
-        let host = FakeContactsHost(saved: [aliceKey])
-        await host.pauseNextRead()
-        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
-        let cancelledLoad = Task { try await manager.loadContacts(for: "owner") }
-        while await !(host.isReadPaused) {
-            await Task.yield()
-        }
-        let enable = Task { try await manager.loadContactsIfNeeded(for: "owner") }
-        await Task.yield()
-        cancelledLoad.cancel()
-        await host.resumeRead(with: [aliceKey])
-
-        let cancelledResult = await cancelledLoad.result
-        XCTAssertNoThrow(try cancelledResult.get(), "A cancelled load reports no error")
-        let enableResult = await enable.result
-        XCTAssertNoThrow(try enableResult.get())
-        XCTAssertTrue(manager.hasLoaded)
-        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
-        XCTAssertFalse(manager.isLoading)
-    }
-
     func testAlreadyCancelledContactsLoadPreservesRowsAndCanReload() async throws {
         let host = FakeContactsHost(saved: [aliceKey])
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [aliceKey: "Alice"]))
@@ -1079,6 +1057,35 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(saved.links.map(\.url), ["https://alice.example"])
         XCTAssertEqual(manager.contacts.first.map { PubkyProfileData.from(profile: $0.profile) }, saved, "The row shows what was saved")
         await manager.waitForProfileRefreshForTesting()
+    }
+
+    func testATagChangeQueuedWhileAnEditSavesAppliesOverTheEdit() async throws {
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), fetch: { _ in publishedContactProfile })
+        try await manager.loadContacts(for: "owner")
+        await manager.waitForProfileRefreshForTesting()
+
+        let (upload, finishUpload) = AsyncStream<Void>.makeStream()
+        let (uploading, markUploading) = AsyncStream<Void>.makeStream()
+        let edit = Task {
+            try await manager.saveContactEdit(publicKey: aliceKey, expectedIdentity: ownerKey, isSessionCurrent: { true }) {
+                markUploading.yield()
+                for await _ in upload {}
+                return ContactEdit(name: "Ally", bio: "Met at a meetup", imageUrl: nil, links: [], tags: ["friend"])
+            }
+        }
+        var uploadStarted = uploading.makeAsyncIterator()
+        _ = await uploadStarted.next()
+        let shown = try XCTUnwrap(manager.contacts.first?.profile)
+        let change = manager.updateContactTags(
+            publicKey: aliceKey, shownProfile: shown, expectedIdentity: ownerKey, isSessionCurrent: { true }
+        ) { $0 + ["work"] }
+        finishUpload.finish()
+        _ = try await edit.value
+        try await change.value
+
+        let saved = try XCTUnwrap(BackupService.storedContactProfileOverrides()?[aliceKey])
+        XCTAssertEqual(saved.name, "Ally", "The tag change saves over the edit")
+        XCTAssertEqual(saved.tags, ["friend", "work"])
     }
 
     func testQueuedTagChangeStopsOnceContactsReset() async throws {

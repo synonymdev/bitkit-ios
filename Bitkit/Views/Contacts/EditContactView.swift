@@ -188,6 +188,8 @@ struct EditContactView: View {
             // The user may have left while it saved; only this screen goes back.
             guard navigation.pathGeneration == visit else { return }
             navigation.navigateBack()
+        } catch is CancellationError {
+            return
         } catch {
             Logger.error("Failed to save contact: \(error)", context: "EditContactView")
             app.toast(type: .error, title: t("contacts__edit_error"))
