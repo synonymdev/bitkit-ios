@@ -129,7 +129,7 @@ actor PubkyAppProfileStore {
     private static let linksMaxCount = 5
     private static let linkTitleMaxLength = PubkyAppProfileLimits.linkTitleMaxLength
     private static let linkUrlMaxLength = PubkyAppProfileLimits.linkUrlMaxLength
-    private static let avatarMaxBytes: UInt64 = 5 * 1024 * 1024
+    private static let avatarMaxBytes = PubkyImagePolicy.maxDownloadBytes
 
     private static let pubkyAppProfileOwnersKey = "pubky_app_profile_owners"
 

@@ -30,6 +30,10 @@ struct MetadataBackupV1: Codable {
     /// The earlier Spark exit addresses each wallet watches, keyed `<network>/wallet<n>` as bitkit-android keys them.
     /// Nil in envelopes written before this field.
     var sparkExitEarlierAddresses: [String: [SparkExitEarlierAddressBackupV1]]?
+    /// Native segwit ids of Jade wallets removed without keeping their data, so a restore drops what an older version
+    /// kept under their all-accounts ids on the first wired connect instead of adopting it. Nil in envelopes written
+    /// before this field. Shared with bitkit-android, which spells the key the same way.
+    var droppedJadeWalletIds: [String]?
 
     init(
         version: Int,
@@ -39,7 +43,8 @@ struct MetadataBackupV1: Codable {
         pubkySession: PubkySessionBackupV1?,
         pubkyContactProfileOverrides: [String: PubkyProfileData]?,
         hwWalletNames: [String: String]? = nil,
-        sparkExitEarlierAddresses: [String: [SparkExitEarlierAddressBackupV1]]? = nil
+        sparkExitEarlierAddresses: [String: [SparkExitEarlierAddressBackupV1]]? = nil,
+        droppedJadeWalletIds: [String]? = nil
     ) {
         self.version = version
         self.createdAt = createdAt
@@ -49,6 +54,7 @@ struct MetadataBackupV1: Codable {
         self.pubkyContactProfileOverrides = pubkyContactProfileOverrides
         self.hwWalletNames = hwWalletNames
         self.sparkExitEarlierAddresses = sparkExitEarlierAddresses
+        self.droppedJadeWalletIds = droppedJadeWalletIds
     }
 }
 
@@ -67,6 +73,7 @@ extension MetadataBackupV1 {
             [String: [SparkExitEarlierAddressBackupV1]].self,
             forKey: .sparkExitEarlierAddresses
         )
+        droppedJadeWalletIds = try? c.decodeIfPresent([String].self, forKey: .droppedJadeWalletIds)
     }
 }
 

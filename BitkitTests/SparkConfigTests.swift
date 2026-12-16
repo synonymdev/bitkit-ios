@@ -22,6 +22,11 @@ final class SparkConfigTests: XCTestCase {
         }
     }
 
+    func testRegistersTheCrossChainProviderOnMainnetOnly() {
+        XCTAssertEqual(SparkManager.sdkConfig(network: .mainnet, apiKey: nil, isExiting: false).crossChainConfig, CrossChainConfig())
+        XCTAssertNil(SparkManager.sdkConfig(network: .regtest, apiKey: nil, isExiting: false).crossChainConfig)
+    }
+
     func testChainServiceIsBitkitElectrsOnMainnetOnly() {
         XCTAssertEqual(Env.sparkChainServiceUrl(for: .bitcoin), "https://api.bitkit.to/electrs")
         XCTAssertNil(Env.sparkChainServiceUrl(for: .regtest, localRegtestURL: nil, configuredURL: nil))

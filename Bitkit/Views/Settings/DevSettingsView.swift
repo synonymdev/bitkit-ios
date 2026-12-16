@@ -24,12 +24,6 @@ struct DevSettingsView: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
                     if Env.network == .regtest {
-                        NavigationLink(value: Route.blocktankRegtest) {
-                            SettingsRow(title: "Blocktank Regtest")
-                        }
-                    }
-
-                    if Env.network == .regtest {
                         SettingsRow(
                             title: "Override Fees",
                             rightIcon: nil,
@@ -47,10 +41,6 @@ struct DevSettingsView: View {
 
                     NavigationLink(value: Route.probingTool) {
                         SettingsRow(title: "Probing Tool")
-                    }
-
-                    NavigationLink(value: Route.orders) {
-                        SettingsRow(title: "Orders")
                     }
 
                     NavigationLink(value: Route.trezor) {

@@ -21,16 +21,20 @@ struct SendEnterManuallyView: View {
             get: { app.manualEntryInput },
             set: { newValue in
                 app.manualEntryInput = newValue
-                app.validateManualEntryInput(
-                    newValue,
-                    savingsBalanceSats: max(
-                        wallet.spendableOnchainBalanceSats,
-                        Int(clamping: hwWalletManager.maximumFundingBalanceSats)
-                    ),
-                    spendingBalanceSats: wallet.maxSendLightningSats,
-                    scope: hwSend.isActive ? .onchainPayments : .unrestricted
-                )
+                validateInput(newValue)
             }
+        )
+    }
+
+    private func validateInput(_ input: String) {
+        app.validateManualEntryInput(
+            input,
+            savingsBalanceSats: max(
+                wallet.spendableOnchainBalanceSats,
+                Int(clamping: hwWalletManager.maximumFundingBalanceSats)
+            ),
+            spendingBalanceSats: wallet.maxSendLightningSats,
+            scope: hwSend.isActive ? .onchainPayments : .unrestricted
         )
     }
 
@@ -68,6 +72,12 @@ struct SendEnterManuallyView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             isTextEditorFocused = true
+            if !app.manualEntryInput.isEmpty {
+                validateInput(app.manualEntryInput)
+            }
+        }
+        .onDisappear {
+            app.invalidateManualEntryValidation()
         }
     }
 

@@ -9,7 +9,7 @@
   <actions>
     <action>Open the zero-amount unified BIP21 URI with a bitcoin: deep link</action>
     <action>Verify Send Amount shows the funding source button (id "AssetButton-switch") as an outlined button with the selected wallet name and a downward chevron after it, and no switch arrows before the name</action>
-    <action>Tap the funding source button and verify the dropdown (id "SendFundingSources") lists Savings and Spending with their balances and a check next to the selected wallet</action>
+    <action>Tap the funding source button and verify the compact dropdown (id "SendFundingSources") shows the full Savings and Spending rows, including their balances and a check next to the selected wallet, without scrolling</action>
     <action>Select the wallet that is not checked and verify the button shows its name in its color, orange for Savings and purple for Spending, still outlined with the downward chevron</action>
     <action>Tap the funding source button again and verify the check moved to the newly selected wallet; dismiss the dropdown</action>
     <action>Close the send sheet without paying</action>

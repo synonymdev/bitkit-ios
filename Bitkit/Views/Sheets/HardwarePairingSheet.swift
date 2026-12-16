@@ -33,7 +33,7 @@ struct HardwarePairingSheet: View {
                     HStack(spacing: 8) {
                         ForEach(0 ..< codeLength, id: \.self) { index in
                             let digit = digit(at: index)
-                            DisplayText(digit ?? "•", textColor: digit != nil ? .textPrimary : .white32)
+                            DisplayText(digit ?? "•", textColor: digit != nil ? .textPrimary : .white32, autoSize: false)
                                 .frame(width: cellWidth)
                         }
                     }

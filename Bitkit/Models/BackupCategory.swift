@@ -2,7 +2,6 @@ import Foundation
 
 enum BackupCategory: String, CaseIterable {
     case lightningConnections = "LIGHTNING_CONNECTIONS"
-    case blocktank = "BLOCKTANK"
     case activity = "ACTIVITY"
     case wallet = "WALLET"
     case usdt = "USDT_RECOVERY"
@@ -19,8 +18,6 @@ extension BackupCategory {
         switch self {
         case .lightningConnections:
             return "bolt-hollow"
-        case .blocktank:
-            return "note"
         case .activity:
             return "transfer"
         case .wallet:
@@ -42,8 +39,6 @@ extension BackupCategory {
         switch self {
         case .lightningConnections:
             return t("settings__backup__category_connections")
-        case .blocktank:
-            return t("settings__backup__category_connection_receipts")
         case .activity:
             return t("settings__backup__category_transaction_log")
         case .wallet:

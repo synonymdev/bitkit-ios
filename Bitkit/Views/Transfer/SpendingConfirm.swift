@@ -276,7 +276,7 @@ struct SpendingConfirmFees: View {
             if let address {
                 VStack(alignment: .leading, spacing: 8) {
                     CaptionMText(t("lightning__transfer_hw__address"))
-                    BodySSBText(address)
+                    BodySSBText(address, contextualAlternates: false)
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .padding(.bottom, 8)

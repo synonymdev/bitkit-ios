@@ -1,10 +1,53 @@
 @testable import Bitkit
 import Combine
 import Paykit
+import VssRustClientFfi
 import XCTest
 
 @MainActor
 final class BackupServiceTests: XCTestCase {
+    func testATransportErrorIsATemporaryBackupFailureAndAnUnreadableCopyIsNot() {
+        XCTAssertTrue(BackupService.isTemporaryBackupFailure(VssError.UnknownError(errorDetails: "timeout")))
+        XCTAssertFalse(BackupService.isTemporaryBackupFailure(VssError.GetError(errorDetails: "undecryptable")))
+    }
+
+    func testASetupSupersededByAResetIsATemporaryBackupFailure() {
+        // The app's own type, which its backup service checks; the file is also compiled into the test bundle.
+        XCTAssertTrue(BackupService.isTemporaryBackupFailure(Bitkit.VssSetupSupersededError()))
+    }
+
+    func testAMergedWritePassesBackTheCopyItLastWroteAcrossARestart() async throws {
+        let defaults = try makeIsolatedDefaults()
+        let seen = SeenCopies()
+        let putMerged: BackupService.PutMerged = { _, copy, _, build in
+            let written = try await build()
+            return await seen.add(copy, written: written)
+        }
+        // Each write carries different bytes, so a stale digest can't pass for the latest one.
+        let backupData: (BackupCategory) async throws -> Data = { _ in await seen.nextBytes() }
+        let service = BackupService(defaults: defaults, backupData: backupData, putMerged: putMerged)
+        _ = await service.triggerBackup(category: .activity)
+        _ = await service.triggerBackup(category: .activity)
+        let restarted = BackupService(defaults: defaults, backupData: backupData, putMerged: putMerged)
+        _ = await restarted.triggerBackup(category: .activity)
+
+        let copies = await seen.copies
+        XCTAssertEqual(copies.count, 3)
+        XCTAssertEqual(copies[0], Bitkit.MergedCopy(version: 0, digest: nil))
+        XCTAssertEqual(copies[1], Bitkit.MergedCopy.of(Data("activities-1".utf8), version: 1))
+        XCTAssertEqual(copies[2], Bitkit.MergedCopy.of(Data("activities-2".utf8), version: 2))
+    }
+
+    func testOldBlocktankInfoOnlyFillsAnEmptyCache() {
+        XCTAssertEqual(BackupService.blocktankInfoToRestore(backup: "backup", cached: nil), "backup")
+        XCTAssertNil(BackupService.blocktankInfoToRestore(backup: "backup", cached: "fetched"))
+        XCTAssertNil(BackupService.blocktankInfoToRestore(backup: String?.none, cached: nil))
+    }
+
+    func testTheLatestBackupTimeStillReadsTheOldBlocktankOrders() {
+        XCTAssertTrue(BackupService.latestBackupTimeKeys.contains(BackupService.blocktankBackupKey), "Old backups still hold the receipts")
+    }
+
     func testPublicAddressMigrationSchedulesWalletBackupOnStartup() async throws {
         let defaults = try makeIsolatedDefaults()
         defaults.set(3, forKey: AppDataMigrations.versionKey)
@@ -1013,5 +1056,21 @@ private final class WalletBackupSdk: PaykitSdk, @unchecked Sendable {
     override func exportBackupString() async throws -> String {
         await onExport()
         return "wallet-backup"
+    }
+}
+
+/// The copies a merged write was handed, each answered with the next version of what it wrote.
+private actor SeenCopies {
+    var copies: [Bitkit.MergedCopy] = []
+    private var built = 0
+
+    func nextBytes() -> Data {
+        built += 1
+        return Data("activities-\(built)".utf8)
+    }
+
+    func add(_ copy: Bitkit.MergedCopy, written: Data) -> Bitkit.MergedCopy {
+        copies.append(copy)
+        return Bitkit.MergedCopy.of(written, version: Int64(copies.count))
     }
 }

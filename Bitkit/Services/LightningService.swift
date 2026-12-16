@@ -108,6 +108,8 @@ enum LightningPaymentRail {
 /// The node lifecycle `WalletViewModel` drives, apart from the rest of `LightningService` so its ordering can be tested.
 protocol NodeLifecycleService: AnyObject {
     var hasNode: Bool { get }
+    /// A restart asked of the service itself (a server change) has not finished; it builds a node outside the caller's lock.
+    var hasPendingRestart: Bool { get }
     func setup(walletIndex: Int, electrumServerUrl: String?, rgsServerUrl: String?, channelMigration: ChannelDataMigration?) async throws
     func start(onEvent: ((Event) -> Void)?) async throws
     func stop(clearEventCallback: Bool) async throws
@@ -130,9 +132,35 @@ class LightningService: NodeLifecycleService {
 
     /// The node a start was last tried on, which a node that is only built is not.
     private weak var startTriedNode: Node?
+    /// The node a Paykit Server account loader is running for.
+    private weak var watchOnlyAccountsLoadNode: Node?
 
     private var node: Node? {
         setupLock.withLock { configuredNode?.node }
+    }
+
+    /// Paykit Server accounts and other extra wallets sync on their own, less often than the wallet.
+    private static let additionalWalletSyncIntervalSecs: UInt64 = 60
+
+    private let onchainSyncLock = NSLock()
+    private var onchainSyncTracker = OnchainSyncTracker()
+
+    /// The lowest height every on-chain wallet has synced to since the node started, once each has.
+    var allOnchainWalletsSyncedHeight: UInt32? {
+        onchainSyncLock.withLock { onchainSyncTracker.allWalletsSyncedHeight }
+    }
+
+    /// The height of the wallet's own latest on-chain pass since the node started.
+    var walletOnchainSyncedHeight: UInt32? {
+        onchainSyncLock.withLock { onchainSyncTracker.walletSyncedHeight }
+    }
+
+    func recordOnchainSync(_ syncType: SyncType, height: UInt32, hasAdditionalWallets: Bool) {
+        onchainSyncLock.withLock { onchainSyncTracker.record(syncType, height: height, hasAdditionalWallets: hasAdditionalWallets) }
+    }
+
+    func resetOnchainSyncs() {
+        onchainSyncLock.withLock { onchainSyncTracker.reset() }
     }
 
     var activeElectrumServerUrl: String? {
@@ -159,7 +187,16 @@ class LightningService: NodeLifecycleService {
     /// Releases `node` after its native stop failed, once its event loop ended.
     private func releaseAfterFailedStop(of node: Node) async {
         await endEventLoop(of: node)
-        releaseAndUnlock(node)
+        await releaseClearingStatus(node)
+    }
+
+    /// Releases `node` and drops its last status, which would still read as running until a next node refreshes it. Both happen in
+    /// one main actor step, so a cache refresh can't write the stopped node's status back in between.
+    @MainActor
+    private func releaseClearingStatus(_ node: Node) {
+        if releaseAndUnlock(node) {
+            cachedStatus = nil
+        }
     }
 
     private let restartLock = NSLock()
@@ -340,9 +377,7 @@ class LightningService: NodeLifecycleService {
         let (selectedAddressType, monitoredTypes) = Self.addressTypeStateFromUserDefaults()
         config.addressType = selectedAddressType
         config.addressTypesToMonitor = monitoredTypes.filter { $0 != selectedAddressType }
-        #if !BITKIT_NOTIFICATION_EXTENSION
-            config.onchainWalletAccounts = try Self.watchOnlyAccountConfigs(walletIndex: walletIndex)
-        #endif
+        // No Paykit Server account at build: each adds about 2 s to it, so they load into the running node after start.
 
         let resolvedElectrumServerUrl = electrumServerUrl ?? Env.electrumServerUrl
 
@@ -369,7 +404,8 @@ class LightningService: NodeLifecycleService {
                 backgroundSyncConfig: .init(
                     onchainWalletSyncIntervalSecs: Env.walletSyncIntervalSecs,
                     lightningWalletSyncIntervalSecs: Env.walletSyncIntervalSecs,
-                    feeRateCacheUpdateIntervalSecs: Env.walletSyncIntervalSecs
+                    feeRateCacheUpdateIntervalSecs: Env.walletSyncIntervalSecs,
+                    additionalWalletSyncIntervalSecs: Self.additionalWalletSyncIntervalSecs
                 ),
                 connectionTimeoutSecs: 10,
                 additionalWalletFullScanBatchSize: 100,
@@ -414,7 +450,7 @@ class LightningService: NodeLifecycleService {
         }
 
         let node = try await ServiceQueue.background(.ldk) {
-            let node = try Self.buildAcceptingPaykitServerAccounts(config: config, build: buildNode)
+            let node = try buildNode(config)
             self.setupLock.withLock { self.configuredNode = (node, resolvedElectrumServerUrl) }
             return node
         }
@@ -426,32 +462,6 @@ class LightningService: NodeLifecycleService {
         mnemonic = ""
         passphrase = nil
         return node
-    }
-
-    /// Runs `reconcile` before a wallet sync. A Paykit Server account that fails to load must not stop the wallet from
-    /// syncing, so its error is logged and the next sync retries it; a cancelled caller still stops here.
-    static func reconcileBeforeSync(_ reconcile: () async throws -> Void) async throws {
-        do {
-            try await reconcile()
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            Logger.error(error, context: "Failed to reconcile Paykit Server accounts before sync")
-        }
-    }
-
-    /// Builds with `config`, and when ldk-node rejects a configured Paykit Server account (its xpub does not match the
-    /// seed, which fails the whole build) builds again without those accounts, so the wallet still starts. The
-    /// reconcile on start then adds each account the node accepts.
-    static func buildAcceptingPaykitServerAccounts(config: Config, build: (Config) throws -> Node) throws -> Node {
-        do {
-            return try build(config)
-        } catch let BuildError.InvalidSeedBytes(message) where !config.onchainWalletAccounts.isEmpty {
-            Logger.error("Node rejected Paykit Server accounts at build, building without them: \(message)", context: "LightningService")
-            var fallback = config
-            fallback.onchainWalletAccounts = []
-            return try build(fallback)
-        }
     }
 
     /// Runs after any restart already in progress, so overlapping restarts cannot stop or replace each other's node midway.
@@ -621,6 +631,11 @@ class LightningService: NodeLifecycleService {
             setEventCallback(onEvent)
         }
 
+        // A node already running keeps what it synced.
+        if !node.status().isRunning {
+            resetOnchainSyncs()
+        }
+
         guard let startedLoop = listenForEvents(for: node, onEvent: eventCallbackLock.withLock { storedEventCallback }) else {
             throw AppError(serviceError: .nodeNotSetup)
         }
@@ -637,15 +652,16 @@ class LightningService: NodeLifecycleService {
             if !Self.isAlreadyRunning(error) {
                 await endEventLoop(of: node, onlyIf: startedLoop)
             }
+            #if !BITKIT_NOTIFICATION_EXTENSION
+                if Self.isAlreadyRunning(error) {
+                    loadWatchOnlyAccountsInBackground(into: node)
+                }
+            #endif
             throw error
         }
 
         #if !BITKIT_NOTIFICATION_EXTENSION
-            do {
-                try await reconcileWatchOnlyAccounts()
-            } catch {
-                Logger.error(error, context: "Failed to reconcile Paykit Server accounts during startup")
-            }
+            loadWatchOnlyAccountsInBackground(into: node)
         #endif
 
         await refreshChannelCache()
@@ -747,7 +763,7 @@ class LightningService: NodeLifecycleService {
                 channelCache.removeAll()
             }
         }
-        releaseAndUnlock(node)
+        await releaseClearingStatus(node)
 
         Logger.info("Node stopped")
     }
@@ -822,8 +838,8 @@ class LightningService: NodeLifecycleService {
         Logger.info("Lightning wallet wiped")
     }
 
-    func deleteNetworkGraph() async throws {
-        let graphPath = Env.ldkStorage(walletIndex: currentWalletIndex).appendingPathComponent("network_graph_cache")
+    func deleteNetworkGraph(walletIndex: Int? = nil) async throws {
+        let graphPath = Env.ldkStorage(walletIndex: walletIndex ?? currentWalletIndex).appendingPathComponent("network_graph_cache")
         guard FileManager.default.fileExists(atPath: graphPath.path) else {
             Logger.warn("Network graph cache not found at: \(graphPath.path)")
             return
@@ -891,40 +907,6 @@ class LightningService: NodeLifecycleService {
         return peers.filter { $0.isPersisted && !busyPeerIds.contains($0.nodeId) }.map(\.nodeId)
     }
 
-    /// Returns the Blocktank nodes that are stored channel peers saved under another address.
-    static func movedPeers(peers: [PeerDetails], channels: [ChannelDetails], lspNodes: [ILspNode]) -> [LnPeer] {
-        let channelPeerIds = Set(channels.map(\.counterpartyNodeId))
-        return lspNodes.compactMap { lspNode in
-            guard channelPeerIds.contains(lspNode.pubkey),
-                  let stored = peers.first(where: { $0.isPersisted && $0.nodeId == lspNode.pubkey }),
-                  // Listed as "host:port" or "nodeId@host:port"
-                  let address = lspNode.connectionStrings.first?.split(separator: "@").last,
-                  stored.address != String(address)
-            else { return nil }
-            return try? LnPeer(connection: "\(lspNode.pubkey)@\(address)")
-        }
-    }
-
-    /// Connects channel peers that Blocktank lists at another address, which replaces the stored one.
-    func connectMovedPeers(lspNodes: [ILspNode]) async throws {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        let moved = try await ServiceQueue.background(.ldk) {
-            Self.movedPeers(peers: node.listPeers(), channels: node.listChannels(), lspNodes: lspNodes)
-        }
-        for peer in moved {
-            // The first try can join a dial of the old address already in flight, and fail with it.
-            do {
-                try await connectPeer(peer: peer)
-            } catch {
-                // connectPeer logs a second failure; the other peers are still tried
-                try? await connectPeer(peer: peer)
-            }
-        }
-    }
-
     func connectPeer(peer: LnPeer, persist: Bool = true) async throws {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
@@ -951,7 +933,7 @@ class LightningService: NodeLifecycleService {
         Logger.debug("Reconnecting to \(peers.count) peers", context: "LightningService")
         for peer in peers {
             do {
-                // A stored peer keeps its stored address: this snapshot may predate a moved peer's repair.
+                // A stored peer keeps its stored address, so reconnecting never persists it again.
                 try await ServiceQueue.background(.ldk) {
                     try node.connect(nodeId: peer.nodeId, address: peer.address, persist: !peer.isPersisted)
                 }
@@ -987,10 +969,6 @@ class LightningService: NodeLifecycleService {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
         }
-
-        #if !BITKIT_NOTIFICATION_EXTENSION
-            try await Self.reconcileBeforeSync { try await self.reconcileWatchOnlyAccounts() }
-        #endif
 
         Logger.debug("Syncing LDK...")
         try await ServiceQueue.background(.ldk) {
@@ -1045,8 +1023,8 @@ class LightningService: NodeLifecycleService {
         xpub: String,
         enabled: Bool
     ) async throws {
-        // Without a node (not built yet, or stopped) only the caller's store changes: the next build loads tracked
-        // accounts from the store, and `reconcileWatchOnlyAccounts` on start adds or removes any it missed.
+        // Without a node (not built yet, or stopped) only the caller's store changes: the accounts load from the store
+        // after the next start.
         guard let node else {
             // Journeys read this line to prove an approval finished before the node was built.
             Logger.info("Paykit Server account \(accountIndex) tracking stored without a node; it loads when the node starts")
@@ -1094,6 +1072,101 @@ class LightningService: NodeLifecycleService {
             try await WatchOnlyAccountManager.shared.reconcileTracking()
         }
 
+        static let watchOnlyAccountsLoadRetryDelay: Duration = .seconds(15)
+
+        /// Loads the Paykit Server accounts into `node`, which is built without them so its start does not grow with their
+        /// number, unloads the ones the store dropped, then syncs the wallet so their funds and activity show. Each attempt
+        /// holds background time, which keeps the load going when the app closes right after start. A transient failure is
+        /// retried while `node` runs; an xpub the node rejects is not.
+        private func loadWatchOnlyAccountsInBackground(into node: Node) {
+            // A repeated start of a running node keeps the loader it already has.
+            let isLoading = setupLock.withLock {
+                defer { watchOnlyAccountsLoadNode = node }
+                return watchOnlyAccountsLoadNode === node
+            }
+            guard !isLoading else { return }
+            let walletIndex = currentWalletIndex
+            Task.detached { [weak self, weak node] in
+                defer {
+                    self?.setupLock.withLock {
+                        if self?.watchOnlyAccountsLoadNode === node {
+                            self?.watchOnlyAccountsLoadNode = nil
+                        }
+                    }
+                }
+                // Read under the lifecycle lock, so an approval that began before the node ran has saved its tracking.
+                guard let snapshot = try? await WatchOnlyAccountManager.shared.reconciliationSnapshot(),
+                      snapshot.managedAccounts.contains(where: { $0.walletIndex == walletIndex })
+                else { return }
+                let walletRecords = snapshot.accounts.filter { $0.walletIndex == walletIndex }
+                let hasAccountsToLoad = !((try? Self.watchOnlyAccountConfigs(records: walletRecords)) ?? []).isEmpty
+                await Self.loadWatchOnlyAccounts(
+                    isCurrent: { [weak self, weak node] in node != nil && self?.node === node },
+                    reconcile: { [weak self] in try await self?.reconcileWatchOnlyAccounts() },
+                    sync: {
+                        [weak self] in if hasAccountsToLoad {
+                            try await self?.sync()
+                        }
+                    }
+                )
+            }
+        }
+
+        static func loadWatchOnlyAccounts(
+            isCurrent: () -> Bool,
+            reconcile: () async throws -> Void,
+            sync: () async throws -> Void,
+            retryDelay: Duration = watchOnlyAccountsLoadRetryDelay
+        ) async {
+            while isCurrent() {
+                let isDone = await BackgroundTime.during("load Paykit Server accounts") { () async -> Bool in
+                    // `reconcileWatchOnlyAccountTracking` logs each failure.
+                    var isLoaded = false
+                    do {
+                        try await reconcile()
+                        isLoaded = true
+                    } catch {
+                        guard isRejectedPaykitServerAccount(error) else {
+                            guard isCurrent() else { return true }
+                            Logger.info("Retrying Paykit Server accounts that failed to load")
+                            return false
+                        }
+                        Logger.info("Skipped Paykit Server accounts the node rejects")
+                    }
+                    // The node may have been stopped or replaced while the accounts loaded.
+                    guard isCurrent() else {
+                        Logger.info("Skipped loading Paykit Server accounts: node stopped")
+                        return true
+                    }
+                    if isLoaded {
+                        Logger.info("Loaded Paykit Server accounts")
+                    }
+                    do {
+                        try await sync()
+                    } catch {
+                        Logger.warn("Failed to sync wallet after loading Paykit Server accounts: \(error)")
+                    }
+                    return true
+                }
+                if isDone {
+                    return
+                }
+                try? await Task.sleep(for: retryDelay)
+            }
+        }
+
+        /// Whether ldk-node rejected a Paykit Server account's xpub for this seed, which no retry can fix.
+        static func isRejectedPaykitServerAccount(_ error: Error) -> Bool {
+            let underlying = (error as? AppError)?.underlyingError ?? error
+            if case NodeError.InvalidSeedBytes = underlying {
+                return true
+            }
+            if case WatchOnlyAccountError.invalidExtendedPublicKey = underlying {
+                return true
+            }
+            return false
+        }
+
         func reconcileWatchOnlyAccountTracking(
             records: [WatchOnlyAccountRecord],
             managedRecords: [WatchOnlyAccountRecord]
@@ -1105,27 +1178,38 @@ class LightningService: NodeLifecycleService {
             let managedWalletRecords = managedRecords.filter { $0.walletIndex == currentWalletIndex }
             let desiredConfigs = try Self.watchOnlyAccountConfigs(records: walletRecords)
 
-            try await ServiceQueue.background(.ldk) {
-                let trackedAccounts = node.listOnchainWalletAccounts()
-                let managedKeys = Set(managedWalletRecords.map { "\($0.addressType):\($0.accountIndex)" })
-                let desiredKeys = Set(desiredConfigs.map { "\($0.addressType.stringValue):\($0.accountIndex)" })
-
-                for trackedAccount in trackedAccounts {
-                    let key = "\(trackedAccount.addressType.stringValue):\(trackedAccount.accountIndex)"
-                    if managedKeys.contains(key), !desiredKeys.contains(key) {
-                        try node.removeOnchainWalletAccount(
-                            addressType: trackedAccount.addressType,
-                            accountIndex: trackedAccount.accountIndex
-                        )
+            let managedKeys = Set(managedWalletRecords.map { "\($0.addressType):\($0.accountIndex)" })
+            let desiredKeys = Set(desiredConfigs.map { "\($0.addressType.stringValue):\($0.accountIndex)" })
+            // The node may be stopped or replaced between hops; nothing more loads into it then, and the throw keeps the
+            // pending unloads for the next node.
+            do {
+                try await ServiceQueue.background(.ldk) {
+                    guard self.node === node else { throw AppError(serviceError: .nodeNotSetup) }
+                    for trackedAccount in node.listOnchainWalletAccounts() {
+                        let key = "\(trackedAccount.addressType.stringValue):\(trackedAccount.accountIndex)"
+                        if managedKeys.contains(key), !desiredKeys.contains(key) {
+                            try node.removeOnchainWalletAccount(
+                                addressType: trackedAccount.addressType,
+                                accountIndex: trackedAccount.accountIndex
+                            )
+                        }
                     }
                 }
+            } catch {
+                Logger.error(error, context: "Failed to unload Paykit Server accounts")
+                throw error
+            }
 
-                // One account the node rejects must not keep the others from loading; the first failure is
-                // rethrown so the reconciliation is retried.
-                var firstFailure: Error?
-                for config in desiredConfigs {
-                    do {
-                        let isTracked = trackedAccounts.contains {
+            // Each account loads in its own LDK queue hop: one takes about 2 s, and sends must not wait behind all of them.
+            // One account the node rejects must not keep the others from loading; a transient failure is rethrown ahead
+            // of a rejected xpub so the caller retries it.
+            var failures: [Error] = []
+            for config in desiredConfigs {
+                guard self.node === node else { throw AppError(serviceError: .nodeNotSetup) }
+                do {
+                    try await ServiceQueue.background(.ldk) {
+                        guard self.node === node else { throw AppError(serviceError: .nodeNotSetup) }
+                        let isTracked = node.listOnchainWalletAccounts().contains {
                             $0.addressType == config.addressType && $0.accountIndex == config.accountIndex
                         }
                         if !isTracked {
@@ -1140,19 +1224,21 @@ class LightningService: NodeLifecycleService {
                             accountIndex: config.accountIndex,
                             index: Self.watchOnlyAccountHighestPreRevealedAddressIndex
                         )
-                    } catch {
-                        Logger.error(error, context: "Failed to load Paykit Server account \(config.accountIndex)")
-                        firstFailure = firstFailure ?? error
                     }
+                } catch {
+                    guard self.node === node else { throw error }
+                    Logger.error(error, context: "Failed to load Paykit Server account \(config.accountIndex)")
+                    failures.append(error)
                 }
-                if let firstFailure {
-                    throw firstFailure
-                }
+            }
+            if let failure = Self.watchOnlyAccountLoadFailure(failures) {
+                throw failure
             }
         }
 
-        private static func watchOnlyAccountConfigs(walletIndex: Int) throws -> [OnchainWalletAccountConfig] {
-            try watchOnlyAccountConfigs(records: WatchOnlyAccountStore.enabledAccounts(for: walletIndex))
+        /// The failure to report for an account load: a transient one ahead of a rejected xpub, so the caller retries it.
+        static func watchOnlyAccountLoadFailure(_ failures: [Error]) -> Error? {
+            failures.first(where: { !isRejectedPaykitServerAccount($0) }) ?? failures.first
         }
 
         private static func watchOnlyAccountConfigs(records: [WatchOnlyAccountRecord]) throws -> [OnchainWalletAccountConfig] {
@@ -1191,12 +1277,15 @@ class LightningService: NodeLifecycleService {
         let index: UInt32
     }
 
-    func newAddressInfoForType(_ addressType: LDKNode.AddressType) async throws -> AddressDerivationInfo {
+    func newAddressInfoForType(
+        _ addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws -> AddressDerivationInfo {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
         }
 
         return try await ServiceQueue.background(.ldk) {
+            guard isCurrent() else { throw CancellationError() }
             let addressInfo = try node.onchainPayment().newAddressInfoForType(addressType: addressType)
             return AddressDerivationInfo(address: addressInfo.address, index: addressInfo.index)
         }
@@ -1247,12 +1336,15 @@ class LightningService: NodeLifecycleService {
         }
     }
 
-    func revealReceiveAddresses(to receiveIndex: UInt32, forType addressType: LDKNode.AddressType) async throws {
+    func revealReceiveAddresses(
+        to receiveIndex: UInt32, forType addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
         }
 
         try await ServiceQueue.background(.ldk) {
+            guard isCurrent() else { throw CancellationError() }
             try node.onchainPayment().revealReceiveAddressesTo(addressType: addressType, index: receiveIndex)
         }
     }
@@ -1268,6 +1360,18 @@ class LightningService: NodeLifecycleService {
         )
     }
 
+    private let railInvoicesLock = NSLock()
+    private var railInvoices: Set<String> = []
+
+    private func noteRailInvoice(_ invoice: String) {
+        railInvoicesLock.withLock { _ = railInvoices.insert(invoice.lowercased()) }
+    }
+
+    /// Whether the channel-free rail made `invoice` since the app started, so it can be paid while the node is down.
+    func isRailInvoice(_ invoice: String) -> Bool {
+        railInvoicesLock.withLock { railInvoices.contains(invoice.lowercased()) }
+    }
+
     func receiveMsats(
         amountMsats: UInt64? = nil,
         description: String,
@@ -1279,7 +1383,9 @@ class LightningService: NodeLifecycleService {
             let railTakes = await shouldReceiveWithRail(rail, amountSats: amountMsats.map { ($0 + 999) / 1000 }, isPaykitEndpoint: isPaykitEndpoint)
             switch Self.receiveRoute(amountMsats: amountMsats, railTakes: railTakes) {
             case let .rail(amountSats):
-                return try await rail.receive(amountSats: amountSats, description: description, expirySecs: expirySecs)
+                let invoice = try await rail.receive(amountSats: amountSats, description: description, expirySecs: expirySecs)
+                noteRailInvoice(invoice)
+                return invoice
             case .refused:
                 throw AppError(
                     message: t("other__lnurl_withdr_error_no_capacity"),
@@ -1335,7 +1441,9 @@ class LightningService: NodeLifecycleService {
     @MainActor
     private func shouldReceiveWithRail(_ rail: ChannelFreeLightningRail, amountSats: UInt64?, isPaykitEndpoint: Bool) -> Bool {
         guard rail.isReady else { return false }
-        let readyChannels = (channels ?? []).filter(\.isChannelReady)
+        // Before the node runs its channels can't take an invoice, so the rail takes it whenever it can.
+        let isNodeRunning = node != nil && status?.isRunning == true
+        let readyChannels = isNodeRunning ? (channels ?? []).filter(\.isChannelReady) : []
         let inboundSats: UInt64? = readyChannels.isEmpty ? nil : readyChannels.map(\.inboundCapacityMsat).reduce(0, +) / 1000
         return Self.receivesOnRail(amountSats: amountSats, readyInboundSats: inboundSats, isPaykitEndpoint: isPaykitEndpoint)
     }
@@ -1829,7 +1937,7 @@ class LightningService: NodeLifecycleService {
         }
     }
 
-    /// Called when the rail's wallet is wiped, as its payments go with it.
+    /// Called when the rail's wallet is wiped, as its payments and invoices go with it.
     func forgetRailAttempts() {
         eventCallbackLock.withLock {
             railAttemptsStore.removeObject(forKey: Self.uncertainRailSendsKey)
@@ -1838,6 +1946,7 @@ class LightningService: NodeLifecycleService {
             attemptRecordedAt[Self.railAttemptsKey] = nil
             railFailureCreatedAt = [:]
         }
+        railInvoicesLock.withLock { railInvoices.removeAll() }
     }
 
     /// Called when the node's wallet is wiped, as its payments go with it.
@@ -2674,6 +2783,10 @@ extension LightningService {
         node != nil
     }
 
+    var hasPendingRestart: Bool {
+        restartLock.withLock { pendingRestarts > 0 }
+    }
+
     /// Use cached values to avoid blocking LDK calls on main thread
     @MainActor var balances: BalanceDetails? {
         cachedBalances
@@ -2722,21 +2835,23 @@ extension LightningService {
     /// Fetches from LDK on background queue, updates cache on main actor
     func refreshCache() async {
         // Skip if node isn't set up yet - don't block on the LDK queue
-        guard node != nil else { return }
+        guard let node else { return }
 
         do {
             // Fetch all values in a single background queue call
-            let (newStatus, newBalances, newPeers, newChannels) = try await ServiceQueue.background(.ldk) { [self] in
+            let (newStatus, newBalances, newPeers, newChannels) = try await ServiceQueue.background(.ldk) {
                 (
-                    node?.status(),
-                    node?.listBalances(),
-                    node?.listPeers(),
-                    node?.listChannels()
+                    node.status(),
+                    node.listBalances(),
+                    node.listPeers(),
+                    node.listChannels()
                 )
             }
 
             // Update cache on main actor
             await MainActor.run {
+                // A node released meanwhile would put back the status its stop cleared
+                guard isConfigured(node) else { return }
                 cachedStatus = newStatus
                 cachedBalances = newBalances
                 cachedPeers = newPeers
@@ -2754,6 +2869,12 @@ extension LightningService {
         cachedBalances = nil
         cachedPeers = nil
         cachedChannels = nil
+    }
+
+    /// Replaces the cached status in tests, which have no node to read one from.
+    @MainActor
+    func setCachedStatusForTesting(_ status: NodeStatus?) {
+        cachedStatus = status
     }
 
     /// Get balance for a specific address in satoshis
@@ -2887,16 +3008,6 @@ extension LightningService {
             defaults.set(monitoredTypes.map(\.stringValue).joined(separator: ","), forKey: "addressTypesToMonitor")
         }
         return (selectedType, monitoredTypes)
-    }
-
-    /// Get a channel by ID from the channel cache
-    /// This is more reliable than using the cachedChannels array when handling events,
-    /// as the channelCache is updated immediately when channel events occur
-    func getChannelFromCache(channelId: ChannelId) async -> ChannelDetails? {
-        let channelIdString = channelId.description
-        return await MainActor.run {
-            channelCache[channelIdString]
-        }
     }
 
     @MainActor var channelCacheCount: Int {
@@ -3117,6 +3228,11 @@ extension LightningService {
                 if self.isStaleFailure(event, from: .ldk) {
                     Logger.info("Ignored an LDK failure for a payment retried over Spark: \(event)", context: "LightningService")
                     continue
+                }
+
+                // Recorded before the app handles the event, which reads it.
+                if case let .syncCompleted(syncType, syncedBlockHeight) = event, OnchainSyncTracker.isOnchain(syncType) {
+                    self.recordOnchainSync(syncType, height: syncedBlockHeight, hasAdditionalWallets: node.listOnchainWalletAccounts().count > 1)
                 }
 
                 let onchainActivityCompletion = await deliverEvent(event, onEvent: onEvent)

@@ -11,7 +11,6 @@ enum CustomServiceError: LocalizedError {
     case wipeInProgress
     case onchainWalletStillRunning
     case invalidNodeSigningMessage
-    case regtestOnlyMethod
     case currencyRateUnavailable
 
     var errorDescription: String? {
@@ -34,8 +33,6 @@ enum CustomServiceError: LocalizedError {
             return "Onchain wallet is still running"
         case .invalidNodeSigningMessage:
             return "Invalid node signing message"
-        case .regtestOnlyMethod:
-            return "Method only available in regtest environment"
         case .currencyRateUnavailable:
             return "Currency rate unavailable"
         }
@@ -161,9 +158,6 @@ struct AppError: LocalizedError {
             debugMessage = nil
         case .invalidNodeSigningMessage:
             message = "Invalid node signing message"
-            debugMessage = nil
-        case .regtestOnlyMethod:
-            message = "Method only available in regtest environment"
             debugMessage = nil
         case .currencyRateUnavailable:
             message = "Currency rate unavailable"

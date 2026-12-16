@@ -45,7 +45,13 @@
             .environmentObject(app)
             .environmentObject(navigation)
             .environmentObject(contacts)
+            .environment(\.copiedPopupDuration, .seconds(120))
             .preferredColorScheme(.dark)
+            .onReceive(ToastWindowManager.shared.$currentToast) { toast in
+                guard toast != nil else { return }
+                // Holds each toast until the test drags it away, since one query on CI can outlast its auto-hide.
+                Task { @MainActor in ToastWindowManager.shared.pauseAutoHide() }
+            }
         }
     }
 

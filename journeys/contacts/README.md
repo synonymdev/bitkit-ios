@@ -14,6 +14,9 @@ disposable, request-capable identities with contact payment sharing enabled.
 `delete-newly-saved-contact.xml` checks deletion directly from Contact Saved and adding that
 contact again. It is mirrored on Android. Deleted contact screens must not remain in Back history.
 
+`delete-contact-from-edit.xml` checks deleting from Edit Contact: progress while the delete runs,
+the Contact deleted toast, then Contacts. It is mirrored on Android.
+
 `contacts-entry-points.xml` checks onboarding without an identity and the authenticated
 Contacts list. It has not yet been ported to Android. Saved-identity recovery from the
 drawer and Contacts intro, pending lookup, and leaving while lookup waits require storage

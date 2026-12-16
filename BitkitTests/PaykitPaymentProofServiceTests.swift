@@ -3011,6 +3011,35 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
         XCTAssertEqual(storedProofs, [proof])
     }
 
+    func testAHardwareProofMovesToItsWalletsNewId() async throws {
+        let endpoint = PublicPaykitService.MethodId.regtestOnchainP2wpkh.rawValue
+        let request = try XCTUnwrap(PaykitPaymentRequest(record: paymentRequestRecord(endpoints: [endpoint]), now: Date()))
+        let txid = String(repeating: "ab", count: 32)
+        func proof(walletId: String) -> PendingPaykitPaymentProof {
+            PendingPaykitPaymentProof(
+                identity: identity,
+                requestId: request.id,
+                paymentAppId: "bitkit",
+                paymentEndpointIdentifier: endpoint,
+                kind: .onchain,
+                paymentStarted: true,
+                paymentIdentifier: txid,
+                proofData: nil,
+                onchainWalletId: walletId
+            )
+        }
+        let store = PaymentProofMemoryStore()
+        await store.seed([proof(walletId: "jade:older"), proof(walletId: "trezor:other")])
+        let service = paymentProofService(sdk: PaymentProofSdkMock(identity: identity, records: []), store: store)
+
+        let before = await service.hardwareWalletIds()
+        try await service.moveHardwareProofs(fromWalletId: "jade:older", toWalletId: "jade:current")
+
+        XCTAssertEqual(before, ["jade:older", "trezor:other"])
+        let stored = await store.snapshot()
+        XCTAssertEqual(stored.map(\.onchainWalletId), ["jade:current", "trezor:other"])
+    }
+
     func testForeignWalletRecurringProofRequiresExactRemoteBillingPeriod() async throws {
         let recurrence = PaymentRequestRecurrence(
             every: 1,

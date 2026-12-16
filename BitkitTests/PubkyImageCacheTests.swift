@@ -103,6 +103,27 @@ final class PubkyImageCacheTests: XCTestCase {
         }
     }
 
+    func testImageOverOneMebibyteLoads() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { context in
+            context.cgContext.setFillColor(UIColor.red.cgColor)
+            context.cgContext.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        var png = try XCTUnwrap(image.pngData())
+        // The size of a pubky.app avatar that failed to load under a 1 MiB limit.
+        png.append(Data(count: 1_259_708 - png.count))
+        let data = png
+        let cache = PubkyImageCache(diskDirectory: directory)
+
+        let loaded = try await PubkyImage.loadImageOffMain(uri: avatarURI, cache: cache, fetchFile: { _, maxBytes in
+            XCTAssertGreaterThanOrEqual(maxBytes, UInt64(data.count))
+            return data
+        })
+
+        XCTAssertNotNil(loaded.cgImage)
+    }
+
     func testDiskCacheRemovesLeastRecentlyUsedFilesOverLimit() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

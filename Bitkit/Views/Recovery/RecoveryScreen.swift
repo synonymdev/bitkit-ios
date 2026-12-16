@@ -227,7 +227,7 @@ struct RecoveryScreen: View {
                     description: t("security__reset_graph_success_description")
                 )
 
-                // Keep the loading state and restart so the graph is re-downloaded on next launch.
+                // Keep the loading state and restart so the node is built without the old graph.
                 try? await Task.sleep(for: resetGraphRestartDelay)
                 session.skipSplashOnce = true
                 session.bump()

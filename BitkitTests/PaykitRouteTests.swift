@@ -15,8 +15,8 @@ final class PaykitRouteTests: XCTestCase {
         ServiceRouteLeg(
             service: SparkManager.routeService,
             endpoint: onchain,
-            deliveredSat: amountSats,
-            debitSat: amountSats + feeSats,
+            delivered: .sats(amountSats),
+            debit: .sats(amountSats + feeSats),
             atomicity: "trusted",
             validUntilUnix: UInt64(Date().timeIntervalSince1970) + 600
         )
@@ -38,12 +38,10 @@ final class PaykitRouteTests: XCTestCase {
         )
 
         XCTAssertEqual(spending.contactEndpoints, [lightning, onchain])
-        XCTAssertEqual(spending.lightningSpendableSat, 50000)
-        XCTAssertEqual(spending.onchainSpendableSat, 0)
+        XCTAssertEqual(spending.balances, PaykitBalance.sats(lightning: 50000, onchain: 0, network: Env.bitkitCoreNetwork))
         XCTAssertEqual(spending.serviceLegs, [leg])
         XCTAssertEqual(savings.contactEndpoints, [onchain])
-        XCTAssertEqual(savings.lightningSpendableSat, 0)
-        XCTAssertEqual(savings.onchainSpendableSat, 90000)
+        XCTAssertEqual(savings.balances, PaykitBalance.sats(lightning: 0, onchain: 90000, network: Env.bitkitCoreNetwork))
         XCTAssertTrue(savings.serviceLegs.isEmpty)
     }
 

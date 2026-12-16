@@ -33,12 +33,14 @@
 "cards__hardware__description" = "Connect device";
 "hardware__connection_badge_connected_bluetooth" = "Connected via Bluetooth";
 "hardware__connection_badge_disconnected_bluetooth" = "Disconnected via Bluetooth";
+"hardware__connection_badge_qr" = "Added by QR code";
 "hardware__intro_title" = "Hardware Wallet";
 "hardware__intro_header" = "Add your <accent>hardware wallet</accent>";
 "hardware__intro_text" = "Connect your hardware device to watch or manage your long-term funds.";
 "hardware__connect_title" = "Connect Device";
 "hardware__connect_header" = "Searching for <accent>devices</accent>";
 "hardware__connect_text" = "Please connect your hardware wallet now via Bluetooth.";
+"hardware__connect_qr" = "Use QR Code";
 "hardware__connect_error" = "Could not connect to your hardware device. Make sure it is unlocked, nearby, and not connected to another phone or computer, then try again.";
 "hardware__search_error" = "Could not search for hardware wallets. Check your connection and try again.";
 "hardware__pairing_code_invalid" = "Incorrect pairing code. Put your Trezor back in pairing mode and try again.";
@@ -57,7 +59,7 @@
 "hardware__found_title" = "Found Device";
 "hardware__found_header" = "Found\n<accent>Trezor</accent>";
 "hardware__found_header_jade" = "Found\n<accent>Jade</accent>";
-"hardware__found_text" = "Would you like to securely pair this {model} with Bitkit?";
+"hardware__found_text" = "Want to pair this {model} with Bitkit?";
 "hardware__jade_device_busy" = "Your Jade is busy. Finish what is shown on the device, then try again.";
 "hardware__jade_enter_pin" = "Enter your PIN on your Jade to unlock it.";
 "hardware__jade_firmware_outdated" = "Your Jade firmware is too old for this action. Update it with the Blockstream app, then try again.";
@@ -70,6 +72,8 @@
 "hardware__paired_header" = "Paired\n<accent>Trezor</accent>";
 "hardware__paired_header_jade" = "Paired\n<accent>Jade</accent>";
 "hardware__paired_text" = "Bitkit found funds on your device and added these to your balance.";
+"hardware__paired_text_empty" = "Your device is paired. Funds you receive on it will show in your balance.";
+"hardware__paired_text_loading" = "Bitkit is checking this wallet for funds.";
 "hardware__paired_label" = "Label Funds";
 "hardware__paired_finish" = "Finish";
 "hardware__passphrase_title" = "Passphrase";
@@ -77,7 +81,10 @@
 "hardware__passphrase_header" = "Enter <accent>passphrase</accent>";
 "hardware__passphrase_text" = "If you have funds protected by a passphrase, enter it below to add these funds to your wallet balance as well.";
 "hardware__passphrase_paired_header" = "Passphrase <accent>funds found</accent>";
+"hardware__passphrase_paired_header_empty" = "Passphrase <accent>wallet paired</accent>";
 "hardware__passphrase_paired_text" = "Bitkit found funds behind a passphrase, and added these to your wallet balance.";
+"hardware__passphrase_paired_text_empty" = "No funds were found behind this passphrase yet. Funds you receive on it will show in your wallet balance.";
+"hardware__passphrase_paired_text_loading" = "Bitkit is checking this passphrase for funds.";
 "hardware__passphrase_sign_text" = "Enter the passphrase of this wallet so your hardware device can sign the transaction.";
 "hardware__passphrase_disabled" = "Passphrase protection is turned off on this hardware device. Enable it in Trezor Suite, then try again.";
 "hardware__passphrase_duplicate" = "You are already watching this passphrase wallet.";
@@ -86,6 +93,20 @@
 "hardware__wallet_mismatch" = "This device holds a different wallet than the one you paired. Connect the paired wallet, or add this one as a new hardware wallet.";
 "hardware__pairing_title" = "Pair Device";
 "hardware__pairing_text" = "Enter the 6-digit code shown on your hardware device.";
+"hardware__qr_address_text" = "Scan this address with your Jade. It confirms on its screen that the address belongs to it.";
+"hardware__qr_pair_text" = "On your Jade, open Options, Wallet, Export Xpub, and scan the QR code it shows. If your Jade asks to unlock first, scan its unlock QR code.";
+"hardware__qr_progress" = "Scanned {percent}%";
+"hardware__qr_scan_error" = "This is not your Jade's first native segwit account. On your Jade, open Options, Wallet, Export Xpub, and try again.";
+"hardware__qr_sign_error" = "This is not a signed transaction. Scan the QR code your Jade shows after you confirm.";
+"hardware__qr_sign_scan_button" = "Scan Signed Transaction";
+"hardware__qr_sign_scan_text" = "Scan the signed transaction QR code your Jade shows.";
+"hardware__qr_sign_show_text" = "Scan this QR code with your Jade and confirm the transaction on it.";
+"hardware__qr_unlock_button" = "Unlock Jade";
+"hardware__qr_unlock_error" = "Could not reach the Jade PIN server. Check your connection and try again.";
+"hardware__qr_unlock_reply_text" = "Scan this QR code with your Jade to unlock it, then continue.";
+"hardware__qr_unlock_scan_text" = "Scan the unlock QR code your Jade shows.";
+"hardware__qr_unlock_text" = "Scan this QR code with your Jade to unlock it, then show its xpub QR code.";
+"hardware__qr_unlock_wrong_code" = "This is not your Jade's unlock QR code. Scan the QR code your Jade shows after you enter its PIN.";
 "hardware__receive_address_error" = "Could not load the hardware wallet address.";
 "hardware__receive_tab_hardware" = "Hardware";
 "hardware__remove_button" = "Remove {name}";
@@ -866,6 +887,9 @@
 "pubky_auth__details" = "DETAILS";
 "pubky_auth__before_you_continue" = "BEFORE YOU CONTINUE";
 "pubky_auth__requested_permissions" = "REQUESTED PERMISSIONS";
+"pubky_auth__account_description" = "Choose the Bitcoin account this server can view. A new account keeps this server apart from your other servers.";
+"pubky_auth__account_nav_title" = "Bitcoin Account";
+"pubky_auth__account_new" = "New account";
 "pubky_auth__watch_only_account_default_name" = "{service} account";
 "pubky_auth__watch_only_account_fallback_name" = "Paykit server account";
 "pubky_auth__watch_only_account_name_error" = "Enter an account name between 1 and 64 characters.";
@@ -1024,7 +1048,6 @@
 "settings__backup__status_failed" = "Failed Backup: {time}";
 "settings__backup__status_success" = "Latest Backup: {time}";
 "settings__backup__category_connections" = "Connections";
-"settings__backup__category_connection_receipts" = "Connection Receipts";
 "settings__backup__category_transaction_log" = "Transaction Log";
 "settings__backup__category_wallet" = "Boosts & Transfers";
 "settings__backup__category_settings" = "Settings";
@@ -2062,6 +2085,7 @@
 "usdt__error_rejected" = "The USDT network rejected the request. Please try again.";
 "usdt__error_response" = "The USDT service returned an invalid response. Please try again later.";
 "usdt__error_self_send" = "You can’t send USDT to your own address.";
+"usdt__error_sent_earlier" = "An earlier payment to this address went out. Check Activity before paying again.";
 "usdt__error_storage" = "Could not access USDT wallet data. Please try again.";
 "usdt__error_wallet" = "Could not access your USDT wallet. Reopen Bitkit and try again.";
 "usdt__error_route" = "This network is currently unavailable.";
@@ -2214,6 +2238,10 @@
 "usdt__error_bridge_minimum" = "Amount is below this route’s minimum. Try a larger amount.";
 "usdt__error_bridge_maximum" = "Amount is above this route’s maximum. Try a smaller amount.";
 "usdt__error_bridge_liquidity" = "This route cannot complete the transfer right now. Try another network or try again later.";
+"usdt__error_quote_refreshed" = "The fee quote expired and was updated. Check the fee and swipe again.";
+"usdt__error_balance_spending" = "Not enough bitcoin in Spending to cover the amount and fees.";
+"usdt__spending_debit" = "Spending debit";
+"usdt__spending_refunded_description" = "The payment was refunded to your Spending balance.";
 "usdt__receive_copied" = "Address copied to clipboard.\nMake sure USDT is only sent on the selected network.";
 
 "wallet__balance_updating" = "Updating balance…";

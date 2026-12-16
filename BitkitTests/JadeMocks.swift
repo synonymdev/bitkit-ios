@@ -175,7 +175,7 @@ enum JadeFixtures {
     static let blePath = "ble:6B7A9B16-C81C-4A4B-9B11-000000000001"
     static let stalePath = "ble:6B7A9B16-C81C-4A4B-9B11-000000000002"
     static let readvertisedPath = "ble:56C4BFB3-9E75-4A4B-9B11-000000000003"
-    static let xpub = "zpubNS"
+    static let xpub = "tpubNS"
 
     static func version(_ state: JadeState, efuseMac: String? = efuseMac) -> JadeVersionInfo {
         JadeVersionInfo(
@@ -473,6 +473,15 @@ final class FakeJadeTransportControl: JadeTransportControlling, @unchecked Senda
 final class InMemoryJadeKnownDeviceStore: JadeKnownDeviceStoring {
     var devices: [HwKnownDevice]
     var pendingNames: [String: String] = [:]
+    var taggedIds: Set<String> = []
+    var failsTagReads = false
+    private(set) var tagMoves: [String] = []
+    var paymentIds: Set<String> = []
+    private(set) var paymentMoves: [String] = []
+    var droppedIds: Set<String> = []
+    private(set) var deletedTagIds: [String] = []
+    /// How many of the next tag deletes fail.
+    var failingTagDeletes = 0
     private(set) var saves: [[HwKnownDevice]] = []
     private(set) var pendingNameUpdates: [PendingHwWalletName?] = []
 
@@ -500,6 +509,41 @@ final class InMemoryJadeKnownDeviceStore: JadeKnownDeviceStoring {
 
     func setPendingName(walletId: String, name: String?) {
         pendingNames[walletId] = name.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    func taggedWalletIds() async -> Set<String>? {
+        failsTagReads ? nil : taggedIds
+    }
+
+    func moveKeptTags(fromWalletId: String, toWalletId: String) async {
+        tagMoves.append("\(fromWalletId)->\(toWalletId)")
+    }
+
+    func paymentWalletIds() async -> Set<String> {
+        paymentIds
+    }
+
+    func movePayments(fromWalletId: String, toWalletId: String) async {
+        paymentMoves.append("\(fromWalletId)->\(toWalletId)")
+    }
+
+    func droppedWalletIds() -> Set<String> {
+        droppedIds
+    }
+
+    func markDataDropped(walletId: String) {
+        droppedIds.insert(walletId)
+    }
+
+    func clearDataDropped(walletId: String) {
+        droppedIds.remove(walletId)
+    }
+
+    func deleteKeptTags(walletId: String) async -> Bool {
+        deletedTagIds.append(walletId)
+        guard failingTagDeletes > 0 else { return true }
+        failingTagDeletes -= 1
+        return false
     }
 }
 

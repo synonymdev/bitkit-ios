@@ -105,9 +105,24 @@ final class ScannedPaymentRequestTests: XCTestCase {
         await assertScannerRejects("bitcoin:?amount=0.000799&lightning=\(invoice)")
     }
 
+    func testScannerRefusesAddresslessRequestsItCannotRewrite() {
+        for request in [
+            "bitcoin:?amount=0.000799&lightning=\(invoice)",
+            "bitcoin:?amount=0.0000799BTC&lightning=\(invoice)",
+            "bitcoin:?amount=0.0001&lightning=lnbcrt1pjqwerty",
+            "bitcoin:?lightning=\(invoice)&lightning=\(invoice)",
+            "lightning:bitcoin:?amount=0.000799&lightning=\(invoice)",
+        ] {
+            XCTAssertTrue(ScannedPaymentRequest.isRefused(request), request)
+        }
+        for request in ["bitcoin:?amount=0.00007990&lightning=\(invoice)", "bitcoin:?lightning=\(invoice)", "lightning:\(invoice)"] {
+            XCTAssertFalse(ScannedPaymentRequest.isRefused(request), request)
+        }
+    }
+
     private func assertScannerRejects(_ request: String, file: StaticString = #filePath, line: UInt = #line) async {
         do {
-            let decoded = try await decode(invoice: ScannedPaymentRequest.normalized(request))
+            let decoded = try await ScanPaymentOperations.decodeScanned(ScannedPaymentRequest.normalized(request))
             XCTFail("Decoded \(decoded)", file: file, line: line)
         } catch {}
     }

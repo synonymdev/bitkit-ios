@@ -26,7 +26,7 @@ private final class NodeWipeExecutor: WipeStepExecutor {
         case .wipeLightningStorage:
             try await wallet.wipe()
         case .wipeKeychain:
-            try AppReset.wipeKeychain()
+            try await AppReset.wipeKeychainAndResetVssClient()
         case .commit:
             store.intent = nil
         default:
@@ -52,8 +52,8 @@ final class WalletWipeAfterFailedStartIntegrationTests: XCTestCase {
         try skipIfNotRegtest()
         // Creating the wallet and wiping it write the address types and cached balances to the host app's preferences.
         snapshotAppDefaultsDomain()
-        // A start would otherwise run the one-time network graph cleanup against VSS.
-        UserDefaults.standard.set(true, forKey: "legacyNetworkGraphCleanupDone")
+        // A start would otherwise run the one-time routing data cleanup against VSS.
+        UserDefaults.standard.set(true, forKey: WalletViewModel.routingDataCleanupDoneKey(walletIndex: 0))
         try Keychain.wipeEntireKeychain()
     }
 
@@ -71,7 +71,7 @@ final class WalletWipeAfterFailedStartIntegrationTests: XCTestCase {
     }
 
     func testWipeCompletesForANodeWhoseStartFailed() async throws {
-        _ = try StartupHandler.createNewWallet(bip39Passphrase: nil, walletIndex: walletIndex)
+        _ = try await StartupHandler.createNewWallet(bip39Passphrase: nil, walletIndex: walletIndex)
         // The wallet's own start would set up the node with the configured Electrum server; built here first, it keeps
         // the unreachable one.
         try await lightning.setup(walletIndex: walletIndex, electrumServerUrl: unreachableElectrumServerUrl)

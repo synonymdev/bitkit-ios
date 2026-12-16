@@ -5,18 +5,21 @@ struct ReceiveQr: View {
 
     @EnvironmentObject private var settings: SettingsViewModel
     @EnvironmentObject private var app: AppViewModel
-    @EnvironmentObject private var blocktank: BlocktankViewModel
     @EnvironmentObject private var wallet: WalletViewModel
+    @EnvironmentObject private var tagManager: TagManager
     @Environment(UsdtWalletManager.self) private var usdt
     @Environment(HwWalletManager.self) private var hwWalletManager
     @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
     @Binding var navigationPath: [ReceiveRoute]
     let tab: ReceiveTab?
     let hardwareWalletId: String?
+    let presentationIsReady: Bool
     let onUsdtSelectionChange: ((Bool) -> Void)?
 
-    @State private var needsInvoiceRefresh: Bool
+    @State private var needsInvoiceRefresh = true
+    @State private var hasUnpublishedDraftTags = false
     @State private var invoiceRefreshFailed = false
+    @State private var refreshAttempt = 0
     @State private var selectedTab: ReceiveTab
     @State private var showDetails = false
     @State private var hasAppliedDefaultTab = false
@@ -25,7 +28,8 @@ struct ReceiveQr: View {
     @State private var hardwareAddressLoadFailed = false
     @State private var isLoadingHardwareAddress = false
     @State private var isVerifyingHardwareAddress = false
-    @State private var isPassphraseRequired = false
+    @State private var passphraseRequest: HardwareVerificationRequest?
+    @State private var isPassphraseSheetVisible = false
     @State private var isVerifyingPassphrase = false
     @State private var verifyTask: Task<Void, Never>?
     @State private var passphraseTask: Task<Void, Never>?
@@ -42,11 +46,13 @@ struct ReceiveQr: View {
         navigationPath: Binding<[ReceiveRoute]>,
         tab: ReceiveTab? = nil,
         hardwareWalletId: String? = nil,
+        presentationIsReady: Bool,
         onUsdtSelectionChange: ((Bool) -> Void)? = nil
     ) {
         _navigationPath = navigationPath
         self.tab = tab
         self.hardwareWalletId = hardwareWalletId
+        self.presentationIsReady = presentationIsReady
         self.onUsdtSelectionChange = onUsdtSelectionChange
 
         // Default to unified tab if available, otherwise use provided tab or savings
@@ -56,7 +62,6 @@ struct ReceiveQr: View {
             // We'll set this in onAppear since we need access to wallet.channelCount
             .savings
         }
-        _needsInvoiceRefresh = State(initialValue: tab == .usdt)
         _selectedTab = State(initialValue: defaultTab)
         _hasAppliedDefaultTab = State(initialValue: tab != nil)
     }
@@ -125,13 +130,60 @@ struct ReceiveQr: View {
     }
 
     private var canShowUnifiedReceive: Bool {
-        wallet.canCreateReceiveLightningInvoice || wallet.hasCoherentReceiveInvoice
+        guard let requestSource, requestSource != .cachedBitcoin else { return false }
+        return wallet.canCreateReceiveLightningInvoice || wallet.hasCoherentReceiveInvoice
+    }
+
+    struct HardwareVerificationRequest: Equatable {
+        let walletId: String
+        let address: HwReceiveAddress
+
+        @MainActor
+        func resumeAfterReconnect(
+            using session: HwEngagedSession,
+            context: () -> (prompt: Self?, visible: Self?),
+            reconnect: () async throws -> Void,
+            retry: (Self) async -> Void,
+            onFailure: (Error) -> Void
+        ) async {
+            func stillOwnsPrompt() -> Bool {
+                guard !Task.isCancelled else { return false }
+                let (prompt, visible) = context()
+                return prompt == self && visible == self
+            }
+
+            do {
+                try await session.perform(walletId: walletId) {
+                    try await reconnect()
+                    guard stillOwnsPrompt() else { return }
+                    await retry(self)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard stillOwnsPrompt() else { return }
+                onFailure(error)
+            }
+        }
+    }
+
+    private var currentHardwareVerification: HardwareVerificationRequest? {
+        guard selectedTab == .hardware, let walletId = selectedHardwareWalletId, let address = displayedHardwareAddress else {
+            return nil
+        }
+        return HardwareVerificationRequest(walletId: walletId, address: address)
+    }
+
+    private var isPassphrasePromptCoveringPager: Bool {
+        passphraseRequest != nil || isPassphraseSheetVisible
     }
 
     private var selectedTabBinding: Binding<ReceiveTab> {
         Binding(
             get: { selectedTab },
             set: { newTab in
+                // Keep the address being verified selected through keyboard presentation and dismissal.
+                guard !isPassphrasePromptCoveringPager else { return }
                 selectedTab = newTab
                 hasUserSelectedTab = true
                 hasAppliedDefaultTab = true
@@ -288,12 +340,13 @@ struct ReceiveQr: View {
             isShown = false
             nearbyAdvertiser.stop()
         }
-        .sheet(isPresented: passphrasePromptBinding) {
+        .sheet(isPresented: passphrasePromptBinding, onDismiss: { isPassphraseSheetVisible = false }) {
             HwPassphrasePromptSheet(
                 isVerifying: isVerifyingPassphrase,
                 onSubmit: reconnectWithPassphrase,
                 onCancel: dismissPassphrase
             )
+            .onAppear { isPassphraseSheetVisible = true }
         }
         .task(id: selectedHardwareWalletId) {
             if selectedTab == .hardware {
@@ -303,28 +356,13 @@ struct ReceiveQr: View {
         .onChange(of: selectedHardwareWalletId) {
             abandonHardwareVerification()
         }
-        .onChange(of: displayedHardwareAddress?.address) { previousAddress, _ in
+        .onChange(of: displayedHardwareAddress) { previousAddress, _ in
             guard previousAddress != nil else { return }
             abandonHardwareVerification()
         }
-        .task {
-            do {
-                try await withThrowingTaskGroup(of: Void.self) { group in
-                    group.addTask { await refreshBip21() }
-                    group.addTask { try await blocktank.refreshInfo() }
-                    try await group.waitForAll()
-                }
-            } catch {
-                app.toast(error)
-            }
-        }
-        .onChange(of: wallet.nodeLifecycleState) { _, newState in
-            // They may open this view before node has started
-            if newState == .running {
-                Task {
-                    await refreshBip21()
-                }
-            }
+        .task(id: refreshTrigger) {
+            guard let refreshTrigger else { return }
+            await refreshBip21(for: refreshTrigger)
         }
         .onChange(of: wallet.bolt11) { _, bolt11 in
             // Without a Lightning invoice the Auto and Spending tabs hide, so their selection goes to Savings.
@@ -342,6 +380,7 @@ struct ReceiveQr: View {
             verifyTask = nil
             passphraseTask?.cancel()
             passphraseTask = nil
+            passphraseRequest = nil
             engagedSession.release(through: hwWalletManager)
         }
     }
@@ -388,19 +427,19 @@ struct ReceiveQr: View {
 
     private func tabContent(for tab: ReceiveTab, tag: ReceivePage? = nil) -> some View {
         VStack(spacing: 0) {
-            if needsInvoiceRefresh && tab != .hardware {
+            if isOpeningRequest && tab != .hardware {
                 if invoiceRefreshFailed {
                     VStack(spacing: 16) {
                         BodyMText(t("wallet__refresh_error_msg"), textColor: .textSecondary)
                             .multilineTextAlignment(.center)
                         CustomButton(title: t("common__try_again"), variant: .tertiary) {
-                            await refreshBip21()
+                            refreshAttempt += 1
                         }
                         .accessibilityIdentifier("ReceiveInvoiceRetry")
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    ProgressView()
+                    pendingQrArea(for: tab)
                 }
             } else if receiveUnavailable(for: tab) {
                 receiveRefreshStatus(for: tab)
@@ -485,7 +524,7 @@ struct ReceiveQr: View {
             ))
         default:
             guard Self.showsRequest(
-                needsInvoiceRefresh: needsInvoiceRefresh,
+                needsInvoiceRefresh: isOpeningRequest,
                 isReceiveUnavailable: receiveUnavailable(for: selectedTab)
             ) else { return nil }
             return NearbyPaymentUri.from(qrConfig(for: selectedTab).uri)
@@ -507,7 +546,8 @@ struct ReceiveQr: View {
     /// Whether a pushed route (Edit), the passphrase prompt or the hardware pairing sheet covers the QR page. A
     /// presented sheet or a pop by swipe does not trigger `onAppear` or `onDisappear` when it changes.
     private var isQrCovered: Bool {
-        !navigationPath.isEmpty || isPassphraseRequired || trezorManager.showPairingCode
+        !navigationPath.isEmpty || isPassphrasePromptCoveringPager || trezorManager.showPairingCode
+            || HwQrSigner.shared.request != nil
     }
 
     private func updateNearbyAdvertising() {
@@ -521,6 +561,9 @@ struct ReceiveQr: View {
     }
 
     private func receiveUnavailable(for tab: ReceiveTab) -> Bool {
+        if tab != .hardware, wallet.isReceiveAddressTypeRefreshPending {
+            return true
+        }
         guard tab == .unified || tab == .spending else { return false }
         return wallet.isReceiveInvoiceUpdating || wallet.receiveInvoiceError != nil ||
             (tab == .unified && !wallet.hasCoherentReceiveInvoice) ||
@@ -534,18 +577,37 @@ struct ReceiveQr: View {
                 BodyMText(error, textColor: .textSecondary)
                     .multilineTextAlignment(.center)
                 CustomButton(title: t("common__try_again"), variant: .tertiary) {
-                    await refreshBip21()
+                    refreshAttempt += 1
                 }
                 .accessibilityIdentifier("ReceiveRetry")
             }
-            QrArea(
-                uri: "", imageAsset: nil, accentColor: tab == .spending ? .purpleAccent : .brandAccent,
-                onEdit: editRoute(for: tab).map { route in
-                    { navigationPath.append(route) }
-                }
-            )
+            pendingQrArea(for: tab)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var isOpeningRequest: Bool {
+        needsInvoiceRefresh || hasUnpublishedDraftTags
+    }
+
+    private func pendingQrArea(for tab: ReceiveTab) -> some View {
+        let canEdit = !wallet.isReceiveAddressTypeRefreshPending &&
+            (!isOpeningRequest || wallet.isOpeningReceiveReadyForEdit)
+        return QrArea(
+            uri: "", imageAsset: nil, accentColor: tab == .spending ? .purpleAccent : .brandAccent,
+            onEdit: canEdit ? { openEditWhileLoading(for: tab) } : nil
+        )
+    }
+
+    private func openEditWhileLoading(for tab: ReceiveTab) {
+        guard navigationPath.isEmpty, !wallet.isReceiveAddressTypeRefreshPending,
+              let route = editRoute(for: tab, keepsTagsInDraft: isOpeningRequest)
+        else { return }
+        if isOpeningRequest {
+            guard wallet.cancelOpeningReceiveRefreshForEdit() else { return }
+            hasUnpublishedDraftTags = true
+        }
+        navigationPath.append(route)
     }
 
     private func qrConfig(for tab: ReceiveTab) -> (uri: String, imageAsset: String, accentColor: Color) {
@@ -654,8 +716,8 @@ struct ReceiveQr: View {
         }
     }
 
-    private func editRoute(for tab: ReceiveTab) -> ReceiveRoute? {
-        .edit(tab: tab, onchainOnly: tab == .hardware)
+    private func editRoute(for tab: ReceiveTab, keepsTagsInDraft: Bool = false) -> ReceiveRoute? {
+        .edit(tab: tab, onchainOnly: tab == .hardware, keepsTagsInDraft: keepsTagsInDraft)
     }
 
     private struct ImageConfig {
@@ -663,16 +725,74 @@ struct ReceiveQr: View {
         let offset: (x: CGFloat, y: CGFloat)
     }
 
-    func refreshBip21() async {
-        guard wallet.nodeLifecycleState == .running else { return }
+    enum RequestSource: Equatable {
+        case node
+        case spark
+        case cachedBitcoin
+
+        init?(isNodeRunning: Bool, canReceiveWithSpark: Bool, hasCachedAddress: Bool) {
+            if isNodeRunning {
+                self = .node
+            } else if canReceiveWithSpark {
+                self = .spark
+            } else if hasCachedAddress {
+                self = .cachedBitcoin
+            } else {
+                return nil
+            }
+        }
+    }
+
+    private struct RefreshTrigger: Equatable {
+        let addressTypeChangeID: UUID
+        let source: RequestSource
+        let attempt: Int
+    }
+
+    private var requestSource: RequestSource? {
+        RequestSource(
+            isNodeRunning: wallet.nodeLifecycleState == .running,
+            canReceiveWithSpark: wallet.canReceiveWithSpark,
+            hasCachedAddress: !wallet.onchainAddress.isEmpty
+        )
+    }
+
+    private var refreshTrigger: RefreshTrigger? {
+        guard presentationIsReady, isShown, navigationPath.isEmpty, selectedTab != .usdt,
+              let id = wallet.receiveAddressTypeRefreshID, let requestSource
+        else { return nil }
+        return RefreshTrigger(addressTypeChangeID: id, source: requestSource, attempt: refreshAttempt)
+    }
+
+    private func refreshBip21(for trigger: RefreshTrigger) async {
+        func isCurrent() -> Bool {
+            !Task.isCancelled && refreshTrigger == trigger && wallet.isReceiveWorkAvailable
+        }
+
+        guard isCurrent() else { return }
         invoiceRefreshFailed = false
         do {
-            if needsInvoiceRefresh, let paymentId = await wallet.paymentId(), !paymentId.isEmpty {
-                try? await CoreService.shared.activity.resetPreActivityMetadataTags(paymentId: paymentId)
-            }
-            try await wallet.refreshBip21(forceRefreshBolt11: needsInvoiceRefresh)
-            needsInvoiceRefresh = false
+            let startsNewRequest = isOpeningRequest
+            repeat {
+                let published = try await wallet.refreshReceiveRequest(
+                    forceRefreshBolt11: startsNewRequest,
+                    resetTags: startsNewRequest && !hasUnpublishedDraftTags,
+                    allowsLightning: trigger.source != .cachedBitcoin,
+                    allowsBitcoinFallback: true,
+                    preparesOpeningRequestForEdit: startsNewRequest,
+                    draftTags: hasUnpublishedDraftTags ? tagManager.selectedTagsArray : nil
+                )
+                guard isCurrent() else { return }
+                if published {
+                    needsInvoiceRefresh = false
+                    hasUnpublishedDraftTags = false
+                    return
+                }
+            } while startsNewRequest
+        } catch is CancellationError {
+            return
         } catch {
+            guard isCurrent() else { return }
             invoiceRefreshFailed = true
             app.toast(error)
         }
@@ -680,9 +800,9 @@ struct ReceiveQr: View {
 
     private var passphrasePromptBinding: Binding<Bool> {
         Binding(
-            get: { isPassphraseRequired },
+            get: { passphraseRequest != nil },
             set: {
-                if !$0 {
+                if !$0, passphraseRequest != nil {
                     dismissPassphrase()
                 }
             }
@@ -713,63 +833,67 @@ struct ReceiveQr: View {
     }
 
     @MainActor
-    private func verifyHardwareAddress() async {
-        guard !isVerifyingHardwareAddress,
-              let walletId = selectedHardwareWalletId,
-              let hardwareAddress = displayedHardwareAddress
-        else { return }
+    private func verifyHardwareAddress(_ request: HardwareVerificationRequest) async {
+        guard !isVerifyingHardwareAddress, !Task.isCancelled, currentHardwareVerification == request else { return }
 
         isVerifyingHardwareAddress = true
         defer { isVerifyingHardwareAddress = false }
         do {
-            try await engagedSession.perform(walletId: walletId) {
-                try await hwWalletManager.verifyReceiveAddress(walletId: walletId, receiveAddress: hardwareAddress)
+            try await engagedSession.perform(walletId: request.walletId) {
+                try await hwWalletManager.verifyReceiveAddress(walletId: request.walletId, receiveAddress: request.address)
             }
         } catch is CancellationError {
             return
-        } catch HwPassphraseError.required {
-            isPassphraseRequired = true
         } catch {
-            showHardwareVerifyError(error)
+            guard !Task.isCancelled, currentHardwareVerification == request else { return }
+            if case HwPassphraseError.required = error {
+                passphraseRequest = request
+            } else {
+                showHardwareVerifyError(error)
+            }
         }
     }
 
     private func startHardwareAddressVerification() {
-        guard verifyTask == nil else { return }
+        guard verifyTask == nil, let request = currentHardwareVerification else { return }
         verifyTask = Task { @MainActor in
             defer { verifyTask = nil }
-            await verifyHardwareAddress()
+            await verifyHardwareAddress(request)
         }
     }
 
     private func reconnectWithPassphrase(_ passphrase: String) {
-        guard passphraseTask == nil, let walletId = selectedHardwareWalletId else { return }
+        guard passphraseTask == nil, let request = passphraseRequest, currentHardwareVerification == request else { return }
         isVerifyingPassphrase = true
         passphraseTask = Task { @MainActor in
             defer {
                 isVerifyingPassphrase = false
                 passphraseTask = nil
             }
-            do {
-                try await engagedSession.perform(walletId: walletId) {
-                    try await hwWalletManager.reconnectWithPassphrase(walletId: walletId, passphrase: passphrase)
-                    guard isPassphraseRequired else { throw CancellationError() }
-                    isPassphraseRequired = false
-                    await verifyHardwareAddress()
+            await request.resumeAfterReconnect(
+                using: engagedSession,
+                context: { (prompt: passphraseRequest, visible: currentHardwareVerification) },
+                reconnect: {
+                    try await hwWalletManager.reconnectWithPassphrase(walletId: request.walletId, passphrase: passphrase)
+                },
+                retry: { request in
+                    passphraseRequest = nil
+                    await verifyHardwareAddress(request)
+                },
+                onFailure: { error in
+                    if case HwPassphraseError.mismatch = error {
+                        app.toast(HwTransferError.passphraseMismatch)
+                    } else {
+                        showHardwareVerifyError(error)
+                    }
                 }
-            } catch is CancellationError {
-                return
-            } catch HwPassphraseError.mismatch {
-                app.toast(HwTransferError.passphraseMismatch)
-            } catch {
-                showHardwareVerifyError(error)
-            }
+            )
         }
     }
 
     private func dismissPassphrase() {
         passphraseTask?.cancel()
-        isPassphraseRequired = false
+        passphraseRequest = nil
         isVerifyingPassphrase = false
         engagedSession.release(through: hwWalletManager)
     }
@@ -781,7 +905,7 @@ struct ReceiveQr: View {
         verifyTask?.cancel()
         verifyTask = nil
         passphraseTask?.cancel()
-        if isPassphraseRequired {
+        if passphraseRequest != nil {
             dismissPassphrase()
         }
     }

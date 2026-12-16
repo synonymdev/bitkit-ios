@@ -182,6 +182,7 @@ enum PubkyService {
         request: PubkyAuthRequest,
         authUrl: String,
         accountName: String,
+        reusedAccountId: UUID? = nil,
         secretKeyHex: String,
         accountManager: WatchOnlyAccountManager? = nil,
         approvedUsdtAddress: String? = nil,
@@ -228,6 +229,18 @@ enum PubkyService {
         }
         if let claim = request.bitkitClaim, claim.includesWatchOnlyAccount {
             let accountManager = accountManager ?? .shared
+            // An unfinished setup for this request is resumed; otherwise a chosen active account only needs tracking on.
+            if let reusedAccountId, !accountManager.hasIncompleteSetup(authUrl: authUrl) {
+                let authorizationAttempt = try accountManager.acquireSetupAuthorizationAttempt(id: reusedAccountId)
+                defer { accountManager.finishSetupAuthorizationAttempt(authorizationAttempt) }
+                let account = try await accountManager.reusableAccount(id: reusedAccountId)
+                let payload = try claim.unsignedPayload(account: account, usdtEndpoint: approvedEndpoint())
+                // The server can hold the claim as soon as it is sent, so the account is tracked before delivery and
+                // stays tracked whatever the outcome.
+                try await accountManager.trackReusedAccount(id: account.id)
+                try await companionApproval(authUrl, request.clientID, claim, payload, secretKeyHex)
+                return
+            }
             let preparedClaim = try await accountManager.prepareUnsignedClaim(
                 authUrl: authUrl, name: accountName
             )
@@ -465,7 +478,7 @@ enum PubkyService {
 // MARK: - Paykit SDK Runtime
 
 actor PaykitSdkService {
-    typealias BootstrapFactory = (String, PubkyClientConfig) throws -> PubkySessionBootstrap
+    typealias BootstrapFactory = (String, Paykit.PubkyClientConfig) throws -> PubkySessionBootstrap
 
     private enum OperationDeferral: Error {
         case paymentActive
@@ -2184,7 +2197,7 @@ actor PaykitSdkService {
         return try bootstrapFactory(requestClientID, pubkyClientConfig)
     }
 
-    nonisolated static func makePubkyClientConfig(localTestnetHost: String?) -> PubkyClientConfig {
+    nonisolated static func makePubkyClientConfig(localTestnetHost: String?) -> Paykit.PubkyClientConfig {
         var config = Paykit.defaultPubkyClientConfig()
         config.localTestnetHost = localTestnetHost
         return config

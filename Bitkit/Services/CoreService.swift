@@ -468,6 +468,28 @@ class ActivityService {
         }
     }
 
+    /// Inserts the `activities` this database does not hold yet, reading and writing in one core-queue step, so a row a
+    /// payment sync stores meanwhile is never written over with an older copy.
+    func insertMissing(_ activities: [Activity]) async throws {
+        let inserted = try await ServiceQueue.background(.core) { () -> Bool in
+            let missing = try activities.filter { activity in
+                let (walletId, id) = switch activity {
+                case let .lightning(lightning): (lightning.walletId, lightning.id)
+                case let .onchain(onchain): (onchain.walletId, onchain.id)
+                }
+                return try getActivityById(walletId: walletId, activityId: id) == nil
+            }
+            guard !missing.isEmpty else { return false }
+            try upsertActivities(activities: missing)
+            return true
+        }
+        guard inserted else { return }
+        try await ServiceQueue.background(.core) {
+            await self.refreshBoostTxIdsCache()
+            self.activitiesChangedSubject.send()
+        }
+    }
+
     func upsertList(_ activities: [Activity]) async throws {
         try await ServiceQueue.background(.core) {
             try upsertActivities(activities: activities)
@@ -950,10 +972,10 @@ class ActivityService {
     }
 
     /// Records a Lightning payment the channel-free rail sent or received the way an LDK payment is recorded, so it keeps
-    /// its Paykit contact and seen state across syncs.
-    func recordChannelFreeRailPayment(_ payment: PaymentDetails) async throws {
+    /// its Paykit contact and seen state across syncs. A USDT send passes Orchestra's record of its delivery.
+    func recordChannelFreeRailPayment(_ payment: PaymentDetails, crossChain: CrossChainTransfer? = nil) async throws {
         try await ServiceQueue.background(.core) {
-            try await self.processLightningPayment(payment, rail: .channelFree)
+            try await self.processLightningPayment(payment, rail: .channelFree, crossChain: crossChain)
         }
     }
 
@@ -970,7 +992,33 @@ class ActivityService {
         return update == .failed && existing != .failed && isStaleRailFailure
     }
 
-    private func processLightningPayment(_ payment: PaymentDetails, rail: LightningPaymentRail = .ldk) async throws {
+    /// Whether a USDT send from Spending keeps its settled status against a pending update, so an older view read
+    /// before the settle never lands over it. A Lightning payment may retry after a failure, so this holds only for
+    /// USDT sends, whose invoice is the recipient's payment URI.
+    static func keepsUsdtSendStatus(existing: BitkitCore.PaymentState, update: BitkitCore.PaymentState, invoice: String) -> Bool {
+        existing != .pending && update == .pending && invoice.lowercased().hasPrefix("ethereum:")
+    }
+
+    /// Saves a Lightning payment's activity. An update without a cross-chain record keeps the one stored, so a USDT
+    /// send's delivery stays on its row.
+    /// The cross-chain record to keep on an activity written with `update`: the stored one when there is no update or
+    /// the update is an older open read of a settled order, else the update, keeping the stored source key it lacks.
+    static func storedCrossChain(_ update: CrossChainTransfer?, over existing: CrossChainTransfer?) -> CrossChainTransfer? {
+        guard var update else { return existing }
+        guard let existing else { return update }
+        let isOpen: (CrossChainTransferStatus) -> Bool = { $0 == .pending || $0 == .refundNeeded }
+        if existing.orderId == update.orderId, !isOpen(existing.status), isOpen(update.status) {
+            return existing
+        }
+        update.sourcePubkey = update.sourcePubkey ?? existing.sourcePubkey
+        return update
+    }
+
+    private func processLightningPayment(
+        _ payment: PaymentDetails,
+        rail: LightningPaymentRail = .ldk,
+        crossChain: CrossChainTransfer? = nil
+    ) async throws {
         guard case let .bolt11(_, preimage, _, description, bolt11) = payment.kind else { return }
 
         // Skip pending inbound payments - just means they created an invoice
@@ -1000,9 +1048,12 @@ class ActivityService {
             return
         }
 
-        // Skip if existing activity has newer timestamp, unless payment status is changing
+        // Skip if existing activity has newer timestamp, unless payment status or a USDT send's delivery is changing
         if let existing = existingLightning, let existingUpdatedAt = existing.updatedAt {
             let statusChanging = existing.status != state
+            // Seeing a row moves its `updatedAt` past Spark's payment time, so an order turning to refund-needed would
+            // otherwise never reach the stored record.
+            let crossChainChanging = Self.storedCrossChain(crossChain, over: existing.crossChain) != existing.crossChain
             let needsPrivateContactAttribution = existing.contact == nil && payment.direction == .inbound
             // Spark dates each attempt at its start: of two failed attempts, the later one's amount, fee and time stay.
             let isRailFailureOverFailure = rail == .channelFree && state == .failed && existing.status == .failed
@@ -1010,7 +1061,9 @@ class ActivityService {
                 return
             }
             let isLaterRailFailure = isRailFailureOverFailure && paymentTimestamp > existing.timestamp
-            if existingUpdatedAt > paymentTimestamp && !statusChanging && !needsPrivateContactAttribution && !isLaterRailFailure {
+            if existingUpdatedAt > paymentTimestamp && !statusChanging && !crossChainChanging && !needsPrivateContactAttribution &&
+                !isLaterRailFailure
+            {
                 return
             }
         }
@@ -1026,7 +1079,7 @@ class ActivityService {
             )
         }
 
-        let ln = LightningActivity(
+        var ln = LightningActivity(
             walletId: WalletScope.default,
             id: payment.id,
             txType: payment.direction == .outbound ? .sent : .received,
@@ -1042,6 +1095,7 @@ class ActivityService {
             updatedAt: paymentTimestamp,
             seenAt: existingLightning?.seenAt
         )
+        ln.crossChain = Self.storedCrossChain(crossChain, over: existingLightning?.crossChain)
 
         try await ServiceQueue.background(.core) {
             let latestActivity = try getActivityById(walletId: ln.walletId, activityId: payment.id)
@@ -1051,7 +1105,16 @@ class ActivityService {
                 self.activitiesChangedSubject.send()
                 return
             }
+            // Checked on this serial write, as the reads before it can interleave with another write.
+            if case let .lightning(latest) = latestActivity,
+               Self.keepsUsdtSendStatus(existing: latest.status, update: ln.status, invoice: ln.invoice)
+            {
+                return
+            }
             var updated = ln
+            if case let .lightning(latest) = latestActivity {
+                updated.crossChain = Self.storedCrossChain(crossChain, over: latest.crossChain)
+            }
             if case let .lightning(latest) = latestActivity, latest.contact != existingLightning?.contact {
                 updated.contact = latest.contact
             }
@@ -1213,7 +1276,7 @@ class ActivityService {
 
         // If no direct match, check Blocktank orders for payment transactions
         do {
-            let orders = try await coreService.blocktank.orders(orderIds: nil, filter: nil, refresh: false)
+            let orders = try await coreService.blocktank.orders()
 
             // Find order with matching payment transaction
             guard let order = orders.first(where: { order in
@@ -1402,6 +1465,31 @@ class ActivityService {
             try updateActivity(activityId: id, activity: activity)
             self.updateBoostTxIdsCache(for: activity)
             self.activitiesChangedSubject.send()
+        }
+    }
+
+    /// A stored note replaces only an empty message or the description hash LDK reports as a description-hash invoice's
+    /// message, so an invoice's own description is kept, and a stored note that is itself such a hash is no note.
+    static func takesStoredNote(_ note: String, over message: String) -> Bool {
+        !note.isEmpty && !isDescriptionHash(note) && (message.isEmpty || isDescriptionHash(message))
+    }
+
+    private static func isDescriptionHash(_ text: String) -> Bool {
+        text.count == 64 && text.allSatisfy { $0.isHexDigit && !$0.isUppercase }
+    }
+
+    /// Stores `note`, a payment note another device on the same wallet backed up, on the Lightning activity `id` as
+    /// `takesStoredNote` allows. The row is read and written in one core-queue step, so a payment sync never
+    /// has its status written over from an older read. Returns whether the note was stored.
+    func setStoredNoteIfEmpty(id: String, walletId: String, note: String) async throws -> Bool {
+        try await ServiceQueue.background(.core) {
+            guard case var .lightning(current) = try getActivityById(walletId: walletId, activityId: id),
+                  Self.takesStoredNote(note, over: current.message)
+            else { return false }
+            current.message = note
+            try updateActivity(activityId: id, activity: .lightning(current))
+            self.activitiesChangedSubject.send()
+            return true
         }
     }
 
@@ -1737,28 +1825,53 @@ class ActivityService {
     /// Tags for the normal Bitkit wallet only. Watch-only hardware wallets are re-derived from the
     /// device on pairing, so their activities are left out of the backup payload — and a tag whose
     /// activity is missing would fail core's foreign key on restore. Their tags travel in the
-    /// metadata backup instead, see `getHardwareTagsAsPreActivityMetadata`.
+    /// metadata backup instead, see `tagMetadataSnapshot`.
     func getAllActivitiesTags() async throws -> [ActivityTags] {
         try await ServiceQueue.background(.core) {
             try BitkitCore.getAllActivitiesTags().filter { $0.walletId == WalletScope.default }
         }
     }
 
-    /// Tags on watch-only hardware activities, shaped as `PreActivityMetadata` for the metadata
-    /// backup — see `HwActivityTagBackup` for why they cannot ride the activity backup.
-    func getHardwareTagsAsPreActivityMetadata() async throws -> [BitkitCore.PreActivityMetadata] {
-        try await ServiceQueue.background(.core) { () throws -> [BitkitCore.PreActivityMetadata] in
-            // The wrapper above is filtered to the default wallet; this needs its inverse, and
-            // calling the wrapper from here would re-enter the core queue.
-            let hardwareTags = try BitkitCore.getAllActivitiesTags().filter { $0.walletId != WalletScope.default }
-            guard !hardwareTags.isEmpty else { return [] }
-
-            let activities = try Set(hardwareTags.map(\.walletId)).sorted().flatMap { walletId in
-                try Self.storedOnchainActivities(walletId: walletId)
-            }
-
-            return HwActivityTagBackup.preActivityMetadata(activities: activities, tags: hardwareTags)
+    /// The main wallet's activities, their tags and the closed channels in one core-queue step, so a payment stored in
+    /// between can't leave the backup a tag for an activity it lacks, which would fail restoring every tag.
+    func activityBackupSnapshot() async throws -> (activities: [Activity], tags: [ActivityTags], closedChannels: [ClosedChannelDetails]) {
+        try await ServiceQueue.background(.core) {
+            let activities = try getActivities(
+                walletId: WalletScope.default,
+                filter: nil,
+                txType: nil,
+                tags: nil,
+                search: nil,
+                minDate: nil,
+                maxDate: nil,
+                limit: nil,
+                sortDirection: nil
+            )
+            let tags = try BitkitCore.getAllActivitiesTags().filter { $0.walletId == WalletScope.default }
+            return try (activities, tags, getAllClosedChannels(sortDirection: .asc))
         }
+    }
+
+    /// The hardware tags, shaped as `PreActivityMetadata` for the metadata backup (see `HwActivityTagBackup` for why they
+    /// cannot ride the activity backup), and the stored tag rows, read in one core-queue block so a hardware snapshot
+    /// that moves a row onto its activity lands before or after both reads, never between them.
+    func tagMetadataSnapshot() async throws -> (hardware: [BitkitCore.PreActivityMetadata], stored: [BitkitCore.PreActivityMetadata]) {
+        try await ServiceQueue.background(.core) {
+            try (Self.hardwareTagsAsPreActivityMetadata(), BitkitCore.getAllPreActivityMetadata())
+        }
+    }
+
+    private static func hardwareTagsAsPreActivityMetadata() throws -> [BitkitCore.PreActivityMetadata] {
+        // The wrapper above is filtered to the default wallet; this needs its inverse, and
+        // calling the wrapper from here would re-enter the core queue.
+        let hardwareTags = try BitkitCore.getAllActivitiesTags().filter { $0.walletId != WalletScope.default }
+        guard !hardwareTags.isEmpty else { return [] }
+
+        let activities = try Set(hardwareTags.map(\.walletId)).sorted().flatMap { walletId in
+            try storedOnchainActivities(walletId: walletId)
+        }
+
+        return HwActivityTagBackup.preActivityMetadata(activities: activities, tags: hardwareTags)
     }
 
     /// The slice of the metadata backup's tag data that belongs to `walletId`, built the same way the
@@ -1793,15 +1906,21 @@ class ActivityService {
 
     // MARK: - Pre-Activity Metadata Methods
 
-    func addPreActivityMetadata(_ preActivityMetadata: BitkitCore.PreActivityMetadata) async throws {
+    func addPreActivityMetadata(
+        _ preActivityMetadata: BitkitCore.PreActivityMetadata, isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws {
         try await ServiceQueue.background(.core) {
+            guard isCurrent() else { return }
             try BitkitCore.addPreActivityMetadata(preActivityMetadata: preActivityMetadata)
             self.metadataChangedSubject.send()
         }
     }
 
-    func mutateReceiveMetadataTags(paymentId: String?, address: String, mutation: ReceiveTagMutation) async throws {
+    func mutateReceiveMetadataTags(
+        paymentId: String?, address: String, mutation: ReceiveTagMutation, isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws {
         try await ServiceQueue.background(.core) {
+            guard isCurrent() else { return }
             var metadata: BitkitCore.PreActivityMetadata?
             if let paymentId, !paymentId.isEmpty {
                 metadata = try BitkitCore.getPreActivityMetadata(walletId: WalletScope.default, searchKey: paymentId, searchByAddress: false)
@@ -1813,6 +1932,7 @@ class ActivityService {
                 message: "Receive metadata not available",
                 debugMessage: "No metadata for the committed receive invoice or address"
             ) }
+            guard isCurrent() else { return }
             switch mutation {
             case let .add(tags):
                 try BitkitCore.addPreActivityMetadataTags(walletId: WalletScope.default, paymentId: metadata.paymentId, tags: tags)
@@ -1852,13 +1972,6 @@ class ActivityService {
         }
     }
 
-    func resetPreActivityMetadataTags(paymentId: String) async throws {
-        try await ServiceQueue.background(.core) {
-            try BitkitCore.resetPreActivityMetadataTags(walletId: WalletScope.default, paymentId: paymentId)
-            self.metadataChangedSubject.send()
-        }
-    }
-
     // MARK: - Pre-Activity Metadata Methods (for backup service)
 
     func upsertPreActivityMetadata(_ preActivityMetadata: [BitkitCore.PreActivityMetadata]) async throws {
@@ -1870,9 +1983,184 @@ class ActivityService {
         }
     }
 
+    /// Moves every pre-activity metadata row of `fromWalletId` onto `toWalletId` in one core-queue step. A payment the
+    /// target wallet already holds gets the tags on its activity, as Core does when a payment arrives; a row the target
+    /// holds for the same payment gets them added. Hardware wallet rows are kept per payment, never per address.
+    func movePreActivityMetadata(fromWalletId: String, toWalletId: String) async throws {
+        try await ServiceQueue.background(.core) {
+            let all = try BitkitCore.getAllPreActivityMetadata()
+            let moving = all.filter { $0.walletId == fromWalletId }
+            guard fromWalletId != toWalletId, !moving.isEmpty else { return }
+            let target = all.filter { $0.walletId == toWalletId }
+            let byPaymentId = Dictionary(target.map { ($0.paymentId, $0) }) { first, _ in first }
+            var rows: [String: BitkitCore.PreActivityMetadata] = [:]
+            var tagged = false
+            // Tags already put onto activities are announced even when a later write fails.
+            defer {
+                if tagged {
+                    self.activitiesChangedSubject.send()
+                }
+            }
+            for var row in moving {
+                row.tags = row.tags.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                var activityId = try [row.paymentId, row.paymentHash].compactMap { $0 }
+                    .first { try getActivityById(walletId: toWalletId, activityId: $0) != nil }
+                if activityId == nil, let txId = row.txId {
+                    activityId = try BitkitCore.getActivityByTxId(walletId: toWalletId, txId: txId)?.id
+                }
+                if let activityId {
+                    let own = try getTags(walletId: toWalletId, activityId: activityId)
+                    let added = row.tags.filter { !own.contains($0) }
+                    if !added.isEmpty {
+                        try addTags(walletId: toWalletId, activityId: activityId, tags: added)
+                        tagged = true
+                    }
+                    continue
+                }
+                var base = rows[row.paymentId] ?? byPaymentId[row.paymentId] ?? row
+                base.walletId = toWalletId
+                base.tags += row.tags.filter { !base.tags.contains($0) }
+                rows[base.paymentId] = base
+            }
+            if !rows.isEmpty {
+                try BitkitCore.upsertPreActivityMetadata(preActivityMetadata: Array(rows.values))
+            }
+            for row in moving {
+                try BitkitCore.deletePreActivityMetadata(walletId: fromWalletId, paymentId: row.paymentId)
+            }
+            self.metadataChangedSubject.send()
+        }
+    }
+
+    /// Puts each main-wallet row's tags onto the activity that already holds its payment, matched by payment id, payment hash
+    /// or transaction id, and a receive row by its address when exactly one on-chain receipt is there. A full restore
+    /// stores activities before these rows, and Core takes a receive's row only when its activity is first stored, so a
+    /// tag held only in the metadata copy would otherwise never reach it. A matched receive's row goes, as Core drops it;
+    /// a send's row stays for the send check until the next sync takes it.
+    func copyPreActivityTagsToActivities(_ rows: [BitkitCore.PreActivityMetadata]) async throws {
+        try await ServiceQueue.background(.core) {
+            var applied = false
+            var removed = false
+            defer {
+                if applied {
+                    self.activitiesChangedSubject.send()
+                }
+                if removed {
+                    self.metadataChangedSubject.send()
+                }
+            }
+            var receipts: [OnchainActivity]?
+            for row in rows where row.walletId == WalletScope.default {
+                var activityId = try [row.paymentId, row.paymentHash].compactMap { $0 }
+                    .first { try getActivityById(walletId: row.walletId, activityId: $0) != nil }
+                if activityId == nil, let txId = row.txId {
+                    activityId = try BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId)?.id
+                }
+                if activityId == nil, row.isReceive {
+                    if receipts == nil {
+                        receipts = try Self.onchainReceipts()
+                    }
+                    activityId = Self.onlyReceiptAt(row, in: receipts ?? [])
+                }
+                guard let activityId else { continue }
+                let own = try getTags(walletId: row.walletId, activityId: activityId)
+                let added = row.tags.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !own.contains($0) }
+                if !added.isEmpty {
+                    try addTags(walletId: row.walletId, activityId: activityId, tags: added)
+                    applied = true
+                }
+                if row.isReceive {
+                    try BitkitCore.deletePreActivityMetadata(walletId: row.walletId, paymentId: row.paymentId)
+                    removed = true
+                }
+            }
+        }
+    }
+
+    /// The main wallet's on-chain receipts that still exist. Call on the core queue.
+    private static func onchainReceipts() throws -> [OnchainActivity] {
+        try getActivities(
+            walletId: WalletScope.default, filter: .onchain, txType: .received, tags: nil, search: nil,
+            minDate: nil, maxDate: nil, limit: nil, sortDirection: nil
+        ).compactMap { activity in
+            guard case let .onchain(onchain) = activity, onchain.doesExist else { return nil }
+            return onchain
+        }
+    }
+
+    /// The id of the only main-wallet receipt at a receive row's address, as Core matches a row by its address; with two
+    /// receipts at the address the row's payment is unknown. A receipt dated well before the row paid an earlier request
+    /// at a reused address, so it is no match. A receipt's time can be its block's, a little before the row, hence the
+    /// slack, and Android writes a row's time in milliseconds.
+    static func onlyReceiptAt(_ row: BitkitCore.PreActivityMetadata, in receipts: [OnchainActivity]) -> String? {
+        guard row.walletId == WalletScope.default, let address = row.address, !address.isEmpty else { return nil }
+        let rowSeconds = row.createdAt > 100_000_000_000 ? row.createdAt / 1000 : row.createdAt
+        let earliest = rowSeconds > receiptTimeSlack ? rowSeconds - receiptTimeSlack : 0
+        let matches = receipts.filter { $0.address == address && $0.timestamp >= earliest }
+        return matches.count == 1 ? matches[0].id : nil
+    }
+
+    private static let receiptTimeSlack: UInt64 = 2 * 60 * 60
+
     func getAllPreActivityMetadata() async throws -> [BitkitCore.PreActivityMetadata] {
         try await ServiceQueue.background(.core) {
             try BitkitCore.getAllPreActivityMetadata()
+        }
+    }
+
+    /// Reads every pre-activity metadata row, writes the rows `merge` builds from them, and returns whether it changed a
+    /// row, all in one core-queue step, so a tag added here meanwhile is never written over from an older read.
+    /// `merge` gets `applyToActivity`, which puts a row's tags onto the activity that already holds its payment, as Core
+    /// does when the payment arrives, and returns whether there was one.
+    func mergePreActivityMetadata(
+        _ merge: @escaping (
+            [BitkitCore.PreActivityMetadata],
+            (BitkitCore.PreActivityMetadata) throws -> Bool
+        ) throws -> [BitkitCore.PreActivityMetadata]
+    ) async throws -> Bool {
+        try await ServiceQueue.background(.core) {
+            var receipts: [OnchainActivity]?
+            var applied = false
+            // Tags already put onto activities are announced even when a later write fails.
+            defer {
+                if applied {
+                    self.activitiesChangedSubject.send()
+                }
+            }
+            // Lookup errors throw like a failed write, so the merge fails and runs again instead of re-adding the row.
+            let activityId = { (row: BitkitCore.PreActivityMetadata) throws -> String? in
+                if let id = try [row.paymentId, row.paymentHash].compactMap({ $0 })
+                    .first(where: { try getActivityById(walletId: row.walletId, activityId: $0) != nil })
+                {
+                    return id
+                }
+                if let txId = row.txId, let onchain = try BitkitCore.getActivityByTxId(walletId: row.walletId, txId: txId) {
+                    return onchain.id
+                }
+                guard row.isReceive else { return nil }
+                if receipts == nil {
+                    receipts = try Self.onchainReceipts()
+                }
+                return Self.onlyReceiptAt(row, in: receipts ?? [])
+            }
+            // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
+            let applyToActivity = { (row: BitkitCore.PreActivityMetadata) throws -> Bool in
+                guard row.walletId == WalletScope.default, let id = try activityId(row) else { return false }
+                let own = try getTags(walletId: row.walletId, activityId: id)
+                let added = row.tags.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !own.contains($0) }
+                guard !added.isEmpty else { return true }
+                // A failed write throws and fails the whole merge, so the stored copy is merged again later.
+                try addTags(walletId: row.walletId, activityId: id, tags: added)
+                applied = true
+                return true
+            }
+            let changed = try merge(BitkitCore.getAllPreActivityMetadata(), applyToActivity)
+            if !changed.isEmpty {
+                try BitkitCore.upsertPreActivityMetadata(preActivityMetadata: changed)
+                self.metadataChangedSubject.send()
+            }
+            // Main-wallet tags put onto an activity travel in the activity backup, so only changed rows count here.
+            return !changed.isEmpty
         }
     }
 
@@ -2419,14 +2707,10 @@ private func generateTestDataSets() -> [(String, UInt64, [ActivityTemplate])] {
 
 // MARK: - Blocktank Service
 
+/// Reads the Blocktank orders saved on the device, which Blocktank no longer creates, restores old backups' orders and CJIT
+/// entries, and reads Blocktank's info for fee rates.
 class BlocktankService {
     private let coreService: CoreService
-
-    private let stateChangedSubject = PassthroughSubject<Void, Never>()
-
-    var stateChangedPublisher: AnyPublisher<Void, Never> {
-        stateChangedSubject.eraseToAnyPublisher()
-    }
 
     init(coreService: CoreService) {
         self.coreService = coreService
@@ -2442,26 +2726,15 @@ class BlocktankService {
         try await info(refresh: refresh)?.onchain.feeRates
     }
 
-    func cjitOrders(entryIds: [String]? = nil, filter: CJitStateEnum? = nil, refresh: Bool = true) async throws -> [IcJitEntry] {
+    func setInfo(_ info: IBtInfo) async throws {
         try await ServiceQueue.background(.core) {
-            try await getCjitEntries(entryIds: entryIds, filter: filter, refresh: refresh)
+            try await upsertInfo(info: info)
         }
     }
 
-    func getCjit(channel: ChannelDetails) async -> IcJitEntry? {
-        do {
-            let orders = try await cjitOrders()
-            return orders.first { order in
-                order.channelSizeSat == channel.channelValueSats && order.lspNode.pubkey == channel.counterpartyNodeId
-            }
-        } catch {
-            return nil
-        }
-    }
-
-    func orders(orderIds: [String]? = nil, filter: BtOrderState2? = nil, refresh: Bool = true) async throws -> [IBtOrder] {
+    func orders(orderIds: [String]? = nil, filter: BtOrderState2? = nil) async throws -> [IBtOrder] {
         try await ServiceQueue.background(.core) {
-            try await getOrders(orderIds: orderIds, filter: filter, refresh: refresh)
+            try await getOrders(orderIds: orderIds, filter: filter)
         }
     }
 
@@ -2474,104 +2747,6 @@ class BlocktankService {
     func upsertCjitEntriesList(_ cjitEntries: [IcJitEntry]) async throws {
         try await ServiceQueue.background(.core) {
             try await upsertCjitEntries(entries: cjitEntries)
-        }
-    }
-
-    func setInfo(_ info: IBtInfo) async throws {
-        try await ServiceQueue.background(.core) {
-            try await upsertInfo(info: info)
-        }
-    }
-
-    /// Notifies that blocktank state has changed (e.g., after refreshing data)
-    func notifyStateChanged() {
-        stateChangedSubject.send()
-    }
-
-    // MARK: Regtest only methods
-
-    private func executeWithRetry<T>(maxRetries: Int = 6, operation: @escaping () async throws -> T) async throws -> T {
-        var lastError: Error?
-
-        for attempt in 0 ..< maxRetries {
-            do {
-                return try await operation()
-            } catch {
-                if "\(error)".contains("401 Unauthorized") {
-                    throw AppError(
-                        message: "Blocktank regtest auth is missing or was rejected. Launch the app with BLOCKTANK_REGTEST_AUTH=user:password.",
-                        debugMessage: "\(error)",
-                        underlyingError: error
-                    )
-                }
-                lastError = error
-                Logger.warn("Regtest operation failed on attempt \(attempt + 1)/\(maxRetries): \(error)", context: "BlocktankService")
-
-                if attempt < maxRetries - 1 {
-                    let sleepDuration = UInt64(1 << attempt) // Exponential backoff: 1, 2, 4, 8, 16 seconds
-                    Logger.info("Retrying in \(sleepDuration) seconds...", context: "BlocktankService")
-                    try await Task.sleep(nanoseconds: sleepDuration * 2_000_000_000)
-                }
-            }
-        }
-
-        throw lastError ?? AppError(message: "Unknown error during retry", debugMessage: nil)
-    }
-
-    func regtestMineBlocks(_ count: UInt32 = 1) async throws {
-        guard Env.network == .regtest else {
-            throw AppError(serviceError: .regtestOnlyMethod)
-        }
-
-        try await executeWithRetry {
-            try await ServiceQueue.background(.core) {
-                try await regtestMine(count: count, auth: Env.blocktankRegtestAuth)
-            }
-        }
-    }
-
-    func regtestDepositFunds(address: String, amountSat: UInt64) async throws -> String {
-        guard Env.network == .regtest else {
-            throw AppError(serviceError: .regtestOnlyMethod)
-        }
-
-        return try await executeWithRetry {
-            try await ServiceQueue.background(.core) {
-                try await regtestDeposit(address: address, amountSat: amountSat, auth: Env.blocktankRegtestAuth)
-            }
-        }
-    }
-
-    func regtestPayInvoice(_ invoice: String, amountSat: UInt64?) async throws -> String {
-        guard Env.network == .regtest else {
-            throw AppError(serviceError: .regtestOnlyMethod)
-        }
-
-        return try await executeWithRetry {
-            try await ServiceQueue.background(.core) {
-                try await regtestPay(invoice: invoice, amountSat: amountSat, auth: Env.blocktankRegtestAuth)
-            }
-        }
-    }
-
-    func regtestRemoteCloseChannel(channel: ChannelDetails, forceCloseAfterSeconds: UInt64?) async throws -> String {
-        guard Env.network == .regtest else {
-            throw AppError(serviceError: .regtestOnlyMethod)
-        }
-
-        guard let fundingTxo = channel.fundingTxo else {
-            throw AppError(message: "Missing channel.fundingTxo", debugMessage: nil)
-        }
-
-        return try await executeWithRetry {
-            try await ServiceQueue.background(.core) {
-                try await regtestCloseChannel(
-                    fundingTxId: fundingTxo.txid,
-                    vout: fundingTxo.vout,
-                    forceCloseAfterS: forceCloseAfterSeconds,
-                    auth: Env.blocktankRegtestAuth
-                )
-            }
         }
     }
 }

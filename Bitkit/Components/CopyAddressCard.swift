@@ -31,7 +31,7 @@ struct CopyAddressCard: View {
                         CaptionMText(pair.title)
                             .padding(.bottom, 12)
 
-                        BodySText(pair.address, textColor: .textPrimary)
+                        BodySText(pair.address, textColor: .textPrimary, contextualAlternates: false)
                             .lineLimit(2)
                             .truncationMode(.middle)
                             .padding(.bottom, 12)

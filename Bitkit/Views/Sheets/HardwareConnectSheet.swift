@@ -69,6 +69,12 @@ private struct HardwareConnectFlow: View {
                 app.requestedHomePage = 0
             }
         }
+        .onChange(of: sheets.activeSheetConfiguration?.id) { _, id in
+            // As the sheet starts closing, before its animation ends, so a photo still being read is dropped.
+            if id != .hardwareConnect {
+                viewModel.reset()
+            }
+        }
         .onDisappear {
             viewModel.reset()
             sheets.hardwareConnectHandlesPairing = false
@@ -76,6 +82,8 @@ private struct HardwareConnectFlow: View {
         .alert(bluetoothAlertTitle, isPresented: $showBluetoothAlert) {
             Button(t("common__cancel"), role: .cancel) {}
             Button(t("hardware__bluetooth_open_settings")) { openSettings() }
+            // A Jade in QR mode needs no Bluetooth.
+            Button(t("hardware__connect_qr")) { viewModel.onUseQrCode() }
         } message: {
             Text(bluetoothAlertMessage)
         }
@@ -87,7 +95,23 @@ private struct HardwareConnectFlow: View {
         case .intro:
             introStep
         case .searching:
-            HwSearchingView(errorMessage: viewModel.errorMessage, onCancel: { sheets.hideSheet() })
+            HwSearchingView(
+                errorMessage: viewModel.errorMessage,
+                onUseQrCode: viewModel.onUseQrCode,
+                onCancel: { sheets.hideSheet() }
+            )
+        case .qrScan:
+            HwQrScanView(
+                pinReply: viewModel.qrPinReply,
+                isWorking: viewModel.isConnecting,
+                errorMessage: viewModel.errorMessage,
+                onScanned: viewModel.onQrScanned,
+                onPinReplyDone: viewModel.onQrPinReplyDone,
+                onCancel: {
+                    viewModel.reset()
+                    sheets.hideSheet()
+                }
+            )
         case .found:
             HwFoundView(
                 deviceModel: foundDeviceModel,
@@ -105,6 +129,7 @@ private struct HardwareConnectFlow: View {
             HwPairedView(
                 deviceName: viewModel.deviceName,
                 balanceSats: viewModel.balanceSats,
+                isBalanceLoaded: viewModel.isBalanceLoaded,
                 labelText: labelBinding,
                 onPassphrase: viewModel.onPassphraseClick,
                 onFinish: viewModel.onFinish,
@@ -122,6 +147,7 @@ private struct HardwareConnectFlow: View {
             HwPairedView(
                 deviceName: viewModel.deviceName,
                 balanceSats: viewModel.balanceSats,
+                isBalanceLoaded: viewModel.isBalanceLoaded,
                 labelText: labelBinding,
                 onPassphrase: viewModel.onPassphraseClick,
                 onFinish: viewModel.onFinish,
@@ -151,8 +177,13 @@ private struct HardwareConnectFlow: View {
             SheetHeader(title: t("hardware__intro_title"))
                 .padding(.horizontal, 16)
 
-            HwDeviceIllustrations()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Image(decorative: "hw-intro-devices")
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: 256, maxHeight: 256)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .padding(.bottom, 32)
+                .layoutPriority(-1)
 
             VStack(alignment: .leading, spacing: 0) {
                 DisplayText(t("hardware__intro_header"), accentColor: .blueAccent)
@@ -174,7 +205,7 @@ private struct HardwareConnectFlow: View {
                 .padding(.top, 32)
                 .padding(.bottom, 16)
             }
-            .padding(.horizontal, 32)
+            .padding(.horizontal, 16)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("HardwareWalletIntroScreen")
@@ -208,7 +239,8 @@ private struct HardwareConnectFlow: View {
         guard let deviceId = viewModel.pairedDeviceId else { return "" }
         return hwWalletManager.wallets
             .filter { $0.deviceIds.contains(deviceId) }
-            .map { "\($0.id)\u{1}\($0.name)\u{1}\($0.balanceSats)" }
+            // The load state too: an empty wallet's first report changes nothing else, and the Paired copy waits on it.
+            .map { "\($0.id)\u{1}\($0.name)\u{1}\($0.balanceSats)\u{1}\($0.isBalanceLoaded)" }
             .joined(separator: "\u{1f}")
     }
 

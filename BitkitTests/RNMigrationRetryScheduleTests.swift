@@ -58,6 +58,22 @@ final class RNMigrationRetryScheduleTests: XCTestCase {
         XCTAssertTrue(service.shouldRetryPendingMigrationData, "a completed schedule must not delay newly pending data")
     }
 
+    func testStalePendingBlocktankOrdersNeverBlockCleanup() throws {
+        let suite = "RNMigrationStaleBlocktank.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["order-1"], forKey: "rnPendingBlocktankOrderIds")
+        let service = Bitkit.MigrationsService(userDefaults: defaults, now: { Date(timeIntervalSince1970: 1000) })
+
+        XCTAssertTrue(service.hasPendingMigrationRetries, "an old build's saved order ids get one more pass, which runs cleanup")
+        XCTAssertTrue(service.canCleanupAfterMigration)
+
+        service.clearPendingMigrationData()
+
+        XCTAssertNil(defaults.object(forKey: "rnPendingBlocktankOrderIds"))
+        XCTAssertFalse(service.hasPendingMigrationRetries)
+    }
+
     func testClockRollbackDoesNotStarveRetries() throws {
         let suite = "RNMigrationBackoffClock.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

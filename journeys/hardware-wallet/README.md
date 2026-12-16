@@ -54,9 +54,9 @@ Several journeys mutate pairing state. Run them in this order, or re-pair betwee
 2. `settings-hardware-wallets.xml`, `connect-flow.xml`, `suggestion-intro-sheet.xml` — each forgets
    and re-pairs the device, ending paired.
 3. `activity-blue-icons.xml`, `activity-detail-hw-tags.xml`, `transfer-to-spending*.xml`, `reconnect.xml`,
-   `send-onchain.xml`, `scan-onchain-amount-over-spendable.xml`.
+   `send-onchain.xml`, `scan-onchain-amount-over-spendable.xml`, `send-rejects-lightning.xml`.
 4. `passphrase-pairing.xml` → `passphrase-duplicate.xml` → `passphrase-transfer-to-spending.xml` →
-   `passphrase-settings-remove.xml`.
+   `receive-passphrase-verification.xml` → `passphrase-settings-remove.xml`.
 5. `detail-overview.xml` **last** — its final step forgets the device.
 
 ## Approving prompts on the emulator
@@ -181,7 +181,7 @@ own PIN pad and `./scripts/jade-emulator pin` types on it) and `jade-network-mis
 pairing: Sign With Jade shows the Jade busy message until synonymdev/bitkit-ios#1517, then Verify on Device
 asks for the PIN on the device again and retries; `jade-psbt-too-large.xml` needs the app on the bitkit-docker Electrum and about 200 small
 inputs on the Jade. `jade-sign-on-device.xml` declines and then approves a payment on the interactive
-device's own screens. `jade-wallet-mismatch.xml` restarts the emulator with another seed after pairing. `jade-passphrase.xml` starts it with `JADE_PASSPHRASE=always` and pairs the wallet a passphrase typed on the device opens (`./scripts/jade-emulator passphrase`). The bitkit-docker `docs/jade-emulator.md` lists the modes and recipes.
+device's own screens. `jade-wallet-mismatch.xml` restarts the emulator with another seed after pairing. `jade-passphrase.xml` starts it with `JADE_PASSPHRASE=always` and pairs the wallet a passphrase typed on the device opens (`./scripts/jade-emulator passphrase`). `jade-qr-mode.xml` adds the interactive device in QR mode instead (QR PIN unlock, add by xpub QR code, receive address checked on the Jade, send signed by QR codes): the app reads the Jade's QR codes through "Enter QRCode String" and the Jade's camera reads the app's from the emulator's web display. The bitkit-docker `docs/jade-emulator.md` lists the modes and recipes.
 
 While a Jade waits for its PIN, the Found step shows `HwFoundUnlockHint`. The receive tab of a hardware
 wallet is labelled with its vendor: a Trezor wallet keeps `Tab-trezor` and a Jade reads `Tab-jade`.

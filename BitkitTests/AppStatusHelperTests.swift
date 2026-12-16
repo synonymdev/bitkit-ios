@@ -2,6 +2,61 @@
 import XCTest
 
 final class AppStatusHelperTests: XCTestCase {
+    private struct StartFailure: Error {}
+
+    private func bitcoinNodeStatus(_ state: NodeLifecycleState, isOnline: Bool = true, hasReachedElectrum: Bool) -> HealthStatus {
+        AppStatusHelper.bitcoinNodeStatus(isOnline: isOnline, nodeState: state, hasReachedElectrum: hasReachedElectrum)
+    }
+
+    func testBitcoinNodeIsNotConnectingWhileTheNodeIsBuiltAgainstAServerItReachedBefore() {
+        XCTAssertEqual(bitcoinNodeStatus(.starting, hasReachedElectrum: true), .ready)
+        XCTAssertEqual(bitcoinNodeStatus(.initializing, hasReachedElectrum: true), .ready)
+    }
+
+    func testBitcoinNodeIsConnectingWhileTheNodeStartsAgainstAServerItHasNotReached() {
+        XCTAssertEqual(bitcoinNodeStatus(.starting, hasReachedElectrum: false), .pending)
+        XCTAssertEqual(bitcoinNodeStatus(.initializing, hasReachedElectrum: false), .pending)
+    }
+
+    func testBitcoinNodeShowsAFailedStartAsAnErrorWhateverItReachedBefore() {
+        for hasReachedElectrum in [true, false] {
+            XCTAssertEqual(bitcoinNodeStatus(.errorStarting(cause: StartFailure()), hasReachedElectrum: hasReachedElectrum), .error)
+        }
+    }
+
+    func testBitcoinNodeIsReadyWhileTheNodeRunsAndPendingWhileItIsStopped() {
+        for hasReachedElectrum in [true, false] {
+            XCTAssertEqual(bitcoinNodeStatus(.running, hasReachedElectrum: hasReachedElectrum), .ready)
+            XCTAssertEqual(bitcoinNodeStatus(.stopping, hasReachedElectrum: hasReachedElectrum), .pending)
+            XCTAssertEqual(bitcoinNodeStatus(.stopped, hasReachedElectrum: hasReachedElectrum), .pending)
+        }
+    }
+
+    func testTheReachedElectrumServerIsForgottenWhenTheServerChangesOrIsCleared() throws {
+        let suiteName = "AppStatusHelperTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suiteName) }
+        let service = ElectrumConfigService(defaults: defaults)
+        XCTAssertFalse(service.hasReachedCurrentServer)
+
+        service.markServerReached(service.getCurrentServer().fullUrl)
+        XCTAssertTrue(service.hasReachedCurrentServer)
+
+        service.saveServerConfig(ElectrumServer(host: "electrum.example.com", port: 50002, protocolType: .ssl))
+        XCTAssertFalse(service.hasReachedCurrentServer, "Another server has not been reached yet")
+
+        service.markServerReached(service.getCurrentServer().fullUrl)
+        service.clearReachedServer()
+        XCTAssertFalse(service.hasReachedCurrentServer)
+    }
+
+    func testBitcoinNodeIsAnErrorOfflineInEveryState() {
+        let states: [NodeLifecycleState] = [.running, .starting, .initializing, .stopping, .stopped, .errorStarting(cause: StartFailure())]
+        for state in states {
+            XCTAssertEqual(bitcoinNodeStatus(state, isOnline: false, hasReachedElectrum: true), .error, "\(state)")
+        }
+    }
+
     func testSparkStatusIsNilWhenSparkIsUnsupported() {
         XCTAssertNil(AppStatusHelper.sparkStatus(isOnline: true, isSupported: false, isReady: true, hasStartFailed: false))
     }

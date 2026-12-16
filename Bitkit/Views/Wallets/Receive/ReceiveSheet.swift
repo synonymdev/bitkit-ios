@@ -4,7 +4,7 @@ import SwiftUI
 enum ReceiveRoute: Hashable {
     case usdt
     case qr(tab: ReceiveQr.ReceiveTab?)
-    case edit(tab: ReceiveQr.ReceiveTab, onchainOnly: Bool)
+    case edit(tab: ReceiveQr.ReceiveTab, onchainOnly: Bool, keepsTagsInDraft: Bool = false)
     case tag
     case requestOrPay(publicKey: String)
     case paymentRequestRecipient(PaykitPaymentRequestDraft)
@@ -58,6 +58,7 @@ struct ReceiveSheet: View {
     @State private var navigationPath: [ReceiveRoute] = []
     @State private var isUsdtSelected: Bool?
     @State private var paymentRequestPickerOpenCount = 0
+    @State private var presentationIsReady = false
 
     private var usesUsdtHeader: Bool {
         switch navigationPath.last ?? config.initialRoute {
@@ -99,12 +100,18 @@ struct ReceiveSheet: View {
             if case .paymentRequestRecipient = config.initialRoute {
                 paymentRequestPickerOpenCount += 1
             }
-            guard config.initialRoute.requiresInvoiceRefresh else { return }
-            Task {
-                // Reset tags for current payment ID before refreshing
-                try? await wallet.mutateReceiveTags(.reset)
-                try? await wallet.refreshBip21(forceRefreshBolt11: true)
+            presentationIsReady = true
+        }
+        .task(id: presentationIsReady ? config.id : nil) {
+            guard presentationIsReady, config.initialRoute.requiresInvoiceRefresh else { return }
+            // The QR owns the refresh while that page is visible.
+            if case .qr = config.initialRoute {
+                return
             }
+            _ = try? await wallet.refreshReceiveRequest(forceRefreshBolt11: true, resetTags: true)
+        }
+        .onDisappear {
+            presentationIsReady = false
         }
     }
 
@@ -123,21 +130,24 @@ struct ReceiveSheet: View {
     private func viewForRoute(_ route: ReceiveRoute) -> some View {
         switch route {
         case .usdt:
-            ReceiveQr(navigationPath: $navigationPath, tab: .usdt, hardwareWalletId: config.hardwareWalletId,
-                      onUsdtSelectionChange: { isUsdtSelected = $0 })
+            ReceiveQr(
+                navigationPath: $navigationPath, tab: .usdt, hardwareWalletId: config.hardwareWalletId,
+                presentationIsReady: presentationIsReady, onUsdtSelectionChange: { isUsdtSelected = $0 }
+            )
         case let .qr(tab):
             ReceiveQr(
                 navigationPath: $navigationPath,
                 tab: tab,
                 hardwareWalletId: config.hardwareWalletId,
+                presentationIsReady: presentationIsReady,
                 onUsdtSelectionChange: { isUsdtSelected = $0 }
             )
-        case let .edit(tab, onchainOnly):
-            ReceiveEdit(navigationPath: $navigationPath, sourceTab: tab, onchainOnly: onchainOnly) { draft in
+        case let .edit(tab, onchainOnly, keepsTagsInDraft):
+            ReceiveEdit(navigationPath: $navigationPath, sourceTab: tab, onchainOnly: onchainOnly, keepsTagsInDraft: keepsTagsInDraft) { draft in
                 navigationPath.append(.paymentRequestRecipient(draft))
             }
         case .tag:
-            ReceiveTag(navigationPath: $navigationPath)
+            ReceiveTag(navigationPath: $navigationPath, keepsTagsInDraft: tagEditorUsesDraft)
         case let .requestOrPay(publicKey):
             RequestOrPayView(publicKey: publicKey, presentationID: config.id, isCurrentRoute: { navigationPath.isEmpty }) { target in
                 navigationPath.append(.paymentRequestAmount(Self.defaultPaymentRequestDraft, target))
@@ -176,6 +186,13 @@ struct ReceiveSheet: View {
         case let .paymentRequestSent(request):
             PaymentRequestSentView(request: request)
         }
+    }
+
+    private var tagEditorUsesDraft: Bool {
+        guard case let .edit(_, _, keepsTagsInDraft) = navigationPath.dropLast().last ?? config.initialRoute else {
+            return false
+        }
+        return keepsTagsInDraft
     }
 
     static var defaultPaymentRequestDraft: PaykitPaymentRequestDraft {

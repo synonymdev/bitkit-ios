@@ -14,6 +14,7 @@ final class HwWalletManagerTests: XCTestCase {
         private let lock = NSLock()
 
         private(set) var startedParams: [WatcherParams] = []
+        private(set) var startedListeners: [EventListener] = []
         private(set) var stoppedWatcherIds: [String] = []
         var stopShouldFail = false
 
@@ -30,9 +31,10 @@ final class HwWalletManagerTests: XCTestCase {
         struct StopError: Error {}
         struct StartError: Error {}
 
-        func startWatcher(params: WatcherParams, listener _: EventListener) async throws {
+        func startWatcher(params: WatcherParams, listener: EventListener) async throws {
             let (shouldFail, shouldHold) = lock.withLock {
                 startedParams.append(params)
+                startedListeners.append(listener)
                 return (startFailures.contains(params.watcherId), holdStart)
             }
 
@@ -93,6 +95,9 @@ final class HwWalletManagerTests: XCTestCase {
     }
 
     private var coreOps: [CoreOp] = []
+    /// Runs once, as the first tag read returns.
+    private var onTagMetadataRead: (@MainActor () -> Void)?
+    private var writtenTags: [[String]] = []
 
     /// The activity sets handed to core, oldest first — most assertions only care about these.
     private var persisted: [[Activity]] {
@@ -110,6 +115,8 @@ final class HwWalletManagerTests: XCTestCase {
         tagMetadataReadError = nil
         tagMetadataWriteError = nil
         coreOps = []
+        writtenTags = []
+        onTagMetadataRead = nil
     }
 
     // MARK: - Factories
@@ -150,7 +157,8 @@ final class HwWalletManagerTests: XCTestCase {
         accountInfoProvider: @escaping HwWalletManager.AccountInfoProvider = { _, _, _, _, _ in
             fatalError("Unexpected account info request")
         },
-        retainedSends: HwRetainedSendService = .inMemory()
+        retainedSends: HwRetainedSendService = .inMemory(),
+        keptTagMoves: SnapshotPersistQueue? = nil
     ) -> HwWalletManager {
         let vm = HwWalletManager(
             watcherService: watcherService,
@@ -168,14 +176,19 @@ final class HwWalletManagerTests: XCTestCase {
                 if let tagMetadataReadError {
                     throw tagMetadataReadError
                 }
-                return tagMetadataByWallet[walletId] ?? []
+                let rows = tagMetadataByWallet[walletId] ?? []
+                onTagMetadataRead?()
+                onTagMetadataRead = nil
+                return rows
             },
             writeTagMetadata: { [weak self] records in
                 self?.coreOps.append(.upsert(records.map(\.paymentId)))
+                self?.writtenTags += records.map(\.tags)
                 if let error = self?.tagMetadataWriteError {
                     throw error
                 }
             },
+            keptTagMoves: keptTagMoves ?? SnapshotPersistQueue(),
             retainedSends: retainedSends
         )
         vm.receivedTxPublisher
@@ -852,6 +865,38 @@ final class HwWalletManagerTests: XCTestCase {
         XCTAssertEqual(vm.wallets.first?.balanceSats, 0, "stale old-xpub balance is dropped until the new watcher reports")
     }
 
+    /// A QR code can carry a key the Jade never gave for an address type; once the Jade reports its own, the
+    /// wallet's watcher restarts on it.
+    func testAWalletsWatcherTakesItsKeyFromTheEntryTheDeviceReported() async {
+        let mock = MockWatcherService()
+        func jadeEntry(id: String, transport: String, taproot: String) -> HwKnownDevice {
+            HwKnownDevice(
+                id: id,
+                name: "Jade",
+                path: id,
+                transportType: transport,
+                model: nil,
+                lastConnectedAt: Date(timeIntervalSince1970: 1000),
+                xpubs: ["nativeSegwit": "zNS", "taproot": taproot],
+                walletId: "jade:wallet",
+                vendor: .blockstream
+            )
+        }
+        let scanned = jadeEntry(id: "jade:qr:deadbeef", transport: HwKnownDevice.qrTransport, taproot: "zTrScanned")
+        let reported = jadeEntry(id: "jade:bluetooth:aa", transport: "bluetooth", taproot: "zTr")
+        let vm = makeViewModel(watcherService: mock, monitored: ["taproot"])
+        vm.updateDevices(knownDevices: [scanned], connectedDeviceId: nil)
+        await waitUntil { mock.startedParams.count == 1 }
+        XCTAssertEqual(mock.startedParams.last?.extendedKey, "zTrScanned")
+
+        vm.updateDevices(knownDevices: [scanned, reported], connectedDeviceId: nil)
+        await waitUntil { mock.startedParams.count == 2 }
+
+        XCTAssertTrue(mock.stoppedWatcherIds.contains("jade:wallet|taproot"))
+        XCTAssertEqual(mock.startedParams.last?.watcherId, "jade:wallet|taproot")
+        XCTAssertEqual(mock.startedParams.last?.extendedKey, "zTr")
+    }
+
     func testReconcileForSettingsChangeSkipsUnchangedAndActsOnChange() async {
         let mock = MockWatcherService()
         var monitored: Set = ["nativeSegwit"]
@@ -1234,6 +1279,43 @@ final class HwWalletManagerTests: XCTestCase {
         XCTAssertEqual(persistedSnapshots.last?.isComplete, false)
     }
 
+    func testACallbackQueuedByAReplacedWatcherIsDropped() async {
+        let mock = MockWatcherService()
+        var electrum = "ssl://a:1"
+        let vm = HwWalletManager(
+            watcherService: mock,
+            monitoredTypes: { ["nativeSegwit"] },
+            electrumUrl: { electrum },
+            network: { .regtest },
+            persistSnapshot: { _ in },
+            deleteActivities: { _ in },
+            keptTagMoves: SnapshotPersistQueue(),
+            retainedSends: .inMemory()
+        )
+        let device = makeDevice(id: "dev1", xpubs: ["nativeSegwit": "zNS"])
+        vm.updateDevices(knownDevices: [device], connectedDeviceId: nil)
+        await waitUntil { mock.startedParams.count == 1 }
+        electrum = "ssl://b:2"
+        vm.reconcileForSettingsChange()
+        await waitUntil { mock.startedParams.count == 2 }
+        let id = watcherId("dev1", "nativeSegwit")
+        XCTAssertEqual(mock.startedParams.last?.watcherId, id, "the restart reuses the watcher id")
+
+        mock.startedListeners[0].onEvent(watcherId: id, event: makeEvent(
+            [makeActivity(txId: "old", value: 40000, txType: .received)], total: 40000
+        ))
+        mock.startedListeners[1].onEvent(watcherId: id, event: makeEvent(
+            [makeActivity(txId: "new", value: 50000, txType: .received)], total: 50000
+        ))
+        await waitUntil { vm.wallets.first?.balanceSats == 50000 }
+        mock.startedListeners[0].onEvent(watcherId: id, event: makeEvent(
+            [makeActivity(txId: "old", value: 40000, txType: .received)], total: 40000
+        ))
+        try? await Task.sleep(nanoseconds: 100_000_000)
+
+        XCTAssertEqual(vm.wallets.first?.balanceSats, 50000)
+    }
+
     func testUnmonitoringAddressTypeKeepsGroupComplete() async {
         // Dropping an address type removes its spec, so the group is complete without it and its
         // rows are pruned. Intended — and the only remaining path that deletes hardware tags.
@@ -1376,6 +1458,20 @@ final class HwWalletManagerTests: XCTestCase {
         XCTAssertEqual(order.first, "B1")
     }
 
+    func testSnapshotPersistQueueDrainWaitsForWorkQueuedWhileWaiting() async {
+        let queue = SnapshotPersistQueue()
+        var order: [String] = []
+        queue.enqueue(walletId: "walletA") {
+            try? await Task.sleep(nanoseconds: 30_000_000)
+            order.append("A1")
+            queue.enqueue(walletId: "walletA") { order.append("A2") }
+        }
+
+        await queue.drain(walletId: "walletA")
+
+        XCTAssertEqual(order, ["A1", "A2"])
+    }
+
     // MARK: - Removal keeping backup data
 
     /// Core drops a wallet's pre-activity metadata along with its activities, so the rows a removal
@@ -1391,6 +1487,81 @@ final class HwWalletManagerTests: XCTestCase {
         await vm.drainPendingPersists()
 
         XCTAssertEqual(coreOps, [.delete(walletId), .upsert(["p1"])])
+    }
+
+    /// A wired connect queues the move of a Jade's tags kept under its older wallet id. A removal confirmed
+    /// before that move runs must still keep the moved tags, rather than read its rows before the move
+    /// and have the delete wipe the moved copy.
+    func testRemovingAWalletKeepingItsDataKeepsTagsAQueuedMoveBrings() async throws {
+        let xpubs = ["nativeSegwit": "z"]
+        let walletId = try HwWalletId.derive(xpubs: xpubs)
+        tagMetadataByWallet[walletId] = [makeTagMetadata(walletId: walletId, paymentId: "p1")]
+        let moves = SnapshotPersistQueue()
+        let vm = makeViewModel(monitored: ["nativeSegwit"], keptTagMoves: moves)
+        vm.updateDevices(knownDevices: [makeDevice(id: "dev1", xpubs: xpubs)], connectedDeviceId: nil)
+        let moved = makeTagMetadata(walletId: walletId, paymentId: "legacy")
+        moves.enqueue(walletId: walletId) { [weak self] in
+            try? await Task.sleep(nanoseconds: 30_000_000)
+            self?.tagMetadataByWallet[walletId]?.append(moved)
+        }
+
+        try await vm.removeWallet(walletId: walletId, keepBackupData: true)
+        await vm.drainPendingPersists()
+
+        XCTAssertEqual(coreOps, [.delete(walletId), .upsert(["p1", "legacy"])])
+    }
+
+    /// A reconnect can queue a move while the removal reads the wallet's rows; the rows are read again after it.
+    func testRemovingAWalletKeepingItsDataReadsAgainAfterAMoveQueuedDuringTheRead() async throws {
+        let xpubs = ["nativeSegwit": "z"]
+        let walletId = try HwWalletId.derive(xpubs: xpubs)
+        tagMetadataByWallet[walletId] = [makeTagMetadata(walletId: walletId, paymentId: "p1")]
+        let moves = SnapshotPersistQueue()
+        let vm = makeViewModel(monitored: ["nativeSegwit"], keptTagMoves: moves)
+        vm.updateDevices(knownDevices: [makeDevice(id: "dev1", xpubs: xpubs)], connectedDeviceId: nil)
+        let moved = makeTagMetadata(walletId: walletId, paymentId: "legacy")
+        onTagMetadataRead = { [weak self] in
+            moves.enqueue(walletId: walletId) { self?.tagMetadataByWallet[walletId]?.append(moved) }
+        }
+
+        try await vm.removeWallet(walletId: walletId, keepBackupData: true)
+        await vm.drainPendingPersists()
+
+        XCTAssertEqual(coreOps, [.delete(walletId), .upsert(["p1", "legacy"])])
+    }
+
+    /// Without keeping data, a queued move lands before the delete, so the tags it brings go with the
+    /// wallet instead of being written back onto its id afterwards.
+    func testRemovingAWalletWithoutKeepingItsDataDeletesAfterAQueuedMove() async throws {
+        let xpubs = ["nativeSegwit": "z"]
+        let walletId = try HwWalletId.derive(xpubs: xpubs)
+        let moves = SnapshotPersistQueue()
+        let vm = makeViewModel(monitored: ["nativeSegwit"], keptTagMoves: moves)
+        vm.updateDevices(knownDevices: [makeDevice(id: "dev1", xpubs: xpubs)], connectedDeviceId: nil)
+        moves.enqueue(walletId: walletId) { [weak self] in
+            try? await Task.sleep(nanoseconds: 30_000_000)
+            self?.coreOps.append(.upsert(["legacy"]))
+        }
+
+        try await vm.removeWallet(walletId: walletId, keepBackupData: false)
+        await vm.drainPendingPersists()
+
+        XCTAssertEqual(coreOps, [.upsert(["legacy"]), .delete(walletId)])
+    }
+
+    func testRemovingAWalletKeepingItsDataDropsBlankTags() async throws {
+        let xpubs = ["nativeSegwit": "z"]
+        let walletId = try HwWalletId.derive(xpubs: xpubs)
+        var row = makeTagMetadata(walletId: walletId, paymentId: "p1")
+        row.tags = ["coffee", " ", ""]
+        tagMetadataByWallet[walletId] = [row]
+        let vm = makeViewModel(monitored: ["nativeSegwit"])
+        vm.updateDevices(knownDevices: [makeDevice(id: "dev1", xpubs: xpubs)], connectedDeviceId: nil)
+
+        try await vm.removeWallet(walletId: walletId, keepBackupData: true)
+        await vm.drainPendingPersists()
+
+        XCTAssertEqual(writtenTags, [["coffee"]])
     }
 
     /// The push that follows `forgetWallet` used to delete the wallet's activities a second time,

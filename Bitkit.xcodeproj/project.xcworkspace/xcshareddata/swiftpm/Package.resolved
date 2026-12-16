@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/synonymdev/bitkit-core",
       "state" : {
-        "revision" : "045c7ff68529d9ffb8135de3b27916447f64b0c4",
-        "version" : "0.8.0-rc15"
+        "revision" : "0e5a667145a0533f5a258c31b3b24cda45bca4bb",
+        "version" : "0.8.0-rc20"
       }
     },
     {
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/synonymdev/ldk-node",
       "state" : {
-        "revision" : "3f45b8ec4eabca452697405518114beb001ffa02",
-        "version" : "0.7.0-rc.85"
+        "revision" : "54d4435b0a66c130464e17487597b55747659377",
+        "version" : "0.7.0-rc.94"
       }
     },
     {
@@ -60,8 +60,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/21-DOT-DEV/swift-secp256k1",
       "state" : {
-        "revision" : "bcd6dd8e615ce243eab7097f213c8c4b39305a2e",
-        "version" : "0.24.0"
+        "revision" : "ba04e9db3567bf345af7334b8e9be5727a73cc42",
+        "version" : "0.25.1"
       }
     },
     {
@@ -69,8 +69,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/synonymdev/vss-rust-client-ffi",
       "state" : {
-        "revision" : "3baf76dda37126d313f85ed2298abd65f6ef62b2",
-        "version" : "0.5.26-rc3"
+        "revision" : "53ae501597ad17d2d9f8391abe3102b7dae5c502",
+        "version" : "0.5.27"
       }
     }
   ],
