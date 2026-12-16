@@ -53,6 +53,32 @@ final class LightningServiceTests: XCTestCase {
         XCTAssertTrue(didStop.withLock { $0 })
     }
 
+    func testASendWaitsForAWalletSyncInProgress() async throws {
+        let releaseSync = DispatchSemaphore(value: 0)
+        defer { releaseSync.signal() }
+        let syncStarted = expectation(description: "sync started")
+        let sync = Task {
+            try await Bitkit.ServiceQueue.background(.ldkSync) {
+                syncStarted.fulfill()
+                releaseSync.wait()
+            }
+        }
+        await fulfillment(of: [syncStarted], timeout: 5)
+
+        let didWait = OSAllocatedUnfairLock(initialState: false)
+        let send = Task {
+            try await Bitkit.LightningService.waitForWalletSync()
+            didWait.withLock { $0 = true }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(didWait.withLock { $0 })
+
+        releaseSync.signal()
+        try await sync.value
+        try await send.value
+        XCTAssertTrue(didWait.withLock { $0 })
+    }
+
     func testAStartFailingBecauseTheNodeRunsIsRecognizedThroughTheQueueWrapper() {
         let alreadyRunning = NodeError.AlreadyRunning(message: "")
         XCTAssertTrue(Bitkit.LightningService.isAlreadyRunning(alreadyRunning))

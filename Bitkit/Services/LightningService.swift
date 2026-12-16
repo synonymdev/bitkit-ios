@@ -768,6 +768,11 @@ class LightningService: NodeLifecycleService {
         Logger.info("Node stopped")
     }
 
+    /// Wallet syncs run on their own queue, so a send waits there for one in progress to spend from the synced wallet.
+    static func waitForWalletSync() async throws {
+        try await ServiceQueue.background(.ldkSync) {}
+    }
+
     /// Wallet syncs run on their own queue, and ldk-node's `stop()` does not wait for a running sync, so the stop waits for it there.
     static func stopAfterWalletSync(_ stop: () throws -> Void) throws {
         try ServiceQueue.ServiceTypes.ldkSync.queue.sync {
@@ -1546,6 +1551,7 @@ class LightningService: NodeLifecycleService {
         }
 
         Logger.info("Sending \(sats) sats to \(address) with fee rate \(satsPerVbyte) sats/vbyte (isMaxAmount: \(isMaxAmount))")
+        try await Self.waitForWalletSync()
 
         do {
             return try await ServiceQueue.background(.ldk, wrapErrors: false) {
