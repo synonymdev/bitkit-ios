@@ -43,7 +43,7 @@ enum PaymentRequestConfirmationCopy {
 final class PaymentRequestPresenter {
     /// What a check reads live from the scene, never a snapshot taken when it started.
     struct Live<Session: Equatable> {
-        /// The active Paykit session, if any.
+        /// The active Paykit session, if any; on a cold launch it can come after the wallet opened.
         var session: @MainActor () -> Session?
         var identity: @MainActor (Session) -> String
         /// The identity of the wallet's last complete feed read: before one under the session's identity, the stored
@@ -54,14 +54,25 @@ final class PaymentRequestPresenter {
         var present: @MainActor (PaykitIncomingRequest) -> Void
     }
 
+    /// How long a check waits for the wallet to open, the session to be active and a read under it before it gives up,
+    /// and how often it looks again meanwhile.
+    static let waitBound: Duration = .seconds(30)
+    static let waitStep: Duration = .milliseconds(500)
+
     @ObservationIgnored private var check: Task<Void, Never>?
     @ObservationIgnored private var rerunRequested = false
     private let host: PaykitRequestsHost
     private let shown: PaykitShownRequests
+    private let sleep: @Sendable (Duration) async throws -> Void
 
-    init(host: PaykitRequestsHost = PaykitWalletRequests.shared, shown: PaykitShownRequests = .keychain) {
+    init(
+        host: PaykitRequestsHost = PaykitWalletRequests.shared,
+        shown: PaykitShownRequests = .keychain,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
         self.host = host
         self.shown = shown
+        self.sleep = sleep
     }
 
     /// The first request nothing has paid yet that wasn't shown before. A request that may already be paid waits in the
@@ -82,11 +93,16 @@ final class PaymentRequestPresenter {
         return task
     }
 
-    /// A sign-out or identity switch: its check presents nothing. What each identity was shown stays with it.
-    func reset() {
+    /// The app left the foreground, the wipe gate rose or the scene went away: its check presents nothing.
+    func sceneLeft() {
         check?.cancel()
         check = nil
         rerunRequested = false
+    }
+
+    /// A sign-out or identity switch: its check presents nothing. What each identity was shown stays with it.
+    func reset() {
+        sceneLeft()
     }
 
     private func runChecks(_ live: Live<some Equatable>) async {
@@ -101,25 +117,34 @@ final class PaymentRequestPresenter {
     }
 
     /// Presents only under the session it captured, still ready after the read, once a read under its identity brought
-    /// the stored requests up to date: checked before reading them too, so what it reads always postdates that read.
+    /// the stored requests up to date: checked before reading them too, so what it reads always postdates that read. It
+    /// waits a while for the wallet to open, the session and a read under it.
     private func runCheck(_ live: Live<some Equatable>) async {
-        guard let session = live.session() else { return }
-        let identity = live.identity(session)
-        guard PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), identity),
-              let requests = try? await host.incomingRequests(),
-              !Task.isCancelled,
-              live.session() == session,
-              PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), identity)
-        else { return }
-        // Only requests the wallet still lists are kept, as master prunes them.
-        let stored = shown.load(identity)
-        let kept = stored.intersection(requests.map(\.id))
-        if kept != stored {
-            shown.save(kept, identity)
+        var waited: Duration = .zero
+        while !Task.isCancelled {
+            if let session = live.session(), PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), live.identity(session)),
+               let requests = try? await host.incomingRequests()
+            {
+                guard !Task.isCancelled else { return }
+                let identity = live.identity(session)
+                if live.session() == session, PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), identity) {
+                    // Only requests the wallet still lists are kept, as master prunes them.
+                    let stored = shown.load(identity)
+                    let kept = stored.intersection(requests.map(\.id))
+                    if kept != stored {
+                        shown.save(kept, identity)
+                    }
+                    // The sheet marks its request shown once it appears, so one that never came up opens later.
+                    guard live.isReady(), let request = Self.next(requests, shown: kept) else { return }
+                    live.present(request)
+                    return
+                }
+            }
+            // The wallet isn't open, or the session or a read under it isn't there yet.
+            guard waited < Self.waitBound else { return }
+            try? await sleep(Self.waitStep)
+            waited += Self.waitStep
         }
-        // The sheet marks its request shown once it appears, so one that never came up opens later.
-        guard live.isReady(), let request = Self.next(requests, shown: kept) else { return }
-        live.present(request)
     }
 }
 

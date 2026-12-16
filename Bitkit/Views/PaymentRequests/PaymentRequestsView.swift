@@ -281,6 +281,8 @@ struct PaymentRequestsScreen: View {
         .bottomSafeAreaPadding()
         .background(Color.customBlack)
         .navigationBarHidden(true)
+        // On the screen, not the list Subscriptions embeds too, so one alert presents each credit question.
+        .modifier(PaykitCreditAlert())
     }
 }
 
@@ -312,7 +314,8 @@ struct PaymentRequestsView: View {
     }
 
     var body: some View {
-        Group {
+        // A stack, not a Group: a Group would give each branch its own alert and state.
+        VStack(spacing: 0) {
             if model.hasLoaded, model.incoming.isEmpty, model.sent.isEmpty {
                 emptyState
             } else {
@@ -337,7 +340,6 @@ struct PaymentRequestsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("PaymentRequestsScreen")
-        .modifier(PaykitCreditAlert())
         .task { await model.load() }
         .onAppear { isShown = true }
         .onDisappear { isShown = false }

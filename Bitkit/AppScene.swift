@@ -174,6 +174,8 @@ struct AppScene: View {
 
     var body: some View {
         appEventContent
+            // A wipe or reset replaces the scene; its payment request check goes with it.
+            .onDisappear { paymentRequestPresenter.sceneLeft() }
     }
 
     private var configuredContent: some View {
@@ -246,9 +248,8 @@ struct AppScene: View {
             }
             .task(id: wakeRegistrationInputs) { await WakeManager.shared.registerIfAllowed(wakeRegistrationInputs) }
             .task(id: paykitPushInputs) {
-                let inputs = paykitPushInputs
-                // Detached, so leaving the screen never cancels a registration half done.
-                Task.detached { await PaykitPush.shared.update(inputs) }
+                // Applied in the background, so leaving the screen never cancels a registration half done.
+                PaykitPush.shared.update(paykitPushInputs)
             }
             // The allow list is local, so contacts load offline too; going online again reads pubky.app.
             .task(id: [localContactSession, foregroundContactSession]) {
@@ -1052,10 +1053,11 @@ struct AppScene: View {
     }
 
     private func handleScenePhaseChange(_ newPhase: ScenePhase) {
-        isSceneActive = newPhase == .active
         if newPhase != .inactive {
             isContactRefreshForeground = newPhase == .active
         }
+        // `.inactive` counts as left for a payment request, which never presents over a system alert.
+        isSceneActive = newPhase == .active
         Logger.info("Scene phase changed: \(newPhase)", context: "AppScene")
         BackupService.shared.setAppActive(newPhase == .active)
 
@@ -1063,12 +1065,12 @@ struct AppScene: View {
 
         if newPhase == .active {
             WakeManager.shared.sceneBecameActive()
-            if wallet.nodeLifecycleState == .running {
-                PaykitWalletService.shared.sceneChanged(isActive: true)
-            }
+            // Recorded with the node stopped too, so a later start finds the scene active; the step opens nothing then.
+            PaykitWalletService.shared.sceneChanged(isActive: true)
         } else if newPhase == .background {
             WakeManager.shared.sceneEnteredBackground()
             PaykitWalletService.shared.sceneChanged(isActive: false)
+            paymentRequestPresenter.sceneLeft()
         }
 
         if newPhase == .background {
@@ -1148,7 +1150,8 @@ struct AppScene: View {
     private var paykitPushInputs: PaykitPush.Inputs {
         PaykitPush.Inputs(
             deviceToken: pushManager.deviceToken,
-            isAllowed: WakeRegistrationPolicy.allowsRegistration(
+            // Not known before iOS answers, as on a cold launch, so nothing is unregistered meanwhile.
+            isAllowed: pushManager.authorizationStatus == .notDetermined ? nil : WakeRegistrationPolicy.allowsRegistration(
                 authorizationStatus: pushManager.authorizationStatus,
                 notificationsEnabled: settings.enableNotifications
             )
@@ -1169,13 +1172,21 @@ struct AppScene: View {
             && !app.showDrawer
     }
 
-    /// Presents a payable request nothing showed yet, with no sheet open, at each trigger: a session change, the scene
-    /// coming to the foreground, an unlock, a feed read or a sheet closing. A session with no read under its identity yet
-    /// wakes the feed, so that read comes at once and presents. Everything is read again after the wallet answers.
+    /// Presents a payable request nothing showed yet, with no sheet open, at each trigger: a feed read, a session change,
+    /// the scene coming to the foreground, an unlock or a sheet closing. A session with no read under its identity yet wakes
+    /// the feed, so that read comes at once and presents. The check waits for the wallet to open, a Paykit session to be
+    /// active and a read under it, and reads everything again after the wallet answers.
     private func presentIfReady() {
         if let session = pubkyProfile.automaticPaykitSession {
             PaykitWalletService.sessionActivated(identity: session.publicKey)
         }
+        // Nothing to wait for without Paykit, a wallet or an identity, stored or signed in, nor behind the wipe gate. A Ring
+        // identity never opens a Paykit wallet here, as it has no key on this device: its stored reference tells, even
+        // before its sign-in has a public key.
+        guard PaykitFeatureFlags.isUIEnabled, wallet.walletExists == true, !wipeCoordinator.isGateUp,
+              AdoptedPubkyReference.current == nil,
+              pubkyProfile.isAuthenticated || (try? PubkyProfileManager.hasStoredIdentity()) == true
+        else { return }
         paymentRequestPresenter.presentIfReady(PaymentRequestPresenter.Live(
             session: { pubkyProfile.automaticPaykitSession },
             identity: { $0.publicKey },
@@ -1276,6 +1287,7 @@ struct AppScene: View {
     private func handleWipeGateChange(from previous: WipeCoordinator.Gate, to gate: WipeCoordinator.Gate) {
         if gate != .none {
             sheets.hideSheet(reason: "Wipe gate raised")
+            paymentRequestPresenter.sceneLeft()
         } else if previous == .blocked, wipeCoordinator.didHoldLaunch {
             // The launch stopped while the lockout state could not be verified: start it over. A block raised later lifts
             // over a session that is still running, behind its own PIN check.

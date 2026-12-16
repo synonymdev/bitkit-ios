@@ -127,8 +127,11 @@ final class PaymentRequestPresenterTests: XCTestCase {
     /// One store per test, shared by its presenters and its scene.
     private let store = ShownStore()
 
-    private func makePresenter(_ host: FakeHost) -> PaymentRequestPresenter {
-        PaymentRequestPresenter(host: host, shown: store.requests)
+    private func makePresenter(
+        _ host: FakeHost,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { _ in await Task.yield() }
+    ) -> PaymentRequestPresenter {
+        PaymentRequestPresenter(host: host, shown: store.requests, sleep: sleep)
     }
 
     /// A scene with an active session and a read under it.
@@ -140,7 +143,8 @@ final class PaymentRequestPresenterTests: XCTestCase {
     }
 
     func testAReadBeforeTheSessionPresentsOnlyAfterTheWokenRead() async {
-        let host = FakeHost(answers: [[request], [request], [request]])
+        // A check reads again while it waits for a read under the session.
+        let host = FakeHost(answers: Array(repeating: [request], count: 200))
         let presenter = makePresenter(host)
         let scene = Scene(store: store)
         let feedReads = PaykitFeedReads()
@@ -334,6 +338,92 @@ final class PaymentRequestPresenterTests: XCTestCase {
 
         await presenter.presentIfReady(scene.live)?.value
         XCTAssertEqual(scene.shown, [request.id], "The same identity back is not shown it again")
+    }
+
+    func testAQuickLeaveAndReturnPresentsOnce() async {
+        let host = FakeHost(answers: [[request], [request]], holdsFirst: true)
+        let presenter = makePresenter(host)
+        let scene = readyScene()
+
+        let first = presenter.presentIfReady(scene.live)
+        await host.untilHolding()
+        presenter.sceneLeft()
+        let second = presenter.presentIfReady(scene.live)
+        await second?.value
+        await host.release()
+        await first?.value
+
+        XCTAssertEqual(scene.shown, [request.id], "The return's check presents; the one leaving cancelled doesn't")
+    }
+
+    func testAColdLaunchWhoseSessionAndReadComeLatePresents() async {
+        let host = FakeHost(answers: [[request]])
+        let scene = Scene(store: store)
+        let identity = identity
+        // The session goes active and its first read lands while the check waits, after the wallet opened.
+        let presenter = makePresenter(host) { _ in
+            await MainActor.run {
+                scene.session = identity
+                scene.lastFeedReadIdentity = identity
+            }
+        }
+
+        await presenter.presentIfReady(scene.live)?.value
+
+        XCTAssertEqual(scene.shown, [request.id])
+    }
+
+    func testLeavingDuringTheCheckPresentsNothing() async {
+        let host = FakeHost(answers: [[request]], holdsFirst: true)
+        let presenter = makePresenter(host)
+        let scene = readyScene()
+
+        let check = presenter.presentIfReady(scene.live)
+        await host.untilHolding()
+        scene.isActive = false
+        presenter.sceneLeft()
+        await host.release()
+        await check?.value
+
+        XCTAssertEqual(scene.shown, [])
+    }
+
+    func testAnInactiveScenePresentsNothing() async {
+        let host = FakeHost(answers: [[request]], holdsFirst: true)
+        let presenter = makePresenter(host)
+        let scene = readyScene()
+
+        let check = presenter.presentIfReady(scene.live)
+        await host.untilHolding()
+        // A system alert puts the scene in .inactive, which cancels nothing.
+        scene.isActive = false
+        await host.release()
+        await check?.value
+
+        XCTAssertEqual(scene.shown, [], "The scene is read live right before presenting")
+    }
+
+    func testAReadThatFindsTheWalletClosedTriesAgain() async {
+        let host = FakeHost(answers: [nil, [request]])
+        let scene = readyScene()
+
+        await makePresenter(host).presentIfReady(scene.live)?.value
+
+        let calls = await host.calls
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(scene.shown, [request.id])
+    }
+
+    func testACheckGivesUpAtItsBound() async {
+        let host = FakeHost(answers: [])
+        let scene = readyScene()
+
+        await makePresenter(host).presentIfReady(scene.live)?.value
+
+        let calls = await host.calls
+        let reads = Int(PaymentRequestPresenter.waitBound / PaymentRequestPresenter.waitStep) + 1
+        XCTAssertEqual(calls, reads, "One read at the start and one after each wait, up to the bound")
+        XCTAssertEqual(scene.shown, [])
     }
 }
 

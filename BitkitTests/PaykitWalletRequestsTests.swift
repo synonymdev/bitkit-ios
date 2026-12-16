@@ -289,9 +289,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 guard let read = await requests() else { return }
                 scheduled.withLock { $0.append(read.map(\.id)) }
             },
-            receipts: receipts ?? PaykitReceiptTracking(issued: { _, _ in }, refresh: { _ in }),
+            receipts: receipts ?? PaykitReceiptTracking(issued: { _, _, _ in }, refresh: { _ in }),
             verified: verified,
-            creditAsking: creditAsking ?? PaykitCreditAsking(details: { _ in nil }, ask: { _ in })
+            creditAsking: creditAsking ?? PaykitCreditAsking(details: { _ in nil }, ask: { _, _ in })
         )
     }
 
@@ -1058,7 +1058,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return "msg-1"
         }, deliveries: ["msg-1": .queued(tries: 1, lastError: nil)])
         let tracking = PaykitReceiptTracking(
-            issued: { paymentId, messageId in await receipts.issued(paymentId: paymentId, messageId: messageId) },
+            issued: { paymentId, messageId, _ in await receipts.issued(paymentId: paymentId, messageId: messageId) },
             refresh: { delivery in await receipts.refresh(delivery: delivery) }
         )
 
@@ -1078,9 +1078,93 @@ final class PaykitWalletRequestsTests: XCTestCase {
     }
 
     @MainActor
+    func testACreditThatOutlastsASignOutShowsNoReceipt() async throws {
+        let suite = "PaykitReceipts-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let receipts = PaykitReceipts(defaults: defaults)
+        let verified = PaykitVerifiedPayment()
+        let requests = OSAllocatedUnfairLock<PaykitWalletRequests?>(initialState: nil)
+        await wallet.set(activity: [[payee(1, hash: Data(repeating: 5, count: 32), status: .proofReceived)], []])
+        await wallet.set(confirming: { _ in
+            verified.record("ABCD")
+            // The sign-out forgets the identity while Paykit confirms.
+            requests.withLock { $0 }?.forgetAcceptances()
+            return "msg-1"
+        }, deliveries: [:])
+        let host = host(receipts: PaykitReceiptTracking(
+            issued: { paymentId, messageId, _ in await receipts.issued(paymentId: paymentId, messageId: messageId) },
+            refresh: { _ in }
+        ), verified: verified)
+        requests.withLock { $0 = host }
+
+        await host.afterReceive(wallet)
+
+        XCTAssertEqual(receipts.statuses, [:])
+    }
+
+    @MainActor
+    func testACreditShowsNothingWhenASignOutLandsAsItsReceiptOrQuestionIsShown() async {
+        let requests = OSAllocatedUnfairLock<PaykitWalletRequests?>(initialState: nil)
+        let shown = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let verified = PaykitVerifiedPayment()
+        await wallet.set(activity: [[payee(1, hash: Data(repeating: 5, count: 32), status: .proofReceived)], []])
+        await wallet.set(confirming: { _ in
+            verified.record("ABCD")
+            return "msg-1"
+        }, deliveries: [:])
+        // The sign-out forgets the identity after the credit's own check, just before the receipt is shown.
+        let host = host(receipts: PaykitReceiptTracking(issued: { _, _, isCurrent in
+            requests.withLock { $0 }?.forgetAcceptances()
+            if isCurrent() {
+                shown.withLock { $0.append("receipt") }
+            }
+        }, refresh: { _ in }), verified: verified)
+        requests.withLock { $0 = host }
+
+        await host.afterReceive(wallet)
+
+        XCTAssertEqual(shown.withLock { $0 }, [])
+    }
+
+    @MainActor
+    func testADeliveryReadAcrossASignOutWritesNothingBack() async throws {
+        let suite = "PaykitReceipts-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let receipts = PaykitReceipts(defaults: defaults)
+        receipts.issued(paymentId: "abcd", messageId: "msg")
+
+        await receipts.refresh { _ in
+            await MainActor.run { receipts.forget() }
+            return .accepted(acceptedAtMs: 1)
+        }
+
+        XCTAssertEqual(receipts.statuses, [:])
+    }
+
+    @MainActor
+    func testADeliveryReadStopsAtAClosedWallet() async throws {
+        let suite = "PaykitReceipts-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let receipts = PaykitReceipts(defaults: defaults)
+        receipts.issued(paymentId: "abcd", messageId: "msg1")
+        receipts.issued(paymentId: "ef01", messageId: "msg2")
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+
+        await receipts.refresh { _ in
+            reads.withLock { $0 += 1 }
+            throw WalletError.Closed
+        }
+
+        XCTAssertEqual(reads.withLock { $0 }, 1, "The wallet closed as the app went to the background: no more reads")
+    }
+
+    @MainActor
     func testACreditRefusedForItsRiskIsAskedAndMadeAgainWithEveryRiskTheUserAccepted() async {
         let questions = PaykitCreditQuestions()
-        let asking = PaykitCreditAsking(details: { await questions.details(for: $0) }, ask: { await questions.ask($0) })
+        let asking = PaykitCreditAsking(details: { await questions.details(for: $0) }, ask: { question, _ in await questions.ask(question) })
         let record = Data([1])
         await wallet.set(activity: [[payee(1, hash: Data(repeating: 5, count: 32), status: .proofReceived)], []])
         await wallet.failConfirm(with: [
@@ -1092,16 +1176,40 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await host.afterReceive(wallet)
         XCTAssertEqual(questions.question, PaykitCreditQuestion(record: record, risk: .unmarkedCredit))
         XCTAssertEqual(questions.accept(), record)
-        await host.creditAccepted(record)
+        await host.creditAccepted(record, wallet: wallet)
         XCTAssertEqual(questions.question, PaykitCreditQuestion(record: record, risk: .maybeCredited), "The second risk is asked too")
         XCTAssertEqual(questions.accept(), record)
-        await host.creditAccepted(record)
+        await host.creditAccepted(record, wallet: wallet)
 
         let details = await wallet.confirmDetails
         XCTAssertEqual(details.map { $0?.unmarkedCreditConfirmed }, [nil, true, true])
         XCTAssertEqual(details.map { $0?.maybeCreditedConfirmed }, [nil, false, true], "A later call keeps every accepted risk")
         let confirmed = await wallet.confirmedRecords
         XCTAssertEqual(confirmed, [record])
+    }
+
+    @MainActor
+    func testACreditTheUserAcceptedShowsOnItsSentRequestAtOnce() async throws {
+        let hash = Data(repeating: 5, count: 32)
+        var order = PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil
+        )
+        order.requestHash = hash
+        order.status = .requested
+        orders = PaykitMemorySentRequests([order])
+        wallet = FakeWallet(plans: plans, orders: orders)
+        let questions = PaykitCreditQuestions()
+        let asking = PaykitCreditAsking(details: { await questions.details(for: $0) }, ask: { question, _ in await questions.ask(question) })
+        await wallet.set(activity: [[payee(1, hash: hash, status: .proofReceived)], [payee(1, hash: hash, status: .receipted)]])
+        await wallet.failConfirm(with: [WalletError.NeedsUser(failure: PaykitFakeFailure(code: "maybe_credited"))])
+        let host = host(creditAsking: asking)
+        await host.afterReceive(wallet)
+        XCTAssertEqual(orders.saved.first?.status, .proofReceived)
+
+        let record = try XCTUnwrap(questions.accept())
+        await host.creditAccepted(record, wallet: wallet)
+
+        XCTAssertEqual(orders.saved.first?.status, .paid)
     }
 
     func testPayeeStatusMapsOntoTheOrder() {

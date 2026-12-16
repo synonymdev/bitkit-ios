@@ -26,9 +26,17 @@ final class PaykitWalletStarts {
         Self.endAfterQueuedWork { self }
     }
 
-    /// `end()` of the app's one counter, for callers off the main actor, through the same one run-loop hop.
-    nonisolated static func end() {
-        endAfterQueuedWork { shared }
+    /// Runs `body`, a start of the wallet, counted from before it begins until after it ends. The user's answers are
+    /// counted in the same main-actor hop that begins it, and `body` runs with them as `answerCountsAtStart`.
+    nonisolated func counting(_ body: @Sendable () async -> Void) async {
+        let counts = await PaykitWalletService.beginCountingAnswers(starts: self)
+        await PaykitWalletService.$answerCountsAtStart.withValue(counts) { await body() }
+        end()
+    }
+
+    /// `counting(_:)` on the app's one counter, which every start of the wallet goes through.
+    nonisolated static func counting(_ body: @Sendable () async -> Void) async {
+        await shared.counting(body)
     }
 
     private nonisolated static func endAfterQueuedWork(of starts: @escaping @MainActor () -> PaykitWalletStarts) {
@@ -55,12 +63,23 @@ final class PaykitWalletService: Sendable {
     private static let context = "PaykitWalletService"
     private static let feedWaitSeconds: UInt32 = 60
     private static let retryDelay: Duration = .seconds(30)
+    /// Within the 30 seconds a wipe gives the wallet's shutdown, with time left to close it.
+    private static let teardownDeadline: Duration = .seconds(15)
     private static let backupNamingKey = "backup_naming_key"
 
-    private let lifecycle = PaykitWalletLifecycle(operations: PaykitWalletService.operations)
-    private let sceneSteps = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+    private let lifecycle: PaykitWalletLifecycle<NativeWallet>
+    private let scene: PaykitSceneSteps
 
-    private init() {}
+    private init() {
+        let lifecycle = PaykitWalletLifecycle(operations: PaykitWalletService.operations)
+        self.lifecycle = lifecycle
+        scene = PaykitSceneSteps(
+            // Counted like every start, so screens show the wallet opening on launch, return and retry.
+            start: { await PaykitWalletStarts.counting { await lifecycle.start() } },
+            shutdown: { await lifecycle.shutdown() },
+            isNodeRunning: { await MainActor.run { LightningService.shared.status?.isRunning == true } }
+        )
+    }
 
     /// The open wallet, for hosts that call it directly (paykit-wake).
     var nativeWallet: NativeWallet? {
@@ -139,9 +158,7 @@ final class PaykitWalletService: Sendable {
     }
 
     func start() async {
-        let counts = await Self.beginCountingAnswers()
-        await Self.$answerCountsAtStart.withValue(counts) { await lifecycle.start() }
-        PaykitWalletStarts.end()
+        await PaykitWalletStarts.counting { [lifecycle] in await lifecycle.start() }
     }
 
     /// The user's answers counted when a start was asked for, so a no or Later given while that start still waits behind
@@ -171,25 +188,27 @@ final class PaykitWalletService: Sendable {
     }
 
     @MainActor
-    static func beginCountingAnswers() -> AnswerCounts {
-        beginCountingAnswers(starts: .shared, restore: .shared, takeover: .shared)
+    static func beginCountingAnswers(starts: PaykitWalletStarts) -> AnswerCounts {
+        beginCountingAnswers(starts: starts, restore: .shared, takeover: .shared)
     }
 
     /// Ends the feed and releases the store's writer, so another handle can open it. A takeover question or yes belongs
     /// to the identity signing out, so it goes too. A discarded sign-up keeps a restore that waits for its identity.
     func shutdown(forgetting: Forgetting = .everything) async {
         // The questions go first, so an answer given while the shutdown runs acts on nothing.
-        await PaykitWalletRestore.shared.reset()
+        await Self.resetQuestions()
         await Self.shutdown(lifecycle, takeover: PaykitSignerTakeover.shared) { wallet in
-            await Self.withdrawPublicEndpoints(wallet, from: .shared)
-            _ = await withDeadline(.seconds(15)) { await PaykitPush.shared.unregister(wallet) }
+            // Side by side under one deadline, so the whole shutdown fits the bound a wipe gives it.
+            async let withdrawn = Self.withdrawPublicEndpoints(wallet, from: .shared, deadline: Self.teardownDeadline)
+            async let unregistered = withDeadline(Self.teardownDeadline) { await PaykitPush.shared.unregister(wallet) }
+            _ = await (withdrawn, unregistered)
         }
         switch forgetting {
         case .everything: await Self.forgetIdentityState()
         case .allButPendingRestore: await Self.forgetIdentityState(keepingPendingRestore: true)
         case .nothing:
-            // A question the closing wallet raised while it shut down goes too.
-            await PaykitWalletRestore.shared.reset()
+            // A question the closing wallet raised while it shut down goes too, a credit question included.
+            await Self.resetQuestions()
         }
     }
 
@@ -210,25 +229,20 @@ final class PaykitWalletService: Sendable {
     /// Releases the wallet when the app leaves the foreground and opens it again on return, in the order the scene
     /// changed. The app opens it on return only while the node runs; the node starting opens it otherwise.
     func sceneChanged(isActive: Bool) {
-        sceneSteps.withLock { tail in
-            let previous = tail
-            tail = Task.detached {
-                await previous?.value
-                if isActive {
-                    await self.start()
-                } else {
-                    await self.release()
-                }
-            }
-        }
+        scene.changed(isActive: isActive)
     }
 
-    /// Releases the store while the app is in the background, keeping everything the identity holds, so a wake in the
-    /// notification extension can open it and iOS doesn't end a suspended app that holds a lock in the shared container.
-    /// The next `start` opens it again.
-    func release() async {
-        await BackgroundTime.during("Release the Paykit wallet") {
-            await lifecycle.shutdown()
+    /// Opens the wallet after the scene's steps, while the app is in the foreground; in the background the return opens it.
+    func startInForeground() {
+        scene.startInForeground()
+    }
+
+    /// Credits a payment the user accepted the risk of, as a step of the wallet's own, so a sign-out or wipe waits for it
+    /// and one already called leaves it nothing.
+    func creditAccepted(_ record: Data) async {
+        await lifecycle.runStep { wallet, attempt in
+            guard let wallet, attempt != nil else { return }
+            await PaykitWalletRequests.shared.creditAccepted(record, wallet: wallet)
         }
     }
 
@@ -241,23 +255,56 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Runs `body` on the open wallet, or, while it is closed, on the enrolled wallet loaded for the call and shut down
-    /// after it. It never enrolls or restores: a wake check uses it.
-    func runOnce(_ body: @Sendable (NativeWallet) async -> Void) async -> OnceResult {
-        if let wallet = await lifecycle.wallet {
-            await body(wallet)
-            return .done
+    /// after it. It never enrolls or restores: a wake check uses it. It runs as a step of the wallet's own, so a sign-out
+    /// or wipe waits for it, and one already called leaves it nothing to run on.
+    func runOnce(_ body: @escaping @Sendable (NativeWallet) async -> Void) async -> OnceResult {
+        let result = OSAllocatedUnfairLock(initialState: OnceResult.notOpened)
+        await lifecycle.runStep { wallet, attempt in
+            // The lifecycle's attempt, read in the step that found no shutdown called, so one called later ends the load.
+            guard let attempt else { return }
+            if let wallet {
+                await body(wallet)
+                result.withLock { $0 = .done }
+                return
+            }
+            let loaded = await Self.loadOnce(
+                body, attempt: attempt, open: { try await Self.openWallet($0, loadOnly: true) }, close: Self.operations.close
+            )
+            result.withLock { $0 = loaded }
         }
+        return result.withLock { $0 }
+    }
+
+    /// Loads the enrolled wallet within `attempt`, runs `body` on it unless the attempt ended meanwhile, and shuts it down.
+    static func loadOnce<Wallet: Sendable>(
+        _ body: @Sendable (Wallet) async -> Void,
+        attempt: PaykitOpenAttempt,
+        open: (PaykitOpenAttempt) async throws -> Wallet?,
+        close: (Wallet) async -> Void
+    ) async -> OnceResult {
         do {
-            guard let wallet = try await Self.openWallet(PaykitOpenAttempt(), loadOnly: true) else { return .notOpened }
+            guard let wallet = try await open(attempt) else { return .notOpened }
+            guard attempt.isCurrent else {
+                await close(wallet)
+                return .notOpened
+            }
             await body(wallet)
-            await Self.operations.close(wallet)
+            await close(wallet)
             return .done
         } catch WalletError.Storage(failure: .InUse) {
             return .inUse
         } catch {
-            Logger.warn("Paykit wallet not loaded for a single run: \(Self.describe(error))", context: Self.context)
+            if attempt.isCurrent {
+                Logger.warn("Paykit wallet not loaded for a single run: \(describe(error))", context: context)
+            }
             return .notOpened
         }
+    }
+
+    /// The questions belong to the identity leaving, so an answer given meanwhile acts on nothing.
+    private static func resetQuestions() async {
+        await PaykitWalletRestore.shared.reset()
+        await MainActor.run { PaykitCreditQuestions.shared.reset() }
     }
 
     /// The identity's reminders and the allowance state kept in memory go with it; the requests screens, the header's
@@ -267,7 +314,7 @@ final class PaykitWalletService: Sendable {
         await MainActor.run { PaykitSubscriptionReminders.Tap.shared.opensSubscriptions = false }
         PaykitWalletAllowances.shared.reset()
         PaykitWalletRequests.shared.forgetAcceptances()
-        await PaykitWalletRestore.shared.reset()
+        await resetQuestions()
         // The backup kept here is the identity's: the next one never restores or uploads it as its own.
         do {
             try PaykitWalletBackupRecord.forget(keepingPendingRestore: keepingPendingRestore)
@@ -309,9 +356,7 @@ final class PaykitWalletService: Sendable {
         let attempt = await lifecycle.currentAttempt()
         guard await PaykitWalletRestore.shared.answer(device, attempt: attempt, generation: generation) else { return true }
         // A start like any other, so screens show the wallet opening rather than its load error.
-        let counts = await Self.beginCountingAnswers()
-        await Self.$answerCountsAtStart.withValue(counts) { await lifecycle.start(in: attempt) }
-        PaykitWalletStarts.end()
+        await PaykitWalletStarts.counting { await lifecycle.start(in: attempt) }
         await PaykitWalletRestore.shared.dropAnswer(for: attempt)
         // An open that failed, offline or refused, leaves the restore waiting: its question comes back to try again.
         if await lifecycle.openWallet() == nil, attempt.isCurrent, (try? PaykitWalletBackupRecord.load())?.restorePending == true {
@@ -350,7 +395,7 @@ final class PaykitWalletService: Sendable {
     /// The wallet wipe: the enrollment marker goes with the keychain wipe. The endpoints were withdrawn when the wipe
     /// stopped the wallet, while the session was still there.
     func wipe() async throws {
-        await PaykitWalletRestore.shared.reset()
+        await Self.resetQuestions()
         try await Self.wipe(lifecycle, takeover: PaykitSignerTakeover.shared)
         await Self.forgetIdentityState()
     }
@@ -358,11 +403,7 @@ final class PaykitWalletService: Sendable {
     /// The user agreed that this device takes over signing from the identity's other signer: enrollment runs again with
     /// that yes, once.
     func confirmSignerTakeover() async {
-        let counts = await Self.beginCountingAnswers()
-        await Self.$answerCountsAtStart.withValue(counts) {
-            await Self.confirmSignerTakeover(lifecycle, takeover: PaykitSignerTakeover.shared)
-        }
-        PaykitWalletStarts.end()
+        await PaykitWalletStarts.counting { await Self.confirmSignerTakeover(lifecycle, takeover: PaykitSignerTakeover.shared) }
     }
 
     /// Publishes the public endpoints now, after something they show changed, rather than at the next `receive`.
@@ -740,6 +781,8 @@ final class PaykitWalletService: Sendable {
         }
         while !Task.isCancelled {
             do {
+                // This receive reads what a wake push that came before it announced.
+                PaykitFeedNudge.shared.clear()
                 let report = try await wallet.receive()
                 guard !Task.isCancelled else { return }
                 for event in report.events {
@@ -748,6 +791,8 @@ final class PaykitWalletService: Sendable {
                 if report.events.contains(where: isPushRemoved) {
                     // Removed with its service or by a later App ID; registers again while push is still wanted.
                     Task.detached { await PaykitPush.shared.sync(wallet) }
+                } else {
+                    Task.detached { await PaykitPush.shared.afterReceive(wallet) }
                 }
                 if !report.events.isEmpty {
                     markBackupChanged()
@@ -805,12 +850,13 @@ final class PaykitWalletService: Sendable {
                 case nil, .ready, .quiet, .readNow:
                     continue
                 case .readLater, .other:
-                    try await Task.sleep(for: retryDelay)
+                    // A wake push while the app is open reads at once.
+                    try await PaykitFeedNudge.shared.wait(upTo: retryDelay)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
                 Logger.warn("Paykit feed failed: \(describe(error))", context: context)
-                try? await Task.sleep(for: retryDelay)
+                try? await PaykitFeedNudge.shared.wait(upTo: retryDelay)
             }
         }
     }
@@ -1188,6 +1234,94 @@ final class PaykitFeedWaker<T: Sendable>: @unchecked Sendable {
                 return self.continuation
             }
             continuation?.resume(with: result)
+        }
+    }
+}
+
+/// The wallet's steps for the scene, in the order it changed: the background releases the store, so a wake in the
+/// notification extension can open it and iOS doesn't end a suspended app that holds a lock in the shared container,
+/// and the foreground opens it again while the node runs.
+final class PaykitSceneSteps: Sendable {
+    /// The scene's last state and its count of changes, with the steps that follow them.
+    private struct State {
+        var tail: Task<Void, Never>?
+        var isActive = true
+        var changes = 0
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let start: @Sendable () async -> Void
+    private let shutdown: @Sendable () async -> Void
+    private let isNodeRunning: @Sendable () async -> Bool
+    private let backgroundTime: @Sendable (@Sendable () async -> Void) async -> Void
+
+    init(
+        start: @escaping @Sendable () async -> Void,
+        shutdown: @escaping @Sendable () async -> Void,
+        isNodeRunning: @escaping @Sendable () async -> Bool,
+        backgroundTime: @escaping @Sendable (@Sendable () async -> Void) async -> Void = { body in
+            await BackgroundTime.during("Release the Paykit wallet") { await body() }
+        }
+    ) {
+        self.start = start
+        self.shutdown = shutdown
+        self.isNodeRunning = isNodeRunning
+        self.backgroundTime = backgroundTime
+    }
+
+    /// The step this change queued, which runs after those before it.
+    @discardableResult
+    func changed(isActive: Bool) -> Task<Void, Never> {
+        state.withLock { state in
+            state.isActive = isActive
+            state.changes += 1
+            let previous = state.tail
+            let change = state.changes
+            let step = Task.detached {
+                if isActive {
+                    await previous?.value
+                    // Read when the step runs: the node stopping meanwhile leaves the wallet to its next start.
+                    guard await self.isNodeRunning() else { return }
+                    await self.startIfCurrent(change)
+                } else {
+                    await self.release(after: previous)
+                }
+            }
+            state.tail = step
+            return step
+        }
+    }
+
+    /// Nil in the background, where the return opens it.
+    @discardableResult
+    func startInForeground() -> Task<Void, Never>? {
+        state.withLock { state in
+            guard state.isActive else { return nil }
+            let previous = state.tail
+            let change = state.changes
+            let step = Task.detached {
+                await previous?.value
+                await self.startIfCurrent(change)
+            }
+            state.tail = step
+            return step
+        }
+    }
+
+    /// A start a later scene change overtook opens nothing: that change's own step decides.
+    private func startIfCurrent(_ change: Int) async {
+        guard state.withLock({ $0.isActive && $0.changes == change }) else { return }
+        await start()
+    }
+
+    /// An open under way stops at once, and the background time starts with it; a start that had not begun yet is
+    /// closed once it ends. The next start opens it again, keeping everything the identity holds.
+    private func release(after previous: Task<Void, Never>?) async {
+        await backgroundTime {
+            await self.shutdown()
+            guard let previous else { return }
+            await previous.value
+            await self.shutdown()
         }
     }
 }

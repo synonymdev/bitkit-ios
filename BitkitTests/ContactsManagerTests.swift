@@ -241,6 +241,22 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertFalse(starts.isOpening, "The end ran in the hop queued before this one")
     }
 
+    func testACountedStartIsOpeningWhileItRunsAndEndsAfterIt() async {
+        let starts = PaykitWalletStarts()
+        let openingDuringStart = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+
+        await starts.counting {
+            let isOpening = await MainActor.run { starts.isOpening }
+            openingDuringStart.withLock { $0 = isOpening }
+        }
+        let hopped = expectation(description: "The hop queued after the end ran")
+        RunLoop.main.perform { hopped.fulfill() }
+        await fulfillment(of: [hopped], timeout: 2)
+
+        XCTAssertEqual(openingDuringStart.withLock { $0 }, true, "Screens see the wallet opening while the start runs")
+        XCTAssertFalse(starts.isOpening)
+    }
+
     func testTheFirstLoadIsAwaitedWhileAWalletStartIsOpening() async {
         let starts = PaykitWalletStarts()
         let manager = makeManager(host: FakeContactsHost(saved: []), fetch: { _ in nil }, walletStarts: starts)

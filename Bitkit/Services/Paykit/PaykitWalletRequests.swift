@@ -122,6 +122,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var sendsInFlight: Set<UUID> = []
     /// The refusals each subscription's acceptance took, by request hash, so a later Pay of the same sheet leaves them out.
     private var acceptances: [Data: AcceptOptions] = [:]
+    private var creditTail: Task<Bool, Never>?
+    private var forgets = 0
 
     init(
         wallet: @escaping @Sendable () async -> PaykitRequestsWallet? = { await PaykitWalletService.shared.nativeWallet },
@@ -238,9 +240,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return false
     }
 
-    /// The identity's acceptances go with it.
+    private func isForgotten(since started: Int) -> Bool {
+        lock.withLock { forgets } != started
+    }
+
+    /// The identity's acceptances go with it, and a credit still running keeps nothing.
     func forgetAcceptances() {
-        lock.withLock { acceptances = [:] }
+        lock.withLock {
+            acceptances = [:]
+            forgets += 1
+        }
     }
 
     /// The reminders follow a subscription accepted, paid or cancelled here at once, not at the next `receive`, which
@@ -630,24 +639,44 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Credits the payment `record` holds once the user accepted the risk its refusal named.
-    func creditAccepted(_ record: Data) async {
-        guard let wallet = try? await openWallet(), await credit(record, wallet: wallet) else { return }
+    func creditAccepted(_ record: Data, wallet: PaykitRequestsWallet) async {
+        guard await credit(record, wallet: wallet) else { return }
+        // The sent request shows its new state at once, not at the next receive.
+        try? await followOrders(wallet)
         notifyChanged()
     }
 
-    /// Credits a received payment and sends its receipt, true when it did. A refusal that only the user's yes can lift
-    /// is asked, never answered here.
+    /// Credits a received payment and sends its receipt, true when it did. Credits run one at a time: the payment Paykit
+    /// verified is read from one slot.
     private func credit(_ record: Data, wallet: PaykitRequestsWallet) async -> Bool {
+        let task = lock.withLock {
+            let previous = creditTail
+            let task = Task { _ = await previous?.value; return await self.creditNow(record, wallet: wallet) }
+            creditTail = task
+            return task
+        }
+        return await task.value
+    }
+
+    /// A refusal that only the user's yes can lift is asked, never answered here.
+    private func creditNow(_ record: Data, wallet: PaykitRequestsWallet) async -> Bool {
         _ = verified.take()
+        // A credit that outlasts a sign-out or wipe shows and asks nothing for the identity that left.
+        let started = lock.withLock { forgets }
+        // Read again where the receipt or question is shown, so a forget between this check and that one leaves nothing.
+        let isCurrent: @Sendable () -> Bool = { [self] in !isForgotten(since: started) }
         do {
             let messageId = try await wallet.confirmPayment(record: record, details: creditAsking.details(record))
+            guard isCurrent() else { return false }
             if let messageId, let paymentId = verified.take() {
-                await receipts.issued(paymentId, messageId)
+                await receipts.issued(paymentId, messageId, isCurrent)
             }
             return true
+        } catch _ where isForgotten(since: started) {
+            return false
         } catch let WalletError.NeedsUser(failure) {
             if let risk = PaykitCreditQuestion.Risk(code: failure.code()) {
-                await creditAsking.ask(PaykitCreditQuestion(record: record, risk: risk))
+                await creditAsking.ask(PaykitCreditQuestion(record: record, risk: risk), isCurrent)
             } else {
                 Logger.warn("Paykit payment not credited: \(failure.code())", context: Self.context)
             }

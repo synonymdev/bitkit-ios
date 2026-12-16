@@ -42,11 +42,17 @@ final class PaykitVerifiedPayment: Sendable {
 /// What the requests host tells the receipts: the receipt `confirmPayment` issued for a payment, and the deliveries to
 /// read after each receive.
 struct PaykitReceiptTracking: Sendable {
-    var issued: @Sendable (_ paymentId: String, _ messageId: String) async -> Void
+    /// Shown unless `isCurrent`, read on the main actor with the receipt, says the identity left meanwhile.
+    var issued: @Sendable (_ paymentId: String, _ messageId: String, _ isCurrent: @escaping @Sendable () -> Bool) async -> Void
     var refresh: @Sendable (_ delivery: @escaping @Sendable (String) async throws -> MessageDelivery?) async -> Void
 
     static let live = PaykitReceiptTracking(
-        issued: { paymentId, messageId in await PaykitReceipts.shared.issued(paymentId: paymentId, messageId: messageId) },
+        issued: { paymentId, messageId, isCurrent in
+            await MainActor.run {
+                guard isCurrent() else { return }
+                PaykitReceipts.shared.issued(paymentId: paymentId, messageId: messageId)
+            }
+        },
         refresh: { delivery in await PaykitReceipts.shared.refresh(delivery: delivery) }
     )
 }
@@ -60,6 +66,8 @@ final class PaykitReceipts {
 
     private(set) var statuses: [String: PaykitReceiptStatus] = [:]
     @ObservationIgnored private let defaults: UserDefaults
+    /// Counts the identities forgotten, so a delivery read across a sign-out or wipe writes nothing back.
+    @ObservationIgnored private var forgets = 0
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -78,15 +86,23 @@ final class PaykitReceipts {
     /// Reads each receipt's delivery until the payer's inbox accepted it or it was given up. One Paykit no longer keeps
     /// is dropped, as its line would never change again.
     func refresh(delivery: @Sendable (String) async throws -> MessageDelivery?) async {
+        let started = forgets
         for (paymentId, messageId) in messages where ![.sent, .failed].contains(statuses[paymentId]) {
+            // A feed cancelled as the wallet closes reads no more: Paykit calls ignore cancellation.
+            guard !Task.isCancelled else { return }
             do {
-                if let status = try await PaykitReceiptStatus(delivery(messageId)) {
+                let status = try await PaykitReceiptStatus(delivery(messageId))
+                guard forgets == started else { return }
+                if let status {
                     statuses[paymentId] = status
                 } else {
                     messages[paymentId] = nil
                     statuses[paymentId] = nil
                 }
+            } catch is CancellationError, WalletError.Closed {
+                return
             } catch {
+                guard forgets == started else { return }
                 Logger.warn("Paykit receipt delivery not read: \(PaykitWalletService.describe(error))", context: "PaykitReceipts")
             }
         }
@@ -94,6 +110,7 @@ final class PaykitReceipts {
 
     /// The identity's receipts go with it.
     func forget() {
+        forgets += 1
         defaults.removeObject(forKey: Self.storeKey)
         statuses = [:]
     }

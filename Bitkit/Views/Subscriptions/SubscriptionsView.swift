@@ -117,6 +117,8 @@ struct SubscriptionsView: View {
 
             footer
         }
+        // A subscription's paid periods are credited too, and only this screen shows them.
+        .modifier(PaykitCreditAlert())
         .background(Color.black)
         .navigationBarHidden(true)
         .accessibilityElement(children: .contain)

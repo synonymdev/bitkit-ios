@@ -25,11 +25,17 @@ struct PaykitCreditQuestion: Equatable {
 /// What the requests host reads and asks of the credit questions.
 struct PaykitCreditAsking: Sendable {
     var details: @Sendable (_ record: Data) async -> ReceiptDetails?
-    var ask: @Sendable (PaykitCreditQuestion) async -> Void
+    /// Asks unless `isCurrent`, read on the main actor with the question, says the identity left meanwhile.
+    var ask: @Sendable (_ question: PaykitCreditQuestion, _ isCurrent: @escaping @Sendable () -> Bool) async -> Void
 
     static let live = PaykitCreditAsking(
         details: { await PaykitCreditQuestions.shared.details(for: $0) },
-        ask: { await PaykitCreditQuestions.shared.ask($0) }
+        ask: { question, isCurrent in
+            await MainActor.run {
+                guard isCurrent() else { return }
+                PaykitCreditQuestions.shared.ask(question)
+            }
+        }
     )
 }
 

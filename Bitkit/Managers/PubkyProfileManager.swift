@@ -1799,7 +1799,7 @@ class PubkyProfileManager: ObservableObject {
     /// Whether the node runs now; a test seam.
     static var isNodeRunning: @MainActor () -> Bool = { LightningService.shared.status?.isRunning == true }
     /// Starts the Paykit wallet; a test seam.
-    static var startPaykitWallet: @MainActor () -> Void = { Task.detached { await PaykitWalletService.shared.start() } }
+    static var startPaykitWallet: @MainActor () -> Void = { PaykitWalletService.shared.startInForeground() }
     /// Starts a profile teardown, from which nothing signs in or opens the Paykit wallet until it ends; a test seam.
     static var beginProfileTeardown: @MainActor () async -> Void = { await PubkySessionService.shared.beginProfileTeardown() }
     /// Ends it once the identity's keys, session and local state are gone; a test seam.

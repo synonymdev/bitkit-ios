@@ -304,7 +304,7 @@ struct ContactsListView: View {
 
     /// A declined, cancelled or failed takeover or start leaves the wallet closed, so a retry starts it again.
     private func retry() {
-        Task.detached { await PaykitWalletService.shared.start() }
+        PaykitWalletService.shared.startInForeground()
         loadGeneration += 1
     }
 
