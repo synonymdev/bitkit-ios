@@ -529,13 +529,24 @@ struct SendAmountView: View {
             }
 
             // Onchain transaction
+            let generation = app.sendStateGeneration
+            let pathAtContinue = navigationPath
+            let ownsVisit = { Self.continueOwnsVisit(
+                generation: generation,
+                currentGeneration: app.sendStateGeneration,
+                pathAtContinue: pathAtContinue,
+                path: navigationPath
+            ) }
             if wallet.selectedFeeRateSatsPerVByte == nil {
                 // Earlier lookups failed (a fee outage), so coin selection would have no rate: load it again here,
                 // keeping the typed amount, rather than leave Continue failing until Confirm could offer Try Again
                 try await wallet.loadFeeRateWithRetry(speed: wallet.selectedSpeed)
+                // Back or a new recipient while the rate loads ends this Continue
+                guard ownsVisit() else { return }
             }
             if settings.coinSelectionMethod == .manual {
                 try await wallet.loadAvailableUtxos()
+                guard ownsVisit() else { return }
 
                 if wallet.availableUtxos.isEmpty {
                     app.toast(
@@ -558,6 +569,7 @@ struct SendAmountView: View {
                 navigationPath.append(.utxoSelection) // User needs to select utxos
             } else {
                 try await wallet.setUtxoSelection(coinSelectionAlgorythm: settings.coinSelectionAlgorithm)
+                guard ownsVisit() else { return }
 
                 let totalSelectedSats = wallet.selectedUtxos?.reduce(0) { $0 + $1.valueSats } ?? 0
                 if totalSelectedSats < amountSats {
@@ -575,6 +587,11 @@ struct SendAmountView: View {
             Logger.error(error, context: "Failed to set fee rate or send amount")
             app.toast(type: .error, title: "Send Error", description: error.localizedDescription)
         }
+    }
+
+    /// An on-chain Continue routes only from the Amount visit it started in, for the recipient it started with.
+    static func continueOwnsVisit(generation: UUID, currentGeneration: UUID, pathAtContinue: [SendRoute], path: [SendRoute]) -> Bool {
+        generation == currentGeneration && path == pathAtContinue
     }
 
     private func quoteSwapRoute(_ route: PaykitSwapRoute) async -> Bool {

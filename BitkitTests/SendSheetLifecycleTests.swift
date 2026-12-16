@@ -322,6 +322,19 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertFalse(LnurlWithdrawConfirm.isCurrentWithdrawal(startGeneration: first, generation: UUID()), "Back and a new scan")
     }
 
+    func testAnAmountContinueRoutesOnlyFromItsOwnVisit() {
+        let generation = UUID()
+        XCTAssertTrue(SendAmountView.continueOwnsVisit(
+            generation: generation, currentGeneration: generation, pathAtContinue: [.amount], path: [.amount]
+        ))
+        XCTAssertFalse(SendAmountView.continueOwnsVisit(
+            generation: generation, currentGeneration: generation, pathAtContinue: [.amount], path: []
+        ), "Back while the rate loads")
+        XCTAssertFalse(SendAmountView.continueOwnsVisit(
+            generation: generation, currentGeneration: UUID(), pathAtContinue: [.amount], path: [.amount]
+        ), "A new recipient")
+    }
+
     func testAnAbandonedManualLookupFillsOnlyAMissingDefaultRate() {
         XCTAssertTrue(SendEnterManuallyView.abandonedLookupFillsRate(feeRate: nil, selectedSpeed: .normal, defaultSpeed: .normal))
         XCTAssertFalse(SendEnterManuallyView.abandonedLookupFillsRate(feeRate: 4, selectedSpeed: .normal, defaultSpeed: .normal))
