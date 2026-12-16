@@ -691,6 +691,12 @@ struct SendSheet: View {
         !hasValidatedAfterSync || !hasSyncedOnchain || rechecksSpendingOnConfirm || spendingLostCover
     }
 
+    /// A timeout for a Spending review that lost its cover while a swipe waits on its warning or authentication leaves the
+    /// source alone until the swipe ends.
+    static func timeoutDefersToSwipe(spendingLostCover: Bool, isConfirmLocked: Bool) -> Bool {
+        spendingLostCover && isConfirmLocked
+    }
+
     enum FirstSyncStep: Equatable {
         case validate, deferToConfirm, fallBack, none
     }
@@ -1099,6 +1105,13 @@ struct SendSheet: View {
                       spendingLostCover: spendingReviewLostCover
                   )
             else { return }
+            if Self.timeoutDefersToSwipe(spendingLostCover: spendingReviewLostCover, isConfirmLocked: flow.isConfirmLocked) {
+                // The swipe keeps the source it was approved with. Its release without paying rechecks Confirm, and the
+                // expired wait sends that recheck straight to Savings for a fresh review.
+                flow.channelWaitExpired = true
+                flow.rechecksSpendingOnConfirm = true
+                return
+            }
             // The overlay hides the screen on top of Confirm, so the recheck waiting for Confirm runs as the timeout
             flow.rechecksSpendingOnConfirm = false
             if spendingReviewLostCover {

@@ -2765,6 +2765,10 @@ extension ChannelFreeRailTests {
         // Sync first: the pending recheck lets the later timeout run despite the earlier validation
         XCTAssertTrue(SendSheet.timeoutRuns(hasValidatedAfterSync: true, hasSyncedOnchain: true, rechecksSpendingOnConfirm: true))
         XCTAssertFalse(SendSheet.timeoutRuns(hasValidatedAfterSync: true, hasSyncedOnchain: true, rechecksSpendingOnConfirm: false))
+        // ... unless a swipe is waiting on its warning or authentication, which keeps its source until it ends
+        XCTAssertTrue(SendSheet.timeoutDefersToSwipe(spendingLostCover: true, isConfirmLocked: true))
+        XCTAssertFalse(SendSheet.timeoutDefersToSwipe(spendingLostCover: true, isConfirmLocked: false))
+        XCTAssertFalse(SendSheet.timeoutDefersToSwipe(spendingLostCover: false, isConfirmLocked: true))
         // Both channels drop after the first sync validated Spending: the new wait times out into Savings
         XCTAssertTrue(
             SendSheet.timeoutRuns(hasValidatedAfterSync: true, hasSyncedOnchain: true, rechecksSpendingOnConfirm: false, spendingLostCover: true)
