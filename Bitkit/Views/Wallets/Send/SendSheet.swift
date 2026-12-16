@@ -758,11 +758,12 @@ struct SendSheet: View {
         validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
     }
 
-    /// Any Spending review whose channels and Spark can no longer pay it, a Lightning-only invoice included: its new
-    /// channel wait still times out, into Savings when it has an address and into Connection issues when it has none.
+    /// Any Spending review whose channels and Spark can no longer pay it, a Lightning-only invoice, LNURL Pay and a
+    /// contact's invoice included: its new channel wait still times out, and the timeout decides whether the target has
+    /// a Savings fallback or shows Connection issues.
     private var spendingLostCoverForTimeout: Bool {
         Self.spendingReviewLostCover(
-            isUnified: app.scannedLightningInvoice != nil && app.contactPaymentContext == nil,
+            isUnified: app.scannedLightningInvoice != nil || app.lnurlPayData != nil,
             paysFromSpending: app.selectedWalletToPayFrom == .lightning,
             channelsCanPay: channelsCanPayScannedInvoice,
             sparkCanPay: sparkCanPayScannedInvoice,
