@@ -766,11 +766,17 @@ struct SendSheet: View {
         if spendingReviewLostCover {
             flow.hasValidatedAfterSync = false
             validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
-        } else if flow.channelWaitExpired, spendingLostCoverForTimeout, syncTimeoutPhase.isActive {
-            // A Lightning target with no Savings fallback: the wait the swipe held has expired, so it ends now. A channel
-            // published meanwhile has ended the wait already, and a later covering one must find Confirm usable.
-            flow.hasValidatedAfterSync = false
-            handleSyncTimeout()
+        } else if spendingLostCoverForTimeout {
+            if !syncTimeoutPhase.isActive, wallet.hasUsableChannels {
+                // A channel came back under the swipe: the capacity check it deferred runs now, as it would have
+                // without the swipe, and reports a Lightning target the channels cannot pay
+                flow.hasValidatedAfterSync = false
+                validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
+            } else if flow.channelWaitExpired, syncTimeoutPhase.isActive {
+                // A Lightning target with no Savings fallback: the wait the swipe held has expired, so it ends now
+                flow.hasValidatedAfterSync = false
+                handleSyncTimeout()
+            }
         }
     }
 
