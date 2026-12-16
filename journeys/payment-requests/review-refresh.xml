@@ -10,9 +10,10 @@
     <action>Verify the open sheet still shows 1,000 sats and is not replaced by the second request</action>
     <action>Tap Pay (id "PaymentRequestConfirmPay") and wait on PIN entry for 30 seconds without authorizing</action>
     <action>Cancel PIN entry, then close the sheet without paying</action>
-    <action>Verify Activity contains no outgoing payment for this request</action>
-    <action>Background and reopen the payer and complete app unlock; verify the second request is presented without restarting the app</action>
-    <action>Close the second request without paying, then reopen the first from the bell (id "PaymentRequestsBell") with its Pay (id "PaymentRequestPay-&lt;requestHash&gt;")</action>
+    <action>Verify the second request's sheet opens by itself with 2,000 sats once the first sheet has closed, then close it without paying</action>
+    <action>Verify Activity contains no outgoing payment for either request</action>
+    <action>Background and reopen the payer and complete app unlock; verify neither request opens again by itself</action>
+    <action>Reopen the first request from the bell (id "PaymentRequestsBell") with its Pay (id "PaymentRequestPay-&lt;requestHash&gt;")</action>
     <action>Verify the sheet still shows the original 1,000 sats; select Savings if needed and verify its fee (id "PaymentRequestFee")</action>
     <action>Tap Pay and complete PIN authorization</action>
     <action>Verify the sheet closes and the toast "Your payment went through." (id "PaymentRequestPaidToast") or "Your payment is on its way." appears</action>

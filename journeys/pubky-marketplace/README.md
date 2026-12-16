@@ -12,8 +12,7 @@ watch-only claim asking for other capabilities, as the bitkit-docker fixture's P
 auth request" toast (`PubkyAuthInvalidRequestToast`) and no approval screen. The fixture's Paykit
 Server also runs Paykit v0.1, and a v0.2 wallet does not receive its Payment Requests. The journeys
 are kept for when the fixture moves to Paykit v0.2; until then a run records the refusal at the
-first setup step and stops there. Payment Requests are not on this branch either; they return on
-`paykit-v02/requests-local`, and the request steps and evidence below describe Paykit v0.1.
+first setup step and stops there.
 
 ## Local-only fallback
 

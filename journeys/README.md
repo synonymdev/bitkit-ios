@@ -120,25 +120,6 @@ script, and there is no iOS copy yet — #694 tracks porting it. The relative pa
 journeys already reach for `../bitkit-docker` the same way. If you do not have that clone, fund the
 wallet however you normally do against regtest and skip the helper.
 
-### Paykit amount-entry rates
-
-`paykit-quoted-usdt.xml` preserves the originally entered amount across denomination switches until
-the user edits it. Conversion uses the current fresh BTC/USD rate on both platforms. An entered
-10 USD must return as exactly 10 USD; its BTC equivalent may change when the rate refreshes.
-Require identical converted amounts only with an unchanged rate. The same rule applies to
-subscription payment-method switches: preserve the originally entered denomination exactly.
-
-### Paykit payment-method review
-
-In `paykit-quoted-usdt.xml`, both platforms can keep confirmation open when switching between valid
-quoted Bitcoin methods, rebinding the exact payable amount for the selected method. For a Savings
-quote below 547 sats, Android disables confirmation while iOS returns to Amount with Continue
-disabled. Unavailable or expired terms require review again. On Android, opening Amount manually
-after a valid switch and then tapping Back closes the sheet. Verify the selected method and exact
-payable amount on both platforms, and close without signing. The optional Savings/Spending
-confirmation check requires existing Bitcoin regtest funds, a usable Lightning channel and
-controlled fixed rates for the 546/547-sat boundary.
-
 ### USDT full-balance errors
 
 `usdt-payment-links-and-scans.xml` accepts either the insufficient-balance message or the paymaster
@@ -323,9 +304,6 @@ payment, and pay from the Payment Request sheet, which closes by itself after Pa
 requester follows each request on its Sent screen, and the payer dismisses the unpaid one from its
 list card.
 
-`payment-requests/paid-request-receipt.xml` has the same file name, journey name and actions on both
-platforms; the receipt line identifiers `PaykitReceiptStatus` and `PaykitReceiptRetry` match Android.
-
 `usdt-payment-restoration.xml` has the same file name, journey name and actions on both platforms.
 Android restores an unpaid amount draft after process death, while iOS may return to the wallet.
 A submitted payment must return to the wallet without reopening the paid draft on either platform.
@@ -351,10 +329,6 @@ adds `ContactImportOverviewImportAll`, the only contact import testTag the journ
 merges, the two platforms share the journeys and that identifier. Android master has neither until
 then. The identifiers the journeys use that still differ on Android are in the Identifiers table
 above.
-
-`paykit-quoted-usdt.xml` uses the iOS dot-decimal convention for USD and USDT, including
-in comma-decimal system regions, matching `usdt-number-format.xml`. Keep the region checks and
-exact-value, trailing-zero and six-decimal assertions; the locale does not change the separator.
 
 A journey is a shared spec, so a behaviour that is meant to match Android can be checked by running
 the same file on both sides: `xcodebuildmcp` here, the `android` CLI against a `bitkit-android`
