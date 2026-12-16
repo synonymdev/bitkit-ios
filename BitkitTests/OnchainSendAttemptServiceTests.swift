@@ -164,7 +164,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         XCTAssertNil(BackupTimestamp.date("2025-01-01T00:00:00.Z"))
     }
 
-    func testAnInterruptedPaykitRequestSendIsReleasedNotRetried() async throws {
+    func testAnInterruptedPaykitRequestSendIsReleasedNotRetried() async {
         // A v0.1 request's send prepared before an upgrade: nothing can pay the request now, so Send Pending offers its release.
         let request = OnchainSendRequestID(paymentRequestId: "request", counterparty: "payee", billingPeriodStartsAt: nil)
         let interrupted = OnchainSendAttempt(
