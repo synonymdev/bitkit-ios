@@ -684,7 +684,9 @@ struct SendSheet: View {
     /// it, or once a swipe still waiting on its warning or authentication ends without paying.
     static func spendingRecheck(root: SendRoute, path: [SendRoute], isConfirmLocked: Bool = false) -> SpendingRecheck {
         let route = path.last ?? root
-        if route == .confirm { return isConfirmLocked ? .onConfirm : .now }
+        if route == .confirm {
+            return isConfirmLocked ? .onConfirm : .now
+        }
         switch route {
         // A PIN the payer cancels returns to Confirm; one they approve pays, which leaves the review alone
         case .tag, .feeRate, .feeCustom, .utxoSelection, .pin:
