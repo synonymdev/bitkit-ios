@@ -34,12 +34,20 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
   it), the sheet's Pay (`PaymentRequestConfirmPay`), after authorization, first shows a system alert titled "Pay this request?" with Cancel and Pay. The alert has
   no identifiers; assert on its text.
 - The Home bell (`PaymentRequestsBell`) shows whenever Paykit UI is on, so sent requests and history
-  stay reachable; its count is only read out. It opens the Payment Requests list, which nothing else opens, with PAYMENT
-  REQUESTS for active requests and EARLIER for finished ones. Only a payable card has Pay and
-  Dismiss; a request that may already be paid, was held by a restore or comes from a deleted contact
-  is payable after the user's yes, and its card shows "Action required" above the buttons. Any other
-  card shows its status. A sent card shows its status and has no Cancel. The bell counts only incoming requests,
-  so a requester follows its request on the Sent screen.
+  stay reachable; its count is only read out. It opens the Payment Requests list, with PAYMENT REQUESTS for active requests and
+  EARLIER for finished ones. The same list is Subscriptions' Payments tab (`Tab-payments`), as in 3.2.0;
+  see `../subscriptions/payments-tab.xml`. Only a payable card has Pay and Dismiss; a request that
+  may already be paid, was held by a restore or comes from a deleted contact is payable after the
+  user's yes, and its card shows "Action required" above the buttons. Any other card shows its
+  status. A sent card shows its status and has no Cancel. The bell counts only incoming requests,
+  so a requester follows its request in the Payments tab.
+
+Subscriptions use the same sheet and list. A subscription proposal or a subscription's due period
+arrives as an incoming request: its sheet is titled with the frequency, shows how often it pays
+(`PaymentRequestFrequency`) and has no Dismiss, and Pay pays only the current period. Its list card
+says it is a subscription; once the user subscribed, the card has Pay but no Dismiss, since
+cancelling has its own control under Subscriptions. Sent subscriptions show only under
+Subscriptions, not in Payment Requests. See [subscriptions](../subscriptions).
 
 `contact-request-or-pay.xml` uses the same two-instance setup and starts from the payer's Contact
 Detail screen, opened through the `bitkit://contact?pubky=` deeplink. Request is always there; Pay
@@ -76,7 +84,7 @@ These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what
 - `issuer-interoperability.xml`: the v0.1 issuer contract gate is gone.
 - `requested-resolution-failure.xml`: no preparing confirmation or retry toast.
 - `unpayable-endpoint.xml`: no pre-check; Paykit judges an already-paid address when paying.
-- `payment-deadline-history.xml`: no payment deadlines, Payments tab or request details screen.
+- `payment-deadline-history.xml`: no payment deadlines or request details screen.
 - `delete-contact-with-active-subscription.xml`: deleting a contact no longer checks for an active subscription.
 
 ## Identifiers used
@@ -89,7 +97,8 @@ These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what
   identifier, so read the request hash from `snapshot-ui` first.
 - Payment Request sheet: `PaymentRequestSheet`, its amount `PaymentRequestAmount`, `PaymentRequestFrom`,
   `PaymentRequestFor`, `PaymentRequestPayFrom-spending` and `-savings`, `PaymentRequestFee` (the fee
-  speed row for Savings, or a USDT request's fee) or `PaymentRequestSpendingOnchainFee`, Dismiss
+  speed row for Savings, or a USDT request's fee) or `PaymentRequestSpendingOnchainFee`, a
+  subscription's frequency `PaymentRequestFrequency`, Dismiss
   `PaymentRequestDecline`, Pay `PaymentRequestConfirmPay`
 - Outcome toasts: `PaymentRequestPaidToast`, `PaymentRequestFailedToast`, `PaymentRequestNeedsCheckToast`.
   The "Your payment is on its way." and "This request can't be paid right now." toasts have no identifier.

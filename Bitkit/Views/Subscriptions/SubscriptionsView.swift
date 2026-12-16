@@ -72,11 +72,14 @@ struct SubscriptionsView: View {
     private enum Tab: String, CustomStringConvertible {
         case overview
         case allowances
+        /// The payment requests list, as in 3.2.0, so sent requests can be reached without the bell.
+        case payments
 
         var description: String {
             switch self {
             case .overview: t("subscriptions__overview")
             case .allowances: t("subscriptions__allowances")
+            case .payments: t("subscriptions__payments")
             }
         }
     }
@@ -92,6 +95,8 @@ struct SubscriptionsView: View {
     @State private var isAddingAllowance = false
     @State private var isChoosingRecipient = false
     @State private var showsV01Notice = false
+    @State private var payableRequests = 0
+    @State private var payableRequestCounts = 0
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -119,9 +124,13 @@ struct SubscriptionsView: View {
             showsV01Notice = PaykitV01SubscriptionsNotice.shouldShow()
             await model.load()
             await allowances.load()
+            await countPayableRequests()
         }
         .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
-            Task { await model.load() }
+            Task {
+                await model.load()
+                await countPayableRequests()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: PaykitWalletAllowances.changedNotification).receive(on: DispatchQueue.main)) { _ in
             Task { await allowances.load() }
@@ -131,6 +140,7 @@ struct SubscriptionsView: View {
             Task {
                 await model.load()
                 await allowances.load()
+                await countPayableRequests()
             }
         }
         .sheet(item: $selectedAllowance) { entry in
@@ -150,7 +160,10 @@ struct SubscriptionsView: View {
 
     @ViewBuilder
     private var tabContent: some View {
-        if selectedTab == .allowances {
+        if selectedTab == .payments {
+            PaymentRequestsView()
+                .padding(.bottom, ScreenLayout.floatingFooterClearance)
+        } else if selectedTab == .allowances {
             AllowancesTab(model: allowances, selected: $selectedAllowance)
         } else if model.hasLoaded, model.incoming.isEmpty, model.sent.isEmpty {
             emptyState
@@ -185,7 +198,11 @@ struct SubscriptionsView: View {
             NavigationBar(title: t("subscriptions__title"))
             SegmentedControl(
                 selectedTab: $selectedTab,
-                tabItems: [TabItem(Tab.overview), TabItem(Tab.allowances)],
+                tabItems: [
+                    TabItem(Tab.overview),
+                    TabItem(Tab.allowances),
+                    TabItem(Tab.payments, badge: payableRequests > 0 ? payableRequests : nil),
+                ],
                 inactiveColor: .white.opacity(0.5)
             )
         }
@@ -255,15 +272,31 @@ struct SubscriptionsView: View {
                     isChoosingRecipient = true
                 }
                 .accessibilityIdentifier("SubscriptionCreate")
-            } else {
+            } else if selectedTab == .allowances {
                 CustomButton(title: t("subscriptions__allowance_add")) {
                     isAddingAllowance = true
                 }
                 .accessibilityIdentifier("AllowanceAdd")
+            } else {
+                // A request goes to a contact, so the user picks one and requests from its screen.
+                CustomButton(title: t("wallet__payment_request_request_payment")) {
+                    navigation.navigate(.contacts)
+                }
+                .accessibilityIdentifier("PaymentRequestRequestPayment")
             }
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 16)
+    }
+
+    /// The Payments tab's badge, as the Home bell counts them.
+    private func countPayableRequests() async {
+        payableRequestCounts += 1
+        let count = payableRequestCounts
+        let requests = await (try? PaykitWalletRequests.shared.incomingRequests()) ?? []
+        // An older count that ends later leaves the newer one.
+        guard count == payableRequestCounts else { return }
+        payableRequests = requests.filter(\.isPayable).count
     }
 
     private var emptyState: some View {

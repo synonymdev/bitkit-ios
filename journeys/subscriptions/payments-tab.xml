@@ -1,0 +1,19 @@
+<journey name="Subscriptions Payments Tab">
+  <description>
+    The Payments tab inside Subscriptions, as in 3.2.0: the pending badge on the tab, an incoming request
+    with its Dismiss and Pay actions, an outgoing request with its status, and Request Payment at the
+    bottom. On Paykit v0.2 a row has no details screen and a sent request has no Cancel. Requires one
+    incoming and one outgoing Paykit Payment Request.
+  </description>
+  <actions>
+    <action>Launch Bitkit built with Paykit UI enabled, with one incoming Payment Request payable and one outgoing Payment Request awaiting the recipient</action>
+    <action>Open the drawer menu and tap Subscriptions (accessibilityIdentifier "DrawerSubscriptions")</action>
+    <action>Verify the Payments tab (accessibilityIdentifier "Tab-payments") follows Overview and Allowances and shows a badge with the payable incoming count</action>
+    <action>Tap the Payments tab</action>
+    <action>Verify the payment requests list (accessibilityIdentifier "PaymentRequestsScreen") appears under the PAYMENT REQUESTS header, with no second navigation bar above it</action>
+    <action>Verify the incoming request card (accessibilityIdentifier "PaymentRequestRow-&lt;requestHash&gt;") shows Dismiss (accessibilityIdentifier "PaymentRequestDismiss-&lt;requestHash&gt;") and Pay (accessibilityIdentifier "PaymentRequestPay-&lt;requestHash&gt;")</action>
+    <action>Verify the outgoing request card (accessibilityIdentifier "PaymentRequestRow-&lt;sentId&gt;") shows its status and no Cancel</action>
+    <action>Verify Request Payment (accessibilityIdentifier "PaymentRequestRequestPayment") is visible at the bottom, and tapping it opens Contacts</action>
+    <action>Go back, tap Overview, then Payments again, and verify the same list is shown</action>
+  </actions>
+</journey>
