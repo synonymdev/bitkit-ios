@@ -302,6 +302,7 @@ final class SendSheetLifecycleTests: XCTestCase {
     }
 
     func testWithdrawStepsStillRenderOnceClosingClearsTheWithdrawal() async throws {
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
         let app = AppViewModel()
         app.lnurlWithdrawData = nil
         let wallet = WalletViewModel()
