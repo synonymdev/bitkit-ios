@@ -301,6 +301,36 @@ final class SendSheetLifecycleTests: XCTestCase {
         sheets.hideSheet(reason: "Close rebuilt amount")
     }
 
+    func testWithdrawStepsStillRenderOnceClosingClearsTheWithdrawal() async throws {
+        let app = AppViewModel()
+        app.lnurlWithdrawData = nil
+        let wallet = WalletViewModel()
+        let screens: [AnyView] = [AnyView(LnurlWithdrawConfirm { _ in }), AnyView(LnurlWithdrawAmount {})]
+        for screen in screens {
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.rootViewController = UIHostingController(rootView: NavigationStack { screen }
+                .environment(PaykitPaymentRequestManager())
+                .environment(HwWalletManager())
+                .environment(UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw CancellationError() }))
+                .environmentObject(app)
+                .environmentObject(wallet)
+                .environmentObject(SheetViewModel())
+                .environmentObject(NavigationViewModel())
+                .environmentObject(SettingsViewModel.shared)
+                .environmentObject(NetworkMonitor())
+                .environmentObject(TagManager())
+                .environmentObject(ActivityListViewModel())
+                .environmentObject(ContactsManager())
+                .environmentObject(FeeEstimatesManager())
+                .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService())))
+            window.makeKeyAndVisible()
+            window.rootViewController?.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(200))
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+    }
+
     func testNewScanStartsANewAmountDraftWithinTheSamePresentation() async throws {
         let (app, sheets, _, window, _) = makeHost()
         defer { sheets.hideSheet(reason: "Test cleanup"); window.isHidden = true; window.rootViewController = nil }

@@ -7,12 +7,15 @@ struct LnurlWithdrawConfirm: View {
     @EnvironmentObject var wallet: WalletViewModel
     let onFailure: (UInt64) -> Void
     @State private var isLoading = false
+    /// Closing the sheet clears the withdrawal while this screen still renders, so it keeps the amount it showed.
+    @State private var shownAmountSats: UInt64 = 0
 
     var displayAmountSats: UInt64 {
-        if app.lnurlWithdrawData!.isFixedAmount {
-            return app.lnurlWithdrawData!.minWithdrawableSat
+        guard let withdraw = app.lnurlWithdrawData else { return shownAmountSats }
+        if withdraw.isFixedAmount {
+            return withdraw.minWithdrawableSat
         }
-        return wallet.lnurlWithdrawAmount!
+        return wallet.lnurlWithdrawAmount ?? 0
     }
 
     var body: some View {
@@ -22,6 +25,7 @@ struct LnurlWithdrawConfirm: View {
             MoneyStack(sats: Int(displayAmountSats), showSymbol: true, testIdPrefix: "WithdrawAmount")
                 .padding(.top, 16)
                 .padding(.bottom, 42)
+                .onAppear { shownAmountSats = displayAmountSats }
 
             BodyMText(t("wallet__lnurl_w_text"))
                 .frame(maxWidth: .infinity, alignment: .leading)
