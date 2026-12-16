@@ -33,8 +33,9 @@ protocol PaykitPaymentRails: Sendable {
     /// When this wallet received `paymentHash` over Lightning for at least `msats`, in Unix milliseconds; nil when it
     /// hasn't settled here for that much.
     func receivedLightning(paymentHash: String, msats: UInt64) async throws -> UInt64?
-    /// When `txid` paying at least `sats` to `address` confirmed, in Unix milliseconds; nil before it confirms.
-    func receivedOnchain(txid: String, address: String, sats: UInt64) async throws -> UInt64?
+    /// When `txid` paying at least `sats` to `address` confirmed, in Unix milliseconds; nil before it confirms. Without an
+    /// address, what it paid to addresses Bitkit handed out as Paykit endpoints counts.
+    func receivedOnchain(txid: String, address: String?, sats: UInt64) async throws -> UInt64?
 }
 
 struct PaykitRailPayment: Equatable {
@@ -454,7 +455,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     func verify(proof: MethodProof) async throws -> UInt64? {
         if proof.endpoint == PaykitUsdt.identifier {
-            return await verifyUsdt(proof)
+            return try await verifyUsdt(proof)
         }
         guard let parsed = PaykitBitcoin.Proof(json: proof.proofJson), let rail = Self.rail(of: proof.endpoint) else { return nil }
         switch (rail, parsed.type) {
@@ -466,27 +467,54 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             {
                 return nil
             }
-            return try? await rails.receivedLightning(paymentHash: hash, msats: msats)
+            do {
+                return try await rails.receivedLightning(paymentHash: hash, msats: msats)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                return nil
+            }
         case (.onchain, PaykitBitcoin.Proof.onchainType):
-            guard let address = proof.payload, let msats = PaykitBitcoin.msats(proof.amount) else { return nil }
-            return try? await rails.receivedOnchain(txid: parsed.data, address: address, sats: PaykitBitcoin.satsRoundedUp(msats: msats))
+            // A payment to no named destination, such as a subscription period, has no payload: the payee doesn't know
+            // which of its addresses was paid. Paykit's settlement ID, the txid, keeps it from being credited twice.
+            guard let msats = PaykitBitcoin.msats(proof.amount) else { return nil }
+            do {
+                return try await rails.receivedOnchain(txid: parsed.data, address: proof.payload, sats: PaykitBitcoin.satsRoundedUp(msats: msats))
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Unproven for this pass: Paykit asks again while the payment stays paid and not credited.
+                return nil
+            }
         default:
             return nil
         }
     }
 
-    private func verifyUsdt(_ proof: MethodProof) async -> UInt64? {
+    /// A failed read leaves the proof unproven for this pass; cancellation is passed on.
+    private func verifyUsdt(_ proof: MethodProof) async throws -> UInt64? {
         guard let parsed = PaykitUsdt.Proof(json: proof.proofJson), let units = PaykitUsdt.units(proof.amount),
-              let own = try? await usdt.ownAddress().lowercased()
+              let own = try await Self.unlessCancelled({ try await usdt.ownAddress() })?.lowercased()
         else { return nil }
         if let payload = proof.payload, PaykitUsdt.address(payload: payload) != own {
             return nil
         }
         let binding = PaykitUsdt.binding(payeeAddress: own, attemptId: proof.attemptId)
-        guard let verified = try? await usdt.verify(binding: binding, proof: parsed.core),
+        guard let verified = try await Self.unlessCancelled({ try await usdt.verify(binding: binding, proof: parsed.core) }) ?? nil,
               verified.recipient.lowercased() == own, verified.amount >= units
         else { return nil }
         return verified.timestamp * 1000
+    }
+
+    /// Nil on a failure other than cancellation, which is rethrown.
+    private static func unlessCancelled<T>(_ body: () async throws -> T) async throws -> T? {
+        do {
+            return try await body()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
     }
 
     func settlementId(endpoint _: String, proofJson: Data) throws -> Data? {
