@@ -2750,6 +2750,14 @@ extension ChannelFreeRailTests {
             XCTAssertEqual(SendSheet.firstSyncStep(lostCover: true, recheck: .now, hasValidatedAfterSync: validated), .validate)
         }
         XCTAssertEqual(SendSheet.firstSyncStep(lostCover: false, recheck: .onConfirm, hasValidatedAfterSync: false), .validate)
+        // Timeout first: the sync finds the wait expired under the overlay and falls back at once
+        XCTAssertEqual(
+            SendSheet.firstSyncStep(lostCover: true, recheck: .onConfirm, hasValidatedAfterSync: true, overlayHidesExpiredWait: true),
+            .fallBack
+        )
+        // Sync first: the pending recheck lets the later timeout run despite the earlier validation
+        XCTAssertTrue(SendSheet.timeoutRuns(hasValidatedAfterSync: true, hasSyncedOnchain: true, rechecksSpendingOnConfirm: true))
+        XCTAssertFalse(SendSheet.timeoutRuns(hasValidatedAfterSync: true, hasSyncedOnchain: true, rechecksSpendingOnConfirm: false))
         XCTAssertEqual(SendSheet.firstSyncStep(lostCover: false, recheck: .now, hasValidatedAfterSync: true), .none)
         // A cancelled PIN returns to Confirm; an approved one pays and clears the pending recheck
         XCTAssertEqual(SendSheet.spendingRecheck(root: .confirm, path: [.pin]), .onConfirm)

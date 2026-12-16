@@ -680,18 +680,30 @@ struct SendSheet: View {
         case none
     }
 
+    /// The sync timeout runs for a review not yet validated, one validated before the first Savings sync, and one whose
+    /// recheck waits for a Confirm the overlay hides.
+    static func timeoutRuns(hasValidatedAfterSync: Bool, hasSyncedOnchain: Bool, rechecksSpendingOnConfirm: Bool) -> Bool {
+        !hasValidatedAfterSync || !hasSyncedOnchain || rechecksSpendingOnConfirm
+    }
+
     enum FirstSyncStep: Equatable {
-        case validate, deferToConfirm, none
+        case validate, deferToConfirm, fallBack, none
     }
 
     /// What the first Savings sync does with the review. A Spending review that lost its cover under a screen on top of
     /// Confirm, or under a running swipe, waits for Confirm whether or not it was validated, so nothing re-routes that
     /// screen. Otherwise a lost cover is decided at once, and a review not yet validated is validated now.
-    static func firstSyncStep(lostCover: Bool, recheck: SpendingRecheck, hasValidatedAfterSync: Bool) -> FirstSyncStep {
+    /// When the channel wait has already timed out and its overlay hides the screen, the fallback runs at once instead.
+    static func firstSyncStep(
+        lostCover: Bool,
+        recheck: SpendingRecheck,
+        hasValidatedAfterSync: Bool,
+        overlayHidesExpiredWait: Bool = false
+    ) -> FirstSyncStep {
         if lostCover {
             switch recheck {
             case .now: return .validate
-            case .onConfirm: return .deferToConfirm
+            case .onConfirm: return overlayHidesExpiredWait ? .fallBack : .deferToConfirm
             case .none: break
             }
         }
@@ -1002,9 +1014,15 @@ struct SendSheet: View {
             let step = Self.firstSyncStep(
                 lostCover: spendingReviewLostCover,
                 recheck: Self.spendingRecheck(root: currentRoot, path: flow.navigationPath, isConfirmLocked: flow.isConfirmLocked),
-                hasValidatedAfterSync: flow.hasValidatedAfterSync
+                hasValidatedAfterSync: flow.hasValidatedAfterSync,
+                overlayHidesExpiredWait: flow.channelWaitExpired && shouldShowSyncOverlay
             )
             switch step {
+            case .fallBack:
+                // The timeout already ran and the overlay hides the way back to Confirm, so nothing would run it later
+                flow.hasValidatedAfterSync = false
+                handleSyncTimeout()
+                return
             case .deferToConfirm:
                 flow.rechecksSpendingOnConfirm = true
                 return
@@ -1066,7 +1084,11 @@ struct SendSheet: View {
             try? await Task.sleep(for: .seconds(Self.syncTimeoutSeconds))
             // A validated send still waiting for its first Savings sync times out too
             guard !Task.isCancelled, syncTimeoutPhase.isActive,
-                  !flow.hasValidatedAfterSync || !wallet.hasSyncedOnchainSinceStart || flow.rechecksSpendingOnConfirm
+                  Self.timeoutRuns(
+                      hasValidatedAfterSync: flow.hasValidatedAfterSync,
+                      hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart,
+                      rechecksSpendingOnConfirm: flow.rechecksSpendingOnConfirm
+                  )
             else { return }
             // The overlay hides the screen on top of Confirm, so the recheck waiting for Confirm runs as the timeout
             flow.rechecksSpendingOnConfirm = false
