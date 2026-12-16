@@ -133,10 +133,13 @@ actor PubkySwapsTracker {
     }
 
     /// Records the hash bitkit-core reports for a tracked swap with no hold payment on record, as one a restore found,
-    /// so its hold payment failing stops it too. A hold payment the app recorded keeps its invoice.
-    private func recordHold(of swapId: String, paymentHash: String) {
-        guard !paymentHash.isEmpty, store.holdPayment(for: swapId) == nil, store.swapIds.contains(swapId) else { return }
-        store.setHoldPayment(PubkySwapHoldPayment(paymentHash: paymentHash, invoice: nil), for: swapId)
+    /// so its hold payment failing stops it too. A hold payment the app recorded keeps its invoice. Returns the hold
+    /// payment this call recorded, if any.
+    private func recordHold(of swapId: String, paymentHash: String) -> PubkySwapHoldPayment? {
+        guard !paymentHash.isEmpty, store.holdPayment(for: swapId) == nil, store.swapIds.contains(swapId) else { return nil }
+        let hold = PubkySwapHoldPayment(paymentHash: paymentHash, invoice: nil)
+        store.setHoldPayment(hold, for: swapId)
+        return hold
     }
 
     /// Takes up the swaps a restore found. A swap committed or dropped this session is the send flow's, so the known
@@ -216,6 +219,9 @@ actor PubkySwapsTracker {
             }
             throw CancellationError()
         } catch {
+            if case PubkySwapClaimError.holdFailed = error {
+                dropped.insert(swapId)
+            }
             store.untrack(swapId)
             throw error
         }
@@ -285,9 +291,7 @@ actor PubkySwapsTracker {
                 advanceFailure = error
             }
             try checkNotWiped(since: started)
-            if let paymentHash = advanced?.paymentHash {
-                recordHold(of: swapId, paymentHash: paymentHash)
-            }
+            let newHold = advanced?.paymentHash.flatMap { recordHold(of: swapId, paymentHash: $0) }
             let state = advanced?.state
             if let advanceFailure {
                 // A swap bitkit-core has no record of, as one carried over by a backup, never advances.
@@ -313,6 +317,14 @@ actor PubkySwapsTracker {
                 lastFailure = AppError(message: "Swap \(swapId) not claimed yet", debugMessage: "\(state)")
             case nil:
                 break
+            }
+            // A hold payment just recorded may have failed already, and a claim wait checks it nowhere else.
+            if let newHold {
+                let holdFailed = await isHoldPaymentFailed(newHold)
+                try checkNotWiped(since: started)
+                if holdFailed {
+                    throw PubkySwapClaimError.holdFailed
+                }
             }
             if let deadline, Date() >= deadline {
                 throw PubkySwapClaimError.timedOut(lastFailure)

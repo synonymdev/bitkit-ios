@@ -187,6 +187,28 @@ final class PubkySwapsTrackerTests: XCTestCase {
         } catch PubkySwapClaimError.holdFailed {}
     }
 
+    func testARestoredSwapsClaimWaitStopsWhenItsHoldFailedBeforeTheHashWasOnRecord() async throws {
+        let advance = ScriptedAdvance([.success(.awaitingLockup(confirmations: 0, required: 1))], paymentHash: "hash")
+        let tracker = makeTracker(advance, isHoldPaymentFailed: { $0 == PubkySwapHoldPayment(paymentHash: "hash", invoice: nil) })
+        _ = await tracker.adoptRestored(restored: ["swap"], known: [])
+
+        do {
+            _ = try await tracker.awaitClaim(swapId: "swap", timeout: 5)
+            XCTFail("The hold payment failed")
+        } catch PubkySwapClaimError.holdFailed {} catch {
+            XCTFail("Unexpected \(error)")
+        }
+
+        let calls = await advance.calls
+        XCTAssertEqual(calls, 1, "The first advance reports the hash, and the wait checks that payment at once")
+        XCTAssertEqual(store.swapIds, [])
+        XCTAssertNil(store.holdPayment(for: "swap"))
+        let isAdvancing = await tracker.isAdvancing("swap")
+        XCTAssertFalse(isAdvancing)
+        let known = await tracker.adoptRestored(restored: [], known: ["swap"]).known
+        XCTAssertEqual(known, [], "A later restore leaves the dropped swap alone")
+    }
+
     func testAnAdvanceKeepsTheHoldPaymentTheAppRecorded() async throws {
         let advance = ScriptedAdvance([.success(.awaitingLockup(confirmations: 0, required: 1))], paymentHash: "hash")
         let tracker = makeTracker(advance)
