@@ -8,6 +8,10 @@ struct ContactsListView: View {
 
     @State private var searchText = ""
     @State private var showAddContactSheet = false
+    /// Stays set until the add sheet has finished closing, not only until it was asked to close.
+    @State private var isAddContactSheetUp = false
+    /// Set when the wallet opens, until the reload it starts ends, so the list never shows the earlier load's error between.
+    @State private var isReloadingForWallet = false
     @State private var loadGeneration = 0
     @State private var signerTakeover = PaykitSignerTakeover.shared
     @State private var walletStarts = PaykitWalletStarts.shared
@@ -33,7 +37,8 @@ struct ContactsListView: View {
                 if pubkyProfile.isRingAdoptedIdentity {
                     ringUnavailableContent
                 } else if contactsManager.contacts.isEmpty,
-                          contactsManager.isLoading || (walletStarts.isOpening && !contactsManager.hasLoaded)
+                          contactsManager.isLoading
+                          || ((walletStarts.isOpening || isReloadingForWallet) && !contactsManager.hasLoaded)
                 {
                     // A wallet still opening has no contacts to read yet, so its first load is still to come.
                     loadingContent
@@ -73,9 +78,15 @@ struct ContactsListView: View {
             Text(t("contacts__signer_takeover_text"))
         }
         .onReceive(PaykitWalletService.walletOpenedPublisher) {
+            isReloadingForWallet = true
             loadGeneration += 1
         }
-        .sheet(isPresented: $showAddContactSheet) {
+        .onChange(of: showAddContactSheet) { _, isShown in
+            if isShown {
+                isAddContactSheetUp = true
+            }
+        }
+        .sheet(isPresented: $showAddContactSheet, onDismiss: { isAddContactSheetUp = false }) {
             AddContactSheet(
                 currentPublicKey: pubkyProfile.publicKey,
                 contacts: contactsManager.contacts,
@@ -322,10 +333,11 @@ struct ContactsListView: View {
 
     private var isSignerTakeoverPending: Binding<Bool> {
         // UIKit drops an alert raised over the add sheet, so it waits for the sheet to close.
-        Binding(get: { signerTakeover.isPending && !showAddContactSheet }, set: { _ in })
+        Binding(get: { signerTakeover.isPending && !showAddContactSheet && !isAddContactSheetUp }, set: { _ in })
     }
 
     private func loadContacts() async {
+        defer { isReloadingForWallet = false }
         guard let pk = pubkyProfile.publicKey, !pubkyProfile.isRingAdoptedIdentity else { return }
 
         let session = pubkyProfile.currentSession
