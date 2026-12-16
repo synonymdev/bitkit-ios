@@ -128,19 +128,32 @@ actor ReceiveAddressReservationStore {
                   addressType.matchesAddressFormat(address, network: Env.network)
             else { continue }
 
-            // A restored backup keeps only each type's ceiling, and every index up to it stays reserved.
-            var receiveIndexes = ledger.reservedReceiveIndexesByAddressType[addressTypeString] ?? []
+            // A restored backup keeps only each type's ceiling, and every index up to it stays reserved. The range is walked
+            // in place, never collected, and a cancelled caller ends the walk without calling the address free.
+            var explicitIndexes = Array(ledger.reservedReceiveIndexesByAddressType[addressTypeString] ?? [])
             if let restoredCeiling = ledger.restoredReservedReceiveIndexCeilingsByAddressType[addressTypeString] {
-                receiveIndexes.formUnion(0 ... restoredCeiling)
+                for receiveIndex in 0 ... restoredCeiling {
+                    guard !Task.isCancelled else { return true }
+                    if await resolves(addressType, receiveIndex, to: address) {
+                        return true
+                    }
+                }
+                explicitIndexes.removeAll { $0 <= restoredCeiling }
             }
-            for receiveIndex in receiveIndexes.sorted() {
-                if let reservedAddress = try? await operations.resolve(addressType, receiveIndex), reservedAddress == address {
+            for receiveIndex in explicitIndexes.sorted() {
+                guard !Task.isCancelled else { return true }
+                if await resolves(addressType, receiveIndex, to: address) {
                     return true
                 }
             }
         }
 
         return false
+    }
+
+    private func resolves(_ addressType: LDKNode.AddressType, _ receiveIndex: UInt32, to address: String) async -> Bool {
+        let resolved = try? await operations.resolve(addressType, receiveIndex)
+        return resolved == address
     }
 
     private func checkAddressAllocation(isCurrent: @Sendable () -> Bool) throws {

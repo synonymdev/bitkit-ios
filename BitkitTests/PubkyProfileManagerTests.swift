@@ -53,6 +53,40 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testARestoreWhileSignedInRetriesThePaykitOpenExceptDuringAProfileDeletion() async throws {
+        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
+        let savedStart = PubkyProfileManager.startPaykitWallet
+        defer {
+            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
+            PubkyProfileManager.startPaykitWallet = savedStart
+        }
+        var starts = 0
+        PubkyProfileManager.isNodeRunning = { true }
+        PubkyProfileManager.startPaykitWallet = { starts += 1 }
+        let manager = PubkyProfileManager()
+        manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+        manager.authState = .authenticated
+
+        await manager.restoreSessionIfNeeded(hasStoredIdentity: { true }) { .noSession }
+        XCTAssertEqual(starts, 1)
+
+        let started = expectation(description: "Deletion started")
+        let (resume, continuation) = AsyncStream<Void>.makeStream()
+        let deletion = Task {
+            try await manager.performProfileDeletion {
+                started.fulfill()
+                for await _ in resume {}
+            }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        await manager.restoreSessionIfNeeded(hasStoredIdentity: { true }) { .noSession }
+        continuation.finish()
+        try await deletion.value
+
+        XCTAssertEqual(starts, 1, "The identity being deleted opens no Paykit wallet")
+    }
+
+    @MainActor
     func testProfileDeletionPausesAutomaticWorkWithoutEndingTheSession() async throws {
         for outcome in ["success", "failure", "cancellation"] {
             let manager = PubkyProfileManager()
@@ -3953,6 +3987,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
             paykitSession: "stale-session"
         )
+        var activated: [String] = []
 
         do {
             try await PubkyProfileManager.restoreSessionBackupState(
@@ -3972,12 +4007,17 @@ final class PubkyProfileManagerTests: XCTestCase {
                 forgetSessionAccess: {},
                 signInWithSecretKey: { _ in
                     throw PubkyServiceError.authFailed("offline")
-                }
+                },
+                activateRestoredIdentity: { activated.append($0) }
             )
             XCTFail("Expected sign-in failure")
         } catch {
             XCTAssertNil(store[KeychainEntryType.paykitSession.storageKey])
-            XCTAssertFalse(store[KeychainEntryType.pubkySecretKey.storageKey, default: ""].isEmpty)
+            let secretKey = store[KeychainEntryType.pubkySecretKey.storageKey, default: ""]
+            XCTAssertFalse(secretKey.isEmpty)
+            // A later sign-in then finds its own identity cached and keeps the overrides restored after this.
+            let publicKey = try PubkyProfileManager.publicKeyFromSecretKey(secretKey)
+            XCTAssertEqual(activated, [publicKey])
         }
     }
 

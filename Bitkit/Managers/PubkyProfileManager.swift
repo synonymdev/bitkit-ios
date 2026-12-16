@@ -279,7 +279,7 @@ class PubkyProfileManager: ObservableObject {
         if completedRecoveryVersion != recoveryVersion, revision == Self.sessionRevision {
             return
         }
-        guard !Task.isCancelled, Self.sessionMutationCount == 0 else { return }
+        guard !Task.isCancelled, Self.sessionMutationCount == 0, !Self.isProfileDeletionInFlight else { return }
         guard publicKey == nil else {
             // Signed in already: a Paykit open that failed earlier, such as offline, is tried again on the return or reconnect.
             Self.startPaykitWalletIfNodeRunning()
@@ -360,7 +360,7 @@ class PubkyProfileManager: ObservableObject {
                 hasUnrestoredSession = true
                 readOnlyProfile = nil
                 if case .userVisible = mode {
-                    initializationErrorMessage = error.localizedDescription
+                    initializationErrorMessage = AppViewModel.toastDescription(for: error)
                 }
                 return
             }
@@ -1933,6 +1933,9 @@ class PubkyProfileManager: ObservableObject {
         },
         signInWithSecretKey: @escaping (String) async throws -> String = {
             try await PubkyService.signIn(secretKeyHex: $0)
+        },
+        activateRestoredIdentity: @escaping (String) async -> Void = {
+            PubkyProfileManager.activateCachedIdentity(publicKey: $0, previousPublicKey: nil)
         }
     ) async throws {
         try await beginSessionMutation()
@@ -1953,6 +1956,10 @@ class PubkyProfileManager: ObservableObject {
                 let secretKeyHex = try deriveLocalSecretKeyFromWalletSeed(loadKeychainString: loadKeychainString)
                 try persistKeychainString(.pubkySecretKey, secretKeyHex)
                 try? deleteKeychainValue(.paykitSession)
+                // The restored identity owns the cached metadata from here, so a sign-in deferred by a failure below keeps
+                // the contact overrides restored after this.
+                let publicKey = try publicKeyFromSecretKey(secretKeyHex)
+                await activateRestoredIdentity(publicKey)
                 _ = try await signInWithSecretKey(secretKeyHex)
             }
         } catch {
