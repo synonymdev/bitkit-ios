@@ -183,6 +183,8 @@ extension LightningService {
             guard ContinuousClock.now < deadline else { throw OnchainSendAbandonError.syncUnavailable }
             try await Task.sleep(for: .milliseconds(500))
         }
+        // The timestamp moves before every wallet is synced, so the check waits for the sync to end.
+        try await Self.waitForWalletSync()
         return try await ServiceQueue.background(.ldk, wrapErrors: false) {
             guard self.onchainDispatchNode === node,
                   attempt.candidateTxids.allSatisfy({ node.getTransactionDetails(txid: $0) == nil }) else { return false }
