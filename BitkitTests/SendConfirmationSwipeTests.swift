@@ -5,6 +5,24 @@ import XCTest
 
 final class SendConfirmationSwipeTests: XCTestCase {
     @MainActor
+    func testASwipeHiddenByTheOverlayStillHoldsItsSource() {
+        let lock = ConfirmSwipeLock()
+        var runs: [Bool] = []
+        lock.onRunChange = { runs.append($0) }
+        lock.setVisible(true)
+
+        lock.begin()
+        // The sync overlay replaces Confirm while the swipe waits on authentication
+        lock.setVisible(false)
+        XCTAssertFalse(lock.isLocked, "Back and the drag are not held for a hidden screen")
+        XCTAssertTrue(lock.isRunning, "The swipe still runs, so the sheet keeps its source")
+
+        lock.end()
+        XCTAssertFalse(lock.isRunning)
+        XCTAssertEqual(runs, [true, false], "One report as the swipe starts and one as it ends")
+    }
+
+    @MainActor
     func testARunningSwipeHoldsConfirmUntilItMovesOnOrReturns() {
         let holdsBefore = SwipeBackState.confirmSwipeHolds
         let lock = ConfirmSwipeLock()

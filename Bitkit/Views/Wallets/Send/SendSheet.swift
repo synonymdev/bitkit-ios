@@ -118,6 +118,14 @@ final class SendPresentationState {
         confirmSwipeHolds > 0
     }
 
+    /// Swipes still running, Confirm shown or not: the sync overlay can replace Confirm while a swipe's authentication
+    /// waits, and the swipe then pays from the source it was approved with.
+    var runningConfirmSwipes = 0
+    /// A source change now would reach a swipe that is still deciding or paying.
+    var swipeHoldsSource: Bool {
+        confirmSwipeHolds > 0 || runningConfirmSwipes > 0
+    }
+
     var isAmountReviewRequired = false
     var paymentReview: UUID?
     var isReviewingUsdtPayment = false
@@ -742,7 +750,7 @@ struct SendSheet: View {
     /// Runs a recheck the first Savings sync left for Confirm, once Confirm shows idle with the node running. A swipe that
     /// paid meanwhile is submitted, so the recheck leaves it alone.
     private func runDeferredSpendingRecheck() {
-        guard flow.rechecksSpendingOnConfirm, (flow.navigationPath.last ?? currentRoot) == .confirm, !flow.isConfirmLocked,
+        guard flow.rechecksSpendingOnConfirm, (flow.navigationPath.last ?? currentRoot) == .confirm, !flow.swipeHoldsSource,
               !isPreparingRequest, app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running else { return }
         flow.rechecksSpendingOnConfirm = false
         guard spendingReviewLostCover else { return }
@@ -913,6 +921,12 @@ struct SendSheet: View {
         }
         .animation(.easeInOut(duration: 0.3), value: shouldShowSyncOverlay)
         .interactiveDismissDisabled(!hwSend.canLeave || flow.isConfirmLocked)
+        .onChange(of: flow.swipeHoldsSource) { _, holds in
+            // A swipe that ended under the overlay without paying hands its pending recheck back to Confirm
+            if !holds {
+                runDeferredSpendingRecheck()
+            }
+        }
         .onChange(of: flow.isConfirmLocked) { _, isLocked in
             onConfirmLockChange(isLocked)
             runDeferredSpendingRecheck()
@@ -1038,10 +1052,10 @@ struct SendSheet: View {
             // waited. Clearing the validation also lets a wait for the channels time out into Savings.
             let step = Self.firstSyncStep(
                 lostCover: spendingReviewLostCover,
-                recheck: Self.spendingRecheck(root: currentRoot, path: flow.navigationPath, isConfirmLocked: flow.isConfirmLocked),
+                recheck: Self.spendingRecheck(root: currentRoot, path: flow.navigationPath, isConfirmLocked: flow.swipeHoldsSource),
                 hasValidatedAfterSync: flow.hasValidatedAfterSync,
                 overlayHidesExpiredWait: flow.channelWaitExpired && shouldShowSyncOverlay,
-                isConfirmLocked: flow.isConfirmLocked
+                isConfirmLocked: flow.swipeHoldsSource
             )
             switch step {
             case .fallBack:
@@ -1117,7 +1131,7 @@ struct SendSheet: View {
                       spendingLostCover: spendingLostCoverForTimeout
                   )
             else { return }
-            if Self.timeoutDefersToSwipe(spendingLostCover: spendingLostCoverForTimeout, isConfirmLocked: flow.isConfirmLocked) {
+            if Self.timeoutDefersToSwipe(spendingLostCover: spendingLostCoverForTimeout, isConfirmLocked: flow.swipeHoldsSource) {
                 // The swipe keeps the source it was approved with. Its release without paying rechecks Confirm, and the
                 // expired wait sends that recheck straight to Savings for a fresh review.
                 flow.channelWaitExpired = true
@@ -1963,6 +1977,7 @@ struct SendSheet: View {
                 amountIsRoot: currentRoot == .amount,
                 isSetupPending: flow.isSetupPending || flow.isFallbackFundingPending,
                 onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 },
+                onRunChange: { flow.runningConfirmSwipes += $0 ? 1 : -1 },
                 onContactRouteSettled: { flow.settledContactRoute = SettledContactRoute(generation: app.sendStateGeneration, source: $0) }
             )
         case .hardwareSign:
@@ -2100,7 +2115,8 @@ struct SendSheet: View {
                 requestPinCheck: requestPinCheck,
                 prepareIncomingPaymentRequest: prepareIncomingPaymentRequest,
                 routingCacheResetAttempted: flow.routingCacheResetAttempted,
-                onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 }
+                onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 },
+                onRunChange: { flow.runningConfirmSwipes += $0 ? 1 : -1 }
             )
         case .lnurlWithdrawAmount:
             LnurlWithdrawAmount {

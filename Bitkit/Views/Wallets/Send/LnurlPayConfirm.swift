@@ -17,6 +17,7 @@ struct LnurlPayConfirm: View {
     let routingCacheResetAttempted: Bool
     /// Tells the sheet when a running swipe holds this screen, so its drag waits too.
     var onLockChange: (Bool) -> Void = { _ in }
+    var onRunChange: (Bool) -> Void = { _ in }
 
     @State private var showWarningAlert = false
     @State private var alertContinuation: CheckedContinuation<Bool, Error>?
@@ -100,7 +101,7 @@ struct LnurlPayConfirm: View {
             // PIN navigation can cancel the view task while authorization is awaiting its result.
             Task { @MainActor in await startAutomaticPaymentIfNeeded() }
         }
-        .confirmSwipeLock(swipeLock, isSubmittingPayment: isSubmittingPayment, onLockChange: onLockChange)
+        .confirmSwipeLock(swipeLock, isSubmittingPayment: isSubmittingPayment, onLockChange: onLockChange, onRunChange: onRunChange)
     }
 
     private func confirmationContent(lnurlPayData: LnurlPayData) -> some View {

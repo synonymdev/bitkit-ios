@@ -30,6 +30,7 @@ struct SendConfirmationView: View {
     var isSetupPending = false
     /// Tells the sheet when a running swipe holds this screen, so its drag waits too.
     var onLockChange: (Bool) -> Void = { _ in }
+    var onRunChange: (Bool) -> Void = { _ in }
     /// The contact payment's route and funding source are settled, so the sheet may hold a Savings route for its sync.
     var onContactRouteSettled: (WalletType) -> Void = { _ in }
 
@@ -642,7 +643,7 @@ struct SendConfirmationView: View {
                     screenVisit = ConfirmScreenVisit()
                 }
             }
-            .confirmSwipeLock(swipeLock, isSubmittingPayment: isSubmittingPayment, onLockChange: onLockChange)
+            .confirmSwipeLock(swipeLock, isSubmittingPayment: isSubmittingPayment, onLockChange: onLockChange, onRunChange: onRunChange)
             .onDisappear {
                 screenVisit.leave()
                 startWalletSwitch(context: nil)
@@ -3243,10 +3244,18 @@ final class ConfirmSwipeLock {
     /// the swipe as it ended.
     private(set) var idleReturns = 0
     @ObservationIgnored var onLockChange: (Bool) -> Void = { _ in }
+    /// Reports a running swipe whether or not Confirm shows, such as while the sync overlay replaces it during the
+    /// payment's authentication. The sheet keeps the payment's source while it runs.
+    @ObservationIgnored var onRunChange: (Bool) -> Void = { _ in }
     @ObservationIgnored private var isHolding = false
+    @ObservationIgnored private var isReportingRun = false
 
     var isLocked: Bool {
-        (runs > 0 || isSubmittingPayment) && isVisible
+        isRunning && isVisible
+    }
+
+    var isRunning: Bool {
+        runs > 0 || isSubmittingPayment
     }
 
     func begin() {
@@ -3273,6 +3282,10 @@ final class ConfirmSwipeLock {
     }
 
     private func report() {
+        if isRunning != isReportingRun {
+            isReportingRun = isRunning
+            onRunChange(isRunning)
+        }
         guard isLocked != isHolding else { return }
         isHolding = isLocked
         SwipeBackState.confirmSwipeHolds += isLocked ? 1 : -1
@@ -3285,10 +3298,12 @@ extension View {
     func confirmSwipeLock(
         _ lock: ConfirmSwipeLock,
         isSubmittingPayment: Bool,
-        onLockChange: @escaping (Bool) -> Void
+        onLockChange: @escaping (Bool) -> Void,
+        onRunChange: @escaping (Bool) -> Void = { _ in }
     ) -> some View {
         onAppear {
             lock.onLockChange = onLockChange
+            lock.onRunChange = onRunChange
             lock.setSubmittingPayment(isSubmittingPayment)
             lock.setVisible(true)
         }
