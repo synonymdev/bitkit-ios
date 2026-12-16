@@ -686,7 +686,8 @@ struct SendSheet: View {
         let route = path.last ?? root
         if route == .confirm { return isConfirmLocked ? .onConfirm : .now }
         switch route {
-        case .tag, .feeRate, .feeCustom, .utxoSelection:
+        // A PIN the payer cancels returns to Confirm; one they approve pays, which leaves the review alone
+        case .tag, .feeRate, .feeCustom, .utxoSelection, .pin:
             return (root == .confirm || path.contains(.confirm)) ? .onConfirm : .none
         default:
             return .none
@@ -1646,6 +1647,10 @@ struct SendSheet: View {
     }
 
     private func resolvePinCheck(_ approved: Bool) {
+        if approved {
+            // The payer authorized the review as it was, so a recheck left by the first sync must not re-route it
+            flow.rechecksSpendingOnConfirm = false
+        }
         let continuations = flow.pinCheckContinuations
         flow.pinCheckContinuations.removeAll()
         continuations.forEach { $0.resume(returning: approved) }

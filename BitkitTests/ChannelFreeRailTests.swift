@@ -2744,7 +2744,8 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(SendSheet.spendingRecheck(root: .confirm, path: [.tag]), .onConfirm)
         XCTAssertEqual(SendSheet.spendingRecheck(root: .options, path: [.confirm, .feeRate]), .onConfirm)
         XCTAssertEqual(SendSheet.spendingRecheck(root: .amount, path: [.feeRate]), .none)
-        XCTAssertEqual(SendSheet.spendingRecheck(root: .confirm, path: [.pin]), .none, "PIN goes on to submit, not back to Confirm")
+        // A cancelled PIN returns to Confirm; an approved one pays and clears the pending recheck
+        XCTAssertEqual(SendSheet.spendingRecheck(root: .confirm, path: [.pin]), .onConfirm)
         // A swipe waiting on its warning or authentication keeps the source it was approved with
         XCTAssertEqual(SendSheet.spendingRecheck(root: .confirm, path: [], isConfirmLocked: true), .onConfirm)
     }
