@@ -24,6 +24,8 @@ struct SendAmountView: View {
 
     @State private var amountViewModel: AmountInputViewModel
     @State private var maxSendableAmount: UInt64?
+    /// The amount Available filled in, so a recovered fee rate can tell a tap of Available from the same number typed
+    @State private var availableTapSats: UInt64?
     @State private var routingFee: UInt64 = 0
     @State private var isContinuing = false
     @State private var usdtAmount = ""
@@ -235,6 +237,7 @@ struct SendAmountView: View {
                             guard canEditAmount else { return }
                             amountConversion.reset()
                             amountViewModel.updateFromSats(availableAmount, currency: currency)
+                            availableTapSats = availableAmount
 
                             if app.selectedWalletToPayFrom == .lightning {
                                 app.toast(
@@ -546,16 +549,20 @@ struct SendAmountView: View {
             if wallet.selectedFeeRateSatsPerVByte == nil {
                 // Earlier lookups failed (a fee outage), so coin selection would have no rate: load it again here,
                 // keeping the typed amount, rather than leave Continue failing until Confirm could offer Try Again
-                let tookAvailable = isMaxAmountSend
+                let tookAvailable = Self.tookAvailable(tapSats: availableTapSats, amountSats: amountSats)
                 try await wallet.loadFeeRateWithRetry(speed: wallet.selectedSpeed)
                 guard ownsVisit() else { return }
+                // The limit counted the whole balance without a rate; it is the maximum left after the fee from now on
+                await calculateMaxSendableAmount()
+                guard ownsVisit() else { return }
                 if tookAvailable {
-                    // Available counted the whole balance without a rate. The payer reviews the maximum left after the fee.
-                    await calculateMaxSendableAmount()
-                    guard ownsVisit() else { return }
+                    // The payer reviews the reduced maximum and continues again
                     amountViewModel.updateFromSats(availableAmount, currency: currency)
+                    availableTapSats = availableAmount
                     return
                 }
+                // A typed amount stays as typed. Over the new limit, Continue stays disabled until the payer lowers it.
+                guard amountSats <= availableAmount else { return }
             }
             if settings.coinSelectionMethod == .manual {
                 try await wallet.loadAvailableUtxos()
@@ -602,6 +609,11 @@ struct SendAmountView: View {
             guard !(error is CancellationError), ownsVisit() else { return }
             app.toast(type: .error, title: "Send Error", description: error.localizedDescription)
         }
+    }
+
+    /// Available filled in this amount, rather than the payer typing the same number.
+    static func tookAvailable(tapSats: UInt64?, amountSats: UInt64) -> Bool {
+        tapSats == amountSats && amountSats > 0
     }
 
     /// An on-chain Continue routes only from the Amount visit it started in, for the recipient it started with.

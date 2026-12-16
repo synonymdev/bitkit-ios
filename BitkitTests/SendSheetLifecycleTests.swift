@@ -341,6 +341,12 @@ final class SendSheetLifecycleTests: XCTestCase {
         ), "An edit while the rate loads")
     }
 
+    func testOnlyATapOfAvailableTakesTheRecoveredMaximum() {
+        XCTAssertTrue(SendAmountView.tookAvailable(tapSats: 32000, amountSats: 32000))
+        XCTAssertFalse(SendAmountView.tookAvailable(tapSats: nil, amountSats: 32000), "The same number typed")
+        XCTAssertFalse(SendAmountView.tookAvailable(tapSats: 32000, amountSats: 31999), "Edited after the tap")
+    }
+
     func testAnAbandonedManualLookupFillsOnlyAMissingDefaultRate() {
         XCTAssertTrue(SendEnterManuallyView.abandonedLookupFillsRate(feeRate: nil, selectedSpeed: .normal, defaultSpeed: .normal))
         XCTAssertFalse(SendEnterManuallyView.abandonedLookupFillsRate(feeRate: 4, selectedSpeed: .normal, defaultSpeed: .normal))
