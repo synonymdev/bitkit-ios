@@ -659,25 +659,21 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             {
                 return nil
             }
-            do {
-                return try await rails.receivedLightning(paymentHash: hash, msats: msats)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                return nil
-            }
+            return try await Self.noting(hash, Self.unlessCancelled { try await rails.receivedLightning(paymentHash: hash, msats: msats) } ?? nil)
         case (.onchain, PaykitBitcoin.Proof.onchainType):
             // A payment to no named destination, such as a subscription period, has no payload: the payee doesn't know
             // which of its addresses was paid. Paykit's settlement ID, the txid, keeps it from being credited twice.
             guard let msats = PaykitBitcoin.msats(proof.amount) else { return nil }
+            let paidAt: UInt64?
             do {
-                return try await rails.receivedOnchain(txid: parsed.data, address: proof.payload, sats: PaykitBitcoin.satsRoundedUp(msats: msats))
+                paidAt = try await rails.receivedOnchain(txid: parsed.data, address: proof.payload, sats: PaykitBitcoin.satsRoundedUp(msats: msats))
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
                 // Unproven for this pass: Paykit asks again while the payment stays paid and not credited.
-                return nil
+                paidAt = nil
             }
+            return Self.noting(parsed.data, paidAt)
         default:
             return nil
         }
@@ -695,7 +691,15 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         guard let verified = try await Self.unlessCancelled({ try await usdt.verify(binding: binding, proof: parsed.core) }) ?? nil,
               verified.recipient.lowercased() == own, verified.amount >= units
         else { return nil }
-        return verified.timestamp * 1000
+        return Self.noting(verified.transferId, verified.timestamp * 1000)
+    }
+
+    /// A verified payment is the one the receipt `confirmPayment` issues next confirms.
+    private static func noting(_ paymentId: String, _ paidAtMs: UInt64?) -> UInt64? {
+        if paidAtMs != nil {
+            PaykitVerifiedPayment.shared.record(paymentId)
+        }
+        return paidAtMs
     }
 
     /// Nil on a failure other than cancellation, which is rethrown.

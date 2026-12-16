@@ -255,7 +255,7 @@ final class PaykitWalletService: Sendable {
         } catch WalletError.Storage(failure: .InUse) {
             return .inUse
         } catch {
-            Logger.warn("Paykit wallet not loaded for a single run: \(describe(error))", context: context)
+            Logger.warn("Paykit wallet not loaded for a single run: \(Self.describe(error))", context: Self.context)
             return .notOpened
         }
     }
@@ -275,6 +275,7 @@ final class PaykitWalletService: Sendable {
             Logger.warn("Paykit wallet backup not forgotten: \(describe(error))", context: context)
         }
         await PaykitPush.shared.forget()
+        await PaykitReceipts.shared.forget()
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 

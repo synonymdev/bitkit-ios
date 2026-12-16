@@ -13,11 +13,11 @@ protocol PaykitRequestsWallet: Sendable {
     func payeeActivity() async throws -> [PayeeRequest]
     func cancelSentRequest(record: Data, reason: String?) async throws -> String
     func confirmPayment(record: Data, details: ReceiptDetails?) async throws -> String?
+    func messageDelivery(msgId: String) async throws -> MessageDelivery?
     func payments() async throws -> [PaymentEntry]
     func paymentOutcomes() async throws -> [PaymentOutcome]
     func acknowledgePaymentOutcome(outcome: PaymentOutcome) async throws
     func resumePayments() async throws -> [PaymentOutcome]
-    func messageDelivery(msgId: String) async throws -> MessageDelivery?
     /// Reads the feed once, so a `record_read_owed` edit can go again.
     func catchUp() async throws
 }
@@ -108,6 +108,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let usdtAddress: @Sendable () async throws -> String
     private let contactPay: @Sendable () async -> PaykitContactPayWallet?
     private let reminders: @Sendable (@escaping @Sendable () async -> [PaykitIncomingRequest]?) async -> Void
+    private let receipts: PaykitReceiptTracking
+    private let verified: PaykitVerifiedPayment
     private let lock = NSLock()
     private var outcomesTail: Task<Void, Error>?
     /// Payments, request sends and cancels under way, which a closing wallet waits for, so none writes its journals, outcomes
@@ -131,8 +133,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         contactPay: @escaping @Sendable () async -> PaykitContactPayWallet? = { nil },
         reminders: @escaping @Sendable (@escaping @Sendable () async -> [PaykitIncomingRequest]?) async -> Void = {
             await PaykitSubscriptionReminders.refresh(from: $0)
-        }
+        },
+        receipts: PaykitReceiptTracking = .live,
+        verified: PaykitVerifiedPayment = .shared
     ) {
+        self.receipts = receipts
+        self.verified = verified
         self.contactPay = contactPay
         self.reminders = reminders
         self.wallet = wallet
@@ -529,6 +535,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         } catch {
             Logger.warn("Paykit sent requests not refreshed: \(PaykitWalletService.describe(error))", context: Self.context)
         }
+        await receipts.refresh { try await wallet.messageDelivery(msgId: $0) }
     }
 
     /// One batch at a time, so the outcome ledger never loses a rank to a batch running alongside.
@@ -627,8 +634,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let periods: [Data] = records.filter(\.recurring).flatMap { $0.periods.filter { $0.paid && !$0.credited }.map(\.record) }
         let credits = oneTime + periods
         for record in credits {
+            _ = verified.take()
             do {
-                _ = try await wallet.confirmPayment(record: record, details: nil)
+                if let messageId = try await wallet.confirmPayment(record: record, details: nil), let paymentId = verified.take() {
+                    await receipts.issued(paymentId, messageId)
+                }
                 changed = true
             } catch {
                 Logger.warn("Paykit payment not credited: \(PaykitWalletService.describe(error))", context: Self.context)

@@ -1626,7 +1626,7 @@ extension AppViewModel {
             await CoreService.shared.activity.markOnchainActivityAsSeen(txid: txid)
 
             await MainActor.run {
-                sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: sats))
+                sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: sats, paymentId: txid))
             }
         }
     }
@@ -1691,7 +1691,7 @@ extension AppViewModel {
 
     func handleLdkNodeEvent(_ event: Event) {
         switch event {
-        case let .paymentReceived(paymentId, _, amountMsat, _):
+        case let .paymentReceived(paymentId, paymentHash, amountMsat, _):
             Task {
                 if let paymentId {
                     if await CoreService.shared.activity.isActivitySeen(id: paymentId) {
@@ -1704,7 +1704,7 @@ extension AppViewModel {
                     let sats = LightningAmountConversion.satsCeil(fromMsats: amountMsat)
                     sheetViewModel.showSheet(
                         .receivedTx,
-                        data: ReceivedTxSheetDetails(type: .lightning, sats: sats)
+                        data: ReceivedTxSheetDetails(type: .lightning, sats: sats, paymentId: paymentHash)
                     )
                 }
             }
