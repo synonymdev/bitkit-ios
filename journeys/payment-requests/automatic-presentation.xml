@@ -1,6 +1,6 @@
 <journey name="Automatic Payment Request Presentation">
   <description>
-    Verifies that a newly received request opens automatically in the foreground, waits for another sheet to close, and is not presented again in the same process once the payer has closed it. Requires two Bitkit instances with separate Pubky identities, saved as each other's contacts, built with Paykit UI enabled, with the payer funded for 21,000 sats; see README.md. Requests are presented on a Paykit feed change, after unlock and when the app comes to the foreground; an open drawer does not hold them back. Close a sheet with a downward swipe from its drag indicator.
+    Verifies that a newly received request opens automatically in the foreground, waits for another sheet to close, and is not presented again in the same process once the payer has closed it. Requires two Bitkit instances with separate Pubky identities, saved as each other's contacts, built with Paykit UI enabled, with the payer funded for 21,000 sats; see README.md. Requests are presented on a Paykit feed change, after unlock, when the app comes to the foreground and once another sheet has finished closing; an open drawer does not hold them back. Close a sheet with a downward swipe from its drag indicator.
   </description>
   <actions>
     <action>On the payer, leave Bitkit unlocked and in the foreground on Home</action>
@@ -13,8 +13,8 @@
     <action>On the payer, open Receive and leave its sheet open</action>
     <action>On the requester, send the payer contact another Payment Request for 5,000 sats with the note "Second request"</action>
     <action>On the payer, verify Receive stays open and no Payment Request sheet replaces it</action>
-    <action>Close Receive, then background and reopen the payer app</action>
-    <action>Verify the Payment Request sheet appears automatically with 5,000 sats and For shows "Second request"; close it without paying</action>
+    <action>Close Receive</action>
+    <action>Verify the Payment Request sheet appears automatically once Receive has closed, with 5,000 sats and For shows "Second request"; close it without paying</action>
     <action>Open the bell and verify "First request" and "Second request" each appear once with their original amounts and remain unpaid</action>
     <action>On the requester, send a Payment Request above the payer's available balance with the note "Unaffordable request"</action>
     <action>On the payer, when its sheet appears, verify it cannot be paid: Pay (id "PaymentRequestConfirmPay") is disabled, or tapping it shows an error toast; record which, and verify no payment was made</action>

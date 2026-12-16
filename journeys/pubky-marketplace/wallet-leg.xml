@@ -13,8 +13,6 @@
     watch-only-account-v1 with capabilities exactly /pub/paykit/:rw) and does not receive Payment
     Requests from its Paykit v0.1 server (see README), so a run stops at the first step until the
     fixture moves to v0.2.
-    Payment Requests are not on this branch; the request steps below describe Paykit v0.1 and return
-    on paykit-v02/requests-local.
   </description>
   <actions>
     <action>Open the fixture setup auth URL in the seller wallet</action>

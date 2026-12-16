@@ -16,12 +16,12 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
 - A request is sent from Contact Detail's Request (`ContactRequest`), or from the Payment Requests
   list's Request Payment, which opens Contacts to pick the contact. Amount, then details (note up to
   256 characters, expiry, the accepted rails), then Send Request and the Sent screen, whose card
-  follows the request's status (`PaymentRequestStatus`): Sending request, Pending, Proof submitted,
-  Paid. A request is in bitcoin only. Savings is offered only from 547 sats (`Env.dustLimit`);
+  follows the request's status (`PaymentRequestStatus`): Pending, Proof submitted, Paid. The Sent
+  screen opens only once the request is delivered. A request is in bitcoin only. Savings is offered only from 547 sats (`Env.dustLimit`);
   Spending only when Lightning can receive.
 - A payable incoming request opens the Payment Request sheet (`PaymentRequestSheet`) by itself, once
-  per request in each app process, on a Paykit feed change, after unlock or when the app comes to the
-  foreground, and never over another sheet. The sheet shows the amount, From, For ("Not specified"
+  per request in each app process, on a Paykit feed change, after unlock, when the app comes to the
+  foreground or once another sheet has finished closing, and never over another sheet. The sheet shows the amount, From, For ("Not specified"
   without a note), Pay from (Spending or Savings) and the fee. Pay pays, after the PIN check when
   payments ask for one, and the sheet closes; a toast says how it went. If Paykit refuses, the toast
   says nothing was sent and the sheet stays open. Dismiss declines the request;
@@ -49,10 +49,6 @@ at the default and accessibility-extra-extra-extra-large Dynamic Type sizes
 `request-note-too-long.xml` checks that a note is cut at 256 characters and the request then sends.
 
 `minimum-onchain-amount.xml` checks that Savings is offered only from 547 sats.
-
-`paid-request-receipt.xml` uses the same two-instance setup as `request-summary.xml`. Its failure step installs a bitkit-docker
-`homeserver-proxy` rule that answers the requester's `PUT` requests with 503 while the payer pays, then releases it
-before Retry (bitkit-docker README, "Homeserver proxy").
 
 `success-dismissal.xml` matches Android's journey: after paying a Lightning request the sheet closes
 with no error toast or duplicate payment; closing a later unpaid request sends nothing.
@@ -108,5 +104,5 @@ These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what
 
 `automatic-presentation.xml` checks that each received request is presented once and waits for an
 open sheet. `review-refresh.xml` sends a second request while the first sheet is open, then checks
-that the open review stays usable and the second request is presented on the next feed change or
-foreground. These steps set no arrival deadline.
+that the open review stays usable and the second request is presented once the first sheet has
+closed. These steps set no arrival deadline.
