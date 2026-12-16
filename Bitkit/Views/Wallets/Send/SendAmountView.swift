@@ -427,6 +427,20 @@ struct SendAmountView: View {
         isContinuing = true
         defer { isContinuing = false }
 
+        let generation = app.sendStateGeneration
+        let pathAtContinue = navigationPath
+        let continuedAmountSats = amountSats
+        // Back, a new recipient or an edited amount while a request runs ends this Continue; the edit stays on Amount
+        // for a fresh Continue
+        let ownsVisit = { Self.continueOwnsVisit(
+            generation: generation,
+            currentGeneration: app.sendStateGeneration,
+            pathAtContinue: pathAtContinue,
+            path: navigationPath,
+            continuedAmountSats: continuedAmountSats,
+            amountSats: amountSats
+        ) }
+
         do {
             if let request = app.contactPaymentContext?.incomingPaymentRequest {
                 let terms = try request.payment(using: app.paykitPaymentMethod)
@@ -529,19 +543,6 @@ struct SendAmountView: View {
             }
 
             // Onchain transaction
-            let generation = app.sendStateGeneration
-            let pathAtContinue = navigationPath
-            let continuedAmountSats = amountSats
-            // Back, a new recipient or an edited amount while a request runs ends this Continue; the edit stays on Amount
-            // for a fresh Continue
-            let ownsVisit = { Self.continueOwnsVisit(
-                generation: generation,
-                currentGeneration: app.sendStateGeneration,
-                pathAtContinue: pathAtContinue,
-                path: navigationPath,
-                continuedAmountSats: continuedAmountSats,
-                amountSats: amountSats
-            ) }
             if wallet.selectedFeeRateSatsPerVByte == nil {
                 // Earlier lookups failed (a fee outage), so coin selection would have no rate: load it again here,
                 // keeping the typed amount, rather than leave Continue failing until Confirm could offer Try Again
@@ -597,6 +598,8 @@ struct SendAmountView: View {
             }
         } catch {
             Logger.error(error, context: "Failed to set fee rate or send amount")
+            // A request that failed after Back or a new recipient belongs to a screen the payer has left
+            guard !(error is CancellationError), ownsVisit() else { return }
             app.toast(type: .error, title: "Send Error", description: error.localizedDescription)
         }
     }
