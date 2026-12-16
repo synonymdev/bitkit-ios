@@ -753,9 +753,14 @@ struct SendSheet: View {
         guard flow.rechecksSpendingOnConfirm, (flow.navigationPath.last ?? currentRoot) == .confirm, !flow.swipeHoldsSource,
               !isPreparingRequest, app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running else { return }
         flow.rechecksSpendingOnConfirm = false
-        guard spendingReviewLostCover else { return }
-        flow.hasValidatedAfterSync = false
-        validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
+        if spendingReviewLostCover {
+            flow.hasValidatedAfterSync = false
+            validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
+        } else if flow.channelWaitExpired, spendingLostCoverForTimeout {
+            // A Lightning target with no Savings fallback: the wait the swipe held has expired, so it ends now
+            flow.hasValidatedAfterSync = false
+            handleSyncTimeout()
+        }
     }
 
     /// Any Spending review whose channels and Spark can no longer pay it, a Lightning-only invoice, LNURL Pay and a
