@@ -4,6 +4,9 @@ import UIKit
 /// Handles app services each on it's own dedicated queue
 class ServiceQueue {
     private static let ldkQueue = DispatchQueue(label: "ldk-queue", qos: .userInteractive)
+    /// Wallet syncs run here instead of on the LDK queue, so fee and coin-selection calls need not wait behind a sync's Electrum
+    /// round trips.
+    private static let ldkSyncQueue = DispatchQueue(label: "ldk-sync-queue", qos: .userInitiated)
     private static let coreQueue = DispatchQueue(label: "core-queue", qos: .userInteractive)
     private static let migrationQueue = DispatchQueue(label: "migration-queue", qos: .userInteractive)
     private static let forexQueue = DispatchQueue(label: "forex-queue", qos: .userInteractive)
@@ -13,6 +16,7 @@ class ServiceQueue {
 
     enum ServiceTypes {
         case ldk
+        case ldkSync
         case core
         case migration
         case forex
@@ -22,6 +26,8 @@ class ServiceQueue {
             switch self {
             case .ldk:
                 return ServiceQueue.ldkQueue
+            case .ldkSync:
+                return ServiceQueue.ldkSyncQueue
             case .core:
                 return ServiceQueue.coreQueue
             case .migration:

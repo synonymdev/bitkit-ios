@@ -735,7 +735,7 @@ class LightningService: NodeLifecycleService {
                 return true
             }
             do {
-                try Self.stopReleasingFinishedNode(node.stop)
+                try Self.stopAfterWalletSync(node.stop)
             } catch {
                 if wasStartTried {
                     setupLock.withLock { startTriedNode = node }
@@ -766,6 +766,13 @@ class LightningService: NodeLifecycleService {
         await releaseClearingStatus(node)
 
         Logger.info("Node stopped")
+    }
+
+    /// Wallet syncs run on their own queue, and ldk-node's `stop()` does not wait for a running sync, so the stop waits for it there.
+    static func stopAfterWalletSync(_ stop: () throws -> Void) throws {
+        try ServiceQueue.ServiceTypes.ldkSync.queue.sync {
+            try stopReleasingFinishedNode(stop)
+        }
     }
 
     /// ldk-node's `stop()` fails with `NotRunning` for a node whose `start()` failed, which leaves it built but not running, so
@@ -971,7 +978,7 @@ class LightningService: NodeLifecycleService {
         }
 
         Logger.debug("Syncing LDK...")
-        try await ServiceQueue.background(.ldk) {
+        try await ServiceQueue.background(.ldkSync) {
             try node.syncWallets()
             // try? self.setMaxDustHtlcExposureForCurrentChannels()
         }
