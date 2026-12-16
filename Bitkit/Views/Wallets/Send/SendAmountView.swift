@@ -573,6 +573,8 @@ struct SendAmountView: View {
                 }
                 // A typed amount stays as typed. Over the new limit, Continue stays disabled until the payer lowers it.
                 guard amountSats <= availableAmount else { return }
+                // The amount may now equal the post-fee maximum, which coin selection spends as the whole balance
+                wallet.isMaxAmountSend = isMaxAmountSend
             }
             if settings.coinSelectionMethod == .manual {
                 try await wallet.loadAvailableUtxos()
