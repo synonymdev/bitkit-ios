@@ -164,6 +164,23 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         XCTAssertNil(BackupTimestamp.date("2025-01-01T00:00:00.Z"))
     }
 
+    func testAnInterruptedPaykitRequestSendIsReleasedNotRetried() async throws {
+        // A v0.1 request's send prepared before an upgrade: nothing can pay the request now, so Send Pending offers its release.
+        let request = OnchainSendRequestID(paymentRequestId: "request", counterparty: "payee", billingPeriodStartsAt: nil)
+        let interrupted = OnchainSendAttempt(
+            id: UUID(), walletId: walletId, requestId: request, orderId: nil,
+            address: "bcrt1qrequest", amountSats: 1000, isMaxAmount: false, status: .pending, txid: txid,
+            followupContext: .init(feeSats: 100, feeRate: 1, tags: [], contact: nil, createdAt: 123),
+            recoveryContext: .init(inputs: [.init(txid: String(repeating: "cd", count: 32), vout: 0)],
+                                   satsPerVbyte: 1, paymentIdentity: "payer", candidateTxids: [txid])
+        )
+        XCTAssertTrue(interrupted.canBeAbandoned)
+        XCTAssertFalse(interrupted.canRetrySamePayment)
+        let release = OnchainFundingReleaseService(attemptService: OnchainSendAttemptService(store: MemoryAttemptStore()))
+        let hasEnded = await release.fundingHasEnded(interrupted)
+        XCTAssertTrue(hasEnded)
+    }
+
     @MainActor
     func testAcceptedPaykitRequestPaymentResolvesFromSendPending() async throws {
         let store = MemoryAttemptStore()
