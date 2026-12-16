@@ -144,6 +144,8 @@ final class PaykitWalletService: Sendable {
             // An open wallet has nothing left to take over, whatever question an earlier start left open.
             Task { @MainActor in PaykitSignerTakeover.shared.clearQuestion() }
             NotificationCenter.default.post(name: PaykitWalletService.walletOpenedNotification, object: nil)
+            // The stored requests are readable now, even before a receive brings anything new.
+            NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
         }
     )
 
