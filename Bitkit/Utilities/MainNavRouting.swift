@@ -203,8 +203,9 @@ final class ContactLinkRouter {
         } catch {
             guard isCurrent() else { return false }
             Logger.warn("Failed to load contacts before routing contact link: \(error)", context: "ContactLinkRouter")
+            // A failed link is dropped, so a later foreground or session change doesn't route it again.
+            app.dropPendingDeepLink(url)
             if case ContactsManagerError.ringIdentity = error {
-                app.dropPendingDeepLink(url)
                 app.toast(type: .error, title: t("contacts__nav_title"), description: error.localizedDescription)
             } else {
                 app.toast(type: .error, title: t("other__qr_error_header"), description: t("other__qr_error_text"))

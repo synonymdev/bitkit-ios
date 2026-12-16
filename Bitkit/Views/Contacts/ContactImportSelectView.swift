@@ -66,7 +66,7 @@ struct ContactImportSelectView: View {
             }
         } label: {
             HStack(spacing: 16) {
-                contactAvatar(name: contact.displayName, imageUrl: contact.profile.imageUrl)
+                PubkyContactAvatar(contact: contact, size: 48)
 
                 VStack(alignment: .leading, spacing: 4) {
                     CaptionText(contact.profile.truncatedPublicKey.localizedUppercase)
@@ -93,19 +93,6 @@ struct ContactImportSelectView: View {
             .foregroundColor(isSelected ? .pubkyGreen : .clear)
             .frame(width: 24, height: 24)
             .accessibilityHidden(true)
-    }
-
-    // MARK: - Contact Avatar
-
-    private func contactAvatar(name: String, imageUrl: String?) -> some View {
-        Group {
-            if let imageUrl {
-                PubkyImage(uri: imageUrl, size: 48)
-            } else {
-                ContactAvatarLetter(source: name, size: 48)
-            }
-        }
-        .accessibilityHidden(true)
     }
 
     // MARK: - Footer Bar
