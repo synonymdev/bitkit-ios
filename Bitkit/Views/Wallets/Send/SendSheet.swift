@@ -680,16 +680,28 @@ struct SendSheet: View {
         case none
     }
 
-    /// When the review is decided again: at once on Confirm, once Confirm shows again from a screen on top of it.
-    static func spendingRecheck(root: SendRoute, path: [SendRoute]) -> SpendingRecheck {
+    /// When the review is decided again: at once on an idle Confirm; once Confirm shows again from a screen on top of
+    /// it, or once a swipe still waiting on its warning or authentication ends without paying.
+    static func spendingRecheck(root: SendRoute, path: [SendRoute], isConfirmLocked: Bool = false) -> SpendingRecheck {
         let route = path.last ?? root
-        if route == .confirm { return .now }
+        if route == .confirm { return isConfirmLocked ? .onConfirm : .now }
         switch route {
         case .tag, .feeRate, .feeCustom, .utxoSelection:
             return (root == .confirm || path.contains(.confirm)) ? .onConfirm : .none
         default:
             return .none
         }
+    }
+
+    /// Runs a recheck the first Savings sync left for Confirm, once Confirm shows idle with the node running. A swipe that
+    /// paid meanwhile is submitted, so the recheck leaves it alone.
+    private func runDeferredSpendingRecheck() {
+        guard flow.rechecksSpendingOnConfirm, (flow.navigationPath.last ?? currentRoot) == .confirm, !flow.isConfirmLocked,
+              !isPreparingRequest, app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running else { return }
+        flow.rechecksSpendingOnConfirm = false
+        guard spendingReviewLostCover else { return }
+        flow.hasValidatedAfterSync = false
+        validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
     }
 
     private var spendingReviewLostCover: Bool {
@@ -843,7 +855,10 @@ struct SendSheet: View {
         }
         .animation(.easeInOut(duration: 0.3), value: shouldShowSyncOverlay)
         .interactiveDismissDisabled(!hwSend.canLeave || flow.isConfirmLocked)
-        .onChange(of: flow.isConfirmLocked) { _, isLocked in onConfirmLockChange(isLocked) }
+        .onChange(of: flow.isConfirmLocked) { _, isLocked in
+            onConfirmLockChange(isLocked)
+            runDeferredSpendingRecheck()
+        }
         .sheet(isPresented: reconnectPairingBinding) {
             HardwarePairingSheet(config: HardwarePairingSheetItem())
         }
@@ -879,15 +894,7 @@ struct SendSheet: View {
             }
         }
         .onChange(of: flow.navigationPath) { oldPath, newPath in
-            if flow.rechecksSpendingOnConfirm, (newPath.last ?? currentRoot) == .confirm {
-                flow.rechecksSpendingOnConfirm = false
-                if spendingReviewLostCover, !isPreparingRequest, app.hasSendPaymentTarget,
-                   wallet.nodeLifecycleState == .running
-                {
-                    flow.hasValidatedAfterSync = false
-                    validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
-                }
-            }
+            runDeferredSpendingRecheck()
             if flow.noteContactPickerNavigation(oldPath: oldPath, newPath: newPath) {
                 releaseAbandonedContactSelection()
             }
@@ -929,6 +936,7 @@ struct SendSheet: View {
             setUpSend()
         }
         .onChange(of: wallet.nodeLifecycleState) { _, state in
+            runDeferredSpendingRecheck()
             // A scan in flight has cleared the previous target and not yet set its own, so the miss is noted first.
             if state == .running, Self.notesMissedValidation(
                 route: flow.navigationPath.last ?? currentRoot,
@@ -971,7 +979,7 @@ struct SendSheet: View {
             // A Spending review validated before this sync on channels that have since gone is decided as if it had
             // waited. Clearing the validation also lets a wait for the channels time out into Savings.
             if spendingReviewLostCover {
-                switch Self.spendingRecheck(root: currentRoot, path: flow.navigationPath) {
+                switch Self.spendingRecheck(root: currentRoot, path: flow.navigationPath, isConfirmLocked: flow.isConfirmLocked) {
                 case .now: flow.hasValidatedAfterSync = false
                 case .onConfirm: flow.rechecksSpendingOnConfirm = true
                 case .none: break
