@@ -270,7 +270,7 @@ final class SendSheetLifecycleTests: XCTestCase {
     }
 
     func testAmountKeepsItsTypedDraftWhenTheStepIsRebuilt() async throws {
-        let (app, sheets, prompt, window, _) = makeHost()
+        let (app, sheets, prompt, window, wallet) = makeHost()
         defer { sheets.hideSheet(reason: "Test cleanup"); window.isHidden = true; window.rootViewController = nil }
         app.scannedLightningInvoice = LightningInvoice(
             bolt11: "amountless", paymentHash: Data(), amountSatoshis: 0, timestampSeconds: 0, expirySeconds: 0,
@@ -289,6 +289,15 @@ final class SendSheetLifecycleTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertTrue(flow.draftAmountInput === input)
         XCTAssertEqual(flow.draftAmountInput?.amountSats, 123)
+
+        // Continue saved 123; back on Amount the payer changes it to 12, then the step is rebuilt again
+        wallet.sendAmountSats = 123
+        input.updateFromSats(12, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()))
+        prompt.isSendMounted = false
+        try await Task.sleep(for: .milliseconds(500))
+        prompt.isSendMounted = true
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(flow.draftAmountInput?.amountSats, 12, "The saved amount must not replace a later edit")
         sheets.hideSheet(reason: "Close rebuilt amount")
     }
 

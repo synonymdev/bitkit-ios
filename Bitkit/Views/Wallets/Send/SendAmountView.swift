@@ -330,7 +330,10 @@ struct SendAmountView: View {
                 wallet.sendAmountSats = nil
             }
 
-            if app.contactPaymentContext?.incomingPaymentRequest == nil {
+            // The sheet keeps this keypad for the recipient, so Back from Confirm or the sync overlay showing Amount again
+            // keeps the payer's last edit rather than the amount Continue saved
+            if app.contactPaymentContext?.incomingPaymentRequest == nil, !amountViewModel.isSeeded {
+                amountViewModel.isSeeded = true
                 if Self.keepsDraft(draftGeneration: wallet.sendAmountDraftGeneration, sendGeneration: app.sendStateGeneration) {
                     // A draft saved by a funding switch outlives the view, a cleared one too; a scanned amount was only
                     // its prefill
