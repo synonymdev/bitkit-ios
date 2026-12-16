@@ -545,8 +545,16 @@ struct SendAmountView: View {
             if wallet.selectedFeeRateSatsPerVByte == nil {
                 // Earlier lookups failed (a fee outage), so coin selection would have no rate: load it again here,
                 // keeping the typed amount, rather than leave Continue failing until Confirm could offer Try Again
+                let tookAvailable = isMaxAmountSend
                 try await wallet.loadFeeRateWithRetry(speed: wallet.selectedSpeed)
                 guard ownsVisit() else { return }
+                if tookAvailable {
+                    // Available counted the whole balance without a rate. The payer reviews the maximum left after the fee.
+                    await calculateMaxSendableAmount()
+                    guard ownsVisit() else { return }
+                    amountViewModel.updateFromSats(availableAmount, currency: currency)
+                    return
+                }
             }
             if settings.coinSelectionMethod == .manual {
                 try await wallet.loadAvailableUtxos()
