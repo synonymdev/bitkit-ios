@@ -1,22 +1,20 @@
 <journey name="blocked manual request retry">
   <description>
-    Requires two incoming one-time Bitcoin requests A and B in a funded disposable regtest wallet,
-    normal payment PIN enabled, and an unresolved software on-chain receipt belonging to A.
-    Creating the controlled unresolved receipt is a manual fixture prerequisite; a seeded receipt
-    must be labelled as state injection, not evidence of a native failure. A and B must have distinct
-    request identities. Record the original amount, recipient and transaction ID for A before starting.
-    The original-payment retry journey provides the existing recovery steps. Backend confirmation and
-    exactly-once payment verification remain manual checks. Never use real BTC or USDT for this fixture.
+    Requires two incoming Bitcoin Payment Requests A and B in a funded disposable regtest wallet
+    built with Paykit UI enabled, normal payment PIN enabled, and a payment of A that Paykit reports
+    as possibly paid, so A needs a check. Creating that state is a manual fixture prerequisite; a
+    seeded check must be labelled as state injection, not evidence of a native failure. A and B must
+    have distinct request identities. On Paykit v0.2 Bitkit keeps no manual payment reservation: a
+    request that needs a check offers no Pay, and Paykit asks before paying it again, so it does not
+    block another request. Backend confirmation and exactly-once payment verification remain manual
+    checks. Never use real BTC or USDT for this fixture.
   </description>
   <actions>
-    <action>Open incoming request B and verify its requested amount and recipient on the confirmation screen</action>
-    <action>Swipe to pay and complete the normal payment PIN authorization without recording entered digits</action>
-    <action>Verify the retained original payment A is shown as pending and no success is reported for B</action>
-    <action>Verify A still shows its original amount and transaction ID</action>
-    <action>Complete A using its existing original-payment recovery flow and fresh fee and PIN approval when required</action>
-    <action>Reopen the unpaid request B from pending requests and verify its original amount and recipient</action>
-    <action>Swipe to pay and cancel the payment PIN; verify B remains unpaid</action>
-    <action>Reopen B, review its exact amount and fees, swipe to pay and complete a fresh payment PIN authorization</action>
-    <action>Verify B can complete once rather than failing because a previous manual payment is already recorded</action>
+    <action>Open the Payment Requests bell (id "PaymentRequestsBell") and verify A shows "This payment may already have been paid. Check it before paying again." with no Pay or Dismiss</action>
+    <action>Tap Pay on B (id "PaymentRequestPay-&lt;requestHash&gt;") and verify the Payment Request sheet (id "PaymentRequestSheet") shows its requested amount and the requester in From (id "PaymentRequestFrom")</action>
+    <action>Tap Pay (id "PaymentRequestConfirmPay") and cancel the payment PIN; verify the sheet stays open and B remains unpaid</action>
+    <action>Tap Pay again and complete a fresh payment PIN authorization without recording entered digits</action>
+    <action>Verify the sheet closes with the toast "Your payment went through." (id "PaymentRequestPaidToast") or "Your payment is on its way.", and that no payment of A was made</action>
+    <action>Verify B completes once and is listed under EARLIER as Paid, while A still shows its check note</action>
   </actions>
 </journey>

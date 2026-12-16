@@ -1,20 +1,18 @@
 <journey name="Payment Request Success Dismissal">
   <description>
-    Verifies that dismissing a successful Lightning Payment Request closes the send sheet without an error toast or duplicate payment, and that dismissing a later unpaid request does not send it. Requires two linked disposable regtest wallets, with the payer funded for 11,007 sats plus fees and channel reserves so 5,000 sats remain spendable after the first payment. Never use real funds. Run only when regtest payments are authorized. The same journey runs on Android; only the confirmation implementation differs. Observe or record the screen during dismissal because a transient toast may disappear before the next UI snapshot.
+    Verifies that a paid Lightning Payment Request closes its sheet without an error toast or duplicate payment, and that closing a later unpaid request sends nothing and leaves it pending. Requires two disposable regtest wallets saved as each other's contacts, built with Paykit UI enabled, with the payer funded for 11,007 sats plus fees and channel reserves so 5,000 sats remain spendable after the first payment. Never use real funds. Observe or record the screen because a toast may disappear before the next UI snapshot. The requester keeps each request's Sent screen open to follow its status. Close a sheet with a downward swipe from its drag indicator.
   </description>
   <actions>
-    <action>On the requester, send the payer a Lightning Payment Request for 6,007 sats</action>
-    <action>On the payer, verify the Payment Request confirmation screen (id "PaymentRequestConfirm") shows 6,007 sats and Spending is selected</action>
-    <action>Swipe to pay using the control with id "GRAB" and complete authorization if requested</action>
-    <action>Verify the success screen (id "SendSuccess") is visible</action>
-    <action>Tap Close and observe the screen for five seconds</action>
-    <action>Verify the send sheet is closed and no send error toast appears</action>
+    <action>On the requester, send the payer a Lightning Payment Request for 6,007 sats and keep the Sent screen (id "PaymentRequestSent") open</action>
+    <action>On the payer, verify the Payment Request sheet (id "PaymentRequestSheet") shows 6,007 sats and Spending is selected (id "PaymentRequestPayFrom-spending")</action>
+    <action>Tap Pay (id "PaymentRequestConfirmPay") and complete authorization if requested</action>
+    <action>Verify the sheet closes by itself and the toast "Your payment went through." (id "PaymentRequestPaidToast") appears, with no error toast</action>
     <action>Verify the payer's Activity contains exactly one outgoing payment for this request</action>
-    <action>On the requester, verify the original request records the completed Lightning payment without another payment from the payer</action>
-    <action>On the payer, reopen the app and verify the completed request does not send another payment</action>
-    <action>On the requester, send the payer a new Lightning Payment Request for 5,000 sats</action>
-    <action>On the payer, verify the Payment Request confirmation screen (id "PaymentRequestConfirm") shows the new amount and Spending is selected</action>
-    <action>Close the confirmation without paying and observe the screen for five seconds</action>
-    <action>Verify the send sheet stays closed, no send error toast appears, and no payment was made for the second request</action>
+    <action>On the requester, close any received-payment sheet covering the Sent screen, leaving it open underneath, and verify the Sent card's status (id "PaymentRequestStatus") shows Paid</action>
+    <action>On the payer, terminate and relaunch the app and verify the completed request sends no other payment and is not presented again</action>
+    <action>On the requester, send the payer a new Lightning Payment Request for 5,000 sats and keep its Sent screen open</action>
+    <action>On the payer, verify the sheet shows the new amount, then close it without paying and observe the screen for five seconds</action>
+    <action>Verify no error toast appears, no payment was made, and the request is still listed as pending under the bell (id "PaymentRequestsBell")</action>
+    <action>Tap its Dismiss (id "PaymentRequestDismiss-&lt;requestHash&gt;") in the list; on the requester, verify its Sent card shows "Rejected"</action>
   </actions>
 </journey>
