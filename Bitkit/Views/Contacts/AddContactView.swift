@@ -245,7 +245,12 @@ struct AddContactView: View {
             Logger.info("Contact save stopped by a session change", context: "AddContactView")
         } catch {
             Logger.error("Failed to save contact: \(error)", context: "AddContactView")
-            app.toast(type: .error, title: t("contacts__add_error"), description: error.localizedDescription)
+            // Signed out there is no wallet to save into; the localized title says enough.
+            if pubkyProfile.publicKey == nil {
+                app.toast(type: .error, title: t("contacts__edit_error"))
+            } else {
+                app.toast(type: .error, title: t("contacts__add_error"), description: AppViewModel.toastDescription(for: error))
+            }
         }
     }
 }

@@ -370,6 +370,25 @@ final class ContactsRoutingTests: XCTestCase {
         }
     }
 
+    func testARingIdentitysOwnLinkOpensAndOnlyAnAddContactLinkFails() async throws {
+        let savedReference = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = savedReference }
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, ownKey)
+        let profile = PubkyProfileManager()
+        profile.publicKey = ownKey
+        profile.isInitialized = true
+        let contacts = DiscoveryCountingContactsManager()
+
+        let ownLinkOpens = try await preparePubkyContactLink(profile: profile, contacts: contacts, linkPublicKey: ownKey)
+        XCTAssertTrue(ownLinkOpens)
+        do {
+            _ = try await preparePubkyContactLink(profile: profile, contacts: contacts, linkPublicKey: contactKey)
+            XCTFail("A Ring identity's link to add a contact must fail")
+        } catch {
+            XCTAssertEqual(error as? ContactsManagerError, .ringIdentity)
+        }
+    }
+
     private func makeContact(_ publicKey: String) -> PubkyContact {
         PubkyContact(
             publicKey: publicKey,

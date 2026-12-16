@@ -3,6 +3,27 @@ import Combine
 import Foundation
 import Paykit
 
+/// How many starts are opening the Paykit wallet; while any is, its contacts are not read yet.
+@MainActor
+@Observable
+final class PaykitWalletStarts {
+    static let shared = PaykitWalletStarts()
+
+    private var count = 0
+
+    var isOpening: Bool {
+        count >= 1
+    }
+
+    func begin() {
+        count += 1
+    }
+
+    func end() {
+        count -= 1
+    }
+}
+
 /// Paykit v0.2's wallet on this device: it enrolls the user's own identity (or reopens the installed app), resumes the
 /// payments a restart cut short and reads the feed. Off while `PaykitFeatureFlags` is off.
 final class PaykitWalletService: Sendable {
@@ -29,7 +50,9 @@ final class PaykitWalletService: Sendable {
     }
 
     func start() async {
+        await PaykitWalletStarts.shared.begin()
         await lifecycle.start()
+        await PaykitWalletStarts.shared.end()
     }
 
     /// Ends the feed and releases the store's writer, so another handle can open it. A takeover question or yes belongs

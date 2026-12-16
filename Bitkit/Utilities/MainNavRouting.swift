@@ -13,14 +13,22 @@ func canRoutePubkyContactLink(
 func preparePubkyContactLink(
     profile: PubkyProfileManager,
     contacts: ContactsManager,
+    linkPublicKey: String? = nil,
     hasStoredIdentity: () throws -> Bool = { try PubkyProfileManager.hasStoredIdentity() }
 ) async throws -> Bool {
     guard profile.isInitialized, profile.initializationErrorMessage == nil,
           !profile.isRestoringSession, !profile.isDeletingProfile, !Task.isCancelled
     else { return false }
     guard profile.isAuthenticated else { return (try? hasStoredIdentity()) == false }
-    // Contacts of a Ring identity never load, so a contact link fails at once instead of waiting for the wallet.
-    guard !profile.isRingAdoptedIdentity else { throw ContactsManagerError.ringIdentity }
+    // Contacts of a Ring identity never load. As for a scan, its own profile and known contacts still open; a link that
+    // would open Add Contact fails at once instead of waiting for the wallet.
+    if profile.isRingAdoptedIdentity {
+        guard let linkPublicKey,
+              PubkyPublicKeyFormat.matches(linkPublicKey, profile.publicKey)
+              || contacts.contacts.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, linkPublicKey) })
+        else { throw ContactsManagerError.ringIdentity }
+        return !Task.isCancelled
+    }
     guard let session = profile.currentSession else { return false }
     do {
         try await contacts.refreshContacts(for: session.publicKey)
@@ -194,7 +202,9 @@ final class ContactLinkRouter {
         isCurrent: @escaping @MainActor () -> Bool
     ) async -> Bool {
         do {
-            return try await preparePubkyContactLink(profile: profile, contacts: contacts) && isCurrent()
+            return try await preparePubkyContactLink(
+                profile: profile, contacts: contacts, linkPublicKey: PubkyContactLink.publicKey(from: url)
+            ) && isCurrent()
         } catch is CancellationError {
             return false
         } catch PaykitContactsError.walletUnavailable {
@@ -231,7 +241,9 @@ final class ContactLinkRouter {
         switch wait {
         case .open:
             do {
-                return try await preparePubkyContactLink(profile: profile, contacts: contacts) && isCurrent()
+                return try await preparePubkyContactLink(
+                    profile: profile, contacts: contacts, linkPublicKey: PubkyContactLink.publicKey(from: url)
+                ) && isCurrent()
             } catch is CancellationError {
                 return false
             } catch {

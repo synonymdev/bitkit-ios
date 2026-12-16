@@ -10,6 +10,7 @@ struct ContactsListView: View {
     @State private var showAddContactSheet = false
     @State private var loadGeneration = 0
     @State private var signerTakeover = PaykitSignerTakeover.shared
+    @State private var walletStarts = PaykitWalletStarts.shared
 
     private var isSearching: Bool {
         !searchText.trimmingCharacters(in: .whitespaces).isEmpty
@@ -31,7 +32,10 @@ struct ContactsListView: View {
             Group {
                 if pubkyProfile.isRingAdoptedIdentity {
                     ringUnavailableContent
-                } else if contactsManager.isLoading && contactsManager.contacts.isEmpty {
+                } else if contactsManager.contacts.isEmpty,
+                          contactsManager.isLoading || (walletStarts.isOpening && !contactsManager.hasLoaded)
+                {
+                    // A wallet still opening has no contacts to read yet, so its first load is still to come.
                     loadingContent
                 } else if contactsManager.contacts.isEmpty, let errorMessage = contactsManager.loadErrorMessage {
                     errorContent(message: errorMessage)
