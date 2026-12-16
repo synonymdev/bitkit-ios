@@ -48,6 +48,13 @@ struct LnurlWithdrawConfirm: View {
             .accessibilityIdentifier("WithdrawConfirmButton")
         }
         .navigationBarHidden(true)
+        .onAppear {
+            // Back from Withdrawal Failed shows Confirm again: a retry from it owns its own result, while callbacks from
+            // the earlier visit stay ignored
+            if visit.isLeft {
+                visit = ConfirmScreenVisit()
+            }
+        }
         .onDisappear { visit.leave() }
         .padding(.horizontal, 16)
         .sheetBackground()
