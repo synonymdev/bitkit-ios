@@ -117,13 +117,15 @@ struct SendEnterManuallyView: View {
     }
 
     /// Continue cleared the sheet's fee rate before its lookup, and the lookup no longer writes once abandoned. A
-    /// recipient pasted or scanned meanwhile still needs one at the default speed, unless the payer has picked another.
+    /// recipient pasted or scanned meanwhile still needs one at the default speed, unless the payer has picked another
+    /// or the send has loaded its own.
     private func reloadClearedFeeRate() {
         guard wallet.selectedFeeRateSatsPerVByte == nil else { return }
         let speed = settings.defaultTransactionSpeed
         Task {
             // Not through the retry loader: its failure flag belongs to the send that loads it, not this cleanup
-            try? await wallet.setFeeRate(speed: speed) { wallet.selectedSpeed == speed }
+            // Only a missing rate is filled, so a slower reload never replaces a rate the new send already loaded
+            try? await wallet.setFeeRate(speed: speed) { wallet.selectedSpeed == speed && wallet.selectedFeeRateSatsPerVByte == nil }
         }
     }
 
