@@ -1039,7 +1039,10 @@ struct SendSheet: View {
             try? await Task.sleep(for: .seconds(Self.syncTimeoutSeconds))
             // A validated send still waiting for its first Savings sync times out too
             guard !Task.isCancelled, syncTimeoutPhase.isActive,
-                  !flow.hasValidatedAfterSync || !wallet.hasSyncedOnchainSinceStart else { return }
+                  !flow.hasValidatedAfterSync || !wallet.hasSyncedOnchainSinceStart || flow.rechecksSpendingOnConfirm
+            else { return }
+            // The overlay hides the screen on top of Confirm, so the recheck waiting for Confirm runs as the timeout
+            flow.rechecksSpendingOnConfirm = false
 
             handleSyncTimeout()
         }
