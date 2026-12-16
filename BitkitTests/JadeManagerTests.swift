@@ -297,6 +297,31 @@ final class JadeManagerTests: XCTestCase {
         XCTAssertEqual(store.droppedIds, [fundingWalletId], "kept, so the next wired connect tries again")
     }
 
+    func testAWiredConnectWithoutTaprootKeepsTheDroppedMarkAfterDroppingWhatItReaches() async throws {
+        service.stubs.scanned = [JadeFixtures.device()]
+        service.stubs.exportHandler = { _ in
+            JadeAccountExport(masterFingerprint: "deadbeef", accountIndex: 0, accounts: [
+                JadeAccount(variant: .wpkh, xpub: JadeFixtures.xpub, derivationPath: "m/84'/1'/0'"),
+                JadeAccount(variant: .shWpkh, xpub: "upubSh", derivationPath: "m/49'/1'/0'"),
+            ])
+        }
+        let fundingWalletId = try HwWalletId.derive(xpubs: ["nativeSegwit": JadeFixtures.xpub], vendor: .blockstream)
+        let legacyWalletId = try HwWalletId.derive(
+            xpubs: ["nativeSegwit": JadeFixtures.xpub, AddressScriptType.nestedSegwit.stringValue: "upubSh"],
+            vendor: .blockstream
+        )
+        store.taggedIds = [legacyWalletId]
+        store.droppedIds = [fundingWalletId]
+        let moves = SnapshotPersistQueue()
+        let sut = makeManager(keptTagMoves: moves)
+
+        try await sut.connect(path: JadeFixtures.blePath)
+        await moves.drain(walletId: fundingWalletId)
+
+        XCTAssertEqual(store.deletedTagIds, [legacyWalletId])
+        XCTAssertEqual(store.droppedIds, [fundingWalletId], "kept until a connect can rebuild the taproot id")
+    }
+
     func testAWiredConnectKeepsTheDroppedMarkWhenTheTagsCannotBeRead() async throws {
         service.stubs.scanned = [JadeFixtures.device()]
         service.stubs.exportHandler = { _ in

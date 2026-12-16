@@ -307,8 +307,10 @@ enum HwKnownDeviceStorage {
         let previousNames = backupSnapshot()
         UserDefaults.standard.removeObject(forKey: key)
         UserDefaults.standard.removeObject(forKey: pendingNamesKey)
+        droppedMarksLock.lock()
         UserDefaults.standard.removeObject(forKey: droppedJadeWalletIdsKey)
         UserDefaults.standard.removeObject(forKey: pairedDroppedJadeWalletIdsKey)
+        droppedMarksLock.unlock()
         notifyIfNamesChanged(from: previousNames)
     }
 
@@ -331,12 +333,14 @@ enum HwKnownDeviceStorage {
     /// Its held copy goes too, so backups stop carrying it.
     static func clearJadeWalletDataDropped(walletId: String) {
         var cleared = false
+        droppedMarksLock.lock()
         for key in [droppedJadeWalletIdsKey, pairedDroppedJadeWalletIdsKey] {
             let ids = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
             guard ids.contains(walletId) else { continue }
             UserDefaults.standard.set(ids.subtracting([walletId]).sorted(), forKey: key)
             cleared = true
         }
+        droppedMarksLock.unlock()
         if cleared {
             namesChangedSubject.send()
         }
@@ -370,12 +374,21 @@ enum HwKnownDeviceStorage {
         return true
     }
 
+    /// Held across each read and write of a dropped-mark list, so a mark a backup restore adds is never lost to a
+    /// clear of another Jade's mark running at the same time.
+    private static let droppedMarksLock = NSLock()
+
     @discardableResult
     private static func add(_ walletIds: Set<String>, toKey key: String, notify: Bool) -> Bool {
+        droppedMarksLock.lock()
         let ids = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
         let merged = ids.union(walletIds.filter { !$0.isEmpty })
-        guard merged != ids else { return false }
+        guard merged != ids else {
+            droppedMarksLock.unlock()
+            return false
+        }
         UserDefaults.standard.set(merged.sorted(), forKey: key)
+        droppedMarksLock.unlock()
         if notify {
             namesChangedSubject.send()
         }

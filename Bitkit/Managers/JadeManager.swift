@@ -529,7 +529,11 @@ final class JadeManager {
                         left = failed
                     }
                     if left.isEmpty {
-                        store.clearDataDropped(walletId: walletId)
+                        // An export without taproot cannot rebuild the id an older taproot pairing kept its data
+                        // under: the mark stays for a connect that reads every account.
+                        if xpubs[AddressScriptType.taproot.stringValue] != nil {
+                            store.clearDataDropped(walletId: walletId)
+                        }
                     } else {
                         Logger.warn("Failed to drop the tags kept under a Jade's older wallet ids", context: Self.logContext)
                     }

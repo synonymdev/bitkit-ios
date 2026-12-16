@@ -380,6 +380,17 @@ final class HwKnownDeviceStorageTests: XCTestCase {
         XCTAssertEqual(HwKnownDeviceStorage.droppedJadeWalletIds(), ["jade:two"])
     }
 
+    func testClearingAMarkWhileOthersAreAddedKeepsTheAddedOnes() {
+        let added = (0 ..< 200).map { "jade:added-\($0)" }
+        DispatchQueue.concurrentPerform(iterations: added.count) { index in
+            HwKnownDeviceStorage.markJadeWalletDataDropped(walletId: added[index])
+            HwKnownDeviceStorage.markJadeWalletDataDropped(walletId: "jade:cleared-\(index)")
+            HwKnownDeviceStorage.clearJadeWalletDataDropped(walletId: "jade:cleared-\(index)")
+        }
+
+        XCTAssertEqual(HwKnownDeviceStorage.droppedJadeWalletIds(), Set(added))
+    }
+
     func testARestoredMarkForAWalletPairedHereIsBackedUpButNotApplied() throws {
         let paired = makeJade(walletId: "jade:paired")
         HwKnownDeviceStorage.save(paired)
