@@ -750,6 +750,18 @@ struct SendSheet: View {
         validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
     }
 
+    /// Any Spending review whose channels and Spark can no longer pay it, a Lightning-only invoice included: its new
+    /// channel wait still times out, into Savings when it has an address and into Connection issues when it has none.
+    private var spendingLostCoverForTimeout: Bool {
+        Self.spendingReviewLostCover(
+            isUnified: app.scannedLightningInvoice != nil && app.contactPaymentContext == nil,
+            paysFromSpending: app.selectedWalletToPayFrom == .lightning,
+            channelsCanPay: channelsCanPayScannedInvoice,
+            sparkCanPay: sparkCanPayScannedInvoice,
+            hasSubmitted: hasSubmittedPayment
+        )
+    }
+
     private var spendingReviewLostCover: Bool {
         Self.spendingReviewLostCover(
             isUnified: app.scannedLightningInvoice != nil && app.scannedOnchainInvoice != nil && app.contactPaymentContext == nil,
@@ -1102,10 +1114,10 @@ struct SendSheet: View {
                       hasValidatedAfterSync: flow.hasValidatedAfterSync,
                       hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart,
                       rechecksSpendingOnConfirm: flow.rechecksSpendingOnConfirm,
-                      spendingLostCover: spendingReviewLostCover
+                      spendingLostCover: spendingLostCoverForTimeout
                   )
             else { return }
-            if Self.timeoutDefersToSwipe(spendingLostCover: spendingReviewLostCover, isConfirmLocked: flow.isConfirmLocked) {
+            if Self.timeoutDefersToSwipe(spendingLostCover: spendingLostCoverForTimeout, isConfirmLocked: flow.isConfirmLocked) {
                 // The swipe keeps the source it was approved with. Its release without paying rechecks Confirm, and the
                 // expired wait sends that recheck straight to Savings for a fresh review.
                 flow.channelWaitExpired = true
@@ -1114,7 +1126,7 @@ struct SendSheet: View {
             }
             // The overlay hides the screen on top of Confirm, so the recheck waiting for Confirm runs as the timeout
             flow.rechecksSpendingOnConfirm = false
-            if spendingReviewLostCover {
+            if spendingLostCoverForTimeout {
                 // Channels that validated this review have dropped since, so it is decided again as a new wait
                 flow.hasValidatedAfterSync = false
             }
