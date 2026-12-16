@@ -680,6 +680,24 @@ struct SendSheet: View {
         case none
     }
 
+    enum FirstSyncStep: Equatable {
+        case validate, deferToConfirm, none
+    }
+
+    /// What the first Savings sync does with the review. A Spending review that lost its cover under a screen on top of
+    /// Confirm, or under a running swipe, waits for Confirm whether or not it was validated, so nothing re-routes that
+    /// screen. Otherwise a lost cover is decided at once, and a review not yet validated is validated now.
+    static func firstSyncStep(lostCover: Bool, recheck: SpendingRecheck, hasValidatedAfterSync: Bool) -> FirstSyncStep {
+        if lostCover {
+            switch recheck {
+            case .now: return .validate
+            case .onConfirm: return .deferToConfirm
+            case .none: break
+            }
+        }
+        return hasValidatedAfterSync ? .none : .validate
+    }
+
     /// When the review is decided again: at once on an idle Confirm; once Confirm shows again from a screen on top of
     /// it, or once a swipe still waiting on its warning or authentication ends without paying.
     static func spendingRecheck(root: SendRoute, path: [SendRoute], isConfirmLocked: Bool = false) -> SpendingRecheck {
@@ -981,16 +999,22 @@ struct SendSheet: View {
             let route = flow.navigationPath.last ?? currentRoot
             // A Spending review validated before this sync on channels that have since gone is decided as if it had
             // waited. Clearing the validation also lets a wait for the channels time out into Savings.
-            if spendingReviewLostCover {
-                switch Self.spendingRecheck(root: currentRoot, path: flow.navigationPath, isConfirmLocked: flow.isConfirmLocked) {
-                case .now: flow.hasValidatedAfterSync = false
-                case .onConfirm: flow.rechecksSpendingOnConfirm = true
-                case .none: break
-                }
+            let step = Self.firstSyncStep(
+                lostCover: spendingReviewLostCover,
+                recheck: Self.spendingRecheck(root: currentRoot, path: flow.navigationPath, isConfirmLocked: flow.isConfirmLocked),
+                hasValidatedAfterSync: flow.hasValidatedAfterSync
+            )
+            switch step {
+            case .deferToConfirm:
+                flow.rechecksSpendingOnConfirm = true
+                return
+            case .none:
+                return
+            case .validate:
+                flow.hasValidatedAfterSync = false
             }
             guard Self.reviewsBitcoinTarget(route), !isPreparingRequest,
-                  app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running,
-                  !flow.hasValidatedAfterSync, !hasSubmittedPayment else { return }
+                  app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running, !hasSubmittedPayment else { return }
             validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
         }
         .onChange(of: wallet.hasUsableChannels) { _, hasUsable in

@@ -2744,6 +2744,13 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(SendSheet.spendingRecheck(root: .confirm, path: [.tag]), .onConfirm)
         XCTAssertEqual(SendSheet.spendingRecheck(root: .options, path: [.confirm, .feeRate]), .onConfirm)
         XCTAssertEqual(SendSheet.spendingRecheck(root: .amount, path: [.feeRate]), .none)
+        // A review that lost cover under a screen or a swipe waits for Confirm, validated or not
+        for validated in [false, true] {
+            XCTAssertEqual(SendSheet.firstSyncStep(lostCover: true, recheck: .onConfirm, hasValidatedAfterSync: validated), .deferToConfirm)
+            XCTAssertEqual(SendSheet.firstSyncStep(lostCover: true, recheck: .now, hasValidatedAfterSync: validated), .validate)
+        }
+        XCTAssertEqual(SendSheet.firstSyncStep(lostCover: false, recheck: .onConfirm, hasValidatedAfterSync: false), .validate)
+        XCTAssertEqual(SendSheet.firstSyncStep(lostCover: false, recheck: .now, hasValidatedAfterSync: true), .none)
         // A cancelled PIN returns to Confirm; an approved one pays and clears the pending recheck
         XCTAssertEqual(SendSheet.spendingRecheck(root: .confirm, path: [.pin]), .onConfirm)
         // A swipe waiting on its warning or authentication keeps the source it was approved with
