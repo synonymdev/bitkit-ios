@@ -65,7 +65,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     }
 
     /// `LightningService` keys a send by its payment hash on both rails, so the journal's hash is the attempt's key.
-    func payLightning(bolt11: String, amountMsats: UInt64, attemptId _: String) async throws {
+    func payLightning(bolt11: String, amountMsats: UInt64, attemptId _: String) async throws -> PaykitLightningRail? {
         guard let invoice = try? LDKNode.Bolt11Invoice.fromStr(invoiceStr: bolt11) else { throw PaykitRailError.notSent("invalid invoice") }
         let sats: UInt64?
         if let invoiceMsats = invoice.amountMilliSatoshis() {
@@ -75,13 +75,43 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             guard amountMsats % 1000 == 0 else { throw PaykitRailError.notSent("fraction of a sat") }
             sats = amountMsats / 1000
         }
+        let paymentHash: String
         do {
-            _ = try await lightning.send(bolt11: bolt11, sats: sats)
+            paymentHash = try await lightning.send(bolt11: bolt11, sats: sats)
         } catch {
             guard Self.sentNothing(error) else { throw error }
             Logger.info("Paykit Lightning send refused before submission: \(error)", context: "PaykitRails")
             throw PaykitRailError.notSent("lightning send refused")
         }
+        return switch lightning.attemptRail(paymentHash: paymentHash) {
+        case .ldk: .ldk
+        case .channelFree: .spark
+        case nil: nil
+        }
+    }
+
+    func sparkAttempts(paymentHash: String) async -> Int? {
+        guard let payments = try? await lightning.channelFreeRailPayments() else { return nil }
+        return Self.outboundAttempts(payments, paymentHash: paymentHash)
+    }
+
+    func isOwnLightningFailure(paymentHash: String, on rail: PaykitLightningRail, sparkAttemptsBefore: Int?) async -> Bool {
+        switch rail {
+        case .ldk:
+            // A send resets LDK's one entry for the invoice, so after this send returned its failure is this send's.
+            return await ldkOutbound(paymentHash: paymentHash).payment?.status == .failed
+        case .spark:
+            guard let before = sparkAttemptsBefore, let payments = try? await lightning.channelFreeRailPayments() else { return false }
+            let attempts = payments.filter {
+                $0.direction == .outbound && $0.paymentHash.caseInsensitiveCompare(paymentHash) == .orderedSame
+            }
+            // Spark lists one entry per attempt: once it lists this send's, and none is pending or paid, this one failed.
+            return attempts.count > before && attempts.allSatisfy { $0.status == .failed }
+        }
+    }
+
+    static func outboundAttempts(_ payments: [ChannelFreeRailPayment], paymentHash: String) -> Int {
+        payments.filter { $0.direction == .outbound && $0.paymentHash.caseInsensitiveCompare(paymentHash) == .orderedSame }.count
     }
 
     func lightningPayment(paymentHash: String) async throws -> PaykitRailPayment? {
@@ -155,9 +185,9 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 onPreDispatchFailure: { _ in }
             )
         } catch OnchainSendAttemptError.preDispatch {
-            throw PaykitRailError.notSent("on-chain send not prepared")
+            throw notSent(attemptId, "on-chain send not prepared")
         } catch OnchainSendAttemptError.blocked {
-            throw PaykitRailError.notSent("another on-chain send is unresolved")
+            throw notSent(attemptId, "another on-chain send is unresolved")
         }
         switch result {
         case let .accepted(txid):
@@ -180,13 +210,21 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     }
 
     private func sendThroughSpark(address: String, sats: UInt64, maxFeeSats: UInt64?, attemptId: String) async throws -> String {
-        try persist(attemptId, PaykitRailOnchainSend(route: .spark, address: address, sats: sats, startedAt: Self.nowSeconds()))
+        // Spark keeps this key as the withdrawal's id, so its close names this send and no other.
+        let withdrawalKey = UUID().uuidString.lowercased()
+        try persist(attemptId, PaykitRailOnchainSend(
+            route: .spark, address: address, sats: sats, startedAt: Self.nowSeconds(), withdrawalKey: withdrawalKey
+        ))
         let sent: String
         do {
-            sent = try await SparkManager.shared.withdraw(to: address, amountSats: sats, contact: nil, maxFeeSats: maxFeeSats)
+            sent = try await SparkManager.shared.withdraw(
+                to: address, amountSats: sats, contact: nil, maxFeeSats: maxFeeSats, idempotencyKey: withdrawalKey
+            )
         } catch is SparkWithdrawalNotSent {
-            sends.remove(attemptId)
-            throw PaykitRailError.notSent("spark withdrawal refused")
+            // A withdrawal Spark sent and then failed was closed by its own key, so its record already reads failed; only
+            // one refused before Spark took it is marked never sent.
+            guard sends.send(attemptId)?.failed != true else { throw PaykitRailError.notSent("spark withdrawal failed") }
+            throw notSent(attemptId, "spark withdrawal refused")
         }
         // Spark returns its payment id while it gives no txid yet; the journal settles it later.
         guard Self.isTxid(sent) else { throw PaykitRailInDoubt() }
@@ -228,8 +266,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             _ = try await lightning.send(bolt11: payment.invoice)
         } catch {
             guard Self.sentNothing(error) else { throw error }
-            sends.remove(attemptId)
-            throw PaykitRailError.notSent("swap hold invoice refused")
+            throw notSent(attemptId, "swap hold invoice refused")
         }
         // The claim can take minutes, so the payment answers pending and a later look-up reads the claim's txid.
         let sends = sends
@@ -241,8 +278,16 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     }
 
     func onchainSend(attemptId: String) async throws -> PaykitRailOnchainStatus {
-        // Each route saves its send before anything goes out.
-        guard let send = sends.send(attemptId) else { return .unsent }
+        // Only the send's own record proves it never went out: the rail refused it before broadcasting. A missing or
+        // unreadable record proves nothing, so the attempt stays pending; the wallet's history is never matched to it.
+        let send: PaykitRailOnchainSend
+        switch sends.lookup(attemptId) {
+        case let .found(found): send = found
+        case .missing, .unreadable: return .pending
+        }
+        if send.notSent == true {
+            return .unsent
+        }
         if let txid = send.txid {
             return .sent(txid: txid)
         }
@@ -269,20 +314,11 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             await settleSavingsSend(attemptId: attemptId, requestId: requestId, txid: txid)
             return .sent(txid: txid)
         }
-        // The journal holds one attempt; once a later send replaced this one, only a confirmed candidate proves it paid,
-        // and a candidate the wallet no longer knows was released unpaid.
+        // The journal holds one attempt; once a later send replaced this one, only its own candidate confirming proves it
+        // paid. Anything else stays pending: the wallet's send history is never matched to an attempt.
         let isReplaced = try await !attempts.hasAttempt(for: requestId)
         guard isReplaced, let candidate = send.candidateTxid, let payments = await lightning.listPayments() else { return .pending }
-        if Self.confirmedAt(payments, txid: candidate) != nil {
-            return .sent(txid: candidate)
-        }
-        let isKnown = payments.contains {
-            if case let .onchain(txid, _) = $0.kind {
-                return txid.caseInsensitiveCompare(candidate) == .orderedSame
-            }
-            return false
-        }
-        return isKnown ? .pending : .failed
+        return Self.confirmedAt(payments, txid: candidate) != nil ? .sent(txid: candidate) : .pending
     }
 
     private func swapStatus(_ send: PaykitRailOnchainSend) async throws -> PaykitRailOnchainStatus {
@@ -300,15 +336,10 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             return .pending
         }
         if let resolution = await MainActor.run(body: { SparkManager.lastContactWithdrawalResolution }), send.isSettled(by: resolution) {
-            // The journal closed without a txid: Spark sent nothing.
+            // Spark closed this send's own withdrawal without a txid: it never went out.
             return resolution.txId.map { .sent(txid: $0) } ?? .failed
         }
-        for txid in SparkManager.contactWithdrawalTxIds {
-            guard let activity = try await CoreService.shared.activity.getOnchainActivityByTxId(txid: txid) else { continue }
-            if activity.address == send.address, activity.value == send.sats, activity.timestamp >= send.startedAt {
-                return .sent(txid: activity.txId)
-            }
-        }
+        // Otherwise pending: the wallet's withdrawals are never matched to an attempt.
         return .pending
     }
 
@@ -491,6 +522,12 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         UInt64(Date().timeIntervalSince1970)
     }
 
+    /// Marks the send's record as refused before anything went out, its proof that the attempt was never sent.
+    private func notSent(_ attemptId: String, _ reason: String) -> PaykitRailError {
+        sends.update(attemptId) { $0.notSent = true }
+        return .notSent(reason)
+    }
+
     private func persist(_ attemptId: String, _ send: PaykitRailOnchainSend) throws {
         do {
             try sends.save(attemptId, send)
@@ -525,11 +562,15 @@ struct PaykitRailOnchainSend: Codable, Equatable {
     var candidateTxid: String?
     /// Ended without paying the payee.
     var failed = false
+    /// The key this Spark send passed as the withdrawal's id.
+    var withdrawalKey: String?
+    /// The rail refused the send before broadcasting anything: the record's proof that it never went out.
+    var notSent: Bool?
 
-    /// Whether `resolution` closed this Spark withdrawal: same address and amount, closed after it started. A resolution
-    /// from before it started is an earlier withdrawal's.
+    /// Whether `resolution` closed this Spark send's own withdrawal, named by the key it sent with; never matched by
+    /// address, amount or time.
     func isSettled(by resolution: SparkContactWithdrawalResolution) -> Bool {
-        route == .spark && resolution.attempt == SparkWithdrawalAttempt(address: address, amountSats: sats) && resolution.resolvedAt >= startedAt
+        route == .spark && withdrawalKey != nil && resolution.withdrawalKey == withdrawalKey
     }
 }
 
@@ -569,13 +610,28 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
         self.defaults = defaults
     }
 
-    func send(_ attemptId: String) -> PaykitRailOnchainSend? {
-        lock.withLock { load()[attemptId] }
+    enum Lookup: Equatable {
+        case found(PaykitRailOnchainSend)
+        case missing
+        /// The record is there but can't be read: whether a send began is unknown.
+        case unreadable
     }
 
+    func send(_ attemptId: String) -> PaykitRailOnchainSend? {
+        lock.withLock { try? load()[attemptId] }
+    }
+
+    func lookup(_ attemptId: String) -> Lookup {
+        lock.withLock {
+            guard let sends = try? load() else { return .unreadable }
+            return sends[attemptId].map { .found($0) } ?? .missing
+        }
+    }
+
+    /// Refuses to write over a record it can't read, which would drop every other attempt's send.
     func save(_ attemptId: String, _ send: PaykitRailOnchainSend) throws {
         try lock.withLock {
-            var sends = load()
+            var sends = try load()
             sends[attemptId] = send
             try store(sends)
         }
@@ -584,14 +640,13 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
     /// The swap whose hold invoice has `holdHash`, with its attempt's ID.
     func swap(holdHash: String) -> (attemptId: String, send: PaykitRailOnchainSend)? {
         lock.withLock {
-            load().first { $0.value.holdHash?.caseInsensitiveCompare(holdHash) == .orderedSame }.map { ($0.key, $0.value) }
+            (try? load())?.first { $0.value.holdHash?.caseInsensitiveCompare(holdHash) == .orderedSame }.map { ($0.key, $0.value) }
         }
     }
 
     func update(_ attemptId: String, _ change: (inout PaykitRailOnchainSend) -> Void) {
         lock.withLock {
-            var sends = load()
-            guard var send = sends[attemptId] else { return }
+            guard var sends = try? load(), var send = sends[attemptId] else { return }
             change(&send)
             sends[attemptId] = send
             try? store(sends)
@@ -601,10 +656,9 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
     /// Records how Spark closed the open withdrawal `resolution` names, so the outcome survives a restart.
     func settle(_ resolution: SparkContactWithdrawalResolution) {
         lock.withLock {
-            var sends = load()
-            let open = sends.filter { $0.value.txid == nil && !$0.value.failed && $0.value.isSettled(by: resolution) }
-            // Spark runs one contact withdrawal at a time, so the latest one started before the close is the one it closed.
-            guard let (attemptId, send) = open.max(by: { $0.value.startedAt < $1.value.startedAt }) else { return }
+            guard var sends = try? load() else { return }
+            guard let (attemptId, send) = sends.first(where: { $0.value.txid == nil && !$0.value.failed && $0.value.isSettled(by: resolution) })
+            else { return }
             var settled = send
             if let txId = resolution.txId {
                 settled.txid = txId
@@ -616,16 +670,10 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
         }
     }
 
-    func remove(_ attemptId: String) {
-        lock.withLock {
-            var sends = load()
-            sends[attemptId] = nil
-            try? store(sends)
-        }
-    }
-
-    private func load() -> [String: PaykitRailOnchainSend] {
-        defaults.data(forKey: Self.key).flatMap { try? JSONDecoder().decode([String: PaykitRailOnchainSend].self, from: $0) } ?? [:]
+    /// Empty when nothing was ever saved; throws when what was saved can't be read.
+    private func load() throws -> [String: PaykitRailOnchainSend] {
+        guard let data = defaults.data(forKey: Self.key) else { return [:] }
+        return try JSONDecoder().decode([String: PaykitRailOnchainSend].self, from: data)
     }
 
     private func store(_ sends: [String: PaykitRailOnchainSend]) throws {
