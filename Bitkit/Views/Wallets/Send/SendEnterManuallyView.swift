@@ -22,6 +22,8 @@ struct SendEnterManuallyView: View {
 
     final class Visit {
         var isShowing = true
+        /// A Continue started here is waiting on its fee lookup or scan.
+        var continueInFlight = false
     }
 
     private var manualEntryBinding: Binding<String> {
@@ -102,6 +104,27 @@ struct SendEnterManuallyView: View {
         .onDisappear {
             visit.isShowing = false
             app.invalidateManualEntryValidation()
+            // Back while Continue waits on its fee lookup: a recipient pasted next must not wait on that lookup for a rate
+            if visit.continueInFlight {
+                reloadClearedFeeRate()
+            }
+        }
+    }
+
+    private func abandonContinue() {
+        onAbandonedContinue()
+        reloadClearedFeeRate()
+    }
+
+    /// Continue cleared the sheet's fee rate before its lookup, and the lookup no longer writes once abandoned. A
+    /// recipient pasted or scanned meanwhile still needs one at the default speed, unless the payer has picked another.
+    private func reloadClearedFeeRate() {
+        guard wallet.selectedFeeRateSatsPerVByte == nil else { return }
+        let speed = settings.defaultTransactionSpeed
+        Task {
+            try? await wallet.loadFeeRateWithRetry(speed: speed) {
+                try await wallet.setFeeRate(speed: $0) { wallet.selectedSpeed == speed }
+            }
         }
     }
 
@@ -141,6 +164,8 @@ struct SendEnterManuallyView: View {
         // Back while the lookup runs abandons it, so its target must not open on top of the step the payer went to
         let pathAtContinue = navigationPath
         let visit = visit
+        visit.continueInFlight = true
+        defer { visit.continueInFlight = false }
         // A recipient pasted or scanned after Back owns the send; the abandoned Continue must not write its fee or target
         let ownsVisit = { Self.continueOwnsVisit(isShowing: visit.isShowing, pathAtContinue: pathAtContinue, path: navigationPath) }
         let isCurrentContinue = { isBeforeLock() && ownsVisit() }
@@ -155,7 +180,7 @@ struct SendEnterManuallyView: View {
 
             guard sheets.activeSheetConfiguration?.presentationID == presentationID, isBeforeLock() else { return }
             guard ownsVisit() else {
-                onAbandonedContinue()
+                abandonContinue()
                 return
             }
             try await app.handleScannedData(
@@ -170,7 +195,7 @@ struct SendEnterManuallyView: View {
 
             guard isBeforeLock() else { return }
             guard ownsVisit() else {
-                onAbandonedContinue()
+                abandonContinue()
                 return
             }
             if let route = PaymentNavigationHelper.appropriateSendRoute(
@@ -185,7 +210,7 @@ struct SendEnterManuallyView: View {
             // A lookup from before a lock that fails after the unlock is dropped without a toast.
             guard isBeforeLock() else { return }
             guard ownsVisit() else {
-                onAbandonedContinue()
+                abandonContinue()
                 return
             }
             app.toast(error)
