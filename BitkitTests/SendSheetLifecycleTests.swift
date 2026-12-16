@@ -325,14 +325,20 @@ final class SendSheetLifecycleTests: XCTestCase {
     func testAnAmountContinueRoutesOnlyFromItsOwnVisit() {
         let generation = UUID()
         XCTAssertTrue(SendAmountView.continueOwnsVisit(
-            generation: generation, currentGeneration: generation, pathAtContinue: [.amount], path: [.amount]
+            generation: generation, currentGeneration: generation, pathAtContinue: [.amount], path: [.amount], continuedAmountSats: 10000,
+            amountSats: 10000
         ))
         XCTAssertFalse(SendAmountView.continueOwnsVisit(
-            generation: generation, currentGeneration: generation, pathAtContinue: [.amount], path: []
+            generation: generation, currentGeneration: generation, pathAtContinue: [.amount], path: [], continuedAmountSats: 10000, amountSats: 10000
         ), "Back while the rate loads")
         XCTAssertFalse(SendAmountView.continueOwnsVisit(
-            generation: generation, currentGeneration: UUID(), pathAtContinue: [.amount], path: [.amount]
+            generation: generation, currentGeneration: UUID(), pathAtContinue: [.amount], path: [.amount], continuedAmountSats: 10000,
+            amountSats: 10000
         ), "A new recipient")
+        XCTAssertFalse(SendAmountView.continueOwnsVisit(
+            generation: generation, currentGeneration: generation, pathAtContinue: [.amount], path: [.amount],
+            continuedAmountSats: 10000, amountSats: 1000
+        ), "An edit while the rate loads")
     }
 
     func testAnAbandonedManualLookupFillsOnlyAMissingDefaultRate() {

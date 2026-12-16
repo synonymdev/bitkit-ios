@@ -531,17 +531,21 @@ struct SendAmountView: View {
             // Onchain transaction
             let generation = app.sendStateGeneration
             let pathAtContinue = navigationPath
+            let continuedAmountSats = amountSats
+            // Back, a new recipient or an edited amount while a request runs ends this Continue; the edit stays on Amount
+            // for a fresh Continue
             let ownsVisit = { Self.continueOwnsVisit(
                 generation: generation,
                 currentGeneration: app.sendStateGeneration,
                 pathAtContinue: pathAtContinue,
-                path: navigationPath
+                path: navigationPath,
+                continuedAmountSats: continuedAmountSats,
+                amountSats: amountSats
             ) }
             if wallet.selectedFeeRateSatsPerVByte == nil {
                 // Earlier lookups failed (a fee outage), so coin selection would have no rate: load it again here,
                 // keeping the typed amount, rather than leave Continue failing until Confirm could offer Try Again
                 try await wallet.loadFeeRateWithRetry(speed: wallet.selectedSpeed)
-                // Back or a new recipient while the rate loads ends this Continue
                 guard ownsVisit() else { return }
             }
             if settings.coinSelectionMethod == .manual {
@@ -590,8 +594,15 @@ struct SendAmountView: View {
     }
 
     /// An on-chain Continue routes only from the Amount visit it started in, for the recipient it started with.
-    static func continueOwnsVisit(generation: UUID, currentGeneration: UUID, pathAtContinue: [SendRoute], path: [SendRoute]) -> Bool {
-        generation == currentGeneration && path == pathAtContinue
+    static func continueOwnsVisit(
+        generation: UUID,
+        currentGeneration: UUID,
+        pathAtContinue: [SendRoute],
+        path: [SendRoute],
+        continuedAmountSats: UInt64,
+        amountSats: UInt64
+    ) -> Bool {
+        generation == currentGeneration && path == pathAtContinue && amountSats == continuedAmountSats
     }
 
     private func quoteSwapRoute(_ route: PaykitSwapRoute) async -> Bool {
