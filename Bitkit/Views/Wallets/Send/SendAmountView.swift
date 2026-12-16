@@ -332,6 +332,10 @@ struct SendAmountView: View {
 
             // The sheet keeps this keypad for the recipient, so Back from Confirm or the sync overlay showing Amount again
             // keeps the payer's last edit rather than the amount Continue saved
+            if amountViewModel.isSeeded {
+                // The kept keypad's text may be in the unit shown before, such as after a switch to fiat on the signer
+                amountViewModel.refreshDisplay(currency: currency)
+            }
             if app.contactPaymentContext?.incomingPaymentRequest == nil, !amountViewModel.isSeeded {
                 amountViewModel.isSeeded = true
                 if Self.keepsDraft(draftGeneration: wallet.sendAmountDraftGeneration, sendGeneration: app.sendStateGeneration) {
