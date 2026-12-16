@@ -123,9 +123,12 @@ struct SendEnterManuallyView: View {
         guard wallet.selectedFeeRateSatsPerVByte == nil else { return }
         let speed = settings.defaultTransactionSpeed
         Task {
-            // Not through the retry loader: its failure flag belongs to the send that loads it, not this cleanup
-            // Only a missing rate is filled, so a slower reload never replaces a rate the new send already loaded
-            try? await wallet.setFeeRate(speed: speed) { wallet.selectedSpeed == speed && wallet.selectedFeeRateSatsPerVByte == nil }
+            guard wallet.selectedFeeRateSatsPerVByte == nil else { return }
+            // Only a missing rate is filled, so a slower reload never replaces a rate the new send already loaded. A rate
+            // loaded meanwhile cancels the reload, so its failure shows Try Again only while the send still needs one.
+            try? await wallet.loadFeeRateWithRetry(speed: speed) {
+                try await wallet.setFeeRate(speed: $0) { wallet.selectedSpeed == speed && wallet.selectedFeeRateSatsPerVByte == nil }
+            }
         }
     }
 
