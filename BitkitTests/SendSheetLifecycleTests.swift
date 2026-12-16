@@ -316,6 +316,12 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertNil(sheets.activeSheetConfiguration, "A callback for the showing sheet still closes it")
     }
 
+    func testALateWithdrawalResultLeavesAWithdrawalScannedAfterIt() {
+        let first = UUID()
+        XCTAssertTrue(LnurlWithdrawConfirm.isCurrentWithdrawal(startGeneration: first, generation: first))
+        XCTAssertFalse(LnurlWithdrawConfirm.isCurrentWithdrawal(startGeneration: first, generation: UUID()), "Back and a new scan")
+    }
+
     func testAnAbandonedManualLookupFillsOnlyAMissingDefaultRate() {
         XCTAssertTrue(SendEnterManuallyView.abandonedLookupFillsRate(feeRate: nil, selectedSpeed: .normal, defaultSpeed: .normal))
         XCTAssertFalse(SendEnterManuallyView.abandonedLookupFillsRate(feeRate: 4, selectedSpeed: .normal, defaultSpeed: .normal))

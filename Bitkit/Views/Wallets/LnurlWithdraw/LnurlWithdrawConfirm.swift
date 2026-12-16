@@ -57,9 +57,16 @@ struct LnurlWithdrawConfirm: View {
         sheets.hideSheetIfActive(presentationID: presentationID, reason: "LNURL withdraw completed")
     }
 
+    /// A late callback acts only on the withdrawal it belongs to. Going Back and scanning another one in the same Send
+    /// starts a new send generation, whose screens the old result must neither close nor replace.
+    static func isCurrentWithdrawal(startGeneration: UUID, generation: UUID) -> Bool {
+        startGeneration == generation
+    }
+
     private func performWithdraw() {
         isLoading = true
         let presentationID = sheets.activeSheetConfiguration?.presentationID
+        let startGeneration = app.sendStateGeneration
 
         Task {
             do {
@@ -94,12 +101,16 @@ struct LnurlWithdrawConfirm: View {
                         description: t("other__lnurl_withdr_success_msg")
                     )
                     isLoading = false
-                    Self.hideOriginatingSheet(sheets, presentationID: presentationID)
+                    if Self.isCurrentWithdrawal(startGeneration: startGeneration, generation: app.sendStateGeneration) {
+                        Self.hideOriginatingSheet(sheets, presentationID: presentationID)
+                    }
                 }
 
             } catch {
                 await MainActor.run {
-                    onFailure(displayAmountSats)
+                    if Self.isCurrentWithdrawal(startGeneration: startGeneration, generation: app.sendStateGeneration) {
+                        onFailure(displayAmountSats)
+                    }
                     isLoading = false
                 }
             }
