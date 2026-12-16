@@ -41,9 +41,19 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var usdtProof: PaykitUsdt.Proof?
     /// The note the payment carries, shown on a swap's activity in place of the provider's invoice text.
     var note: String?
-    /// When an earlier payment of the same invoice had failed, as seen just before this attempt submitted it: that
-    /// failure, and any within the rails' clock skew of it, is not this attempt's.
-    var priorFailureAtMs: UInt64?
+    /// This attempt's place among the attempts that sent its invoice, saved just before its send: a rail keeps one
+    /// status per invoice, so its failure is only the latest sender's.
+    var lightningSendOrder: UInt64?
+    /// How many attempts of the invoice Spark listed just before this attempt's send, nil when Spark couldn't be read:
+    /// a Spark failure is this send's only once Spark lists more.
+    var sparkAttemptsBefore: Int?
+    /// The rail this attempt's send went out on, saved once the send returned.
+    var lightningSentOn: PaykitLightningRail?
+}
+
+/// The Lightning rail a Paykit attempt's send went out on.
+enum PaykitLightningRail: String, Codable {
+    case ldk, spark
 }
 
 /// Where the journal keeps its attempts.
@@ -86,6 +96,36 @@ final class PaykitMethodJournal: @unchecked Sendable {
 
     func attempts() throws -> [PaykitMethodAttempt] {
         try lock.withLock { try store.load() }
+    }
+
+    /// Saves the invoice `attemptId` is about to send, ordered after every attempt that sent the same invoice before.
+    @discardableResult
+    func beginLightningSend(
+        _ attemptId: String,
+        bolt11: String,
+        paymentHash: String,
+        sparkAttemptsBefore: Int?
+    ) throws -> PaykitMethodAttempt? {
+        try lock.withLock {
+            var attempts = try store.load()
+            guard let index = attempts.firstIndex(where: { $0.attemptId == attemptId }) else { return nil }
+            let latest = attempts.filter { $0.paymentHash == paymentHash }.compactMap(\.lightningSendOrder).max()
+            attempts[index].bolt11 = bolt11
+            attempts[index].paymentHash = paymentHash
+            attempts[index].lightningSendOrder = latest.map { $0 + 1 } ?? 0
+            attempts[index].sparkAttemptsBefore = sparkAttemptsBefore
+            attempts[index].lightningSentOn = nil
+            try store.save(attempts)
+            return attempts[index]
+        }
+    }
+
+    /// Whether `attempt` is the latest to send its invoice: its send returned, and no attempt sent the invoice after it.
+    func isLatestLightningSender(_ attempt: PaykitMethodAttempt) throws -> Bool {
+        guard attempt.lightningSentOn != nil, let order = attempt.lightningSendOrder, let hash = attempt.paymentHash else {
+            return false
+        }
+        return try attempts().allSatisfy { $0.paymentHash != hash || ($0.lightningSendOrder ?? 0) <= order }
     }
 
     /// Saves `attempt` unless one with its ID is saved already; returns the saved one.

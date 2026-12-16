@@ -13,9 +13,15 @@ protocol PaykitPaymentRails: Sendable {
     /// The invoice an LNURL-pay endpoint gives for `amountMsats`, after checking the amount fits its limits.
     func invoice(lnurl: String, amountMsats: UInt64) async throws -> String
     /// Submits the invoice under the attempt's key. Throws `PaykitRailError.notSent` only when nothing went out.
-    func payLightning(bolt11: String, amountMsats: UInt64, attemptId: String) async throws
+    func payLightning(bolt11: String, amountMsats: UInt64, attemptId: String) async throws -> PaykitLightningRail?
     /// The newest outbound attempt of `paymentHash` on any Lightning rail, nil when none is known.
     func lightningPayment(paymentHash: String) async throws -> PaykitRailPayment?
+    /// How many outbound attempts of `paymentHash` Spark lists; nil when Spark can't be read now.
+    func sparkAttempts(paymentHash: String) async -> Int?
+    /// Whether the failure of `paymentHash` is the send that went out on `rail`: LDK keeps one entry per invoice, which a
+    /// send resets, and Spark lists one per attempt, so its failure is a send's only once it lists more attempts than
+    /// before that send. False when that can't be told.
+    func isOwnLightningFailure(paymentHash: String, on rail: PaykitLightningRail, sparkAttemptsBefore: Int?) async -> Bool
     /// Sends on-chain under the attempt's key and returns the txid: from savings at `satsPerVbyte`, or with `viaSpending`
     /// from the spending balance (a Spark withdrawal, else a Pubky Swaps route) for at most `maxFeeSats` in fees. Throws
     /// `PaykitRailError.notSent` only when nothing went out.
@@ -251,20 +257,24 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         guard let paymentHash = rails.paymentHash(bolt11: bolt11) else {
             return try markFailed(attempt, reason: "invalid invoice")
         }
-        let prior = try? await rails.lightningPayment(paymentHash: paymentHash)
-        try save(attempt.attemptId) {
-            $0.bolt11 = bolt11
-            $0.paymentHash = paymentHash
-            if prior?.status == .failed {
-                $0.priorFailureAtMs = prior?.timestampMs ?? attempt.createdAtMs
-            }
-        }
+        // Unreadable, the count leaves a Spark failure unattributed, so it never fails the attempt.
+        let sparkAttemptsBefore = await rails.sparkAttempts(paymentHash: paymentHash)
+        guard !Task.isCancelled else { throw CancellationError() }
         do {
-            try await rails.payLightning(bolt11: bolt11, amountMsats: msats, attemptId: attempt.attemptId)
+            try journal.beginLightningSend(attempt.attemptId, bolt11: bolt11, paymentHash: paymentHash, sparkAttemptsBefore: sparkAttemptsBefore)
+        } catch {
+            throw MethodError.Unknown(reason: "journal unavailable")
+        }
+        let sentOn: PaykitLightningRail?
+        do {
+            sentOn = try await rails.payLightning(bolt11: bolt11, amountMsats: msats, attemptId: attempt.attemptId)
         } catch let PaykitRailError.notSent(reason) {
             return try markFailed(attempt, reason: reason)
         } catch {
             throw MethodError.Unknown(reason: "lightning send unanswered")
+        }
+        if let sentOn {
+            try save(attempt.attemptId) { $0.lightningSentOn = sentOn }
         }
         let deadline = ContinuousClock.now + Self.lightningWait
         while ContinuousClock.now < deadline {
@@ -439,18 +449,13 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             case .pending:
                 return .pending
             case .failed:
-                // A failure from before this attempt began is an earlier payment of the same invoice, not this one. Rails
-                // report whole seconds and Spark dates by its own clock, so a failure within the skew of the attempt's start
-                // counts as this one's.
-                // An earlier payment's failure seen before this attempt submitted moves the threshold past it and its skew,
-                // so an earlier attempt's failure never fails a live retry.
-                let skewMs = UInt64(LightningService.railClockSkewSeconds) * 1000
-                let start = attempt.createdAtMs / 1000 * 1000
-                var threshold = start > skewMs ? start - skewMs : 0
-                if let prior = attempt.priorFailureAtMs {
-                    threshold = max(threshold, prior.saturatingAdd(skewMs).saturatingAdd(1000))
-                }
-                guard payment.timestampMs.map({ $0 >= threshold }) ?? (attempt.priorFailureAtMs == nil) else { return .pending }
+                // A failure is this attempt's only when it sent the invoice last and the rail its send went out on shows
+                // that send failed; never inferred from times. Unknown stays pending.
+                guard (try? journal.isLatestLightningSender(attempt)) == true, let sentOn = attempt.lightningSentOn,
+                      await rails.isOwnLightningFailure(
+                          paymentHash: paymentHash, on: sentOn, sparkAttemptsBefore: attempt.sparkAttemptsBefore
+                      )
+                else { return .pending }
                 return try markFailed(attempt, reason: "lightning payment failed")
             case .succeeded:
                 guard let preimage = payment.preimage else { return .pending }

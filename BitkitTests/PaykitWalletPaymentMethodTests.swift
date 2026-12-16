@@ -34,7 +34,8 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _lnurlInvoice: String?
         private var _lightningSendError: Error?
         private var _lightningPayment: PaykitRailPayment?
-        private var _lightningPaymentBeforeSend: PaykitRailPayment?
+        private var _sentOn: PaykitLightningRail? = .ldk
+        private var _sparkAttempts: Int? = 0
         private var _onchainResult: Result<String, Error> = .success("")
         private var _onchainLookup: PaykitRailOnchainStatus = .pending
         private var _onchainGate: (@Sendable () async -> Void)?
@@ -75,10 +76,16 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             set { locked { _lightningSendError = newValue } }
         }
 
-        /// What the rail knows of the invoice until this fake has submitted it: nothing, unless an earlier payment of it is set.
-        var lightningPaymentBeforeSend: PaykitRailPayment? {
-            get { locked { _lightningPaymentBeforeSend } }
-            set { locked { _lightningPaymentBeforeSend = newValue } }
+        /// The rail a Lightning send goes out on.
+        var sentOn: PaykitLightningRail? {
+            get { locked { _sentOn } }
+            set { locked { _sentOn = newValue } }
+        }
+
+        /// How many attempts of any invoice Spark lists; nil when it can't be read.
+        var sparkAttemptCount: Int? {
+            get { locked { _sparkAttempts } }
+            set { locked { _sparkAttempts = newValue } }
         }
 
         var lightningPaymentStatus: PaykitRailPayment? {
@@ -159,21 +166,33 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             return invoice
         }
 
-        func payLightning(bolt11: String, amountMsats: UInt64, attemptId: String) async throws {
+        func payLightning(bolt11: String, amountMsats: UInt64, attemptId: String) async throws -> PaykitLightningRail? {
             let journaled = try? journal.attempt(attemptId)
-            let error: Error? = locked {
+            let (error, sentOn): (Error?, PaykitLightningRail?) = locked {
                 _lightningSends.append(LightningSend(bolt11: bolt11, amountMsats: amountMsats, attemptId: attemptId, journaled: journaled))
-                return _lightningSendError
+                return (_lightningSendError, _sentOn)
             }
             if let error {
                 throw error
             }
+            return sentOn
         }
 
-        /// Until an attempt has saved the hash it submits, the rail answers with what came before it.
-        func lightningPayment(paymentHash: String) async throws -> PaykitRailPayment? {
-            let isSubmitted = (try? journal.attempts())?.contains { $0.paymentHash == paymentHash } ?? false
-            return locked { isSubmitted ? _lightningPayment : _lightningPaymentBeforeSend }
+        func sparkAttempts(paymentHash _: String) async -> Int? {
+            sparkAttemptCount
+        }
+
+        func isOwnLightningFailure(paymentHash _: String, on rail: PaykitLightningRail, sparkAttemptsBefore: Int?) async -> Bool {
+            locked {
+                switch rail {
+                case .ldk: _lightningPayment?.status == .failed
+                case .spark: sparkAttemptsBefore.flatMap { before in _sparkAttempts.map { $0 > before } } == true
+                }
+            }
+        }
+
+        func lightningPayment(paymentHash _: String) async throws -> PaykitRailPayment? {
+            locked { _lightningPayment }
         }
 
         func sendOnchain(
@@ -524,59 +543,73 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(store.saved.first?.state, .failed)
     }
 
-    func testALightningFailureInTheAttemptsOwnSecondFailsIt() async throws {
+    func testAFastFailureOfARetryIsTheRetrysWhateverTheRailsClocksSay() async throws {
         rails.setHash("hash-1", for: "lnbcrt1")
-        // Rails report whole seconds: a failure at 1000 ms is in the second of an attempt that began at 1500 ms.
-        rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 1000)
-        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: PaykitUsdtLiveRail(manager: { nil }), journal: journal, now: { 1500 })
-
-        let outcome = try await subject.pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
-
-        XCTAssertEqual(outcome, .failed)
-    }
-
-    func testALightningFailureWithinTheRailClockSkewFailsTheAttempt() async throws {
-        rails.setHash("hash-1", for: "lnbcrt1")
-        // The device clock runs 5 s ahead of Spark's: Spark dates the failure 5 s before the attempt began by the device.
-        rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 15000)
-        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: PaykitUsdtLiveRail(manager: { nil }), journal: journal, now: { 20000 })
-
-        let outcome = try await subject.pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
-
-        XCTAssertEqual(outcome, .failed)
-    }
-
-    func testAnEarlierFailureOfTheInvoiceNeverFailsARetry() async throws {
-        rails.setHash("hash-1", for: "lnbcrt1")
-        rails.lightningPaymentBeforeSend = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 15000)
-        rails.lightningSendError = PaykitRailError.notSent("test")
-        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: PaykitUsdtLiveRail(manager: { nil }), journal: journal, now: { 20000 })
-        _ = try await subject.pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
-        XCTAssertEqual(rails.lightningSends.first?.journaled?.priorFailureAtMs, 15000, "Recorded before the retry submits")
-
+        // The earlier attempt sent the invoice and its send returned; then the retry sends it again and fails at once.
         store = PaykitMemoryJournalStore([PaykitMethodAttempt(
-            attemptId: "attempt-2", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.000015",
-            rail: .lightning, createdAtMs: 20000, paymentHash: "hash-1", priorFailureAtMs: 15000
+            attemptId: "attempt-0", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.000015",
+            rail: .lightning, createdAtMs: 19000, paymentHash: "hash-1", lightningSendOrder: 0, lightningSentOn: .ldk
         )])
         journal = PaykitMethodJournal(store: store)
         rails = FakeRails(journal: journal)
-        rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 18000)
-        let earlier = try await method().payment(attemptId: "attempt-2")
-        XCTAssertEqual(earlier, .pending, "Within the skew of the earlier failure, it may still be that one")
-
-        rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 26000)
-        let own = try await method().payment(attemptId: "attempt-2")
-        XCTAssertEqual(own, .failed)
-    }
-
-    func testALightningFailureOlderThanTheRailClockSkewIsAnEarlierPayments() async throws {
         rails.setHash("hash-1", for: "lnbcrt1")
-        rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 9000)
+        rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 19500)
         let subject = PaykitWalletPaymentMethod(rails: rails, usdt: PaykitUsdtLiveRail(manager: { nil }), journal: journal, now: { 20000 })
 
-        let outcome = try await subject.pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+        let retry = try await subject.pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+        let earlier = try await subject.payment(attemptId: "attempt-0")
 
-        XCTAssertEqual(outcome, .pending)
+        XCTAssertEqual(retry, .failed, "The retry sent last and its send returned, so the invoice's failure is its own")
+        XCTAssertEqual(rails.lightningSends.first?.journaled?.lightningSendOrder, 1, "Ordered after the earlier send before sending")
+        XCTAssertEqual(earlier, .pending, "A later send owns the invoice's status, so the earlier attempt's is unknown")
+    }
+
+    func testASparkRetryIsFailedOnlyOnceSparkListsItsOwnAttempt() async throws {
+        rails.setHash("hash-1", for: "lnbcrt1")
+        rails.sentOn = .spark
+        // An earlier attempt of the invoice failed, and is the only one Spark lists when the retry's send returns.
+        rails.sparkAttemptCount = 1
+        rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 19500)
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: PaykitUsdtLiveRail(manager: { nil }), journal: journal, now: { 20000 })
+
+        let paying = Task { try await subject.pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")) }
+        while store.saved.first?.lightningSentOn == nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let earlierOnly = try await subject.payment(attemptId: "attempt-1")
+        paying.cancel()
+        let answered = try await paying.value
+        XCTAssertEqual(earlierOnly, .pending, "The failure Spark lists is the earlier attempt's, so the retry stays open")
+        XCTAssertEqual(answered, .pending)
+        XCTAssertEqual(store.saved.first?.sparkAttemptsBefore, 1)
+        XCTAssertEqual(store.saved.first?.lightningSentOn, .spark)
+
+        rails.sparkAttemptCount = 2
+        let own = try await subject.payment(attemptId: "attempt-1")
+        XCTAssertEqual(own, .failed, "Spark now lists the retry's own attempt, and it failed")
+
+        rails.sparkAttemptCount = nil
+        try journal.update("attempt-1") { $0.state = .submitting }
+        try journal.update("attempt-1") { $0.sparkAttemptsBefore = nil }
+        let unread = try await subject.payment(attemptId: "attempt-1")
+        XCTAssertEqual(unread, .pending, "Without the count from before the send, a Spark failure is never attributed")
+    }
+
+    func testAFailureSeenBeforeTheAttemptsOwnSendReturnedLeavesItPending() async throws {
+        store = PaykitMemoryJournalStore([PaykitMethodAttempt(
+            attemptId: "attempt-1", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.000015",
+            rail: .lightning, createdAtMs: 1, paymentHash: "hash-1", lightningSendOrder: 0
+        )])
+        journal = PaykitMethodJournal(store: store)
+        rails = FakeRails(journal: journal)
+        rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 2000)
+
+        let cutShort = try await method().payment(attemptId: "attempt-1")
+        try journal.update("attempt-1") { $0.lightningSentOn = .ldk }
+        let returned = try await method().payment(attemptId: "attempt-1")
+
+        XCTAssertEqual(cutShort, .pending, "A send cut short may never have reached the rail, so the failure may be an earlier one")
+        XCTAssertEqual(returned, .failed)
     }
 
     func testAFailureOnOneRailIsFinalOnlyWhenTheOtherCantStillPay() throws {
@@ -596,21 +629,53 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(PaykitBitcoin.satsRoundedUp(msats: .max), UInt64.max / 1000 + 1)
     }
 
-    func testASparkCloseSettlesOnlyAWithdrawalStartedBeforeIt() throws {
+    func testOnlyTheSendsOwnRefusalProvesAnOnchainAttemptNeverWentOut() async throws {
         let suite = "PaykitRailOnchainSendsTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let sends = PaykitRailOnchainSends(defaults: defaults)
-        try sends.save("old", PaykitRailOnchainSend(route: .spark, address: address, sats: 1500, startedAt: 100))
-        try sends.save("new", PaykitRailOnchainSend(route: .spark, address: address, sats: 1500, startedAt: 200))
+        let rails = PaykitLivePaymentRails(sends: sends)
+        let missing = try await rails.onchainSend(attemptId: "attempt-1")
+        XCTAssertEqual(missing, .pending, "No record proves nothing: it may have been lost with a reinstall or a reset")
+
+        // A send record saved, then a crash between the broadcast and its txid: still in doubt.
+        try sends.save("attempt-1", PaykitRailOnchainSend(route: .spark, address: address, sats: 1500, startedAt: 100, withdrawalKey: "key-1"))
+        let inDoubt = try await rails.onchainSend(attemptId: "attempt-1")
+        XCTAssertEqual(inDoubt, .pending)
+
+        sends.update("attempt-1") { $0.notSent = true }
+        let refused = try await rails.onchainSend(attemptId: "attempt-1")
+        XCTAssertEqual(refused, .unsent, "The rail refused it before broadcasting, as its own record shows")
+
+        defaults.set(Data("not json".utf8), forKey: PaykitRailOnchainSends.key)
+        let unreadable = try await rails.onchainSend(attemptId: "attempt-2")
+        XCTAssertEqual(unreadable, .pending, "An unreadable store proves nothing went out")
+        XCTAssertThrowsError(
+            try sends.save("attempt-3", PaykitRailOnchainSend(route: .spark, address: address, sats: 1500, startedAt: 100)),
+            "A save never writes over records it can't read"
+        )
+        XCTAssertEqual(defaults.data(forKey: PaykitRailOnchainSends.key), Data("not json".utf8))
+    }
+
+    func testASparkCloseSettlesOnlyTheSendWhoseWithdrawalItNames() throws {
+        let suite = "PaykitRailOnchainSendsTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sends = PaykitRailOnchainSends(defaults: defaults)
+        try sends.save("old", PaykitRailOnchainSend(route: .spark, address: address, sats: 1500, startedAt: 100, withdrawalKey: "key-old"))
+        try sends.save("new", PaykitRailOnchainSend(route: .spark, address: address, sats: 1500, startedAt: 200, withdrawalKey: "key-new"))
         let attempt = SparkWithdrawalAttempt(address: address, amountSats: 1500)
 
-        sends.settle(SparkContactWithdrawalResolution(attempt: attempt, txId: nil, resolvedAt: 150))
-        XCTAssertEqual(sends.send("old")?.failed, true)
-        XCTAssertEqual(sends.send("new")?.failed, false, "A close from before a withdrawal started is an earlier one's")
+        sends.settle(SparkContactWithdrawalResolution(attempt: attempt, txId: nil, resolvedAt: 300))
+        XCTAssertEqual(sends.send("old")?.failed, false, "A close naming no withdrawal settles nothing, whatever its address and amount")
+        XCTAssertEqual(sends.send("new")?.failed, false)
 
-        sends.settle(SparkContactWithdrawalResolution(attempt: attempt, txId: txid, resolvedAt: 200))
-        XCTAssertEqual(sends.send("new")?.txid, txid, "A close in the withdrawal's own second is its own")
+        sends.settle(SparkContactWithdrawalResolution(attempt: attempt, txId: nil, withdrawalKey: "key-new", resolvedAt: 300))
+        XCTAssertEqual(sends.send("old")?.failed, false, "The same address and amount never settles another send")
+        XCTAssertEqual(sends.send("new")?.failed, true)
+
+        sends.settle(SparkContactWithdrawalResolution(attempt: attempt, txId: txid, withdrawalKey: "key-old", resolvedAt: 50))
+        XCTAssertEqual(sends.send("old")?.txid, txid)
     }
 
     // MARK: USDT

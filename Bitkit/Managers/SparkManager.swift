@@ -1176,6 +1176,7 @@ final class SparkManager: ChannelFreeLightningRail {
         contact: String?,
         tags: [String] = [],
         maxFeeSats: UInt64? = nil,
+        idempotencyKey: String? = nil,
         beforeSend: () async throws -> Void = {}
     ) async throws -> String {
         // Everything before the journal is written sends nothing, so a refusal here says so to the caller.
@@ -1215,7 +1216,7 @@ final class SparkManager: ChannelFreeLightningRail {
             startedAt: UInt64(Date().timeIntervalSince1970),
             tags: tags,
             earlierPaymentIds: Self.withdrawalIds(to: address, amountSats: amountSats, in: earlierPayments),
-            idempotencyKey: UUID().uuidString.lowercased()
+            idempotencyKey: idempotencyKey ?? UUID().uuidString.lowercased()
         )
         let journaled = pending
         try await Self.startJournaledWithdrawal(
@@ -1502,7 +1503,7 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     static func resolveContactWithdrawal(_ pending: SparkContactWithdrawal, txId: String?) {
-        let resolution = SparkContactWithdrawalResolution(attempt: pending.attempt, txId: txId)
+        let resolution = SparkContactWithdrawalResolution(attempt: pending.attempt, txId: txId, withdrawalKey: pending.idempotencyKey)
         lastContactWithdrawalResolution = resolution
         // A Paykit send keeps how it closed, since Spark keeps no record of it, even when no Paykit wallet is open.
         PaykitRailOnchainSends.shared.settle(resolution)
@@ -2920,6 +2921,8 @@ struct SparkWithdrawalAttempt: Hashable {
 struct SparkContactWithdrawalResolution: Equatable {
     let attempt: SparkWithdrawalAttempt
     let txId: String?
+    /// The closed withdrawal's own key, which Spark keeps as its id.
+    var withdrawalKey: String?
     /// When the journal closed, in Unix seconds, so a later withdrawal of the same amount to the same address isn't read
     /// as this one.
     var resolvedAt = UInt64(Date().timeIntervalSince1970)
