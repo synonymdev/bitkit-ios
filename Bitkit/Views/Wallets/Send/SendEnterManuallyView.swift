@@ -107,8 +107,11 @@ struct SendEnterManuallyView: View {
         }
     }
 
+    /// Runs once the abandoned Continue's own lookup has ended, so the reload never overlaps it. It covers a lookup that
+    /// failed before the payer left during decoding as well as one that failed after.
     private func abandonContinue() {
         onAbandonedContinue()
+        reloadClearedFeeRate()
     }
 
     /// Continue cleared the sheet's fee rate before its lookup. Abandoned, the lookup still fills that rate at the
@@ -187,9 +190,6 @@ struct SendEnterManuallyView: View {
                 }
             } catch {
                 Logger.error("Failed to set default fee rate: \(error)")
-            }
-            if !ownsVisit() {
-                reloadClearedFeeRate()
             }
 
             guard sheets.activeSheetConfiguration?.presentationID == presentationID, isBeforeLock() else { return }
