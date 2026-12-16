@@ -766,8 +766,9 @@ struct SendSheet: View {
         if spendingReviewLostCover {
             flow.hasValidatedAfterSync = false
             validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
-        } else if flow.channelWaitExpired, spendingLostCoverForTimeout {
-            // A Lightning target with no Savings fallback: the wait the swipe held has expired, so it ends now
+        } else if flow.channelWaitExpired, spendingLostCoverForTimeout, syncTimeoutPhase.isActive {
+            // A Lightning target with no Savings fallback: the wait the swipe held has expired, so it ends now. A channel
+            // published meanwhile has ended the wait already, and a later covering one must find Confirm usable.
             flow.hasValidatedAfterSync = false
             handleSyncTimeout()
         }
