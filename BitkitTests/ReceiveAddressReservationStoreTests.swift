@@ -29,6 +29,8 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         await restored.restoreBackup(snapshot)
         let restoredReceive = try await restored.nextNonReservedReceiveAddress(addressType: .nativeSegwit, derive: restoredWallet.derive)
         XCTAssertFalse([AddressWallet.address(0), AddressWallet.address(1)].contains(restoredReceive))
+        let restoredUnavailable = await restored.isUnavailableForReusableReceive(address: AddressWallet.address(1))
+        XCTAssertTrue(restoredUnavailable, "An address under a restored ceiling stays out of Receive")
     }
 
     func testOlderBackupCannotReleaseKnownPublicExclusions() async throws {

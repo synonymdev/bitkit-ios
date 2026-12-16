@@ -159,6 +159,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         let restored = try wire.restored(wallet: wallet)
         XCTAssertEqual(restored.requestId, request)
         XCTAssertEqual(restored.recoveryContext?.paymentIdentity, "payer")
+        XCTAssertFalse(restored.canRetrySamePayment, "A request's send is only released, never paid again")
         XCTAssertEqual(BackupTimestamp.date("2025-01-01T00:00:00Z"), Date(timeIntervalSince1970: 1_735_689_600))
         XCTAssertNil(BackupTimestamp.date("2025-01-01T00:00:00.Z"))
     }

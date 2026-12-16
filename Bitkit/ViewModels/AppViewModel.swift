@@ -641,7 +641,7 @@ extension AppViewModel {
 
     /// Pubky errors describe themselves as the raw Swift enum (`BitkitCore.PubkyError.Transport(reason: ...)`), so they
     /// are logged and shown as a retry hint instead.
-    static func toastDescription(for error: Error) -> String {
+    nonisolated static func toastDescription(for error: Error) -> String {
         if let jadeMessage = HwErrorPresenter.jadeMessage(from: error) {
             return jadeMessage
         }

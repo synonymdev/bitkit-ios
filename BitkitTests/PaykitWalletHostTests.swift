@@ -530,5 +530,8 @@ final class PaykitWalletServiceTests: XCTestCase {
         guard case .Timeout = PaykitHomeserver.writeError(CancellationError()) else { return XCTFail("unexpected write error") }
         guard case .Refused = PaykitHomeserver.writeError(PubkyError.Refused(reason: "")) else { return XCTFail("Refused write") }
         guard case .Unavailable = PaykitHomeserver.readError(PubkyError.Transport(reason: "")) else { return XCTFail("Transport read") }
+        let overLimit = PubkyError.InvalidInput(reason: "fetch Pubky file: response exceeds 5242880 bytes")
+        guard case .TooLarge = PaykitHomeserver.readError(overLimit) else { return XCTFail("over-limit read") }
+        guard case .Refused = PaykitHomeserver.readError(PubkyError.InvalidInput(reason: "bad path")) else { return XCTFail("invalid read") }
     }
 }

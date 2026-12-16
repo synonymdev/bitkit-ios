@@ -56,7 +56,7 @@ func pubkyAuthApprovalFailureDescription(_ error: Error) -> String {
     case PubkyError.Transport:
         t("pubky_auth__identity_unavailable_desc")
     default:
-        error.localizedDescription
+        AppViewModel.toastDescription(for: error)
     }
 }
 

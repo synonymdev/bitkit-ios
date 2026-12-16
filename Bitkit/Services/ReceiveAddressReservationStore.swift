@@ -128,7 +128,12 @@ actor ReceiveAddressReservationStore {
                   addressType.matchesAddressFormat(address, network: Env.network)
             else { continue }
 
-            for receiveIndex in ledger.reservedReceiveIndexesByAddressType[addressTypeString] ?? [] {
+            // A restored backup keeps only each type's ceiling, and every index up to it stays reserved.
+            var receiveIndexes = ledger.reservedReceiveIndexesByAddressType[addressTypeString] ?? []
+            if let restoredCeiling = ledger.restoredReservedReceiveIndexCeilingsByAddressType[addressTypeString] {
+                receiveIndexes.formUnion(0 ... restoredCeiling)
+            }
+            for receiveIndex in receiveIndexes.sorted() {
                 if let reservedAddress = try? await operations.resolve(addressType, receiveIndex), reservedAddress == address {
                     return true
                 }

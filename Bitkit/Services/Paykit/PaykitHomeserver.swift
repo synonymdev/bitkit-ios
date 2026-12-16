@@ -71,8 +71,9 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
         switch error {
         case .Identity, .AuthFailed, .Refused:
             return .Refused
-        case .InvalidInput:
-            return .TooLarge(limit: maxReadBytes)
+        case let .InvalidInput(reason):
+            // bitkit-core reports a body over the read limit as invalid input that "exceeds ... bytes".
+            return reason.contains(" exceeds ") && reason.hasSuffix(" bytes") ? .TooLarge(limit: maxReadBytes) : .Refused
         case .InvalidCapabilities, .NoActiveFlow, .ResolutionFailed, .FetchFailed, .ProfileNotFound, .ProfileParseFailed, .KeyError,
              .WriteFailed, .SignupCodeRejected, .Transport, .ConcurrentUpdate:
             return .Unavailable

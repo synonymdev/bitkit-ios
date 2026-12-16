@@ -367,7 +367,8 @@ struct OnchainSendAttempt: Codable, Equatable {
         guard status == .pending || status == .unknown || status == .rejected, let recovery = recoveryContext,
               !recovery.inputs.isEmpty, let txid, recovery.candidateTxids.contains(txid)
         else { return false }
-        return requestId == nil || recovery.paymentIdentity != nil
+        // A request's send is never paid again: v0.1 requests can no longer be paid, and v0.2 retries through Paykit.
+        return requestId == nil
     }
 }
 

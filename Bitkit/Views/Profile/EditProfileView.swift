@@ -224,7 +224,7 @@ struct EditProfileView: View {
             try await pubkyProfile.signOut()
             navigation.path = [app.hasSeenProfileIntro ? .pubkyChoice : .profileIntro]
         } catch {
-            app.toast(type: .error, title: t("profile__sign_out_title"), description: error.localizedDescription)
+            app.toast(type: .error, title: t("profile__sign_out_title"), description: AppViewModel.toastDescription(for: error))
         }
     }
 
@@ -257,7 +257,7 @@ struct EditProfileView: View {
             Logger.error("Failed to save profile: \(error)", context: "EditProfileView")
             let rejected = PubkyAppProfileStore.rejectedLink(for: error, links: savedLinks)
             let description = rejected.map { t("profile__edit_link_error", variables: ["label": $0.label]) }
-            app.toast(type: .error, title: t("profile__edit_error_title"), description: description ?? error.localizedDescription)
+            app.toast(type: .error, title: t("profile__edit_error_title"), description: description ?? AppViewModel.toastDescription(for: error))
             if linkData == savedLinks {
                 rejectedLink = rejected
             }

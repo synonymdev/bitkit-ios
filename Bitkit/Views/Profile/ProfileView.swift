@@ -285,7 +285,7 @@ struct ProfileView: View {
                 )
             } catch {
                 Logger.error("Failed to update profile tags: \(error)", context: "ProfileView")
-                app.toast(type: .error, title: t("profile__edit_error_title"), description: error.localizedDescription)
+                app.toast(type: .error, title: t("profile__edit_error_title"), description: AppViewModel.toastDescription(for: error))
                 if case PubkyAppProfileError.changedElsewhere = error {
                     await pubkyProfile.loadProfile()
                 }
@@ -406,7 +406,7 @@ struct ProfileView: View {
         do {
             try await pubkyProfile.signOut()
         } catch {
-            app.toast(type: .error, title: t("profile__sign_out_title"), description: error.localizedDescription)
+            app.toast(type: .error, title: t("profile__sign_out_title"), description: AppViewModel.toastDescription(for: error))
         }
         isSigningOut = false
     }

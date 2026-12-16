@@ -245,15 +245,13 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         )
     }
 
-    func testOtherApprovalFailuresKeepTheirOwnDescription() {
-        let errors: [Error] = [
-            PubkyError.Identity(reason: "Clock skew"),
-            PubkyError.Refused(reason: "Identity uses another homeserver"),
-            PubkyAuthRequestError.invalidPaymentDetails,
-        ]
-        for error in errors {
-            XCTAssertEqual(pubkyAuthApprovalFailureDescription(error), error.localizedDescription)
+    func testOtherApprovalFailuresShowTheAppsToastDescription() {
+        // A raw Pubky error reads as a Swift enum, so it asks to try again; the app's own errors keep their text.
+        for error in [PubkyError.Identity(reason: "Clock skew"), PubkyError.Refused(reason: "Identity uses another homeserver")] {
+            XCTAssertEqual(pubkyAuthApprovalFailureDescription(error), t("other__try_again"))
         }
+        let invalid = PubkyAuthRequestError.invalidPaymentDetails
+        XCTAssertEqual(pubkyAuthApprovalFailureDescription(invalid), invalid.localizedDescription)
     }
 
     func testAuthDisplayPublicKeyOmitsPubkyPrefix() {

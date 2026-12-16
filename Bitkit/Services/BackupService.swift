@@ -935,12 +935,13 @@ class BackupService {
                     categoriesNeedingRewrite.insert(.metadata)
                 }
 
-                Self.restoreContactProfileOverrides(payload.pubkyContactProfileOverrides)
                 do {
                     try await PubkyProfileManager.restoreSessionBackupState(payload.pubkySession)
                 } catch {
                     Logger.warn("Failed to restore pubky session backup state: \(error)", context: "BackupService")
                 }
+                // After the session: signing in as another identity clears the cached overrides.
+                Self.restoreContactProfileOverrides(payload.pubkyContactProfileOverrides)
 
                 // App-owned, so it takes no part in the core field migration above and never sets
                 // needsRewrite. Restored names wait as pending ones until each wallet is paired again.

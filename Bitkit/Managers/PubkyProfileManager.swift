@@ -279,7 +279,13 @@ class PubkyProfileManager: ObservableObject {
         if completedRecoveryVersion != recoveryVersion, revision == Self.sessionRevision {
             return
         }
-        guard !Task.isCancelled, publicKey == nil, authState == .idle, Self.sessionMutationCount == 0 else { return }
+        guard !Task.isCancelled, Self.sessionMutationCount == 0 else { return }
+        guard publicKey == nil else {
+            // Signed in already: a Paykit open that failed earlier, such as offline, is tried again on the return or reconnect.
+            Self.startPaykitWalletIfNodeRunning()
+            return
+        }
+        guard authState == .idle else { return }
         do {
             guard try hasStoredIdentity() else { return }
             await initialize(mode: .automaticRecovery, initializeSession: initializeSession)
