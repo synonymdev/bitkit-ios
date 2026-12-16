@@ -1,6 +1,7 @@
 import BitkitCore
 import Combine
 import Foundation
+import os
 import Paykit
 
 /// How many starts are opening the Paykit wallet; while any is, its contacts are not read yet.
@@ -57,6 +58,7 @@ final class PaykitWalletService: Sendable {
     private static let backupNamingKey = "backup_naming_key"
 
     private let lifecycle = PaykitWalletLifecycle(operations: PaykitWalletService.operations)
+    private let sceneSteps = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
 
     private init() {}
 
@@ -178,8 +180,9 @@ final class PaykitWalletService: Sendable {
     func shutdown(forgetting: Forgetting = .everything) async {
         // The questions go first, so an answer given while the shutdown runs acts on nothing.
         await PaykitWalletRestore.shared.reset()
-        await Self.shutdown(lifecycle, takeover: PaykitSignerTakeover.shared) {
-            await Self.withdrawPublicEndpoints($0, from: .shared)
+        await Self.shutdown(lifecycle, takeover: PaykitSignerTakeover.shared) { wallet in
+            await Self.withdrawPublicEndpoints(wallet, from: .shared)
+            _ = await withDeadline(.seconds(15)) { await PaykitPush.shared.unregister(wallet) }
         }
         switch forgetting {
         case .everything: await Self.forgetIdentityState()
@@ -204,6 +207,59 @@ final class PaykitWalletService: Sendable {
         await Self.forgetIdentityState()
     }
 
+    /// Releases the wallet when the app leaves the foreground and opens it again on return, in the order the scene
+    /// changed. The app opens it on return only while the node runs; the node starting opens it otherwise.
+    func sceneChanged(isActive: Bool) {
+        sceneSteps.withLock { tail in
+            let previous = tail
+            tail = Task.detached {
+                await previous?.value
+                if isActive {
+                    await self.start()
+                } else {
+                    await self.release()
+                }
+            }
+        }
+    }
+
+    /// Releases the store while the app is in the background, keeping everything the identity holds, so a wake in the
+    /// notification extension can open it and iOS doesn't end a suspended app that holds a lock in the shared container.
+    /// The next `start` opens it again.
+    func release() async {
+        await BackgroundTime.during("Release the Paykit wallet") {
+            await lifecycle.shutdown()
+        }
+    }
+
+    enum OnceResult: Equatable {
+        case done
+        /// Another process, such as the app while a wake runs in the extension, holds the store.
+        case inUse
+        /// Nothing enrolled to load, or it failed to load.
+        case notOpened
+    }
+
+    /// Runs `body` on the open wallet, or, while it is closed, on the enrolled wallet loaded for the call and shut down
+    /// after it. It never enrolls or restores: a wake check uses it.
+    func runOnce(_ body: @Sendable (NativeWallet) async -> Void) async -> OnceResult {
+        if let wallet = await lifecycle.wallet {
+            await body(wallet)
+            return .done
+        }
+        do {
+            guard let wallet = try await Self.openWallet(PaykitOpenAttempt(), loadOnly: true) else { return .notOpened }
+            await body(wallet)
+            await Self.operations.close(wallet)
+            return .done
+        } catch WalletError.Storage(failure: .InUse) {
+            return .inUse
+        } catch {
+            Logger.warn("Paykit wallet not loaded for a single run: \(describe(error))", context: context)
+            return .notOpened
+        }
+    }
+
     /// The identity's reminders and the allowance state kept in memory go with it; the requests screens, the header's
     /// count and the allowances reload, and show none once the wallet is gone.
     private static func forgetIdentityState(keepingPendingRestore: Bool = false) async {
@@ -218,6 +274,7 @@ final class PaykitWalletService: Sendable {
         } catch {
             Logger.warn("Paykit wallet backup not forgotten: \(describe(error))", context: context)
         }
+        await PaykitPush.shared.forget()
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 
@@ -367,7 +424,7 @@ final class PaykitWalletService: Sendable {
     }
 
     private static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
-        open: { try await PaykitWalletService.openWallet($0) },
+        open: { try await PaykitWalletService.openWaitingForRelease($0) },
         close: { wallet in
             // Until the drain ends: a payment still waiting for its Lightning outcome stops waiting, so the close isn't held.
             PaykitPaymentWaits.setClosing(true)
@@ -447,7 +504,20 @@ final class PaykitWalletService: Sendable {
         return key
     }
 
-    private static func openWallet(_ attempt: PaykitOpenAttempt) async throws -> NativeWallet? {
+    /// A wake in the notification extension holds the store for up to 30 seconds; the app opens it once that ends.
+    private static func openWaitingForRelease(_ attempt: PaykitOpenAttempt) async throws -> NativeWallet? {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while true {
+            do {
+                return try await openWallet(attempt)
+            } catch WalletError.Storage(failure: .InUse) where ContinuousClock.now < deadline {
+                try await Task.sleep(for: .seconds(2))
+                try attempt.check()
+            }
+        }
+    }
+
+    private static func openWallet(_ attempt: PaykitOpenAttempt, loadOnly: Bool = false) async throws -> NativeWallet? {
         // Counted when the start was asked for, or else now, before the session check, so a no or Later the user gives
         // meanwhile answers this open too.
         var counts = answerCountsAtStart
@@ -472,6 +542,7 @@ final class PaykitWalletService: Sendable {
             databaseExists: fileManager.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path)
         )
         if reset != StoreReset() {
+            guard !loadOnly else { return nil }
             try attempt.write {
                 if reset.removeStore {
                     try fileManager.removeItem(at: Env.paykitStorage)
@@ -514,6 +585,7 @@ final class PaykitWalletService: Sendable {
             feedReads.opened(identity: identity)
             return wallet
         }
+        guard !loadOnly else { return nil }
         // Another identity's wallet never installs under this one: it enrolls anew. Its restore waits until that enrollment
         // commits, so a sign-up abandoned before keeps it for the identity it names.
         var otherIdentityRestore: PaykitWalletBackupRecord?
@@ -650,6 +722,8 @@ final class PaykitWalletService: Sendable {
 
     private static func runFeed(_ wallet: NativeWallet, attempt: PaykitOpenAttempt) async {
         await PaykitPublicEndpoints.shared.resume(attempt)
+        // Push calls can wait out several timeouts, so they never hold the feed (paykit-rs#840).
+        Task.detached { await PaykitPush.shared.sync(wallet) }
         guard !Task.isCancelled else { return }
         await PaykitWalletAllowances.shared.showLedgerAlarm(wallet)
         guard !Task.isCancelled else { return }
@@ -669,6 +743,10 @@ final class PaykitWalletService: Sendable {
                 guard !Task.isCancelled else { return }
                 for event in report.events {
                     Logger.debug("Paykit event \(eventName(event.data))", context: context)
+                }
+                if report.events.contains(where: isPushRemoved) {
+                    // Removed with its service or by a later App ID; registers again while push is still wanted.
+                    Task.detached { await PaykitPush.shared.sync(wallet) }
                 }
                 if !report.events.isEmpty {
                     markBackupChanged()
@@ -763,6 +841,13 @@ final class PaykitWalletService: Sendable {
             through = event.id ?? through
         }
         return through
+    }
+
+    static func isPushRemoved(_ event: WalletEvent) -> Bool {
+        if case .delivery(event: .pushRemoved) = event.data {
+            return true
+        }
+        return false
     }
 
     static func isOwnRecordConflict(_ event: WalletEvent) -> Bool {

@@ -335,6 +335,12 @@ enum Env {
         network == .bitcoin ? nil : "https://dispatch.staging.pubky.app"
     }
 
+    /// The Pubky Dispatch push relay (pubky-dispatch-push-relay) the wallet registers its device with. None is deployed
+    /// yet, so Paykit push stays off.
+    static var paykitPushRelayOrigin: String? {
+        nil
+    }
+
     static func sparkStorage(walletIndex: Int) -> URL {
         appStorageUrl
             .appendingPathComponent(networkName)

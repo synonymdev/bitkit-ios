@@ -245,6 +245,11 @@ struct AppScene: View {
                 navigation.navigate(.subscriptions)
             }
             .task(id: wakeRegistrationInputs) { await WakeManager.shared.registerIfAllowed(wakeRegistrationInputs) }
+            .task(id: paykitPushInputs) {
+                let inputs = paykitPushInputs
+                // Detached, so leaving the screen never cancels a registration half done.
+                Task.detached { await PaykitPush.shared.update(inputs) }
+            }
             // The allow list is local, so contacts load offline too; going online again reads pubky.app.
             .task(id: [localContactSession, foregroundContactSession]) {
                 shopContactImport?.task.cancel()
@@ -985,7 +990,10 @@ struct AppScene: View {
             Task.detached {
                 // The node can now take the public invoice and address a stopped node left out.
                 await PaykitPublicEndpoints.shared.markStale()
-                await PaykitWalletService.shared.start()
+            }
+            // In the background the wallet stays released; the return to the foreground opens it.
+            if scenePhase != .background {
+                PaykitWalletService.shared.sceneChanged(isActive: true)
             }
             Task.detached { await ReceiveAddressReservationStore.revealReservedForWallet() }
         } else {
@@ -1055,8 +1063,12 @@ struct AppScene: View {
 
         if newPhase == .active {
             WakeManager.shared.sceneBecameActive()
+            if wallet.nodeLifecycleState == .running {
+                PaykitWalletService.shared.sceneChanged(isActive: true)
+            }
         } else if newPhase == .background {
             WakeManager.shared.sceneEnteredBackground()
+            PaykitWalletService.shared.sceneChanged(isActive: false)
         }
 
         if newPhase == .background {
@@ -1130,6 +1142,16 @@ struct AppScene: View {
             authorizationStatus: pushManager.authorizationStatus,
             notificationsEnabled: settings.enableNotifications,
             pubkyPublicKey: pubkyProfile.publicKey
+        )
+    }
+
+    private var paykitPushInputs: PaykitPush.Inputs {
+        PaykitPush.Inputs(
+            deviceToken: pushManager.deviceToken,
+            isAllowed: WakeRegistrationPolicy.allowsRegistration(
+                authorizationStatus: pushManager.authorizationStatus,
+                notificationsEnabled: settings.enableNotifications
+            )
         )
     }
 
