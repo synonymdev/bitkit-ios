@@ -1551,6 +1551,7 @@ class LightningService: NodeLifecycleService {
         }
 
         Logger.info("Sending \(sats) sats to \(address) with fee rate \(satsPerVbyte) sats/vbyte (isMaxAmount: \(isMaxAmount))")
+        try await Self.waitForWalletSync()
 
         do {
             return try await ServiceQueue.background(.ldk, wrapErrors: false) {
@@ -2600,6 +2601,7 @@ class LightningService: NodeLifecycleService {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
         }
+        try await Self.waitForWalletSync()
 
         return try await ServiceQueue.background(.ldk) {
             try node.openChannel(

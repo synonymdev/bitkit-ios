@@ -26,7 +26,8 @@ extension OnchainSending {
 
 extension LightningService: OnchainSending {
     func spendableOnchainInputs() async throws -> Set<OnchainSendInput>? {
-        try await Set(listSpendableOutputs().map { OnchainSendInput(txid: $0.outpoint.txid, vout: $0.outpoint.vout) })
+        try await Self.waitForWalletSync()
+        return try await Set(listSpendableOutputs().map { OnchainSendInput(txid: $0.outpoint.txid, vout: $0.outpoint.vout) })
     }
 
     func beforeOnchainNodeStops(_ action: @escaping () async -> Void) {
