@@ -749,6 +749,16 @@ struct SendSheet: View {
 
     /// Runs a recheck the first Savings sync left for Confirm, once Confirm shows idle with the node running. A swipe that
     /// paid meanwhile is submitted, so the recheck leaves it alone.
+    /// A running swipe pays from the source it was approved with, so a channel or node change under it waits for the swipe
+    /// to end and is rechecked then.
+    private func validateUnlessSwipeHoldsSource() {
+        if flow.swipeHoldsSource {
+            flow.rechecksSpendingOnConfirm = true
+        } else {
+            validatePaymentAfterSync()
+        }
+    }
+
     private func runDeferredSpendingRecheck() {
         guard flow.rechecksSpendingOnConfirm, (flow.navigationPath.last ?? currentRoot) == .confirm, !flow.swipeHoldsSource,
               !isPreparingRequest, app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running else { return }
@@ -1038,7 +1048,7 @@ struct SendSheet: View {
 
             // A target the payer went Back from is no longer being reviewed, so it can neither open nor close anything.
             if state == .running, !flow.hasValidatedAfterSync, Self.reviewsBitcoinTarget(flow.navigationPath.last ?? currentRoot) {
-                validatePaymentAfterSync()
+                validateUnlessSwipeHoldsSource()
             }
         }
         .onChange(of: wallet.hasSyncedOnchainSinceStart) { _, hasSynced in
@@ -1100,7 +1110,7 @@ struct SendSheet: View {
             if isLightningPayment, hasUsable, wallet.nodeLifecycleState == .running, !flow.hasValidatedAfterSync,
                !hasSubmittedPayment, Self.reviewsBitcoinTarget(flow.navigationPath.last ?? currentRoot)
             {
-                validatePaymentAfterSync()
+                validateUnlessSwipeHoldsSource()
             }
         }
         .onChange(of: flow.fallbackAwaitsSavings && channelsCanPayScannedInvoice) { _, isReleased in
