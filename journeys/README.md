@@ -335,6 +335,10 @@ payment, and pay from the Payment Request sheet, which closes by itself after Pa
 requester follows each request on its Sent screen, and the payer dismisses the unpaid one from its
 list card.
 
+`payment-requests/paid-request-receipt.xml` has the same file and journey name on both platforms;
+both show the receipt line (`PaykitReceiptStatus`) on the received sheet and the activity row. On
+Paykit v0.2 neither has Retry (`PaykitReceiptRetry`): Paykit resends the receipt itself.
+
 `usdt-payment-restoration.xml` has the same file name, journey name and actions on both platforms.
 Android restores an unpaid amount draft after process death, while iOS may return to the wallet.
 A submitted payment must return to the wallet without reopening the paid draft on either platform.
