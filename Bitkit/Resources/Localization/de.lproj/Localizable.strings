@@ -2191,3 +2191,7 @@
 "paykit__restore_registrations_text" = "Nach diesem Backup wurden Geräte für Zahlungen registriert. Waren das alles deine, vom Gerät, von dem das Backup stammt? Falls nicht, stoppen Zahlungen hier, bis du den Zugriff widerrufst.";
 "paykit__restore_registrations_title" = "Diese Geräte erkennen?";
 "wallet__payment_request_unverified_history" = "Bitkit kann den früheren Zahlungsverlauf dieser Wallet nicht vollständig prüfen.";
+"paykit__credit_title" = "Diese Zahlung gutschreiben?";
+"paykit__credit_confirm" = "Gutschreiben";
+"paykit__credit_maybe_credited_text" = "Ein anderes deiner Geräte hat diese Zahlung möglicherweise schon gutgeschrieben. Eine Gutschrift auch hier könnte sie doppelt zählen.";
+"paykit__credit_unmarked_text" = "Bitkit kann diese Zahlung nicht als gutgeschrieben markieren, daher könnte sie später doppelt gezählt werden.";

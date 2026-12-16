@@ -2194,3 +2194,7 @@
 "paykit__restore_registrations_text" = "Po vytvoření této zálohy byla pro platby zaregistrována zařízení. Byla všechna tvoje, ze zařízení, odkud záloha pochází? Pokud ne, platby se tu zastaví, dokud přístup neodvoláš.";
 "paykit__restore_registrations_title" = "Poznáváš tato zařízení?";
 "wallet__payment_request_unverified_history" = "Bitkit nemůže plně ověřit dřívější historii plateb této peněženky.";
+"paykit__credit_title" = "Připsat tuto platbu?";
+"paykit__credit_confirm" = "Připsat";
+"paykit__credit_maybe_credited_text" = "Jiné z tvých zařízení už možná tuto platbu připsalo. Připsání i zde by ji mohlo započítat dvakrát.";
+"paykit__credit_unmarked_text" = "Bitkit nemůže tuto platbu označit jako připsanou, takže by mohla být později započítána dvakrát.";

@@ -2282,3 +2282,7 @@
 "paykit__restore_registrations_text" = "Devices were registered for payments after this backup was made. Were they all yours, from the device the backup came from? If not, payments stop here until you revoke access.";
 "paykit__restore_registrations_title" = "Recognize These Devices?";
 "wallet__payment_request_unverified_history" = "Bitkit can't fully verify this wallet's earlier payment history.";
+"paykit__credit_title" = "Credit This Payment?";
+"paykit__credit_confirm" = "Credit";
+"paykit__credit_maybe_credited_text" = "Another of your devices may already have credited this payment. Crediting it here too could count it twice.";
+"paykit__credit_unmarked_text" = "Bitkit can't mark this payment as credited, so it could be counted twice later.";

@@ -110,6 +110,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let reminders: @Sendable (@escaping @Sendable () async -> [PaykitIncomingRequest]?) async -> Void
     private let receipts: PaykitReceiptTracking
     private let verified: PaykitVerifiedPayment
+    private let creditAsking: PaykitCreditAsking
     private let lock = NSLock()
     private var outcomesTail: Task<Void, Error>?
     /// Payments, request sends and cancels under way, which a closing wallet waits for, so none writes its journals, outcomes
@@ -135,8 +136,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             await PaykitSubscriptionReminders.refresh(from: $0)
         },
         receipts: PaykitReceiptTracking = .live,
-        verified: PaykitVerifiedPayment = .shared
+        verified: PaykitVerifiedPayment = .shared,
+        creditAsking: PaykitCreditAsking = .live
     ) {
+        self.creditAsking = creditAsking
         self.receipts = receipts
         self.verified = verified
         self.contactPay = contactPay
@@ -626,6 +629,34 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         try await handler.handle(outcomes)
     }
 
+    /// Credits the payment `record` holds once the user accepted the risk its refusal named.
+    func creditAccepted(_ record: Data) async {
+        guard let wallet = try? await openWallet(), await credit(record, wallet: wallet) else { return }
+        notifyChanged()
+    }
+
+    /// Credits a received payment and sends its receipt, true when it did. A refusal that only the user's yes can lift
+    /// is asked, never answered here.
+    private func credit(_ record: Data, wallet: PaykitRequestsWallet) async -> Bool {
+        _ = verified.take()
+        do {
+            let messageId = try await wallet.confirmPayment(record: record, details: creditAsking.details(record))
+            if let messageId, let paymentId = verified.take() {
+                await receipts.issued(paymentId, messageId)
+            }
+            return true
+        } catch let WalletError.NeedsUser(failure) {
+            if let risk = PaykitCreditQuestion.Risk(code: failure.code()) {
+                await creditAsking.ask(PaykitCreditQuestion(record: record, risk: risk))
+            } else {
+                Logger.warn("Paykit payment not credited: \(failure.code())", context: Self.context)
+            }
+        } catch {
+            Logger.warn("Paykit payment not credited: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+        return false
+    }
+
     func followOrders(_ wallet: PaykitRequestsWallet) async throws {
         let records = try await wallet.payeeActivity()
         var changed = false
@@ -633,16 +664,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let oneTime: [Data] = records.filter { $0.status == .proofReceived && !$0.recurring && $0.requestHash != nil }.map(\.record)
         let periods: [Data] = records.filter(\.recurring).flatMap { $0.periods.filter { $0.paid && !$0.credited }.map(\.record) }
         let credits = oneTime + periods
-        for record in credits {
-            _ = verified.take()
-            do {
-                if let messageId = try await wallet.confirmPayment(record: record, details: nil), let paymentId = verified.take() {
-                    await receipts.issued(paymentId, messageId)
-                }
-                changed = true
-            } catch {
-                Logger.warn("Paykit payment not credited: \(PaykitWalletService.describe(error))", context: Self.context)
-            }
+        for record in credits where await credit(record, wallet: wallet) {
+            changed = true
         }
         let current = changed ? try await wallet.payeeActivity() : records
         var deliveries: [String: MessageDelivery] = [:]

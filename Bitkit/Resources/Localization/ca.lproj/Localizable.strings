@@ -2058,3 +2058,7 @@
 "paykit__restore_registrations_text" = "Després d'aquesta còpia es van registrar dispositius per als pagaments. Eren tots teus, del dispositiu d'on ve la còpia? Si no, els pagaments s'aturen aquí fins que revoquis l'accés.";
 "paykit__restore_registrations_title" = "Reconeixes aquests dispositius?";
 "wallet__payment_request_unverified_history" = "Bitkit no pot verificar del tot l'historial de pagaments anterior d'aquest moneder.";
+"paykit__credit_title" = "Vols abonar aquest pagament?";
+"paykit__credit_confirm" = "Abona";
+"paykit__credit_maybe_credited_text" = "És possible que un altre dels teus dispositius ja hagi abonat aquest pagament. Abonar-lo també aquí podria comptar-lo dues vegades.";
+"paykit__credit_unmarked_text" = "Bitkit no pot marcar aquest pagament com a abonat, de manera que més endavant es podria comptar dues vegades.";

@@ -42,6 +42,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         private(set) var confirmedRecords: [Data] = []
         /// Stands in for the payee method's verification inside `confirmPayment`, and names the receipt it issued.
         var confirming: @Sendable (Data) -> String? = { _ in nil }
+        var confirmErrors: [Error] = []
+        private(set) var confirmDetails: [ReceiptDetails?] = []
         private(set) var paymentsReads = 0
         /// How long each read of the payments takes, so a test can chain outcome batches while one runs.
         var paymentsDelay: Duration?
@@ -84,6 +86,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
         func set(confirming: @escaping @Sendable (Data) -> String?, deliveries: [String: MessageDelivery]) {
             self.confirming = confirming
             self.deliveries = deliveries
+        }
+
+        func failConfirm(with errors: [Error]) {
+            confirmErrors = errors
         }
 
         func set(payments: [PaymentEntry], outcomes: [PaymentOutcome]) {
@@ -179,7 +185,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return "msg"
         }
 
-        func confirmPayment(record: Data, details _: ReceiptDetails?) async throws -> String? {
+        func confirmPayment(record: Data, details: ReceiptDetails?) async throws -> String? {
+            confirmDetails.append(details)
+            if !confirmErrors.isEmpty {
+                throw confirmErrors.removeFirst()
+            }
             confirmedRecords.append(record)
             return confirming(record)
         }
@@ -258,9 +268,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
         effects = FakeEffects()
     }
 
-    private func host(walletAvailable: Bool = true, receipts: PaykitReceiptTracking? = nil,
-                      verified: PaykitVerifiedPayment = .init()) -> PaykitWalletRequests
-    {
+    private func host(
+        walletAvailable: Bool = true,
+        receipts: PaykitReceiptTracking? = nil,
+        verified: PaykitVerifiedPayment = .init(),
+        creditAsking: PaykitCreditAsking? = nil
+    ) -> PaykitWalletRequests {
         let wallet = wallet
         let effects = effects
         let scheduled = scheduled
@@ -277,7 +290,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 scheduled.withLock { $0.append(read.map(\.id)) }
             },
             receipts: receipts ?? PaykitReceiptTracking(issued: { _, _ in }, refresh: { _ in }),
-            verified: verified
+            verified: verified,
+            creditAsking: creditAsking ?? PaykitCreditAsking(details: { _ in nil }, ask: { _ in })
         )
     }
 
@@ -1061,6 +1075,33 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await relaunched.refresh { try await self.wallet.messageDelivery(msgId: $0) }
         XCTAssertEqual(relaunched.statuses, [:])
         XCTAssertNil(defaults.dictionary(forKey: PaykitReceipts.storeKey)?["abcd"])
+    }
+
+    @MainActor
+    func testACreditRefusedForItsRiskIsAskedAndMadeAgainWithEveryRiskTheUserAccepted() async {
+        let questions = PaykitCreditQuestions()
+        let asking = PaykitCreditAsking(details: { await questions.details(for: $0) }, ask: { await questions.ask($0) })
+        let record = Data([1])
+        await wallet.set(activity: [[payee(1, hash: Data(repeating: 5, count: 32), status: .proofReceived)], []])
+        await wallet.failConfirm(with: [
+            WalletError.NeedsUser(failure: PaykitFakeFailure(code: "settlement_bucket_full")),
+            WalletError.NeedsUser(failure: PaykitFakeFailure(code: "maybe_credited")),
+        ])
+        let host = host(creditAsking: asking)
+
+        await host.afterReceive(wallet)
+        XCTAssertEqual(questions.question, PaykitCreditQuestion(record: record, risk: .unmarkedCredit))
+        XCTAssertEqual(questions.accept(), record)
+        await host.creditAccepted(record)
+        XCTAssertEqual(questions.question, PaykitCreditQuestion(record: record, risk: .maybeCredited), "The second risk is asked too")
+        XCTAssertEqual(questions.accept(), record)
+        await host.creditAccepted(record)
+
+        let details = await wallet.confirmDetails
+        XCTAssertEqual(details.map { $0?.unmarkedCreditConfirmed }, [nil, true, true])
+        XCTAssertEqual(details.map { $0?.maybeCreditedConfirmed }, [nil, false, true], "A later call keeps every accepted risk")
+        let confirmed = await wallet.confirmedRecords
+        XCTAssertEqual(confirmed, [record])
     }
 
     func testPayeeStatusMapsOntoTheOrder() {

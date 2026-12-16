@@ -2205,3 +2205,7 @@
 "paykit__restore_registrations_text" = "Dispositivos foram registrados para pagamentos depois deste backup. Eram todos seus, do dispositivo de onde veio o backup? Se não, os pagamentos param aqui até você revogar o acesso.";
 "paykit__restore_registrations_title" = "Reconhece estes dispositivos?";
 "wallet__payment_request_unverified_history" = "O Bitkit não consegue verificar totalmente o histórico de pagamentos anterior desta carteira.";
+"paykit__credit_title" = "Creditar este pagamento?";
+"paykit__credit_confirm" = "Creditar";
+"paykit__credit_maybe_credited_text" = "Outro dos seus dispositivos pode já ter creditado este pagamento. Creditá-lo também aqui pode contá-lo duas vezes.";
+"paykit__credit_unmarked_text" = "O Bitkit não consegue marcar este pagamento como creditado, então ele pode ser contado duas vezes depois.";

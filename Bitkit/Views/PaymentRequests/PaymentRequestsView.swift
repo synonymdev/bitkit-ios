@@ -337,6 +337,7 @@ struct PaymentRequestsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("PaymentRequestsScreen")
+        .modifier(PaykitCreditAlert())
         .task { await model.load() }
         .onAppear { isShown = true }
         .onDisappear { isShown = false }

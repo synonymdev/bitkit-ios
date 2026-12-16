@@ -2165,3 +2165,7 @@
 "paykit__restore_registrations_text" = "Dopo questo backup sono stati registrati dispositivi per i pagamenti. Erano tutti tuoi, dal dispositivo da cui viene il backup? In caso contrario, i pagamenti si fermano qui finché non revochi l'accesso.";
 "paykit__restore_registrations_title" = "Riconosci questi dispositivi?";
 "wallet__payment_request_unverified_history" = "Bitkit non può verificare del tutto la cronologia dei pagamenti precedente di questo wallet.";
+"paykit__credit_title" = "Accreditare questo pagamento?";
+"paykit__credit_confirm" = "Accredita";
+"paykit__credit_maybe_credited_text" = "Un altro dei tuoi dispositivi potrebbe aver già accreditato questo pagamento. Accreditarlo anche qui potrebbe contarlo due volte.";
+"paykit__credit_unmarked_text" = "Bitkit non può segnare questo pagamento come accreditato, quindi potrebbe essere contato due volte in seguito.";
