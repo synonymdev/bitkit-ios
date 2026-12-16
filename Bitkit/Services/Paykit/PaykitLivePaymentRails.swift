@@ -18,17 +18,20 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     private let balances: UserDefaults
     private let plans: PaykitPaymentPlans
     private let sends: PaykitRailOnchainSends
+    private let onchainReads: PaykitOnchainReads
 
     init(
         lightning: LightningService = .shared,
         balances: UserDefaults = .standard,
         plans: PaykitPaymentPlans = .shared,
-        sends: PaykitRailOnchainSends = .shared
+        sends: PaykitRailOnchainSends = .shared,
+        onchainReads: PaykitOnchainReads? = nil
     ) {
         self.lightning = lightning
         self.balances = balances
         self.plans = plans
         self.sends = sends
+        self.onchainReads = onchainReads ?? .live(lightning)
     }
 
     // MARK: Local reads
@@ -312,12 +315,21 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
 
     func receivedLightning(paymentHash: String, msats: UInt64) async throws -> UInt64? {
         let ldk = await lightning.listPayments()
+        try Task.checkCancellation()
         if let payment = ldk?.first(where: {
             $0.direction == .inbound && $0.status == .succeeded && Self.hash(of: $0.kind)?.caseInsensitiveCompare(paymentHash) == .orderedSame
         }) {
             return (payment.amountMsat ?? 0) >= msats ? payment.latestUpdateTimestamp * 1000 : nil
         }
-        let rail = try? await lightning.channelFreeRailPayments()
+        let rail: [ChannelFreeRailPayment]?
+        do {
+            rail = try await lightning.channelFreeRailPayments()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            rail = nil
+        }
+        try Task.checkCancellation()
         if let payment = rail?.first(where: {
             $0.direction == .inbound && $0.status == .succeeded && $0.paymentHash.caseInsensitiveCompare(paymentHash) == .orderedSame
         }) {
@@ -327,13 +339,25 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         return nil
     }
 
-    func receivedOnchain(txid: String, address: String, sats: UInt64) async throws -> UInt64? {
-        guard let payments = await lightning.listPayments() else { throw PaykitRailUnavailable() }
-        guard let confirmedAt = Self.confirmedAt(payments, txid: txid),
-              let details = await lightning.getTransactionDetails(txid: txid, walletIndex: lightning.currentWalletIndex),
-              Self.paidSats(details.outputs, to: address) >= sats
-        else { return nil }
-        return confirmedAt * 1000
+    /// Without an address, only outputs to an address Bitkit handed out as a Paykit endpoint count: a reserved receive
+    /// index or a published public address. A Spark withdrawal, a Spark exit sweep and a channel close or sweep pay fresh
+    /// addresses never handed out, so a peer can't present one as a payment.
+    func receivedOnchain(txid: String, address: String?, sats: UInt64) async throws -> UInt64? {
+        let txid = txid.lowercased()
+        // The node's reads ignore cancellation, so it is checked after each.
+        let payments = await onchainReads.payments()
+        try Task.checkCancellation()
+        guard let payments else { throw PaykitRailUnavailable() }
+        guard let confirmedAt = Self.confirmedAt(payments, txid: txid) else { return nil }
+        let outputs = await onchainReads.outputs(txid)
+        try Task.checkCancellation()
+        guard let outputs else { return nil }
+        let paid = if let address {
+            Self.paidSats(outputs, to: address)
+        } else {
+            try await Self.paidSats(outputs, toAddressesWhere: onchainReads.isPaykitAddress)
+        }
+        return paid >= sats ? confirmedAt * 1000 : nil
     }
 
     // MARK: Helpers
@@ -403,6 +427,21 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             guard output.value > 0, output.scriptpubkeyAddress?.caseInsensitiveCompare(address) == .orderedSame else { return total }
             return total.saturatingAdd(UInt64(output.value))
         }
+    }
+
+    /// What `outputs` paid to addresses `isPaykitAddress` names. A lookup that fails throws, so the proof stays unproven
+    /// for this pass and is read again; cancellation is passed on.
+    static func paidSats(
+        _ outputs: [LDKNode.TxOutput],
+        toAddressesWhere isPaykitAddress: (String) async throws -> Bool
+    ) async throws -> UInt64 {
+        var total: UInt64 = 0
+        for output in outputs where output.value > 0 {
+            guard let address = output.scriptpubkeyAddress, try await isPaykitAddress(address) else { continue }
+            total = total.saturatingAdd(UInt64(output.value))
+        }
+        try Task.checkCancellation()
+        return total
     }
 
     /// When `txid` confirmed, in Unix seconds, from the wallet's payments; nil while unconfirmed or unknown.
@@ -590,5 +629,21 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
 
     private func store(_ sends: [String: PaykitRailOnchainSend]) throws {
         try defaults.set(JSONEncoder().encode(sends), forKey: Self.key)
+    }
+}
+
+/// What `PaykitLivePaymentRails.receivedOnchain` reads: the node's payments, a transaction's outputs, and whether Bitkit
+/// handed an address out as a Paykit endpoint.
+struct PaykitOnchainReads: Sendable {
+    var payments: @Sendable () async -> [LDKNode.PaymentDetails]?
+    var outputs: @Sendable (_ txid: String) async -> [LDKNode.TxOutput]?
+    var isPaykitAddress: @Sendable (_ address: String) async throws -> Bool
+
+    static func live(_ lightning: LightningService) -> Self {
+        Self(
+            payments: { await lightning.listPayments() },
+            outputs: { await lightning.getTransactionDetails(txid: $0, walletIndex: lightning.currentWalletIndex)?.outputs },
+            isPaykitAddress: { try await ReceiveAddressReservationStore.shared.isPaykitAddress($0) }
+        )
     }
 }

@@ -187,6 +187,28 @@ actor ReceiveAddressReservationStore {
         return Task.isCancelled || resolved == address
     }
 
+    /// Whether `address` was handed out as a Paykit endpoint: a receive index this install reserved, or a legacy public
+    /// address. An index known only from a restored backup's ceiling doesn't count, as on Android: below it lie ordinary
+    /// receive addresses too. A derivation that fails throws rather than reading as never handed out.
+    func isPaykitAddress(_ address: String) async throws -> Bool {
+        guard !address.isEmpty else { return false }
+        if legacyPublicAddressesSnapshot()?.contains(address) == true {
+            return true
+        }
+        for (addressTypeString, indexes) in ledger.reservedReceiveIndexesByAddressType {
+            guard let addressType = LDKNode.AddressType.from(string: addressTypeString),
+                  addressType.matchesAddressFormat(address, network: Env.network)
+            else { continue }
+            for receiveIndex in indexes.sorted() {
+                try Task.checkCancellation()
+                if try await operations.resolve(addressType, receiveIndex) == address {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     private func checkAddressAllocation(isCurrent: @Sendable () -> Bool) throws {
         try Task.checkCancellation()
         guard isCurrent() else { throw CancellationError() }
