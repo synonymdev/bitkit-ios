@@ -9,6 +9,8 @@ struct LnurlWithdrawConfirm: View {
     @State private var isLoading = false
     /// Closing the sheet clears the withdrawal while this screen still renders, so it keeps the amount it showed.
     @State private var shownAmountSats: UInt64 = 0
+    /// This stay on Confirm. Back to Amount leaves it, so a callback from it cannot act on a Confirm shown again.
+    @State private var visit = ConfirmScreenVisit()
 
     var displayAmountSats: UInt64 {
         guard let withdraw = app.lnurlWithdrawData else { return shownAmountSats }
@@ -46,6 +48,7 @@ struct LnurlWithdrawConfirm: View {
             .accessibilityIdentifier("WithdrawConfirmButton")
         }
         .navigationBarHidden(true)
+        .onDisappear { visit.leave() }
         .padding(.horizontal, 16)
         .sheetBackground()
     }
@@ -67,6 +70,8 @@ struct LnurlWithdrawConfirm: View {
         isLoading = true
         let presentationID = sheets.activeSheetConfiguration?.presentationID
         let startGeneration = app.sendStateGeneration
+        let visit = visit
+        let submittedAmountSats = displayAmountSats
 
         Task {
             do {
@@ -101,15 +106,15 @@ struct LnurlWithdrawConfirm: View {
                         description: t("other__lnurl_withdr_success_msg")
                     )
                     isLoading = false
-                    if Self.isCurrentWithdrawal(startGeneration: startGeneration, generation: app.sendStateGeneration) {
+                    if !visit.isLeft, Self.isCurrentWithdrawal(startGeneration: startGeneration, generation: app.sendStateGeneration) {
                         Self.hideOriginatingSheet(sheets, presentationID: presentationID)
                     }
                 }
 
             } catch {
                 await MainActor.run {
-                    if Self.isCurrentWithdrawal(startGeneration: startGeneration, generation: app.sendStateGeneration) {
-                        onFailure(displayAmountSats)
+                    if !visit.isLeft, Self.isCurrentWithdrawal(startGeneration: startGeneration, generation: app.sendStateGeneration) {
+                        onFailure(submittedAmountSats)
                     }
                     isLoading = false
                 }
