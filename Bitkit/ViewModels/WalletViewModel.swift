@@ -903,9 +903,12 @@ class WalletViewModel: ObservableObject {
     nonisolated static let feeRateRetryDelay: Duration = .seconds(2)
 
     /// Loads the send flow's fee rate, retrying a failed fetch once. Sets `feeRateLoadFailed` when it still fails.
+    /// `isCurrentSend` ties the load to the send that started it: once another send replaces it, the default fetch writes
+    /// no rate and a failure leaves the new send's failure flag alone.
     func loadFeeRateWithRetry(
         speed: TransactionSpeed,
         retryDelay: Duration = WalletViewModel.feeRateRetryDelay,
+        isCurrentSend: @escaping () -> Bool = { true },
         fetch: ((TransactionSpeed) async throws -> Void)? = nil
     ) async throws {
         feeRateLoadFailed = false
@@ -914,11 +917,11 @@ class WalletViewModel: ObservableObject {
                 if let fetch {
                     try await fetch(speed)
                 } else {
-                    try await setFeeRate(speed: speed)
+                    try await setFeeRate(speed: speed, isCurrentSend: isCurrentSend)
                 }
             }
         } catch {
-            if !(error is CancellationError) {
+            if !(error is CancellationError), isCurrentSend() {
                 feeRateLoadFailed = true
             }
             throw error

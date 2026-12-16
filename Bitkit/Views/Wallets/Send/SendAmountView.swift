@@ -550,7 +550,11 @@ struct SendAmountView: View {
                 // Earlier lookups failed (a fee outage), so coin selection would have no rate: load it again here,
                 // keeping the typed amount, rather than leave Continue failing until Confirm could offer Try Again
                 let tookAvailable = Self.tookAvailable(tapSats: availableTapSats, amountSats: amountSats)
-                try await wallet.loadFeeRateWithRetry(speed: wallet.selectedSpeed)
+                let speed = wallet.selectedSpeed
+                // A send that replaced this one owns the rate and its failure flag
+                try await wallet.loadFeeRateWithRetry(speed: speed, isCurrentSend: {
+                    app.sendStateGeneration == generation && wallet.selectedSpeed == speed
+                })
                 guard ownsVisit() else { return }
                 // The limit counted the whole balance without a rate; it is the maximum left after the fee from now on
                 await calculateMaxSendableAmount()

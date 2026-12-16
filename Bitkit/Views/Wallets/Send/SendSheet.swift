@@ -458,9 +458,9 @@ struct SendSheet: View {
         }
         flow.feeRateReloadTask = Task {
             do {
-                try await wallet.loadFeeRateWithRetry(speed: defaultSpeed) {
+                try await wallet.loadFeeRateWithRetry(speed: defaultSpeed, fetch: {
                     try await wallet.setFeeRate(speed: $0, isCurrentSend: canApply)
-                }
+                })
             } catch is CancellationError {
                 return
             } catch {
@@ -2476,9 +2476,9 @@ struct SendSheet: View {
         // `resetSendState` cleared the rate and setup does not run again, so the automatic payment would wait for it forever.
         if isCurrentRetry() {
             do {
-                try await wallet.loadFeeRateWithRetry(speed: settings.defaultTransactionSpeed) {
+                try await wallet.loadFeeRateWithRetry(speed: settings.defaultTransactionSpeed, fetch: {
                     try await wallet.setFeeRate(speed: $0, isCurrentSend: isCurrentRetry)
-                }
+                })
             } catch is CancellationError {
                 // The ownership check below releases a retry that no longer owns the send.
             } catch {
