@@ -237,7 +237,7 @@ struct SendAmountView: View {
                             guard canEditAmount else { return }
                             amountConversion.reset()
                             amountViewModel.updateFromSats(availableAmount, currency: currency)
-                            availableTapSats = app.selectedWalletToPayFrom == .onchain ? availableAmount : nil
+                            availableTapSats = app.selectedWalletToPayFrom == .onchain && !hwSend.isActive ? availableAmount : nil
 
                             if app.selectedWalletToPayFrom == .lightning {
                                 app.toast(
@@ -387,6 +387,7 @@ struct SendAmountView: View {
                 availableTapSats = nil
             }
         }
+        .onChange(of: hwSend.isActive) { availableTapSats = nil }
         .onChange(of: app.selectedWalletToPayFrom) { _, newValue in
             availableTapSats = nil
             // Recalculate max sendable amount when switching wallet types
@@ -565,7 +566,8 @@ struct SendAmountView: View {
                 // The limit counted the whole balance without a rate; it is the maximum left after the fee from now on
                 await calculateMaxSendableAmount()
                 guard ownsVisit() else { return }
-                if tookAvailable {
+                // An edit while the rate loaded makes the amount typed, even when it reads the same again
+                if tookAvailable, Self.tookAvailable(tapSats: availableTapSats, amountSats: amountSats) {
                     // The payer reviews the reduced maximum and continues again
                     amountViewModel.updateFromSats(availableAmount, currency: currency)
                     availableTapSats = availableAmount
