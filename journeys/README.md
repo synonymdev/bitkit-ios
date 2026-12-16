@@ -158,15 +158,10 @@ iOS uses `accessibilityIdentifier`; Android uses Compose `testTag`. The vocabula
 journey usually names the same string on both platforms. Where a container needs to be queryable,
 iOS pairs the identifier with `.accessibilityElement(children: .contain)`.
 
-A payment request's preparing confirmation is the one exception: Android tags its disabled swipe
-`PaymentRequestPreparing`, while iOS identifies the sheet as `PaymentRequestConfirm` and keeps its
-swipe (`GRAB`) disabled and loading. `ReviewAmount` on that sheet is the requested amount, not a
-paid request reopening.
-
 ### On-chain payment safety adaptations
 
-The shared names and action prose in `send/onchain-original-payment-retry.xml`,
-`send/onchain-accepted-result.xml` and `hardware-wallet/shop-onchain-proof.xml` follow Android.
+The shared names and action prose in `send/onchain-original-payment-retry.xml` and
+`send/onchain-accepted-result.xml` follow Android.
 Their descriptions record extra iOS manual checks and necessary platform mechanics:
 
 | Journey | iOS adaptation |
@@ -175,7 +170,6 @@ Their descriptions record extra iOS manual checks and necessary platform mechani
 | `send/prepared-fee-recovery.md` | Same four manual fault cases and file on both platforms; the recipe records original-send versus replacement fee retention and iOS Max/identity-flow adaptations. These faults are not journey capabilities. |
 | `send/onchain-connecting-view.xml` | The LDK Debug Restart route does not bring the view up on iOS, since the restart keeps the node in the running state, and returning from the background leaves it running; open Send right after a cold launch, while the node is still starting, as the description says. |
 | Accepted result | `xcrun simctl openurl`; confirm change before the Max leg, use Manual coin selection and restore Autopilot afterward. The existing Autopilot Max limitation is not claimed fixed. |
-| Hardware Shop proof | The sign screen uses `HardwareSendSign` and `HardwareSendSignAmount`; verify the original issuer destination under "To address (confirm on device)". iOS Bridge setup and extra durable returning-payer and later tag-edit replay checks are in the description. |
 
 Known naming differences:
 
@@ -185,8 +179,6 @@ Known naming differences:
 | Send available balance | `AvailableAmount` and `available_balance` (Android emits both) | `AvailableAmount` |
 | Send max | `SendAmountMax` | *(no button — tap `AvailableAmount`)* |
 | External amount available | — | `ExternalAmountAvailable` |
-| Payment Request details screen | `PaymentRequestDetailsScreen` | `PaymentRequestDetailScreen` |
-| Request Payment button | `PaymentRequestCreate` | `PaymentRequestRequestPayment` |
 | Hardware wallet receive tab | `Tab-hardware` (after bitkit-android#1231) | `Tab-trezor` for a Trezor wallet, `Tab-jade` for a Jade |
 | Hardware sign amount | `HardwareSendAmount` | `HardwareSendSignAmount` |
 | Hardware sign destination | `HardwareSendAddress` | *(no address identifier; read the destination under "To address (confirm on device)" inside `HardwareSendSign`)* |
@@ -196,10 +188,10 @@ Known naming differences:
 | Lightning Connections add connection | `add_connection_button` | `NavigationAction` |
 | Send contact row | `SendContact_<pubky>` | `SendContact-<pubky>` |
 
-`SubscriptionRow-<paymentRequestId>` matches Android exactly. `PaymentRequestRow` keeps that prefix
-but appends the billing period (`-one-time` for a one-off), because every recurring payment of one
-subscription carries the same `paymentRequestId` and they can list together — Android stops at the id
-and lets those rows collide. Match on the prefix when a journey needs to work on both platforms.
+On Paykit v0.2 the Payment Requests list matches Android: an incoming request is
+`PaymentRequestRow-<requestHash>`, the request hash in hex, with `PaymentRequestPay-<requestHash>` and
+`PaymentRequestDismiss-<requestHash>`, and a sent one is `PaymentRequestRow-<id>`, its local request
+id. A one-off request has no billing-period suffix, and there is no payment request details screen.
 
 Everything else — `N0`–`N9`, `N000`, `NDecimal`, `NRemove`, `SpendingAmount*`, `TransferUnavailable*`, `Fund*`,
 `External*`, `Hardware*`, `Widget*` — matches Android exactly.
@@ -226,7 +218,7 @@ journey PR, which is what made this file conflict on every merge.
 | A hardware wallet to pair, watch and sign with | the deterministic Trezor emulator from `bitkit-docker`, reached through Trezor Bridge on the host; the simulator has no Bluetooth LE and iOS cannot do WebUSB, so BLE pairing and USB are not covered — [hardware-wallet](hardware-wallet/README.md) |
 | A Jade to pair, unlock, verify and sign with | the Jade emulator from `bitkit-docker` (`./scripts/jade-emulator`) over serial over TCP; `press`, `pin` and `passphrase` drive its buttons, PIN pad and passphrase keyboard, and its recipes reach each `hardware__jade_*` error the app can show; Bluetooth, USB and the camera (QR mode) are not covered — [hardware-wallet](hardware-wallet/README.md) |
 | The OS notification-permission dialog | the one-shot `UNUserNotificationCenter` alert, reset with `xcrun simctl uninstall <device> to.bitkit` and a rebuild |
-| An incoming Payment Request from a linked issuer | the fixture issuer, saved as a contact and linked as identities — [payment-requests](payment-requests/README.md) |
+| An incoming Payment Request from a contact | a second Bitkit instance saved as a contact, both built with Paykit UI enabled (`PaykitFeatureFlags.isUIEnabled`) — [payment-requests](payment-requests/README.md) |
 | A Pubky identity and a two-wallet marketplace purchase | a Bitkit-generated Pubky profile, plus the integration fixture runtime: Pubky testnet, Paykit Server, regtest bitcoind and Fulcrum — [pubky-auth](pubky-auth/README.md), [pubky-marketplace](pubky-marketplace/README.md) |
 | LNURL pay, withdraw, channel and auth, and Lightning Addresses | the `bitkit-docker` `lnurl-server` on local regtest, reached by a simulator app built with `E2E_BUILD`, whose default `E2E_BACKEND=local` targets the host at `127.0.0.1`; it issues memo invoices, so a check that needs a description-hash invoice needs another endpoint |
 | Deep links handed to the app | `xcrun simctl openurl <device> "<uri>"`; only `bitkit://pubky-auth/setup` and `/signin`, `bitkit://contact?pubky=`, web URLs, Pubky callbacks and payment URIs route — there is no screen or sheet router — [pubky-auth](pubky-auth/README.md), [deeplinks](deeplinks), [Not ported](#not-ported) |
@@ -249,6 +241,20 @@ journeys are blocked on the feature existing, not on the harness.
 **`pubky-auth/loading-toast-long-locale.xml`.** It covers the close-button inset on Android's "Loading Your
 Pubky Profile" toast, which iOS does not show. `settings/applying-toast-close-button.xml` checks the same
 inset on the address-type toast, on both platforms.
+
+**Payment Requests on Paykit v0.2.** iOS moves Payment Requests to Paykit v0.2: a request is paid
+from the Payment Request sheet (`PaymentRequestSheet`) with Pay and Dismiss, not from the Send
+confirmation. These journeys describe v0.1 behaviour iOS v0.2 does not have, and Android dropped
+them too; [payment-requests](payment-requests/README.md#retired-on-paykit-v02) says why for each:
+`payment-requests/absolute-payment-deadline.xml`, `accepted-device-ownership.xml`,
+`definite-pre-broadcast-retry.xml`, `delete-contact-with-active-subscription.xml`, `expiry-toast.xml`,
+`fixed-price-bitcoin.xml`, `fixed-quoted-confirmation.xml`, `issuer-interoperability.xml`,
+`payment-deadline-history.xml`, `requested-resolution-failure.xml` and `unpayable-endpoint.xml`.
+
+**`hardware-wallet/shop-onchain-proof.xml`.** It pays an issuer's request from the paired hardware
+wallet through the Send confirmation's funding source. On iOS v0.2 the Payment Request sheet pays
+only from Spending or Savings, so a request can't be paid from a hardware wallet. Android still keeps
+the journey.
 
 **`subscriptions` Discover.** The subscriptions suite covers create, review, cancel/delete and
 the Payments tab, but not Discover — it is unimplemented on iOS. Two linked Bitkit instances are
@@ -311,9 +317,11 @@ authenticated Contacts list. It has not yet been ported to Android.
 On Android a swipe that starts at the screen edge is the system back gesture, which closes the sheet on
 every tab; start the swipes away from the edge.
 
-`payment-requests/success-dismissal.xml` has a matching Android journey with the same name and
-actions. Successful dismissal without a toast or duplicate payment is shared behavior, not an
-iOS-only feature.
+`payment-requests/success-dismissal.xml` has a matching Android journey with the same file and
+journey name. Both platforms close successful and unpaid requests without a send error or duplicate
+payment, and pay from the Payment Request sheet, which closes by itself after Pay. On iOS the
+requester follows each request on its Sent screen, and the payer dismisses the unpaid one from its
+list card.
 
 `payment-requests/paid-request-receipt.xml` has the same file name, journey name and actions on both
 platforms; the receipt line identifiers `PaykitReceiptStatus` and `PaykitReceiptRetry` match Android.
@@ -366,8 +374,8 @@ as the harness cannot trigger one.
 the PIN pad is a sheet whose back control is `NavigationBack`, and with biometrics on a cancelled or
 failed biometric check counts as not approved instead of falling back to the PIN pad.
 
-`payment-requests/minimum-onchain-amount.xml` is shared with Android: minimum amount
-feedback, preparation cleanup, and manual retry use the same actions and
-`PaymentRequestAmountTooLowToast` identifier on both platforms.
+`payment-requests/minimum-onchain-amount.xml` has the same file and journey name on both platforms
+and checks the requester side, where Savings is offered only from the dust limit: 547 sats on iOS
+(`Env.dustLimit`), 546 sats on Android.
 
 `usdt-independent-recovery.xml` shares its journey name and seven recovery actions with Android; Android adds a deadline-transition action. It covers independent acknowledged recovery, Pubky lock contention, backup failure, same-operation retry, restart, migration and concurrent writers. It requires disposable local USDT and fault-injection endpoints; the standard staging environment does not supply those fixtures. A missing fixture is a verification gap, not a passed journey.
