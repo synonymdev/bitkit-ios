@@ -316,6 +316,12 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertNil(sheets.activeSheetConfiguration, "A callback for the showing sheet still closes it")
     }
 
+    func testAnAbandonedManualLookupFillsOnlyAMissingDefaultRate() {
+        XCTAssertTrue(SendEnterManuallyView.abandonedLookupFillsRate(feeRate: nil, selectedSpeed: .normal, defaultSpeed: .normal))
+        XCTAssertFalse(SendEnterManuallyView.abandonedLookupFillsRate(feeRate: 4, selectedSpeed: .normal, defaultSpeed: .normal))
+        XCTAssertFalse(SendEnterManuallyView.abandonedLookupFillsRate(feeRate: nil, selectedSpeed: .fast, defaultSpeed: .normal))
+    }
+
     func testWithdrawStepsStillRenderOnceClosingClearsTheWithdrawal() async throws {
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
         let app = AppViewModel()

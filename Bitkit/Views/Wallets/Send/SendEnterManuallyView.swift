@@ -104,21 +104,21 @@ struct SendEnterManuallyView: View {
         .onDisappear {
             visit.isShowing = false
             app.invalidateManualEntryValidation()
-            // Back while Continue waits on its fee lookup: a recipient pasted next must not wait on that lookup for a rate
-            if visit.continueInFlight {
-                reloadClearedFeeRate()
-            }
         }
     }
 
     private func abandonContinue() {
         onAbandonedContinue()
-        reloadClearedFeeRate()
     }
 
-    /// Continue cleared the sheet's fee rate before its lookup, and the lookup no longer writes once abandoned. A
-    /// recipient pasted or scanned meanwhile still needs one at the default speed, unless the payer has picked another
-    /// or the send has loaded its own.
+    /// Continue cleared the sheet's fee rate before its lookup. Abandoned, the lookup still fills that rate at the
+    /// default speed, so a recipient pasted meanwhile shares it instead of starting a second lookup behind Core's lock.
+    static func abandonedLookupFillsRate(feeRate: UInt32?, selectedSpeed: TransactionSpeed, defaultSpeed: TransactionSpeed) -> Bool {
+        feeRate == nil && selectedSpeed == defaultSpeed
+    }
+
+    /// An abandoned lookup that failed leaves the rate missing. It is loaded once more at the default speed, unless the
+    /// payer has picked another or the send has loaded its own.
     private func reloadClearedFeeRate() {
         guard wallet.selectedFeeRateSatsPerVByte == nil else { return }
         let speed = settings.defaultTransactionSpeed
@@ -176,10 +176,20 @@ struct SendEnterManuallyView: View {
         do {
             wallet.resetSendState(speed: settings.defaultTransactionSpeed)
 
+            let defaultSpeed = settings.defaultTransactionSpeed
             do {
-                try await wallet.setFeeRate(speed: settings.defaultTransactionSpeed, isCurrentSend: isCurrentContinue)
+                try await wallet.setFeeRate(speed: defaultSpeed) {
+                    isCurrentContinue() || Self.abandonedLookupFillsRate(
+                        feeRate: wallet.selectedFeeRateSatsPerVByte,
+                        selectedSpeed: wallet.selectedSpeed,
+                        defaultSpeed: defaultSpeed
+                    )
+                }
             } catch {
                 Logger.error("Failed to set default fee rate: \(error)")
+            }
+            if !ownsVisit() {
+                reloadClearedFeeRate()
             }
 
             guard sheets.activeSheetConfiguration?.presentationID == presentationID, isBeforeLock() else { return }
