@@ -102,9 +102,9 @@ final class SendPresentationState {
     var quickPayAwaitsValidation = false
     /// A unified invoice Spending can't pay waits for the first Savings sync before it falls back, with Spending still selected.
     var fallbackAwaitsSavings = false
-    /// Channels released that wait before the first Savings sync. The release stands only while they still cover the
-    /// invoice when the sync lands.
-    var channelsReleasedSavingsWait = false
+    /// The first Savings sync found the Spending review unpayable while a screen on top of Confirm showed, so it is
+    /// decided again when Confirm shows.
+    var rechecksSpendingOnConfirm = false
     /// The send generation and source whose contact payment Confirm has routed, after which a Savings route waits for its sync.
     var settledContactRoute: SettledContactRoute?
     /// The hardware send whose exact preview found no wallet that can fund it before the first Savings sync, so the
@@ -228,7 +228,7 @@ final class SendPresentationState {
         isAmountReviewRequired = false
         hasValidatedAfterSync = false
         fallbackAwaitsSavings = false
-        channelsReleasedSavingsWait = false
+        rechecksSpendingOnConfirm = false
         missedValidationOnRecipientStep = false
         syncTimedOut = false
         channelWaitExpired = false
@@ -666,11 +666,40 @@ struct SendSheet: View {
         route == .quickpay && awaitsValidation && !hasValidated && !sparkCanPay
     }
 
-    /// A Spending Confirm the channels released before the first Savings sync, unsubmitted and no longer covered by them.
-    static func rechecksChannelRelease(
-        released: Bool, route: SendRoute, paysFromSpending: Bool, channelsCanPay: Bool, hasSubmitted: Bool
+    /// An unsubmitted Spending review of a unified invoice that neither the usable channels nor Spark can pay any
+    /// more. However it was validated before the first Savings sync, the sync decides it again.
+    static func spendingReviewLostCover(
+        isUnified: Bool, paysFromSpending: Bool, channelsCanPay: Bool, sparkCanPay: Bool, hasSubmitted: Bool
     ) -> Bool {
-        released && route == .confirm && paysFromSpending && !channelsCanPay && !hasSubmitted
+        isUnified && paysFromSpending && !channelsCanPay && !sparkCanPay && !hasSubmitted
+    }
+
+    enum SpendingRecheck: Equatable {
+        case now
+        case onConfirm
+        case none
+    }
+
+    /// When the review is decided again: at once on Confirm, once Confirm shows again from a screen on top of it.
+    static func spendingRecheck(root: SendRoute, path: [SendRoute]) -> SpendingRecheck {
+        let route = path.last ?? root
+        if route == .confirm { return .now }
+        switch route {
+        case .tag, .feeRate, .feeCustom, .utxoSelection:
+            return (root == .confirm || path.contains(.confirm)) ? .onConfirm : .none
+        default:
+            return .none
+        }
+    }
+
+    private var spendingReviewLostCover: Bool {
+        Self.spendingReviewLostCover(
+            isUnified: app.scannedLightningInvoice != nil && app.scannedOnchainInvoice != nil && app.contactPaymentContext == nil,
+            paysFromSpending: app.selectedWalletToPayFrom == .lightning,
+            channelsCanPay: channelsCanPayScannedInvoice,
+            sparkCanPay: sparkCanPayScannedInvoice,
+            hasSubmitted: hasSubmittedPayment
+        )
     }
 
     /// Confirm would offer a Spending payment that can't succeed while the fallback to Savings waits for its first sync.
@@ -850,6 +879,15 @@ struct SendSheet: View {
             }
         }
         .onChange(of: flow.navigationPath) { oldPath, newPath in
+            if flow.rechecksSpendingOnConfirm, (newPath.last ?? currentRoot) == .confirm {
+                flow.rechecksSpendingOnConfirm = false
+                if spendingReviewLostCover, !isPreparingRequest, app.hasSendPaymentTarget,
+                   wallet.nodeLifecycleState == .running
+                {
+                    flow.hasValidatedAfterSync = false
+                    validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
+                }
+            }
             if flow.noteContactPickerNavigation(oldPath: oldPath, newPath: newPath) {
                 releaseAbandonedContactSelection()
             }
@@ -875,7 +913,7 @@ struct SendSheet: View {
                 // target's
                 flow.hasValidatedAfterSync = false
                 flow.fallbackAwaitsSavings = false
-                flow.channelsReleasedSavingsWait = false
+                flow.rechecksSpendingOnConfirm = false
                 flow.channelWaitExpired = false
                 flow.quickPayAwaitsValidation = false
             }
@@ -930,18 +968,18 @@ struct SendSheet: View {
                 return
             }
             let route = flow.navigationPath.last ?? currentRoot
-            // Spending Confirm opened early on channels that have since gone; the sync decides it as if it had waited
-            let rechecksRelease = Self.rechecksChannelRelease(
-                released: flow.channelsReleasedSavingsWait,
-                route: route,
-                paysFromSpending: app.selectedWalletToPayFrom == .lightning,
-                channelsCanPay: channelsCanPayScannedInvoice,
-                hasSubmitted: hasSubmittedPayment
-            )
-            flow.channelsReleasedSavingsWait = false
+            // A Spending review validated before this sync on channels that have since gone is decided as if it had
+            // waited. Clearing the validation also lets a wait for the channels time out into Savings.
+            if spendingReviewLostCover {
+                switch Self.spendingRecheck(root: currentRoot, path: flow.navigationPath) {
+                case .now: flow.hasValidatedAfterSync = false
+                case .onConfirm: flow.rechecksSpendingOnConfirm = true
+                case .none: break
+                }
+            }
             guard Self.reviewsBitcoinTarget(route), !isPreparingRequest,
                   app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running,
-                  !flow.hasValidatedAfterSync || rechecksRelease, !hasSubmittedPayment else { return }
+                  !flow.hasValidatedAfterSync, !hasSubmittedPayment else { return }
             validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
         }
         .onChange(of: wallet.hasUsableChannels) { _, hasUsable in
@@ -972,7 +1010,6 @@ struct SendSheet: View {
             guard isReleased, Self.reviewsBitcoinTarget(flow.navigationPath.last ?? currentRoot), !isPreparingRequest,
                   app.hasSendPaymentTarget, wallet.nodeLifecycleState == .running,
                   !flow.hasValidatedAfterSync, !hasSubmittedPayment else { return }
-            flow.channelsReleasedSavingsWait = true
             validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
         }
         .task(id: hardwareSendProbe) {
@@ -1109,7 +1146,7 @@ struct SendSheet: View {
         }
         flow.hasValidatedAfterSync = false
         flow.fallbackAwaitsSavings = false
-        flow.channelsReleasedSavingsWait = false
+        flow.rechecksSpendingOnConfirm = false
         flow.quickPayAwaitsValidation = false
         // This runs after the overlay's first change, so a QuickPay opened while the node syncs is caught here
         flow.quickPayAwaitsValidation = (flow.navigationPath.last ?? currentRoot) == .quickpay && shouldShowSyncOverlay

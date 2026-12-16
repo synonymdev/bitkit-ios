@@ -2720,22 +2720,31 @@ extension ChannelFreeRailTests {
         XCTAssertTrue(SendSheet.timeoutShowsConnectionIssues(fallback: .waiting))
     }
 
-    func testTheFirstSyncRechecksAConfirmChannelsReleasedOnceTheyNoLongerCoverIt() {
-        func rechecks(
-            released: Bool = true, route: SendRoute = .confirm, paysFromSpending: Bool = true,
-            channelsCanPay: Bool = false, hasSubmitted: Bool = false
+    func testTheFirstSyncRechecksASpendingReviewTheChannelsNoLongerCover() {
+        func lostCover(
+            isUnified: Bool = true, paysFromSpending: Bool = true, channelsCanPay: Bool = false,
+            sparkCanPay: Bool = false, hasSubmitted: Bool = false
         ) -> Bool {
-            SendSheet.rechecksChannelRelease(
-                released: released, route: route, paysFromSpending: paysFromSpending,
-                channelsCanPay: channelsCanPay, hasSubmitted: hasSubmitted
+            SendSheet.spendingReviewLostCover(
+                isUnified: isUnified, paysFromSpending: paysFromSpending, channelsCanPay: channelsCanPay,
+                sparkCanPay: sparkCanPay, hasSubmitted: hasSubmitted
             )
         }
-        XCTAssertTrue(rechecks(), "The releasing channel went before the swipe")
-        XCTAssertFalse(rechecks(channelsCanPay: true), "A review Spending still pays stays")
-        XCTAssertFalse(rechecks(hasSubmitted: true), "A submitted payment stays")
-        XCTAssertFalse(rechecks(released: false), "A Confirm validated another way is not reopened")
-        XCTAssertFalse(rechecks(paysFromSpending: false), "Savings was already chosen")
-        XCTAssertFalse(rechecks(route: .amount))
+        // However the review was opened (a released hold, a channel becoming usable, both channels before the timeout)
+        XCTAssertTrue(lostCover(), "The channel that could pay went before the swipe")
+        XCTAssertFalse(lostCover(channelsCanPay: true), "A review Spending still pays stays")
+        XCTAssertFalse(lostCover(sparkCanPay: true), "Spark still pays it")
+        XCTAssertFalse(lostCover(hasSubmitted: true), "A submitted payment stays")
+        XCTAssertFalse(lostCover(paysFromSpending: false), "Savings was already chosen")
+        XCTAssertFalse(lostCover(isUnified: false), "Without an on-chain fallback there is nothing to offer")
+
+        XCTAssertEqual(SendSheet.spendingRecheck(root: .confirm, path: []), .now)
+        XCTAssertEqual(SendSheet.spendingRecheck(root: .options, path: [.confirm]), .now)
+        // A screen on top of Confirm keeps the check until Confirm shows again
+        XCTAssertEqual(SendSheet.spendingRecheck(root: .confirm, path: [.tag]), .onConfirm)
+        XCTAssertEqual(SendSheet.spendingRecheck(root: .options, path: [.confirm, .feeRate]), .onConfirm)
+        XCTAssertEqual(SendSheet.spendingRecheck(root: .amount, path: [.feeRate]), .none)
+        XCTAssertEqual(SendSheet.spendingRecheck(root: .confirm, path: [.pin]), .none, "PIN goes on to submit, not back to Confirm")
     }
 
     func testSparkAdmitsAFixedInvoiceOnItsOwnAmount() {
