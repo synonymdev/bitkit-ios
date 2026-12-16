@@ -301,6 +301,21 @@ final class SendSheetLifecycleTests: XCTestCase {
         sheets.hideSheet(reason: "Close rebuilt amount")
     }
 
+    func testALateWithdrawalCallbackKeepsASendOpenedAfterIt() throws {
+        let sheets = SheetViewModel()
+        sheets.showSheet(.send)
+        let withdrawing = try XCTUnwrap(sheets.activeSheetConfiguration)
+        sheets.hideSheet(reason: "Payer dismissed the withdrawal")
+        sheets.showSheet(.send)
+        let fresh = try XCTUnwrap(sheets.activeSheetConfiguration)
+
+        LnurlWithdrawConfirm.hideOriginatingSheet(sheets, presentationID: withdrawing.presentationID)
+        XCTAssertEqual(sheets.activeSheetConfiguration?.presentationID, fresh.presentationID, "The new Send stays open")
+
+        LnurlWithdrawConfirm.hideOriginatingSheet(sheets, presentationID: fresh.presentationID)
+        XCTAssertNil(sheets.activeSheetConfiguration, "A callback for the showing sheet still closes it")
+    }
+
     func testWithdrawStepsStillRenderOnceClosingClearsTheWithdrawal() async throws {
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
         let app = AppViewModel()

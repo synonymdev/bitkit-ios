@@ -50,8 +50,16 @@ struct LnurlWithdrawConfirm: View {
         .sheetBackground()
     }
 
+    /// Closes the sheet the withdrawal started from. A Send opened after the payer dismissed it is a new presentation, so
+    /// a late callback cannot close it.
+    static func hideOriginatingSheet(_ sheets: SheetViewModel, presentationID: UUID?) {
+        guard let presentationID else { return }
+        sheets.hideSheetIfActive(presentationID: presentationID, reason: "LNURL withdraw completed")
+    }
+
     private func performWithdraw() {
         isLoading = true
+        let presentationID = sheets.activeSheetConfiguration?.presentationID
 
         Task {
             do {
@@ -86,8 +94,7 @@ struct LnurlWithdrawConfirm: View {
                         description: t("other__lnurl_withdr_success_msg")
                     )
                     isLoading = false
-                    sheets.hideSheetIfActive(.send, reason: "LNURL withdraw completed")
-                    sheets.hideSheetIfActive(.lnurlWithdraw, reason: "LNURL withdraw completed")
+                    Self.hideOriginatingSheet(sheets, presentationID: presentationID)
                 }
 
             } catch {
