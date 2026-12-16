@@ -529,6 +529,11 @@ struct SendAmountView: View {
             }
 
             // Onchain transaction
+            if wallet.selectedFeeRateSatsPerVByte == nil {
+                // Earlier lookups failed (a fee outage), so coin selection would have no rate: load it again here,
+                // keeping the typed amount, rather than leave Continue failing until Confirm could offer Try Again
+                try await wallet.loadFeeRateWithRetry(speed: wallet.selectedSpeed)
+            }
             if settings.coinSelectionMethod == .manual {
                 try await wallet.loadAvailableUtxos()
 
