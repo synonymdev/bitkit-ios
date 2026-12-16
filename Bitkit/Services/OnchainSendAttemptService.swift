@@ -161,7 +161,7 @@ extension LightningService {
         guard attempt.walletId == OnchainSendAttemptService.walletId(index: currentWalletIndex),
               let node = onchainDispatchNode as? Node, let inputs = attempt.recoveryContext?.inputs, !inputs.isEmpty
         else { return false }
-        // The requested sync runs on the serial LDK queue after any sync already in flight, so its success proves a
+        // The requested sync runs after any sync already in flight, one at a time, so its success proves a
         // fresh view. Failing that, an on-chain sync that finishes later than the one read here also counts.
         let previousSync = node.status().latestOnchainWalletSyncTimestamp ?? 0
         let requestedSync = RequestedSyncResult()

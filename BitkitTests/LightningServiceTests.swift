@@ -25,6 +25,7 @@ final class LightningServiceTests: XCTestCase {
 
     func testAWalletSyncLeavesTheLdkQueueFreeAndAStopWaitsForIt() async throws {
         let releaseSync = DispatchSemaphore(value: 0)
+        defer { releaseSync.signal() }
         let syncStarted = expectation(description: "sync started")
         let sync = Task {
             try await Bitkit.ServiceQueue.background(.ldkSync) {

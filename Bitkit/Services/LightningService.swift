@@ -978,6 +978,8 @@ class LightningService: NodeLifecycleService {
         }
 
         Logger.debug("Syncing LDK...")
+        // A start runs on the LDK queue: waiting there first keeps a sync off a node whose start is still running.
+        try await ServiceQueue.background(.ldk) {}
         try await ServiceQueue.background(.ldkSync) {
             try node.syncWallets()
             // try? self.setMaxDustHtlcExposureForCurrentChannels()
