@@ -2755,6 +2755,13 @@ extension ChannelFreeRailTests {
             SendSheet.firstSyncStep(lostCover: true, recheck: .onConfirm, hasValidatedAfterSync: true, overlayHidesExpiredWait: true),
             .fallBack
         )
+        // A running swipe is never re-routed, even with the wait expired under the overlay
+        XCTAssertEqual(
+            SendSheet.firstSyncStep(
+                lostCover: true, recheck: .onConfirm, hasValidatedAfterSync: true, overlayHidesExpiredWait: true, isConfirmLocked: true
+            ),
+            .deferToConfirm
+        )
         // Sync first: the pending recheck lets the later timeout run despite the earlier validation
         XCTAssertTrue(SendSheet.timeoutRuns(hasValidatedAfterSync: true, hasSyncedOnchain: true, rechecksSpendingOnConfirm: true))
         XCTAssertFalse(SendSheet.timeoutRuns(hasValidatedAfterSync: true, hasSyncedOnchain: true, rechecksSpendingOnConfirm: false))

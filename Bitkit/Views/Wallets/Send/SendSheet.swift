@@ -698,12 +698,14 @@ struct SendSheet: View {
         lostCover: Bool,
         recheck: SpendingRecheck,
         hasValidatedAfterSync: Bool,
-        overlayHidesExpiredWait: Bool = false
+        overlayHidesExpiredWait: Bool = false,
+        isConfirmLocked: Bool = false
     ) -> FirstSyncStep {
         if lostCover {
             switch recheck {
             case .now: return .validate
-            case .onConfirm: return overlayHidesExpiredWait ? .fallBack : .deferToConfirm
+            // A running swipe keeps its source until it pays or is cancelled; its release runs the recheck on Confirm
+            case .onConfirm: return overlayHidesExpiredWait && !isConfirmLocked ? .fallBack : .deferToConfirm
             case .none: break
             }
         }
@@ -1015,7 +1017,8 @@ struct SendSheet: View {
                 lostCover: spendingReviewLostCover,
                 recheck: Self.spendingRecheck(root: currentRoot, path: flow.navigationPath, isConfirmLocked: flow.isConfirmLocked),
                 hasValidatedAfterSync: flow.hasValidatedAfterSync,
-                overlayHidesExpiredWait: flow.channelWaitExpired && shouldShowSyncOverlay
+                overlayHidesExpiredWait: flow.channelWaitExpired && shouldShowSyncOverlay,
+                isConfirmLocked: flow.isConfirmLocked
             )
             switch step {
             case .fallBack:
