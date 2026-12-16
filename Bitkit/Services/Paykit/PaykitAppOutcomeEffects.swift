@@ -38,7 +38,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                     try await CoreService.shared.activity.setContact(publicKey, forActivity: id)
                 } catch {
                     // Spark writes its row on its own; the row takes the contact when it lands.
-                    CoreService.sentPaymentContacts.remember(publicKey, forPaymentHash: id)
+                    ActivityService.sentPaymentContacts.remember(publicKey, forPaymentHash: id)
                     throw error
                 }
             case let .usdt(transferId):
