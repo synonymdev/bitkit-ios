@@ -2765,6 +2765,10 @@ extension ChannelFreeRailTests {
         // Sync first: the pending recheck lets the later timeout run despite the earlier validation
         XCTAssertTrue(SendSheet.timeoutRuns(hasValidatedAfterSync: true, hasSyncedOnchain: true, rechecksSpendingOnConfirm: true))
         XCTAssertFalse(SendSheet.timeoutRuns(hasValidatedAfterSync: true, hasSyncedOnchain: true, rechecksSpendingOnConfirm: false))
+        // Both channels drop after the first sync validated Spending: the new wait times out into Savings
+        XCTAssertTrue(
+            SendSheet.timeoutRuns(hasValidatedAfterSync: true, hasSyncedOnchain: true, rechecksSpendingOnConfirm: false, spendingLostCover: true)
+        )
         XCTAssertEqual(SendSheet.firstSyncStep(lostCover: false, recheck: .now, hasValidatedAfterSync: true), .none)
         // A cancelled PIN returns to Confirm; an approved one pays and clears the pending recheck
         XCTAssertEqual(SendSheet.spendingRecheck(root: .confirm, path: [.pin]), .onConfirm)

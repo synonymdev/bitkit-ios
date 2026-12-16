@@ -680,10 +680,15 @@ struct SendSheet: View {
         case none
     }
 
-    /// The sync timeout runs for a review not yet validated, one validated before the first Savings sync, and one whose
-    /// recheck waits for a Confirm the overlay hides.
-    static func timeoutRuns(hasValidatedAfterSync: Bool, hasSyncedOnchain: Bool, rechecksSpendingOnConfirm: Bool) -> Bool {
-        !hasValidatedAfterSync || !hasSyncedOnchain || rechecksSpendingOnConfirm
+    /// The sync timeout runs for a review not yet validated, one validated before the first Savings sync, one whose
+    /// recheck waits for a Confirm the overlay hides, and a validated Spending review whose channels dropped later.
+    static func timeoutRuns(
+        hasValidatedAfterSync: Bool,
+        hasSyncedOnchain: Bool,
+        rechecksSpendingOnConfirm: Bool,
+        spendingLostCover: Bool = false
+    ) -> Bool {
+        !hasValidatedAfterSync || !hasSyncedOnchain || rechecksSpendingOnConfirm || spendingLostCover
     }
 
     enum FirstSyncStep: Equatable {
@@ -1090,11 +1095,16 @@ struct SendSheet: View {
                   Self.timeoutRuns(
                       hasValidatedAfterSync: flow.hasValidatedAfterSync,
                       hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart,
-                      rechecksSpendingOnConfirm: flow.rechecksSpendingOnConfirm
+                      rechecksSpendingOnConfirm: flow.rechecksSpendingOnConfirm,
+                      spendingLostCover: spendingReviewLostCover
                   )
             else { return }
             // The overlay hides the screen on top of Confirm, so the recheck waiting for Confirm runs as the timeout
             flow.rechecksSpendingOnConfirm = false
+            if spendingReviewLostCover {
+                // Channels that validated this review have dropped since, so it is decided again as a new wait
+                flow.hasValidatedAfterSync = false
+            }
 
             handleSyncTimeout()
         }
