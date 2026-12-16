@@ -237,7 +237,7 @@ struct SendAmountView: View {
                             guard canEditAmount else { return }
                             amountConversion.reset()
                             amountViewModel.updateFromSats(availableAmount, currency: currency)
-                            availableTapSats = availableAmount
+                            availableTapSats = app.selectedWalletToPayFrom == .onchain ? availableAmount : nil
 
                             if app.selectedWalletToPayFrom == .lightning {
                                 app.toast(
@@ -382,7 +382,13 @@ struct SendAmountView: View {
             }
         }
         .onChange(of: paymentRequests.pendingRequests) { updateRequestAmount() }
+        .onChange(of: amountSats) { _, newValue in
+            if newValue != availableTapSats {
+                availableTapSats = nil
+            }
+        }
         .onChange(of: app.selectedWalletToPayFrom) { _, newValue in
+            availableTapSats = nil
             // Recalculate max sendable amount when switching wallet types
             if hwSend.isActive || newValue == .onchain {
                 Task {
