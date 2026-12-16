@@ -7,12 +7,17 @@ struct LnurlWithdrawConfirm: View {
     @EnvironmentObject var wallet: WalletViewModel
     let onFailure: (UInt64) -> Void
     @State private var isLoading = false
+    /// Closing the sheet clears the withdrawal while this screen still renders, so it keeps the amount it showed.
+    @State private var shownAmountSats: UInt64 = 0
+    /// This stay on Confirm. Back to Amount leaves it, so a callback from it cannot act on a Confirm shown again.
+    @State private var visit = ConfirmScreenVisit()
 
     var displayAmountSats: UInt64 {
-        if app.lnurlWithdrawData!.isFixedAmount {
-            return app.lnurlWithdrawData!.minWithdrawableSat
+        guard let withdraw = app.lnurlWithdrawData else { return shownAmountSats }
+        if withdraw.isFixedAmount {
+            return withdraw.minWithdrawableSat
         }
-        return wallet.lnurlWithdrawAmount!
+        return wallet.lnurlWithdrawAmount ?? 0
     }
 
     var body: some View {
@@ -22,6 +27,7 @@ struct LnurlWithdrawConfirm: View {
             MoneyStack(sats: Int(displayAmountSats), showSymbol: true, testIdPrefix: "WithdrawAmount")
                 .padding(.top, 16)
                 .padding(.bottom, 42)
+                .onAppear { shownAmountSats = displayAmountSats }
 
             BodyMText(t("wallet__lnurl_w_text"))
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -42,12 +48,37 @@ struct LnurlWithdrawConfirm: View {
             .accessibilityIdentifier("WithdrawConfirmButton")
         }
         .navigationBarHidden(true)
+        .onAppear {
+            // Back from Withdrawal Failed shows Confirm again: a retry from it owns its own result, while callbacks from
+            // the earlier visit stay ignored
+            if visit.isLeft {
+                visit = ConfirmScreenVisit()
+            }
+        }
+        .onDisappear { visit.leave() }
         .padding(.horizontal, 16)
         .sheetBackground()
     }
 
+    /// Closes the sheet the withdrawal started from. A Send opened after the payer dismissed it is a new presentation, so
+    /// a late callback cannot close it.
+    static func hideOriginatingSheet(_ sheets: SheetViewModel, presentationID: UUID?) {
+        guard let presentationID else { return }
+        sheets.hideSheetIfActive(presentationID: presentationID, reason: "LNURL withdraw completed")
+    }
+
+    /// A late callback acts only on the withdrawal it belongs to. Going Back and scanning another one in the same Send
+    /// starts a new send generation, whose screens the old result must neither close nor replace.
+    static func isCurrentWithdrawal(startGeneration: UUID, generation: UUID) -> Bool {
+        startGeneration == generation
+    }
+
     private func performWithdraw() {
         isLoading = true
+        let presentationID = sheets.activeSheetConfiguration?.presentationID
+        let startGeneration = app.sendStateGeneration
+        let visit = visit
+        let submittedAmountSats = displayAmountSats
 
         Task {
             do {
@@ -82,13 +113,16 @@ struct LnurlWithdrawConfirm: View {
                         description: t("other__lnurl_withdr_success_msg")
                     )
                     isLoading = false
-                    sheets.hideSheetIfActive(.send, reason: "LNURL withdraw completed")
-                    sheets.hideSheetIfActive(.lnurlWithdraw, reason: "LNURL withdraw completed")
+                    if !visit.isLeft, Self.isCurrentWithdrawal(startGeneration: startGeneration, generation: app.sendStateGeneration) {
+                        Self.hideOriginatingSheet(sheets, presentationID: presentationID)
+                    }
                 }
 
             } catch {
                 await MainActor.run {
-                    onFailure(displayAmountSats)
+                    if !visit.isLeft, Self.isCurrentWithdrawal(startGeneration: startGeneration, generation: app.sendStateGeneration) {
+                        onFailure(submittedAmountSats)
+                    }
                     isLoading = false
                 }
             }

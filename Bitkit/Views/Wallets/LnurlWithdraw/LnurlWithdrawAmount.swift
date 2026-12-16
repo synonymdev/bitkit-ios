@@ -9,11 +9,12 @@ struct LnurlWithdrawAmount: View {
     @State private var amountViewModel = AmountInputViewModel()
 
     var minAmount: Int {
-        Int(max(1, app.lnurlWithdrawData!.minWithdrawableSat))
+        // Closing the sheet clears the withdrawal while this screen still renders
+        Int(max(1, app.lnurlWithdrawData?.minWithdrawableSat ?? 0))
     }
 
     var maxAmount: Int {
-        Int(app.lnurlWithdrawData!.maxWithdrawableSat)
+        Int(app.lnurlWithdrawData?.maxWithdrawableSat ?? 0)
     }
 
     var amount: UInt64 {

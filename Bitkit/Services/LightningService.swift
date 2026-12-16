@@ -1531,25 +1531,26 @@ class LightningService: NodeLifecycleService {
 
     @MainActor
     private func canSendWithChannels(amountSats: UInt64) -> Bool {
-        guard let channels else {
+        guard let channels, channels.contains(where: \.isUsable) else {
             return false
         }
 
-        let usableChannels = channels.filter(\.isUsable)
-        guard !usableChannels.isEmpty else {
-            return false
-        }
-
-        let totalNextOutboundHtlcLimitSats = usableChannels
-            .map(\.nextOutboundHtlcLimitMsat)
-            .reduce(0, +) / 1000
-
-        guard totalNextOutboundHtlcLimitSats > amountSats else {
-            Logger.warn("canSend: insufficient capacity: \(totalNextOutboundHtlcLimitSats) < \(amountSats)", context: "LightningService")
+        guard Self.channelsCover(amountSats: amountSats, channels: channels) else {
+            Logger.warn(
+                "canSend: insufficient capacity: \(Self.usableOutboundSats(channels)) < \(amountSats)", context: "LightningService"
+            )
             return false
         }
 
         return true
+    }
+
+    nonisolated static func channelsCover(amountSats: UInt64, channels: [ChannelDetails]) -> Bool {
+        usableOutboundSats(channels) > amountSats
+    }
+
+    private nonisolated static func usableOutboundSats(_ channels: [ChannelDetails]) -> UInt64 {
+        channels.filter(\.isUsable).map(\.nextOutboundHtlcLimitMsat).reduce(0, +) / 1000
     }
 
     private static func convertVByteToKwu(satsPerVByte: UInt32) -> FeeRate {
