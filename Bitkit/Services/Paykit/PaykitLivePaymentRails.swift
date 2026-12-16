@@ -241,7 +241,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     }
 
     func onchainSend(attemptId: String) async throws -> PaykitRailOnchainStatus {
-        guard let send = sends.send(attemptId) else { return .pending }
+        // Each route saves its send before anything goes out.
+        guard let send = sends.send(attemptId) else { return .unsent }
         if let txid = send.txid {
             return .sent(txid: txid)
         }
@@ -256,7 +257,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         switch status {
         case let .sent(txid): sends.update(attemptId) { $0.txid = txid }
         case .failed: sends.update(attemptId) { $0.failed = true }
-        case .pending: break
+        case .pending, .unsent: break
         }
         return status
     }
