@@ -319,6 +319,12 @@ struct AppScene: View {
             .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
                 presentIncomingPaymentRequest()
             }
+            // A request that arrived while a sheet was open shows once the sheet closes.
+            .onChange(of: canPresentPaymentRequest) { _, ready in
+                if ready {
+                    presentIncomingPaymentRequest()
+                }
+            }
             .onChange(of: pubkyProfile.sessionRestorationFailed) { _, failed in
                 if failed {
                     pubkyProfile.sessionRestorationFailed = false
@@ -802,10 +808,13 @@ struct AppScene: View {
     /// Savings, since the payee's address did not survive the restore, so the user learns the payment came back; a
     /// swap still on record keeps its destination and is finished silently.
     private func restorePubkySwaps() {
-        guard PubkySwapsRouteService.isEnabled else { return }
+        guard PubkySwapsRouteService.isEnabled, !wipeCoordinator.isGateUp else { return }
+        let identity = pubkyProfile.publicKey
         Task {
             // Contacts load in the Paykit session's own task, and a saved provider among them recovers its swaps.
             await contactsManager.waitUntilLoaded(timeout: .seconds(15))
+            // A wipe or another identity during the wait leaves the swaps to the wallet that is here now.
+            guard !wipeCoordinator.isGateUp, wallet.walletExists == true, pubkyProfile.publicKey == identity else { return }
             let contacts = contactsManager.contacts.map(\.publicKey)
             let swaps: (restored: [String], known: [String])
             do {

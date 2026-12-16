@@ -205,7 +205,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 endpoint: BitkitCore.PaykitEndpoint(methodId: identifier, value: address),
                 lightningSpendableSats: spendableSats().lightning,
                 onchainSpendableSats: 0,
-                contacts: []
+                contacts: PubkySwapsRouteService.savedContacts()
             )
             guard case let .swap(quote) = route, quote.deliveredSat == sats, quote.endpoint.value == address,
                   maxFeeSats.map({ quote.debitSat <= sats.saturatingAdd($0) }) ?? true

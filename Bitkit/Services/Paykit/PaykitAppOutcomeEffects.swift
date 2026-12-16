@@ -34,7 +34,13 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                 if let payments = await LightningService.shared.listPayments() {
                     try await CoreService.shared.activity.syncLdkNodePayments(payments)
                 }
-                try await CoreService.shared.activity.setContact(publicKey, forActivity: id)
+                do {
+                    try await CoreService.shared.activity.setContact(publicKey, forActivity: id)
+                } catch {
+                    // Spark writes its row on its own; the row takes the contact when it lands.
+                    CoreService.sentPaymentContacts.remember(publicKey, forPaymentHash: id)
+                    throw error
+                }
             case let .usdt(transferId):
                 PaykitUsdtContacts.live.set(publicKey, forTransfer: transferId)
             }

@@ -74,6 +74,11 @@ enum PubkySwapsRouteService {
         return (report.restored, report.known)
     }
 
+    /// The saved contacts, each asked for its swap offer; none when the wallet can't list them.
+    static func savedContacts() async -> [String] {
+        await (try? PaykitWalletContacts.shared.contacts())?.map(\.publicKey) ?? []
+    }
+
     /// Providers come from the user's own graph: every contact is asked for its swap offer. bitkit-core caps the
     /// candidates, so configured providers go first and each key is asked once.
     static func candidates(contacts: [String], providers: [String] = Env.pubkySwapsProviders) -> [String] {

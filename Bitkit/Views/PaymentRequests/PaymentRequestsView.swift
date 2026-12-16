@@ -80,6 +80,7 @@ final class PaymentRequestsModel {
             sent = []
             checked = []
         } catch {
+            guard load == loads, !Task.isCancelled, !(error is CancellationError) else { return }
             Logger.warn("Payment requests not loaded: \(error)", context: "PaymentRequestsModel")
         }
         guard load == loads else { return }

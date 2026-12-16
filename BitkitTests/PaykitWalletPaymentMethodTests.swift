@@ -516,6 +516,27 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(outcome, .failed)
     }
 
+    func testALightningFailureWithinTheRailClockSkewFailsTheAttempt() async throws {
+        rails.setHash("hash-1", for: "lnbcrt1")
+        // The device clock runs 5 s ahead of Spark's: Spark dates the failure 5 s before the attempt began by the device.
+        rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 15000)
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: PaykitUsdtLiveRail(manager: { nil }), journal: journal, now: { 20000 })
+
+        let outcome = try await subject.pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+
+        XCTAssertEqual(outcome, .failed)
+    }
+
+    func testALightningFailureOlderThanTheRailClockSkewIsAnEarlierPayments() async throws {
+        rails.setHash("hash-1", for: "lnbcrt1")
+        rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 9000)
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: PaykitUsdtLiveRail(manager: { nil }), journal: journal, now: { 20000 })
+
+        let outcome = try await subject.pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+
+        XCTAssertEqual(outcome, .pending)
+    }
+
     func testAFailureOnOneRailIsFinalOnlyWhenTheOtherCantStillPay() throws {
         let failed = PaykitLivePaymentRails.LookedUp.found(PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 2000))
         let pending = PaykitLivePaymentRails.LookedUp.found(PaykitRailPayment(status: .pending, preimage: nil, timestampMs: 1000))

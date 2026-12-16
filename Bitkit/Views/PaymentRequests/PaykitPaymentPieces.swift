@@ -100,7 +100,7 @@ extension PaykitPaymentChoice {
                 endpoint: BitkitCore.PaykitEndpoint(methodId: identifier, value: address),
                 lightningSpendableSats: lightningSats,
                 onchainSpendableSats: 0,
-                contacts: []
+                contacts: PubkySwapsRouteService.savedContacts()
             )
         } catch {
             Logger.warn("Pubky Swaps quote failed: \(error)", context: "PaykitPaymentPieces")

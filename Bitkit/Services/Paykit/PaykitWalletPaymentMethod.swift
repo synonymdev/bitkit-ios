@@ -418,8 +418,11 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 return .pending
             case .failed:
                 // A failure from before this attempt began is an earlier payment of the same invoice, not this one. Rails
-                // report whole seconds, so a failure in the attempt's own second counts as this one's.
-                guard payment.timestampMs.map({ $0 >= attempt.createdAtMs / 1000 * 1000 }) ?? true else { return .pending }
+                // report whole seconds and Spark dates by its own clock, so a failure within the skew of the attempt's start
+                // counts as this one's.
+                let skewMs = UInt64(LightningService.railClockSkewSeconds) * 1000
+                guard payment.timestampMs.map({ $0.saturatingAdd(skewMs) >= attempt.createdAtMs / 1000 * 1000 }) ?? true
+                else { return .pending }
                 return try markFailed(attempt, reason: "lightning payment failed")
             case .succeeded:
                 guard let preimage = payment.preimage else { return .pending }
