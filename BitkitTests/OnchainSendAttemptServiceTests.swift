@@ -168,7 +168,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         // A v0.1 request's send prepared before an upgrade: nothing can pay the request now, so Send Pending offers its release.
         let request = OnchainSendRequestID(paymentRequestId: "request", counterparty: "payee", billingPeriodStartsAt: nil)
         let interrupted = OnchainSendAttempt(
-            id: UUID(), walletId: walletId, requestId: request, orderId: nil,
+            id: UUID(), walletId: OnchainSendAttemptService.walletId(index: 0), requestId: request, orderId: nil,
             address: "bcrt1qrequest", amountSats: 1000, isMaxAmount: false, status: .pending, txid: txid,
             followupContext: .init(feeSats: 100, feeRate: 1, tags: [], contact: nil, createdAt: 123),
             recoveryContext: .init(inputs: [.init(txid: String(repeating: "cd", count: 32), vout: 0)],
