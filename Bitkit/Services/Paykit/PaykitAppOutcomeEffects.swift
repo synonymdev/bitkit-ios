@@ -13,7 +13,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
 
     /// Where a paid attempt shows: a wallet activity, by payment hash or txid, or a USDT transfer.
     enum Activity: Equatable {
-        case wallet(id: String)
+        /// A Lightning payment, by payment hash, or an on-chain send, by txid.
+        case wallet(id: String, isLightning: Bool)
         case usdt(transferId: String)
     }
 
@@ -29,17 +30,19 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         checks: .live,
         linkContact: { publicKey, activity in
             switch activity {
-            case let .wallet(id):
+            case let .wallet(id, isLightning):
+                // Remembered first, so a Spark row written while the contact is set still takes it; only Lightning rows
+                // read it, so an on-chain send's txid is never kept.
+                if isLightning {
+                    ActivityService.sentPaymentContacts.remember(publicKey, forPaymentHash: id)
+                }
                 // A Lightning payment reaches the activity list only once LDK's payments are synced into it.
                 if let payments = await LightningService.shared.listPayments() {
                     try await CoreService.shared.activity.syncLdkNodePayments(payments)
                 }
-                do {
-                    try await CoreService.shared.activity.setContact(publicKey, forActivity: id)
-                } catch {
-                    // Spark writes its row on its own; the row takes the contact when it lands.
-                    ActivityService.sentPaymentContacts.remember(publicKey, forPaymentHash: id)
-                    throw error
+                try await CoreService.shared.activity.setContact(publicKey, forActivity: id)
+                if isLightning {
+                    ActivityService.sentPaymentContacts.forget(paymentHash: id)
                 }
             case let .usdt(transferId):
                 PaykitUsdtContacts.live.set(publicKey, forTransfer: transferId)
@@ -76,8 +79,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     /// The activity an attempt made, once its rail gave one.
     static func activity(_ attempt: PaykitMethodAttempt) -> Activity? {
         switch attempt.rail {
-        case .lightning: attempt.paymentHash.map { .wallet(id: $0) }
-        case .onchain: attempt.txid.map { .wallet(id: $0) }
+        case .lightning: attempt.paymentHash.map { .wallet(id: $0, isLightning: true) }
+        case .onchain: attempt.txid.map { .wallet(id: $0, isLightning: false) }
         case .usdt: attempt.usdtQuoteId.map { .usdt(transferId: $0) }
         }
     }
@@ -86,7 +89,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     /// activity lists for it, while its claim txid has none.
     func activity(of attempt: PaykitMethodAttempt) -> Activity? {
         if attempt.rail == .onchain, let holdHash = swapHoldHash(attempt.attemptId) {
-            return .wallet(id: holdHash)
+            return .wallet(id: holdHash, isLightning: true)
         }
         return Self.activity(attempt)
     }
@@ -147,7 +150,7 @@ struct PaykitPaymentCheck: Codable, Equatable {
         self.attemptId = attemptId
         self.requestHash = requestHash
         switch activity {
-        case let .wallet(id):
+        case let .wallet(id, _):
             activityId = id
             usdtTransferId = nil
         case let .usdt(transferId):

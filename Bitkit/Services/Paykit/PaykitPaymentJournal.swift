@@ -41,6 +41,9 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var usdtProof: PaykitUsdt.Proof?
     /// The note the payment carries, shown on a swap's activity in place of the provider's invoice text.
     var note: String?
+    /// When an earlier payment of the same invoice had failed, as seen just before this attempt submitted it: that
+    /// failure, and any within the rails' clock skew of it, is not this attempt's.
+    var priorFailureAtMs: UInt64?
 }
 
 /// Where the journal keeps its attempts.

@@ -319,9 +319,11 @@ struct AppScene: View {
             .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
                 presentIncomingPaymentRequest()
             }
-            // A request that arrived while a sheet was open shows once the sheet closes.
+            // A request that arrived while a sheet was open shows once the sheet has finished closing, as a replacement does.
             .onChange(of: canPresentPaymentRequest) { _, ready in
-                if ready {
+                guard ready else { return }
+                Task {
+                    try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
                     presentIncomingPaymentRequest()
                 }
             }
@@ -810,11 +812,15 @@ struct AppScene: View {
     private func restorePubkySwaps() {
         guard PubkySwapsRouteService.isEnabled, !wipeCoordinator.isGateUp else { return }
         let identity = pubkyProfile.publicKey
+        let sessionID = session.id
+        // A wipe, a new app session or another identity leaves the swaps to the wallet that is here now.
+        let isCurrent = {
+            session.id == sessionID && !wipeCoordinator.isGateUp && wallet.walletExists == true && pubkyProfile.publicKey == identity
+        }
         Task {
             // Contacts load in the Paykit session's own task, and a saved provider among them recovers its swaps.
             await contactsManager.waitUntilLoaded(timeout: .seconds(15))
-            // A wipe or another identity during the wait leaves the swaps to the wallet that is here now.
-            guard !wipeCoordinator.isGateUp, wallet.walletExists == true, pubkyProfile.publicKey == identity else { return }
+            guard isCurrent() else { return }
             let contacts = contactsManager.contacts.map(\.publicKey)
             let swaps: (restored: [String], known: [String])
             do {
@@ -824,13 +830,14 @@ struct AppScene: View {
                 return
             }
             Logger.info("Restored \(swaps.restored.count) Pubky Swaps routes, \(swaps.known.count) known", context: "AppScene")
+            guard isCurrent() else { return }
             // A known swap keeps the destination it was committed with, such as the payee, so it is driven silently.
             for swapId in swaps.known {
                 Task { _ = try? await PubkySwapsRouteService.awaitClaim(swapId: swapId) }
             }
             for swapId in swaps.restored {
                 Task {
-                    guard await (try? PubkySwapsRouteService.awaitClaim(swapId: swapId)) != nil else { return }
+                    guard await (try? PubkySwapsRouteService.awaitClaim(swapId: swapId)) != nil, isCurrent() else { return }
                     app.toast(type: .info, title: t("wallet__swap_route_restored_title"), description: t("wallet__swap_route_restored_text"))
                 }
             }

@@ -34,6 +34,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _lnurlInvoice: String?
         private var _lightningSendError: Error?
         private var _lightningPayment: PaykitRailPayment?
+        private var _lightningPaymentBeforeSend: PaykitRailPayment?
         private var _onchainResult: Result<String, Error> = .success("")
         private var _onchainLookup: PaykitRailOnchainStatus = .pending
         private var _onchainGate: (@Sendable () async -> Void)?
@@ -72,6 +73,12 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         var lightningSendError: Error? {
             get { locked { _lightningSendError } }
             set { locked { _lightningSendError = newValue } }
+        }
+
+        /// What the rail knows of the invoice until this fake has submitted it: nothing, unless an earlier payment of it is set.
+        var lightningPaymentBeforeSend: PaykitRailPayment? {
+            get { locked { _lightningPaymentBeforeSend } }
+            set { locked { _lightningPaymentBeforeSend = newValue } }
         }
 
         var lightningPaymentStatus: PaykitRailPayment? {
@@ -163,8 +170,10 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             }
         }
 
-        func lightningPayment(paymentHash _: String) async throws -> PaykitRailPayment? {
-            lightningPaymentStatus
+        /// Until an attempt has saved the hash it submits, the rail answers with what came before it.
+        func lightningPayment(paymentHash: String) async throws -> PaykitRailPayment? {
+            let isSubmitted = (try? journal.attempts())?.contains { $0.paymentHash == paymentHash } ?? false
+            return locked { isSubmitted ? _lightningPayment : _lightningPaymentBeforeSend }
         }
 
         func sendOnchain(
@@ -535,6 +544,29 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let outcome = try await subject.pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
 
         XCTAssertEqual(outcome, .failed)
+    }
+
+    func testAnEarlierFailureOfTheInvoiceNeverFailsARetry() async throws {
+        rails.setHash("hash-1", for: "lnbcrt1")
+        rails.lightningPaymentBeforeSend = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 15000)
+        rails.lightningSendError = PaykitRailError.notSent("test")
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: PaykitUsdtLiveRail(manager: { nil }), journal: journal, now: { 20000 })
+        _ = try await subject.pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+        XCTAssertEqual(rails.lightningSends.first?.journaled?.priorFailureAtMs, 15000, "Recorded before the retry submits")
+
+        store = PaykitMemoryJournalStore([PaykitMethodAttempt(
+            attemptId: "attempt-2", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.000015",
+            rail: .lightning, createdAtMs: 20000, paymentHash: "hash-1", priorFailureAtMs: 15000
+        )])
+        journal = PaykitMethodJournal(store: store)
+        rails = FakeRails(journal: journal)
+        rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 18000)
+        let earlier = try await method().payment(attemptId: "attempt-2")
+        XCTAssertEqual(earlier, .pending, "Within the skew of the earlier failure, it may still be that one")
+
+        rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 26000)
+        let own = try await method().payment(attemptId: "attempt-2")
+        XCTAssertEqual(own, .failed)
     }
 
     func testALightningFailureOlderThanTheRailClockSkewIsAnEarlierPayments() async throws {

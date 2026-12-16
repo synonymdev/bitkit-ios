@@ -5,6 +5,7 @@ struct PaymentRequestSheetItem: SheetItem {
     let id: SheetID = .paymentRequest
     let size: SheetSize = .large
     let request: PaykitIncomingRequest
+    let presentationID: UUID
 }
 
 /// The copy for each question Paykit asks before it pays a request.
