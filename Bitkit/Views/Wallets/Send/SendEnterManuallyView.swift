@@ -122,9 +122,8 @@ struct SendEnterManuallyView: View {
         guard wallet.selectedFeeRateSatsPerVByte == nil else { return }
         let speed = settings.defaultTransactionSpeed
         Task {
-            try? await wallet.loadFeeRateWithRetry(speed: speed) {
-                try await wallet.setFeeRate(speed: $0) { wallet.selectedSpeed == speed }
-            }
+            // Not through the retry loader: its failure flag belongs to the send that loads it, not this cleanup
+            try? await wallet.setFeeRate(speed: speed) { wallet.selectedSpeed == speed }
         }
     }
 
