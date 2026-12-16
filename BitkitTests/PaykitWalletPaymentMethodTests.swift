@@ -36,6 +36,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _lightningPayment: PaykitRailPayment?
         private var _onchainResult: Result<String, Error> = .success("")
         private var _onchainLookup: PaykitRailOnchainStatus = .pending
+        private var _onchainGate: (@Sendable () async -> Void)?
         private var _receivedLightning: [String: (at: UInt64, msats: UInt64)] = [:]
         private var _receivedOnchain: (txid: String, address: String, paidSats: UInt64, at: UInt64)?
         private var _onchainLookups: [String?] = []
@@ -81,6 +82,12 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         var onchainResult: Result<String, Error> {
             get { locked { _onchainResult } }
             set { locked { _onchainResult = newValue } }
+        }
+
+        /// Runs inside `sendOnchain` before it answers, so a test can hold a send in flight.
+        var onchainGate: (@Sendable () async -> Void)? {
+            get { locked { _onchainGate } }
+            set { locked { _onchainGate = newValue } }
         }
 
         var onchainLookup: PaykitRailOnchainStatus {
@@ -169,6 +176,9 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             attemptId: String
         ) async throws -> String {
             let journaled = try? journal.attempt(attemptId)
+            if let gate = onchainGate {
+                await gate()
+            }
             let result: Result<String, Error> = locked {
                 _onchainSends.append(OnchainSend(
                     address: address, sats: sats, satsPerVbyte: satsPerVbyte, viaSpending: viaSpending, maxFeeSats: maxFeeSats,
@@ -712,6 +722,55 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let found = try await method().payment(attemptId: "attempt-2")
         XCTAssertEqual(found, .paid(proofJson: PaykitBitcoin.Proof.onchain(txid: txid).json, paidAtMs: nil))
         XCTAssertEqual(rails.onchainSends.count, 2)
+    }
+
+    func testAnAttemptACrashLeftBeforeItsHashOrSendFailsAsNeverSent() async throws {
+        _ = try journal.begin(PaykitMethodAttempt(
+            attemptId: "attempt-1", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.000015",
+            rail: .lightning, createdAtMs: 500
+        ))
+        _ = try journal.begin(PaykitMethodAttempt(
+            attemptId: "attempt-2", endpoint: p2wpkh, payload: address, amountValue: "0.000015", rail: .onchain, createdAtMs: 500,
+            satsPerVbyte: 2
+        ))
+        rails.onchainLookup = .unsent
+
+        let lightning = try await method().payment(attemptId: "attempt-1")
+        let onchain = try await method().payment(attemptId: "attempt-2")
+
+        XCTAssertEqual(lightning, .failed)
+        XCTAssertEqual(onchain, .failed)
+        XCTAssertTrue(rails.lightningSends.isEmpty)
+        XCTAssertTrue(rails.onchainSends.isEmpty)
+    }
+
+    func testARepeatWhileTheOriginalStillSendsLeavesItOpen() async throws {
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2)
+        rails.onchainResult = .success(txid)
+        rails.onchainLookup = .unsent
+        let (started, startedSink) = AsyncStream<Void>.makeStream()
+        let (release, releaseSink) = AsyncStream<Void>.makeStream()
+        rails.onchainGate = {
+            startedSink.yield()
+            for await _ in release {
+                return
+            }
+        }
+        let subject = method()
+        let original = Task { try await subject.pay(payment: payment(p2wpkh, payload: address)) }
+        for await _ in started {
+            break
+        }
+
+        let repeated = try await subject.pay(payment: payment(p2wpkh, payload: address))
+        let lookup = try await subject.payment(attemptId: "attempt-1")
+        XCTAssertEqual(repeated, .pending, "The original may still send")
+        XCTAssertEqual(lookup, .pending, "The repeat's own mark ended without clearing the original's")
+
+        releaseSink.yield()
+        let paid = try await original.value
+        XCTAssertEqual(paid, .paid(proofJson: PaykitBitcoin.Proof.onchain(txid: txid).json, paidAtMs: nil))
+        XCTAssertEqual(rails.onchainSends.count, 1)
     }
 
     func testASpendingSendThatEndedUnsentFailsTheAttempt() async throws {
