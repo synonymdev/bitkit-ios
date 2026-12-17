@@ -424,6 +424,10 @@ final class PubkyAuthRequestTests: XCTestCase {
             "paykit-access-v1.paykit-access-v1",
             "watch-only-account-v1.watch-only-account-v1",
             "paykit-access-v1.unknown-v1",
+            // The removed v0.1 claim, alone or combined.
+            "paykit-access-v1",
+            "paykit-access-v1.watch-only-account-v1",
+            "watch-only-account-v1.paykit-access-v1",
         ] {
             XCTAssertThrowsError(try PubkyAuthRequest.parse(url: authUrl(
                 capabilities: PubkyAuthClaim.requiredCapabilities,
