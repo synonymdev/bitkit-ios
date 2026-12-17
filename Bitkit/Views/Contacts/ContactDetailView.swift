@@ -264,7 +264,10 @@ struct ContactDetailView: View {
 
                 if let contact = contactsManager.contacts.first(where: { $0.publicKey == publicKey }) {
                     profile = contact.profile
-                } else if let fetched = await contactsManager.fetchContactProfile(publicKey: publicKey, retryTransient: true) {
+                } else if let fetched = await contactsManager.fetchContactProfile(publicKey: publicKey, retryTransient: true),
+                          !Task.isCancelled, !hasResolvedContactFromContacts
+                {
+                    // The contacts list may have listed the contact, with its own edits, while the lookup ran; it wins.
                     profile = fetched
                 }
             }

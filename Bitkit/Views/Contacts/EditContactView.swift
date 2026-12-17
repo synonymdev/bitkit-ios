@@ -47,7 +47,8 @@ struct EditContactView: View {
         .bottomSafeAreaPadding()
         .background(Color.customBlack)
         .navigationBarHidden(true)
-        .disabled(isDeleting)
+        // The form is locked while it saves, so the save writes what it showed when Save was tapped.
+        .disabled(isDeleting || isSaving)
         .allowSwipeBack(!isDeleting)
         .task {
             await loadContactData()
@@ -160,6 +161,7 @@ struct EditContactView: View {
         let pubkyProfile = pubkyProfile
         guard !isDeleting, !form.trimmedName.isEmpty, let check = pubkyProfile.sessionCheck() else { return }
         let session = check.session
+        let avatarImage = avatarImage
 
         isSaving = true
         defer { isSaving = false }
