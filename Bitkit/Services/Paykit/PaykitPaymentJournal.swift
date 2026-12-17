@@ -109,6 +109,8 @@ final class PaykitMethodJournal: @unchecked Sendable {
         try lock.withLock {
             var attempts = try store.load()
             guard let index = attempts.firstIndex(where: { $0.attemptId == attemptId }) else { return nil }
+            // An attempt a lookup already closed sends nothing, so it takes no place among the invoice's senders.
+            guard attempts[index].state == .submitting else { return attempts[index] }
             let latest = attempts.filter { $0.paymentHash == paymentHash }.compactMap(\.lightningSendOrder).max()
             attempts[index].bolt11 = bolt11
             attempts[index].paymentHash = paymentHash

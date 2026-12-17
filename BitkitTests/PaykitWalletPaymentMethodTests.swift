@@ -40,6 +40,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _onchainLookup: PaykitRailOnchainStatus = .pending
         private var _onchainGate: (@Sendable () async -> Void)?
         private var _lightningGate: (@Sendable () async -> Void)?
+        private var _sparkAttemptsGate: (@Sendable () async -> Void)?
         private var _onchainLookupGate: (@Sendable () async -> Void)?
         private var _receivedLightning: [String: (at: UInt64, msats: UInt64)] = [:]
         private var _receivedOnchain: (txid: String, address: String, paidSats: UInt64, at: UInt64)?
@@ -98,6 +99,12 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         var onchainResult: Result<String, Error> {
             get { locked { _onchainResult } }
             set { locked { _onchainResult = newValue } }
+        }
+
+        /// Runs inside `sparkAttempts`, before the pay records its send.
+        var sparkAttemptsGate: (@Sendable () async -> Void)? {
+            get { locked { _sparkAttemptsGate } }
+            set { locked { _sparkAttemptsGate = newValue } }
         }
 
         /// Runs inside `payLightning` once the send is recorded, before it answers.
@@ -196,7 +203,10 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
 
         func sparkAttempts(paymentHash _: String) async -> Int? {
-            sparkAttemptCount
+            if let gate = sparkAttemptsGate {
+                await gate()
+            }
+            return sparkAttemptCount
         }
 
         func isOwnLightningFailure(paymentHash _: String, on rail: PaykitLightningRail, sparkAttemptsBefore: Int?) async -> Bool {
@@ -1145,6 +1155,29 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         XCTAssertEqual(outcome, .failed)
         XCTAssertTrue(rails.lightningSends.isEmpty, "Nothing is sent for an attempt the journal no longer holds")
+    }
+
+    func testALightningAttemptClosedBeforeItsSendTakesNoPlaceAmongTheInvoicesSenders() async throws {
+        store = PaykitMemoryJournalStore([PaykitMethodAttempt(
+            attemptId: "attempt-0", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.000015",
+            rail: .lightning, createdAtMs: 500, paymentHash: "hash-1", lightningSendOrder: 0, lightningSentOn: .ldk
+        )])
+        journal = PaykitMethodJournal(store: store)
+        rails = FakeRails(journal: journal)
+        rails.setHash("hash-1", for: "lnbcrt1")
+        let journal = try XCTUnwrap(journal)
+        // A lookup closes the new attempt while its pay reads Spark's count, before the send is recorded.
+        rails.sparkAttemptsGate = { _ = try? journal.update("attempt-1") { $0.state = .failed } }
+
+        let outcome = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertTrue(rails.lightningSends.isEmpty, "A closed attempt sends nothing")
+        let closed = try XCTUnwrap(journal.attempt("attempt-1"))
+        XCTAssertNil(closed.paymentHash)
+        XCTAssertNil(closed.lightningSendOrder, "It takes no place among the invoice's senders")
+        let earlier = try XCTUnwrap(journal.attempt("attempt-0"))
+        XCTAssertTrue(try journal.isLatestLightningSender(earlier), "The earlier sender keeps the invoice's last place")
     }
 
     func testAPayThatBeganAfterTheLookupsJournalReadStopsItsRailQuery() async throws {
