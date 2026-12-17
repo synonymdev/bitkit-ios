@@ -155,6 +155,53 @@ final class PubkyBitkitProfileMigrationTests: XCTestCase {
         XCTAssertTrue(published.isEmpty, "A refresh writes only Bitkit's copy")
     }
 
+    func testAnAvatarStillToMoveStaysOnTheProfileThroughLoadsAndSaves() async throws {
+        let avatar = "pubky://\(publicKey)/pub/paykit/files/avatar.jpg"
+        var avatarCopy = copy
+        avatarCopy.image = avatar
+        UserDefaults.standard.set([publicKey], forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+        let io = ProfileIOStub(copy: .success(avatarCopy), pubkyProfile: snapshot(revision: "r0"))
+        // Signed out, so no load tries the move.
+        let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: nil))
+
+        let loaded = try await store.load(publicKey: publicKey)
+        XCTAssertEqual(loaded.imageUrl, avatar)
+
+        var tagOnly = PubkyProfileData.from(profile: loaded)
+        tagOnly.baseRevision = loaded.revision
+        tagOnly.tags.append("work")
+        tagOnly.saveId = UUID()
+        try await store.save(tagOnly, expectedIdentity: publicKey)
+        let afterTags = try await store.savedProfile(saveId: XCTUnwrap(tagOnly.saveId))
+        XCTAssertEqual(afterTags?.imageUrl, avatar)
+
+        var rename = try PubkyProfileData.from(profile: XCTUnwrap(afterTags))
+        rename.baseRevision = afterTags?.revision
+        rename.name = "Alicia"
+        rename.saveId = UUID()
+        try await store.save(rename, expectedIdentity: publicKey)
+        let renamed = try await store.savedProfile(saveId: XCTUnwrap(rename.saveId))
+        XCTAssertEqual(renamed?.imageUrl, avatar)
+        let published = await io.published
+        XCTAssertEqual(published.count, 1)
+        XCTAssertNil(published.first?.update.image, "The avatar is moved by a load, never written to pubky.app as is")
+        let stillPending = UserDefaults.standard.stringArray(forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+        XCTAssertEqual(stillPending, [publicKey])
+        let copyWrites = await io.copyWrites
+        XCTAssertEqual(copyWrites.map(\.image), [avatar, avatar])
+
+        var removal = try PubkyProfileData.from(profile: XCTUnwrap(renamed))
+        removal.baseRevision = renamed?.revision
+        removal.image = nil
+        removal.saveId = UUID()
+        try await store.save(removal, expectedIdentity: publicKey)
+        let removed = try await store.savedProfile(saveId: XCTUnwrap(removal.saveId))
+        XCTAssertNil(removed?.imageUrl, "A form that drops the avatar still to move removes it")
+        XCTAssertEqual(UserDefaults.standard.stringArray(forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey), [])
+        let reloaded = try await store.load(publicKey: publicKey)
+        XCTAssertNil(reloaded.imageUrl)
+    }
+
     func testSignedOutIdentityDoesNotRefreshCopy() async throws {
         let io = ProfileIOStub(copy: .success(copy), pubkyProfile: snapshot(revision: "r0", name: "Alicia"))
         let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: nil))
@@ -392,7 +439,8 @@ private actor ProfileIOStub {
             profile: BitkitCore.PubkyProfile(
                 name: update.name ?? current?.name ?? "",
                 bio: update.bio ?? current?.bio,
-                image: update.image ?? current?.image,
+                // An empty image removes it.
+                image: update.image == "" ? nil : update.image ?? current?.image,
                 links: update.links ?? current?.links,
                 status: nil
             ),

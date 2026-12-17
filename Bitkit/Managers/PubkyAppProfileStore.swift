@@ -215,6 +215,10 @@ actor PubkyAppProfileStore {
             pendingAvatarUris[key] = Self.pubkyAppAvatarPending.contains(key) ? copy?.image : nil
         }
         var profile = Self.profile(publicKey: key, snapshot: snapshot).withTags(copy?.tags ?? [])
+        // An avatar still to move shows until it moves, unless one was set on pubky.app meanwhile.
+        if profile.imageUrl == nil, let pending = pendingAvatarUris[key], copyReadError == nil {
+            profile = profile.withImageUrl(pending)
+        }
         profile.tagsUnread = copyReadError != nil
         remember(profile, for: key)
         // The copy keeps an avatar still to move, so it is left as is until the move. The gate is checked last, after
@@ -258,7 +262,8 @@ actor PubkyAppProfileStore {
             throw PubkyAppProfileError.changedElsewhere
         }
         var update = Self.update(from: base == nil ? Self.fitted(data) : data, base: base)
-        // An avatar still in Bitkit's copy is moved by a later load rather than written to pubky.app as is.
+        // An avatar still in Bitkit's copy is moved by a later load rather than written to pubky.app as is. A form that
+        // showed it and dropped it removes it.
         let hasBitkitAvatar = data.image.map(Self.isBitkitStorage) ?? false
         if let image = update.image, Self.isBitkitStorage(image) {
             update.image = nil
@@ -285,7 +290,9 @@ actor PubkyAppProfileStore {
             published = Self.profile(publicKey: key, snapshot: snapshot)
             revision = snapshot.revision
         }
-        if published.imageUrl != nil {
+        // A tag-only save keeps its base, which shows the avatar still to move.
+        let pubkyAppImage = published.imageUrl.flatMap { Self.isBitkitStorage($0) ? nil : $0 }
+        if pubkyAppImage != nil || (!hasBitkitAvatar && !copyUnread) {
             Self.pubkyAppAvatarPending.remove(key)
         } else if hasBitkitAvatar {
             Self.pubkyAppAvatarPending.insert(key)
@@ -295,11 +302,11 @@ actor PubkyAppProfileStore {
         let stored = await storedCopy(for: key, copyUnread: copyUnread)
         let tags = stored.map { Self.tags(data.tags, keeping: $0.tags) }
         // The copy keeps an avatar still to move, so a later load can move it.
-        let pendingAvatar = published.imageUrl == nil && Self.pubkyAppAvatarPending.contains(key)
+        let pendingAvatar = pubkyAppImage == nil && Self.pubkyAppAvatarPending.contains(key)
             ? (hasBitkitAvatar ? data.image : stored?.image.flatMap { Self.isBitkitStorage($0) ? $0 : nil })
             : nil
         pendingAvatarUris[key] = pendingAvatar
-        let profile = published.withTags(tags ?? previousTags)
+        let profile = published.withImageUrl(pendingAvatar ?? pubkyAppImage).withTags(tags ?? previousTags)
         var copyError: Error?
         if tags != nil {
             // A copy refresh begun before this save started would otherwise land after it with the old tags.
@@ -307,7 +314,7 @@ actor PubkyAppProfileStore {
                 await refresh.value
             }
             do {
-                try await publishCopy(profile.withImageUrl(pendingAvatar ?? profile.imageUrl), expectedIdentity: key, generation: generation)
+                try await publishCopy(profile, expectedIdentity: key, generation: generation)
                 if copyUnread, tagsReadEpochs[key, default: 0] == readEpoch {
                     tagsUnavailable.remove(key)
                 }
