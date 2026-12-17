@@ -86,6 +86,7 @@ final class PaymentRequestPresenterTests: XCTestCase {
     }
 
     private let identity = try! PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+    private let otherIdentity = try! PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "02", count: 32))
     private let request = PaymentRequestPresenterTests.makeRequest(hash: 2)
     private let otherRequest = PaymentRequestPresenterTests.makeRequest(hash: 5)
 
@@ -100,61 +101,139 @@ final class PaymentRequestPresenterTests: XCTestCase {
         )
     }
 
+    /// A scene with an active session and a read under it.
+    private func readyScene() -> Scene {
+        let scene = Scene()
+        scene.session = identity
+        scene.lastFeedReadIdentity = identity
+        return scene
+    }
+
     func testAReadBeforeTheSessionPresentsOnlyAfterTheWokenRead() async {
-        let host = FakeHost(answers: [[request], [request]])
+        let host = FakeHost(answers: [[request], [request], [request]])
         let presenter = PaymentRequestPresenter(host: host)
         let scene = Scene()
         let feedReads = PaykitFeedReads()
 
-        // A read before the session, by a feed the wallet's reopening at the sign-in replaced, counts for nothing.
-        feedReads.read(identity: identity)
-        feedReads.started()
+        // A read before the session, by a wallet the sign-in reopened, counts for nothing.
+        feedReads.opened(identity: identity)
+        feedReads.read()
+        feedReads.opened(identity: identity)
         scene.lastFeedReadIdentity = feedReads.lastReadIdentity
-        await presenter.presentIfReady(scene.live).value
+        await presenter.presentIfReady(scene.live)?.value
         XCTAssertEqual(scene.shown, [], "No session yet")
 
         scene.session = identity
         XCTAssertTrue(feedReads.takeWake(identity: identity), "The session's activation wakes the feed")
         XCTAssertFalse(feedReads.takeWake(identity: identity), "Once")
-        await presenter.presentIfReady(scene.live).value
+        await presenter.presentIfReady(scene.live)?.value
         XCTAssertEqual(scene.shown, [], "No read under the session's identity yet")
 
-        feedReads.read(identity: identity)
+        feedReads.read()
         scene.lastFeedReadIdentity = feedReads.lastReadIdentity
-        await presenter.presentIfReady(scene.live).value
+        await presenter.presentIfReady(scene.live, isFeedRead: true)?.value
         XCTAssertEqual(scene.shown, [request.id], "The woken read presents")
         XCTAssertFalse(feedReads.takeWake(identity: identity), "A read under it needs no wake")
     }
 
     func testASecondFeedReadWithANewRequestOpensNoSheet() async {
-        let host = FakeHost(answers: [[request], [request, otherRequest], [request, otherRequest]])
+        let host = FakeHost(answers: [[request], [request, otherRequest]])
         let presenter = PaymentRequestPresenter(host: host)
-        let scene = Scene()
-        scene.session = identity
-        scene.lastFeedReadIdentity = identity
+        let scene = readyScene()
 
-        await presenter.presentIfReady(scene.live, isFeedRead: true).value
+        await presenter.presentIfReady(scene.live, isFeedRead: true)?.value
         XCTAssertEqual(scene.shown, [request.id], "The first counted read presents")
-        await presenter.presentIfReady(scene.live, isFeedRead: true).value
-        XCTAssertEqual(scene.shown, [request.id], "A later read only updates the bell")
-        await presenter.presentIfReady(scene.live).value
+        XCTAssertNil(presenter.presentIfReady(scene.live, isFeedRead: true), "A later read only updates the bell")
+        await presenter.presentIfReady(scene.live)?.value
         XCTAssertEqual(scene.shown, [request.id, otherRequest.id], "A return to the foreground presents it")
     }
 
-    func testATriggerDuringARunningCheckWinsAndDropsNothing() async {
+    func testAFeedReadDuringAForegroundCheckDropsNothing() async {
         let host = FakeHost(answers: [[request], [request]], holdsFirst: true)
         let presenter = PaymentRequestPresenter(host: host)
-        let scene = Scene()
-        scene.session = identity
-        scene.lastFeedReadIdentity = identity
+        let scene = readyScene()
 
-        let first = presenter.presentIfReady(scene.live)
+        let foreground = presenter.presentIfReady(scene.live)
         await host.untilHolding()
-        let second = presenter.presentIfReady(scene.live)
-        await second.value
+        let feedRead = presenter.presentIfReady(scene.live, isFeedRead: true)
         await host.release()
-        await first.value
+        await foreground?.value
+        await feedRead?.value
 
-        XCTAssertEqual(scene.shown, [request.id], "The latest check presents; the one it replaced doesn't")
+        XCTAssertEqual(scene.shown, [request.id], "The foreground check presents; the read only adds a run after it")
+    }
+
+    func testTwoFeedReadsDuringACheckGiveOneRerun() async {
+        let host = FakeHost(answers: [[], [request]], holdsFirst: true)
+        let presenter = PaymentRequestPresenter(host: host)
+        let scene = readyScene()
+
+        let check = presenter.presentIfReady(scene.live)
+        await host.untilHolding()
+        presenter.presentIfReady(scene.live, isFeedRead: true)
+        presenter.presentIfReady(scene.live, isFeedRead: true)
+        await host.release()
+        await check?.value
+
+        let calls = await host.calls
+        XCTAssertEqual(calls, 2, "One run more, for both reads")
+        XCTAssertEqual(scene.shown, [request.id])
+    }
+
+    func testAFirstReadWhileLockedPresentsAtTheUnlockAndALaterReadOpensNothing() async {
+        let host = FakeHost(answers: [[request], [request], [request, otherRequest]])
+        let presenter = PaymentRequestPresenter(host: host)
+        let scene = readyScene()
+        scene.isActive = false
+
+        await presenter.presentIfReady(scene.live, isFeedRead: true)?.value
+        XCTAssertEqual(scene.shown, [], "Locked")
+        scene.isActive = true
+        await presenter.presentIfReady(scene.live)?.value
+        XCTAssertEqual(scene.shown, [request.id], "The unlock presents")
+        XCTAssertNil(presenter.presentIfReady(scene.live, isFeedRead: true), "A later read only updates the bell")
+        XCTAssertEqual(scene.shown, [request.id])
+    }
+
+    func testASessionChangeDuringTheReadPresentsNothing() async {
+        let host = FakeHost(answers: [[request]], holdsFirst: true)
+        let presenter = PaymentRequestPresenter(host: host)
+        let scene = readyScene()
+
+        let check = presenter.presentIfReady(scene.live)
+        await host.untilHolding()
+        scene.session = otherIdentity
+        await host.release()
+        await check?.value
+
+        XCTAssertEqual(scene.shown, [], "The check presents only under the session it captured")
+    }
+
+    func testAReadUnderAnotherIdentityPresentsNothing() async {
+        let host = FakeHost(answers: [[request]])
+        let presenter = PaymentRequestPresenter(host: host)
+        let scene = readyScene()
+        scene.lastFeedReadIdentity = otherIdentity
+
+        await presenter.presentIfReady(scene.live)?.value
+
+        XCTAssertEqual(scene.shown, [])
+    }
+
+    func testAResetCancelsTheCheckAndForgetsWhatWasPresented() async {
+        let host = FakeHost(answers: [[request], [request], [request]], holdsCall: 2)
+        let presenter = PaymentRequestPresenter(host: host)
+        let scene = readyScene()
+        await presenter.presentIfReady(scene.live, isFeedRead: true)?.value
+
+        let held = presenter.presentIfReady(scene.live)
+        await host.untilHolding()
+        presenter.reset()
+        await host.release()
+        await held?.value
+        XCTAssertEqual(scene.shown, [request.id], "The cancelled check presents nothing")
+
+        await presenter.presentIfReady(scene.live, isFeedRead: true)?.value
+        XCTAssertEqual(scene.shown, [request.id, request.id], "The next identity's first read presents it again")
     }
 }

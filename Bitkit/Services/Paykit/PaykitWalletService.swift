@@ -98,13 +98,21 @@ final class PaykitWalletService: Sendable {
     /// to the identity signing out, so it goes too.
     func shutdown() async {
         await Self.shutdown(lifecycle, takeover: PaykitSignerTakeover.shared)
+        Self.forgetFeed()
         // The requests screens and the header's count reload, and show none once the wallet is gone.
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.
     func wipe() async throws {
+        defer { Self.forgetFeed() }
         try await Self.wipe(lifecycle, takeover: PaykitSignerTakeover.shared)
+    }
+
+    /// A closed or wiped wallet's reads count for nothing, and nothing waits on its feed.
+    private static func forgetFeed() {
+        feedReads.closed()
+        feedWaker.reset()
     }
 
     /// The user agreed that this device takes over signing from the identity's other signer: enrollment runs again with
@@ -262,7 +270,9 @@ final class PaykitWalletService: Sendable {
             endpoints: PaykitWalletPaymentMethod.endpoints
         )
         if let appId = state?.appId {
-            return try await host.load(appId: appId)
+            let wallet = try await host.load(appId: appId)
+            feedReads.opened(identity: identity)
+            return wallet
         }
 
         var identitySecret = secretKeyHex.hexaData
@@ -273,10 +283,14 @@ final class PaykitWalletService: Sendable {
             clientId: PubkySessionService.clientID,
             identity: identity
         )
-        return try await enroll(
+        let wallet = try await enroll(
             flow, identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, attempt: attempt, takeover: PaykitSignerTakeover.shared,
             declinesAtStart: declinesAtStart
         )
+        if wallet != nil {
+            feedReads.opened(identity: identity)
+        }
+        return wallet
     }
 
     /// `restoreOwnSigner` needs the user's yes (Paykit FFI README). Without one, enrollment stops and the takeover waits for
@@ -308,9 +322,6 @@ final class PaykitWalletService: Sendable {
     // MARK: - Feed
 
     private static func runFeed(_ wallet: NativeWallet) async {
-        // The identity the wallet opened under; reads from an earlier feed count for nothing.
-        let identity = heldSecretKeyHex().flatMap { try? PubkyProfileManager.publicKeyFromSecretKey($0) }
-        feedReads.started()
         do {
             let outcomes = try await wallet.resumePayments()
             Logger.info("Resumed Paykit payments, outcomes=\(outcomes.count)", context: context)
@@ -333,7 +344,7 @@ final class PaykitWalletService: Sendable {
                 let step = feedStep(stopped: report.stopped, more: report.more)
                 // A read with more right behind it has not caught up yet.
                 if step != .readAgain, !Task.isCancelled {
-                    feedReads.read(identity: identity)
+                    feedReads.read()
                     NotificationCenter.default.post(name: feedReadNotification, object: nil)
                 }
                 switch step {
@@ -541,9 +552,11 @@ final class PaykitWalletService: Sendable {
     }
 }
 
-/// The identity of the feed's last complete read, and the identity it was last woken for.
+/// The identity the open wallet opened under, the identity of its feed's last complete read, and the identity the feed was
+/// last woken for.
 final class PaykitFeedReads: @unchecked Sendable {
     private let lock = NSLock()
+    private var walletIdentity: String?
     private var lastRead: String?
     private var woken: String?
 
@@ -551,15 +564,26 @@ final class PaykitFeedReads: @unchecked Sendable {
         lock.withLock { lastRead }
     }
 
-    func started() {
+    /// A wallet opened under `identity`: an earlier wallet's reads count for nothing.
+    func opened(identity: String) {
         lock.withLock {
+            walletIdentity = identity
             lastRead = nil
             woken = nil
         }
     }
 
-    func read(identity: String?) {
-        lock.withLock { lastRead = identity }
+    func closed() {
+        lock.withLock {
+            walletIdentity = nil
+            lastRead = nil
+            woken = nil
+        }
+    }
+
+    /// The open wallet's feed made a complete read.
+    func read() {
+        lock.withLock { lastRead = walletIdentity }
     }
 
     /// True once per identity while no read under it counted.
@@ -581,6 +605,17 @@ final class PaykitFeedWaker<T: Sendable>: @unchecked Sendable {
     private var waiting: (id: UInt64, end: () -> Void)?
     private var running: Task<T, Error>?
     private var nextId: UInt64 = 0
+
+    /// The wallet closed: no wake is pending, the wait in progress ends, and the next wait starts its own.
+    func reset() {
+        let end: (() -> Void)? = lock.withLock {
+            isWakePending = false
+            running = nil
+            defer { waiting = nil }
+            return waiting?.end
+        }
+        end?()
+    }
 
     func wake() {
         let end: (() -> Void)? = lock.withLock {
