@@ -69,20 +69,15 @@ struct ContactsListView: View {
                 app.hasSeenContactsIntro = true
             }
         }
-        // Raised by a new question, on appearing, and once whatever covered the screen goes while it is still open.
-        .onChange(of: signerTakeover.isPending) { updateSignerTakeover() }
-        // Only once a covering sheet has finished closing: the add sheet tells at its dismissal, an app sheet's slide-out
-        // takes the replacement delay.
-        .onChange(of: showAddContactSheet || isAddContactSheetUp) { _, isUp in
-            if !isUp {
-                updateSignerTakeover()
+        // Raised by a new question, on appearing, and once whatever covered the screen goes while it is still open, after a
+        // sheet's slide-out; a change before then cancels the wait.
+        .task(id: SignerTakeoverState(isPending: signerTakeover.isPending, isCovered: isSignerTakeoverCovered)) {
+            if signerTakeover.isPending, !isSignerTakeoverCovered {
+                try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
+                guard !Task.isCancelled else { return }
             }
+            updateSignerTakeover()
         }
-        .onChange(of: sheets.activeSheetConfiguration == nil) { _, isClear in
-            guard isClear else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + SheetViewModel.replacementDelaySeconds) { updateSignerTakeover() }
-        }
-        .onAppear { updateSignerTakeover() }
         .alert(t("contacts__signer_takeover_title"), isPresented: isSignerTakeoverPending) {
             // The answer runs on its own, so leaving the screen doesn't cancel it; the list reloads when the wallet opens.
             Button(t("contacts__signer_takeover_confirm")) {
@@ -396,6 +391,11 @@ struct ContactsListView: View {
 /// The signer takeover question on the contacts screen. Closing the alert, by a button or otherwise, clears it while the
 /// answer runs on its own; it shows again on a new question, on appearing, or once what covered the screen has finished
 /// closing while the question is still open, and closes once the question ends.
+private struct SignerTakeoverState: Equatable {
+    let isPending: Bool
+    let isCovered: Bool
+}
+
 struct SignerTakeoverAlert: Equatable {
     var isShowing = false
 
