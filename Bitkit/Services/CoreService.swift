@@ -999,8 +999,6 @@ class ActivityService {
         existing != .pending && update == .pending && invoice.lowercased().hasPrefix("ethereum:")
     }
 
-    /// Saves a Lightning payment's activity. An update without a cross-chain record keeps the one stored, so a USDT
-    /// send's delivery stays on its row.
     /// The cross-chain record to keep on an activity written with `update`: the stored one when there is no update or
     /// the update is an older open read of a settled order, else the update, keeping the stored source key it lacks.
     static func storedCrossChain(_ update: CrossChainTransfer?, over existing: CrossChainTransfer?) -> CrossChainTransfer? {
@@ -1014,6 +1012,8 @@ class ActivityService {
         return update
     }
 
+    /// Saves a Lightning payment's activity. An update without a cross-chain record keeps the one stored, so a USDT
+    /// send's delivery stays on its row.
     private func processLightningPayment(
         _ payment: PaymentDetails,
         rail: LightningPaymentRail = .ldk,
@@ -1488,6 +1488,42 @@ class ActivityService {
             else { return false }
             current.message = note
             try updateActivity(activityId: id, activity: .lightning(current))
+            self.activitiesChangedSubject.send()
+            return true
+        }
+    }
+
+    /// The Lightning activity `local` with the settled USDT delivery another device backed up in `stored`, or nil when
+    /// `stored` settles nothing `local` still holds open: a USDT send from Spending whose delivery here is pending, or
+    /// missing, takes the stored settled delivery, its status, delivered amount and transaction, and never the reverse.
+    static func settledUsdtDelivery(stored: LightningActivity, over local: LightningActivity) -> LightningActivity? {
+        guard local.txType == .sent, local.invoice.lowercased().hasPrefix("ethereum:"), let delivery = stored.crossChain,
+              !isOpenDelivery(delivery.status)
+        else { return nil }
+        if let own = local.crossChain, own.orderId != delivery.orderId || !isOpenDelivery(own.status) {
+            return nil
+        }
+        var merged = local
+        merged.crossChain = storedCrossChain(delivery, over: local.crossChain)
+        if keepsUsdtSendStatus(existing: stored.status, update: local.status, invoice: local.invoice) {
+            merged.status = stored.status
+        }
+        return merged
+    }
+
+    private static func isOpenDelivery(_ status: CrossChainTransferStatus) -> Bool {
+        status == .pending || status == .refundNeeded
+    }
+
+    /// Stores on the Lightning activity `stored.id` the settled USDT delivery another device backed up, as
+    /// `settledUsdtDelivery` allows. The row is read and written in one core-queue step, so a payment sync never has its
+    /// status written over from an older read. Returns whether the delivery was stored.
+    func setStoredSettledUsdtDelivery(_ stored: LightningActivity) async throws -> Bool {
+        try await ServiceQueue.background(.core) {
+            guard case let .lightning(current) = try getActivityById(walletId: stored.walletId, activityId: stored.id),
+                  let merged = Self.settledUsdtDelivery(stored: stored, over: current)
+            else { return false }
+            try updateActivity(activityId: stored.id, activity: .lightning(merged))
             self.activitiesChangedSubject.send()
             return true
         }

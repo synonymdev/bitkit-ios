@@ -38,8 +38,9 @@ enum BackupMerge {
         return (changed || merged, folded)
     }
 
-    /// Adds the stored activities missing here, gives a Lightning activity without a note the stored note, and adds the
-    /// stored tags and closed channels. Returns whether anything changed. An on-chain activity whose transaction this
+    /// Adds the stored activities missing here, gives a Lightning activity without a note the stored note, keeps a USDT
+    /// send's settled delivery over one still pending here, and adds the stored tags and closed channels. Returns
+    /// whether anything changed. An on-chain activity whose transaction this
     /// device already holds under another id (bitkit-android keys sends by payment id) is left out, and its tags move to
     /// the id this device uses.
     static func mergeActivities(_ stored: ActivityBackupV1, activity: ActivityService) async throws -> Bool {
@@ -84,7 +85,25 @@ enum BackupMerge {
                 noted = true
             }
         }
-        return !missing.isEmpty || !tags.isEmpty || !channels.isEmpty || noted
+        var settled = false
+        for delivery in settledDeliveries(stored: stored.activities, local: local) {
+            if try await activity.setStoredSettledUsdtDelivery(delivery) {
+                settled = true
+            }
+        }
+        return !missing.isEmpty || !tags.isEmpty || !channels.isEmpty || noted || settled
+    }
+
+    /// The stored USDT sends from Spending whose settled delivery this device holds as still pending.
+    static func settledDeliveries(stored: [Activity], local: [Activity]) -> [LightningActivity] {
+        let own = Dictionary(local.map { (scopedId($0), $0) }, uniquingKeysWith: { first, _ in first })
+        return stored.compactMap { remote in
+            guard case let .lightning(storedLightning) = remote,
+                  case let .lightning(ownLightning) = own[scopedId(remote)],
+                  ActivityService.settledUsdtDelivery(stored: storedLightning, over: ownLightning) != nil
+            else { return nil }
+            return storedLightning
+        }
     }
 
     /// Core puts a pending row's tags onto its payment as is, and older Android builds stored empty tags, so blank tags

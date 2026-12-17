@@ -93,7 +93,7 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertFalse(quote.matches(recipient: Self.recipient, usdtAmount: 10_000_000, destination: .base, now: Date(timeIntervalSince1970: 0)))
     }
 
-    func testAMaximumPaysWhatTheRecipientIsQuoted() throws {
+    func testAMaximumIsWhatTheRecipientIsQuotedPlusTheFee() throws {
         let quote = try SparkCrossChainQuote(
             prepared: Self.prepared(amountIn: 49000, estimatedOut: 48_100_000, fee: 120_000, transferFeeSats: 0, feeMode: .feesIncluded),
             destination: .arbitrum,
@@ -101,7 +101,9 @@ final class SparkCrossChainTests: XCTestCase {
             isMaximum: true
         )
 
-        XCTAssertEqual(quote.usdtAmount, 48_100_000)
+        // As a typed amount: the payment with Orchestra's fee, which the recipient gets less that fee.
+        XCTAssertEqual(quote.usdtAmount, 48_220_000)
+        XCTAssertEqual(quote.estimatedOut, 48_100_000)
         XCTAssertEqual(quote.totalDebitSats, 49000)
         XCTAssertTrue(quote.matches(recipient: Self.recipient, usdtAmount: nil, destination: .arbitrum, now: Date(timeIntervalSince1970: 0)))
     }
@@ -614,6 +616,19 @@ final class SparkCrossChainTests: XCTestCase {
         )
     }
 
+    func testMaximumAndTheSameAmountTypedShowAndWarnAlike() throws {
+        let prepared = Self.prepared(amountIn: 50000, estimatedOut: 4_000_000, fee: 4_000_000, transferFeeSats: 0, feeMode: .feesIncluded)
+        let maximum = try SparkCrossChainQuote(prepared: prepared, destination: .arbitrum, usdtAmount: nil, isMaximum: true)
+        let typed = try SparkCrossChainQuote(prepared: prepared, destination: .arbitrum, usdtAmount: 8_000_000, isMaximum: false)
+
+        XCTAssertEqual(maximum.usdtAmount, typed.usdtAmount)
+        XCTAssertEqual(
+            UsdtSendView.spendingWarnings(maximum, spendingBalanceSats: 200_000, warnsOver100: true),
+            UsdtSendView.spendingWarnings(typed, spendingBalanceSats: 200_000, warnsOver100: true)
+        )
+        XCTAssertEqual(UsdtSendView.spendingWarnings(maximum, spendingBalanceSats: 200_000, warnsOver100: true), [])
+    }
+
     func testWarnsAboutASpendingPaymentOver100InUsdtWithoutARate() {
         let warnings = { (warnsOver100: Bool, amount: UInt64) in
             UsdtSendView.spendingWarnings(
@@ -814,6 +829,22 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertFalse(UsdtSendView.fallsBackToSpending(tooLittleUsdt, offersSpending: false, isSourcePicked: false), "Only where Spending can pay")
         XCTAssertFalse(UsdtSendView.fallsBackToSpending(UsdtWalletError.selfSend, offersSpending: true, isSourcePicked: false))
         XCTAssertFalse(UsdtSendView.fallsBackToSpending(CancellationError(), offersSpending: true, isSourcePicked: false))
+    }
+
+    func testAPaymentToTheOwnAddressNeverGoesOnFromSpendingWhateverUsdtFailedWith() {
+        XCTAssertFalse(
+            UsdtSendView.fallsBackToSpending(
+                UsdtError.RateLimited, offersSpending: true, isSourcePicked: false,
+                recipient: " \(Self.recipient.uppercased()) ", ownAddress: Self.recipient
+            ),
+            "A rate limit comes before USDT's own-address check"
+        )
+        XCTAssertTrue(
+            UsdtSendView.fallsBackToSpending(
+                UsdtError.RateLimited, offersSpending: true, isSourcePicked: false,
+                recipient: Self.recipient, ownAddress: "0x2222222222222222222222222222222222222222"
+            )
+        )
     }
 
     func testSyncsBeforeSettlingOnlyAnAttemptPastItsGraceEndWithNoSyncAfterIt() async {
