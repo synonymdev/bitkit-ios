@@ -70,9 +70,19 @@ struct ContactsListView: View {
             }
         }
         // Raised by a new question, on appearing, and once whatever covered the screen goes while it is still open.
-        .onChange(of: signerTakeover.isPending) { armSignerTakeover() }
-        .onChange(of: isSignerTakeoverCovered) { armSignerTakeover() }
-        .onAppear { armSignerTakeover() }
+        .onChange(of: signerTakeover.isPending) { updateSignerTakeover() }
+        // Only once a covering sheet has finished closing: the add sheet tells at its dismissal, an app sheet's slide-out
+        // takes the replacement delay.
+        .onChange(of: showAddContactSheet || isAddContactSheetUp) { _, isUp in
+            if !isUp {
+                updateSignerTakeover()
+            }
+        }
+        .onChange(of: sheets.activeSheetConfiguration == nil) { _, isClear in
+            guard isClear else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + SheetViewModel.replacementDelaySeconds) { updateSignerTakeover() }
+        }
+        .onAppear { updateSignerTakeover() }
         .alert(t("contacts__signer_takeover_title"), isPresented: isSignerTakeoverPending) {
             // The answer runs on its own, so leaving the screen doesn't cancel it; the list reloads when the wallet opens.
             Button(t("contacts__signer_takeover_confirm")) {
@@ -339,8 +349,8 @@ struct ContactsListView: View {
         showAddContactSheet || isAddContactSheetUp || sheets.activeSheetConfiguration != nil || sheets.isReplacingSheet
     }
 
-    private func armSignerTakeover() {
-        signerTakeoverAlert.arm(isPending: signerTakeover.isPending, isCovered: isSignerTakeoverCovered)
+    private func updateSignerTakeover() {
+        signerTakeoverAlert.update(isPending: signerTakeover.isPending, isCovered: isSignerTakeoverCovered)
     }
 
     private func loadContacts() async {
@@ -384,13 +394,16 @@ struct ContactsListView: View {
 }
 
 /// The signer takeover question on the contacts screen. Closing the alert, by a button or otherwise, clears it while the
-/// answer runs on its own; it shows again on a new question, on appearing, or once what covered the screen goes away while
-/// the question is still open.
+/// answer runs on its own; it shows again on a new question, on appearing, or once what covered the screen has finished
+/// closing while the question is still open, and closes once the question ends.
 struct SignerTakeoverAlert: Equatable {
     var isShowing = false
 
-    mutating func arm(isPending: Bool, isCovered: Bool) {
-        if isPending, !isCovered {
+    /// Follows the question: it closes once the question ends, and shows while it is open and nothing covers the screen.
+    mutating func update(isPending: Bool, isCovered: Bool) {
+        if !isPending {
+            isShowing = false
+        } else if !isCovered {
             isShowing = true
         }
     }

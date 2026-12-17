@@ -41,20 +41,19 @@ final class ContactsListViewTests: XCTestCase {
         }
     }
 
-    func testTheSignerTakeoverAlertShowsAgainOnlyOnceItIsUncoveredOrAskedAgain() {
+    func testTheSignerTakeoverAlertFollowsTheQuestionAndWaitsForCoveringSheets() {
         var alert = SignerTakeoverAlert()
 
-        alert.arm(isPending: true, isCovered: true)
+        alert.update(isPending: true, isCovered: true)
         XCTAssertFalse(alert.isShowing, "It waits while a sheet covers the screen")
-        alert.arm(isPending: true, isCovered: false)
-        XCTAssertTrue(alert.isShowing, "It shows once the sheet goes")
+        alert.update(isPending: true, isCovered: false)
+        XCTAssertTrue(alert.isShowing, "It shows once the sheet has closed")
         alert.isShowing = false
         XCTAssertFalse(alert.isShowing, "Closing it clears it, answered or not")
-        alert.arm(isPending: true, isCovered: false)
+        alert.update(isPending: true, isCovered: false)
         XCTAssertTrue(alert.isShowing, "A question still open shows again on appearing or uncovering")
-        alert.isShowing = false
-        alert.arm(isPending: false, isCovered: false)
-        XCTAssertFalse(alert.isShowing, "An answered question stays closed")
+        alert.update(isPending: false, isCovered: false)
+        XCTAssertFalse(alert.isShowing, "It closes once the question ends, even on screen")
     }
 
     func testActiveLoadFailureStillShowsErrorWithExistingContacts() async {
