@@ -247,7 +247,7 @@ struct PaymentRequestSheet: View {
                 if PaykitOutcomeRank(outcome) == .open {
                     app.toast(type: .info, title: t("wallet__payment_request"), description: t("wallet__payment_request_on_its_way"))
                 }
-                sheets.hideSheetIfActive(.paymentRequest, reason: "Payment request paid")
+                sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Payment request paid")
             case let .needsConfirmation(next):
                 question = next
             case .refused:
@@ -269,7 +269,7 @@ struct PaymentRequestSheet: View {
         defer { isDeclining = false }
         do {
             try await host.decline(request.id)
-            sheets.hideSheetIfActive(.paymentRequest, reason: "Payment request declined")
+            sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Payment request declined")
         } catch is CancellationError {
             // A wipe or sign-out ended the decline; it has nothing to report.
         } catch {

@@ -31,19 +31,16 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         linkContact: { publicKey, activity in
             switch activity {
             case let .wallet(id, isLightning):
-                // Remembered first, so a Spark row written while the contact is set still takes it; only Lightning rows
-                // read it, so an on-chain send's txid is never kept.
-                if isLightning {
-                    ActivityService.sentPaymentContacts.remember(publicKey, forPaymentHash: id)
-                }
-                // A Lightning payment reaches the activity list only once LDK's payments are synced into it.
-                if let payments = await LightningService.shared.listPayments() {
-                    try await CoreService.shared.activity.syncLdkNodePayments(payments)
-                }
-                try await CoreService.shared.activity.setContact(publicKey, forActivity: id)
-                if isLightning {
-                    ActivityService.sentPaymentContacts.forget(paymentHash: id)
-                }
+                try await linkWalletActivity(
+                    publicKey: publicKey, id: id, isLightning: isLightning, contacts: ActivityService.sentPaymentContacts,
+                    setContact: { publicKey, id in
+                        // A Lightning payment reaches the activity list only once LDK's payments are synced into it.
+                        if let payments = await LightningService.shared.listPayments() {
+                            try await CoreService.shared.activity.syncLdkNodePayments(payments)
+                        }
+                        try await CoreService.shared.activity.setContact(publicKey, forActivity: id)
+                    }
+                )
             case let .usdt(transferId):
                 PaykitUsdtContacts.live.set(publicKey, forTransfer: transferId)
             }
@@ -52,6 +49,25 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
             await MainActor.run { show(notice) }
         }
     )
+
+    /// Puts the payee on a wallet activity. A Lightning payment's contact is remembered first, so a Spark row written
+    /// while the contact is set still takes it, and forgotten once set; kept when setting it fails, for the row written
+    /// later. Only Lightning rows read it, so an on-chain send's txid is never kept.
+    static func linkWalletActivity(
+        publicKey: String,
+        id: String,
+        isLightning: Bool,
+        contacts: SentPaymentContacts,
+        setContact: (_ publicKey: String, _ id: String) async throws -> Void
+    ) async throws {
+        if isLightning {
+            contacts.remember(publicKey, forPaymentHash: id)
+        }
+        try await setContact(publicKey, id)
+        if isLightning {
+            contacts.forget(paymentHash: id)
+        }
+    }
 
     func apply(_ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?) async throws {
         let attemptId = PaykitOutcomeRank.attemptId(outcome)
