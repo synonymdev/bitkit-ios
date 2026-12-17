@@ -260,11 +260,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
-    func testOnlyAnUnpaidOrDoubtfulRequestCanBePaid() throws {
+    func testOnlyAnUnpaidDoubtfulHeldOrBlockedRequestCanBePaid() throws {
         let contact = try key(1)
-        let payable: [OneTimeRequestStatus] = [.open, .mayBePaid]
-        let notPayable: [OneTimeRequestStatus] = [.beingPaidHere, .beingHandledByOtherWallet, .paid, .rejected, .cancelled, .expired, .held,
-                                                  .blocked, .other]
+        let payable: [OneTimeRequestStatus] = [.open, .mayBePaid, .held, .divergent, .blocked]
+        let notPayable: [OneTimeRequestStatus] = [.beingPaidHere, .beingHandledByOtherWallet, .paid, .rejected, .cancelled, .expired, .other]
         for status in payable {
             XCTAssertTrue(PaykitIncomingRequest(oneTime(payee: contact.bytes, status: status), payee: contact.publicKey).isPayable)
         }

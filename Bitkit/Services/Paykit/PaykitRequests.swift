@@ -34,8 +34,13 @@ struct PaykitIncomingRequest: Identifiable, Equatable {
     /// Paid only by hand, never automatically.
     let manualOnly: Bool
 
+    /// Whether the user can pay or decline it. A request that may be paid, held after a restore or from a blocked payee
+    /// is paid only after the user confirms the question Paykit asks, so none of them is left without an action.
     var isPayable: Bool {
-        status == .payable || status == .mayBePaid
+        switch status {
+        case .payable, .mayBePaid, .held, .blocked: true
+        case .beingPaid, .handledElsewhere, .paid, .declined, .cancelled, .expired, .unavailable: false
+        }
     }
 
     /// The asset the request asks for: `PaykitBitcoin.asset` or `PaykitUsdt.asset`.
