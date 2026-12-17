@@ -149,11 +149,10 @@ actor ReceiveAddressReservationStore {
         return false
     }
 
-    /// Whether `address` is the one at the reserved `receiveIndex`. Every await of the walk is here, so a caller cancelled
-    /// at any point is answered true and never treats the address as free.
+    /// Whether `address` is the one at the reserved `receiveIndex`. Every await of the walk is here, so it fails closed:
+    /// a caller cancelled at any point, or an index that can't be resolved, never lets the address count as free.
     private func isReserved(_ address: String, _ addressType: LDKNode.AddressType, _ receiveIndex: UInt32) async -> Bool {
-        guard !Task.isCancelled else { return true }
-        let resolved = try? await operations.resolve(addressType, receiveIndex)
+        guard !Task.isCancelled, let resolved = try? await operations.resolve(addressType, receiveIndex) else { return true }
         return Task.isCancelled || resolved == address
     }
 

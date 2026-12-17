@@ -79,6 +79,19 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         XCTAssertTrue(unavailable, "Cancelled in the last resolve, the address still counts as unavailable")
     }
 
+    func testAReservedIndexThatCantBeResolvedNeverLetsTheAddressCountAsFree() async throws {
+        let defaults = try makeIsolatedDefaults()
+        try seedLedger(defaults, reservedIndexes: [3])
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: .init(
+            resolve: { _, _ in throw URLError(.notConnectedToInternet) },
+            reveal: { _, _, _ in }
+        ))
+
+        let unavailable = await store.isUnavailableForReusableReceive(address: AddressWallet.address(7))
+
+        XCTAssertTrue(unavailable, "A stopped node can't say which address is reserved, so none is offered")
+    }
+
     func testOlderBackupCannotReleaseKnownPublicExclusions() async throws {
         let defaults = try makeIsolatedDefaults()
         try seedLedger(defaults, reservedIndexes: [0, 1])
