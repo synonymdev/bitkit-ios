@@ -1878,7 +1878,20 @@ class PubkyProfileManager: ObservableObject {
 
     func requireCurrentSession(_ session: SignedInSession) throws {
         try Task.checkCancellation()
-        guard currentSession == session else { throw PubkyServiceError.identityChanged }
+        guard isCurrent(session) else { throw PubkyServiceError.identityChanged }
+    }
+
+    /// The one identity-change check for work that outlives the moment it started: false once `session` is no longer the
+    /// signed-in one, after a sign-out, an identity switch or a session replaced in place. A nil session is current while
+    /// signed out.
+    func isCurrent(_ session: SignedInSession?) -> Bool {
+        currentSession == session
+    }
+
+    /// The signed-in session, with the check that it is still current, for work a screen hands off; nil when signed out.
+    func sessionCheck() -> (session: SignedInSession, isCurrent: @MainActor () -> Bool)? {
+        guard let session = currentSession else { return nil }
+        return (session, { [weak self] in self?.isCurrent(session) == true })
     }
 
     var automaticPaykitSession: SignedInSession? {

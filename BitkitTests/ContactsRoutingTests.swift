@@ -8,16 +8,16 @@ final class ContactsRoutingTests: XCTestCase {
 
     func testAContactLinkWaitsForTheWalletOnlyWithinItsLimit() async throws {
         var checks = 0
-        let opened = try await awaitContactLinkWallet(limit: .seconds(5), poll: .milliseconds(1), isOpen: {
+        let opened = try await ContactsManager.awaitWallet(limit: .seconds(5), poll: .milliseconds(1), isOpen: {
             checks += 1
             return checks >= 3
         }, isTakeoverPending: { false })
         XCTAssertEqual(opened, .open)
 
-        let held = try await awaitContactLinkWallet(limit: .seconds(5), isOpen: { false }, isTakeoverPending: { true })
+        let held = try await ContactsManager.awaitWallet(limit: .seconds(5), isOpen: { false }, isTakeoverPending: { true })
         XCTAssertEqual(held, .takeoverPending, "A takeover question stops the wait at once")
 
-        let timedOut = try await awaitContactLinkWallet(
+        let timedOut = try await ContactsManager.awaitWallet(
             limit: .milliseconds(20),
             poll: .milliseconds(5),
             isOpen: { false },
@@ -27,7 +27,7 @@ final class ContactsRoutingTests: XCTestCase {
 
         var wanted = true
         do {
-            _ = try await awaitContactLinkWallet(limit: .seconds(5), poll: .milliseconds(1), isWanted: { wanted }, isOpen: {
+            _ = try await ContactsManager.awaitWallet(limit: .seconds(5), poll: .milliseconds(1), isWanted: { wanted }, isOpen: {
                 wanted = false
                 return false
             }, isTakeoverPending: { false })
@@ -36,7 +36,7 @@ final class ContactsRoutingTests: XCTestCase {
 
         wanted = true
         do {
-            _ = try await awaitContactLinkWallet(limit: .seconds(5), isWanted: { wanted }, isOpen: {
+            _ = try await ContactsManager.awaitWallet(limit: .seconds(5), isWanted: { wanted }, isOpen: {
                 wanted = false
                 return true
             }, isTakeoverPending: { false })

@@ -8,13 +8,11 @@ struct ContactsListView: View {
 
     @State private var searchText = ""
     @State private var showAddContactSheet = false
-    /// Stays set until the add sheet has finished closing, not only until it was asked to close.
+    /// Set once the add sheet is on screen and kept until it has finished closing, so a presentation UIKit dropped never
+    /// holds it.
     @State private var isAddContactSheetUp = false
-    /// Set when the wallet opens, until the reload it starts ends, so the list never shows the earlier load's error between.
-    @State private var isReloadingForWallet = false
     @State private var loadGeneration = 0
     @State private var signerTakeover = PaykitSignerTakeover.shared
-    @State private var walletStarts = PaykitWalletStarts.shared
 
     private var isSearching: Bool {
         !searchText.trimmingCharacters(in: .whitespaces).isEmpty
@@ -36,11 +34,7 @@ struct ContactsListView: View {
             Group {
                 if pubkyProfile.isRingAdoptedIdentity {
                     ringUnavailableContent
-                } else if contactsManager.contacts.isEmpty,
-                          contactsManager.isLoading
-                          || ((walletStarts.isOpening || isReloadingForWallet) && !contactsManager.hasLoaded)
-                {
-                    // A wallet still opening has no contacts to read yet, so its first load is still to come.
+                } else if contactsManager.isAwaitingFirstLoad {
                     loadingContent
                 } else if contactsManager.contacts.isEmpty, let errorMessage = contactsManager.loadErrorMessage {
                     errorContent(message: errorMessage)
@@ -66,6 +60,12 @@ struct ContactsListView: View {
         .task(id: loadGeneration) {
             await loadContacts()
         }
+        // Contacts can arrive from any load, such as the one an opened wallet starts, not only this screen's.
+        .onChange(of: contactsManager.contacts.isEmpty) { _, isEmpty in
+            if !isEmpty {
+                app.hasSeenContactsIntro = true
+            }
+        }
         .alert(t("contacts__signer_takeover_title"), isPresented: isSignerTakeoverPending) {
             // The answer runs on its own, so leaving the screen doesn't cancel it; the list reloads when the wallet opens.
             Button(t("contacts__signer_takeover_confirm")) {
@@ -76,15 +76,6 @@ struct ContactsListView: View {
             }
         } message: {
             Text(t("contacts__signer_takeover_text"))
-        }
-        .onReceive(PaykitWalletService.walletOpenedPublisher) {
-            isReloadingForWallet = true
-            loadGeneration += 1
-        }
-        .onChange(of: showAddContactSheet) { _, isShown in
-            if isShown {
-                isAddContactSheetUp = true
-            }
         }
         .sheet(isPresented: $showAddContactSheet, onDismiss: { isAddContactSheetUp = false }) {
             AddContactSheet(
@@ -97,6 +88,7 @@ struct ContactsListView: View {
                     navigation.navigate(.scanner)
                 }
             )
+            .onAppear { isAddContactSheetUp = true }
         }
         .onChange(of: contactsManager.shouldOpenAddContactSheet, initial: true) { _, shouldOpen in
             guard shouldOpen else { return }
@@ -337,13 +329,12 @@ struct ContactsListView: View {
     }
 
     private func loadContacts() async {
-        defer { isReloadingForWallet = false }
         guard let pk = pubkyProfile.publicKey, !pubkyProfile.isRingAdoptedIdentity else { return }
 
         let session = pubkyProfile.currentSession
         do {
             try await contactsManager.loadObservedContacts(for: pk)
-            guard !Task.isCancelled, pubkyProfile.publicKey == pk, pubkyProfile.currentSession == session else { return }
+            guard !Task.isCancelled, pubkyProfile.isCurrent(session) else { return }
             if !contactsManager.contacts.isEmpty {
                 app.hasSeenContactsIntro = true
             }

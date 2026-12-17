@@ -321,8 +321,11 @@ struct AppScene: View {
             .onReceive(PubkyProfileManager.sessionSettledPublisher) {
                 Task { await refreshForegroundContacts() }
             }
+            // The one reload an opened wallet starts; every screen reads its contacts from the manager it fills.
             .onReceive(PaykitWalletService.walletOpenedPublisher) {
-                Task { await refreshForegroundContacts() }
+                startShopContactImport()
+                guard let publicKey = pubkyProfile.publicKey, !pubkyProfile.isRingAdoptedIdentity else { return }
+                Task { await contactsManager.reloadAfterWalletOpened(for: publicKey) }
             }
             .onChange(of: navigation.currentRoute) { oldRoute, newRoute in
                 guard shouldDiscardPendingImport(currentRoute: oldRoute, destination: newRoute) else { return }
