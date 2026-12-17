@@ -12,7 +12,7 @@ struct ContactsListView: View {
     /// holds it.
     @State private var isAddContactSheetUp = false
     /// Set as the alert closes, since the answer clears the question only once it has run; a new question resets it.
-    @State private var hasAnsweredSignerTakeover = false
+    @State private var signerTakeoverAlert = SignerTakeoverAlert()
     @State private var loadGeneration = 0
     @State private var signerTakeover = PaykitSignerTakeover.shared
 
@@ -70,15 +70,17 @@ struct ContactsListView: View {
         }
         .onChange(of: signerTakeover.isPending) { _, isPending in
             if isPending {
-                hasAnsweredSignerTakeover = false
+                signerTakeoverAlert.ask()
             }
         }
         .alert(t("contacts__signer_takeover_title"), isPresented: isSignerTakeoverPending) {
             // The answer runs on its own, so leaving the screen doesn't cancel it; the list reloads when the wallet opens.
             Button(t("contacts__signer_takeover_confirm")) {
+                signerTakeoverAlert.answer()
                 Task.detached { await PaykitWalletService.shared.confirmSignerTakeover() }
             }
             Button(t("common__cancel"), role: .cancel) {
+                signerTakeoverAlert.answer()
                 Task.detached { await PaykitWalletService.shared.declineSignerTakeover() }
             }
         } message: {
@@ -332,13 +334,10 @@ struct ContactsListView: View {
 
     private var isSignerTakeoverPending: Binding<Bool> {
         // UIKit drops an alert raised over the add sheet, so it waits for the sheet to close.
-        Binding(
-            get: { signerTakeover.isPending && !hasAnsweredSignerTakeover && !showAddContactSheet && !isAddContactSheetUp },
-            set: { isPresented in
-                if !isPresented {
-                    hasAnsweredSignerTakeover = true
-                }
-            }
+        SignerTakeoverAlert.isPresented(
+            $signerTakeoverAlert,
+            isPending: { signerTakeover.isPending },
+            isBlocked: { showAddContactSheet || isAddContactSheetUp }
         )
     }
 
@@ -379,4 +378,28 @@ struct ContactsListView: View {
             .environmentObject(ContactsManager())
     }
     .preferredColorScheme(.dark)
+}
+
+/// The signer takeover question on the contacts screen. Only a button answers it, closing it at once while the answer runs on
+/// its own; a dismissal without an answer leaves it to show again once nothing covers it.
+struct SignerTakeoverAlert: Equatable {
+    private(set) var isAnswered = false
+
+    mutating func answer() {
+        isAnswered = true
+    }
+
+    /// A new question shows again.
+    mutating func ask() {
+        isAnswered = false
+    }
+
+    static func isPresented(
+        _ alert: Binding<SignerTakeoverAlert>,
+        isPending: @escaping () -> Bool,
+        isBlocked: @escaping () -> Bool
+    ) -> Binding<Bool> {
+        // Setting it false is a dismissal, which answers nothing.
+        Binding(get: { isPending() && !alert.wrappedValue.isAnswered && !isBlocked() }, set: { _ in })
+    }
 }
