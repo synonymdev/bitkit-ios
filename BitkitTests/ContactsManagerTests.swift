@@ -31,6 +31,61 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(manager.contacts.map(\.displayName), ["Alice", placeholderName(bobKey)], "A failed lookup keeps the placeholder")
     }
 
+    func testTheFirstLoadStaysAwaitedUntilEveryReloadAnOpenedWalletStartedHasEnded() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        await host.failReads(with: PaykitContactsError.walletUnavailable)
+        let manager = makeManager(host: host, fetch: { _ in nil })
+        try? await manager.loadContacts(for: "owner")
+        XCTAssertFalse(manager.isAwaitingFirstLoad, "A closed wallet's failed load shows its error")
+        XCTAssertNotNil(manager.loadErrorMessage)
+
+        await host.failReads(with: nil)
+        await host.pauseNextRead()
+        let first = Task { await manager.reloadAfterWalletOpened(for: "owner") }
+        let second = Task { await manager.reloadAfterWalletOpened(for: "owner") }
+        try await waitUntil { manager.walletReloads == 2 }
+        while await !host.isReadPaused {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(manager.isAwaitingFirstLoad, "Between the wallet opening and its reload, no error shows")
+
+        first.cancel()
+        await first.value
+        XCTAssertEqual(manager.walletReloads, 1, "One reload ending ends only its own count")
+        XCTAssertTrue(manager.isAwaitingFirstLoad, "One reload ending leaves the other's wait in place")
+        try? await manager.loadContacts(for: "owner")
+        XCTAssertTrue(manager.isAwaitingFirstLoad, "A screen's own load meanwhile ends no reload's wait")
+
+        await host.resumeRead(with: [aliceKey])
+        await second.value
+        XCTAssertEqual(manager.walletReloads, 0)
+        XCTAssertFalse(manager.isAwaitingFirstLoad)
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
+    }
+
+    func testTheFirstLoadIsAwaitedWhileAWalletStartIsOpening() async {
+        let manager = makeManager(host: FakeContactsHost(saved: []), fetch: { _ in nil })
+        PaykitWalletStarts.shared.begin()
+        XCTAssertTrue(manager.isAwaitingFirstLoad)
+
+        let delivered = expectation(description: "Queued work ran before the start ended")
+        var openingWhenDelivered: Bool?
+        RunLoop.main.perform {
+            openingWhenDelivered = MainActor.assumeIsolated { PaykitWalletStarts.shared.isOpening }
+            delivered.fulfill()
+        }
+        PaykitWalletStarts.end()
+        XCTAssertTrue(PaykitWalletStarts.shared.isOpening, "A start ends only after the main run loop's queued work")
+        await fulfillment(of: [delivered], timeout: 2)
+        let ended = expectation(description: "The start ended")
+        RunLoop.main.perform { ended.fulfill() }
+        await fulfillment(of: [ended], timeout: 2)
+
+        XCTAssertEqual(openingWhenDelivered, true, "The wallet-opened notification queued first still sees the start")
+        XCTAssertFalse(PaykitWalletStarts.shared.isOpening)
+        XCTAssertFalse(manager.isAwaitingFirstLoad)
+    }
+
     func testLoadListsEachSavedContactOnce() async throws {
         let host = FakeContactsHost(saved: [aliceKey, String(aliceKey.dropFirst(5))])
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
@@ -1440,7 +1495,7 @@ private actor FakeContactsHost: PaykitContactsHost {
         pausedRead = nil
     }
 
-    func failReads(with error: Error) {
+    func failReads(with error: Error?) {
         readError = error
     }
 

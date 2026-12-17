@@ -200,14 +200,13 @@ struct ContactDetailView: View {
     /// Shows the change at once, then saves it, one tag change at a time, over the contact's latest profile, after the
     /// lookup of a profile the row is still waiting for. The save is dropped quietly once this Pubky session ends.
     private func updateTags(_ transform: @escaping ([String]) -> [String]) {
-        let pubkyProfile = pubkyProfile
-        guard let current = profile, let session = pubkyProfile.currentSession else { return }
+        guard let current = profile, let check = pubkyProfile.sessionCheck() else { return }
         profile = current.withTags(transform(current.tags))
         let change = contactsManager.updateContactTags(
             publicKey: publicKey,
             shownProfile: current,
-            expectedIdentity: session.publicKey,
-            isSessionCurrent: { pubkyProfile.currentSession == session },
+            expectedIdentity: check.session.publicKey,
+            isSessionCurrent: check.isCurrent,
             transform: transform
         )
         Task {

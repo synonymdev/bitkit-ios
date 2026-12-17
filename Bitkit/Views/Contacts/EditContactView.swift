@@ -158,7 +158,8 @@ struct EditContactView: View {
     /// and the contact save each write nothing once another identity is signed in.
     private func saveContact() async {
         let pubkyProfile = pubkyProfile
-        guard !isDeleting, !form.trimmedName.isEmpty, let session = pubkyProfile.currentSession else { return }
+        guard !isDeleting, !form.trimmedName.isEmpty, let check = pubkyProfile.sessionCheck() else { return }
+        let session = check.session
 
         isSaving = true
         defer { isSaving = false }
@@ -168,7 +169,7 @@ struct EditContactView: View {
             let savedProfile = try await contactsManager.saveContactEdit(
                 publicKey: publicKey,
                 expectedIdentity: session.publicKey,
-                isSessionCurrent: { pubkyProfile.currentSession == session }
+                isSessionCurrent: check.isCurrent
             ) {
                 fillFormFromContact()
                 let uploadedImageUrl = if let avatarImage {

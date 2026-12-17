@@ -1663,6 +1663,22 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testTheSessionCheckEndsWithASessionChange() throws {
+        let manager = PubkyProfileManager()
+        XCTAssertNil(manager.sessionCheck(), "Signed out, there is no session to hand off")
+        manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+        manager.authState = .authenticated
+        let check = try XCTUnwrap(manager.sessionCheck())
+        XCTAssertTrue(check.isCurrent())
+        XCTAssertTrue(manager.isCurrent(check.session))
+
+        manager.publicKey = "pubky" + String(repeating: "z", count: 52)
+
+        XCTAssertFalse(check.isCurrent(), "Another identity ends the check every screen was handed")
+        XCTAssertFalse(manager.isCurrent(check.session))
+    }
+
+    @MainActor
     func testAFailedSessionStartShowsTheAppsToastTextNotTheRawPubkyError() async {
         let manager = PubkyProfileManager()
 

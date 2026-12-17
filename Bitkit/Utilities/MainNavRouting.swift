@@ -35,46 +35,10 @@ func preparePubkyContactLink(
     do {
         try await contacts.refreshContacts(for: session.publicKey)
     } catch {
-        guard !profile.isDeletingProfile, profile.currentSession == session, !Task.isCancelled else { return false }
+        guard !profile.isDeletingProfile, profile.isCurrent(session), !Task.isCancelled else { return false }
         throw error
     }
-    return !profile.isDeletingProfile && profile.currentSession == session && !Task.isCancelled
-}
-
-/// How a contact link's wait for the Paykit wallet ended.
-enum ContactLinkWalletWait: Equatable {
-    case open
-    /// The wallet is held until the user answers the signer takeover question.
-    case takeoverPending
-    case timedOut
-}
-
-/// Waits up to `limit` for the Paykit wallet a contact link needs, as Android does, and stops at once when a signer
-/// takeover holds it. Throws `CancellationError` when the caller is cancelled or the link is no longer wanted, such as
-/// after a newer link, a sign-out or a profile deletion.
-func awaitContactLinkWallet(
-    limit: Duration = .seconds(30),
-    poll: Duration = .milliseconds(250),
-    isWanted: @MainActor () -> Bool = { true },
-    isOpen: () async -> Bool = { await PaykitWalletService.shared.nativeWallet != nil },
-    isTakeoverPending: @MainActor () -> Bool = { PaykitSignerTakeover.shared.isPending }
-) async throws -> ContactLinkWalletWait {
-    let clock = ContinuousClock()
-    let deadline = clock.now.advanced(by: limit)
-    while true {
-        guard await isWanted() else { throw CancellationError() }
-        let isOpen = await isOpen()
-        // The check can outlast a sign-out or deletion, whose link then gets no answer.
-        guard await isWanted() else { throw CancellationError() }
-        if isOpen {
-            return .open
-        }
-        if await isTakeoverPending() {
-            return .takeoverPending
-        }
-        guard clock.now < deadline else { return .timedOut }
-        try await Task.sleep(for: poll)
-    }
+    return !profile.isDeletingProfile && profile.isCurrent(session) && !Task.isCancelled
 }
 
 func pubkyContactPublicKeyForRouting(from url: URL, isPaykitUIActive: Bool) throws -> String? {
@@ -171,7 +135,7 @@ final class ContactLinkRouter {
 
         let isCurrent: @MainActor () -> Bool = { [weak self, weak app, weak profile] in
             guard let self, let app, let profile else { return false }
-            return isMounted && isSceneActive && app.pendingDeepLinkURL == url && profile.currentSession == session && !profile.isDeletingProfile
+            return isMounted && isSceneActive && app.pendingDeepLinkURL == url && profile.isCurrent(session) && !profile.isDeletingProfile
                 && !Task.isCancelled
         }
         var started = Preparation(url: url, session: session)
@@ -183,7 +147,7 @@ final class ContactLinkRouter {
             preparation = nil
             if isReady, isCurrent() {
                 await route()
-            } else if isMounted, isSceneActive, app.pendingDeepLinkURL != url || profile.currentSession != session {
+            } else if isMounted, isSceneActive, app.pendingDeepLinkURL != url || !profile.isCurrent(session) {
                 // A sign-out or newer link ended this preparation; the link now pending routes for the state now.
                 await handle(app: app, profile: profile, contacts: contacts, route: route)
             }
@@ -235,7 +199,7 @@ final class ContactLinkRouter {
     ) async -> Bool {
         let wait: ContactLinkWalletWait
         do {
-            wait = try await awaitContactLinkWallet(isWanted: isCurrent)
+            wait = try await ContactsManager.awaitWallet(isWanted: isCurrent)
         } catch {
             return false
         }

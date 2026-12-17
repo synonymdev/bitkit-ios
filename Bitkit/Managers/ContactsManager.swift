@@ -206,6 +206,9 @@ class ContactsManager: ObservableObject {
 
     @Published var isLoading = false
     @Published var hasLoaded = false
+    /// Reloads an opened wallet started that have not ended. Each ends only its own count, so one ending never ends
+    /// another, and no screen shows the earlier load's error while any runs.
+    @Published private(set) var walletReloads = 0
     @Published var loadErrorMessage: String?
     @Published var shouldOpenAddContactSheet = false
 
@@ -215,6 +218,26 @@ class ContactsManager: ObservableObject {
 
     var hasPendingImport: Bool {
         pendingImportProfile != nil && !pendingImportContacts.isEmpty
+    }
+
+    /// The contacts' first load is still to come: one is running, or the Paykit wallet they are read from is opening or
+    /// has just opened. The one place screens read this from.
+    var isAwaitingFirstLoad: Bool {
+        contacts.isEmpty && (isLoading || ((PaykitWalletStarts.shared.isOpening || walletReloads > 0) && !hasLoaded))
+    }
+
+    /// The reload an opened wallet starts for `publicKey`'s contacts, holding the first-load state until it ends. It runs
+    /// whether or not a screen is showing them, so every screen reads one result.
+    func reloadAfterWalletOpened(for publicKey: String) async {
+        walletReloads += 1
+        defer { walletReloads -= 1 }
+        do {
+            try await refreshContacts(for: publicKey)
+        } catch is CancellationError {
+            return
+        } catch {
+            Logger.warn("Failed to reload contacts after the Paykit wallet opened: \(error)", context: "ContactsManager")
+        }
     }
 
     var groupedContacts: [ContactSection] {
@@ -1304,5 +1327,43 @@ private extension PubkyProfile {
         publicKey == other.publicKey && name == other.name && bio == other.bio && imageUrl == other.imageUrl
             && tags == other.tags && status == other.status
             && links.map(\.label) == other.links.map(\.label) && links.map(\.url) == other.links.map(\.url)
+    }
+}
+
+/// How a contact link's wait for the Paykit wallet ended.
+enum ContactLinkWalletWait: Equatable {
+    case open
+    /// The wallet is held until the user answers the signer takeover question.
+    case takeoverPending
+    case timedOut
+}
+
+extension ContactsManager {
+    /// The one wait for the Paykit wallet that contacts are read from and saved to: up to `limit`, as Android does, and
+    /// stops at once when a signer takeover holds it. Throws `CancellationError` when the caller is cancelled or the link
+    /// is no longer wanted, such as after a newer link, a sign-out or a profile deletion.
+    nonisolated static func awaitWallet(
+        limit: Duration = .seconds(30),
+        poll: Duration = .milliseconds(250),
+        isWanted: @MainActor () -> Bool = { true },
+        isOpen: () async -> Bool = { await PaykitWalletService.shared.nativeWallet != nil },
+        isTakeoverPending: @MainActor () -> Bool = { PaykitSignerTakeover.shared.isPending }
+    ) async throws -> ContactLinkWalletWait {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: limit)
+        while true {
+            guard await isWanted() else { throw CancellationError() }
+            let isOpen = await isOpen()
+            // The check can outlast a sign-out or deletion, whose link then gets no answer.
+            guard await isWanted() else { throw CancellationError() }
+            if isOpen {
+                return .open
+            }
+            if await isTakeoverPending() {
+                return .takeoverPending
+            }
+            guard clock.now < deadline else { return .timedOut }
+            try await Task.sleep(for: poll)
+        }
     }
 }
