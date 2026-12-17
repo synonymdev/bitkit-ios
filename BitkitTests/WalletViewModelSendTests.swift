@@ -171,6 +171,42 @@ final class WalletViewModelSendTests: XCTestCase {
         XCTAssertEqual(fixedSelections, 1)
     }
 
+    func testCoinsPickedBeforeThisRunsSyncAreMarkedUntilPickedAgain() async throws {
+        let wallet = WalletViewModel()
+        wallet.sendAmountSats = 10000
+        wallet.selectedFeeRateSatsPerVByte = 1
+        let coin = SpendableUtxo(outpoint: OutPoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 60000)
+        let select: (UInt64, UInt32, CoinSelectionAlgorithm) async throws -> [SpendableUtxo] = { _, _, _ in [coin] }
+
+        try await wallet.setUtxoSelection(coinSelectionAlgorythm: .branchAndBound, selectForAmount: select)
+        XCTAssertTrue(wallet.selectionPredatesSync)
+
+        wallet.hasSyncedOnchainSinceStart = true
+        try await wallet.setUtxoSelection(coinSelectionAlgorythm: .branchAndBound, selectForAmount: select)
+        XCTAssertFalse(wallet.selectionPredatesSync)
+
+        wallet.hasSyncedOnchainSinceStart = false
+        try await wallet.setUtxoSelection(coinSelectionAlgorythm: .branchAndBound, selectForAmount: select)
+        // A manual pick or a cleared selection is no longer the stored-coins pick
+        wallet.selectedUtxos = [coin]
+        XCTAssertFalse(wallet.selectionPredatesSync)
+    }
+
+    func testCoinsPickedWhileThisRunsSyncLandsStillPredateIt() async throws {
+        let wallet = WalletViewModel()
+        wallet.sendAmountSats = 10000
+        wallet.selectedFeeRateSatsPerVByte = 1
+        let coin = SpendableUtxo(outpoint: OutPoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 60000)
+
+        try await wallet.setUtxoSelection(coinSelectionAlgorythm: .branchAndBound, selectForAmount: { _, _, _ in
+            // The sync lands while the stored coins are being picked, so it did not see them
+            wallet.hasSyncedOnchainSinceStart = true
+            return [coin]
+        })
+
+        XCTAssertTrue(wallet.selectionPredatesSync, "Coins picked before the sync landed would never be picked again")
+    }
+
     func testFeeRateLoadRetriesAFailedFetchAndRecovers() async throws {
         let wallet = WalletViewModel()
         var attempts = 0

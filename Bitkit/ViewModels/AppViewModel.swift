@@ -1147,6 +1147,17 @@ extension AppViewModel {
                     let lnNetwork = NetworkValidationHelper.convertNetworkType(lightningInvoice.networkType)
                     let lnNetworkMatch = !NetworkValidationHelper.isNetworkMismatch(addressNetwork: lnNetwork, currentNetwork: Env.network)
 
+                    // Still being paid over Lightning, so Savings is not offered: it would pay the code a second time.
+                    // Asked before expiry and capacity, since a payment in flight can outlast its invoice and holds its amount.
+                    if lnNetworkMatch, tracksQuickPay(lightningInvoice) {
+                        guard !lightningInvoice.isExpired || replaysQuickPay else {
+                            rejectExpiredInvoiceScan()
+                            return
+                        }
+                        handleScannedLightningInvoice(lightningInvoice, bolt11: lnInvoice)
+                        return
+                    }
+
                     if lnNetworkMatch, !lightningInvoice.isExpired,
                        contactPaymentContext?.incomingPaymentRequest?
                            .acceptsLightningInvoiceAmount(satoshis: lightningInvoice.amountSatoshis) != false
@@ -1273,13 +1284,11 @@ extension AppViewModel {
                 return
             }
 
-            guard !invoice.isExpired else {
-                toast(
-                    type: .error,
-                    title: t("other__scan_err_decoding"),
-                    description: t("other__scan__error__expired"),
-                    accessibilityIdentifier: "ExpiredLightningToast"
-                )
+            // A rescan of a payment QuickPay still tracks only replays its status, so neither the invoice's expiry nor the
+            // capacity its own payment holds refuses it
+            let tracksOpenQuickPay = tracksQuickPay(invoice)
+            guard !invoice.isExpired || tracksOpenQuickPay && replaysQuickPay else {
+                rejectExpiredInvoiceScan()
                 return
             }
 
@@ -1288,7 +1297,7 @@ extension AppViewModel {
             }
 
             // If node is running, we can check for channels and validate immediately
-            if paymentState.isNodeRunning {
+            if paymentState.isNodeRunning, !tracksOpenQuickPay {
                 let paymentAmount = requestedAmount ?? invoice.amountSatoshis
                 // If user has no channels at all, they can never pay a pure lightning invoice.
                 // Show insufficient spending toast and do not navigate to the send flow.
@@ -1407,6 +1416,25 @@ extension AppViewModel {
             type: .warning,
             title: t("btcpay__unsupported_title"),
             description: SamRockSetupRequest.isPublicHTTPProtocolURL(uri) ? t("btcpay__unsupported_http_text") : t("btcpay__invalid_link_text")
+        )
+    }
+
+    /// Whether QuickPay still tracks a payment to this invoice, so scanning it again must not start another payment.
+    private func tracksQuickPay(_ invoice: LightningInvoice) -> Bool {
+        contactPaymentContext == nil && invoice.amountSatoshis > 0 && scanPaymentOperations.hasOpenQuickPay(invoice.paymentHash.hex)
+    }
+
+    /// Whether a tracked QuickPay payment replays its status here; behind the lock or a suppression it opens for review.
+    private var replaysQuickPay: Bool {
+        !isRoutingDeepLinkFromLock && !isQuickPaySuppressed
+    }
+
+    private func rejectExpiredInvoiceScan() {
+        toast(
+            type: .error,
+            title: t("other__scan_err_decoding"),
+            description: t("other__scan__error__expired"),
+            accessibilityIdentifier: "ExpiredLightningToast"
         )
     }
 

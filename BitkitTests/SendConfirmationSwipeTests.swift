@@ -269,6 +269,55 @@ final class SendConfirmationSwipeTests: XCTestCase {
         XCTAssertFalse(SendConfirmationView.defersFeeFailureUntilSync(isHardwarePayment: true, hasSyncedSavings: false))
     }
 
+    func testAWalletSyncedOnAnEarlierRunHasSavingsHistoryBeforeThisRunSyncs() {
+        XCTAssertTrue(WalletViewModel.hasSavingsHistory(isNodeRunning: true, hasSyncedSinceStart: false, latestOnchainSyncTimestamp: 1))
+        XCTAssertTrue(WalletViewModel.hasSavingsHistory(isNodeRunning: true, hasSyncedSinceStart: true, latestOnchainSyncTimestamp: nil))
+        // A new or restored wallet has no coins until its first sync ends
+        XCTAssertFalse(WalletViewModel.hasSavingsHistory(isNodeRunning: true, hasSyncedSinceStart: false, latestOnchainSyncTimestamp: nil))
+        XCTAssertFalse(WalletViewModel.hasSavingsHistory(isNodeRunning: false, hasSyncedSinceStart: false, latestOnchainSyncTimestamp: 1))
+    }
+
+    func testASyncLeavesASwipedOrPaidSendsFeeAlone() {
+        XCTAssertFalse(SendConfirmationView.isSendApproved(isSwipeRunning: false, route: nil))
+        XCTAssertFalse(SendConfirmationView.isSendApproved(isSwipeRunning: false, route: .confirm))
+        XCTAssertFalse(SendConfirmationView.isSendApproved(isSwipeRunning: false, route: .feeRate))
+        XCTAssertTrue(SendConfirmationView.isSendApproved(isSwipeRunning: true, route: .confirm))
+        XCTAssertTrue(SendConfirmationView.isSendApproved(isSwipeRunning: false, route: .success(paymentId: "txid")))
+    }
+
+    func testASavingsSwipeWaitsUntilItsFeeIsKnown() {
+        func awaits(hardware: Bool = false, history: Bool, synced: Bool, fee: Int) -> Bool {
+            SendConfirmationView.awaitsSavingsSync(
+                isHardwarePayment: hardware, hasSavingsHistory: history, hasSyncedOnchain: synced, transactionFee: fee
+            )
+        }
+        XCTAssertTrue(awaits(history: false, synced: false, fee: 0))
+        XCTAssertFalse(awaits(history: true, synced: false, fee: 143))
+        XCTAssertTrue(awaits(history: true, synced: false, fee: 0))
+        XCTAssertFalse(awaits(history: true, synced: true, fee: 0))
+        XCTAssertFalse(awaits(hardware: true, history: false, synced: false, fee: 0))
+    }
+
+    func testCoinsFromStoredCoinsArePickedAgainAfterTheSyncUnlessApproved() {
+        func reselects(
+            predates: Bool = true, synced: Bool = true, approved: Bool = false, submitting: Bool = false, reapproval: Bool = false
+        ) -> Bool {
+            SendConfirmationView.reselectsStoredCoins(
+                selectionPredatesSync: predates,
+                hasSyncedOnchain: synced,
+                isSendApproved: approved,
+                isSubmittingPayment: submitting,
+                hasFeeReapproval: reapproval
+            )
+        }
+        XCTAssertTrue(reselects())
+        XCTAssertFalse(reselects(predates: false))
+        XCTAssertFalse(reselects(synced: false))
+        XCTAssertFalse(reselects(approved: true))
+        XCTAssertFalse(reselects(submitting: true))
+        XCTAssertFalse(reselects(reapproval: true))
+    }
+
     func testAmountRecalculatesTheSavingsMaximumOnTheFirstSync() {
         XCTAssertTrue(SendAmountView.recalculatesMaxAfterSync(hasSynced: true, isHardwarePayment: false, walletType: .onchain))
         XCTAssertFalse(SendAmountView.recalculatesMaxAfterSync(hasSynced: true, isHardwarePayment: true, walletType: .onchain))
