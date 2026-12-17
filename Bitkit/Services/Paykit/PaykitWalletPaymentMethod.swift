@@ -198,6 +198,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         guard let units = amount.flatMap(PaykitUsdt.units), PaykitUsdt.address(payload: candidate.payload) != nil else {
             return "unsupported endpoint"
         }
+        guard usdt.isTurnedOn() else { return "usdt is off" }
         guard let plan, plan.rail == .usdt, let feeCap = plan.usdtFeeCap else { return "not the rail chosen" }
         let (needed, overflow) = units.addingReportingOverflow(feeCap)
         guard !overflow, let balance = usdt.spendableUnits(), balance >= needed else { return "balance too low" }
@@ -337,6 +338,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     private func payUsdt(_ payment: MethodPayment) async throws -> MethodOutcome {
         guard let units = PaykitUsdt.units(payment.amount) else { throw MethodError.NotSubmitted(reason: "unsupported amount") }
+        // The user may have turned USDT off since the request was reviewed; nothing is saved or sent then.
+        guard usdt.isTurnedOn() else { throw MethodError.NotSubmitted(reason: "usdt is off") }
         let plan = rails.stagedPlan()
         let fresh = PaykitMethodAttempt(
             attemptId: payment.attemptId, endpoint: payment.endpoint, payload: payment.payload, amountValue: payment.amount.value,

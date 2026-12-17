@@ -317,6 +317,17 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             lock.withLock { _sent }
         }
 
+        private var _isTurnedOn = true
+
+        var turnedOn: Bool {
+            get { lock.withLock { _isTurnedOn } }
+            set { lock.withLock { _isTurnedOn = newValue } }
+        }
+
+        func isTurnedOn() -> Bool {
+            turnedOn
+        }
+
         func spendableUnits() -> UInt64? {
             10_000_000
         }
@@ -793,6 +804,30 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         _ = try? await subject.pay(payment: usdtPayment("attempt-2"))
         _ = try? await subject.pay(payment: usdtPayment("attempt-2"))
         XCTAssertEqual(usdt.sent, ["quote"], "One attempt sends once")
+    }
+
+    func testAUsdtPaymentWithUsdtTurnedOffIsRefusedBeforeAnythingIsSaved() async throws {
+        let usdt = FakeUsdt()
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let payee = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
+        let amount = PaykitUsdt.amount(units: 1_000_000)
+        rails.plan = .usdt(units: 1_000_000, feeCap: 20)
+        usdt.turnedOn = false
+
+        let candidate = EndpointCandidate(id: 1, identifier: PaykitUsdt.identifier, payload: payee)
+        let selected = try subject.selectEndpoints(candidates: [candidate], amount: amount)
+        XCTAssertEqual(selected.payable, [])
+        XCTAssertEqual(selected.failures.map(\.id), [1])
+
+        let payment = MethodPayment(endpoint: PaykitUsdt.identifier, payload: payee, amount: amount, attemptId: "attempt-off", paymentReference: nil)
+        do {
+            _ = try await subject.pay(payment: payment)
+            XCTFail("A USDT payment with USDT off is refused")
+        } catch let MethodError.NotSubmitted(reason) {
+            XCTAssertEqual(reason, "usdt is off")
+        }
+        XCTAssertTrue(usdt.sent.isEmpty)
+        XCTAssertNil(try journal.attempt("attempt-off"), "Nothing is saved for a payment refused before it starts")
     }
 
     func testAUsdtLookupWhileThePayRunsAnswersPendingWithoutAskingTheRail() async throws {

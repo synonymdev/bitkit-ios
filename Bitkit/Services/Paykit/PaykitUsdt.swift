@@ -122,6 +122,8 @@ enum PaykitUsdt {
 
 /// The USDT wallet as the Paykit payment method uses it.
 protocol PaykitUsdtRail: Sendable {
+    /// Whether USDT may be paid now: the build allows it and the user has it on, read at the moment of paying.
+    func isTurnedOn() -> Bool
     /// The spendable balance in atomic units, read from a cache with no network; nil when unknown.
     func spendableUnits() -> UInt64?
     /// This wallet's Arbitrum address.
@@ -177,6 +179,10 @@ final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
                 balance = current
             }
         }
+    }
+
+    func isTurnedOn() -> Bool {
+        Env.isUsdtEnabled && UsdtPreference.isEnabled()
     }
 
     func spendableUnits() -> UInt64? {

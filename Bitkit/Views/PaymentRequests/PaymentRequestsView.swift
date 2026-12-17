@@ -299,6 +299,8 @@ struct PaymentRequestsView: View {
     private func incomingCard(_ request: PaykitIncomingRequest) -> some View {
         // A payment that may already have gone out is never offered again.
         let isPayable = request.isPayable && !needsCheck(request)
+        // A build without USDT can only decline a USDT request.
+        let canPay = isPayable && (!request.isUsdt || Env.isUsdtEnabled)
         return PaymentRequestCard(
             counterparty: request.payee,
             amount: request.amount,
@@ -306,7 +308,7 @@ struct PaymentRequestsView: View {
             status: t(needsCheck(request) ? "wallet__payment_request_needs_check" : PaymentRequestDisplay.statusKey(request.status)),
             isHighlighted: isPayable,
             accessibilityId: request.id.requestHash.hex,
-            onPay: isPayable ? { sheets.showSheet(.paymentRequest, data: request) } : nil,
+            onPay: canPay ? { sheets.showSheet(.paymentRequest, data: request) } : nil,
             onDecline: isPayable ? { await decline(request) } : nil
         )
     }
