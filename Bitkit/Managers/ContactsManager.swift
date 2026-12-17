@@ -231,7 +231,8 @@ class ContactsManager: ObservableObject {
         contacts.isEmpty && (isLoading || ((walletStarts.isOpening || walletReloads > 0) && !hasLoaded))
     }
 
-    /// Starts the reload an opened wallet asks for `session`'s contacts, while `isCurrent` holds. It is counted before
+    /// Starts the reload an opened wallet asks for `session`'s contacts, while `isCurrent` holds and no reset came
+    /// between, checked before it starts and after each wait. It is counted before
     /// this returns, in the same main-actor turn as the wallet-opened delivery, so no frame shows the earlier load's
     /// error between; a reset ends the count. It runs whether or not a screen shows the contacts, so every screen reads
     /// one result.
@@ -245,9 +246,10 @@ class ContactsManager: ObservableObject {
                     walletReloads -= 1
                 }
             }
-            guard isCurrent() else { return }
+            let isStillCurrent: @MainActor () -> Bool = { self.walletReloadGeneration == generation && isCurrent() }
+            guard isStillCurrent() else { return }
             do {
-                try await refreshContacts(for: publicKey)
+                try await loadFreshContacts(for: publicKey, while: isStillCurrent)
             } catch is CancellationError {
                 return
             } catch {
@@ -343,7 +345,7 @@ class ContactsManager: ObservableObject {
         }
     }
 
-    private func loadFreshContacts(for publicKey: String) async throws {
+    private func loadFreshContacts(for publicKey: String, while isCurrent: @MainActor () -> Bool = { true }) async throws {
         while isLoading {
             try Task.checkCancellation()
             for await loading in $isLoading.values {
@@ -354,7 +356,8 @@ class ContactsManager: ObservableObject {
             }
         }
         try Task.checkCancellation()
-        try await loadContacts(for: publicKey)
+        guard isCurrent() else { return }
+        try await loadContacts(for: publicKey, while: isCurrent)
         try Task.checkCancellation()
     }
 
@@ -383,7 +386,7 @@ class ContactsManager: ObservableObject {
     /// `contactProfileFreshness` ago is not looked up again, so coming back to Contacts does not look every contact up
     /// again. A failed lookup leaves its row as it is and remembers nothing, so the next load looks that contact up again.
     /// A cancelled or failed load publishes nothing and leaves a running refresh to finish.
-    func loadContacts(for publicKey: String) async throws {
+    func loadContacts(for publicKey: String, while isCurrent: @MainActor () -> Bool = { true }) async throws {
         guard !Task.isCancelled else { return }
         guard !isLoading else {
             Logger.debug("loadContacts skipped — already loading", context: "ContactsManager")
@@ -409,7 +412,7 @@ class ContactsManager: ObservableObject {
             let revision = contactsRevision
             do {
                 let entries = try await contactsHost.contacts()
-                guard !Task.isCancelled, generation == loadGeneration else { return }
+                guard !Task.isCancelled, generation == loadGeneration, isCurrent() else { return }
                 guard contactsRevision == revision else { continue }
 
                 var seen = Set<String>()
@@ -425,7 +428,7 @@ class ContactsManager: ObservableObject {
                 Logger.info("Loaded \(contacts.count) contacts", context: "ContactsManager")
                 return
             } catch {
-                guard !Task.isCancelled, generation == loadGeneration else { return }
+                guard !Task.isCancelled, generation == loadGeneration, isCurrent() else { return }
                 guard contactsRevision == revision else { continue }
 
                 Logger.error("Failed to load contacts: \(error)", context: "ContactsManager")
