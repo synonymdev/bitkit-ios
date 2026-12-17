@@ -428,6 +428,10 @@ final class PubkyAuthRequestTests: XCTestCase {
             "paykit-access-v1",
             "paykit-access-v1.watch-only-account-v1",
             "watch-only-account-v1.paykit-access-v1",
+            // The removed USDT address claim, alone or combined.
+            "usdt-address-v1",
+            "watch-only-account-v1.usdt-address-v1",
+            "paykit-access-v1.watch-only-account-v1.usdt-address-v1",
         ] {
             XCTAssertThrowsError(try PubkyAuthRequest.parse(url: authUrl(
                 capabilities: PubkyAuthClaim.requiredCapabilities,

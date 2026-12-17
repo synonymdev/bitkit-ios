@@ -2,7 +2,8 @@
   <description>
     Verifies that re-approving a Paykit server offers the existing server accounts instead of
     always creating a new one. Precondition: an isolated wallet with one active server account
-    created by approving the setup fixture once (combined x-bitkit-claim=paykit-access-v1.watch-only-account-v1)
+    created by approving the setup fixture once (x-bitkit-claim=watch-only-account-v1; Paykit v0.2 refuses the
+    fixture's earlier combined claim with paykit-access-v1)
     and completing it with ./pubky-marketplace setup-wait &lt;flow&gt;.
     The server rejects a second /setup flow once the creator exists, while Bitkit can still show success,
     so each later approval uses a fresh reconnect auth URL for the same creator. Fetch the Paykit Server's
