@@ -259,12 +259,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
             throw error
         }
-        order.requestHash = sent.request?.requestHash
+        // Only the hash and the sending status change: the feed may have matched the order to its record meanwhile.
+        let requestHash = sent.request?.requestHash
+        order.requestHash = requestHash
         order.status = .requested
-        let saved = order
         try mutateOrders { orders in
-            if let index = orders.firstIndex(where: { $0.id == saved.id }) {
-                orders[index] = saved
+            if let index = orders.firstIndex(where: { $0.id == order.id }) {
+                orders[index].requestHash = orders[index].requestHash ?? requestHash
+                if orders[index].status == .sending {
+                    orders[index].status = .requested
+                }
+                order = orders[index]
             }
         }
         notifyChanged()
