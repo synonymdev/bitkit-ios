@@ -1497,6 +1497,7 @@
 "wallet__payment_request_refused" = "Αυτό το αίτημα δεν μπορεί να πληρωθεί αυτή τη στιγμή. Δεν στάλθηκε τίποτα.";
 "wallet__payment_request_on_its_way" = "Η πληρωμή σας είναι καθ' οδόν.";
 "wallet__payment_request_needs_check" = "Αυτή η πληρωμή μπορεί να έχει ήδη γίνει. Ελέγξτε την πριν πληρώσετε ξανά.";
+"wallet__payment_request_usdt_unavailable" = "Το USDT δεν είναι διαθέσιμο σε αυτή την έκδοση του Bitkit, οπότε αυτό το αίτημα μπορεί μόνο να απορριφθεί.";
 "wallet__payment_request_spending_onchain_fee" = "Χρέωση αν πληρωθεί on-chain";
 "wallet__payment_request_paid" = "Η πληρωμή σας ολοκληρώθηκε.";
 "wallet__payment_request_failed" = "Η πληρωμή σας δεν ολοκληρώθηκε. Δεν στάλθηκε τίποτα.";

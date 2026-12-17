@@ -75,6 +75,21 @@ final class PaymentRequestPresenter {
     }
 }
 
+/// Turning USDT on from a USDT request: the sheet shows its review only once the wallet reopened with the USDT
+/// endpoint and the balance Pay checks was read, so Pay never runs on the wallet before the change.
+@MainActor
+enum PaymentRequestUsdtEnabling {
+    static func enable(
+        setEnabled: () -> Void,
+        reopenWallet: () async -> Void,
+        refreshBalance: () async -> Void
+    ) async {
+        setEnabled()
+        await reopenWallet()
+        await refreshBalance()
+    }
+}
+
 private enum PaymentRequestPayRoute: Hashable {
     case fee
 }
@@ -88,6 +103,7 @@ struct PaymentRequestSheet: View {
     @EnvironmentObject private var settings: SettingsViewModel
     @EnvironmentObject private var sheets: SheetViewModel
     @EnvironmentObject private var wallet: WalletViewModel
+    @Environment(UsdtWalletManager.self) private var usdt
 
     let config: PaymentRequestSheetItem
     var host: PaykitRequestsHost = PaykitWalletRequests.shared
@@ -100,6 +116,7 @@ struct PaymentRequestSheet: View {
     @State private var authorization = PaymentAuthorization()
     @State private var isPaying = false
     @State private var isDeclining = false
+    @State private var isEnablingUsdt = false
     @State private var question: PaykitPaymentConfirmation?
     @State private var confirmed: [PaymentRefusal] = []
     /// The plan the user reviewed and authorized; a confirmation pays it, not one a later fee estimate changed.
@@ -109,8 +126,19 @@ struct PaymentRequestSheet: View {
         config.request
     }
 
+    /// A USDT request on a build without USDT: it can only be declined.
+    private var isUsdtUnavailable: Bool {
+        request.isUsdt && !Env.isUsdtEnabled
+    }
+
+    /// A USDT request while the user has USDT off: the sheet asks to turn it on, as Send does.
     private var isUsdtOff: Bool {
-        request.isUsdt && !settings.isUsdtEnabled
+        request.isUsdt && Env.isUsdtEnabled && !settings.isUsdtEnabled
+    }
+
+    /// Whether the review can quote and pay: always for Bitcoin, for USDT once it is on and the wallet reopened with it.
+    private var isReadyToQuote: Bool {
+        !request.isUsdt || (settings.isUsdtEnabled && !isEnablingUsdt)
     }
 
     private var sats: UInt64? {
@@ -141,12 +169,13 @@ struct PaymentRequestSheet: View {
         Sheet(id: .paymentRequest, data: config) {
             NavigationStack(path: $path) {
                 Group {
-                    if isUsdtOff {
-                        // A USDT request is paid only with USDT on, as Send asks.
+                    if isEnablingUsdt {
+                        enablingUsdt
+                    } else if isUsdtOff {
                         UsdtIntroContent(
                             isEnablePrompt: true,
                             onDecline: { sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "USDT left off") },
-                            onEnable: { settings.usdtPreference = .enabled }
+                            onEnable: { Task { await enableUsdt() } }
                         )
                     } else {
                         review
@@ -161,8 +190,8 @@ struct PaymentRequestSheet: View {
         .accessibilityIdentifier("PaymentRequestSheet")
         .interactiveDismissDisabled(isPaying || isDeclining)
         .paymentAuthorization(authorization)
-        .task(id: isUsdtOff) {
-            guard !isUsdtOff else { return }
+        .task(id: isReadyToQuote) {
+            guard isReadyToQuote else { return }
             if let units = request.usdtUnits {
                 do {
                     usdtFeeCap = try await PaykitUsdtLiveRail.shared.feeCap(units: units)
@@ -203,7 +232,10 @@ struct PaymentRequestSheet: View {
                     accentColor: request.isUsdt ? .usdtAccent : option?.color ?? .purpleAccent
                 )
 
-                if request.isUsdt {
+                if isUsdtUnavailable {
+                    BodyMText(t("wallet__payment_request_usdt_unavailable"), textColor: .white64)
+                        .accessibilityIdentifier("PaymentRequestUsdtUnavailable")
+                } else if request.isUsdt {
                     if let usdtFeeCap {
                         UsdtDetailCell(title: t("wallet__activity_fee"), value: usdtExactAmount(usdtFeeCap), icon: "speed-normal")
                             .accessibilityIdentifier("PaymentRequestFee")
@@ -232,14 +264,16 @@ struct PaymentRequestSheet: View {
                 }
                 .accessibilityIdentifier("PaymentRequestDecline")
 
-                CustomButton(
-                    title: t("common__pay"),
-                    isDisabled: plan == nil || isDeclining,
-                    isLoading: isPaying
-                ) {
-                    await authorizeAndPay()
+                if !isUsdtUnavailable {
+                    CustomButton(
+                        title: t("common__pay"),
+                        isDisabled: plan == nil || isDeclining,
+                        isLoading: isPaying
+                    ) {
+                        await authorizeAndPay()
+                    }
+                    .accessibilityIdentifier("PaymentRequestConfirmPay")
                 }
-                .accessibilityIdentifier("PaymentRequestConfirmPay")
             }
         }
         .padding(.horizontal, 16)
@@ -285,6 +319,31 @@ struct PaymentRequestSheet: View {
             confirmed = []
             app.toast(error)
         }
+    }
+
+    private var enablingUsdt: some View {
+        VStack(spacing: 0) {
+            SheetHeader(title: t("wallet__payment_request"))
+            Spacer()
+            ProgressView()
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("PaymentRequestEnablingUsdt")
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .navigationBarHidden(true)
+        .sheetBackground()
+    }
+
+    private func enableUsdt() async {
+        guard !isEnablingUsdt else { return }
+        isEnablingUsdt = true
+        defer { isEnablingUsdt = false }
+        await PaymentRequestUsdtEnabling.enable(
+            setEnabled: { settings.usdtPreference = .enabled },
+            reopenWallet: { _ = await PaykitWalletService.shared.usdtSettingChanged() },
+            refreshBalance: { await usdt.refresh() }
+        )
     }
 
     private func decline() async {
