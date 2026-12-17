@@ -171,6 +171,17 @@ final class UsdtWalletManager {
         }
     }
 
+    /// A refresh that runs now, for a screen that needs the current balance: it waits for one already running, then
+    /// refreshes before the usual interval. A rate limit still holds it off.
+    func refreshNow() async {
+        while refreshing, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard !Task.isCancelled else { return }
+        nextRefresh = now()
+        await refresh()
+    }
+
     func refresh(includeHistory: Bool = false) async {
         guard isConfigured, !wiping else { return }
         historyRefreshRequested = historyRefreshRequested || includeHistory
