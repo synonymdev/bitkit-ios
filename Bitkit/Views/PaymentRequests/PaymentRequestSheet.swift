@@ -28,9 +28,50 @@ enum PaymentRequestConfirmationCopy {
     }
 }
 
-/// Opens the sheet for each new payable request once, when nothing else is on screen. It runs one check at a time: a
-/// trigger while one runs asks for one more run after it, so no trigger cancels a check or is dropped. Leaving the scene
-/// or a reset cancels it.
+/// The incoming requests whose sheet was shown, per identity and across launches, as master keeps them: a shown request,
+/// dismissed or not, never opens on its own again. A wipe clears them with the rest of the keychain.
+struct PaykitShownRequests: Sendable {
+    var load: @Sendable (String) -> Set<RequestId>
+    var save: @Sendable (Set<RequestId>, String) -> Void
+
+    func markShown(_ id: RequestId, identity: String) {
+        var ids = load(identity)
+        guard ids.insert(id).inserted else { return }
+        save(ids, identity)
+    }
+
+    static let keychain = PaykitShownRequests(
+        load: { identity in
+            guard let key = PubkyPublicKeyFormat.normalized(identity) else { return [] }
+            return Set((PaykitShownRequests.stored()[key] ?? []).compactMap(PaykitShownRequests.requestId))
+        },
+        save: { ids, identity in
+            guard let key = PubkyPublicKeyFormat.normalized(identity) else { return }
+            var all = PaykitShownRequests.stored()
+            all[key] = ids.map { "\($0.payee.hex):\($0.requestHash.hex)" }.sorted()
+            do {
+                try Keychain.upsert(key: .paykitShownPaymentRequests, data: JSONEncoder().encode(all))
+            } catch {
+                Logger.warn("Failed to save the shown payment requests: \(error)", context: "PaymentRequestPresenter")
+            }
+        }
+    )
+
+    private static func stored() -> [String: [String]] {
+        guard let data = try? Keychain.load(key: .paykitShownPaymentRequests) else { return [:] }
+        return (try? JSONDecoder().decode([String: [String]].self, from: data)) ?? [:]
+    }
+
+    private static func requestId(_ text: String) -> RequestId? {
+        let parts = text.split(separator: ":")
+        guard parts.count == 2 else { return nil }
+        return RequestId(payee: String(parts[0]).hexaData, requestHash: String(parts[1]).hexaData)
+    }
+}
+
+/// Opens the sheet for each new payable request once, when nothing else is on screen, at every trigger a feed read
+/// included, as master does after each refresh. It runs one check at a time: a trigger while one runs asks for one more
+/// run after it, so no trigger cancels a check or is dropped. Leaving the scene or a reset cancels it.
 @Observable @MainActor
 final class PaymentRequestPresenter {
     /// What a check reads live from the scene, never a snapshot taken when it started.
@@ -46,30 +87,25 @@ final class PaymentRequestPresenter {
         var present: @MainActor (PaykitIncomingRequest) -> Void
     }
 
-    @ObservationIgnored private var presented: Set<RequestId> = []
-    /// The identity a check already read requests for after a read under it; a feed read then only updates the bell.
-    @ObservationIgnored private var autoPresentedIdentity: String?
     @ObservationIgnored private var check: Task<Void, Never>?
     @ObservationIgnored private var rerunRequested = false
     private let host: PaykitRequestsHost
+    private let shown: PaykitShownRequests
 
-    init(host: PaykitRequestsHost = PaykitWalletRequests.shared) {
+    init(host: PaykitRequestsHost = PaykitWalletRequests.shared, shown: PaykitShownRequests = .keychain) {
         self.host = host
+        self.shown = shown
     }
 
     /// The first request nothing has paid yet that wasn't shown before. A request that may already be paid waits in the
     /// list, where the user opens it on purpose.
-    static func next(_ requests: [PaykitIncomingRequest], presented: Set<RequestId>) -> PaykitIncomingRequest? {
-        requests.first { $0.status == .payable && !presented.contains($0.id) }
+    static func next(_ requests: [PaykitIncomingRequest], shown: Set<RequestId>) -> PaykitIncomingRequest? {
+        requests.first { $0.status == .payable && !shown.contains($0.id) }
     }
 
-    /// Runs a check, or one more after the running one. A feed read starts none once a check under the session's
-    /// identity read its requests. Returns the check that covers this trigger, for tests.
+    /// Runs a check, or one more after the running one. Returns the check that covers this trigger, for tests.
     @discardableResult
-    func presentIfReady(_ live: Live<some Equatable>, isFeedRead: Bool = false) -> Task<Void, Never>? {
-        if isFeedRead, let session = live.session(), PubkyPublicKeyFormat.matches(autoPresentedIdentity, live.identity(session)) {
-            return nil
-        }
+    func presentIfReady(_ live: Live<some Equatable>) -> Task<Void, Never>? {
         if let check {
             rerunRequested = true
             return check
@@ -79,13 +115,11 @@ final class PaymentRequestPresenter {
         return task
     }
 
-    /// A sign-out or identity switch: its check presents nothing, and the next identity's requests are all new.
+    /// A sign-out or identity switch: its check presents nothing. What each identity was shown stays with it.
     func reset() {
         check?.cancel()
         check = nil
         rerunRequested = false
-        presented = []
-        autoPresentedIdentity = nil
     }
 
     private func runChecks(_ live: Live<some Equatable>) async {
@@ -110,10 +144,14 @@ final class PaymentRequestPresenter {
               live.session() == session,
               PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), identity)
         else { return }
-        // Read under the session, presented or not: a later feed read only updates the bell.
-        autoPresentedIdentity = identity
-        guard live.isReady(), let request = Self.next(requests, presented: presented) else { return }
-        presented.insert(request.id)
+        // Only requests the wallet still lists are kept, as master prunes them.
+        let stored = shown.load(identity)
+        let kept = stored.intersection(requests.map(\.id))
+        if kept != stored {
+            shown.save(kept, identity)
+        }
+        guard live.isReady(), let request = Self.next(requests, shown: kept) else { return }
+        shown.markShown(request.id, identity: identity)
         live.present(request)
     }
 }
@@ -135,6 +173,7 @@ struct PaymentRequestSheet: View {
 
     let config: PaymentRequestSheetItem
     var host: PaykitRequestsHost = PaykitWalletRequests.shared
+    var shown: PaykitShownRequests = .keychain
 
     @State private var path: [PaymentRequestPayRoute] = []
     @State private var option: PaykitPaymentOption?
@@ -218,6 +257,12 @@ struct PaymentRequestSheet: View {
         .accessibilityIdentifier("PaymentRequestSheet")
         .interactiveDismissDisabled(isPaying || isDeclining)
         .paymentAuthorization(authorization)
+        // Opened from the list too: a request the user saw never opens on its own afterwards.
+        .task(id: request.id) {
+            if let identity = PaykitWalletService.openWalletIdentity {
+                shown.markShown(request.id, identity: identity)
+            }
+        }
         .task(id: isReadyToQuote) {
             guard isReadyToQuote else { return }
             if let units = request.usdtUnits {
