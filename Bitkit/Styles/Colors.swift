@@ -56,6 +56,7 @@ extension Color {
     static let purple16 = Color.purpleAccent.opacity(0.16)
     static let purple24 = Color.purpleAccent.opacity(0.24)
     static let purple32 = Color.purpleAccent.opacity(0.32)
+    static let pubkyGreen24 = Color.pubkyGreen.opacity(0.24)
     static let purple50 = Color.purpleAccent.opacity(0.50)
     static let red16 = Color.redAccent.opacity(0.16)
     static let red24 = Color.redAccent.opacity(0.24)
