@@ -1590,6 +1590,7 @@
 "wallet__payment_request_refused" = "لا يمكن دفع هذا الطلب الآن. لم يتم إرسال أي شيء.";
 "wallet__payment_request_on_its_way" = "دفعتك في الطريق.";
 "wallet__payment_request_needs_check" = "ربما تم دفع هذه الدفعة بالفعل. تحقق منها قبل الدفع مرة أخرى.";
+"wallet__payment_request_usdt_unavailable" = "عملة USDT غير متاحة في هذا الإصدار من Bitkit، لذا يمكن رفض هذا الطلب فقط.";
 "wallet__payment_request_spending_onchain_fee" = "الرسوم إذا دُفعت على السلسلة";
 "wallet__payment_request_paid" = "اكتملت دفعتك.";
 "wallet__payment_request_failed" = "لم تكتمل دفعتك. لم يتم إرسال أي شيء.";

@@ -1757,6 +1757,7 @@
 "wallet__payment_request_refused" = "Tego żądania nie można teraz zapłacić. Nic nie zostało wysłane.";
 "wallet__payment_request_on_its_way" = "Twoja płatność jest w drodze.";
 "wallet__payment_request_needs_check" = "Ta płatność mogła już zostać zrealizowana. Sprawdź ją przed ponowną płatnością.";
+"wallet__payment_request_usdt_unavailable" = "USDT nie jest dostępne w tej wersji Bitkit, więc tę prośbę można tylko odrzucić.";
 "wallet__payment_request_spending_onchain_fee" = "Opłata przy płatności on-chain";
 "wallet__payment_request_paid" = "Twoja płatność doszła.";
 "wallet__payment_request_failed" = "Twoja płatność nie doszła. Nic nie zostało wysłane.";

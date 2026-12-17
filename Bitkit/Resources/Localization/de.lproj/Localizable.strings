@@ -1745,6 +1745,7 @@
 "wallet__payment_request_refused" = "Diese Anfrage kann gerade nicht bezahlt werden. Es wurde nichts gesendet.";
 "wallet__payment_request_on_its_way" = "Deine Zahlung ist unterwegs.";
 "wallet__payment_request_needs_check" = "Diese Zahlung wurde möglicherweise bereits bezahlt. Prüfe sie, bevor du erneut zahlst.";
+"wallet__payment_request_usdt_unavailable" = "USDT ist in dieser Bitkit-Version nicht verfügbar, daher kann diese Anfrage nur abgelehnt werden.";
 "wallet__payment_request_spending_onchain_fee" = "Gebühr bei On-Chain-Zahlung";
 "wallet__payment_request_paid" = "Deine Zahlung ist durchgegangen.";
 "wallet__payment_request_failed" = "Deine Zahlung ist nicht durchgegangen. Es wurde nichts gesendet.";
