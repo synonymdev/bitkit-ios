@@ -69,7 +69,9 @@ enum PubkySwapsRouteService {
             bip39Passphrase: passphrase
         )
         if !report.incompleteProviders.isEmpty {
-            Logger.warn("Swap lists incomplete from \(report.incompleteProviders)", context: "PubkySwapsRoute")
+            Logger.warn(
+                "Swap lists incomplete from \(report.incompleteProviders.map(PubkyPublicKeyFormat.redacted))", context: "PubkySwapsRoute"
+            )
         }
         return (report.restored, report.known)
     }
