@@ -312,15 +312,9 @@ struct AppScene: View {
             .onChange(of: wallet.usdtWallet.hasFundsOrPendingTransfers, initial: true) { _, hasFundsOrPendingTransfers in
                 settings.protectUsdtFunds(hasFundsOrPendingTransfers)
             }
-            .onChange(of: scenePhase) {
+            .onChange(of: scenePhase) { _, phase in
                 showPendingProfileUpdateToast()
-                presentIncomingPaymentRequest()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
-                presentIncomingPaymentRequest()
-            }
-            .onChange(of: isReadyForPaymentRequest) { _, ready in
-                if ready {
+                if phase == .active {
                     presentIncomingPaymentRequest()
                 }
             }
@@ -1098,8 +1092,8 @@ struct AppScene: View {
         isReadyForPaymentRequest && sheets.activeSheetConfiguration == nil && !sheets.isReplacingSheet
     }
 
-    /// Presents a payable request on foreground, unlock or a requests change, only while no sheet is open. One that
-    /// arrives over an open sheet is not presented then: the bell shows it, and the next change or foreground presents it.
+    /// Presents a payable request only as the app comes to the foreground or is unlocked, with no sheet open. One that
+    /// arrives while the app is in use only shows on the bell, so no sheet opens over a sheet that is still closing.
     private func presentIncomingPaymentRequest() {
         guard canPresentPaymentRequest else { return }
         Task {
