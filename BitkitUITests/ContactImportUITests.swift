@@ -124,7 +124,7 @@ final class ContactImportUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: uiTimeout), .completed)
         XCTAssertFalse(
             app.staticTexts["ContactImportFixtureCompleted"].waitForExistence(timeout: 3),
-            "An import that finishes after the user left must not move on to the profile"
+            "An import that finishes after the user left must not open Pay Contacts"
         )
     }
 }
