@@ -13,7 +13,7 @@
     <action>On the payer, add the requester's Pubky key as a contact again and verify it is listed once</action>
     <action>Return Home and verify the bell shows again; open it and verify "Before deletion" is listed under PAYMENT REQUESTS with Pay (id "PaymentRequestPay-&lt;requestHash&gt;"). Record whether "After deletion" is listed or presented too; close any sheet that opens without paying</action>
     <action>On the requester, send a new Payment Request with the note "After readd"</action>
-    <action>On the payer, verify the Payment Request sheet shows the saved contact's name in From (id "PaymentRequestFrom") and "After readd" in For (id "PaymentRequestFor")</action>
+    <action>On the payer, background and reopen the app; verify the Payment Request sheet shows the saved contact's name in From (id "PaymentRequestFrom") and "After readd" in For (id "PaymentRequestFor")</action>
     <action>Close the sheet without paying</action>
   </actions>
 </journey>

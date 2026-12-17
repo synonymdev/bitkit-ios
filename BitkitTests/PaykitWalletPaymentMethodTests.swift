@@ -262,6 +262,20 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _maximumFee: UInt64 = 20
         private var _sent: [String] = []
         private var _verifyError: Error?
+        private var _sendGate: (@Sendable () async -> Void)?
+        private var _transferGate: (@Sendable () async -> Void)?
+
+        /// Runs inside `send` before it returns, so a test can hold a send in flight.
+        var sendGate: (@Sendable () async -> Void)? {
+            get { lock.withLock { _sendGate } }
+            set { lock.withLock { _sendGate = newValue } }
+        }
+
+        /// When set, `transfer(id:)` runs it and then finds no transfer, as before core has stored the send.
+        var transferGate: (@Sendable () async -> Void)? {
+            get { lock.withLock { _transferGate } }
+            set { lock.withLock { _transferGate = newValue } }
+        }
 
         func failVerifies(with error: Error?) {
             lock.withLock { _verifyError = error }
@@ -290,11 +304,16 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
 
         func send(_ quote: UsdtQuote) async throws {
+            if let gate = sendGate {
+                await gate()
+            }
             lock.withLock { _sent.append(quote.id) }
         }
 
         func transfer(id _: String) async throws -> UsdtTransfer? {
-            throw Unanswered()
+            guard let gate = transferGate else { throw Unanswered() }
+            await gate()
+            return nil
         }
 
         func proof(transferId _: String, binding _: UsdtPaymentProofBinding) async throws -> UsdtPaymentProof? {
@@ -740,6 +759,51 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(usdt.sent, ["quote"], "One attempt sends once")
     }
 
+    func testAUsdtLookupThatReadNoTransferWhileThePaySentNeverFailsIt() async throws {
+        let usdt = FakeUsdt()
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        rails.plan = .usdt(units: 1_000_000, feeCap: 20)
+        let (sending, sendingSink) = AsyncStream<Void>.makeStream()
+        let (sendRelease, sendReleaseSink) = AsyncStream<Void>.makeStream()
+        usdt.sendGate = {
+            sendingSink.yield()
+            for await _ in sendRelease {
+                return
+            }
+        }
+        let (lookupEntered, lookupEnteredSink) = AsyncStream<Void>.makeStream()
+        let (lookupRelease, lookupReleaseSink) = AsyncStream<Void>.makeStream()
+        usdt.transferGate = {
+            lookupEnteredSink.yield()
+            for await _ in lookupRelease {
+                return
+            }
+        }
+        let original = Task {
+            try await subject.pay(payment: MethodPayment(
+                endpoint: PaykitUsdt.identifier, payload: "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+                amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "attempt-1", paymentReference: nil
+            ))
+        }
+        for await _ in sending {
+            break
+        }
+
+        // The lookup reads no transfer yet, then resumes only after the pay has sent and ended.
+        let lookup = Task { try await subject.payment(attemptId: "attempt-1") }
+        for await _ in lookupEntered {
+            break
+        }
+        sendReleaseSink.yield()
+        _ = try? await original.value
+        lookupReleaseSink.yield()
+        let outcome = try await lookup.value
+
+        XCTAssertEqual(usdt.sent, ["quote"])
+        XCTAssertEqual(outcome, .pending, "A pay ran during the lookup's read, so finding no transfer proves nothing")
+        XCTAssertNotEqual(try journal.attempt("attempt-1")?.state, .failed)
+    }
+
     func testAUsdtAttemptACrashLeftUnsentFailsWhenPaidAgain() async throws {
         let usdt = FakeUsdt()
         let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
@@ -919,8 +983,10 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
                 return
             }
         }
+        let (lookupEntered, lookupEnteredSink) = AsyncStream<Void>.makeStream()
         let (lookupRelease, lookupReleaseSink) = AsyncStream<Void>.makeStream()
         rails.onchainLookupGate = {
+            lookupEnteredSink.yield()
             for await _ in lookupRelease {
                 return
             }
@@ -932,7 +998,9 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
 
         let lookup = Task { try await subject.payment(attemptId: "attempt-1") }
-        try await Task.sleep(for: .milliseconds(50))
+        for await _ in lookupEntered {
+            break
+        }
         releaseSink.yield()
         _ = try? await original.value
         lookupReleaseSink.yield()

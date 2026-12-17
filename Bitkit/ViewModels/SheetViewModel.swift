@@ -175,7 +175,7 @@ class SheetViewModel: ObservableObject {
                 isReplacingSheet = false
             }
             guard pendingReplacements.remove(replacement) != nil, isLatestReplacement,
-                  presentationVersion == expectedPresentationVersion, activeSheetConfiguration == nil
+                  presentationVersion == expectedPresentationVersion, activeSheetConfiguration == nil, allowsWalletWork()
             else {
                 onDiscard()
                 return

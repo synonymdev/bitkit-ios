@@ -134,7 +134,8 @@ artifacts at each boundary:
 
 The payment toast proves the wallet sent the payment, not confirmation. The integration fixture's
 chain, signed Paykit state, and marketplace state are the confirmation authority. Both platforms
-open a fresh request in the Payment Request sheet automatically, close that sheet, and open the
+open a fresh request in the Payment Request sheet automatically once the wallet returns to the
+foreground, close that sheet, and open the
 Payment Requests list from `PaymentRequestsBell`; iOS swipes the sheet down from its drag indicator
 instead of Android system back. The list row is keyed by the request hash in hex, not the fixture's
 Payment Request id.

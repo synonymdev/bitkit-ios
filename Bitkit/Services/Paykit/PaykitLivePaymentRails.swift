@@ -303,14 +303,18 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         let status = Self.answer(read, readFrom: send, now: sends.lookup(attemptId))
         switch status {
         case .sent, .failed:
+            var isSameSend = false
             sends.update(attemptId) { current in
                 guard current.isSameSend(as: send) else { return }
+                isSameSend = true
                 if case let .sent(txid) = status {
                     current.txid = txid
                 } else {
                     current.failed = true
                 }
             }
+            // Replaced since the answer was checked: the new send's own lookup settles it.
+            guard isSameSend else { return .pending }
         case .pending, .unsent:
             break
         }

@@ -50,6 +50,21 @@ final class SheetViewModelTests: XCTestCase {
         XCTAssertFalse(sheets.isReplacingSheet)
     }
 
+    func testAWipeThatStartsDuringTheCloseDropsTheActionAfterIt() async throws {
+        var allowsWalletWork = true
+        let sheets = SheetViewModel(allowsWalletWork: { allowsWalletWork })
+        sheets.showSheet(.scanner)
+        var ran = false
+        var discarded = false
+        sheets.hideSheetBeforePerforming(reason: "Scanner routed a payment", onDiscard: { discarded = true }) { ran = true }
+
+        allowsWalletWork = false
+        try await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds + 0.3))
+
+        XCTAssertFalse(ran, "Nothing a scan routed runs once a wipe has started")
+        XCTAssertTrue(discarded)
+    }
+
     func testALatePaymentClosesOnlyItsOwnContactPaymentSheet() throws {
         let sheets = SheetViewModel()
         sheets.showSheet(.contactPayment, data: ContactPaymentSheetItem(publicKey: "pubky-a"))
