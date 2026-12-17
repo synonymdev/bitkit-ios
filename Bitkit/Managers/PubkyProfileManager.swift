@@ -1522,6 +1522,8 @@ class PubkyProfileManager: ObservableObject {
         // A wallet reset may revoke deletion's owner, but no replacement identity can start until deletion drains.
         try? beginSessionMutation(allowDuringProfileDeletion: true)
         defer { endSessionMutation() }
+        // The identity goes, so a start an earlier failed sign-out owed it goes with it.
+        isWalletStartOwedAfterDeletion = false
         // The Paykit wallet runs on this identity's key and session, so it stops before they go, as at sign-out.
         await beginProfileTeardown()
         await stopPaykitWallet()
@@ -1623,6 +1625,8 @@ class PubkyProfileManager: ObservableObject {
             throw error
         }
         await Self.endProfileTeardown()
+        // The identity is gone, so a start an earlier failed attempt owed its wallet is dropped.
+        Self.isWalletStartOwedAfterDeletion = false
 
         setProfileSetupPending(false)
         hasUnrestoredSession = false

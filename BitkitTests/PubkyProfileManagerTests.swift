@@ -106,6 +106,32 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testAnIdentityClearedDuringTheDeletionIsOwedNoWalletStart() async {
+        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
+        let savedStart = PubkyProfileManager.startPaykitWallet
+        defer {
+            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
+            PubkyProfileManager.startPaykitWallet = savedStart
+        }
+        var starts = 0
+        PubkyProfileManager.isNodeRunning = { true }
+        PubkyProfileManager.startPaykitWallet = { starts += 1 }
+        let manager = PubkyProfileManager()
+        manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+        manager.authState = .authenticated
+
+        await XCTAssertThrowsErrorAsync {
+            try await manager.performProfileDeletion {
+                try? await manager.signOutOrForget(allowDuringProfileDeletion: true) { throw PubkyServiceError.authFailed("revoke failed") }
+                await PubkyProfileManager.clearLocalState(forgetSessionAccess: {}, clearAppState: {})
+                throw PubkyServiceError.identityChanged
+            }
+        }
+
+        XCTAssertEqual(starts, 0, "A wallet reset cleared the identity, so the deletion's end starts no wallet for it")
+    }
+
+    @MainActor
     func testAFailedSignOutInsideADeletionStartsTheWalletOnceTheDeletionEnds() async {
         let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
         let savedStart = PubkyProfileManager.startPaykitWallet
