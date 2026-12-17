@@ -35,7 +35,8 @@ final class PaymentRequestPresenter {
     private var isChecking = false
     /// Changes with each reset, so a check a sign-out overtook presents nothing.
     private var generation = 0
-    private var hasFeedRead = false
+    /// The identity whose feed read last counted, and whether its first presentation is still owed.
+    private var feedReadIdentity: String?
     private var owesFirstPresentation = true
     private let host: PaykitRequestsHost
 
@@ -67,19 +68,22 @@ final class PaymentRequestPresenter {
     func reset() {
         presented = []
         generation += 1
-        hasFeedRead = false
+        feedReadIdentity = nil
         owesFirstPresentation = true
     }
 
-    /// The wallet's stored requests are current only once a feed read brought in what arrived while the app was closed.
-    func feedRead() {
-        hasFeedRead = true
+    /// The wallet's stored requests are current only once a feed read brought in what arrived while the app was closed. A
+    /// read counts only under a session's `identity`; one under another identity owes that identity's presentation instead.
+    func feedRead(identity: String?) {
+        guard let identity, feedReadIdentity != identity else { return }
+        feedReadIdentity = identity
+        owesFirstPresentation = true
     }
 
-    /// Whether the one presentation owed since launch or the last reset is due now: once a feed read happened and a Paykit
-    /// session is active, whichever comes second. A read before the identity is known stays owed.
-    func takeFirstPresentation(isSessionActive: Bool) -> Bool {
-        guard owesFirstPresentation, hasFeedRead, isSessionActive else { return false }
+    /// Whether the one presentation owed since launch, the last reset or an identity change is due now, for the active
+    /// session's `identity`: once a read under that identity counted.
+    func takeFirstPresentation(identity: String?) -> Bool {
+        guard owesFirstPresentation, let identity, identity == feedReadIdentity else { return false }
         owesFirstPresentation = false
         return true
     }
