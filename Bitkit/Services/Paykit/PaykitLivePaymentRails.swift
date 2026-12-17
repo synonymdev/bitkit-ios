@@ -182,6 +182,10 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 followupContext: OnchainSendFollowupContext(
                     feeSats: 0, feeRate: satsPerVbyte, tags: [], contact: nil, createdAt: Self.nowSeconds()
                 ),
+                // Kept before the broadcast, so a crash after it resolves by this txid.
+                onPrepared: { [sends] txid in
+                    guard sends.update(attemptId, { $0.candidateTxid = txid }) else { throw PaykitRailError.notSent("send record unavailable") }
+                },
                 onPreDispatchFailure: { _ in }
             )
         } catch OnchainSendAttemptError.preDispatch {
@@ -221,9 +225,6 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 to: address, amountSats: sats, contact: nil, maxFeeSats: maxFeeSats, idempotencyKey: withdrawalKey
             )
         } catch is SparkWithdrawalNotSent {
-            // A withdrawal Spark sent and then failed was closed by its own key, so its record already reads failed; only
-            // one refused before Spark took it is marked never sent.
-            guard sends.send(attemptId)?.failed != true else { throw PaykitRailError.notSent("spark withdrawal failed") }
             throw notSent(attemptId, "spark withdrawal refused")
         }
         // Spark returns its payment id while it gives no txid yet; the journal settles it later.
@@ -337,7 +338,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         }
         if let resolution = await MainActor.run(body: { SparkManager.lastContactWithdrawalResolution }), send.isSettled(by: resolution) {
             // Spark closed this send's own withdrawal without a txid: it never went out.
-            return resolution.txId.map { .sent(txid: $0) } ?? .failed
+            return resolution.txId.map { .sent(txid: $0) } ?? .unsent
         }
         // Otherwise pending: the wallet's withdrawals are never matched to an attempt.
         return .pending
@@ -644,12 +645,14 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
         }
     }
 
-    func update(_ attemptId: String, _ change: (inout PaykitRailOnchainSend) -> Void) {
+    /// Returns whether the change was saved.
+    @discardableResult
+    func update(_ attemptId: String, _ change: (inout PaykitRailOnchainSend) -> Void) -> Bool {
         lock.withLock {
-            guard var sends = try? load(), var send = sends[attemptId] else { return }
+            guard var sends = try? load(), var send = sends[attemptId] else { return false }
             change(&send)
             sends[attemptId] = send
-            try? store(sends)
+            return (try? store(sends)) != nil
         }
     }
 
@@ -663,7 +666,9 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
             if let txId = resolution.txId {
                 settled.txid = txId
             } else {
-                settled.failed = true
+                // Spark closed it without sending: never sent, not failed, so a swap fallback of the same attempt
+                // still running reads pending, not failed.
+                settled.notSent = true
             }
             sends[attemptId] = settled
             try? store(sends)

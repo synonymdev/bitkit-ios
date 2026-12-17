@@ -269,6 +269,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         do {
             sentOn = try await rails.payLightning(bolt11: bolt11, amountMsats: msats, attemptId: attempt.attemptId)
         } catch let PaykitRailError.notSent(reason) {
+            // Nothing went out, so this attempt gives up its place and an earlier sender's failure stays its own.
+            try save(attempt.attemptId) { $0.lightningSendOrder = nil }
             return try markFailed(attempt, reason: reason)
         } catch {
             throw MethodError.Unknown(reason: "lightning send unanswered")
