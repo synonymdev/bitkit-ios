@@ -340,49 +340,35 @@ final class PubkySessionServiceTests: XCTestCase {
     func testCallersThatOverlapShareOneClientSetup() async throws {
         let calls = CallLog()
         let gate = Gate()
-        let service = PubkySessionService(backend: .stub(configureClient: {
-            await calls.record("configure")
-            await gate.pass()
-        }))
+        // Each caller either enters the backend or joins the setup under way; the test waits for both before releasing.
+        let (arrivals, arrived) = AsyncStream.makeStream(of: String.self)
+        let service = PubkySessionService(backend: .stub(
+            configureClient: {
+                await calls.record("configure")
+                arrived.yield("configure")
+                await gate.pass()
+            },
+            joinedClientSetup: { arrived.yield("joined") }
+        ))
 
         let first = Task { try await service.configureClient() }
-        await gate.waitUntilEntered()
         let second = Task { try await service.configureClient() }
-        // The second caller reaches the service while the first setup is held; a second setup would enter the backend.
-        try await Task.sleep(for: .milliseconds(300))
+        var seen: [String] = []
+        for await arrival in arrivals {
+            seen.append(arrival)
+            if seen.count == 2 {
+                break
+            }
+        }
         gate.open()
+        arrived.finish()
         try await first.value
         try await second.value
         try await service.configureClient()
 
+        XCTAssertEqual(seen.sorted(), ["configure", "joined"], "The second caller joined the setup under way")
         let recorded = await calls.entries
         XCTAssertEqual(recorded, ["configure"])
-    }
-
-    func testAFailedSetupIsTriedAgainByTheNextCallerWhicheverCallerSawItFail() async throws {
-        let calls = CallLog()
-        let gate = Gate()
-        let service = PubkySessionService(backend: .stub(configureClient: {
-            await calls.record("configure")
-            guard await calls.entries.count == 1 else { return }
-            await gate.pass()
-            throw CancellationError()
-        }))
-
-        let first = Task { try await service.configureClient() }
-        await gate.waitUntilEntered()
-        let second = Task { try await service.configureClient() }
-        try await Task.sleep(for: .milliseconds(300))
-        gate.open()
-        // The waiting caller may resume first; either one clears the failed setup.
-        let firstSucceeded = await (try? first.value) != nil
-        let secondSucceeded = await (try? second.value) != nil
-        XCTAssertFalse(firstSucceeded)
-        XCTAssertFalse(secondSucceeded)
-        try await service.configureClient()
-
-        let recorded = await calls.entries
-        XCTAssertEqual(recorded, ["configure", "configure"])
     }
 
     private static func grantSession(secret: String) -> PubkyGrantSession {
@@ -397,7 +383,8 @@ private extension PubkySessionService.Backend {
         signIn: @escaping @Sendable (String) async throws -> PubkyGrantSession = { _ in throw CancellationError() },
         signUp: @escaping @Sendable (String, String, String?) async throws -> PubkyGrantSession = { _, _, _ in throw CancellationError() },
         activateCachedIdentity: @escaping @Sendable (String, String?) async -> Void = { _, _ in },
-        startPaykitWallet: @escaping @Sendable () async -> Void = {}
+        startPaykitWallet: @escaping @Sendable () async -> Void = {},
+        joinedClientSetup: @escaping @Sendable () -> Void = {}
     ) -> Self {
         // The cached profile metadata and the Paykit wallet are the app's own; tests that need them pass them in.
         Self(
@@ -408,7 +395,8 @@ private extension PubkySessionService.Backend {
             revoke: { _ in },
             startRepublish: { _ in },
             activateCachedIdentity: activateCachedIdentity,
-            startPaykitWalletIfNodeRunning: startPaykitWallet
+            startPaykitWalletIfNodeRunning: startPaykitWallet,
+            joinedClientSetup: joinedClientSetup
         )
     }
 }

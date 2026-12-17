@@ -408,6 +408,8 @@ actor PubkySessionService {
         var startRepublish: @Sendable (_ publicKey: String?) -> Void
         var activateCachedIdentity: @Sendable (_ publicKey: String, _ previousPublicKey: String?) async -> Void
         var startPaykitWalletIfNodeRunning: @Sendable () async -> Void
+        /// Called when a caller joins a client setup already under way rather than starting one; a test seam.
+        var joinedClientSetup: @Sendable () -> Void = {}
 
         static let live = Backend(
             configureClient: {
@@ -478,8 +480,14 @@ actor PubkySessionService {
     /// Sets up the client once. Callers that come while it is being set up wait for that one setup, so a second one
     /// never replaces the client and the sessions restored on it; a failed setup is tried again by the next caller.
     func configureClient() async throws {
-        let configuring = configuring ?? Task { [backend] in try await backend.configureClient() }
-        self.configuring = configuring
+        let configuring: Task<Void, Error>
+        if let running = self.configuring {
+            configuring = running
+            backend.joinedClientSetup()
+        } else {
+            configuring = Task { [backend] in try await backend.configureClient() }
+            self.configuring = configuring
+        }
         do {
             try await configuring.value
         } catch {
