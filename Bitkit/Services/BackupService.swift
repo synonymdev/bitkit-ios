@@ -107,8 +107,9 @@ class BackupService {
     /// Merges a category's stored copy without writing, see `VssBackupClient.mergeStored`.
     typealias MergeStored = (String, MergedCopy, @escaping (Data) async throws -> Void) async throws -> MergedCopy?
 
-    /// The categories two devices on one wallet both write and merge: tags, notes and activities.
-    static let mergedCategories: Set<BackupCategory> = [.metadata, .activity]
+    /// The categories two devices on one wallet both write and merge: tags, notes, activities and the wallet's lists and
+    /// counters.
+    static let mergedCategories: Set<BackupCategory> = [.metadata, .activity, .wallet]
     static let blocktankBackupKey = "BLOCKTANK"
     private static let mergedVersionKeyPrefix = "backupMergedVersion."
     private static let mergedDigestKeyPrefix = "backupMergedDigest."
@@ -574,12 +575,14 @@ class BackupService {
                     return data
                 }
                 if let putMerged, Self.mergedCategories.contains(category) {
+                    let merged = MergedStoredCopy()
                     let stored = try await putMerged(category.rawValue, mergedCopy(category), { [self] in
                         try Task.checkCancellation()
                         if isScheduled, shouldSkipBackup(category: category) {
                             throw CancellationError()
                         }
                         _ = try await mergeStored(category: category, data: $0)
+                        merged.set($0)
                     }, { [self] in
                         let mergedSince = stateQueue.sync {
                             if category == .metadata {
@@ -605,6 +608,7 @@ class BackupService {
                                 throw CancellationError()
                             }
                             try requireMetadataBackupReady()
+                            return try merged.applied(to: data, category: category)
                         }
                         return data
                     })
@@ -754,11 +758,55 @@ class BackupService {
     private func writeWalletBackup() async throws {
         try await walletBackupWriter.write {
             guard !self.shouldSkipBackup() else { throw UsdtError.BackupUnavailable }
-            let data = try await self.getBackupDataBytes(category: .wallet)
-            try Task.checkCancellation()
-            guard !self.shouldSkipBackup() else { throw UsdtError.BackupUnavailable }
-            try await self.uploadBackup(BackupCategory.wallet.rawValue, data)
+            let build = { () async throws -> Data in
+                let data = try await self.getBackupDataBytes(category: .wallet)
+                try Task.checkCancellation()
+                guard !self.shouldSkipBackup() else { throw UsdtError.BackupUnavailable }
+                return data
+            }
+            guard let putMerged = self.putMerged else {
+                try await self.uploadBackup(BackupCategory.wallet.rawValue, build())
+                return
+            }
+            let merged = MergedStoredCopy()
+            let stored = try await putMerged(BackupCategory.wallet.rawValue, self.mergedCopy(.wallet), { stored in
+                let local = try await build()
+                let mergedData = try Self.mergeJson(.wallet, local: local, stored: stored)
+                try await self.applyMergedWallet(BackupMerge.walletAdditions(merged: mergedData, local: local))
+                merged.set(stored)
+            }, {
+                try await merged.applied(to: build(), category: .wallet)
+            })
+            self.setMergedCopy(stored, category: .wallet)
         }
+    }
+
+    /// Merges another device's copy into this device's by the shared client's field rules. The merged copy keeps this
+    /// device's value of every field the rules don't merge, and the keys only the other copy has.
+    fileprivate static func mergeJson(_ category: BackupCategory, local: Data, stored: Data) throws -> Data {
+        try vssMergeJson(category: category.rawValue, local: local, stored: stored)
+    }
+
+    /// Applies what another device's WALLET copy adds to the fields the merge rules merge. Each store writes, and marks
+    /// the wallet for backup, only when a value changes.
+    private func applyMergedWallet(_ additions: BackupMerge.WalletAdditions) async throws {
+        guard !additions.isEmpty else { return }
+        let transferIds = try Set(TransferStorage.shared.getAll().map(\.id))
+        let transfers = additions.transfers.filter { !transferIds.contains($0.id) }
+        if !transfers.isEmpty {
+            try TransferStorage.shared.upsertList(transfers)
+        }
+        await PrivatePaykitAddressReservationStore.shared.mergeBackup(
+            additions.reservedReceiveIndexCeilings,
+            legacyPublicAddresses: additions.legacyPublicAddresses
+        )
+        let accountIndexes = additions.highestWatchOnlyAccountIndexes
+        if !accountIndexes.isEmpty {
+            try await MainActor.run { try WatchOnlyAccountStore.raiseHighestAccountIndexes(accountIndexes) }
+        }
+        try PaykitAllowanceKeychainStore().mergeChecks(additions.allowanceChecks)
+        PaykitOutboundDeliveryLog.shared.restoreBackup(additions.sentReceipts)
+        Logger.info("Merged another device's wallet backup: \(additions.transfers.count) transfers", context: "BackupService")
     }
 
     func hasPendingWalletRestore() -> Bool {
@@ -1729,7 +1777,8 @@ class BackupService {
             addStoredTagRows(Set(rows.map { merged.folded[$0] ?? $0 }))
             // Another device's removal of a Jade must hold here too, and survive this device's next upload.
             let marked = HwKnownDeviceStorage.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds ?? [], notify: false)
-            return merged.changed || marked
+            let cached = try await mergeCacheAndWalletNames(stored: data)
+            return merged.changed || marked || cached
         case .activity:
             let migration = BackupFieldMigration.apply(data, fieldMigrations: [
                 "activities": migrateBackupActivitiesJson,
@@ -1744,6 +1793,36 @@ class BackupService {
             return try await BackupMerge.mergeActivities(payload, activity: CoreService.shared.activity)
         default:
             return false
+        }
+    }
+
+    /// Applies the cache fields and hardware wallet names another device's metadata copy adds, by the shared client's
+    /// field rules; the tag rows merge above. Returns whether anything changed.
+    private func mergeCacheAndWalletNames(stored: Data) async throws -> Bool {
+        let names = HwKnownDeviceStorage.backupSnapshot()
+        let local = try await JSONEncoder().encode(MetadataCacheAndNames(
+            cache: SettingsViewModel.shared.getAppCacheData(),
+            hwWalletNames: names.isEmpty ? nil : names
+        ))
+        let merged = try Self.mergedCacheAndNames(local: local, stored: stored)
+        var cacheChanged = false
+        if let cache = merged.cache {
+            cacheChanged = await SettingsViewModel.shared.mergeAppCacheData(cache)
+        }
+        let addedNames = (merged.hwWalletNames ?? [:]).filter { names[$0.key] == nil }
+        HwKnownDeviceStorage.restoreNames(addedNames)
+        return cacheChanged || !addedNames.isEmpty
+    }
+
+    /// A stored copy the rules can't merge counts as unreadable, as one the metadata decode refuses does.
+    static func mergedCacheAndNames(local: Data, stored: Data) throws -> MetadataCacheAndNames {
+        do {
+            return try JSONDecoder().decode(MetadataCacheAndNames.self, from: mergeJson(.metadata, local: local, stored: stored))
+        } catch let error as VssMergeHandlerError {
+            guard case .Undecodable = error else { throw error }
+            throw UnreadableStoredCopy(underlying: error)
+        } catch let error as Swift.DecodingError {
+            throw UnreadableStoredCopy(underlying: error)
         }
     }
 
@@ -1898,10 +1977,7 @@ class BackupService {
 
             if let dataBytes {
                 try await restoreAction(dataBytes)
-                if let item, Self.mergedCategories.contains(category) {
-                    setMergedCopy(.of(item.value, version: item.version), category: category)
-                    vssBackupClient.markSeen(key: category.rawValue, value: item.value)
-                }
+                recordRestoredCopy(dataBytes, version: item?.version, category: category)
                 Logger.info("Restore success for: '\(category.rawValue)'", context: "BackupService")
             } else {
                 Logger.warn("Restore null for: '\(category.rawValue)'", context: "BackupService")
@@ -1919,6 +1995,15 @@ class BackupService {
             return
         }
         markRestoreComplete(category: category)
+    }
+
+    /// Saves a restored copy of a merged category as this device's own, so the next write never merges it back as another
+    /// device's, which would bring back what the restore left out, such as a ledger floor without its ledger. A copy the
+    /// wallet restore kept from an earlier attempt has no known version: its digest alone tells it apart.
+    func recordRestoredCopy(_ data: Data, version: Int64?, category: BackupCategory) {
+        guard Self.mergedCategories.contains(category) else { return }
+        setMergedCopy(.of(data, version: version ?? 0), category: category)
+        vssBackupClient.markSeen(key: category.rawValue, value: data)
     }
 
     /// A backup can predate payments made since, so restoring a wallet payload pauses automatic payments before any Paykit
@@ -1972,6 +2057,27 @@ class BackupService {
                 running: false
             )
         }
+    }
+}
+
+/// The cache and hardware wallet names of a metadata backup, the fields this device merges by the shared client's rules.
+struct MetadataCacheAndNames: Codable {
+    let cache: AppCacheData?
+    let hwWalletNames: [String: String]?
+}
+
+/// The stored copy one merged write merged, so the write carries the keys only that copy has.
+private final class MergedStoredCopy: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Data?
+
+    func set(_ stored: Data) {
+        lock.withLock { self.stored = stored }
+    }
+
+    func applied(to local: Data, category: BackupCategory) throws -> Data {
+        guard let stored = lock.withLock({ stored }) else { return local }
+        return try BackupService.mergeJson(category, local: local, stored: stored)
     }
 }
 

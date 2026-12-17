@@ -203,3 +203,148 @@ enum BackupMerge {
         }
     }
 }
+
+// MARK: - Wallet
+
+extension BackupMerge {
+    /// What a WALLET copy merged by the shared client's rules adds to this device's own copy, limited to the fields those
+    /// rules merge. Everything else in the merged copy, the Paykit SDK state, the USDT export and the payment state
+    /// another device keeps for itself, is never applied here. That includes an active on-chain attempt and its proof the
+    /// rules hand over: a copy can still hold an attempt its own device has resolved since, which would block sends here
+    /// again with no new transaction left to clear it.
+    struct WalletAdditions {
+        var transfers: [Transfer] = []
+        var reservedReceiveIndexCeilings: [String: UInt32] = [:]
+        var legacyPublicAddresses: [String] = []
+        var highestWatchOnlyAccountIndexes: [String: UInt32] = [:]
+        /// The other device's automatic payment checks by identity: only the ledger floor, spends and ended allowances.
+        var allowanceChecks: [String: PaykitAllowanceLocalState] = [:]
+        var sentReceipts: [String: [String]] = [:]
+
+        var isEmpty: Bool {
+            transfers.isEmpty && reservedReceiveIndexCeilings.isEmpty && legacyPublicAddresses.isEmpty
+                && highestWatchOnlyAccountIndexes.isEmpty && allowanceChecks.isEmpty && sentReceipts.isEmpty
+        }
+    }
+
+    /// Compares the merged copy with `local`, the copy it was merged from. A field this build can't read adds nothing.
+    static func walletAdditions(merged: Data, local: Data) throws -> WalletAdditions {
+        let merged = try JSONDecoder().decode(MergedWalletFields.self, from: merged)
+        let local = try JSONDecoder().decode(MergedWalletFields.self, from: local)
+        var additions = WalletAdditions()
+
+        let transferIds = Set(local.transfers.map(\.id))
+        additions.transfers = merged.transfers.filter { !transferIds.contains($0.id) }
+        additions.reservedReceiveIndexCeilings = raised(merged.reservedReceiveIndexes, over: local.reservedReceiveIndexes)
+        additions.legacyPublicAddresses = merged.legacyPublicAddresses.filter { !local.legacyPublicAddresses.contains($0) }
+        additions.highestWatchOnlyAccountIndexes = raised(merged.highestWatchOnlyAccountIndexes, over: local.highestWatchOnlyAccountIndexes)
+
+        for (identity, checks) in merged.allowanceChecks {
+            let own = local.allowanceChecks[identity] ?? PaykitAllowanceLocalState()
+            if own.withChecks(from: checks) != own {
+                additions.allowanceChecks[identity] = checks
+            }
+        }
+        for (identity, ids) in merged.sentReceipts {
+            let own = Set(local.sentReceipts[identity] ?? [])
+            let added = ids.filter { !own.contains($0) }
+            if !added.isEmpty {
+                additions.sentReceipts[identity] = added
+            }
+        }
+        return additions
+    }
+
+    private static func raised(_ merged: [String: UInt32], over local: [String: UInt32]) -> [String: UInt32] {
+        merged.filter { $0.value > local[$0.key] ?? 0 }
+    }
+
+    /// The WALLET fields the shared client's rules merge, each read on its own so one this build can't decode leaves the
+    /// rest to merge.
+    private struct MergedWalletFields: Decodable {
+        let transfers: [Transfer]
+        let reservedReceiveIndexes: [String: UInt32]
+        let legacyPublicAddresses: [String]
+        let highestWatchOnlyAccountIndexes: [String: UInt32]
+        let allowanceChecks: [String: PaykitAllowanceLocalState]
+        let sentReceipts: [String: [String]]
+
+        private enum CodingKeys: String, CodingKey {
+            case transfers, privatePaykitHighestReservedReceiveIndexByAddressType, publicPaykitLegacyAddresses
+            case watchOnlyAccountAllocationState, paykitPaymentState
+        }
+
+        private struct AllocationState: Decodable {
+            let highestAccountIndexByWallet: [String: UInt32]?
+        }
+
+        private struct PaymentState: Decodable {
+            let allowances: [String: Lenient<AllowanceChecks>]
+            let sentReceipts: [String: [String]]
+
+            private enum CodingKeys: String, CodingKey {
+                case allowances, sentReceipts
+            }
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                allowances = (try? container.decodeIfPresent([String: Lenient<AllowanceChecks>].self, forKey: .allowances)) ?? [:]
+                sentReceipts = (try? container.decodeIfPresent([String: [String]].self, forKey: .sentReceipts)) ?? [:]
+            }
+        }
+
+        /// Only the checks of an allowance state, so its groups and journal, in whatever shape another build writes them,
+        /// are never read; a spend this build can't read is skipped.
+        private struct AllowanceChecks: Decodable {
+            let state: PaykitAllowanceLocalState
+
+            private enum CodingKeys: String, CodingKey {
+                case ledgerRevisionFloor, automaticSpends, endedAllowanceIds
+            }
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                var state = PaykitAllowanceLocalState()
+                state.ledgerRevisionFloor = try? container.decodeIfPresent(UInt64.self, forKey: .ledgerRevisionFloor)
+                state.endedAllowanceIds = (try? container.decodeIfPresent(Set<String>.self, forKey: .endedAllowanceIds)) ?? []
+                let spends = (try? container.decodeIfPresent([Lenient<PaykitAllowanceStateBackup.AutomaticSpend>].self,
+                                                             forKey: .automaticSpends)) ?? []
+                state.automaticSpends = spends.compactMap(\.value).compactMap { spend in
+                    PaykitAllowanceTime.parse(spend.admittedAt).map {
+                        PaykitAllowanceLocalState.AutomaticSpend(
+                            attemptId: spend.attemptId,
+                            counterparty: spend.counterparty,
+                            allowanceId: spend.allowanceId,
+                            amountSats: spend.amountSats,
+                            admittedAt: $0
+                        )
+                    }
+                }
+                self.state = state
+            }
+        }
+
+        private struct Lenient<T: Decodable>: Decodable {
+            let value: T?
+
+            init(from decoder: Decoder) throws {
+                value = try? T(from: decoder)
+            }
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            transfers = ((try? container.decodeIfPresent([Lenient<Transfer>].self, forKey: .transfers)) ?? []).compactMap(\.value)
+            reservedReceiveIndexes = (try? container.decodeIfPresent(
+                [String: UInt32].self,
+                forKey: .privatePaykitHighestReservedReceiveIndexByAddressType
+            )) ?? [:]
+            legacyPublicAddresses = (try? container.decodeIfPresent([String].self, forKey: .publicPaykitLegacyAddresses)) ?? []
+            highestWatchOnlyAccountIndexes = (try? container.decodeIfPresent(AllocationState.self, forKey: .watchOnlyAccountAllocationState))?
+                .highestAccountIndexByWallet ?? [:]
+            let paymentState = try? container.decodeIfPresent(PaymentState.self, forKey: .paykitPaymentState)
+            allowanceChecks = (paymentState?.allowances ?? [:]).compactMapValues { $0.value?.state }
+            sentReceipts = paymentState?.sentReceipts ?? [:]
+        }
+    }
+}

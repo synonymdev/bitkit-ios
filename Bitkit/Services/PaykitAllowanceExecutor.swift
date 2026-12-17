@@ -257,6 +257,19 @@ struct PaykitAllowanceKeychainStore: PaykitAllowanceStoring {
         }
     }
 
+    /// Adds another device's automatic payment checks to each identity's state, the higher floor, every spend and every
+    /// ended allowance, and takes nothing else of its state. Saves only an identity whose checks changed.
+    func mergeChecks(_ checks: [String: PaykitAllowanceLocalState]) throws {
+        for (identity, other) in checks {
+            let key = PubkyPublicKeyFormat.normalized(identity) ?? identity
+            let current = try load(identity: key)
+            let merged = current.withChecks(from: other)
+            if merged != current {
+                try save(merged, identity: key)
+            }
+        }
+    }
+
     private func loadAll() throws -> Stored {
         guard let data = try Keychain.load(key: .paykitAllowanceState) else { return [:] }
         do {

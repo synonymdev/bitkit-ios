@@ -183,6 +183,15 @@ enum WatchOnlyAccountStore {
         try saveData(data, defaults: defaults)
     }
 
+    /// Raises each wallet's highest account index to another device's, so neither hands out an index the other used.
+    static func raiseHighestAccountIndexes(_ indexes: [String: UInt32], defaults: UserDefaults = .standard) throws {
+        var data = try loadData(defaults: defaults)
+        let raised = validHighestAccountIndexes(indexes).filter { $0.value > data.allocationState.highestAccountIndexByWallet[$0.key] ?? 0 }
+        guard !raised.isEmpty else { return }
+        data.allocationState.highestAccountIndexByWallet.merge(raised) { max($0, $1) }
+        try saveData(data, defaults: defaults)
+    }
+
     static func reconciliationSnapshot(defaults: UserDefaults = .standard) throws -> WatchOnlyAccountReconciliationSnapshot {
         let data = try loadData(defaults: defaults)
         return WatchOnlyAccountReconciliationSnapshot(
