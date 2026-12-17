@@ -45,6 +45,20 @@ class TransferStorage {
         }
     }
 
+    /// Inserts the transfers whose id isn't stored yet, leaving every stored one as it is.
+    func insertMissing(_ transfers: [Transfer]) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        var allTransfers = try getAll()
+        let knownIds = Set(allTransfers.map(\.id))
+        let missing = transfers.filter { !knownIds.contains($0.id) }
+        guard !missing.isEmpty else { return }
+        allTransfers += missing
+        try save(allTransfers)
+        Logger.info("Inserted \(missing.count) missing transfers", context: "TransferStorage")
+        transfersChangedSubject.send()
+    }
+
     /// Upsert a list of transfers (insert or update)
     func upsertList(_ transfers: [Transfer]) throws {
         lock.lock()

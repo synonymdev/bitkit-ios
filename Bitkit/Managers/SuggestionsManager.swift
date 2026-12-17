@@ -6,9 +6,16 @@ final class SuggestionsManager: ObservableObject {
     @Published private(set) var dismissedIds: Set<String> = []
 
     private let userDefaultsKey = "dismissedSuggestions"
+    private var mergedSubscription: AnyCancellable?
+
+    /// Sent when another device's dismissals were merged into the stored ones, so the next dismiss keeps them.
+    static let dismissedMerged = PassthroughSubject<Void, Never>()
 
     init() {
         reloadDismissed()
+        mergedSubscription = Self.dismissedMerged
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.reloadDismissed() }
     }
 
     func dismiss(_ suggestionId: String) {
