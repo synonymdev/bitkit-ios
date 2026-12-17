@@ -1109,14 +1109,42 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             let subject = method()
             _ = try? await subject.pay(payment: payment(p2wpkh, payload: address))
             let store = try XCTUnwrap(store)
+            rails.onchainLookup = .sent(txid: txid)
+            let asked = OSAllocatedUnfairLock(initialState: 0)
+            rails.onchainLookupGate = { asked.withLock { $0 += 1 } }
             // The repeat finds the attempt as it begins; its lookup's read then fails or finds nothing.
             store.makeLoads(later, after: 1)
 
             let repeated = try await subject.pay(payment: payment(p2wpkh, payload: address))
 
             XCTAssertEqual(repeated, .pending, "\(later)")
+            XCTAssertEqual(asked.withLock { $0 }, 0, "\(later): the rail is never asked without the attempt's journal copy")
             XCTAssertEqual(rails.onchainSends.count, 1)
         }
+    }
+
+    func testAnOnchainPayWhoseJournalFailsAfterTheBroadcastAnswersPending() async throws {
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2)
+        rails.onchainResult = .success(txid)
+        let store = try XCTUnwrap(store)
+        rails.onchainGate = { store.makeLoads(.fail, after: 0) }
+
+        let outcome = try await method().pay(payment: payment(p2wpkh, payload: address))
+
+        XCTAssertEqual(outcome, .pending, "The transaction went out, so a journal that can't record it leaves it pending")
+        XCTAssertEqual(rails.onchainSends.count, 1)
+    }
+
+    func testALightningPayWhoseAttemptIsGoneBeforeTheSendSendsNothing() async throws {
+        rails.setHash("hash-1", for: "lnbcrt1")
+        let store = try XCTUnwrap(store)
+        // The pay begins the attempt; a reset then removes it before the send is recorded.
+        store.makeLoads(.empty, after: 1)
+
+        let outcome = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertTrue(rails.lightningSends.isEmpty, "Nothing is sent for an attempt the journal no longer holds")
     }
 
     func testAPayThatBeganAfterTheLookupsJournalReadStopsItsRailQuery() async throws {
