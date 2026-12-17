@@ -418,7 +418,7 @@ final class PaykitWalletService: Sendable {
                 guard !Task.isCancelled else { return }
                 await PaykitWalletRequests.shared.afterReceive(wallet)
                 guard !Task.isCancelled else { return }
-                await PaykitPublicEndpoints.shared.afterReceive(wallet)
+                await PaykitPublicEndpoints.shared.afterReceive(wallet, in: attempt)
                 guard !Task.isCancelled else { return }
                 try await wallet.flush()
                 guard !Task.isCancelled else { return }

@@ -330,6 +330,31 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         XCTAssertEqual(sets, [], "The cancelled sync never published")
     }
 
+    func testASyncQueuedForAWalletWhoseAttemptEndedPublishesNothing() async {
+        let endpoints = PaykitPublicEndpoints(sources: FakeSources(address: address).sources, defaults: defaults)
+        let wallet = FakePublicWallet()
+        let current = PaykitOpenAttempt()
+        let closing = PaykitOpenAttempt()
+        await wallet.holdNextOwnRead()
+        let first = Task { await endpoints.sync(wallet, in: current) }
+        while await wallet.ownReads == 0 {
+            await Task.yield()
+        }
+        let second = Task { await endpoints.sync(wallet, in: closing) }
+        while await endpoints.queuedStepCount < 2 {
+            await Task.yield()
+        }
+
+        // A reopen ends the attempt of the wallet it closes while that wallet's sync waits its turn.
+        closing.end()
+        await wallet.releaseOwnRead()
+        await first.value
+        await second.value
+
+        let reads = await wallet.ownReads
+        XCTAssertEqual(reads, 1, "Only the current wallet's sync read the endpoints")
+    }
+
     func testAWithdrawalStopsEverySyncQueuedBehindOneThatIgnoresCancellation() async {
         let endpoints = PaykitPublicEndpoints(sources: FakeSources(address: address).sources, defaults: defaults)
         let wallet = FakePublicWallet()

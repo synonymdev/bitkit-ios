@@ -104,8 +104,8 @@ actor PaykitPublicEndpoints {
 
     /// After each `receive` of the feed: withdraws again what a change not published before a restart withdrew, then
     /// publishes when something changed or the invoice nears its expiry.
-    func afterReceive(_ wallet: PaykitPublicEndpointsWallet) async {
-        guard !isStopped else { return }
+    func afterReceive(_ wallet: PaykitPublicEndpointsWallet, in attempt: PaykitOpenAttempt? = nil) async {
+        guard !isStopped, attempt?.isCurrent ?? true else { return }
         let generation = generation
         await queued { await self.withdrawUnpublishedChanges(wallet, generation: generation) }
         guard (try? Self.check(generation)) != nil else { return }
@@ -113,7 +113,7 @@ actor PaykitPublicEndpoints {
         let isPublishing = sources.isPublishing()
         let isUsdtChanged = publishedUsdt != (isPublishing && sources.includesUsdt())
         guard isStale || isInvoiceDue || isV01CleanupOwed || publishedIsPublishing != isPublishing || isUsdtChanged else { return }
-        await queued { await self.syncNow(wallet, generation: generation) }
+        await queued { await self.syncNow(wallet, generation: generation, attempt: attempt) }
     }
 
     /// Something the endpoints show changed (a channel, an on-chain receive); the next sync publishes it.
@@ -228,7 +228,7 @@ actor PaykitPublicEndpoints {
     func sync(_ wallet: PaykitPublicEndpointsWallet, in attempt: PaykitOpenAttempt? = nil) async {
         guard !isStopped, attempt?.isCurrent ?? true else { return }
         let generation = generation
-        await queued { await self.syncNow(wallet, generation: generation) }
+        await queued { await self.syncNow(wallet, generation: generation, attempt: attempt) }
     }
 
     /// The feed of a wallet opened in `attempt` publishes again; nothing once a sign-out or wipe ended that attempt.
@@ -269,20 +269,22 @@ actor PaykitPublicEndpoints {
         queuedTasks[id] = nil
     }
 
-    private static func check(_ generation: PaykitOpenAttempt) throws {
+    /// `attempt`: the wallet's open attempt, which a shutdown, wipe or reopen ends, so a sync for a closed wallet stops.
+    private static func check(_ generation: PaykitOpenAttempt, _ attempt: PaykitOpenAttempt? = nil) throws {
         try Task.checkCancellation()
         try generation.check()
+        try attempt?.check()
     }
 
-    private func syncNow(_ wallet: PaykitPublicEndpointsWallet, generation: PaykitOpenAttempt) async {
+    private func syncNow(_ wallet: PaykitPublicEndpointsWallet, generation: PaykitOpenAttempt, attempt: PaykitOpenAttempt?) async {
         let changesAtStart = changes
         do {
-            try Self.check(generation)
+            try Self.check(generation, attempt)
             let key = try await sources.publicKey(wallet.identity())
-            try Self.check(generation)
+            try Self.check(generation, attempt)
             let identity = PubkyPublicKeyFormat.normalized(key) ?? key
             try await removeV01EndpointsOnce(identity: identity, generation: generation)
-            try Self.check(generation)
+            try Self.check(generation, attempt)
             let isPublishing = sources.isPublishing()
             let includesUsdt = isPublishing && sources.includesUsdt()
             if !isPublishing {
@@ -294,16 +296,16 @@ actor PaykitPublicEndpoints {
             repeat {
                 let drops = invoiceDrops
                 wanted = isPublishing ? try await endpoints(identity: identity, includesUsdt: includesUsdt, generation: generation) : []
-                try Self.check(generation)
+                try Self.check(generation, attempt)
                 own = try await wallet.ownPublicEndpoints()
-                try Self.check(generation)
+                try Self.check(generation, attempt)
                 if invoiceDrops == drops {
                     break
                 }
             } while true
             if Set(wanted) != Set(own) {
                 let state = try await wallet.setPublicEndpoints(endpoints: wanted, expiresAtMs: nil)
-                try Self.check(generation)
+                try Self.check(generation, attempt)
                 Logger.info("Published \(wanted.count) public Paykit endpoints: \(state)", context: Self.context)
             }
             isStale = changes != changesAtStart
@@ -311,7 +313,7 @@ actor PaykitPublicEndpoints {
             // A USDT endpoint deferred while its wallet isn't ready counts as not published, so the next receive retries it.
             publishedUsdt = wanted.contains { $0.identifier == PaykitUsdt.identifier }
         } catch {
-            guard (try? Self.check(generation)) != nil else { return }
+            guard (try? Self.check(generation, attempt)) != nil else { return }
             isStale = true
             Logger.warn("Public Paykit endpoints not published: \(PaykitWalletService.describe(error))", context: Self.context)
         }
