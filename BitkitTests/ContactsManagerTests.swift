@@ -1105,6 +1105,40 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertFalse(manager.isRemoving(publicKey: aliceKey))
     }
 
+    /// A sign-out closes the wallet before the contacts reset, so an add, import or removal under way fails with a wallet
+    /// error first; that is the sign-out's cancellation, not an error to show.
+    func testASignOutThatClosesTheWalletCancelsAnAddImportOrRemovalQuietly() async throws {
+        let host = FakeContactsHost(saved: [bobKey])
+        await host.failSaves(of: [aliceKey, carolKey])
+        await host.failRemovals(of: [bobKey])
+        await host.holdSaves()
+        await host.holdRemovals()
+        let signIn = TestSignIn()
+        let manager = makeManager(host: host, fetch: { _ in publishedContactProfile }, signIn: signIn)
+        try await manager.loadContacts(for: "owner")
+
+        let add = Task { try await manager.addContact(publicKey: aliceKey, existingProfile: publishedContactProfile) }
+        let importing = Task { try await manager.importContacts(contacts: [makeContact(publicKey: carolKey)]) }
+        let removal = Task { try await manager.removeContact(publicKey: bobKey) }
+        while await host.heldSaves < 2 {
+            await Task.yield()
+        }
+        while await host.heldRemovals < 1 {
+            await Task.yield()
+        }
+        signIn.end()
+        await host.releaseSaves()
+        await host.releaseRemovals()
+
+        await assertCancelled(add)
+        try await importing.value
+        do {
+            try await removal.value
+            XCTFail("A removal a sign-out overtook reports it was cancelled")
+        } catch is CancellationError {}
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [bobKey], "Nothing changes in the list the sign-out is clearing")
+    }
+
     func testRemovingAContactStopsItsQueuedProfileLookup() async throws {
         let host = FakeContactsHost(saved: [aliceKey, bobKey])
         let lookups = HeldProfileLookups(profiles: [aliceKey: "Alice", bobKey: "Bob"])
