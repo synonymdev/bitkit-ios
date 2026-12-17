@@ -819,12 +819,12 @@ struct AppScene: View {
             // Contacts load in the Paykit session's own task, and a saved provider among them recovers its swaps.
             await contactsManager.waitUntilLoaded(timeout: .seconds(15))
             guard isCurrent() else { return }
-            let contacts = contactsManager.contacts.map(\.publicKey)
             var swaps: (restored: [String], known: [String])
             var waits = 0
             while true {
                 do {
-                    swaps = try await PubkySwapsRouteService.restoreSwaps(contacts: contacts)
+                    // Read at each try: contacts that weren't loaded in time may be by the next.
+                    swaps = try await PubkySwapsRouteService.restoreSwaps(contacts: contactsManager.contacts.map(\.publicKey))
                     break
                 } catch is ChannelFreeRailUnavailable where waits < 20 {
                     // Spark starts after the node and lists its sends only once synced; a swap paid over it needs them.
