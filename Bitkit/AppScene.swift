@@ -312,6 +312,9 @@ struct AppScene: View {
             .onChange(of: wallet.usdtWallet.hasFundsOrPendingTransfers, initial: true) { _, hasFundsOrPendingTransfers in
                 settings.protectUsdtFunds(hasFundsOrPendingTransfers)
             }
+            .onChange(of: settings.isUsdtEnabled) { _, _ in
+                Task { await PaykitWalletService.shared.usdtSettingChanged() }
+            }
             .onChange(of: scenePhase) { _, phase in
                 showPendingProfileUpdateToast()
                 if phase == .active {
