@@ -318,6 +318,11 @@ struct AppScene: View {
                     presentIncomingPaymentRequest()
                 }
             }
+            .onReceive(PaykitWalletService.walletOpenedPublisher) {
+                if paymentRequestPresenter.isFirstWalletOpen() {
+                    presentIncomingPaymentRequest()
+                }
+            }
             .onChange(of: pubkyProfile.sessionRestorationFailed) { _, failed in
                 if failed {
                     pubkyProfile.sessionRestorationFailed = false
@@ -1092,8 +1097,9 @@ struct AppScene: View {
         isReadyForPaymentRequest && sheets.activeSheetConfiguration == nil && !sheets.isReplacingSheet
     }
 
-    /// Presents a payable request only as the app comes to the foreground or is unlocked, with no sheet open. One that
-    /// arrives while the app is in use only shows on the bell, so no sheet opens over a sheet that is still closing.
+    /// Presents a payable request only as the app comes to the foreground or is unlocked, or once as the wallet first opens
+    /// after launch, with no sheet open. One that arrives while the app is in use only shows on the bell, so no sheet
+    /// opens over a sheet that is still closing.
     private func presentIncomingPaymentRequest() {
         guard canPresentPaymentRequest else { return }
         Task {

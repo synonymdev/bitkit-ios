@@ -20,8 +20,8 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
   screen opens only once the request is delivered. A request is in bitcoin only. Savings is offered only from 547 sats (`Env.dustLimit`);
   Spending only when Lightning can receive.
 - A payable incoming request opens the Payment Request sheet (`PaymentRequestSheet`) by itself, once
-  per request in each app process, only when the app comes to the foreground or is unlocked, and
-  never over another sheet. One that arrives while the app is in use only shows on the bell. The sheet shows the amount, From, For ("Not specified"
+  per request in each app process, only when the app comes to the foreground or is unlocked, or once
+  when the wallet first opens after launch, and never over another sheet. One that arrives while the app is in use only shows on the bell. The sheet shows the amount, From, For ("Not specified"
   without a note), Pay from (Spending or Savings) and the fee. Pay pays, after the PIN check when
   payments ask for one, and the sheet closes; a toast says how it went. If Paykit refuses, the toast
   says nothing was sent and the sheet stays open. Dismiss declines the request;
