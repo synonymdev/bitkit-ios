@@ -11,6 +11,8 @@ struct ContactsListView: View {
     /// Set once the add sheet is on screen and kept until it has finished closing, so a presentation UIKit dropped never
     /// holds it.
     @State private var isAddContactSheetUp = false
+    /// Set as the alert closes, since the answer clears the question only once it has run; a new question resets it.
+    @State private var hasAnsweredSignerTakeover = false
     @State private var loadGeneration = 0
     @State private var signerTakeover = PaykitSignerTakeover.shared
 
@@ -64,6 +66,11 @@ struct ContactsListView: View {
         .onChange(of: contactsManager.contacts.isEmpty) { _, isEmpty in
             if !isEmpty {
                 app.hasSeenContactsIntro = true
+            }
+        }
+        .onChange(of: signerTakeover.isPending) { _, isPending in
+            if isPending {
+                hasAnsweredSignerTakeover = false
             }
         }
         .alert(t("contacts__signer_takeover_title"), isPresented: isSignerTakeoverPending) {
@@ -325,7 +332,14 @@ struct ContactsListView: View {
 
     private var isSignerTakeoverPending: Binding<Bool> {
         // UIKit drops an alert raised over the add sheet, so it waits for the sheet to close.
-        Binding(get: { signerTakeover.isPending && !showAddContactSheet && !isAddContactSheetUp }, set: { _ in })
+        Binding(
+            get: { signerTakeover.isPending && !hasAnsweredSignerTakeover && !showAddContactSheet && !isAddContactSheetUp },
+            set: { isPresented in
+                if !isPresented {
+                    hasAnsweredSignerTakeover = true
+                }
+            }
+        )
     }
 
     private func loadContacts() async {
