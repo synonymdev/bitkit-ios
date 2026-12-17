@@ -150,21 +150,38 @@ final class ContactsManagerTests: XCTestCase {
         let manager = makeManager(host: host, fetch: { _ in nil })
         var isOnline = true
 
+        // Both ask before the loader starts, so one load answers both.
         let shopRead = Task { try await manager.refreshContacts(for: "owner") { isOnline } }
-        await waitUntilReadPaused(host)
         let listRead = Task {
             try await manager.loadObservedContacts(for: "owner") { true }
             return manager.contacts.map(\.publicKey)
         }
-        await Task.yield()
+        await waitUntilReadPaused(host)
         isOnline = false
         await host.resumeRead(with: [aliceKey])
         try await shopRead.value
         let listSaw = try await listRead.value
 
+        let reads = await host.reads
+        XCTAssertEqual(reads, 1, "One load answered both callers")
         XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey], "Going offline ends only the Shop read's own wait")
         XCTAssertEqual(listSaw, [aliceKey])
         XCTAssertTrue(manager.hasLoaded)
+    }
+
+    func testNoLoadStartsWhileNoSignInIsActive() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        let signIn = TestSignIn()
+        signIn.end()
+        let manager = makeManager(host: host, fetch: { _ in nil }, signIn: signIn)
+
+        try await manager.loadContacts(for: "owner")
+        try await manager.refreshContacts(for: "owner") { true }
+
+        let reads = await host.reads
+        XCTAssertEqual(reads, 0)
+        XCTAssertFalse(manager.isLoading)
+        XCTAssertFalse(manager.hasLoaded)
     }
 
     func testALoadWhoseSignInEndedTouchesNoStateAndReadsNothing() async throws {
