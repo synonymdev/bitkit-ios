@@ -236,6 +236,33 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertTrue(app.hasSendPaymentTarget)
     }
 
+    func testAnAbandonedManualContinueLeavesTheReplacementRecipient() async throws {
+        let abandoned = "bcrt1qabandonedmanualrecipient"
+        let app = contactPayApp(sheets: SheetViewModel()) { uri in
+            .onChain(invoice: OnChainInvoice(address: uri, amountSatoshis: uri == abandoned ? 111 : 222, label: nil, message: nil, params: nil))
+        }
+        // Continue on Manual, then Back before its fee lookup returns
+        let visit = SendEnterManuallyView.Visit()
+        let pathAtContinue: [SendRoute] = [.manual]
+        visit.isShowing = false
+        // Paste on Send options opens the replacement's Confirm
+        app.scannedOnchainInvoice = OnChainInvoice(address: contactPayAddress, amountSatoshis: 222, label: nil, message: nil, params: nil)
+        let path: [SendRoute] = [.confirm]
+        let replacementGeneration = app.sendStateGeneration
+
+        // The old Continue resumes and scans with the visit check it now carries
+        do {
+            try await app.handleScannedData(abandoned, isCurrentScan: {
+                SendEnterManuallyView.continueOwnsVisit(isShowing: visit.isShowing, pathAtContinue: pathAtContinue, path: path)
+            })
+            XCTFail("An abandoned Manual Continue must not scan")
+        } catch is CancellationError {}
+
+        XCTAssertEqual(app.scannedOnchainInvoice?.address, contactPayAddress)
+        XCTAssertEqual(app.scannedOnchainInvoice?.amountSatoshis, 222)
+        XCTAssertEqual(app.sendStateGeneration, replacementGeneration)
+    }
+
     func testLockCheckTurnsFalseOnceTheAppLocks() {
         let app = AppViewModel()
         let isBeforeLock = app.lockCheck()
@@ -259,6 +286,46 @@ final class PaymentNavigationHelperTests: XCTestCase {
         // A request routed after the unlock starts as usual.
         XCTAssertEqual(sendRoute(for: app), .quickpay)
         XCTAssertTrue(SendQuickpay.startsAutomatically(app: app, sessionID: session, coordinator: coordinator))
+    }
+
+    func testAHeldSheetKeepsANewQuickpayFromStartingButNotATrackedOne() throws {
+        let hash = "aabbccdd"
+        let rates = QuickPaySpendRates.live(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+        let coordinator = QuickPayPaymentCoordinator(store: spendStore, sendBolt11: { _ in hash }, listRows: { [] })
+        let session = QuickPayPaymentCoordinator.SessionID(presentationID: UUID(), sendStateGeneration: UUID(), attempt: 0)
+        let app = appWithInvoice(paymentHash: hash)
+
+        XCTAssertTrue(SendQuickpay.waitsForHold(isHeld: true, app: app, sessionID: session, coordinator: coordinator))
+        XCTAssertFalse(SendQuickpay.waitsForHold(isHeld: false, app: app, sessionID: session, coordinator: coordinator))
+
+        // A rescan of a payment in progress replays its status while the sheet waits.
+        XCTAssertNotNil(try spendStore.reserveBound(paymentHash: hash, amountSats: 1000, enabled: true, thresholdUsd: 5, multiplier: 5, rates: rates))
+        XCTAssertFalse(SendQuickpay.waitsForHold(isHeld: true, app: app, sessionID: session, coordinator: coordinator))
+    }
+
+    func testARescanOfATrackedPaymentOnlyReplaysIt() throws {
+        let hash = "aabbccdd"
+        let rates = QuickPaySpendRates.live(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+        let coordinator = QuickPayPaymentCoordinator(store: spendStore, sendBolt11: { _ in "" }, listRows: { [] })
+        let session = QuickPayPaymentCoordinator.SessionID(presentationID: UUID(), sendStateGeneration: UUID(), attempt: 0)
+        let app = appWithInvoice(paymentHash: hash)
+        XCTAssertFalse(SendQuickpay.isRecoveryOnly(app: app, sessionID: session, coordinator: coordinator))
+
+        // Tracked when the start runs, held or not: should it end before the coordinator reads it, nothing new is sent
+        XCTAssertNotNil(try spendStore.reserveBound(paymentHash: hash, amountSats: 1000, enabled: true, thresholdUsd: 5, multiplier: 5, rates: rates))
+        XCTAssertTrue(SendQuickpay.isRecoveryOnly(app: app, sessionID: session, coordinator: coordinator))
+    }
+
+    func testATrackedQuickpayCountsAsSubmittedSoTheSheetDoesNotHideIt() throws {
+        let hash = "aabbccdd"
+        let rates = QuickPaySpendRates.live(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+        let coordinator = QuickPayPaymentCoordinator(store: spendStore, sendBolt11: { _ in hash }, listRows: { [] })
+        let session = QuickPayPaymentCoordinator.SessionID(presentationID: UUID(), sendStateGeneration: UUID(), attempt: 0)
+        XCTAssertFalse(SendSheet.hasQuickPayStarted(sessionID: session, paymentHash: hash, coordinator: coordinator))
+
+        XCTAssertNotNil(try spendStore.reserveBound(paymentHash: hash, amountSats: 1000, enabled: true, thresholdUsd: 5, multiplier: 5, rates: rates))
+        XCTAssertTrue(SendSheet.hasQuickPayStarted(sessionID: session, paymentHash: hash, coordinator: coordinator))
+        XCTAssertFalse(SendSheet.hasQuickPayStarted(sessionID: session, paymentHash: "", coordinator: coordinator))
     }
 
     func testEligibleInvoiceUsesQuickpayUnderDailyCap() {

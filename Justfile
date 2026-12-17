@@ -8,6 +8,7 @@ default:
 list:
     @printf "%s\n" \
         "run [release] [logs]" \
+        "logs [udid]" \
         "clean [build|derived-data|modules|spm|all]..."
 
 run mode="" logs="":
@@ -47,6 +48,23 @@ run mode="" logs="":
     else
         BITKIT_CONFIGURATION="$configuration" BITKIT_ATTACH_LOGS=0 ./run.sh
     fi
+
+# Follow the running app's log lines on a connected iPhone without relaunching it. Lines appear when the build has
+# BITKIT_CONSOLE_LOGS on: Debug builds and `just run release logs`; App Store builds have it off.
+logs udid="":
+    #!/usr/bin/env sh
+    set -eu
+
+    if ! command -v idevicesyslog >/dev/null 2>&1; then
+        echo "idevicesyslog is required: brew install libimobiledevice" >&2
+        exit 1
+    fi
+    set -- --no-colors -p "Bitkit|BitkitNotification"
+    if [ -n "{{ udid }}" ]; then
+        set -- "$@" -u "{{ udid }}"
+    fi
+    # Keep lines logged by Bitkit's own code, `Bitkit[123]` or `Bitkit(Bitkit.debug.dylib)[123]`, and drop the frameworks' noise
+    idevicesyslog "$@" | grep -E --line-buffered ' (Bitkit|BitkitNotification)(\((Bitkit|BitkitNotification)(\.debug\.dylib)?\))?\['
 
 clean *targets:
     #!/usr/bin/env sh

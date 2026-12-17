@@ -9,7 +9,9 @@ final class HwKnownDeviceStorageTests: XCTestCase {
     private static let storageKey = "trezor.knownDevices"
     private static let pendingNamesKey = "trezor.pendingWalletNames"
     private static let droppedJadeIdsKey = "jade.droppedWalletIds"
+    private static let pairedDroppedJadeIdsKey = "jade.pairedDroppedWalletIds"
     private var savedDroppedJadeIds: [String]?
+    private var savedPairedDroppedJadeIds: [String]?
     private var savedDefaults: Data?
     private var savedPendingNames: [String: String]?
     private var cancellables: Set<AnyCancellable> = []
@@ -19,6 +21,7 @@ final class HwKnownDeviceStorageTests: XCTestCase {
         savedDefaults = UserDefaults.standard.data(forKey: Self.storageKey)
         savedPendingNames = UserDefaults.standard.dictionary(forKey: Self.pendingNamesKey) as? [String: String]
         savedDroppedJadeIds = UserDefaults.standard.stringArray(forKey: Self.droppedJadeIdsKey)
+        savedPairedDroppedJadeIds = UserDefaults.standard.stringArray(forKey: Self.pairedDroppedJadeIdsKey)
         cancellables = []
         HwKnownDeviceStorage.removeAll()
     }
@@ -34,6 +37,9 @@ final class HwKnownDeviceStorageTests: XCTestCase {
         }
         if let savedDroppedJadeIds {
             UserDefaults.standard.set(savedDroppedJadeIds, forKey: Self.droppedJadeIdsKey)
+        }
+        if let savedPairedDroppedJadeIds {
+            UserDefaults.standard.set(savedPairedDroppedJadeIds, forKey: Self.pairedDroppedJadeIdsKey)
         }
         super.tearDown()
     }
@@ -363,5 +369,38 @@ final class HwKnownDeviceStorageTests: XCTestCase {
         XCTAssertEqual(fires, 2)
         HwKnownDeviceStorage.removeAll()
         XCTAssertTrue(HwKnownDeviceStorage.droppedJadeWalletIds().isEmpty)
+    }
+
+    func testClearingADroppedMarkLeavesTheOthers() {
+        HwKnownDeviceStorage.markJadeWalletDataDropped(walletId: "jade:one")
+        HwKnownDeviceStorage.markJadeWalletDataDropped(walletId: "jade:two")
+
+        HwKnownDeviceStorage.clearJadeWalletDataDropped(walletId: "jade:one")
+
+        XCTAssertEqual(HwKnownDeviceStorage.droppedJadeWalletIds(), ["jade:two"])
+    }
+
+    func testClearingAMarkWhileOthersAreAddedKeepsTheAddedOnes() {
+        let added = (0 ..< 200).map { "jade:added-\($0)" }
+        DispatchQueue.concurrentPerform(iterations: added.count) { index in
+            HwKnownDeviceStorage.markJadeWalletDataDropped(walletId: added[index])
+            HwKnownDeviceStorage.markJadeWalletDataDropped(walletId: "jade:cleared-\(index)")
+            HwKnownDeviceStorage.clearJadeWalletDataDropped(walletId: "jade:cleared-\(index)")
+        }
+
+        XCTAssertEqual(HwKnownDeviceStorage.droppedJadeWalletIds(), Set(added))
+    }
+
+    func testARestoredMarkForAWalletPairedHereIsBackedUpButNotApplied() throws {
+        let paired = makeJade(walletId: "jade:paired")
+        HwKnownDeviceStorage.save(paired)
+        let fundingId = try XCTUnwrap(HwKnownDeviceMatching.jadeFundingWalletId(xpubs: paired.xpubs, vendor: .blockstream))
+
+        HwKnownDeviceStorage.restoreDroppedJadeWalletIds(["jade:paired", fundingId, "jade:gone"])
+
+        XCTAssertEqual(HwKnownDeviceStorage.droppedJadeWalletIds(), ["jade:gone"])
+        XCTAssertEqual(HwKnownDeviceStorage.backedUpDroppedJadeWalletIds(), ["jade:paired", fundingId, "jade:gone"])
+        HwKnownDeviceStorage.markJadeWalletDataDropped(walletId: "jade:paired")
+        XCTAssertEqual(HwKnownDeviceStorage.droppedJadeWalletIds(), ["jade:gone", "jade:paired"], "a removal here still applies")
     }
 }
