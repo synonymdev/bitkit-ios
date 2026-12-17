@@ -438,7 +438,7 @@ struct PaymentRequestSheet: View {
         guard !isEnablingUsdt else { return }
         isEnablingUsdt = true
         defer { isEnablingUsdt = false }
-        settings.usdtPreference = .enabled
+        settings.setUsdtPreference(.enabled)
         await usdt.refreshNow()
     }
 
