@@ -41,6 +41,30 @@ final class ContactsListViewTests: XCTestCase {
         }
     }
 
+    func testContactsShowTheIntroOnlyOnceTheIdentitysContactsLoadedEmpty() {
+        func showsIntro(hasSeenIntro: Bool = false, hasNoContacts: Bool = true, isRingAdopted: Bool = false, hasLoaded: Bool) -> Bool {
+            ContactsDestinationView.showsIntro(
+                hasSeenIntro: hasSeenIntro, hasNoContacts: hasNoContacts, isAuthenticated: true, isRingAdopted: isRingAdopted, hasLoaded: hasLoaded
+            )
+        }
+
+        XCTAssertFalse(showsIntro(hasLoaded: false), "Saved contacts still loading after a cold start show the list")
+        XCTAssertTrue(showsIntro(hasLoaded: true), "Loaded and empty")
+        XCTAssertFalse(showsIntro(hasNoContacts: false, hasLoaded: true))
+        XCTAssertFalse(showsIntro(hasSeenIntro: true, hasLoaded: true))
+        XCTAssertTrue(showsIntro(isRingAdopted: true, hasLoaded: false), "A Ring identity's contacts never load here")
+        XCTAssertTrue(
+            ContactsDestinationView.showsIntro(
+                hasSeenIntro: false,
+                hasNoContacts: true,
+                isAuthenticated: false,
+                isRingAdopted: false,
+                hasLoaded: false
+            ),
+            "Signed out, there are no contacts to wait for"
+        )
+    }
+
     func testTheSignerTakeoverAlertFollowsTheQuestionAndWaitsForCoveringSheets() {
         var alert = SignerTakeoverAlert()
 
