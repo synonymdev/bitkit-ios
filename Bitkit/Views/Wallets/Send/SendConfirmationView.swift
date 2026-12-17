@@ -588,9 +588,12 @@ struct SendConfirmationView: View {
                 }
             }
             .onChange(of: wallet.hasSyncedOnchainSinceStart) { _, hasSynced in
-                guard hasSynced, preparingRequest == nil, !prepareRequestCoinsIfNeeded() else { return }
+                // A swiped or paid send keeps the fee it was approved with; the service syncs before it sends.
+                guard hasSynced, !Self.isSendApproved(isSwipeRunning: swipeLock.isRunning, route: navigationPath.last),
+                      preparingRequest == nil, !prepareRequestCoinsIfNeeded() else { return }
                 Task {
-                    await selectCoinsForDirectOnchainSendIfNeeded()
+                    // Coins auto-selected from the stored wallet may be gone after this sync, so they are picked again
+                    await selectCoinsForDirectOnchainSendIfNeeded(replacesAutoSelection: true)
                     await calculateTransactionFee()
                 }
             }
@@ -1582,7 +1585,7 @@ struct SendConfirmationView: View {
             isRouteRefused: refusedRouteSource == app.selectedWalletToPayFrom,
             // Its fee waits for the first sync, so there is nothing to approve yet
             isAwaitingSavingsSync: app.selectedWalletToPayFrom == .onchain
-                && Self.defersFeeFailureUntilSync(isHardwarePayment: hwSend.isActive, hasSyncedSavings: wallet.hasSyncedOnchainSinceStart)
+                && Self.defersFeeFailureUntilSync(isHardwarePayment: hwSend.isActive, hasSavingsHistory: wallet.hasSavingsHistory)
         )
     }
 
@@ -1595,8 +1598,13 @@ struct SendConfirmationView: View {
     /// has its own amount review. After a funding switch Confirm stays, so another source can still be picked.
     /// A software Savings fee fails before the first on-chain sync because the wallet has no coins yet; the sync
     /// recalculates it, so the failure is not shown.
-    static func defersFeeFailureUntilSync(isHardwarePayment: Bool, hasSyncedSavings: Bool) -> Bool {
-        !isHardwarePayment && !hasSyncedSavings
+    static func defersFeeFailureUntilSync(isHardwarePayment: Bool, hasSavingsHistory: Bool) -> Bool {
+        !isHardwarePayment && !hasSavingsHistory
+    }
+
+    /// A send whose swipe runs, or that went past Confirm, was approved with the fee shown then.
+    static func isSendApproved(isSwipeRunning: Bool, route: SendRoute?) -> Bool {
+        isSwipeRunning || route.map(SendSheet.isPastReview) == true
     }
 
     static func leavesConfirmAfterFeeFailure(isHardwarePayment: Bool, isContactPayment: Bool, afterFundingSwitch: Bool) -> Bool {
@@ -2958,14 +2966,14 @@ struct SendConfirmationView: View {
     /// Manual selection is left to the swipe, which opens UTXO selection when no coins are chosen.
     /// The swipe stays disabled until the coins are chosen; the fee calculation that follows keeps it disabled.
     @MainActor
-    private func selectCoinsForDirectOnchainSendIfNeeded() async {
+    private func selectCoinsForDirectOnchainSendIfNeeded(replacesAutoSelection: Bool = false) async {
         guard preparingRequest == nil, walletSwitchContext == nil, walletSwitchRun == nil,
               app.contactPaymentContext == nil, app.scannedLightningInvoice == nil,
               app.selectedWalletToPayFrom == .onchain, !hwSend.isActive,
-              settings.coinSelectionMethod == .autopilot, wallet.selectedUtxos == nil,
+              settings.coinSelectionMethod == .autopilot, replacesAutoSelection || wallet.selectedUtxos == nil,
               wallet.selectedFeeRateSatsPerVByte != nil,
-              // Coins exist only once the node runs and its on-chain wallet has synced; a sync runs this again
-              wallet.hasSyncedOnchainSinceStart,
+              // Coins exist once the node runs and its on-chain wallet has synced, on this run or an earlier one
+              wallet.hasSavingsHistory,
               let context = confirmationContext
         else { return }
 
@@ -3170,8 +3178,8 @@ struct SendConfirmationView: View {
                 }
                 return
             }
-            // Savings have no coins before the first on-chain sync, which calculates the fee again when it lands.
-            guard !Self.defersFeeFailureUntilSync(isHardwarePayment: hwSend.isActive, hasSyncedSavings: wallet.hasSyncedOnchainSinceStart)
+            // Savings have no coins before the wallet's first on-chain sync, which calculates the fee again when it lands.
+            guard !Self.defersFeeFailureUntilSync(isHardwarePayment: hwSend.isActive, hasSavingsHistory: wallet.hasSavingsHistory)
             else { return }
             if app.contactPaymentContext?.incomingPaymentRequest != nil {
                 returnToAmountReview()

@@ -107,6 +107,21 @@ class WalletViewModel: ObservableObject {
     /// Until the node's on-chain wallet syncs after it starts, its Savings balance can predate a deposit.
     @Published var hasSyncedOnchainSinceStart = false
     @Published var nodeStatus: NodeStatus?
+
+    /// Whether the running node knows the wallet's coins, from a sync of this run or an earlier one: ldk-node keeps the time
+    /// of its last on-chain sync across restarts. False for a new or restored wallet until its first sync ends.
+    var hasSavingsHistory: Bool {
+        Self.hasSavingsHistory(
+            isNodeRunning: nodeLifecycleState == .running,
+            hasSyncedSinceStart: hasSyncedOnchainSinceStart,
+            latestOnchainSyncTimestamp: nodeStatus?.latestOnchainWalletSyncTimestamp
+        )
+    }
+
+    static func hasSavingsHistory(isNodeRunning: Bool, hasSyncedSinceStart: Bool, latestOnchainSyncTimestamp: UInt64?) -> Bool {
+        isNodeRunning && (hasSyncedSinceStart || latestOnchainSyncTimestamp != nil)
+    }
+
     @Published var nodeId: String?
     @Published var balanceDetails: BalanceDetails?
     @Published var peers: [PeerDetails]?

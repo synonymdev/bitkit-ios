@@ -616,8 +616,9 @@ struct SendSheet: View {
         return coordinator.isAttached(to: sessionID) || coordinator.hasOpen(paymentHash)
     }
 
-    /// Savings Confirm has no coins or fee to approve before the first on-chain sync, so it waits behind the overlay,
-    /// which shows Connection issues if that sync stalls.
+    /// Savings Confirm has no coins or fee to approve before the wallet's first on-chain sync ever, so it waits behind the
+    /// overlay, which shows Connection issues if that sync stalls. A wallet synced on an earlier run estimates from its
+    /// stored coins, and a send swiped before this run's sync ends waits for it in the service.
     /// A contact payment is excluded until Confirm, which picks its funding source, has routed it: Spark may pay it
     /// without Savings. One left on Savings then waits like any other.
     /// So is a payer with a funded hardware wallet, which Confirm's From selects without the software sync; the swipe
@@ -625,11 +626,11 @@ struct SendSheet: View {
     static func waitsForSavingsSync(
         route: SendRoute,
         paysFromSavings: Bool,
-        hasSynced: Bool,
+        hasSavingsHistory: Bool,
         isContactPayment: Bool = false,
         hasHardwareFunding: Bool = false
     ) -> Bool {
-        route == .confirm && paysFromSavings && !hasSynced && !isContactPayment && !hasHardwareFunding
+        route == .confirm && paysFromSavings && !hasSavingsHistory && !isContactPayment && !hasHardwareFunding
     }
 
     /// The smallest fee a hardware send composes: one native SegWit input and one native SegWit output, with no change,
@@ -1347,7 +1348,7 @@ struct SendSheet: View {
         Self.waitsForSavingsSync(
             route: route,
             paysFromSavings: !isLightningPayment,
-            hasSynced: wallet.hasSyncedOnchainSinceStart,
+            hasSavingsHistory: wallet.hasSavingsHistory,
             isContactPayment: Self.contactRoutePending(
                 hasContactPayment: app.contactPaymentContext != nil,
                 settled: flow.settledContactRoute,
