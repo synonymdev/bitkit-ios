@@ -43,13 +43,14 @@ struct PaykitShownRequests: Sendable {
     static let keychain = PaykitShownRequests(
         load: { identity in
             guard let key = PubkyPublicKeyFormat.normalized(identity) else { return [] }
-            return Set((PaykitShownRequests.stored()[key] ?? []).compactMap(PaykitShownRequests.requestId))
+            return Set(((try? PaykitShownRequests.stored()) ?? [:])[key, default: []].compactMap(PaykitShownRequests.requestId))
         },
         save: { ids, identity in
             guard let key = PubkyPublicKeyFormat.normalized(identity) else { return }
-            var all = PaykitShownRequests.stored()
-            all[key] = ids.map { "\($0.payee.hex):\($0.requestHash.hex)" }.sorted()
             do {
+                // A read that fails saves nothing, so the other identities' ids stay.
+                var all = try PaykitShownRequests.stored()
+                all[key] = ids.map { "\($0.payee.hex):\($0.requestHash.hex)" }.sorted()
                 try Keychain.upsert(key: .paykitShownPaymentRequests, data: JSONEncoder().encode(all))
             } catch {
                 Logger.warn("Failed to save the shown payment requests: \(error)", context: "PaymentRequestPresenter")
@@ -57,9 +58,9 @@ struct PaykitShownRequests: Sendable {
         }
     )
 
-    private static func stored() -> [String: [String]] {
-        guard let data = try? Keychain.load(key: .paykitShownPaymentRequests) else { return [:] }
-        return (try? JSONDecoder().decode([String: [String]].self, from: data)) ?? [:]
+    private static func stored() throws -> [String: [String]] {
+        guard let data = try Keychain.load(key: .paykitShownPaymentRequests) else { return [:] }
+        return try JSONDecoder().decode([String: [String]].self, from: data)
     }
 
     private static func requestId(_ text: String) -> RequestId? {
@@ -150,8 +151,8 @@ final class PaymentRequestPresenter {
         if kept != stored {
             shown.save(kept, identity)
         }
+        // The sheet marks its request shown once it appears, so one that never came up opens later.
         guard live.isReady(), let request = Self.next(requests, shown: kept) else { return }
-        shown.markShown(request.id, identity: identity)
         live.present(request)
     }
 }

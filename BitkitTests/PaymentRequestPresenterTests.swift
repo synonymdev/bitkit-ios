@@ -79,13 +79,18 @@ final class PaymentRequestPresenterTests: XCTestCase {
         }
     }
 
-    /// The scene as a check reads it live.
+    /// The scene as a check reads it live; a presented sheet marks its request shown as it appears, as the real one does.
     @MainActor
     private final class Scene {
+        let store: ShownStore
         var session: String?
         var lastFeedReadIdentity: String?
         var isActive = true
         var shown: [RequestId] = []
+
+        init(store: ShownStore) {
+            self.store = store
+        }
 
         var live: PaymentRequestPresenter.Live<String> {
             PaymentRequestPresenter.Live(
@@ -93,7 +98,12 @@ final class PaymentRequestPresenterTests: XCTestCase {
                 identity: { $0 },
                 lastFeedReadIdentity: { self.lastFeedReadIdentity },
                 isReady: { self.isActive && self.session != nil },
-                present: { self.shown.append($0.id) }
+                present: { request in
+                    self.shown.append(request.id)
+                    if let session = self.session {
+                        self.store.requests.markShown(request.id, identity: session)
+                    }
+                }
             )
         }
     }
@@ -114,13 +124,16 @@ final class PaymentRequestPresenterTests: XCTestCase {
         )
     }
 
-    private func makePresenter(_ host: FakeHost, _ store: ShownStore = ShownStore()) -> PaymentRequestPresenter {
+    /// One store per test, shared by its presenters and its scene.
+    private let store = ShownStore()
+
+    private func makePresenter(_ host: FakeHost) -> PaymentRequestPresenter {
         PaymentRequestPresenter(host: host, shown: store.requests)
     }
 
     /// A scene with an active session and a read under it.
     private func readyScene() -> Scene {
-        let scene = Scene()
+        let scene = Scene(store: store)
         scene.session = identity
         scene.lastFeedReadIdentity = identity
         return scene
@@ -129,7 +142,7 @@ final class PaymentRequestPresenterTests: XCTestCase {
     func testAReadBeforeTheSessionPresentsOnlyAfterTheWokenRead() async {
         let host = FakeHost(answers: [[request], [request], [request]])
         let presenter = makePresenter(host)
-        let scene = Scene()
+        let scene = Scene(store: store)
         let feedReads = PaykitFeedReads()
 
         // A read before the session, by a wallet the sign-in reopened, counts for nothing.
@@ -154,9 +167,8 @@ final class PaymentRequestPresenterTests: XCTestCase {
     }
 
     func testASecondReadWithANewRequestPresentsItAndOneWithOnlyShownRequestsPresentsNothing() async {
-        let store = ShownStore()
         let host = FakeHost(answers: [[request], [request, otherRequest], [request, otherRequest], [request, otherRequest]])
-        let presenter = makePresenter(host, store)
+        let presenter = makePresenter(host)
         let scene = readyScene()
 
         await presenter.presentIfReady(scene.live)?.value
@@ -165,16 +177,15 @@ final class PaymentRequestPresenterTests: XCTestCase {
         XCTAssertEqual(scene.shown, [request.id, otherRequest.id], "A second read with a new request presents it")
         await presenter.presentIfReady(scene.live)?.value
         XCTAssertEqual(scene.shown, [request.id, otherRequest.id], "A read with only shown requests presents nothing")
-        await makePresenter(host, store).presentIfReady(scene.live)?.value
+        await makePresenter(host).presentIfReady(scene.live)?.value
         XCTAssertEqual(scene.shown, [request.id, otherRequest.id], "Nor after a relaunch")
     }
 
     func testARequestSeenInTheSheetNeverOpensOnItsOwnUntilTheWalletDropsIt() async {
-        let store = ShownStore()
         // Opened from the list before any check.
         store.requests.markShown(request.id, identity: identity)
         let host = FakeHost(answers: [[request], [], [request]])
-        let presenter = makePresenter(host, store)
+        let presenter = makePresenter(host)
         let scene = readyScene()
 
         await presenter.presentIfReady(scene.live)?.value
@@ -182,6 +193,25 @@ final class PaymentRequestPresenterTests: XCTestCase {
         await presenter.presentIfReady(scene.live)?.value
         await presenter.presentIfReady(scene.live)?.value
         XCTAssertEqual(scene.shown, [request.id], "Once the wallet no longer listed it, the id was dropped as master does")
+    }
+
+    func testARequestWhoseSheetNeverAppearedOpensAtTheNextCheck() async {
+        let host = FakeHost(answers: [[request], [request]])
+        let presenter = makePresenter(host)
+        let scene = readyScene()
+        // The sheet was asked for but SwiftUI never showed it.
+        let live = PaymentRequestPresenter.Live<String>(
+            session: { scene.session },
+            identity: { $0 },
+            lastFeedReadIdentity: { scene.lastFeedReadIdentity },
+            isReady: { true },
+            present: { scene.shown.append($0.id) }
+        )
+
+        await presenter.presentIfReady(live)?.value
+        await presenter.presentIfReady(live)?.value
+
+        XCTAssertEqual(scene.shown, [request.id, request.id], "Only a sheet that appeared marks its request shown")
     }
 
     func testAFeedReadDuringAForegroundCheckDropsNothing() async {
@@ -304,5 +334,51 @@ final class PaymentRequestPresenterTests: XCTestCase {
 
         await presenter.presentIfReady(scene.live)?.value
         XCTAssertEqual(scene.shown, [request.id], "The same identity back is not shown it again")
+    }
+}
+
+@MainActor
+final class PaykitShownRequestsKeychainTests: XCTestCase {
+    private let shown = PaykitShownRequests.keychain
+    private let identity = try! PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+    private let otherIdentity = try! PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "02", count: 32))
+    private let first = RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32))
+    private let second = RequestId(payee: Data(repeating: 3, count: 32), requestHash: Data(repeating: 4, count: 32))
+
+    override func setUp() {
+        super.setUp()
+        try? Keychain.delete(key: .paykitShownPaymentRequests)
+    }
+
+    override func tearDown() {
+        try? Keychain.delete(key: .paykitShownPaymentRequests)
+        super.tearDown()
+    }
+
+    func testShownIdsComeBackAsSavedUnderTheNormalizedIdentity() throws {
+        let raw = try XCTUnwrap(PubkyPublicKeyFormat.normalized(identity)).dropFirst("pubky".count)
+
+        shown.save([first, second], String(raw))
+
+        XCTAssertEqual(shown.load(identity), [first, second], "The round trip keeps both ids")
+        XCTAssertEqual(shown.load(" PUBKY\(raw.uppercased()) "), [first, second], "Any spelling of the key reads the same entry")
+    }
+
+    func testTwoIdentitiesKeepTheirOwnIdsInOneEntry() {
+        shown.save([first], identity)
+        shown.markShown(second, identity: otherIdentity)
+        shown.markShown(first, identity: otherIdentity)
+
+        XCTAssertEqual(shown.load(identity), [first])
+        XCTAssertEqual(shown.load(otherIdentity), [first, second])
+    }
+
+    func testAnUnreadableEntryIsNeverSavedOver() throws {
+        let unreadable = Data("not json".utf8)
+        try Keychain.upsert(key: .paykitShownPaymentRequests, data: unreadable)
+
+        shown.markShown(first, identity: identity)
+
+        XCTAssertEqual(try Keychain.load(key: .paykitShownPaymentRequests), unreadable, "A failed read saves nothing over it")
     }
 }
