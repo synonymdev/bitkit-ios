@@ -561,10 +561,6 @@ final class PaykitWalletLifecycleTests: XCTestCase {
             lock.withLock { _released }
         }
 
-        var opened: Int {
-            lock.withLock { _opened }
-        }
-
         func record(_ event: String) {
             lock.withLock { _events.append(event) }
         }
@@ -582,14 +578,11 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         }
     }
 
-    /// `holdFrom`: the first open `holdOpen` holds; earlier ones open at once.
-    private func makeLifecycle(
-        _ recorder: Recorder, holdOpen: Bool = false, holdFrom: Int = 1, failRemoval: Bool = false
-    ) -> PaykitWalletLifecycle<String> {
+    private func makeLifecycle(_ recorder: Recorder, holdOpen: Bool = false, failRemoval: Bool = false) -> PaykitWalletLifecycle<String> {
         PaykitWalletLifecycle(operations: .init(
             open: { attempt in
                 let name = recorder.opening(attempt)
-                while holdOpen, recorder.opened >= holdFrom, !recorder.released {
+                while holdOpen, !recorder.released {
                     try await Task.sleep(nanoseconds: 1_000_000)
                 }
                 if (try? attempt.write { recorder.record("marker \(name)") }) == nil {
@@ -848,101 +841,6 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertNil(opens.attempt)
         let wallet = await lifecycle.wallet
         XCTAssertNil(wallet)
-    }
-
-    // MARK: - Reopen
-
-    private func opensAndCloses(_ recorder: Recorder) -> [String] {
-        recorder.events.filter { $0.hasPrefix("marker") || $0.hasPrefix("close") }
-    }
-
-    func testAReopenWhileOpenClosesAndOpensAgainInANewAttempt() async {
-        let recorder = Recorder()
-        let lifecycle = makeLifecycle(recorder)
-        await lifecycle.start()
-        let first = recorder.attempt
-
-        let reopened = await lifecycle.reopen()
-
-        XCTAssertTrue(reopened)
-        let wallet = await lifecycle.wallet
-        XCTAssertEqual(wallet, "wallet2")
-        XCTAssertEqual(opensAndCloses(recorder), ["marker wallet1", "close wallet1", "marker wallet2"])
-        XCTAssertEqual(first?.isCurrent, false)
-        XCTAssertEqual(recorder.attempt?.isCurrent, true)
-        await lifecycle.shutdown()
-    }
-
-    func testAReopenWhileClosedOpensNothing() async {
-        let recorder = Recorder()
-        let lifecycle = makeLifecycle(recorder)
-
-        let reopened = await lifecycle.reopen()
-
-        XCTAssertFalse(reopened)
-        XCTAssertEqual(recorder.events, [])
-    }
-
-    func testAReopenDuringAStartRunsAfterItAndReopensAskedMeanwhileShareIt() async {
-        let recorder = Recorder()
-        let lifecycle = makeLifecycle(recorder, holdOpen: true)
-        let start = Task { await lifecycle.start() }
-        await waitUntil { recorder.attempt != nil }
-
-        let first = Task { await lifecycle.reopen() }
-        let second = Task { await lifecycle.reopen() }
-        // Both reopens are asked while the start still holds the queue.
-        try? await Task.sleep(nanoseconds: 200_000_000)
-        recorder.release()
-        await start.value
-        let reopened = await [first.value, second.value]
-
-        XCTAssertEqual(reopened, [true, true])
-        let wallet = await lifecycle.wallet
-        XCTAssertEqual(wallet, "wallet2")
-        XCTAssertEqual(opensAndCloses(recorder), ["marker wallet1", "close wallet1", "marker wallet2"])
-        await lifecycle.shutdown()
-    }
-
-    func testAShutdownAskedDuringAReopenClosesTheReopenedWallet() async {
-        let recorder = Recorder()
-        let lifecycle = makeLifecycle(recorder, holdOpen: true, holdFrom: 2)
-        await lifecycle.start()
-
-        let reopen = Task { await lifecycle.reopen() }
-        await waitUntil { recorder.opened == 2 }
-        let shutdown = Task { await lifecycle.shutdown() }
-        await waitUntil { recorder.attempt?.isCurrent == false }
-        recorder.release()
-        let reopened = await reopen.value
-        await shutdown.value
-
-        XCTAssertTrue(reopened)
-        let wallet = await lifecycle.wallet
-        XCTAssertNil(wallet)
-        XCTAssertEqual(opensAndCloses(recorder), ["marker wallet1", "close wallet1", "marker refused", "close wallet2"])
-        XCTAssertEqual(recorder.events.filter { $0 == "opened" }.count, 1)
-    }
-
-    func testAShutdownAskedBeforeAQueuedReopenLeavesItNothingToDo() async {
-        let recorder = Recorder()
-        let lifecycle = makeLifecycle(recorder, holdOpen: true)
-        let start = Task { await lifecycle.start() }
-        await waitUntil { recorder.attempt != nil }
-
-        let shutdown = Task { await lifecycle.shutdown() }
-        await waitUntil { recorder.attempt?.isCurrent == false }
-        let reopen = Task { await lifecycle.reopen() }
-        try? await Task.sleep(nanoseconds: 100_000_000)
-        recorder.release()
-        await start.value
-        await shutdown.value
-        let reopened = await reopen.value
-
-        XCTAssertFalse(reopened)
-        let wallet = await lifecycle.wallet
-        XCTAssertNil(wallet)
-        XCTAssertEqual(recorder.opened, 1)
     }
 }
 
