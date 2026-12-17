@@ -5,6 +5,8 @@ struct ContactPaymentSheetItem: SheetItem {
     let id: SheetID = .contactPayment
     let size: SheetSize = .large
     let publicKey: String
+    /// The presentation showing it, filled in by `SheetViewModel`, so a payment that ends late closes only its own sheet.
+    var presentationID = UUID()
 }
 
 enum ContactPaymentRefusal {
@@ -285,7 +287,7 @@ struct ContactPaymentSheet: View {
                 if PaykitOutcomeRank(outcome) == .open {
                     app.toast(type: .info, title: contactName, description: t("wallet__payment_request_on_its_way"))
                 }
-                sheets.hideSheetIfActive(.contactPayment, reason: "Contact paid")
+                sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Contact paid")
             case let .needsConfirmation(next):
                 question = next
             case let .refused(code):

@@ -1095,17 +1095,13 @@ struct AppScene: View {
     }
 
     private var canPresentPaymentRequest: Bool {
-        isReadyForPaymentRequest && sheets.areSheetsClosed
+        isReadyForPaymentRequest && sheets.activeSheetConfiguration == nil && !sheets.isReplacingSheet
     }
 
-    /// A request that arrives while a sheet is open or being replaced shows once the sheets have finished closing, through
-    /// the sheets' own close tracking: the one path that presents it.
+    /// Presents a payable request on foreground, unlock or a requests change, only while no sheet is open. One that
+    /// arrives over an open sheet is not presented then: the bell shows it, and the next change or foreground presents it.
     private func presentIncomingPaymentRequest() {
-        guard isReadyForPaymentRequest else { return }
-        guard canPresentPaymentRequest else {
-            sheets.performWhenSheetsClosed { presentIncomingPaymentRequest() }
-            return
-        }
+        guard canPresentPaymentRequest else { return }
         Task {
             await paymentRequestPresenter.presentNext(canPresent: { canPresentPaymentRequest }) { request in
                 sheets.showSheet(.paymentRequest, data: request)
