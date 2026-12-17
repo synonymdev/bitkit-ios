@@ -292,9 +292,6 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         if let txid = send.txid {
             return .sent(txid: txid)
         }
-        if send.failed {
-            return .failed
-        }
         let read: PaykitRailOnchainStatus = switch send.route {
         case .savings: try await savingsStatus(attemptId: attemptId, send: send)
         case .spark: try await sparkStatus(send)
@@ -303,27 +300,20 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         return settle(read, readFrom: send, attemptId: attemptId)
     }
 
-    /// Records a route's final answer on the send it was read from. A record replaced or removed since, before the check
-    /// or before the write, leaves the attempt pending: the new send's own lookup settles it.
+    /// Answers a route's read for the send it was read from, and records only a txid it found. A status read never
+    /// writes a failure or a refusal: only the send path records that the rail refused a send. A record replaced or
+    /// removed since, before the check or before the write, leaves the attempt pending: the new send's own lookup
+    /// settles it.
     func settle(_ read: PaykitRailOnchainStatus, readFrom send: PaykitRailOnchainSend, attemptId: String) -> PaykitRailOnchainStatus {
         let status = Self.answer(read, readFrom: send, now: sends.lookup(attemptId))
-        switch status {
-        case .sent, .failed:
-            var isSameSend = false
-            sends.update(attemptId) { current in
-                guard current.isSameSend(as: send) else { return }
-                isSameSend = true
-                if case let .sent(txid) = status {
-                    current.txid = txid
-                } else {
-                    current.failed = true
-                }
-            }
-            guard isSameSend else { return .pending }
-        case .pending, .unsent:
-            break
+        guard case let .sent(txid) = status else { return status }
+        var isSameSend = false
+        sends.update(attemptId) { current in
+            guard current.isSameSend(as: send) else { return }
+            isSameSend = true
+            current.txid = txid
         }
-        return status
+        return isSameSend ? status : .pending
     }
 
     /// A route's answer counts only for the record it was read from: a fallback that replaced the record meanwhile, such
@@ -588,8 +578,6 @@ struct PaykitRailOnchainSend: Codable, Equatable {
     var txid: String?
     /// A savings transaction whose broadcast outcome was unknown or refused.
     var candidateTxid: String?
-    /// Ended without paying the payee.
-    var failed = false
     /// The key this Spark send passed as the withdrawal's id.
     var withdrawalKey: String?
     /// The rail refused the send before broadcasting anything: the record's proof that it never went out.
@@ -692,7 +680,7 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
     func settle(_ resolution: SparkContactWithdrawalResolution) {
         lock.withLock {
             guard var sends = try? load() else { return }
-            guard let (attemptId, send) = sends.first(where: { $0.value.txid == nil && !$0.value.failed && $0.value.isSettled(by: resolution) })
+            guard let (attemptId, send) = sends.first(where: { $0.value.txid == nil && $0.value.isSettled(by: resolution) })
             else { return }
             var settled = send
             if let txId = resolution.txId {

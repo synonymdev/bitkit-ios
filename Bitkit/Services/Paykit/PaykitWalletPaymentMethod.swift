@@ -249,7 +249,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             // This call sends nothing, so its own mark mustn't keep an attempt that never sent open.
             endPaying(payment.attemptId)
             isMarkedPaying = false
-            return try await lookUp(payment.attemptId) ?? .pending
+            return await lookUpAfterPay(payment.attemptId)
         }
         switch rail {
         case .lightning: return try await payLightning(begun.attempt, msats: msats)
@@ -293,7 +293,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         }
         let deadline = ContinuousClock.now + Self.lightningWait
         while ContinuousClock.now < deadline {
-            if let outcome = try await lookUp(attempt.attemptId, ownPays: 1), outcome != .pending {
+            if let outcome = try? await lookUp(attempt.attemptId, ownPays: 1), outcome != .pending {
                 return outcome
             }
             do {
@@ -352,7 +352,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             // This call sends nothing, so its own mark mustn't keep an attempt that never sent open.
             endPaying(payment.attemptId)
             isMarkedPaying = false
-            return try await lookUp(payment.attemptId) ?? .pending
+            return await lookUpAfterPay(payment.attemptId)
         }
         let attempt = begun.attempt
         guard let feeCap = attempt.usdtFeeCap, plan?.usdtUnits == units else {
@@ -473,13 +473,21 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         return try await outcome(of: attempt, since: mark) ?? .pending
     }
 
-    /// The attempt's outcome from the journal copy `lookUp` read, refreshed from its rail while it is open.
+    /// A lookup inside `pay`: a journal that can't be read again, or no longer holds the attempt, answers Pending rather
+    /// than anything read before the pay.
+    private func lookUpAfterPay(_ attemptId: String) async -> MethodOutcome {
+        await (try? lookUp(attemptId)) ?? .pending
+    }
+
+    /// The attempt's outcome from the journal copy `lookUp` read, refreshed from its rail while it is open. While another
+    /// `pay` of it runs the rail is not asked at all: the attempt is Pending until that pay ends.
     private func outcome(of attempt: PaykitMethodAttempt, since mark: PayingMark?) async throws -> MethodOutcome? {
         switch attempt.state {
         case .paid: return Self.paidOutcome(attempt)
         case .failed: return .failed
         case .submitting: break
         }
+        guard mark != nil else { return .pending }
         switch attempt.rail {
         case .usdt:
             return try await usdtOutcome(of: attempt, since: mark)
