@@ -35,6 +35,15 @@ class WalletViewModel: ObservableObject {
     }
 
     private let receiveSessionIsCurrent: OSAllocatedUnfairLock<Bool>
+    /// A request another device's reservations replaced, kept until the request that replaces it is saved with its tags.
+    private var replacedReceiveRequest: ReplacedReceiveRequest?
+
+    private struct ReplacedReceiveRequest {
+        let id = UUID()
+        let invoice: String
+        let address: String
+    }
+
     @Published private var receiveAddressTypeChange = ReceiveAddressTypeChange.ready(UUID())
     private var pendingReceiveAddress: ReceiveAddressAllocation?
 
@@ -255,24 +264,26 @@ class WalletViewModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] cleared in
                 guard let self, isReceiveWorkAvailable else { return }
-                // The store cleared the cached request before sending this, so its tags are looked up from what it cleared.
+                // The store cleared the cached request before sending this, so the request is taken from what it cleared.
                 let shownInvoice = bolt11
                 let shownAddress = URLComponents(string: cleared.bip21 ?? "")
                     .flatMap { $0.scheme?.lowercased() == "bitcoin" ? $0.path : nil }
                     .flatMap { $0.isEmpty ? nil : $0 } ?? cleared.address ?? ""
-                // Work still running, and any refresh from here, may commit an address the other device reserved, so the
-                // work stops and the address goes now, as the store already dropped it. The invoice stays until the tags
-                // are read, so a refresh that starts meanwhile still finds an invoice's tags through it.
+                // Whichever refresh commits the replacement takes this request's tags, until they are saved with it. A request
+                // still held, whose tags were never saved, stays.
+                if replacedReceiveRequest == nil, !shownInvoice.isEmpty || !shownAddress.isEmpty {
+                    replacedReceiveRequest = ReplacedReceiveRequest(invoice: shownInvoice, address: shownAddress)
+                }
+                // Work still running may commit an address the other device reserved, so it stops, and the request goes.
                 invalidateReceiveAddressWork()
+                invalidateReceiveInvoice()
                 onchainAddress = ""
                 bip21 = ""
+                // As Receive does: a failed invoice still commits a new on-chain address. A refresh started meanwhile builds it.
                 let refreshID = receiveRefreshID
-                Task {
-                    let tags = await self.receiveRequestTags(invoice: shownInvoice, address: shownAddress)
-                    // Another refresh that started meanwhile builds the request itself; a wipe or a new session needs none.
+                Task { @MainActor in
                     guard self.receiveRefreshID == refreshID, self.isReceiveWorkAvailable else { return }
-                    self.invalidateReceiveInvoice()
-                    await self.rebuildReceiveRequest(tags: tags?.isEmpty == false ? tags : nil)
+                    _ = try? await self.refreshReceiveRequest(forceRefreshBolt11: false, reportsError: false, allowsBitcoinFallback: true)
                 }
             }
             .store(in: &cancellables)
@@ -2329,6 +2340,13 @@ class WalletViewModel: ObservableObject {
             }
         }
 
+        // A new request opened in Receive starts with no tags, so it takes none from a replaced one.
+        if resetTags {
+            replacedReceiveRequest = nil
+        }
+        let replaced = replacedReceiveRequest
+        var tagsSaved = false
+
         do {
             let oldPaymentId = await paymentId()
             var tagsToMigrate = draftTags ?? []
@@ -2347,6 +2365,9 @@ class WalletViewModel: ObservableObject {
                 } else if !committedAddress.isEmpty {
                     tagsToMigrate = await receiveInvoiceTags(paymentId: committedAddress, searchByAddress: true) ?? []
                 }
+            }
+            if draftTags == nil, tagsToMigrate.isEmpty, let replaced {
+                tagsToMigrate = await receiveRequestTags(invoice: replaced.invoice, address: replaced.address) ?? []
             }
 
             try Task.checkCancellation()
@@ -2401,15 +2422,19 @@ class WalletViewModel: ObservableObject {
                 } onCancel: {
                     metadataCancelled.withLock { $0 = true }
                 }
+                tagsSaved = true
             } catch {
                 // Keep an explicit tag draft available for Retry until those tags are stored.
                 if draftTags != nil {
-                    throw ReceiveTagsNotSaved(underlying: error)
+                    throw error
                 }
             }
             try Task.checkCancellation()
             guard isReceiveRefreshCurrent(refreshID, addressType: addressType),
                   invoice != cachedInvoice || bolt11 == cachedInvoice else { return false }
+            if tagsSaved, let replaced, replacedReceiveRequest?.id == replaced.id {
+                replacedReceiveRequest = nil
+            }
             onchainAddress = address
             pendingReceiveAddress = nil
             bolt11 = invoice
@@ -2492,28 +2517,6 @@ class WalletViewModel: ObservableObject {
             guard let session else { return false }
             return !Task.isCancelled && self.isPaykitUIActive && self.sharesPublicPaykitEndpoints &&
                 self.pubkyProfile?.automaticPaykitSession == session
-        }
-    }
-
-    /// Builds the receive request again with `tags`. As Receive does, a failed invoice still commits a new on-chain address;
-    /// when only the tags fail to save, the request is built without them, so Receive is not left empty.
-    private func rebuildReceiveRequest(tags: [String]?) async {
-        do {
-            _ = try await refreshReceiveRequest(forceRefreshBolt11: false, reportsError: false, allowsBitcoinFallback: true, draftTags: tags)
-        } catch is ReceiveTagsNotSaved {
-            guard bip21.isEmpty else { return }
-            _ = try? await refreshReceiveRequest(forceRefreshBolt11: false, reportsError: false, allowsBitcoinFallback: true)
-        } catch {
-            // Nothing else to do: the next refresh builds it, as after any failed one.
-        }
-    }
-
-    /// A receive request's explicit tags failed to save, so it was not committed.
-    struct ReceiveTagsNotSaved: LocalizedError {
-        let underlying: Error
-
-        var errorDescription: String? {
-            underlying.localizedDescription
         }
     }
 
@@ -2786,6 +2789,7 @@ class WalletViewModel: ObservableObject {
         onchainAddress = ""
         invalidateReceiveInvoice()
         bip21 = ""
+        replacedReceiveRequest = nil
         clearPublicPaykitBolt11()
 
         try? await coreService.activity.removeAll()

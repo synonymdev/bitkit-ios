@@ -142,13 +142,13 @@ final class WalletViewModelReceiveTests: XCTestCase {
         XCTAssertEqual(wallet.persistedTags.last, ["food"])
     }
 
-    func testAReplacedReceiveRequestWhoseTagsFailToSaveIsBuiltWithoutThem() async throws {
+    func testAReplacedReceiveRequestWhoseTagsFailToSaveIsStillBuilt() async throws {
         let wallet = try await replacedReceiveRequest { wallet in
             wallet.storedTags = ["bcrt1qshown": ["rent"]]
             wallet.failsTagSaves = true
         }
 
-        XCTAssertEqual(wallet.persistedTags, [[]])
+        XCTAssertEqual(wallet.persistedTags, [])
     }
 
     func testARefreshStartedWhileTheTagsAreReadBuildsTheReplacementAlone() async throws {
@@ -159,6 +159,41 @@ final class WalletViewModelReceiveTests: XCTestCase {
         try await Task.sleep(nanoseconds: 200_000_000)
 
         XCTAssertEqual(wallet.metadataPersistenceCount, 1)
+        XCTAssertEqual(wallet.persistedTags, [["rent"]])
+    }
+
+    func testARefreshStartedWhileTheReplacementIsBuiltTakesTheReplacedAddressTags() async throws {
+        let wallet = try await replacedReceiveRequest { wallet in
+            wallet.storedTags = ["bcrt1qshown": ["rent"]]
+            wallet.beforeFirstMetadataPersistence = { try? await wallet.refreshBip21(syncPublicPaykit: false) }
+        }
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        XCTAssertEqual(wallet.persistedTags, [["rent"]])
+    }
+
+    func testARefreshStartedWhileTheReplacementIsBuiltTakesTheReplacedInvoicesTags() async throws {
+        let wallet = try await replacedReceiveRequest { wallet in
+            wallet.bolt11 = "lnbcrt1shown"
+            wallet.invoiceHashes = ["lnbcrt1shown": "hash-shown"]
+            wallet.storedTags = ["hash-shown": ["food"]]
+            wallet.beforeFirstMetadataPersistence = { try? await wallet.refreshBip21(syncPublicPaykit: false) }
+        }
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        XCTAssertEqual(wallet.persistedTags, [["food"]])
+    }
+
+    func testANewReceiveRequestTakesNoTagsFromAReplacedOne() async throws {
+        let wallet = try await replacedReceiveRequest { wallet in
+            wallet.storedTags = ["bcrt1qshown": ["rent"]]
+            wallet.failsTagSaves = true
+        }
+        wallet.failsTagSaves = false
+
+        _ = try await wallet.refreshReceiveRequest(forceRefreshBolt11: false, syncPublicPaykit: false, resetTags: true)
+
+        XCTAssertEqual(wallet.persistedTags, [[]])
     }
 
     /// A shown request for `bcrt1qshown`, replaced after a merge on the wallet's own store. The store and the wallet share
