@@ -319,12 +319,12 @@ struct AppScene: View {
                 }
             }
             .onReceive(PaykitWalletService.feedReadPublisher) {
-                // A late read of an identity that signed out, or of a wallet a wipe is removing, uses up nothing.
-                guard pubkyProfile.isAuthenticated, !wipeCoordinator.isGateUp, wallet.walletExists == true else { return }
-                if paymentRequestPresenter.isFirstFeedRead() {
-                    presentIncomingPaymentRequest()
-                }
+                // A read of a wallet a wipe is removing counts for nothing.
+                guard !wipeCoordinator.isGateUp, wallet.walletExists == true else { return }
+                paymentRequestPresenter.feedRead()
+                presentFirstIfDue()
             }
+            .onChange(of: pubkyProfile.automaticPaykitSession) { presentFirstIfDue() }
             .onChange(of: pubkyProfile.sessionRestorationFailed) { _, failed in
                 if failed {
                     pubkyProfile.sessionRestorationFailed = false
@@ -1111,6 +1111,15 @@ struct AppScene: View {
     /// Presents a payable request only as the app comes to the foreground or is unlocked, or once at the wallet's first
     /// feed read after launch or a sign-in, with no sheet open. One that arrives while the app is in use only shows on the bell, so no sheet
     /// opens over a sheet that is still closing.
+    /// The presentation owed once the first feed read and an active Paykit session both happened; a sign-out or profile
+    /// deletion in progress has no session, so it presents nothing.
+    private func presentFirstIfDue() {
+        guard !wipeCoordinator.isGateUp, wallet.walletExists == true,
+              paymentRequestPresenter.takeFirstPresentation(isSessionActive: pubkyProfile.automaticPaykitSession != nil)
+        else { return }
+        presentIncomingPaymentRequest()
+    }
+
     private func presentIncomingPaymentRequest() {
         guard canPresentPaymentRequest else { return }
         Task {
