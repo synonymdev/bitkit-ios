@@ -90,6 +90,7 @@ final class PaymentRequestPresenter {
 
     private func runChecks(_ live: Live<some Equatable>) async {
         repeat {
+            guard !Task.isCancelled else { return }
             rerunRequested = false
             await runCheck(live)
         } while rerunRequested && !Task.isCancelled
@@ -99,14 +100,19 @@ final class PaymentRequestPresenter {
     }
 
     /// Presents only under the session it captured, still ready after the read, once a read under its identity brought
-    /// the stored requests up to date.
+    /// the stored requests up to date: checked before reading them too, so what it reads always postdates that read.
     private func runCheck(_ live: Live<some Equatable>) async {
-        guard let session = live.session(), let requests = try? await host.incomingRequests(), !Task.isCancelled else { return }
+        guard let session = live.session() else { return }
         let identity = live.identity(session)
-        guard PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), identity) else { return }
+        guard PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), identity),
+              let requests = try? await host.incomingRequests(),
+              !Task.isCancelled,
+              live.session() == session,
+              PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), identity)
+        else { return }
         // Read under the session, presented or not: a later feed read only updates the bell.
         autoPresentedIdentity = identity
-        guard live.isReady(), live.session() == session, let request = Self.next(requests, presented: presented) else { return }
+        guard live.isReady(), let request = Self.next(requests, presented: presented) else { return }
         presented.insert(request.id)
         live.present(request)
     }

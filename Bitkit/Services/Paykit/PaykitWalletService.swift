@@ -98,21 +98,13 @@ final class PaykitWalletService: Sendable {
     /// to the identity signing out, so it goes too.
     func shutdown() async {
         await Self.shutdown(lifecycle, takeover: PaykitSignerTakeover.shared)
-        Self.forgetFeed()
         // The requests screens and the header's count reload, and show none once the wallet is gone.
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.
     func wipe() async throws {
-        defer { Self.forgetFeed() }
         try await Self.wipe(lifecycle, takeover: PaykitSignerTakeover.shared)
-    }
-
-    /// A closed or wiped wallet's reads count for nothing, and nothing waits on its feed.
-    private static func forgetFeed() {
-        feedReads.closed()
-        feedWaker.reset()
     }
 
     /// The user agreed that this device takes over signing from the identity's other signer: enrollment runs again with
@@ -178,7 +170,10 @@ final class PaykitWalletService: Sendable {
             NotificationCenter.default.post(name: PaykitWalletService.walletOpenedNotification, object: nil)
             // The stored requests are readable now, even before a receive brings anything new.
             NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
-        }
+        },
+        endFeedWait: { feedWaker.reset() },
+        // A closed or wiped wallet's reads count for nothing.
+        feedEnded: { feedReads.closed() }
     )
 
     /// What opening must clear before it enrolls anew.

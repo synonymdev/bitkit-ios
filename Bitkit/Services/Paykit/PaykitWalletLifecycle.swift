@@ -11,6 +11,10 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var removeStore: @Sendable () throws -> Void
         /// Called once a start's wallet is open and current.
         var opened: @Sendable () -> Void = {}
+        /// Ends a wait the feed is in at a close, so the close never waits it out.
+        var endFeedWait: @Sendable () -> Void = {}
+        /// Called once a closed wallet's feed ended.
+        var feedEnded: @Sendable () -> Void = {}
     }
 
     private enum Step {
@@ -110,7 +114,11 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             self.wallet = nil
             await operations.close(wallet)
         }
-        await feed?.value
+        if let feed {
+            operations.endFeedWait()
+            await feed.value
+            operations.feedEnded()
+        }
     }
 }
 
