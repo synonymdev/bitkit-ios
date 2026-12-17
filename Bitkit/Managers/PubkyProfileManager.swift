@@ -1537,6 +1537,9 @@ class PubkyProfileManager: ObservableObject {
         await endProfileTeardown()
         // A sign-out that failed while this ran may have owed the start again; the identity is gone all the same.
         isWalletStartOwedAfterDeletion = false
+        // A sign-out that began while this ran took a newer revision than the start's, so this one ends it too, and its
+        // failure after this returns owes the cleared identity nothing.
+        sessionRevision = UUID()
     }
 
     static func clearLocalAppState() async {
