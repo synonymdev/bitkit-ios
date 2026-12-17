@@ -1535,6 +1535,8 @@ class PubkyProfileManager: ObservableObject {
         }
         await clearAppState()
         await endProfileTeardown()
+        // A sign-out that failed while this ran may have owed the start again; the identity is gone all the same.
+        isWalletStartOwedAfterDeletion = false
     }
 
     static func clearLocalAppState() async {
@@ -1605,6 +1607,7 @@ class PubkyProfileManager: ObservableObject {
             readOnlySignOutRevision = nil
             Self.endSessionMutation()
         }
+        let revision = Self.sessionRevision
         // The Paykit wallet runs on this identity's key and session, so it stops before they go, and nothing signs in or
         // opens it again until they are gone.
         await Self.beginProfileTeardown()
@@ -1616,6 +1619,8 @@ class PubkyProfileManager: ObservableObject {
             }.value
         } catch {
             await Self.endProfileTeardown()
+            // A reset or another sign-in that ran meanwhile owns the identity now, so this owes its wallet nothing.
+            guard Self.sessionRevision == revision else { throw error }
             // The identity stays, so the wallet stopped for it opens again, once any profile deletion around this ends.
             if Self.isProfileDeletionInFlight {
                 Self.isWalletStartOwedAfterDeletion = true

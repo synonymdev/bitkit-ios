@@ -132,6 +132,63 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testASignOutThatSucceedsAfterAFailedOneInsideADeletionCancelsTheQueuedStart() async throws {
+        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
+        let savedStart = PubkyProfileManager.startPaykitWallet
+        defer {
+            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
+            PubkyProfileManager.startPaykitWallet = savedStart
+        }
+        var starts = 0
+        PubkyProfileManager.isNodeRunning = { true }
+        PubkyProfileManager.startPaykitWallet = { starts += 1 }
+
+        try await withEmptyIdentityStorage {
+            let manager = PubkyProfileManager()
+            manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+            manager.authState = .authenticated
+            try await manager.performProfileDeletion {
+                try? await manager.signOutOrForget(allowDuringProfileDeletion: true) { throw PubkyServiceError.authFailed("revoke failed") }
+                try await manager.signOutOrForget(allowDuringProfileDeletion: true) {}
+            }
+        }
+
+        XCTAssertEqual(starts, 0, "The second sign-out ended the identity, so the deletion's end starts no wallet for it")
+    }
+
+    @MainActor
+    func testASignOutAResetOvertookStartsNoWalletWhenItFails() async {
+        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
+        let savedStart = PubkyProfileManager.startPaykitWallet
+        defer {
+            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
+            PubkyProfileManager.startPaykitWallet = savedStart
+        }
+        var starts = 0
+        PubkyProfileManager.isNodeRunning = { true }
+        PubkyProfileManager.startPaykitWallet = { starts += 1 }
+        let manager = PubkyProfileManager()
+        manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+        manager.authState = .authenticated
+        let started = expectation(description: "The revoke started")
+        let (release, releaseSink) = AsyncStream<Void>.makeStream()
+
+        let signOut = Task {
+            try await manager.signOut {
+                started.fulfill()
+                for await _ in release {}
+                throw PubkyServiceError.authFailed("revoke failed")
+            }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        await PubkyProfileManager.clearLocalState(forgetSessionAccess: {}, clearAppState: {})
+        releaseSink.finish()
+        _ = try? await signOut.value
+
+        XCTAssertEqual(starts, 0, "A reset cleared the identity during the revoke, so its failure starts no wallet")
+    }
+
+    @MainActor
     func testAFailedSignOutInsideADeletionStartsTheWalletOnceTheDeletionEnds() async {
         let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
         let savedStart = PubkyProfileManager.startPaykitWallet
