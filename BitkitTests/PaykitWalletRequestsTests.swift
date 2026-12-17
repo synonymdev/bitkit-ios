@@ -435,6 +435,15 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(bare, .refused(code: "attempt_failed"))
     }
 
+    func testAPaymentPaykitCantTellTheOutcomeOfIsNeverRefused() async throws {
+        let failure = PaykitFakeFailure(code: "outcome_unknown")
+        await wallet.set(payResult: PaymentResult(decision: .error(error: .OutcomeUnknown(failure: failure)), publicFailures: []))
+
+        let result = try await host().pay(requestId, plan: lightningPlan, confirmed: [])
+
+        XCTAssertEqual(result, .unknown)
+    }
+
     func testARefusalTheUserCantConfirmIsRefusedWithItsCode() async throws {
         await wallet.set(payResult: refusing(PaykitFakeRefusal(.notFound), code: "not_found"))
 

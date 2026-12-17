@@ -288,6 +288,10 @@ struct ContactPaymentSheet: View {
                     app.toast(type: .info, title: contactName, description: t("wallet__payment_request_on_its_way"))
                 }
                 sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Contact paid")
+            case .unknown:
+                // Funds may have left: never "nothing was sent", so no second payment follows.
+                app.toast(type: .info, title: contactName, description: t("wallet__payment_request_on_its_way"))
+                sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Contact payment outcome unknown")
             case let .needsConfirmation(next):
                 question = next
             case let .refused(code):

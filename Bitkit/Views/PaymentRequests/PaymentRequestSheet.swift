@@ -291,6 +291,10 @@ struct PaymentRequestSheet: View {
                     app.toast(type: .info, title: t("wallet__payment_request"), description: t("wallet__payment_request_on_its_way"))
                 }
                 sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Payment request paid")
+            case .unknown:
+                // Funds may have left: never "nothing was sent", so no second payment follows.
+                app.toast(type: .info, title: t("wallet__payment_request"), description: t("wallet__payment_request_on_its_way"))
+                sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Payment request outcome unknown")
             case let .needsConfirmation(next):
                 question = next
             case .refused:
