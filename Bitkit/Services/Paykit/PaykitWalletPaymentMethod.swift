@@ -131,6 +131,15 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     /// Attempts whose `pay` is still running in this process, with how many calls run for each. A repeat of an attempt
     /// counts its own call only, so it never clears the mark of an original still sending.
     private var paying: [String: Int] = [:]
+    /// Bumped each time a `pay` of an attempt starts or ends here, so a lookup sees whether one ran during its wait.
+    private var payingChanges: [String: Int] = [:]
+
+    /// What a lookup saw of an attempt's `pay` calls as it began: it may conclude Failed or NeverSent only while the
+    /// same calls, and no others, have run since.
+    private struct PayingMark: Equatable {
+        let ownPays: Int
+        let changes: Int
+    }
 
     init(
         rails: PaykitPaymentRails,
@@ -280,7 +289,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         }
         let deadline = ContinuousClock.now + Self.lightningWait
         while ContinuousClock.now < deadline {
-            if let saved = try? journal.attempt(attempt.attemptId), let outcome = try await outcome(of: saved), outcome != .pending {
+            if let saved = try? journal.attempt(attempt.attemptId), let outcome = try await outcome(of: saved, ownPays: 1),
+               outcome != .pending
+            {
                 return outcome
             }
             do {
@@ -371,10 +382,10 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         return .pending
     }
 
-    private func usdtOutcome(of attempt: PaykitMethodAttempt) async throws -> MethodOutcome? {
+    private func usdtOutcome(of attempt: PaykitMethodAttempt, since mark: PayingMark?) async throws -> MethodOutcome? {
         guard let quoteId = attempt.usdtQuoteId else {
             // Nothing is sent before the quote is saved, so once `pay` stopped without one nothing went out.
-            return try neverSent(attempt)
+            return try neverSent(attempt, since: mark)
         }
         let transfer: UsdtTransfer?
         do {
@@ -382,10 +393,10 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         } catch {
             return .pending
         }
-        guard let transfer else { return try neverSent(attempt) }
+        guard let transfer else { return try neverSent(attempt, since: mark) }
         switch transfer.status {
         case .failed, .replaced, .bridgeRefunded:
-            return try markFailed(attempt, reason: "usdt transfer failed")
+            return try lookupFailed(attempt, reason: "usdt transfer failed", since: mark)
         case .pending, .bridging, .bridgeNeedsAttention, .bridgeFailed:
             return .pending
         case .confirmed:
@@ -404,7 +415,10 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     }
 
     private func beginPaying(_ attemptId: String) {
-        lock.withLock { paying[attemptId, default: 0] += 1 }
+        lock.withLock {
+            paying[attemptId, default: 0] += 1
+            payingChanges[attemptId, default: 0] += 1
+        }
     }
 
     private func endPaying(_ attemptId: String) {
@@ -413,13 +427,28 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             if paying[attemptId] == 0 {
                 paying[attemptId] = nil
             }
+            payingChanges[attemptId, default: 0] += 1
         }
     }
 
-    /// Fails an attempt that sent nothing, unless a `pay` of it still runs here and may yet send.
-    private func neverSent(_ attempt: PaykitMethodAttempt) throws -> MethodOutcome {
-        guard lock.withLock({ paying[attempt.attemptId] == nil }) else { return .pending }
-        return try markFailed(attempt, reason: "never sent")
+    /// The mark of `attemptId`'s `pay` calls now, or nil while any but the caller's own `ownPays` run.
+    private func payingMark(_ attemptId: String, ownPays: Int) -> PayingMark? {
+        lock.withLock {
+            guard paying[attemptId, default: 0] == ownPays else { return nil }
+            return PayingMark(ownPays: ownPays, changes: payingChanges[attemptId, default: 0])
+        }
+    }
+
+    /// Fails an attempt from a lookup, only when no other `pay` of it ran here from the lookup's start until now: one
+    /// that did may have sent after the rail was read. Otherwise the attempt stays pending.
+    private func lookupFailed(_ attempt: PaykitMethodAttempt, reason: String, since mark: PayingMark?) throws -> MethodOutcome {
+        guard let mark, payingMark(attempt.attemptId, ownPays: mark.ownPays) == mark else { return .pending }
+        return try markFailed(attempt, reason: reason)
+    }
+
+    /// Fails an attempt that sent nothing, under the same rule as `lookupFailed`.
+    private func neverSent(_ attempt: PaykitMethodAttempt, since mark: PayingMark?) throws -> MethodOutcome {
+        try lookupFailed(attempt, reason: "never sent", since: mark)
     }
 
     func payment(attemptId: String) async throws -> MethodOutcome? {
@@ -433,19 +462,21 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         return try await outcome(of: attempt) ?? .pending
     }
 
-    /// The attempt's outcome from the journal, refreshed from its rail while it is open.
-    private func outcome(of attempt: PaykitMethodAttempt) async throws -> MethodOutcome? {
+    /// The attempt's outcome from the journal, refreshed from its rail while it is open. `ownPays` counts the caller's
+    /// own running `pay` of it; no rail concludes Failed or NeverSent while another runs or ran during the lookup.
+    private func outcome(of attempt: PaykitMethodAttempt, ownPays: Int = 0) async throws -> MethodOutcome? {
         switch attempt.state {
         case .paid: return Self.paidOutcome(attempt)
         case .failed: return .failed
         case .submitting: break
         }
+        let mark = payingMark(attempt.attemptId, ownPays: ownPays)
         switch attempt.rail {
         case .usdt:
-            return try await usdtOutcome(of: attempt)
+            return try await usdtOutcome(of: attempt, since: mark)
         case .lightning:
             // The hash is saved before anything is submitted, so an attempt without one sent nothing.
-            guard let paymentHash = attempt.paymentHash else { return try neverSent(attempt) }
+            guard let paymentHash = attempt.paymentHash else { return try neverSent(attempt, since: mark) }
             guard let payment = try? await rails.lightningPayment(paymentHash: paymentHash) else { return .pending }
             switch payment.status {
             case .pending:
@@ -458,7 +489,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                           paymentHash: paymentHash, on: sentOn, sparkAttemptsBefore: attempt.sparkAttemptsBefore
                       )
                 else { return .pending }
-                return try markFailed(attempt, reason: "lightning payment failed")
+                return try lookupFailed(attempt, reason: "lightning payment failed", since: mark)
             case .succeeded:
                 guard let preimage = payment.preimage else { return .pending }
                 let paid = try save(attempt.attemptId) {
@@ -469,9 +500,6 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 return paid.map(Self.paidOutcome)
             }
         case .onchain:
-            // A pay still running here may yet replace the send record, as a swap after Spark does, so nothing it reads
-            // now settles the attempt.
-            guard lock.withLock({ paying[attempt.attemptId] == nil }) else { return .pending }
             switch try? await rails.onchainSend(attemptId: attempt.attemptId) {
             case let .sent(txid):
                 let paid = try save(attempt.attemptId) {
@@ -480,9 +508,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 }
                 return paid.map(Self.paidOutcome)
             case .failed:
-                return try markFailed(attempt, reason: "on-chain send failed")
+                return try lookupFailed(attempt, reason: "on-chain send failed", since: mark)
             case .unsent:
-                return try neverSent(attempt)
+                return try neverSent(attempt, since: mark)
             case .pending, nil:
                 return .pending
             }

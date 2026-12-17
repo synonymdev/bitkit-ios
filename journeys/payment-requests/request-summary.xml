@@ -5,7 +5,7 @@
   <actions>
     <action>On the requester, send the payer contact a Payment Request for 21,000 sats with the note "Lunch last week"</action>
     <action>On the requester, verify the Sent screen (id "PaymentRequestSent") shows the heading "Payment Requested", the recipient card (id "PaymentRequestSentCard") under a RECIPIENT caption with the request's status (id "PaymentRequestStatus") in place of the note, and OK (id "PaymentRequestSentOk") at the bottom; close it with OK</action>
-    <action>On the payer, verify the Payment Request sheet (id "PaymentRequestSheet") appears with 21,000 sats without opening the Payment Requests bell</action>
+    <action>On the payer, background and reopen the app; verify the Payment Request sheet (id "PaymentRequestSheet") appears with 21,000 sats without opening the Payment Requests bell</action>
     <action>Verify From (id "PaymentRequestFrom") shows the requester's contact name and For (id "PaymentRequestFor") shows "Lunch last week"</action>
     <action>Close the sheet without paying</action>
     <action>On a 375-point-wide screen with enlarged text, open the Payment Requests bell (id "PaymentRequestsBell") on the payer while "Lunch last week" is pending and verify a short contact name such as Maria stays complete and the Pay and Dismiss labels stay readable</action>
