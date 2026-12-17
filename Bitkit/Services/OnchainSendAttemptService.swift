@@ -697,6 +697,7 @@ actor OnchainSendAttemptService {
         reviewedMiningFeeSats: UInt64? = nil,
         reapprovedCandidateTxid: String? = nil,
         beforeBroadcastAttempt: () async throws -> Void = {},
+        onPrepared: (_ candidateTxid: String) throws -> Void = { _ in },
         onPreDispatchFailure: (Error) async throws -> Void = { _ in throw OnchainSendAttemptError.preDispatchCleanupFailed }
     ) async throws -> OnchainSendResult {
         guard nativeDispatchInProgress == nil else { throw OnchainSendAttemptError.blocked(try? currentAttempt()) }
@@ -807,6 +808,8 @@ actor OnchainSendAttemptService {
                 )
                 try store.save([attempt])
                 knownAttempt = attempt
+                // The caller keeps the txid too before anything is broadcast, so a crash after the broadcast still names it.
+                try onPrepared(prepared.txid)
             }
             try await beforeBroadcastAttempt()
             try checkWallet(lightningService, index: walletIndex, node: dispatchNode)
