@@ -74,7 +74,13 @@ class WalletViewModel: ObservableObject {
     @Published private(set) var feeRateLoadFailed = false
     @Published var selectedSpeed: TransactionSpeed = .normal
     private var feeRateChoice: UUID?
-    @Published var selectedUtxos: [SpendableUtxo]?
+    @Published var selectedUtxos: [SpendableUtxo]? {
+        didSet { selectionPredatesSync = false }
+    }
+
+    /// Whether the automatic coin selection was made from stored coins before this run's on-chain sync, which can miss
+    /// a deposit or a spend made while the app was closed; Confirm selects again once the sync lands.
+    private(set) var selectionPredatesSync = false
     @Published var availableUtxos: [SpendableUtxo] = []
     @Published var isMaxAmountSend: Bool = false
     /// Cached Lightning routing fee estimate for the active send (confirmation, fee picker instant row).
@@ -1001,6 +1007,7 @@ class WalletViewModel: ObservableObject {
         }
         guard !Task.isCancelled, isCurrentSend() else { throw CancellationError() }
         selectedUtxos = utxos
+        selectionPredatesSync = !hasSyncedOnchainSinceStart
 
         Logger.info("Selected UTXOs: \(String(describing: selectedUtxos))")
     }

@@ -298,6 +298,26 @@ final class SendConfirmationSwipeTests: XCTestCase {
         XCTAssertFalse(awaits(hardware: true, history: false, synced: false, fee: 0))
     }
 
+    func testCoinsFromStoredCoinsArePickedAgainAfterTheSyncUnlessApproved() {
+        func reselects(
+            predates: Bool = true, synced: Bool = true, approved: Bool = false, submitting: Bool = false, reapproval: Bool = false
+        ) -> Bool {
+            SendConfirmationView.reselectsStoredCoins(
+                selectionPredatesSync: predates,
+                hasSyncedOnchain: synced,
+                isSendApproved: approved,
+                isSubmittingPayment: submitting,
+                hasFeeReapproval: reapproval
+            )
+        }
+        XCTAssertTrue(reselects())
+        XCTAssertFalse(reselects(predates: false))
+        XCTAssertFalse(reselects(synced: false))
+        XCTAssertFalse(reselects(approved: true))
+        XCTAssertFalse(reselects(submitting: true))
+        XCTAssertFalse(reselects(reapproval: true))
+    }
+
     func testAmountRecalculatesTheSavingsMaximumOnTheFirstSync() {
         XCTAssertTrue(SendAmountView.recalculatesMaxAfterSync(hasSynced: true, isHardwarePayment: false, walletType: .onchain))
         XCTAssertFalse(SendAmountView.recalculatesMaxAfterSync(hasSynced: true, isHardwarePayment: true, walletType: .onchain))

@@ -94,7 +94,6 @@ struct SendConfirmationView: View {
 
     @State private var screenVisit = ConfirmScreenVisit()
     @State private var swipeLock = ConfirmSwipeLock()
-    @State private var refreshesSavingsLater = false
 
     private struct WalletSwitchRun {
         let id: UUID
@@ -572,9 +571,7 @@ struct SendConfirmationView: View {
                 if prepareRequestCoinsIfNeeded() {
                     return
                 }
-                let replacesAutoSelection = refreshesSavingsLater
-                refreshesSavingsLater = false
-                await selectCoinsForDirectOnchainSendIfNeeded(replacesAutoSelection: replacesAutoSelection)
+                await selectCoinsForDirectOnchainSendIfNeeded()
                 await calculateTransactionFee()
                 await calculateRoutingFee()
                 guard !Task.isCancelled else { return }
@@ -591,8 +588,7 @@ struct SendConfirmationView: View {
                 }
             }
             .onChange(of: wallet.hasSavingsHistory) { _, hasHistory in
-                // A first sync ever also sets hasSyncedOnchainSinceStart, which refreshes below
-                if hasHistory, !wallet.hasSyncedOnchainSinceStart {
+                if hasHistory {
                     refreshAfterSavingsSync()
                 }
             }
@@ -602,9 +598,9 @@ struct SendConfirmationView: View {
                 }
             }
             .onChange(of: swipeLock.isRunning) { _, isRunning in
-                guard !isRunning, refreshesSavingsLater else { return }
-                refreshesSavingsLater = false
-                refreshAfterSavingsSync()
+                if !isRunning {
+                    refreshAfterSavingsSync()
+                }
             }
             .onChange(of: wallet.selectedFeeRateSatsPerVByte) {
                 guard preparingRequest == nil, !prepareRequestCoinsIfNeeded() else { return }
@@ -1620,6 +1616,28 @@ struct SendConfirmationView: View {
     static func awaitsSavingsSync(isHardwarePayment: Bool, hasSavingsHistory: Bool, hasSyncedOnchain: Bool, transactionFee: Int) -> Bool {
         defersFeeFailureUntilSync(isHardwarePayment: isHardwarePayment, hasSyncedSavings: hasSavingsHistory)
             || (defersFeeFailureUntilSync(isHardwarePayment: isHardwarePayment, hasSyncedSavings: hasSyncedOnchain) && transactionFee <= 0)
+    }
+
+    /// Coins picked from stored coins before this run's sync are picked again once it lands, unless the send was approved
+    /// with them or is paying, or the service asked to approve a higher fee for them.
+    static func reselectsStoredCoins(
+        selectionPredatesSync: Bool,
+        hasSyncedOnchain: Bool,
+        isSendApproved: Bool,
+        isSubmittingPayment: Bool,
+        hasFeeReapproval: Bool
+    ) -> Bool {
+        selectionPredatesSync && hasSyncedOnchain && !isSendApproved && !isSubmittingPayment && !hasFeeReapproval
+    }
+
+    private var reselectsStoredCoins: Bool {
+        Self.reselectsStoredCoins(
+            selectionPredatesSync: wallet.selectionPredatesSync,
+            hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart,
+            isSendApproved: Self.isSendApproved(isSwipeRunning: swipeLock.isRunning, route: navigationPath.last),
+            isSubmittingPayment: isSubmittingPayment,
+            hasFeeReapproval: feeReapproval != nil
+        )
     }
 
     /// A send whose swipe runs, or that went past Confirm, was approved with the fee shown then.
@@ -2876,7 +2894,7 @@ struct SendConfirmationView: View {
     private func prepareRequestCoinsIfNeeded() -> Bool {
         guard app.contactPaymentContext?.incomingPaymentRequest != nil,
               app.selectedWalletToPayFrom == .onchain, !hwSend.isActive,
-              wallet.selectedFeeRateSatsPerVByte != nil, wallet.selectedUtxos == nil,
+              wallet.selectedFeeRateSatsPerVByte != nil, wallet.selectedUtxos == nil || reselectsStoredCoins,
               let context = confirmationContext,
               settings.coinSelectionMethod != .manual || manualCoinsRequestedContext != context
         else { return false }
@@ -2985,30 +3003,27 @@ struct SendConfirmationView: View {
     /// A BIP21 request with an amount opens here without Amount, which normally runs automatic coin selection.
     /// Manual selection is left to the swipe, which opens UTXO selection when no coins are chosen.
     /// The swipe stays disabled until the coins are chosen; the fee calculation that follows keeps it disabled.
-    /// Picks auto-selected coins again and recalculates the fee once the wallet's coins are known and once this run's sync
-    /// lands. A swiped send keeps the fee it was approved with, since the service syncs before it sends, and so does a fee
-    /// the service asked to approve again; a swipe that ends without paying, or a screen over Confirm, refreshes on return.
+    /// Recalculates the fee once the wallet's coins are known and once this run's sync lands, picking coins chosen from
+    /// stored coins again. A swiped send keeps the fee it was approved with, since the service syncs before it sends, and
+    /// so does a fee the service asked to approve again. Coins still from stored coins are picked again when Confirm shows
+    /// again, or when a swipe ends without paying.
     @MainActor
     private func refreshAfterSavingsSync() {
-        guard preparingRequest == nil, feeReapproval == nil else { return }
-        guard !Self.isSendApproved(isSwipeRunning: swipeLock.isRunning, route: navigationPath.last),
-              navigationPath.last == nil || navigationPath.last == .confirm
-        else {
-            refreshesSavingsLater = true
-            return
-        }
-        guard !prepareRequestCoinsIfNeeded() else { return }
+        guard preparingRequest == nil, feeReapproval == nil,
+              !Self.isSendApproved(isSwipeRunning: swipeLock.isRunning, route: navigationPath.last),
+              !prepareRequestCoinsIfNeeded()
+        else { return }
         Task {
-            await selectCoinsForDirectOnchainSendIfNeeded(replacesAutoSelection: true)
+            await selectCoinsForDirectOnchainSendIfNeeded()
             await calculateTransactionFee()
         }
     }
 
-    private func selectCoinsForDirectOnchainSendIfNeeded(replacesAutoSelection: Bool = false) async {
-        guard preparingRequest == nil, walletSwitchContext == nil, walletSwitchRun == nil,
+    private func selectCoinsForDirectOnchainSendIfNeeded() async {
+        guard !isPreparingDirectOnchainSend, preparingRequest == nil, walletSwitchContext == nil, walletSwitchRun == nil,
               app.contactPaymentContext == nil, app.scannedLightningInvoice == nil,
               app.selectedWalletToPayFrom == .onchain, !hwSend.isActive,
-              settings.coinSelectionMethod == .autopilot, replacesAutoSelection || wallet.selectedUtxos == nil,
+              settings.coinSelectionMethod == .autopilot, wallet.selectedUtxos == nil || reselectsStoredCoins,
               wallet.selectedFeeRateSatsPerVByte != nil,
               // Coins exist once the node runs and its on-chain wallet has synced, on this run or an earlier one
               wallet.hasSavingsHistory,
