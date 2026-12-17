@@ -450,6 +450,28 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testFailedRingSignInOrSignOutKeepsSettledRestoration() async throws {
+        try await withEmptyIdentityStorage {
+            let manager = PubkyProfileManager()
+            await manager.initialize { .restorationFailed }
+            XCTAssertTrue(PubkyProfileManager.isSessionRestorationSettled)
+
+            for loadSecret: (String, String) -> String? in [{ _, _ in nil }, { _, _ in String(repeating: "02", count: 32) }] {
+                _ = try? await manager.adoptRingIdentity(
+                    pubky: "pubky\(String(repeating: "r", count: 52))",
+                    loadSecret: loadSecret,
+                    signIn: { _ in throw PubkyServiceError.authFailed("sign-in failed") }
+                )
+                XCTAssertNil(manager.publicKey)
+                XCTAssertTrue(PubkyProfileManager.isSessionRestorationSettled)
+            }
+
+            try? await manager.signOut(performSessionCleanup: { throw PubkyServiceError.authFailed("sign-out failed") })
+            XCTAssertTrue(PubkyProfileManager.isSessionRestorationSettled)
+        }
+    }
+
+    @MainActor
     func testDroppingALostAdoptedIdentityEndsPendingSignIn() async throws {
         try await withEmptyIdentityStorage {
             AdoptedPubkyReference.current = (sourceApp: "missing.test.app", pubky: "pubky\(String(repeating: "m", count: 52))")

@@ -1045,7 +1045,9 @@ class PubkyProfileManager: ObservableObject {
         }
         let admission = sdkService.profileAdmission
         return try await admission.withSessionTransition {
+            let wasSettled = Self.isSessionRestorationSettled
             try Self.beginSessionMutation()
+            let revision = Self.sessionRevision
             Self.isRingAdoptionInFlight = true
             defer {
                 Self.isRingAdoptionInFlight = false
@@ -1054,6 +1056,7 @@ class PubkyProfileManager: ObservableObject {
             }
             let sourceApp = SharedPubkyKeychain.ringSourceApp
             guard let secretKeyHex = loadSecret(sourceApp, pubky) else {
+                Self.keepSessionRestorationSettled(wasSettled, revision: revision)
                 throw PubkyServiceError.authFailed("Pubky Ring key unavailable")
             }
 
@@ -1093,6 +1096,7 @@ class PubkyProfileManager: ObservableObject {
                         initializationErrorMessage = error.localizedDescription
                         Logger.error("Adopted identity requires local recovery: \(error)", context: "PubkyProfileManager")
                     }
+                    Self.keepSessionRestorationSettled(wasSettled, revision: revision)
                 }
                 throw error
             }
@@ -2552,7 +2556,9 @@ class PubkyProfileManager: ObservableObject {
         ) async throws {
             return try await ProfileOperationAdmission.shared.withOperation {
                 let retainedProfile = hasReadOnlyProfileIdentity ? readOnlyProfile : nil
+                let wasSettled = Self.isSessionRestorationSettled
                 try Self.beginSessionMutation(allowDuringProfileDeletion: allowDuringProfileDeletion)
+                let revision = Self.sessionRevision
                 if let retainedProfile {
                     readOnlySignOutRevision = Self.sessionRevision
                     readOnlyProfile = (retainedProfile.publicKey, retainedProfile.profile, Self.sessionRevision)
@@ -2574,6 +2580,7 @@ class PubkyProfileManager: ObservableObject {
                         publicSharingEnabled: publicSharingEnabled,
                         privateSharingEnabled: privateSharingEnabled
                     )
+                    Self.keepSessionRestorationSettled(wasSettled, revision: revision)
                     throw error
                 }
 
@@ -2830,6 +2837,14 @@ class PubkyProfileManager: ObservableObject {
 
     private static func setSessionRestorationSettled(_ settled: Bool) {
         sessionRestorationSettled.withLock { $0 = settled }
+    }
+
+    /// A session change that failed before it installed a session leaves restoration as it found it, unless another change
+    /// started since. Wallet backups then keep the stored Paykit state instead of waiting for an identity that won't come.
+    private static func keepSessionRestorationSettled(_ wasSettled: Bool, revision: UUID) {
+        if wasSettled, sessionRevision == revision {
+            setSessionRestorationSettled(true)
+        }
     }
 
     nonisolated static func hasStoredIdentityForBackup() throws -> Bool {

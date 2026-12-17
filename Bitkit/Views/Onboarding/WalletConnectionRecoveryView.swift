@@ -45,6 +45,7 @@ struct WalletConnectionRecoveryView: View {
                                  isDisabled: !canEdit)
                     {
                         electrum = ElectrumConfigService().getDefaultServer().fullUrl
+                        error = nil
                     }.accessibilityIdentifier("RecoveryElectrumReset")
                     CustomButton(title: t("common__save"), isDisabled: !canEdit) {
                         saveElectrum()
@@ -59,6 +60,7 @@ struct WalletConnectionRecoveryView: View {
                                  isDisabled: !canEdit)
                     {
                         rgs = RgsConfigService().getDefaultServerUrl()
+                        error = nil
                     }.accessibilityIdentifier("RecoveryRgsReset")
                     CustomButton(title: t("common__save"), isDisabled: !canEdit) {
                         saveRgs()
