@@ -22,7 +22,7 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertEqual(payload.transfers.map(\.id), ["a", "b"])
         XCTAssertEqual(payload.paykitPaymentState?.allowances?.byIdentity[identity]?.automaticSpends?.map(\.attemptId), ["spend-a", "spend-b"])
 
-        let additions = try BackupMerge.walletAdditions(merged: merged, local: phoneA)
+        let additions = try BackupMerge.walletAdditions(merged: merged, local: phoneA, stored: phoneB)
         XCTAssertEqual(additions.transfers.map(\.id), ["b"])
         XCTAssertEqual(additions.allowanceChecks[identity]?.automaticSpends.map(\.attemptId), ["spend-a", "spend-b"])
         XCTAssertEqual(additions.allowanceChecks[identity]?.journal.count, 0)
@@ -47,7 +47,7 @@ final class BackupWalletMergeTests: XCTestCase {
         // Carried for a restore, as the only copy of it, but never applied on this phone.
         XCTAssertEqual(written.usdtWallet, "usdt-theirs")
         let merged = try vssMergeJson(category: "WALLET", local: local, stored: stored)
-        XCTAssertTrue(try BackupMerge.walletAdditions(merged: merged, local: local).isEmpty)
+        XCTAssertTrue(try BackupMerge.walletAdditions(merged: merged, local: local, stored: stored).isEmpty)
     }
 
     func testAnUploadKeepsThisPhonesAttemptProofsAndSdkStateOverTheOtherCopys() async throws {
@@ -120,7 +120,7 @@ final class BackupWalletMergeTests: XCTestCase {
         let merged = try vssMergeJson(category: "WALLET", local: local, stored: stored)
 
         XCTAssertEqual(try JSONDecoder().decode(WalletBackupV1.self, from: merged).transfers.map(\.id), ["a", "exit-open", "exit-done"])
-        XCTAssertEqual(try BackupMerge.walletAdditions(merged: merged, local: local).transfers.map(\.id), ["exit-done"])
+        XCTAssertEqual(try BackupMerge.walletAdditions(merged: merged, local: local, stored: stored).transfers.map(\.id), ["exit-done"])
     }
 
     func testAStartupWalletMergeRaisesTheReservedIndexesAndTheNextWriteStillCarriesTheOtherCopy() async throws {
@@ -351,6 +351,24 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertTrue(copies.isEmpty)
     }
 
+    func testTheReservedCeilingsAreTheStoredCopysEvenBelowThisPhonesOwn() throws {
+        var localJson = try XCTUnwrap(JSONSerialization.jsonObject(with: wallet(
+            transfer: "a",
+            spend: "spend-a",
+            sdkState: "sdk-mine"
+        )) as? [String: Any])
+        localJson["privatePaykitHighestReservedReceiveIndexByAddressType"] = ["nativeSegwit": 13]
+        let local = try JSONSerialization.data(withJSONObject: localJson)
+        var storedJson = localJson
+        storedJson["privatePaykitHighestReservedReceiveIndexByAddressType"] = ["nativeSegwit": 12]
+        let stored = try JSONSerialization.data(withJSONObject: storedJson)
+
+        let merged = try vssMergeJson(category: "WALLET", local: local, stored: stored)
+        let additions = try BackupMerge.walletAdditions(merged: merged, local: local, stored: stored)
+
+        XCTAssertEqual(additions.reservedReceiveIndexCeilings, ["nativeSegwit": 12], "The other phone's ceiling, not the merged maximum")
+    }
+
     func testAReservedIndexZeroCountsWhenThisPhoneHasNone() async throws {
         let local = try wallet(transfer: "a", spend: "spend-a", sdkState: "sdk-mine")
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: local) as? [String: Any])
@@ -358,7 +376,8 @@ final class BackupWalletMergeTests: XCTestCase {
         let stored = try JSONSerialization.data(withJSONObject: json)
 
         let merged = try vssMergeJson(category: "WALLET", local: local, stored: stored)
-        XCTAssertEqual(try BackupMerge.walletAdditions(merged: merged, local: local).reservedReceiveIndexCeilings, ["nativeSegwit": 0])
+        let additions = try BackupMerge.walletAdditions(merged: merged, local: local, stored: stored)
+        XCTAssertEqual(additions.reservedReceiveIndexCeilings, ["nativeSegwit": 0])
 
         let store = try PrivatePaykitAddressReservationStore(defaults: makeIsolatedDefaults())
         await store.mergeBackup(["nativeSegwit": 0], legacyPublicAddresses: [])
@@ -490,7 +509,7 @@ final class BackupWalletMergeTests: XCTestCase {
         ])
 
         let merged = try vssMergeJson(category: "WALLET", local: local, stored: stored)
-        let additions = try BackupMerge.walletAdditions(merged: merged, local: local)
+        let additions = try BackupMerge.walletAdditions(merged: merged, local: local, stored: stored)
 
         XCTAssertTrue(additions.transfers.isEmpty)
         let checks = try XCTUnwrap(additions.allowanceChecks[identity])
