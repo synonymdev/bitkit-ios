@@ -101,6 +101,35 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testTheSuiteKeepsAFailedSignOutAwayFromTheLiveWallet() {
+        XCTAssertFalse(PubkyProfileManager.isNodeRunning(), "A failed sign-out in this suite never starts the live Paykit wallet")
+    }
+
+    @MainActor
+    func testAFailedSignOutInsideADeletionStartsTheWalletOnceTheDeletionEnds() async {
+        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
+        let savedStart = PubkyProfileManager.startPaykitWallet
+        defer {
+            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
+            PubkyProfileManager.startPaykitWallet = savedStart
+        }
+        var deletionInFlightAtStart: [Bool] = []
+        PubkyProfileManager.isNodeRunning = { true }
+        PubkyProfileManager.startPaykitWallet = { deletionInFlightAtStart.append(PubkyProfileManager.isProfileDeletionInFlight) }
+        let manager = PubkyProfileManager()
+        manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+        manager.authState = .authenticated
+
+        await XCTAssertThrowsErrorAsync {
+            try await manager.performProfileDeletion {
+                try await manager.signOutOrForget(allowDuringProfileDeletion: true) { throw PubkyServiceError.authFailed("revoke failed") }
+            }
+        }
+
+        XCTAssertEqual(deletionInFlightAtStart, [false], "The wallet starts once, after the deletion's gate has lifted")
+    }
+
+    @MainActor
     func testARestoreWhileSignedInRetriesThePaykitOpen() async {
         let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
         let savedStart = PubkyProfileManager.startPaykitWallet
@@ -4568,13 +4597,19 @@ private final class LockedCalls: @unchecked Sendable {
 @MainActor
 private enum TeardownSeams {
     typealias Seam = @MainActor () async -> Void
-    private static var saved: (begin: Seam, stop: Seam, end: Seam)?
+    private static var saved: (begin: Seam, stop: Seam, end: Seam, isNodeRunning: @MainActor () -> Bool, start: @MainActor () -> Void)?
 
     static func stub() {
-        saved = (PubkyProfileManager.beginProfileTeardown, PubkyProfileManager.stopPaykitWallet, PubkyProfileManager.endProfileTeardown)
+        saved = (
+            PubkyProfileManager.beginProfileTeardown, PubkyProfileManager.stopPaykitWallet, PubkyProfileManager.endProfileTeardown,
+            PubkyProfileManager.isNodeRunning, PubkyProfileManager.startPaykitWallet
+        )
         PubkyProfileManager.beginProfileTeardown = {}
         PubkyProfileManager.stopPaykitWallet = {}
         PubkyProfileManager.endProfileTeardown = {}
+        // A failed sign-out starts the wallet again, which must not reach the live node or Paykit wallet.
+        PubkyProfileManager.isNodeRunning = { false }
+        PubkyProfileManager.startPaykitWallet = { XCTFail("A test started the live Paykit wallet") }
     }
 
     static func restore() {
@@ -4582,6 +4617,8 @@ private enum TeardownSeams {
         PubkyProfileManager.beginProfileTeardown = saved.begin
         PubkyProfileManager.stopPaykitWallet = saved.stop
         PubkyProfileManager.endProfileTeardown = saved.end
+        PubkyProfileManager.isNodeRunning = saved.isNodeRunning
+        PubkyProfileManager.startPaykitWallet = saved.start
         self.saved = nil
     }
 }

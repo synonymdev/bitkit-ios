@@ -131,6 +131,9 @@ class PubkyProfileManager: ObservableObject {
     private static var sessionMutationCount = 0
     /// Read by the Paykit wallet's open, which opens nothing for the identity being deleted.
     private(set) static var isProfileDeletionInFlight = false
+    /// A sign-out that failed inside a profile deletion owes the wallet it stopped a start, which waits for the deletion
+    /// to end, since the open refuses while one runs.
+    private static var isWalletStartOwedAfterDeletion = false
     private let remoteProfileResolver: RemoteProfileResolver
     private let profilePublisher: ProfilePublisher
     private let avatarUploader: AvatarUploader
@@ -1105,6 +1108,10 @@ class PubkyProfileManager: ObservableObject {
         defer {
             isDeletingProfile = false
             Self.isProfileDeletionInFlight = false
+            if Self.isWalletStartOwedAfterDeletion {
+                Self.isWalletStartOwedAfterDeletion = false
+                Self.startPaykitWalletIfNodeRunning()
+            }
         }
         try await operation()
     }
@@ -1607,9 +1614,12 @@ class PubkyProfileManager: ObservableObject {
             }.value
         } catch {
             await Self.endProfileTeardown()
-            // The identity stays, so the wallet stopped for it opens again; the open's own gate still refuses it while a
-            // profile deletion runs.
-            Self.startPaykitWalletIfNodeRunning()
+            // The identity stays, so the wallet stopped for it opens again, once any profile deletion around this ends.
+            if Self.isProfileDeletionInFlight {
+                Self.isWalletStartOwedAfterDeletion = true
+            } else {
+                Self.startPaykitWalletIfNodeRunning()
+            }
             throw error
         }
         await Self.endProfileTeardown()
