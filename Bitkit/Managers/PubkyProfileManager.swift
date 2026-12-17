@@ -1607,6 +1607,9 @@ class PubkyProfileManager: ObservableObject {
             }.value
         } catch {
             await Self.endProfileTeardown()
+            // The identity stays, so the wallet stopped for it opens again; the open's own gate still refuses it while a
+            // profile deletion runs.
+            Self.startPaykitWalletIfNodeRunning()
             throw error
         }
         await Self.endProfileTeardown()

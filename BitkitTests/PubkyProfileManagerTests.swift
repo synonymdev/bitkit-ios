@@ -76,6 +76,31 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testAFailedSignOutStartsThePaykitWalletItStoppedAgain() async {
+        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
+        let savedStart = PubkyProfileManager.startPaykitWallet
+        let savedStop = PubkyProfileManager.stopPaykitWallet
+        defer {
+            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
+            PubkyProfileManager.startPaykitWallet = savedStart
+            PubkyProfileManager.stopPaykitWallet = savedStop
+        }
+        var events: [String] = []
+        PubkyProfileManager.isNodeRunning = { true }
+        PubkyProfileManager.startPaykitWallet = { events.append("start") }
+        PubkyProfileManager.stopPaykitWallet = { events.append("stop") }
+        let manager = PubkyProfileManager()
+        manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+        manager.authState = .authenticated
+
+        await XCTAssertThrowsErrorAsync {
+            try await manager.signOut { throw PubkyServiceError.authFailed("revoke failed") }
+        }
+
+        XCTAssertEqual(events, ["stop", "start"], "The revoke failed, so the identity keeps its wallet")
+    }
+
+    @MainActor
     func testARestoreWhileSignedInRetriesThePaykitOpen() async {
         let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
         let savedStart = PubkyProfileManager.startPaykitWallet
