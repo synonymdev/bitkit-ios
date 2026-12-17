@@ -818,12 +818,21 @@ struct AppScene: View {
             await contactsManager.waitUntilLoaded(timeout: .seconds(15))
             guard isCurrent() else { return }
             let contacts = contactsManager.contacts.map(\.publicKey)
-            let swaps: (restored: [String], known: [String])
-            do {
-                swaps = try await PubkySwapsRouteService.restoreSwaps(contacts: contacts)
-            } catch {
-                Logger.warn("Failed to restore Pubky Swaps routes: \(error)", context: "AppScene")
-                return
+            var swaps: (restored: [String], known: [String])
+            var waits = 0
+            while true {
+                do {
+                    swaps = try await PubkySwapsRouteService.restoreSwaps(contacts: contacts)
+                    break
+                } catch is ChannelFreeRailUnavailable where waits < 20 {
+                    // Spark starts after the node and lists its sends only once synced; a swap paid over it needs them.
+                    waits += 1
+                    try? await Task.sleep(for: .seconds(15))
+                    guard isCurrent() else { return }
+                } catch {
+                    Logger.warn("Failed to restore Pubky Swaps routes: \(error)", context: "AppScene")
+                    return
+                }
             }
             Logger.info("Restored \(swaps.restored.count) Pubky Swaps routes, \(swaps.known.count) known", context: "AppScene")
             guard isCurrent() else { return }
