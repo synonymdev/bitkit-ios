@@ -321,6 +321,20 @@ struct AppScene: View {
                 }
             }
             .onReceive(PaykitWalletService.feedReadPublisher) { presentIfReady() }
+            // As master does: once a sheet has closed and finished sliding out, the next request comes up.
+            .onChange(of: sheets.activeSheetConfiguration?.id) { _, activeSheetId in
+                guard activeSheetId == nil, !sheets.isReplacingSheet else { return }
+                Task {
+                    try? await Task.sleep(for: .milliseconds(700))
+                    guard sheets.activeSheetConfiguration == nil, !sheets.isReplacingSheet else { return }
+                    presentIfReady()
+                }
+            }
+            .onChange(of: app.showDrawer) { _, isShowing in
+                if !isShowing {
+                    presentIfReady()
+                }
+            }
             .onChange(of: pubkyProfile.automaticPaykitSession) { presentIfReady() }
             .onChange(of: pubkyProfile.sessionRestorationFailed) { _, failed in
                 if failed {
@@ -1111,8 +1125,8 @@ struct AppScene: View {
     }
 
     /// Presents a payable request nothing showed yet, with no sheet open, at each trigger: a session change, the scene
-    /// coming to the foreground, an unlock, or a feed read. A session with no read under its identity yet wakes the feed,
-    /// so that read comes at once and presents. Everything is read again after the wallet answers.
+    /// coming to the foreground, an unlock, a feed read or a sheet closing. A session with no read under its identity yet
+    /// wakes the feed, so that read comes at once and presents. Everything is read again after the wallet answers.
     private func presentIfReady() {
         if let session = pubkyProfile.automaticPaykitSession {
             PaykitWalletService.sessionActivated(identity: session.publicKey)
