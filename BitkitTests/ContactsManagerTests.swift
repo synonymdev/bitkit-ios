@@ -964,6 +964,36 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertNil(BackupService.storedContactProfileOverrides(), "A removed contact's override stays gone")
     }
 
+    func testAnEditOrTagChangeFromBeforeARemovalWritesNothingOnceTheContactIsAddedBack() async throws {
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: "owner")
+        let shown = try XCTUnwrap(manager.contacts.first?.profile)
+
+        let (upload, finishUpload) = AsyncStream<Void>.makeStream()
+        let (uploading, markUploading) = AsyncStream<Void>.makeStream()
+        let edit = Task {
+            try await manager.saveContactEdit(publicKey: aliceKey, expectedIdentity: ownerKey, isSessionCurrent: { true }) {
+                markUploading.yield()
+                for await _ in upload {}
+                return ContactEdit(name: "Old", bio: "", imageUrl: nil, links: [], tags: [])
+            }
+        }
+        var uploadStarted = uploading.makeAsyncIterator()
+        _ = await uploadStarted.next()
+        // Queued behind the edit, so it is still waiting when the contact goes.
+        let change = manager.updateContactTags(
+            publicKey: aliceKey, shownProfile: shown, expectedIdentity: ownerKey, isSessionCurrent: { true }
+        ) { $0 + ["old"] }
+        try await manager.removeContact(publicKey: aliceKey)
+        try await manager.addContact(publicKey: aliceKey, existingProfile: shown)
+        finishUpload.finish()
+        let saved = try await edit.value
+        _ = try? await change.value
+
+        XCTAssertNil(saved)
+        XCTAssertNil(BackupService.storedContactProfileOverrides(), "Nothing from before the removal lands on the added-back contact")
+    }
+
     func testRemovingAContactBlocksItAndDropsItsOverride() async throws {
         storeOverrides([aliceKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])
         let host = FakeContactsHost(saved: [aliceKey, bobKey])

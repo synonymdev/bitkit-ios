@@ -172,8 +172,12 @@ class ContactsManager: ObservableObject {
     private var resolvedProfiles: [String: ResolvedContactProfile] = [:]
     private var resolvedProfilesOwner: String?
     private var resolvedProfilesGeneration = 0
-    /// Contacts removed in this session, so an edit or tag change still queued for one writes no override back.
+    /// Contacts removed in this session and not added back, so an edit or tag change still queued for one writes no
+    /// override back.
     private var removedContactKeys: Set<String> = []
+    /// How many times each contact was removed in this session. An edit or tag change writes its override only while the
+    /// count is the one it started with, so one queued before a removal writes nothing even once the contact is added back.
+    private var contactRemovals: [String: Int] = [:]
     private let contactsHost: any PaykitContactsHost
     private let fetchFollows: @Sendable (String) async throws -> [String]
     private let fetchRemoteProfile: @Sendable (String) async throws -> PubkyProfile?
@@ -628,6 +632,7 @@ class ContactsManager: ObservableObject {
         stopPendingProfileLookups()
         tagChanges = [:]
         removedContactKeys = []
+        contactRemovals = [:]
         resolvedProfiles = [:]
         resolvedProfilesOwner = owner
     }
@@ -795,6 +800,7 @@ class ContactsManager: ObservableObject {
         let isCurrent = sessionCheck(isSessionCurrent)
         // In line with the contact's tag changes: a change queued while this saves applies over it, and neither is lost.
         let key = Self.contactKey(for: publicKey)
+        let removals = contactRemovals[key, default: 0]
         let previousChange = tagChanges[key]
         let (saved, markSaved) = AsyncStream<Void>.makeStream()
         tagChanges[key] = Task<Void, Error> { for await _ in saved {} }
@@ -821,6 +827,7 @@ class ContactsManager: ObservableObject {
             links: edit.links,
             tags: edit.tags,
             expectedIdentity: expectedIdentity,
+            removals: removals,
             isCurrent: isCurrent
         )
     }
@@ -837,6 +844,7 @@ class ContactsManager: ObservableObject {
         links: [PubkyProfileLink],
         tags: [String],
         expectedIdentity: String,
+        removals: Int,
         isCurrent: @MainActor () -> Bool
     ) async -> PubkyProfile? {
         guard let prefixedKey = PubkyPublicKeyFormat.normalized(publicKey) else { return nil }
@@ -859,7 +867,7 @@ class ContactsManager: ObservableObject {
             Logger.info("Dropped a contact update for an identity that is no longer signed in", context: "ContactsManager")
             return nil
         }
-        guard !removedContactKeys.contains(prefixedKey) else {
+        guard !removedContactKeys.contains(prefixedKey), contactRemovals[prefixedKey, default: 0] == removals else {
             Logger.info("Dropped a contact update for a removed contact", context: "ContactsManager")
             return nil
         }
@@ -892,12 +900,14 @@ class ContactsManager: ObservableObject {
     ) -> Task<Void, Error> {
         let key = Self.contactKey(for: publicKey)
         let isCurrent = sessionCheck(isSessionCurrent)
+        let removals = contactRemovals[key, default: 0]
         let previousChange = tagChanges[key]
         let change = Task<Void, Error> {
             _ = await previousChange?.result
-            guard isCurrent() else { return }
+            // A removal cancels the contact's last queued change.
+            guard isCurrent(), !Task.isCancelled else { return }
             await resolvePendingContactProfile(publicKey: publicKey)
-            guard isCurrent() else { return }
+            guard isCurrent(), !Task.isCancelled else { return }
             let latest = contacts.first(where: { $0.publicKey == key })?.profile ?? shownProfile
             await updateContact(
                 publicKey: publicKey,
@@ -907,6 +917,7 @@ class ContactsManager: ObservableObject {
                 links: latest.links,
                 tags: transform(latest.tags),
                 expectedIdentity: expectedIdentity,
+                removals: removals,
                 isCurrent: isCurrent
             )
         }
@@ -961,6 +972,7 @@ class ContactsManager: ObservableObject {
         }
         stopProfileLookups(for: [prefixedKey])
         removedContactKeys.insert(prefixedKey)
+        contactRemovals[prefixedKey, default: 0] += 1
         tagChanges[prefixedKey]?.cancel()
         tagChanges[prefixedKey] = nil
         Self.removeContactProfileOverrides(publicKeys: [prefixedKey])
@@ -1003,6 +1015,7 @@ class ContactsManager: ObservableObject {
         for key in deletedKeys {
             tagChanges[key]?.cancel()
             tagChanges[key] = nil
+            contactRemovals[key, default: 0] += 1
         }
         removedContactKeys.formUnion(deletedKeys)
         Self.removeContactProfileOverrides(publicKeys: deletedKeys)
