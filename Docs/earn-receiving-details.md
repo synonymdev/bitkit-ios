@@ -2,6 +2,8 @@
 
 Earn services request receiving details through Pubky Auth. USDT sharing is optional and uses the existing Arbitrum One account; it creates no account, enables no public-sharing setting, and grants no spending authority. Services see that address's public balance and history.
 
+On Paykit v0.2 Bitkit supports only `watch-only-account-v1`: it rejects `paykit-access-v1` and `usdt-address-v1`, alone or combined, as unsupported claims (see `pubky-auth-companion-claims.md`). The rest of this page describes the claims as Paykit v0.1 shared them.
+
 Use exactly one `x-bitkit-claim` parameter containing a dot-separated list of independent permissions:
 
 | Permission | Shared authority/details |
