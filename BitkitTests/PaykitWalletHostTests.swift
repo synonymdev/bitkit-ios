@@ -862,6 +862,41 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(PaykitWalletService.feedStep(stopped: false, more: false), .waitForMore)
     }
 
+    func testAWakeEndsTheFeedsWaitOrItsNextOne() async throws {
+        let waker = PaykitFeedWaker<Int>()
+        let quiet = try await waker.wait { 1 }
+        XCTAssertEqual(quiet, 1, "With no wake the wait's own result comes back")
+
+        let started = expectation(description: "wait started")
+        let (answer, answers) = AsyncStream.makeStream(of: Int.self)
+        let pending = Task {
+            try await waker.wait {
+                started.fulfill()
+                for await value in answer {
+                    return value
+                }
+                return 0
+            }
+        }
+        await fulfillment(of: [started], timeout: 5)
+        waker.wake()
+        let woken = try await pending.value
+        XCTAssertNil(woken, "A wake ends a running wait")
+
+        let joined = Task { try await waker.wait { 3 } }
+        // Lets the next wait start while the ended one still runs.
+        try await Task.sleep(for: .milliseconds(200))
+        answers.yield(2)
+        let joinedValue = try await joined.value
+        XCTAssertEqual(joinedValue, 2, "The next wait joins the one still running rather than starting another")
+
+        waker.wake()
+        let early = try await waker.wait { 4 }
+        XCTAssertNil(early, "A wake with no wait running ends the next one")
+        let next = try await waker.wait { 5 }
+        XCTAssertEqual(next, 5, "Only once")
+    }
+
     func testOpeningClearsAStoreThatIsNotThisIdentitysLiveWallet() {
         let marker = PaykitEnrollmentState(
             reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: "pubkyA",
