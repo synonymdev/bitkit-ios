@@ -118,7 +118,7 @@ final class AppReset: WipeStepExecutor {
             // remote revoke may stall, so the wait is bounded.
             try await Self.bounded("Pubky teardown") { await PubkyProfileManager.clearLocalState() }
             await ReceiveAddressReservationStore.shared.clear()
-            await PaykitWalletService.shared.wipe()
+            try await PaykitWalletService.shared.wipe()
         case .wipeKeychain:
             try await Self.wipeKeychainAndResetVssClient()
         case .resetSettings:

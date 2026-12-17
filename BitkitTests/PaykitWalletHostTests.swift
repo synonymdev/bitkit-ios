@@ -408,7 +408,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         }
     }
 
-    private func makeLifecycle(_ recorder: Recorder, holdOpen: Bool = false) -> PaykitWalletLifecycle<String> {
+    private func makeLifecycle(_ recorder: Recorder, holdOpen: Bool = false, failRemoval: Bool = false) -> PaykitWalletLifecycle<String> {
         PaykitWalletLifecycle(operations: .init(
             open: { attempt in
                 let name = recorder.opening(attempt)
@@ -428,7 +428,12 @@ final class PaykitWalletLifecycleTests: XCTestCase {
                 }
                 recorder.record("feed ended \(wallet)")
             },
-            removeStore: { recorder.record("remove store") }
+            removeStore: {
+                recorder.record("remove store")
+                if failRemoval {
+                    throw CocoaError(.fileWriteNoPermission)
+                }
+            }
         ))
     }
 
@@ -441,34 +446,43 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         }
     }
 
-    func testAWipeDuringOpenShutsDownWhatTheStartOpenedAndWritesNothing() async {
+    func testAWipeDuringOpenShutsDownWhatTheStartOpenedAndWritesNothing() async throws {
         let recorder = Recorder()
         let lifecycle = makeLifecycle(recorder, holdOpen: true)
         let start = Task { await lifecycle.start() }
         await waitUntil { recorder.attempt != nil }
 
-        let wipe = Task { await lifecycle.wipe() }
+        let wipe = Task { try await lifecycle.wipe() }
         await waitUntil { recorder.attempt?.isCurrent == false }
         recorder.release()
         await start.value
-        await wipe.value
+        try await wipe.value
 
         XCTAssertEqual(recorder.events, ["marker refused", "close wallet1", "remove store"])
         let wallet = await lifecycle.wallet
         XCTAssertNil(wallet)
     }
 
-    func testWipeRemovesTheStoreOnlyAfterTheFeedEnded() async {
+    func testWipeRemovesTheStoreOnlyAfterTheFeedEnded() async throws {
         let recorder = Recorder()
         let lifecycle = makeLifecycle(recorder)
         await lifecycle.start()
         await waitUntil { recorder.events.contains("feed wallet1") }
 
-        await lifecycle.wipe()
+        try await lifecycle.wipe()
 
         // The feed may end before or after the wallet's close returns, but always before the store goes.
         XCTAssertEqual(recorder.events.last, "remove store")
         XCTAssertEqual(Set(recorder.events.dropLast()), ["marker wallet1", "feed wallet1", "close wallet1", "feed ended wallet1"])
+    }
+
+    func testAWipeThatCannotDeleteTheStoreFails() async throws {
+        let lifecycle = makeLifecycle(Recorder(), failRemoval: true)
+
+        do {
+            try await lifecycle.wipe()
+            XCTFail("A store left on disk fails the wipe")
+        } catch is CocoaError {}
     }
 
     func testAStartAfterShutdownOpensAgainAndAStartWhileOpenDoesNothing() async {
@@ -522,7 +536,8 @@ final class PaykitWalletServiceTests: XCTestCase {
         var legacy = marker
         legacy.identity = nil
         XCTAssertEqual(reset(legacy), Reset(removeStore: true, dropMarker: true))
-        XCTAssertEqual(reset(marker, database: false), Reset(dropMarker: true))
+        XCTAssertEqual(reset(marker, database: false), Reset(removeStore: true, dropMarker: true))
+        XCTAssertEqual(reset(marker, store: false, database: false), Reset(dropMarker: true))
     }
 
     func testHomeserverWritesThatMayHaveAppliedAreTimeouts() {

@@ -30,8 +30,8 @@ final class PaykitWalletService: Sendable {
     }
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.
-    func wipe() async {
-        await lifecycle.wipe()
+    func wipe() async throws {
+        try await lifecycle.wipe()
     }
 
     private static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
@@ -45,12 +45,8 @@ final class PaykitWalletService: Sendable {
         },
         feed: { await PaykitWalletService.runFeed($0) },
         removeStore: {
-            do {
-                if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
-                    try FileManager.default.removeItem(at: Env.paykitStorage)
-                }
-            } catch {
-                Logger.error("Failed to delete the Paykit store: \(error)", context: PaykitWalletService.context)
+            if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
+                try FileManager.default.removeItem(at: Env.paykitStorage)
             }
         }
     )
@@ -71,8 +67,9 @@ final class PaykitWalletService: Sendable {
             return StoreReset(removeStore: storeExists, dropMarker: true)
         }
         if state.appId != nil, !databaseExists {
-            // The marker came back without its store (a device backup restored here, or a reinstall).
-            return StoreReset(dropMarker: true)
+            // The marker came back without its store (a device backup restored here, or a reinstall); files left beside
+            // the missing database go too.
+            return StoreReset(removeStore: storeExists, dropMarker: true)
         }
         return StoreReset()
     }

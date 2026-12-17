@@ -8,7 +8,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var open: @Sendable (PaykitOpenAttempt) async throws -> Wallet?
         var close: @Sendable (Wallet) async -> Void
         var feed: @Sendable (Wallet) async -> Void
-        var removeStore: @Sendable () -> Void
+        var removeStore: @Sendable () throws -> Void
     }
 
     private enum Step {
@@ -28,19 +28,19 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     func start() async {
         let current = attempt ?? PaykitOpenAttempt()
         attempt = current
-        await run(.open(current))
+        try? await run(.open(current))
     }
 
     /// Ends the feed and releases the store's writer, so another handle can open it.
     func shutdown() async {
         endAttempt()
-        await run(.close)
+        try? await run(.close)
     }
 
-    /// Shuts down, then deletes the store once nothing uses it.
-    func wipe() async {
+    /// Shuts down, then deletes the store once nothing uses it; throws when the store could not be deleted.
+    func wipe() async throws {
         endAttempt()
-        await run(.wipe)
+        try await run(.wipe)
     }
 
     private func endAttempt() {
@@ -48,17 +48,17 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         attempt = nil
     }
 
-    private func run(_ step: Step) async {
+    private func run(_ step: Step) async throws {
         let previous = tail
         let task = Task {
             await previous?.value
-            await perform(step)
+            try await perform(step)
         }
-        tail = task
-        await task.value
+        tail = Task { _ = await task.result }
+        try await task.value
     }
 
-    private func perform(_ step: Step) async {
+    private func perform(_ step: Step) async throws {
         switch step {
         case let .open(attempt):
             await open(attempt)
@@ -66,7 +66,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             await close()
         case .wipe:
             await close()
-            operations.removeStore()
+            try operations.removeStore()
         }
     }
 
