@@ -49,15 +49,16 @@ final class ContactsManagerTests: XCTestCase {
         }
         XCTAssertTrue(manager.isAwaitingFirstLoad, "Between the wallet opening and its reload, no error shows")
 
-        first.cancel()
-        await first.value
+        // The first reload holds the paused read; the second waits for it, and ends when cancelled.
+        second.cancel()
+        await second.value
         XCTAssertEqual(manager.walletReloads, 1, "One reload ending ends only its own count")
         XCTAssertTrue(manager.isAwaitingFirstLoad, "One reload ending leaves the other's wait in place")
         try? await manager.loadContacts(for: "owner")
         XCTAssertTrue(manager.isAwaitingFirstLoad, "A screen's own load meanwhile ends no reload's wait")
 
         await host.resumeRead(with: [aliceKey])
-        await second.value
+        await first.value
         XCTAssertEqual(manager.walletReloads, 0)
         XCTAssertFalse(manager.isAwaitingFirstLoad)
         XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
@@ -85,6 +86,57 @@ final class ContactsManagerTests: XCTestCase {
         await host.resumeRead(with: [aliceKey])
         await stale.value
         XCTAssertEqual(manager.walletReloads, 0, "The reload from before the reset never ends a count started after it")
+    }
+
+    func testAReloadResetBeforeItStartsReadsNothing() async {
+        let host = FakeContactsHost(saved: [aliceKey])
+        let manager = makeManager(host: host, fetch: { _ in nil })
+
+        let reload = manager.reloadAfterWalletOpened(for: "owner") { true }
+        manager.reset()
+        await reload.value
+
+        let reads = await host.reads
+        XCTAssertEqual(reads, 0, "A reset that came first ends the reload before it reads")
+        XCTAssertTrue(manager.contacts.isEmpty)
+    }
+
+    func testAReloadWhoseSessionEndsDuringItsReadAppliesNothing() async {
+        let host = FakeContactsHost(saved: [aliceKey])
+        await host.pauseNextRead()
+        let manager = makeManager(host: host, fetch: { _ in nil })
+        var isCurrent = true
+
+        let reload = manager.reloadAfterWalletOpened(for: "owner") { isCurrent }
+        while await !host.isReadPaused {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        isCurrent = false
+        await host.resumeRead(with: [aliceKey])
+        await reload.value
+
+        XCTAssertTrue(manager.contacts.isEmpty, "A session that ended while the read ran gets none of its contacts")
+        XCTAssertFalse(manager.hasLoaded)
+    }
+
+    func testTheManagersHereNeverReadTheAppsWalletStarts() {
+        PaykitWalletStarts.shared.begin()
+        defer { PaykitWalletStarts.end() }
+
+        XCTAssertFalse(makeManager(host: FakeContactsHost(saved: []), fetch: { _ in nil }).isAwaitingFirstLoad)
+    }
+
+    func testTheAppsWalletStartEndsInOneRunLoopHop() async {
+        let wasOpening = PaykitWalletStarts.shared.isOpening
+        PaykitWalletStarts.shared.begin()
+        PaykitWalletStarts.end()
+        XCTAssertTrue(PaykitWalletStarts.shared.isOpening)
+
+        let hopped = expectation(description: "The hop queued after the end ran")
+        RunLoop.main.perform { hopped.fulfill() }
+        await fulfillment(of: [hopped], timeout: 2)
+
+        XCTAssertEqual(PaykitWalletStarts.shared.isOpening, wasOpening, "The end ran in the hop queued before this one")
     }
 
     func testTheFirstLoadIsAwaitedWhileAWalletStartIsOpening() async {
@@ -1396,7 +1448,7 @@ final class ContactsManagerTests: XCTestCase {
             currentIdentity: { identity },
             currentDate: { clock.now() },
             shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false }),
-            walletStarts: walletStarts
+            walletStarts: walletStarts ?? PaykitWalletStarts()
         )
     }
 

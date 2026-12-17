@@ -324,12 +324,12 @@ struct AppScene: View {
             // The one reload an opened wallet starts, under the foreground refresh's guards; every screen reads its contacts
             // from the manager it fills.
             .onReceive(PaykitWalletService.walletOpenedPublisher) {
-                guard let session = foregroundContactSession, pubkyProfile.automaticPaykitSession == session,
+                guard let session = localContactSession, pubkyProfile.automaticPaykitSession == session,
                       let check = pubkyProfile.sessionCheck(), check.session == session
                 else { return }
                 startShopContactImport()
                 contactsManager.reloadAfterWalletOpened(for: session.publicKey) {
-                    check.isCurrent() && foregroundContactSession == session && pubkyProfile.automaticPaykitSession == session
+                    check.isCurrent() && localContactSession == session && pubkyProfile.automaticPaykitSession == session
                 }
             }
             .onChange(of: navigation.currentRoute) { oldRoute, newRoute in
@@ -890,14 +890,18 @@ struct AppScene: View {
         }
     }
 
-    /// The signed-in session whose contacts the foreground keeps current, while contacts are on. A Ring identity has no
-    /// contacts here, and nothing refreshes while a wipe runs.
-    private var foregroundContactSession: PubkyProfileManager.SignedInSession? {
-        guard isContactRefreshForeground, network.isConnected, PaykitFeatureFlags.isUIEnabled,
-              wallet.walletExists == true, !wipeCoordinator.isGateUp, pubkyProfile.authState == .authenticated,
-              !pubkyProfile.isRingAdoptedIdentity
+    /// The signed-in session whose saved contacts the foreground reads, while contacts are on. The wallet's allow list
+    /// is local, so this needs no network. A Ring identity has no contacts here, and nothing reads while a wipe runs.
+    private var localContactSession: PubkyProfileManager.SignedInSession? {
+        guard isContactRefreshForeground, PaykitFeatureFlags.isUIEnabled, wallet.walletExists == true, !wipeCoordinator.isGateUp,
+              pubkyProfile.authState == .authenticated, !pubkyProfile.isRingAdoptedIdentity
         else { return nil }
         return pubkyProfile.currentSession
+    }
+
+    /// `localContactSession` while online, for the refreshes and imports that reach pubky.app.
+    private var foregroundContactSession: PubkyProfileManager.SignedInSession? {
+        network.isConnected ? localContactSession : nil
     }
 
     private func refreshForegroundContacts() async {

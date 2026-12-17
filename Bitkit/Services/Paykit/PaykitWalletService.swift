@@ -29,11 +29,11 @@ final class PaykitWalletStarts {
         }
     }
 
-    /// `end()` of the app's one counter, for callers off the main actor.
+    /// `end()` of the app's one counter, for callers off the main actor, in the same one run-loop hop.
     nonisolated static func end() {
         RunLoop.main.perform {
             MainActor.assumeIsolated {
-                shared.end()
+                shared.count -= 1
             }
         }
     }
