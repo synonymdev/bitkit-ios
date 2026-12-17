@@ -45,6 +45,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
             self.payResult = payResult
         }
 
+        /// Runs while the request is being sent, as a feed read that lands meanwhile would.
+        private var duringSend: (@Sendable () -> Void)?
+
+        func set(duringSend: @escaping @Sendable () -> Void) {
+            self.duringSend = duringSend
+        }
+
         func set(sendResult: Result<SentRequest, Error>) {
             self.sendResult = sendResult
         }
@@ -74,6 +81,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         func sendRequest(to: Data, draft: RequestDraft) async throws -> SentRequest {
             drafts.append((to, draft, orders.saved))
+            duringSend?()
             return try sendResult.get()
         }
 
@@ -558,6 +566,29 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(order.invoice, "lnbcrt1")
         XCTAssertEqual(order.address, address)
         XCTAssertEqual(orders.saved, [order])
+    }
+
+    func testASendKeepsWhatTheFeedMatchedToTheOrderWhileItRan() async throws {
+        let payer = try key(2)
+        let hash = Data(repeating: 5, count: 32)
+        await wallet.set(sendResult: .success(SentRequest(
+            msgId: "m1", delivery: .kept(batchId: Data([1])), request: RequestId(payee: Data(repeating: 7, count: 32), requestHash: hash)
+        )))
+        let orders = try XCTUnwrap(orders)
+        await wallet.set(duringSend: {
+            var matched = orders.saved
+            matched[0].record = Data([3])
+            matched[0].status = .accepted
+            try? orders.save(matched)
+        })
+
+        let endpoints = [ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")]
+        let order = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "Lunch", expiresAt: nil, endpoints: endpoints)
+
+        XCTAssertEqual(orders.saved.first?.record, Data([3]), "The record the feed matched stays")
+        XCTAssertEqual(orders.saved.first?.status, .accepted, "The status the feed moved on stays")
+        XCTAssertEqual(orders.saved.first?.requestHash, hash)
+        XCTAssertEqual(order.status, .accepted)
     }
 
     func testARequestWithoutANoteCarriesAReferenceBothAppsReadAsNoNote() async throws {
