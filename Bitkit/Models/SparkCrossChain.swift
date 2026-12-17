@@ -178,10 +178,15 @@ enum SparkCrossChain {
     }
 
     /// The record to show when a poll returns `fetched`: a settled order (delivered, failed or refunded) is never
-    /// replaced by an older read of it that is still open.
+    /// replaced by an older read of it that is still open, nor by a settled read without the delivered amount or
+    /// transaction it holds, as one another device backed up.
     nonisolated static func latest(_ current: SparkCrossChainRecord?, fetched: SparkCrossChainRecord) -> SparkCrossChainRecord {
-        guard let current, current.orderId == fetched.orderId, !current.status.isOpen, fetched.status.isOpen else { return fetched }
-        return current
+        guard let current, current.orderId == fetched.orderId, !current.status.isOpen else { return fetched }
+        if fetched.status.isOpen {
+            return current
+        }
+        let dropsDelivery = (fetched.deliveredAmount == nil && current.deliveredAmount != nil) || (fetched.txHash == nil && current.txHash != nil)
+        return dropsDelivery ? current : fetched
     }
 
     /// Whether a cross-chain send is still open, so no other payment may start: one in flight now, or a journaled one

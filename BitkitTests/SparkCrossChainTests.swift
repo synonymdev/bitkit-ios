@@ -772,6 +772,12 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertEqual(SparkCrossChain.latest(pending, fetched: delivered), delivered)
         XCTAssertEqual(SparkCrossChain.latest(delivered, fetched: pending), delivered, "A late pending read never replaces a delivered order")
         XCTAssertEqual(SparkCrossChain.latest(needsAttention, fetched: pending), pending, "An order needing attention can still move on")
+        let backedUp = try XCTUnwrap(SparkCrossChain.record(
+            of: Self.payment(status: .completed, conversion: .completed, delivered: 9_800_000, txHash: "0xabc"),
+            sourcePubkey: nil
+        ))
+        XCTAssertEqual(SparkCrossChain.latest(backedUp, fetched: delivered), backedUp, "A settled read never drops the delivery shown")
+        XCTAssertEqual(SparkCrossChain.latest(delivered, fetched: backedUp), backedUp)
 
         let bridging = Self.payment(status: .completed)
         let confirmed = Self.payment(status: .completed, conversion: .completed)

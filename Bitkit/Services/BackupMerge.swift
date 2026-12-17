@@ -86,7 +86,8 @@ enum BackupMerge {
             }
         }
         var settled = false
-        for delivery in settledDeliveries(stored: stored.activities, local: local) {
+        // A payment sync can store a missing USDT send pending first, so its settled delivery is offered too.
+        for delivery in settledDeliveries(stored: stored.activities, local: local) + missingDeliveries(missing) {
             if try await activity.setStoredSettledUsdtDelivery(delivery) {
                 settled = true
             }
@@ -102,6 +103,15 @@ enum BackupMerge {
                   case let .lightning(ownLightning) = own[scopedId(remote)],
                   ActivityService.settledUsdtDelivery(stored: storedLightning, over: ownLightning) != nil
             else { return nil }
+            return storedLightning
+        }
+    }
+
+    /// The missing stored Lightning activities with a cross-chain delivery, which the core queue checks against the row
+    /// a payment sync may have stored meanwhile.
+    static func missingDeliveries(_ missing: [Activity]) -> [LightningActivity] {
+        missing.compactMap { remote in
+            guard case let .lightning(storedLightning) = remote, storedLightning.crossChain != nil else { return nil }
             return storedLightning
         }
     }

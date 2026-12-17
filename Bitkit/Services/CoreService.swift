@@ -1000,7 +1000,8 @@ class ActivityService {
     }
 
     /// The cross-chain record to keep on an activity written with `update`: the stored one when there is no update or
-    /// the update is an older open read of a settled order, else the update, keeping the stored source key it lacks.
+    /// the update is an older open read of a settled order, else the update, keeping the stored source key, and for the
+    /// same settled order the delivered amount and transaction, it lacks.
     static func storedCrossChain(_ update: CrossChainTransfer?, over existing: CrossChainTransfer?) -> CrossChainTransfer? {
         guard var update else { return existing }
         guard let existing else { return update }
@@ -1009,6 +1010,10 @@ class ActivityService {
             return existing
         }
         update.sourcePubkey = update.sourcePubkey ?? existing.sourcePubkey
+        if existing.orderId == update.orderId, !isOpen(existing.status) {
+            update.deliveredAmount = update.deliveredAmount ?? existing.deliveredAmount
+            update.txHash = update.txHash ?? existing.txHash
+        }
         return update
     }
 
@@ -1495,20 +1500,25 @@ class ActivityService {
 
     /// The Lightning activity `local` with the settled USDT delivery another device backed up in `stored`, or nil when
     /// `stored` settles nothing `local` still holds open: a USDT send from Spending whose delivery here is pending, or
-    /// missing, takes the stored settled delivery, its status, delivered amount and transaction, and never the reverse.
+    /// missing, takes the stored settled delivery, its status, delivered amount and transaction, and never the reverse;
+    /// one settled here takes the stored status and the delivered amount or transaction it lacks.
     static func settledUsdtDelivery(stored: LightningActivity, over local: LightningActivity) -> LightningActivity? {
         guard local.txType == .sent, local.invoice.lowercased().hasPrefix("ethereum:"), let delivery = stored.crossChain,
               !isOpenDelivery(delivery.status)
         else { return nil }
-        if let own = local.crossChain, own.orderId != delivery.orderId || !isOpenDelivery(own.status) {
+        if let own = local.crossChain, own.orderId != delivery.orderId {
             return nil
         }
         var merged = local
-        merged.crossChain = storedCrossChain(delivery, over: local.crossChain)
+        if let own = local.crossChain, !isOpenDelivery(own.status) {
+            merged.crossChain = storedCrossChain(own, over: delivery)
+        } else {
+            merged.crossChain = storedCrossChain(delivery, over: local.crossChain)
+        }
         if keepsUsdtSendStatus(existing: stored.status, update: local.status, invoice: local.invoice) {
             merged.status = stored.status
         }
-        return merged
+        return merged == local ? nil : merged
     }
 
     private static func isOpenDelivery(_ status: CrossChainTransferStatus) -> Bool {

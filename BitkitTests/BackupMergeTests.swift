@@ -125,6 +125,25 @@ final class BackupMergeTests: XCTestCase {
         XCTAssertEqual(BackupMerge.settledDeliveries(stored: [.lightning(pending)], local: [.lightning(settled)]), [])
     }
 
+    func testADeliveredUsdtSendStillPendingTakesTheStoredStatusAndTheTransactionItLacks() throws {
+        let stored = usdtSend(status: .succeeded, delivery: .completed, delivered: "9800000", txHash: "0xabc")
+        let local = usdtSend(status: .pending, delivery: .completed, delivered: "9800000")
+
+        let merged = try XCTUnwrap(ActivityService.settledUsdtDelivery(stored: stored, over: local))
+        XCTAssertEqual(merged.status, .succeeded)
+        XCTAssertEqual(merged.crossChain?.txHash, "0xabc")
+        // A later read of the same settled order without its transaction keeps the one stored.
+        XCTAssertEqual(ActivityService.storedCrossChain(local.crossChain, over: merged.crossChain)?.txHash, "0xabc")
+    }
+
+    func testAMissingUsdtSendOffersItsDeliveryForTheRowASyncMayHaveStored() {
+        let send = usdtSend(status: .succeeded, delivery: .completed, delivered: "9800000", txHash: "0xabc")
+        var plain = send
+        plain.crossChain = nil
+
+        XCTAssertEqual(BackupMerge.missingDeliveries([.lightning(send), .lightning(plain)]), [send])
+    }
+
     private func usdtSend(
         status: PaymentState,
         delivery: CrossChainTransferStatus,

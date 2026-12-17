@@ -1338,6 +1338,7 @@ struct UsdtSendView: View {
                 guard !Task.isCancelled, !submitted else { return }
                 fallBackToUsdt()
                 do { try await Task.sleep(for: retryDelay) } catch { return }
+                guard !submitted else { return }
                 retryDelay = min(retryDelay * 2, Self.spendingRouteMaxRetryDelay)
             }
         }
