@@ -1234,19 +1234,33 @@ actor OnchainSendAttemptService {
     /// A Paykit v0.1 request payment the network accepted, whose request this version can no longer pay or prove. Only its
     /// sent activity is saved, so the attempt resolves and stops sending every new send to Send Pending.
     func resolveAcceptedRequestSend(context: OnchainSendPendingContext) async throws -> OnchainSendLocalResolution? {
-        guard nativeDispatchInProgress == nil, requestFollowupInProgress == nil,
-              var attempt = try pendingAttempt(context: context), attempt.requestId != nil, attempt.orderId == nil,
-              attempt.status == .accepted, !attempt.localFollowupComplete, let txid = attempt.txid
+        guard let attempt = try pendingAttempt(context: context) else { return nil }
+        return try await resolveAcceptedRequest(attempt)
+    }
+
+    /// The same at startup and on each sync, as the v0.1 reconcile settled it: an upgraded wallet's accepted v0.1 request
+    /// payment never holds back new sends or loses its sent activity.
+    @discardableResult
+    func resolveAcceptedRequestSend(walletId: String) async throws -> OnchainSendLocalResolution? {
+        guard let attempt = try currentAttempt(), attempt.walletId == walletId else { return nil }
+        return try await resolveAcceptedRequest(attempt)
+    }
+
+    private func resolveAcceptedRequest(_ original: OnchainSendAttempt) async throws -> OnchainSendLocalResolution? {
+        guard nativeDispatchInProgress == nil, requestFollowupInProgress == nil, original.requestId != nil, original.orderId == nil,
+              original.status == .accepted, !original.localFollowupComplete, let txid = original.txid
         else { return nil }
-        requestFollowupInProgress = attempt.id
+        requestFollowupInProgress = original.id
         defer { requestFollowupInProgress = nil }
-        attempt = try await winningFollowupAttempt(attempt)
+        let attempt = try await winningFollowupAttempt(original)
         let activity = try await localFollowup.save(attempt)
         try acknowledgeLocalFollowup(txid: txid)
-        return OnchainSendLocalResolution(
+        let resolution = OnchainSendLocalResolution(
             attemptId: attempt.id, walletId: attempt.walletId, txid: txid, amountSats: activity.value, contact: activity.contact,
             activity: activity
         )
+        Self.localResolutionSubject.send(resolution)
+        return resolution
     }
 
     @discardableResult

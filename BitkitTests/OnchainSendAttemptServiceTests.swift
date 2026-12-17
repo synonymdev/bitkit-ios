@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import Combine
 import LDKNode
 import XCTest
 
@@ -211,6 +212,43 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         XCTAssertEqual(store.snapshot().first?.localFollowupComplete, true)
         let afterwards = try await service.unresolvedAttempt(walletId: walletId)
         XCTAssertNil(afterwards, "A new send is no longer sent to Send Pending")
+    }
+
+    func testAnAcceptedV01RequestPaymentResolvesAtStartupWithoutSendPending() async throws {
+        let store = MemoryAttemptStore()
+        let accepted = OnchainSendAttempt(
+            id: UUID(), walletId: walletId,
+            requestId: OnchainSendRequestID(paymentRequestId: "request", counterparty: "payee", billingPeriodStartsAt: nil),
+            orderId: nil, address: "bcrt1qrequest", amountSats: 1000, isMaxAmount: false, status: .accepted, txid: txid,
+            followupContext: .init(feeSats: 100, feeRate: 1, tags: [], contact: nil, createdAt: 123),
+            recoveryContext: .init(inputs: [.init(txid: String(repeating: "cd", count: 32), vout: 0)],
+                                   satsPerVbyte: 1, paymentIdentity: "payer", candidateTxids: [txid])
+        )
+        try store.save([accepted])
+        let followup = SavingFollowup()
+        let service = OnchainSendAttemptService(store: store, localFollowup: followup)
+        let published = expectation(description: "An open Send Pending learns the outcome")
+        let attemptId = accepted.id
+        let subscription = OnchainSendAttemptService.localResolutionPublisher.sink {
+            if $0.attemptId == attemptId {
+                published.fulfill()
+            }
+        }
+        defer { subscription.cancel() }
+        let other = try await service.resolveAcceptedRequestSend(walletId: "node:other")
+        XCTAssertNil(other, "Another wallet's startup leaves the attempt alone")
+
+        let resolution = try await service.resolveAcceptedRequestSend(walletId: walletId)
+
+        XCTAssertEqual(resolution?.attemptId, accepted.id)
+        XCTAssertEqual(followup.saved.map(\.id), [accepted.id], "Its sent activity is saved")
+        XCTAssertEqual(store.snapshot().first?.localFollowupComplete, true)
+        let blocking = try await service.unresolvedAttempt(walletId: walletId)
+        XCTAssertNil(blocking, "A new send is no longer sent to Send Pending")
+        await fulfillment(of: [published], timeout: 5)
+        let again = try await service.resolveAcceptedRequestSend(walletId: walletId)
+        XCTAssertNil(again, "The next startup saves nothing twice")
+        XCTAssertEqual(followup.saved.count, 1)
     }
 
     func testAcceptedConfirmationStaysPendingUntilOriginalFollowupCompletes() async throws {

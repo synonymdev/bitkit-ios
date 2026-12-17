@@ -202,9 +202,9 @@ class WalletViewModel: ObservableObject {
         )
         Task {
             do {
-                _ = try await onchainAttemptService.resumeAcceptedTransfer(
-                    walletId: OnchainSendAttemptService.walletId(index: lightningService.currentWalletIndex)
-                )
+                let walletId = OnchainSendAttemptService.walletId(index: lightningService.currentWalletIndex)
+                _ = try await onchainAttemptService.resumeAcceptedTransfer(walletId: walletId)
+                try await onchainAttemptService.resolveAcceptedRequestSend(walletId: walletId)
             } catch {
                 Logger.warn("Accepted order local follow-up remains guarded: \(error)", context: "WalletViewModel")
             }
@@ -215,6 +215,7 @@ class WalletViewModel: ObservableObject {
                 guard try await onchainAttemptService.observeTransaction(txid: txid, walletId: walletId, isConfirmed: isConfirmed) else { return }
                 _ = try await onchainAttemptService.resumeAcceptedOrdinarySend(walletId: walletId, observedTxid: txid)
                 _ = try await onchainAttemptService.resumeAcceptedTransfer(walletId: walletId)
+                try await onchainAttemptService.resolveAcceptedRequestSend(walletId: walletId)
             } catch {
                 Logger.warn("Observed payment local follow-up remains guarded: \(error)", context: "WalletViewModel")
             }
