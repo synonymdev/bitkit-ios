@@ -506,74 +506,38 @@ final class ContactsManagerTests: XCTestCase {
 
     // MARK: - Refresh
 
-    func testRefreshCoalescesOverlappingReads() async throws {
-        let host = FakeContactsHost(saved: [aliceKey])
-        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
-        try await manager.loadContacts(for: "owner")
-        await host.pauseNextRead()
-
-        let foreground = Task { try await manager.refreshContacts(for: "owner") }
-        await waitUntilReadPaused(host)
-        var checkoutStarted = false
-        let checkout = Task {
-            checkoutStarted = true
-            try await manager.refreshContacts(for: "owner")
-        }
-        while !checkoutStarted {
-            await Task.yield()
-        }
-        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
-        await host.resumeRead(with: [aliceKey, bobKey])
-        try await foreground.value
-        try await checkout.value
-
-        var reads = await host.reads
-        XCTAssertEqual(reads, 2, "The two refreshes share one read")
-        XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), [aliceKey, bobKey])
-        try await manager.refreshContacts(for: "owner")
-        reads = await host.reads
-        XCTAssertEqual(reads, 3)
-    }
-
-    func testCancellingOneRefreshDoesNotCancelAnotherWaiter() async throws {
-        let host = FakeContactsHost(saved: [aliceKey])
-        await host.pauseNextRead()
-        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
-        let foreground = Task { try await manager.refreshContacts(for: "owner") }
-        await waitUntilReadPaused(host)
-        var checkoutStarted = false
-        let checkout = Task {
-            checkoutStarted = true
-            try await manager.refreshContacts(for: "owner")
-        }
-        while !checkoutStarted {
-            await Task.yield()
-        }
-        foreground.cancel()
-        let cancelled = await foreground.result
-        XCTAssertThrowsError(try cancelled.get()) { XCTAssertTrue($0 is CancellationError) }
-        XCTAssertTrue(manager.isLoading)
-        await host.resumeRead(with: [aliceKey])
-        try await checkout.value
-        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
-        let reads = await host.reads
-        XCTAssertEqual(reads, 1)
-    }
-
-    func testRefreshWaitsForOlderLoadThenReadsFreshContacts() async throws {
-        let host = FakeContactsHost(saved: [aliceKey])
+    func testARefreshOvertakesAnOlderLoadAndOnlyTheNewestApplies() async throws {
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
         await host.pauseNextRead()
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
         let older = Task { try await manager.loadContacts(for: "owner") }
         await waitUntilReadPaused(host)
-        let refresh = Task { try await manager.refreshContacts(for: "owner") }
-        await Task.yield()
-        await host.resumeRead(with: [aliceKey, bobKey])
+
+        try await manager.refreshContacts(for: "owner") { true }
+        await host.resumeRead(with: [aliceKey])
         try await older.value
-        try await refresh.value
+
         let reads = await host.reads
-        XCTAssertEqual(reads, 2, "The refresh reads again once the older load ends")
-        XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), [aliceKey, bobKey])
+        XCTAssertEqual(reads, 2, "The refresh reads again at once rather than joining the older read")
+        XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), [aliceKey, bobKey], "The older read's result is dropped")
+        XCTAssertFalse(manager.isLoading)
+    }
+
+    func testARefreshWhoseSessionEndedBeforeItStartsLeavesALiveLoadAlone() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        await host.pauseNextRead()
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        let live = Task { try await manager.refreshContacts(for: "owner") { true } }
+        await waitUntilReadPaused(host)
+
+        try await manager.refreshContacts(for: "owner") { false }
+        await host.resumeRead(with: [aliceKey])
+        try await live.value
+
+        let reads = await host.reads
+        XCTAssertEqual(reads, 1, "The ended session's refresh never read")
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey], "The live caller's load still applied")
+        XCTAssertFalse(manager.isLoading)
     }
 
     // MARK: - Add
