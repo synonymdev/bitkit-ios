@@ -639,6 +639,50 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertNil(try Keychain.loadString(key: .paykitSession))
     }
 
+    func testAVoidedRegisteredIdentityIsRefusedBeforeItQueues() async throws {
+        let gate = Gate()
+        let queued = Count()
+        let service = PubkySessionService(backend: .stub(
+            signIn: { _ in
+                await gate.pass()
+                return Self.grantSession(secret: "sign-in-secret")
+            },
+            signUp: { _, _, _ in Self.grantSession(secret: "signup-secret") },
+            queuedSignInChange: { queued.add() }
+        ))
+        let identity = try await service.registerIdentity(secretKeyHex: "secret-key", homeserverPublicKey: Self.rawPublicKey, signupCode: nil)
+        try await service.signOut()
+        let signIn = Task { try await service.signIn(secretKeyHex: "secret-key") }
+        await gate.waitUntilEntered()
+        let queuedBefore = queued.value
+
+        do {
+            try await service.activateRegisteredIdentity(identity)
+            XCTFail("A sign-up a sign-out voided must not activate")
+        } catch PubkyServiceError.identityChanged {}
+        XCTAssertEqual(queued.value, queuedBefore, "It is refused before it waits behind the sign-in under way")
+        gate.open()
+        _ = try? await signIn.value
+    }
+
+    func testATeardownWhileTheWalletStartsFailsTheSignIn() async throws {
+        let gate = Gate()
+        let service = PubkySessionService(backend: .stub(
+            signIn: { _ in Self.grantSession(secret: "sign-in-secret") },
+            startPaykitWallet: { await gate.pass() }
+        ))
+        let signIn = Task { try await service.signIn(secretKeyHex: "secret-key") }
+        await gate.waitUntilEntered()
+
+        await service.beginProfileTeardown()
+        gate.open()
+
+        do {
+            _ = try await signIn.value
+            XCTFail("A sign-in a teardown overtook while its wallet started never reports done")
+        } catch PubkyServiceError.identityChanged {}
+    }
+
     func testARegisteredIdentityStoresTheKeyItSignedUpWithWhenItActivates() async throws {
         let service = PubkySessionService(backend: .stub(signUp: { _, _, _ in Self.grantSession(secret: "signup-secret") }))
         let identity = try await service.registerIdentity(secretKeyHex: "secret-key", homeserverPublicKey: Self.rawPublicKey, signupCode: nil)
@@ -742,6 +786,19 @@ private extension PubkySessionService.Backend {
             joinedClientSetup: joinedClientSetup,
             queuedSignInChange: queuedSignInChange
         )
+    }
+}
+
+private final class Count: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var value: Int {
+        lock.withLock { count }
+    }
+
+    func add() {
+        lock.withLock { count += 1 }
     }
 }
 
