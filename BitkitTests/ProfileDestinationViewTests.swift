@@ -375,6 +375,7 @@ final class ProfileDestinationViewTests: XCTestCase {
             .environmentObject(app)
             .environmentObject(NavigationViewModel())
             .environmentObject(ContactsViewTestManager() as ContactsManager)
+            .environmentObject(SheetViewModel())
             .preferredColorScheme(.dark)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = UIHostingController(rootView: view)
