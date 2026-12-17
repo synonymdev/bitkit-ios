@@ -360,7 +360,7 @@ jobs:
       always() &&
       (github.event_name == 'schedule' ||
        (github.event_name == 'workflow_dispatch' && inputs.post_to_slack == true))
-    needs: [spark-images, build-spark-ios, e2e-spark]
+    needs: [e2e-branch, e2e-source, spark-images, build-spark-ios, e2e-spark]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
