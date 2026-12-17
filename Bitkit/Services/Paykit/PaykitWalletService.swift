@@ -64,7 +64,7 @@ final class PaykitWalletService: Sendable {
         NotificationCenter.default.publisher(for: walletOpenedNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
     }
 
-    /// Posted after each feed read the open wallet handled.
+    /// Posted after each feed read the open wallet handled to the end, with nothing more waiting to be read at once.
     static let feedReadNotification = Notification.Name("PaykitFeedRead")
 
     static var feedReadPublisher: AnyPublisher<Void, Never> {
@@ -306,12 +306,16 @@ final class PaykitWalletService: Sendable {
                 }
                 try await acknowledgeHandled(wallet.unacknowledgedEvents(), wallet: wallet)
                 await PaykitWalletRequests.shared.afterReceive(wallet)
-                NotificationCenter.default.post(name: feedReadNotification, object: nil)
                 try await wallet.flush()
                 for notice in try await wallet.notices() {
                     Logger.info("Paykit notice \(noticeName(notice.kind)) subject=\(subjectName(notice.settlement))", context: context)
                 }
-                switch feedStep(stopped: report.stopped, more: report.more) {
+                let step = feedStep(stopped: report.stopped, more: report.more)
+                // A read with more right behind it has not caught up yet.
+                if step != .readAgain, !Task.isCancelled {
+                    NotificationCenter.default.post(name: feedReadNotification, object: nil)
+                }
+                switch step {
                 case .backOff:
                     Logger.warn("Paykit feed stopped at an event it needs handled", context: context)
                     try await Task.sleep(for: retryDelay)

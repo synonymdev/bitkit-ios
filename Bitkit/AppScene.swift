@@ -319,6 +319,8 @@ struct AppScene: View {
                 }
             }
             .onReceive(PaykitWalletService.feedReadPublisher) {
+                // A late read of an identity that signed out, or of a wallet a wipe is removing, uses up nothing.
+                guard pubkyProfile.isAuthenticated, !wipeCoordinator.isGateUp, wallet.walletExists == true else { return }
                 if paymentRequestPresenter.isFirstFeedRead() {
                     presentIncomingPaymentRequest()
                 }
