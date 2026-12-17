@@ -9,7 +9,7 @@ final class AppReset: WipeStepExecutor {
     private weak static var liveWallet: WalletViewModel?
     private weak static var liveSession: SessionManager?
     private weak static var hardwareWallets: HwWalletManager?
-    private weak static var liveContacts: ContactsManager?
+    private(set) weak static var liveContacts: ContactsManager?
 
     private let app: AppViewModel
     private let wallet: WalletViewModel
@@ -51,8 +51,6 @@ final class AppReset: WipeStepExecutor {
         // Before waiting for Paykit work to drain, so nothing uploads or starts the node meanwhile.
         BackupService.shared.setWiping(true)
         wallet.closeStartAdmissionForWipe()
-        // Before the Paykit wallet shuts: contact work it interrupts ends as cancelled, not as an error over the gate.
-        Self.liveContacts?.reset()
         // A Trezor connect that reaches its PIN or pairing prompt during the attempt is answered at once instead of shown
         TrezorUiHandler.shared.refusePinRequests()
         TrezorTransport.shared.refusePairingCodeRequests()
@@ -77,11 +75,14 @@ final class AppReset: WipeStepExecutor {
     /// no test reaches a homeserver.
     static func withPubkySessionsHeld(
         _ service: PubkySessionService,
+        contacts: ContactsManager? = nil,
         removeV01Endpoints: () async -> Void = {},
         stopPaykitWallet: @escaping () async -> Void = { await PaykitWalletService.shared.shutdown() },
         timeout: Duration = waitTimeout,
         _ body: () async throws -> Void
     ) async throws {
+        // At once, before the Paykit wallet shuts: contact work it interrupts ends as cancelled, not as an error over the gate.
+        (contacts ?? liveContacts)?.reset()
         await service.holdForWalletWipe()
         do {
             // The v0.1 endpoints go while the session is still held, even when the wallet stop times out: the reset the
