@@ -15,6 +15,7 @@ enum KeychainEntryType {
     case hwRetainedSend(walletId: String)
     case paykitUsdtPayments
     case paykitPresentedPaymentRequests
+    case paykitShownPaymentRequests
     case paykitAcceptedPaymentRequests
     case paykitSubscriptionState
     case paykitKeyGeneration(publicKey: String)
@@ -42,6 +43,7 @@ enum KeychainEntryType {
         case let .hwRetainedSend(walletId): "hw_retained_send_\(walletId)"
         case .paykitUsdtPayments: "paykit_usdt_payments"
         case .paykitPresentedPaymentRequests: "paykit_presented_payment_requests"
+        case .paykitShownPaymentRequests: "paykit_shown_payment_requests"
         case .paykitAcceptedPaymentRequests: "paykit_accepted_payment_requests"
         case .paykitSubscriptionState: "paykit_subscription_state"
         case let .paykitKeyGeneration(publicKey): "paykit_key_generation_\(publicKey)"

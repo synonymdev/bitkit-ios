@@ -80,6 +80,11 @@ final class PaykitWalletService: Sendable {
         feedReads.lastReadIdentity
     }
 
+    /// The identity the open wallet opened under, whose requests it lists; nil while none is open.
+    static var openWalletIdentity: String? {
+        feedReads.openIdentity
+    }
+
     /// A session for `identity` went active: with no read under it yet, the feed ends its wait and reads at once, once per
     /// identity.
     static func sessionActivated(identity: String) {
@@ -557,6 +562,10 @@ final class PaykitFeedReads: @unchecked Sendable {
 
     var lastReadIdentity: String? {
         lock.withLock { lastRead }
+    }
+
+    var openIdentity: String? {
+        lock.withLock { walletIdentity }
     }
 
     /// A wallet opened under `identity`: an earlier wallet's reads count for nothing.
