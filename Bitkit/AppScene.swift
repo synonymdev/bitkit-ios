@@ -315,6 +315,10 @@ struct AppScene: View {
             .onChange(of: wallet.usdtWallet.hasFundsOrPendingTransfers, initial: true) { _, hasFundsOrPendingTransfers in
                 settings.protectUsdtFunds(hasFundsOrPendingTransfers)
             }
+            .onChange(of: settings.isUsdtEnabled) { _, _ in
+                // The public endpoints read the setting when they sync, so the USDT one is published or withdrawn now.
+                Task.detached { await PaykitWalletService.shared.syncPublicEndpoints() }
+            }
             .onChange(of: scenePhase) { _, phase in
                 showPendingProfileUpdateToast()
                 if phase == .active {

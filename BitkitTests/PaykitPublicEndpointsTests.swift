@@ -42,6 +42,30 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         XCTAssertEqual(sets.count, 2)
     }
 
+    func testTurningUsdtOffOrOnChangesTheNextPublishedEndpoints() async {
+        let source = FakeSources(address: address)
+        let endpoints = PaykitPublicEndpoints(sources: source.sources, defaults: defaults)
+        let wallet = FakePublicWallet()
+        let usdt = PublicEndpoint(identifier: PaykitUsdt.identifier, payload: Self.usdtAddress)
+
+        source.usdt.withLock { $0 = true }
+        await endpoints.sync(wallet)
+        var sets = await wallet.sets
+        XCTAssertEqual(sets.last?.contains(usdt), true)
+
+        // The toggle only syncs; the setting is read when the sync runs.
+        source.usdt.withLock { $0 = false }
+        await endpoints.sync(wallet)
+        sets = await wallet.sets
+        XCTAssertEqual(sets.last?.contains(usdt), false, "Turning USDT off leaves it out of the next published set")
+        XCTAssertEqual(sets.last?.count, 2, "The Bitcoin endpoints stay")
+
+        source.usdt.withLock { $0 = true }
+        await endpoints.sync(wallet)
+        sets = await wallet.sets
+        XCTAssertEqual(sets.last?.contains(usdt), true, "Turning it on adds it again")
+    }
+
     func testAnInvoicePaidWhileTheAppWasClosedIsReplacedAtTheNextStart() async {
         let source = FakeSources(address: address)
         let wallet = FakePublicWallet()

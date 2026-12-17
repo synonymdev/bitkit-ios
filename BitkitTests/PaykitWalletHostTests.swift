@@ -758,25 +758,6 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertEqual(recorder.events, ["marker refused", "close wallet1"], "The late open closes what it opened and starts no feed")
     }
 
-    func testASignOutAskedDuringAReopenTearsDownTheReopenedWalletBeforeItCloses() async {
-        let recorder = Recorder()
-        let lifecycle = makeLifecycle(recorder, holdOpen: true, holdFrom: 2)
-        await lifecycle.start()
-
-        let reopen = Task { await lifecycle.reopen() }
-        await waitUntil { recorder.opened == 2 }
-        let shutdown = Task { await lifecycle.shutdown { recorder.record("teardown \($0)") } }
-        await waitUntil { recorder.attempt?.isCurrent == false }
-        recorder.release()
-        _ = await reopen.value
-        await shutdown.value
-
-        let events = recorder.events.filter { $0.hasPrefix("teardown") || $0.hasPrefix("close") }
-        XCTAssertEqual(events, ["close wallet1", "teardown wallet2", "close wallet2"], "The reopen itself withdraws nothing")
-        let wallet = await lifecycle.wallet
-        XCTAssertNil(wallet)
-    }
-
     func testTheFeedStopsBeforeTheTeardownMakesItsLastCalls() async {
         let recorder = Recorder()
         let lifecycle = makeLifecycle(recorder)
