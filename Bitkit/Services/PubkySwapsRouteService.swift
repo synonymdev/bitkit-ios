@@ -147,13 +147,15 @@ enum PubkySwapsRouteService {
     /// Throws `PubkySwapClaimError.failed` for a swap bitkit-core failed.
     static func claimTxid(swapId: String) async throws -> String? {
         let (mnemonic, passphrase) = try secrets()
+        // The wallet these secrets are of, so a wallet restored while the advance runs stops the background polling.
+        let wallet = fingerprint(mnemonic, passphrase)
         switch try await pubkySwapsAdvance(swapId: swapId, mnemonic: mnemonic, bip39Passphrase: passphrase).state {
         case let .claimed(txid):
             return txid
         case let .claimBroadcast(txid):
             // Not confirmed yet: it keeps advancing, so bitkit-core rebroadcasts the claim until it confirms, also when
             // nothing awaited it since a relaunch.
-            try advanceInBackground(swapId: swapId, wallet: walletFingerprint())
+            advanceInBackground(swapId: swapId, wallet: wallet)
             return txid
         case let .failed(reason):
             throw PubkySwapClaimError.failed(reason)
