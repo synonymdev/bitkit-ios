@@ -178,6 +178,7 @@ class ContactsManager: ObservableObject {
     private let fetchRemoteProfile: @Sendable (String) async throws -> PubkyProfile?
     private let currentIdentity: @Sendable () async -> String?
     private let currentDate: @Sendable () -> Date
+    private let walletStarts: PaykitWalletStarts
 
     init(
         contactsHost: any PaykitContactsHost = PaykitWalletContacts.shared,
@@ -185,8 +186,10 @@ class ContactsManager: ObservableObject {
         fetchRemoteProfile: @escaping @Sendable (String) async throws -> PubkyProfile? = ContactsManager.fetchRemoteContactProfile,
         currentIdentity: @escaping @Sendable () async -> String? = { await PubkyService.currentPublicKey() },
         currentDate: @escaping @Sendable () -> Date = { Date() },
-        shopContactImporter: ShopContactImporter? = nil
+        shopContactImporter: ShopContactImporter? = nil,
+        walletStarts: PaykitWalletStarts? = nil
     ) {
+        self.walletStarts = walletStarts ?? .shared
         self.contactsHost = contactsHost
         self.fetchFollows = fetchFollows
         self.fetchRemoteProfile = fetchRemoteProfile
@@ -209,6 +212,8 @@ class ContactsManager: ObservableObject {
     /// Reloads an opened wallet started that have not ended. Each ends only its own count, so one ending never ends
     /// another, and no screen shows the earlier load's error while any runs.
     @Published private(set) var walletReloads = 0
+    /// Bumped by a reset, so a reload started before it never ends a count started after.
+    private var walletReloadGeneration = 0
     @Published var loadErrorMessage: String?
     @Published var shouldOpenAddContactSheet = false
 
@@ -223,20 +228,31 @@ class ContactsManager: ObservableObject {
     /// The contacts' first load is still to come: one is running, or the Paykit wallet they are read from is opening or
     /// has just opened. The one place screens read this from.
     var isAwaitingFirstLoad: Bool {
-        contacts.isEmpty && (isLoading || ((PaykitWalletStarts.shared.isOpening || walletReloads > 0) && !hasLoaded))
+        contacts.isEmpty && (isLoading || ((walletStarts.isOpening || walletReloads > 0) && !hasLoaded))
     }
 
-    /// The reload an opened wallet starts for `publicKey`'s contacts, holding the first-load state until it ends. It runs
-    /// whether or not a screen is showing them, so every screen reads one result.
-    func reloadAfterWalletOpened(for publicKey: String) async {
+    /// Starts the reload an opened wallet asks for `session`'s contacts, while `isCurrent` holds. It is counted before
+    /// this returns, in the same main-actor turn as the wallet-opened delivery, so no frame shows the earlier load's
+    /// error between; a reset ends the count. It runs whether or not a screen shows the contacts, so every screen reads
+    /// one result.
+    @discardableResult
+    func reloadAfterWalletOpened(for publicKey: String, isCurrent: @escaping @MainActor () -> Bool) -> Task<Void, Never> {
         walletReloads += 1
-        defer { walletReloads -= 1 }
-        do {
-            try await refreshContacts(for: publicKey)
-        } catch is CancellationError {
-            return
-        } catch {
-            Logger.warn("Failed to reload contacts after the Paykit wallet opened: \(error)", context: "ContactsManager")
+        let generation = walletReloadGeneration
+        return Task {
+            defer {
+                if walletReloadGeneration == generation {
+                    walletReloads -= 1
+                }
+            }
+            guard isCurrent() else { return }
+            do {
+                try await refreshContacts(for: publicKey)
+            } catch is CancellationError {
+                return
+            } catch {
+                Logger.warn("Failed to reload contacts after the Paykit wallet opened: \(error)", context: "ContactsManager")
+            }
         }
     }
 
@@ -252,6 +268,8 @@ class ContactsManager: ObservableObject {
         contactRefresh?.task.cancel()
         contactRefresh = nil
         loadGeneration += 1
+        walletReloadGeneration += 1
+        walletReloads = 0
         endRemovalSession()
         forgetResolvedProfiles(owner: nil)
         contacts = []

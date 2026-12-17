@@ -187,7 +187,7 @@ struct EditProfileView: View {
                 await deleteProfileWithSessionRetry(session: session)
             }
         } catch {
-            guard !Task.isCancelled, pubkyProfile.currentSession == session else { return }
+            guard !Task.isCancelled, pubkyProfile.isCurrent(session) else { return }
             showDeleteFailureOptions = true
         }
     }
@@ -197,7 +197,7 @@ struct EditProfileView: View {
             try await performDeleteProfile(session: session)
         } catch {
             guard !Task.isCancelled, pubkyProfile.publicKey == session.publicKey else { return }
-            if pubkyProfile.currentSession == session, await pubkyProfile.refreshSessionIfPossible(after: error) {
+            if pubkyProfile.isCurrent(session), await pubkyProfile.refreshSessionIfPossible(after: error) {
                 do {
                     try await performDeleteProfile(session: session)
                     return
