@@ -994,6 +994,45 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertNil(BackupService.storedContactProfileOverrides(), "Nothing from before the removal lands on the added-back contact")
     }
 
+    func testAnEditOfARemovedContactNeverUploadsAndAFailedUploadAfterARemovalIsQuiet() async throws {
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: "owner")
+        let shown = try XCTUnwrap(manager.contacts.first?.profile)
+
+        // An upload under way when the contact goes fails: that failure is the removal's, not an error to show.
+        let (upload, finishUpload) = AsyncStream<Void>.makeStream()
+        let (uploading, markUploading) = AsyncStream<Void>.makeStream()
+        let failing = Task {
+            try await manager.saveContactEdit(publicKey: aliceKey, expectedIdentity: ownerKey, isSessionCurrent: { true }) {
+                markUploading.yield()
+                for await _ in upload {}
+                throw CancellationError()
+            }
+        }
+        var uploadStarted = uploading.makeAsyncIterator()
+        _ = await uploadStarted.next()
+        try await manager.removeContact(publicKey: aliceKey)
+        finishUpload.finish()
+        let failed = try await failing.value
+        XCTAssertNil(failed)
+
+        // An edit screen left open on the removed contact, saved after it is added back elsewhere.
+        var uploads = 0
+        let saved = try await manager.saveContactEdit(publicKey: aliceKey, expectedIdentity: ownerKey, isSessionCurrent: { true }) {
+            uploads += 1
+            return ContactEdit(name: "Stale", bio: "", imageUrl: nil, links: [], tags: [])
+        }
+        let change = manager.updateContactTags(
+            publicKey: aliceKey, shownProfile: shown, expectedIdentity: ownerKey, isSessionCurrent: { true }
+        ) { $0 + ["stale"] }
+        try await manager.addContact(publicKey: aliceKey, existingProfile: shown)
+        _ = try? await change.value
+
+        XCTAssertNil(saved)
+        XCTAssertEqual(uploads, 0, "Nothing uploads for a removed contact")
+        XCTAssertNil(BackupService.storedContactProfileOverrides(), "Nothing lands on the added-back contact")
+    }
+
     func testRemovingAContactBlocksItAndDropsItsOverride() async throws {
         storeOverrides([aliceKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])
         let host = FakeContactsHost(saved: [aliceKey, bobKey])

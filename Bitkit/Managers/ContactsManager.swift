@@ -797,18 +797,20 @@ class ContactsManager: ObservableObject {
         isSessionCurrent: @escaping @MainActor () -> Bool,
         makeEdit: @MainActor () async throws -> ContactEdit
     ) async throws -> PubkyProfile? {
-        let isCurrent = sessionCheck(isSessionCurrent)
         // In line with the contact's tag changes: a change queued while this saves applies over it, and neither is lost.
         let key = Self.contactKey(for: publicKey)
-        let removals = contactRemovals[key, default: 0]
+        // An edit of a contact removed, or removed while it runs, is dropped before its upload and after it.
+        guard let isListed = listedCheck(key) else { return nil }
+        let isCurrent = sessionCheck(isSessionCurrent)
+        let isLive: @MainActor () -> Bool = { isCurrent() && isListed() }
         let previousChange = tagChanges[key]
         let (saved, markSaved) = AsyncStream<Void>.makeStream()
         tagChanges[key] = Task<Void, Error> { for await _ in saved {} }
         defer { markSaved.finish() }
         _ = await previousChange?.result
-        guard isCurrent() else { return nil }
+        guard isLive() else { return nil }
         await resolvePendingContactProfile(publicKey: publicKey)
-        guard isCurrent() else { return nil }
+        guard isLive() else { return nil }
         let edit: ContactEdit
         do {
             edit = try await makeEdit()
@@ -816,9 +818,10 @@ class ContactsManager: ObservableObject {
             Logger.info("Dropped a contact edit whose avatar upload was for an identity that is no longer signed in", context: "ContactsManager")
             return nil
         } catch {
-            guard isCurrent() else { return nil }
+            guard isLive() else { return nil }
             throw error
         }
+        guard isListed() else { return nil }
         return await updateContact(
             publicKey: publicKey,
             name: edit.name,
@@ -827,9 +830,20 @@ class ContactsManager: ObservableObject {
             links: edit.links,
             tags: edit.tags,
             expectedIdentity: expectedIdentity,
-            removals: removals,
+            isListed: isListed,
             isCurrent: isCurrent
         )
+    }
+
+    /// Whether the contact is still the one listed when this was asked: not removed since, nor removed and added back. Nil
+    /// when it is removed already.
+    private func listedCheck(_ key: String) -> (@MainActor () -> Bool)? {
+        guard !removedContactKeys.contains(key) else { return nil }
+        let removals = contactRemovals[key, default: 0]
+        return { [weak self] in
+            guard let self else { return false }
+            return !removedContactKeys.contains(key) && contactRemovals[key, default: 0] == removals
+        }
     }
 
     /// Writes the contact's local override. `isCurrent` is checked once the signed-in identity is read, with
@@ -844,7 +858,7 @@ class ContactsManager: ObservableObject {
         links: [PubkyProfileLink],
         tags: [String],
         expectedIdentity: String,
-        removals: Int,
+        isListed: @MainActor () -> Bool,
         isCurrent: @MainActor () -> Bool
     ) async -> PubkyProfile? {
         guard let prefixedKey = PubkyPublicKeyFormat.normalized(publicKey) else { return nil }
@@ -867,7 +881,7 @@ class ContactsManager: ObservableObject {
             Logger.info("Dropped a contact update for an identity that is no longer signed in", context: "ContactsManager")
             return nil
         }
-        guard !removedContactKeys.contains(prefixedKey), contactRemovals[prefixedKey, default: 0] == removals else {
+        guard isListed() else {
             Logger.info("Dropped a contact update for a removed contact", context: "ContactsManager")
             return nil
         }
@@ -899,15 +913,16 @@ class ContactsManager: ObservableObject {
         transform: @escaping ([String]) -> [String]
     ) -> Task<Void, Error> {
         let key = Self.contactKey(for: publicKey)
+        // A tag change of a contact removed, or removed while it waits, writes nothing.
+        guard let isListed = listedCheck(key) else { return Task<Void, Error> {} }
         let isCurrent = sessionCheck(isSessionCurrent)
-        let removals = contactRemovals[key, default: 0]
         let previousChange = tagChanges[key]
         let change = Task<Void, Error> {
             _ = await previousChange?.result
             // A removal cancels the contact's last queued change.
-            guard isCurrent(), !Task.isCancelled else { return }
+            guard isCurrent(), isListed(), !Task.isCancelled else { return }
             await resolvePendingContactProfile(publicKey: publicKey)
-            guard isCurrent(), !Task.isCancelled else { return }
+            guard isCurrent(), isListed(), !Task.isCancelled else { return }
             let latest = contacts.first(where: { $0.publicKey == key })?.profile ?? shownProfile
             await updateContact(
                 publicKey: publicKey,
@@ -917,7 +932,7 @@ class ContactsManager: ObservableObject {
                 links: latest.links,
                 tags: transform(latest.tags),
                 expectedIdentity: expectedIdentity,
-                removals: removals,
+                isListed: isListed,
                 isCurrent: isCurrent
             )
         }
