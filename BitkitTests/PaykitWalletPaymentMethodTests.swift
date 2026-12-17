@@ -894,6 +894,24 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(sends.send("same")?.txid, txid)
     }
 
+    func testAUsdtAttemptClosedWhileItsQuoteArrivesKeepsNoQuoteAndSendsNothing() async throws {
+        let usdt = FakeUsdt()
+        rails.plan = .usdt(units: 1_000_000, feeCap: 20)
+        let journal = try XCTUnwrap(journal)
+        // A lookup closes the attempt while the pay waits for its quote.
+        usdt.quoteGate = { _ = try? journal.update("attempt-1") { $0.state = .failed } }
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+
+        let outcome = try await subject.pay(payment: MethodPayment(
+            endpoint: PaykitUsdt.identifier, payload: "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+            amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "attempt-1", paymentReference: nil
+        ))
+
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertTrue(usdt.sent.isEmpty, "A closed attempt sends nothing")
+        XCTAssertNil(try journal.attempt("attempt-1")?.usdtQuoteId, "A closed attempt keeps no quote")
+    }
+
     func testAUsdtAttemptACrashLeftUnsentFailsWhenPaidAgain() async throws {
         let usdt = FakeUsdt()
         let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
