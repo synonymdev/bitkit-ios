@@ -177,6 +177,7 @@ class BackupService {
     private let uploadBackup: (String, Data) async throws -> Void
     private let putMerged: PutMerged?
     private let mergeStoredCopy: MergeStored
+    private let applyWalletAdditions: (BackupMerge.WalletAdditions) async throws -> Void
     private let waitForBackupDelay: () async throws -> Void
     private let waitForTemporaryFailureDelay: (UInt64) async throws -> Void
     private let waitForForegroundRecoveryTimeout: () async throws -> Void
@@ -220,6 +221,9 @@ class BackupService {
         mergeStoredCopy: @escaping MergeStored = { key, seen, merge in
             try await VssBackupClient.shared.mergeStored(key: key, seen: seen, merge: merge)
         },
+        applyWalletAdditions: @escaping (BackupMerge.WalletAdditions) async throws -> Void = {
+            try await BackupService.applyMergedWallet($0)
+        },
         waitForBackupDelay: @escaping () async throws -> Void = {
             try await Task.sleep(nanoseconds: 5_000_000_000)
         },
@@ -253,6 +257,7 @@ class BackupService {
         self.isSparkExitActive = isSparkExitActive
         self.putMerged = putMerged
         self.mergeStoredCopy = mergeStoredCopy
+        self.applyWalletAdditions = applyWalletAdditions
         self.fetchBackup = fetchBackup
         self.backupData = backupData
         self.usdtRecoveryBackup = usdtRecoveryBackup
@@ -755,6 +760,9 @@ class BackupService {
 
     /// Writes the wallet backup. The scheduler calls this directly and retries by its own rules, so its failure does not
     /// schedule another attempt; `persistWalletBackup` marks the wallet required again for every other caller.
+    /// Writes the wallet backup, merging another device's stored copy first. The other copy's keys this device has no
+    /// value for travel only in the write that merged that copy: a later write finds it seen and uploads this device's
+    /// own copy, so from there those keys follow the last writer.
     private func writeWalletBackup() async throws {
         try await walletBackupWriter.write {
             guard !self.shouldSkipBackup() else { throw UsdtError.BackupUnavailable }
@@ -773,7 +781,7 @@ class BackupService {
                 let local = try await LocalMergeStateUnavailable.wrapping(build)
                 let mergedData = try Self.mergeJson(.wallet, local: local, stored: stored)
                 try await LocalMergeStateUnavailable.wrapping {
-                    try await Self.applyMergedWallet(BackupMerge.walletAdditions(merged: mergedData, local: local))
+                    try await self.applyWalletAdditions(BackupMerge.walletAdditions(merged: mergedData, local: local))
                 }
                 merged.set(stored)
             }, {
@@ -1687,9 +1695,14 @@ class BackupService {
         var unreadable = false
         // Activities first, so a stored tag row finds its activity here, and again last: another device writes activities
         // before metadata, so a metadata copy read here may belong with activities stored after the first read.
-        for category in [BackupCategory.activity, .metadata, .activity] {
+        // The wallet last, on its own: an idle device merges it here only, so it sees what another device reserved.
+        for category in [BackupCategory.activity, .metadata, .activity, .wallet] {
             guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
             do {
+                if category == .wallet {
+                    try await mergeStoredWallet(generation: generation)
+                    continue
+                }
                 let stored = try await mergeStoredCopy(category.rawValue, mergedCopy(category)) { [self] data in
                     guard isCurrent(), !shouldSkipBackup(category: category) else { throw StartupMergeStopped() }
                     // No activity upload here: a metadata copy's rows join the stored tag rows as it merges, so the next
@@ -1725,6 +1738,29 @@ class BackupService {
             }
         }
         return !unreadable
+    }
+
+    /// Merges the stored WALLET copy into this device's state, as a write's merge does, between the wallet writes so none
+    /// runs between the merge and the record of the copy as seen.
+    private func mergeStoredWallet(generation: UInt64) async throws {
+        guard !hasPendingWalletRestore() else { return }
+        try await walletBackupWriter.write { [self] in
+            let isCurrent = { [self] in
+                !Task.isCancelled && !shouldSkipBackup(category: .wallet) && stateQueue.sync { observationGeneration == generation }
+            }
+            let stored = try await mergeStoredCopy(BackupCategory.wallet.rawValue, mergedCopy(.wallet)) { [self] data in
+                guard isCurrent() else { throw StartupMergeStopped() }
+                let local = try await LocalMergeStateUnavailable.wrapping { try await getBackupDataBytes(category: .wallet) }
+                let merged = try Self.mergeJson(.wallet, local: local, stored: data)
+                guard isCurrent() else { throw StartupMergeStopped() }
+                try await LocalMergeStateUnavailable.wrapping {
+                    try await applyWalletAdditions(BackupMerge.walletAdditions(merged: merged, local: local))
+                }
+            }
+            guard let stored, isCurrent() else { return }
+            setMergedCopy(stored, category: .wallet)
+            Logger.info("Merged stored '\(BackupCategory.wallet.rawValue)' at version \(stored.version)", context: "BackupService")
+        }
     }
 
     /// Stops a startup merge that observing moved past, before the client counts the stored copy as merged.

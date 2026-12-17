@@ -234,7 +234,9 @@ extension BackupMerge {
         var additions = WalletAdditions()
 
         let transferIds = Set(local.transfers.map(\.id))
-        additions.transfers = merged.transfers.filter { !transferIds.contains($0.id) }
+        // Another device's Spark exit in progress stays in its copy only: without that device's exit record nothing here
+        // settles it until a restart, while the balance counts it in transfer.
+        additions.transfers = merged.transfers.filter { !transferIds.contains($0.id) && !($0.type == .sparkExit && !$0.isSettled) }
         additions.reservedReceiveIndexCeilings = raised(merged.reservedReceiveIndexes, over: local.reservedReceiveIndexes)
         additions.legacyPublicAddresses = merged.legacyPublicAddresses.filter { !local.legacyPublicAddresses.contains($0) }
         additions.highestWatchOnlyAccountIndexes = raised(merged.highestWatchOnlyAccountIndexes, over: local.highestWatchOnlyAccountIndexes)

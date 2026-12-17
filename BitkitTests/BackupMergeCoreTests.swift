@@ -263,6 +263,7 @@ final class BackupMergeCoreTests: XCTestCase {
             if key == BackupCategory.activity.rawValue {
                 return VssItem(key: key, value: Data("not a backup".utf8), version: 1)
             }
+            guard key == BackupCategory.metadata.rawValue else { return nil }
             return try VssItem(key: key, value: self.metadataCopy([tag], createdAt: 3), version: 1)
         })
 
@@ -541,6 +542,7 @@ final class BackupMergeCoreTests: XCTestCase {
                 let (value, version) = await reads.next()
                 return VssItem(key: key, value: value, version: version)
             }
+            guard key == BackupCategory.metadata.rawValue else { return nil }
             return try VssItem(key: key, value: self.metadataCopy([tag], createdAt: 3), version: 1)
         })
 
