@@ -574,6 +574,20 @@ actor PaykitAllowanceExecutor {
         try store.save(state, identity: identity)
     }
 
+    /// Adds another device's automatic payment checks to each identity's state, the higher floor, every spend and every
+    /// ended allowance, and takes nothing else of its state. On this actor, as every other write of the state, so none
+    /// is lost between a read and a save. Saves only an identity whose checks changed.
+    func mergeChecks(_ checks: [String: PaykitAllowanceLocalState]) throws {
+        for (identity, other) in checks {
+            let key = PubkyPublicKeyFormat.normalized(identity) ?? identity
+            let current = try store.load(identity: key)
+            let merged = current.withChecks(from: other)
+            if merged != current {
+                try store.save(merged, identity: key)
+            }
+        }
+    }
+
     /// Remembers every ended or declined allowance in `allowances`, so it never pays automatically again.
     func rememberEndedAllowances(identity: String, allowances: [PaykitAllowance]) {
         let ended = Set(allowances.filter { [.ended, .rejected].contains($0.lifecycleState) }.map(\.scopedId))
