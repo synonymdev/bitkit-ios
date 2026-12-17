@@ -369,7 +369,7 @@ final class PaykitPublicEndpointsTests: XCTestCase {
             await Task.yield()
         }
 
-        // A reopen ends the attempt of the wallet it closes while that wallet's sync waits its turn.
+        // A shutdown or wipe ends the attempt of the wallet it closes while that wallet's sync waits its turn.
         closing.end()
         await wallet.releaseOwnRead()
         await first.value

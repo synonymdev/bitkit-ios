@@ -269,7 +269,7 @@ actor PaykitPublicEndpoints {
         queuedTasks[id] = nil
     }
 
-    /// `attempt`: the wallet's open attempt, which a shutdown, wipe or reopen ends, so a sync for a closed wallet stops.
+    /// `attempt`: the wallet's open attempt, which a shutdown or wipe ends, so a sync for a closed wallet stops.
     private static func check(_ generation: PaykitOpenAttempt, _ attempt: PaykitOpenAttempt? = nil) throws {
         try Task.checkCancellation()
         try generation.check()
