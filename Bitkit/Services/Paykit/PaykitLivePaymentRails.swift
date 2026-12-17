@@ -295,16 +295,34 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         if send.failed {
             return .failed
         }
-        let status: PaykitRailOnchainStatus = switch send.route {
+        let read: PaykitRailOnchainStatus = switch send.route {
         case .savings: try await savingsStatus(attemptId: attemptId, send: send)
         case .spark: try await sparkStatus(send)
         case .swap: try await swapStatus(send)
         }
+        let status = Self.answer(read, readFrom: send, now: sends.lookup(attemptId))
         switch status {
-        case let .sent(txid): sends.update(attemptId) { $0.txid = txid }
-        case .failed: sends.update(attemptId) { $0.failed = true }
-        case .pending, .unsent: break
+        case .sent, .failed:
+            sends.update(attemptId) { current in
+                guard current.isSameSend(as: send) else { return }
+                if case let .sent(txid) = status {
+                    current.txid = txid
+                } else {
+                    current.failed = true
+                }
+            }
+        case .pending, .unsent:
+            break
         }
+        return status
+    }
+
+    /// A route's answer counts only for the record it was read from: a fallback that replaced the record meanwhile, such
+    /// as a swap after Spark, leaves the attempt pending until a lookup reads the new one.
+    static func answer(
+        _ status: PaykitRailOnchainStatus, readFrom send: PaykitRailOnchainSend, now: PaykitRailOnchainSends.Lookup
+    ) -> PaykitRailOnchainStatus {
+        guard case let .found(current) = now, current.isSameSend(as: send) else { return .pending }
         return status
     }
 
@@ -567,6 +585,11 @@ struct PaykitRailOnchainSend: Codable, Equatable {
     var withdrawalKey: String?
     /// The rail refused the send before broadcasting anything: the record's proof that it never went out.
     var notSent: Bool?
+
+    /// Whether `other` records this same send, perhaps with more learned about it since, rather than one that replaced it.
+    func isSameSend(as other: PaykitRailOnchainSend) -> Bool {
+        route == other.route && startedAt == other.startedAt && withdrawalKey == other.withdrawalKey && swapId == other.swapId
+    }
 
     /// Whether `resolution` closed this Spark send's own withdrawal, named by the key it sent with; never matched by
     /// address, amount or time.

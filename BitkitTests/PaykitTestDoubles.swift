@@ -12,8 +12,15 @@ final class PaykitMemoryJournalStore: PaykitMethodJournalStoring, @unchecked Sen
         self.attempts = attempts
     }
 
+    private var writes: [[PaykitMethodAttempt]] = []
+
     var saved: [PaykitMethodAttempt] {
         lock.withLock { attempts }
+    }
+
+    /// Every state the store held after a save, in order.
+    var history: [[PaykitMethodAttempt]] {
+        lock.withLock { writes }
     }
 
     func breakStore() {
@@ -35,6 +42,7 @@ final class PaykitMemoryJournalStore: PaykitMethodJournalStoring, @unchecked Sen
                 throw CocoaError(.fileWriteUnknown)
             }
             self.attempts = attempts
+            writes.append(attempts)
         }
     }
 }
