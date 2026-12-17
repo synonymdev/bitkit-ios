@@ -1121,4 +1121,51 @@ class SettingsViewModel: NSObject, ObservableObject {
         CoreService.shared.activity.restoreDetachedContacts(cache.detachedActivityContacts)
         SparkExitFundingIndexes.restore(cache.sparkExitNextFundingIndexes, into: defaults)
     }
+
+    /// Takes from a cache merged with another device's copy only the fields the shared merge rules merge: intros seen,
+    /// the later ignore times, dismissed suggestions and the higher Spark exit funding counters. The rest stays this
+    /// device's own. Returns whether anything changed.
+    func mergeAppCacheData(_ merged: AppCacheData) -> Bool {
+        var changed = false
+        let flags = [
+            ("hasSeenContactsIntro", merged.hasSeenContactsIntro),
+            ("hasSeenProfileIntro", merged.hasSeenProfileIntro),
+            ("hasSeenNotificationsIntro", merged.hasSeenNotificationsIntro),
+            ("hasSeenQuickpayIntro", merged.hasSeenQuickpayIntro),
+            ("hasSeenShopIntro", merged.hasSeenShopIntro),
+            ("hasSeenTransferIntro", merged.hasSeenTransferIntro),
+            ("hasSeenTransferToSpendingIntro", merged.hasSeenTransferToSpendingIntro),
+            ("hasSeenTransferToSavingsIntro", merged.hasSeenTransferToSavingsIntro),
+            ("hasSeenWidgetsIntro", merged.hasSeenWidgetsIntro),
+            ("hasDismissedWidgetsOnboardingHint", merged.hasDismissedWidgetsOnboardingHint),
+        ]
+        for (key, value) in flags where value && !defaults.bool(forKey: key) {
+            defaults.set(true, forKey: key)
+            changed = true
+        }
+        let timestamps = [
+            ("appUpdateIgnoreTimestamp", merged.appUpdateIgnoreTimestamp),
+            ("backupIgnoreTimestamp", merged.backupIgnoreTimestamp),
+            ("highBalanceIgnoreTimestamp", merged.highBalanceIgnoreTimestamp),
+        ]
+        for (key, value) in timestamps where value > defaults.double(forKey: key) {
+            defaults.set(value, forKey: key)
+            changed = true
+        }
+        if merged.highBalanceIgnoreCount > defaults.integer(forKey: "highBalanceIgnoreCount") {
+            defaults.set(merged.highBalanceIgnoreCount, forKey: "highBalanceIgnoreCount")
+            changed = true
+        }
+        let dismissed = defaults.stringArray(forKey: "dismissedSuggestions") ?? []
+        let addedSuggestions = merged.dismissedSuggestions.filter { !dismissed.contains($0) }
+        if !addedSuggestions.isEmpty {
+            defaults.set(dismissed + addedSuggestions, forKey: "dismissedSuggestions")
+            SuggestionsManager.dismissedMerged.send()
+            changed = true
+        }
+        if SparkExitFundingIndexes.raise(merged.sparkExitNextFundingIndexes ?? [:], into: defaults) {
+            changed = true
+        }
+        return changed
+    }
 }
