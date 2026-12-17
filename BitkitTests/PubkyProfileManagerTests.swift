@@ -344,6 +344,46 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testASignOutAskedWhileADiscardEndsItsTeardownOwesNoWalletStart() async {
+        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
+        let savedStart = PubkyProfileManager.startPaykitWallet
+        defer {
+            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
+            PubkyProfileManager.startPaykitWallet = savedStart
+        }
+        var starts = 0
+        PubkyProfileManager.isNodeRunning = { true }
+        PubkyProfileManager.startPaykitWallet = { starts += 1 }
+        let ending = expectation(description: "The discard is ending its teardown")
+        let (release, releaseSink) = AsyncStream<Void>.makeStream()
+        var ends = 0
+        // Only the discard's end of teardown suspends; the sign-out's runs straight through.
+        PubkyProfileManager.endProfileTeardown = {
+            ends += 1
+            guard ends == 1 else { return }
+            ending.fulfill()
+            for await _ in release {}
+        }
+        let manager = PubkyProfileManager()
+        manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+        manager.authState = .authenticated
+
+        let discard = Task { await manager.discardAbandonedSessionForTesting(revokeSessionAccess: {}, forgetSessionAccess: {}) }
+        await fulfillment(of: [ending], timeout: 2)
+        // Asked while the discard's teardown ends: the discard has not counted its clear yet.
+        let signOut = Task { try await manager.signOut { throw PubkyServiceError.authFailed("revoke failed") } }
+        for _ in 0 ..< 20 {
+            await Task.yield()
+        }
+        releaseSink.finish()
+        await discard.value
+        _ = try? await signOut.value
+
+        XCTAssertEqual(ends, 2)
+        XCTAssertEqual(starts, 0, "The discard cleared the session before the sign-out ran, so its failure starts no wallet")
+    }
+
+    @MainActor
     func testAResetCancelledWhileItWaitsForASignOutRunsNoTeardown() async {
         let manager = PubkyProfileManager()
         manager.publicKey = "pubky" + String(repeating: "y", count: 52)
