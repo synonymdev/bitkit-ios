@@ -209,6 +209,39 @@ final class PaymentRequestPresenterTests: XCTestCase {
         XCTAssertEqual(scene.shown, [], "The check presents only under the session it captured")
     }
 
+    func testACheckSkipsTheWalletUntilAReadUnderTheSessionAndThatReadStillPresents() async {
+        let host = FakeHost(answers: [[request]])
+        let presenter = PaymentRequestPresenter(host: host)
+        let scene = readyScene()
+        scene.lastFeedReadIdentity = nil
+
+        await presenter.presentIfReady(scene.live)?.value
+        let skipped = await host.calls
+        XCTAssertEqual(skipped, 0, "No wallet read before a feed read under the session")
+
+        scene.lastFeedReadIdentity = identity
+        await presenter.presentIfReady(scene.live, isFeedRead: true)?.value
+        XCTAssertEqual(scene.shown, [request.id], "The skipped check marked nothing, so the read presents")
+    }
+
+    func testAReadGateLostDuringTheReadPresentsAndMarksNothing() async {
+        let host = FakeHost(answers: [[request], [request]], holdsFirst: true)
+        let presenter = PaymentRequestPresenter(host: host)
+        let scene = readyScene()
+
+        let check = presenter.presentIfReady(scene.live)
+        await host.untilHolding()
+        // The wallet closed while the check read; the session stays.
+        scene.lastFeedReadIdentity = nil
+        await host.release()
+        await check?.value
+        XCTAssertEqual(scene.shown, [])
+
+        scene.lastFeedReadIdentity = identity
+        await presenter.presentIfReady(scene.live, isFeedRead: true)?.value
+        XCTAssertEqual(scene.shown, [request.id], "The next wallet's first read presents")
+    }
+
     func testAReadUnderAnotherIdentityPresentsNothing() async {
         let host = FakeHost(answers: [[request]])
         let presenter = PaymentRequestPresenter(host: host)

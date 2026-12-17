@@ -13,7 +13,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var opened: @Sendable () -> Void = {}
         /// Ends a wait the feed is in at a close, so the close never waits it out.
         var endFeedWait: @Sendable () -> Void = {}
-        /// Called once a closed wallet's feed ended.
+        /// Called at a close once the closed wallet's feed, if any, ended.
         var feedEnded: @Sendable () -> Void = {}
     }
 
@@ -114,11 +114,10 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             self.wallet = nil
             await operations.close(wallet)
         }
-        if let feed {
-            operations.endFeedWait()
-            await feed.value
-            operations.feedEnded()
-        }
+        // Also with no feed: a wake asked for meanwhile, or reads an open counted, belong to the closed wallet.
+        operations.endFeedWait()
+        await feed?.value
+        operations.feedEnded()
     }
 }
 

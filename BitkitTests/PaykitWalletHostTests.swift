@@ -923,6 +923,29 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(afterPendingWake, 3, "A reset clears a pending wake")
     }
 
+    func testACancelledFeedEndsItsWait() async throws {
+        let waker = PaykitFeedWaker<Int>()
+        let started = expectation(description: "wait started")
+        let pending = Task {
+            try await waker.wait {
+                started.fulfill()
+                try? await Task.sleep(for: .seconds(3600))
+                return 1
+            }
+        }
+        await fulfillment(of: [started], timeout: 5)
+        pending.cancel()
+        let ended = try await pending.value
+        XCTAssertNil(ended, "A cancel ends the wait though the wallet call ignores it")
+
+        let cancelledFirst = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await waker.wait { 2 }
+        }
+        let early = try await cancelledFirst.value
+        XCTAssertNil(early, "A task cancelled before it waits doesn't wait")
+    }
+
     func testAWakeEndsTheFeedsWaitOrItsNextOne() async throws {
         let waker = PaykitFeedWaker<Int>()
         let quiet = try await waker.wait { 1 }
