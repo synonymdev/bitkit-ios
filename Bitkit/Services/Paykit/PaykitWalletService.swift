@@ -624,11 +624,23 @@ final class PaykitFeedWaker<T: Sendable>: @unchecked Sendable {
         end?()
     }
 
-    /// The result of `wait`, or of the one a wake ended that still runs; nil when a wake ended it first.
+    /// The result of `wait`, or of the one a wake ended that still runs; nil when a wake or the task's cancellation ended
+    /// it first.
     func wait(_ wait: @escaping @Sendable () async throws -> T) async throws -> T? {
+        let cancellation = Cancellation()
+        return try await withTaskCancellationHandler {
+            try await start(wait, cancellation: cancellation)
+        } onCancel: {
+            cancellation.cancel()
+        }
+    }
+
+    private func start(_ wait: @escaping @Sendable () async throws -> T, cancellation: Cancellation) async throws -> T? {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T?, Error>) in
             let finish = Once(continuation)
             let started: (id: UInt64, task: Task<T, Error>)? = lock.withLock {
+                // Cancelled before here ends at once; after, the cancellation handler ends it.
+                guard !Task.isCancelled else { return nil }
                 guard !isWakePending else {
                     isWakePending = false
                     return nil
@@ -643,6 +655,14 @@ final class PaykitFeedWaker<T: Sendable>: @unchecked Sendable {
                 finish.resume(.success(nil))
                 return
             }
+            cancellation.install { [weak self] in
+                self?.lock.withLock {
+                    if self?.waiting?.id == started.id {
+                        self?.waiting = nil
+                    }
+                }
+                finish.resume(.success(nil))
+            }
             Task {
                 let result = await started.task.result
                 lock.withLock {
@@ -655,6 +675,35 @@ final class PaykitFeedWaker<T: Sendable>: @unchecked Sendable {
                 }
                 finish.resume(result.map { $0 })
             }
+        }
+    }
+
+    /// Runs the handler a wait installs once its task is cancelled, at once if it already was.
+    private final class Cancellation: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isCancelled = false
+        private var handler: (() -> Void)?
+
+        func install(_ handler: @escaping () -> Void) {
+            let runNow = lock.withLock {
+                if isCancelled {
+                    return true
+                }
+                self.handler = handler
+                return false
+            }
+            if runNow {
+                handler()
+            }
+        }
+
+        func cancel() {
+            let handler: (() -> Void)? = lock.withLock {
+                isCancelled = true
+                defer { self.handler = nil }
+                return self.handler
+            }
+            handler?()
         }
     }
 
