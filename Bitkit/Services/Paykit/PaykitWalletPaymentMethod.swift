@@ -273,11 +273,16 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         // Unreadable, the count leaves a Spark failure unattributed, so it never fails the attempt.
         let sparkAttemptsBefore = await rails.sparkAttempts(paymentHash: paymentHash)
         guard !Task.isCancelled else { throw CancellationError() }
+        let begun: PaykitMethodAttempt?
         do {
-            try journal.beginLightningSend(attempt.attemptId, bolt11: bolt11, paymentHash: paymentHash, sparkAttemptsBefore: sparkAttemptsBefore)
+            begun = try journal.beginLightningSend(
+                attempt.attemptId, bolt11: bolt11, paymentHash: paymentHash, sparkAttemptsBefore: sparkAttemptsBefore
+            )
         } catch {
             throw MethodError.Unknown(reason: "journal unavailable")
         }
+        // A lookup that found nothing sent may have closed the attempt meanwhile, or a reset removed it; then nothing goes out.
+        guard begun?.state == .submitting else { return .failed }
         let sentOn: PaykitLightningRail?
         do {
             sentOn = try await rails.payLightning(bolt11: bolt11, amountMsats: msats, attemptId: attempt.attemptId)
@@ -322,7 +327,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         } catch {
             throw MethodError.Unknown(reason: "on-chain send unanswered")
         }
-        let paid = try save(attempt.attemptId) {
+        // The transaction went out, so a journal that can't record it leaves the attempt pending, never an error.
+        let paid = try? save(attempt.attemptId) {
             $0.txid = txid
             $0.state = .paid
         }
