@@ -251,16 +251,29 @@ class WalletViewModel: ObservableObject {
         // reserved, so both are dropped and the request is built again.
         let reservations = ObjectIdentifier(receiveAddressReservations)
         PrivatePaykitAddressReservationStore.receiveAddressInvalidatedPublisher
-            .filter { $0 == reservations }
+            .filter { $0.store == reservations }
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
+            .sink { [weak self] cleared in
                 guard let self, isReceiveWorkAvailable else { return }
+                // The store cleared the cached request before sending this, so its tags are looked up from what it cleared.
+                let shownInvoice = bolt11
+                let shownAddress = URLComponents(string: cleared.bip21 ?? "")
+                    .flatMap { $0.scheme?.lowercased() == "bitcoin" ? $0.path : nil }
+                    .flatMap { $0.isEmpty ? nil : $0 } ?? cleared.address ?? ""
+                // Work still running, and any refresh from here, may commit an address the other device reserved, so the
+                // work stops and the address goes now, as the store already dropped it. The invoice stays until the tags
+                // are read, so a refresh that starts meanwhile still finds an invoice's tags through it.
                 invalidateReceiveAddressWork()
-                invalidateReceiveInvoice()
                 onchainAddress = ""
                 bip21 = ""
-                // As Receive does: a failed invoice still commits a new on-chain address.
-                Task { _ = try? await self.refreshReceiveRequest(forceRefreshBolt11: false, reportsError: false, allowsBitcoinFallback: true) }
+                let refreshID = receiveRefreshID
+                Task {
+                    let tags = await self.receiveRequestTags(invoice: shownInvoice, address: shownAddress)
+                    // Another refresh that started meanwhile builds the request itself; a wipe or a new session needs none.
+                    guard self.receiveRefreshID == refreshID, self.isReceiveWorkAvailable else { return }
+                    self.invalidateReceiveInvoice()
+                    await self.rebuildReceiveRequest(tags: tags?.isEmpty == false ? tags : nil)
+                }
             }
             .store(in: &cancellables)
         // A Spark funding whose outcome was unknown resolves later, from the pending screen or once the chain shows it.
@@ -2391,7 +2404,7 @@ class WalletViewModel: ObservableObject {
             } catch {
                 // Keep an explicit tag draft available for Retry until those tags are stored.
                 if draftTags != nil {
-                    throw error
+                    throw ReceiveTagsNotSaved(underlying: error)
                 }
             }
             try Task.checkCancellation()
@@ -2480,6 +2493,40 @@ class WalletViewModel: ObservableObject {
             return !Task.isCancelled && self.isPaykitUIActive && self.sharesPublicPaykitEndpoints &&
                 self.pubkyProfile?.automaticPaykitSession == session
         }
+    }
+
+    /// Builds the receive request again with `tags`. As Receive does, a failed invoice still commits a new on-chain address;
+    /// when only the tags fail to save, the request is built without them, so Receive is not left empty.
+    private func rebuildReceiveRequest(tags: [String]?) async {
+        do {
+            _ = try await refreshReceiveRequest(forceRefreshBolt11: false, reportsError: false, allowsBitcoinFallback: true, draftTags: tags)
+        } catch is ReceiveTagsNotSaved {
+            guard bip21.isEmpty else { return }
+            _ = try? await refreshReceiveRequest(forceRefreshBolt11: false, reportsError: false, allowsBitcoinFallback: true)
+        } catch {
+            // Nothing else to do: the next refresh builds it, as after any failed one.
+        }
+    }
+
+    /// A receive request's explicit tags failed to save, so it was not committed.
+    struct ReceiveTagsNotSaved: LocalizedError {
+        let underlying: Error
+
+        var errorDescription: String? {
+            underlying.localizedDescription
+        }
+    }
+
+    /// The tags of the request for `invoice` and `address`, looked up as a refresh looks up the shown request's.
+    private func receiveRequestTags(invoice: String, address: String) async -> [String]? {
+        if let hash = await receiveInvoicePaymentHash(invoice: invoice), let tags = await receiveInvoiceTags(paymentId: hash) {
+            return tags
+        }
+        guard !address.isEmpty else { return nil }
+        if let tags = await receiveInvoiceTags(paymentId: address) {
+            return tags
+        }
+        return await receiveInvoiceTags(paymentId: address, searchByAddress: true)
     }
 
     func receiveInvoiceTags(paymentId: String, searchByAddress: Bool = false) async -> [String]? {

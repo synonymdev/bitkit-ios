@@ -285,11 +285,6 @@ extension BackupMerge {
         for key in ["pubkySession", "pubkyContactProfileOverrides"] {
             copy[key] = present(own[key])
         }
-        // The other copy's tag rows were merged here before this snapshot, folded into this device's row for an address
-        // where they share one, so its own rows are the full set; merging them again would bring a folded row back.
-        if let rows = present(own["tagMetadata"]) {
-            copy["tagMetadata"] = rows
-        }
         return try JSONSerialization.data(withJSONObject: copy)
     }
 
