@@ -33,6 +33,52 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         XCTAssertTrue(restoredUnavailable, "An address under a restored ceiling stays out of Receive")
     }
 
+    func testTheReservedCheckWalksTheRestoredCeilingAndExplicitIndexesOnceEach() async throws {
+        let defaults = try makeIsolatedDefaults()
+        try seedLedger(defaults, reservedIndexes: [1, 2, 4], restoredCeiling: 2)
+        let resolved = ResolvedIndexes()
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: .init(
+            resolve: { addressType, index in
+                await resolved.add(index)
+                return AddressWallet.address(index, addressType: addressType)
+            },
+            reveal: { _, _, _ in }
+        ))
+
+        let freeUnavailable = await store.isUnavailableForReusableReceive(address: AddressWallet.address(3))
+        let freeWalk = await resolved.take()
+        let underCeiling = await store.isUnavailableForReusableReceive(address: AddressWallet.address(1))
+        let explicitAbove = await store.isUnavailableForReusableReceive(address: AddressWallet.address(4))
+
+        XCTAssertFalse(freeUnavailable)
+        XCTAssertEqual(freeWalk, [0, 1, 2, 4], "The ceiling's range, then only the explicit indexes above it")
+        XCTAssertTrue(underCeiling)
+        XCTAssertTrue(explicitAbove)
+    }
+
+    func testACallerCancelledDuringTheWalkNeverCallsTheAddressFree() async throws {
+        let defaults = try makeIsolatedDefaults()
+        try seedLedger(defaults, reservedIndexes: [], restoredCeiling: 0)
+        let (entered, enteredContinuation) = AsyncStream<Void>.makeStream()
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: .init(
+            resolve: { addressType, index in
+                enteredContinuation.yield()
+                try? await Task.sleep(for: .seconds(30))
+                return AddressWallet.address(index, addressType: addressType)
+            },
+            reveal: { _, _, _ in }
+        ))
+
+        let check = Task { await store.isUnavailableForReusableReceive(address: AddressWallet.address(7)) }
+        for await _ in entered {
+            break
+        }
+        check.cancel()
+        let unavailable = await check.value
+
+        XCTAssertTrue(unavailable, "Cancelled in the last resolve, the address still counts as unavailable")
+    }
+
     func testOlderBackupCannotReleaseKnownPublicExclusions() async throws {
         let defaults = try makeIsolatedDefaults()
         try seedLedger(defaults, reservedIndexes: [0, 1])
@@ -131,15 +177,28 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
     }
 
-    private func seedLedger(_ defaults: UserDefaults, reservedIndexes: [UInt32]) throws {
+    private func seedLedger(_ defaults: UserDefaults, reservedIndexes: [UInt32], restoredCeiling: UInt32? = nil) throws {
         let ledger: [String: Any] = [
             "version": 1,
             "reservedReceiveIndexesByAddressType": ["nativeSegwit": reservedIndexes],
             "contactAssignments": [:],
             "contactAssignmentHistory": [:],
-            "restoredReservedReceiveIndexCeilingsByAddressType": [:],
+            "restoredReservedReceiveIndexCeilingsByAddressType": restoredCeiling.map { ["nativeSegwit": $0] } ?? [:],
         ]
         try defaults.set(JSONSerialization.data(withJSONObject: ledger), forKey: "privatePaykitAddressReservations")
+    }
+
+    private actor ResolvedIndexes {
+        private var indexes: [UInt32] = []
+
+        func add(_ index: UInt32) {
+            indexes.append(index)
+        }
+
+        func take() -> [UInt32] {
+            defer { indexes = [] }
+            return indexes
+        }
     }
 
     /// Derives addresses the way LDK does: a reveal moves the next index past it.

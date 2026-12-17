@@ -129,7 +129,8 @@ class PubkyProfileManager: ObservableObject {
     private static var isRingAdoptionInFlight = false
     private static var sessionRevision = UUID()
     private static var sessionMutationCount = 0
-    private static var isProfileDeletionInFlight = false
+    /// Read by the Paykit wallet's open, which opens nothing for the identity being deleted.
+    private(set) static var isProfileDeletionInFlight = false
     private let remoteProfileResolver: RemoteProfileResolver
     private let profilePublisher: ProfilePublisher
     private let avatarUploader: AvatarUploader
@@ -279,7 +280,7 @@ class PubkyProfileManager: ObservableObject {
         if completedRecoveryVersion != recoveryVersion, revision == Self.sessionRevision {
             return
         }
-        guard !Task.isCancelled, Self.sessionMutationCount == 0, !Self.isProfileDeletionInFlight else { return }
+        guard !Task.isCancelled, Self.sessionMutationCount == 0 else { return }
         guard publicKey == nil else {
             // Signed in already: a Paykit open that failed earlier, such as offline, is tried again on the return or reconnect.
             Self.startPaykitWalletIfNodeRunning()

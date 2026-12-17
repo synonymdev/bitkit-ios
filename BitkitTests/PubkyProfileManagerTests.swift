@@ -53,7 +53,30 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
-    func testARestoreWhileSignedInRetriesThePaykitOpenExceptDuringAProfileDeletion() async throws {
+    func testAProfileDeletionClosesThePaykitWalletsOneOpenGate() async throws {
+        let manager = PubkyProfileManager()
+        let allowedBefore = await PaykitWalletService.allowsOpen()
+        XCTAssertTrue(allowedBefore)
+        let started = expectation(description: "Deletion started")
+        let (resume, continuation) = AsyncStream<Void>.makeStream()
+        let deletion = Task {
+            try await manager.performProfileDeletion {
+                started.fulfill()
+                for await _ in resume {}
+            }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        let allowedDuring = await PaykitWalletService.allowsOpen()
+        continuation.finish()
+        try await deletion.value
+        let allowedAfter = await PaykitWalletService.allowsOpen()
+
+        XCTAssertFalse(allowedDuring, "No start, from any caller, opens the wallet of the identity being deleted")
+        XCTAssertTrue(allowedAfter)
+    }
+
+    @MainActor
+    func testARestoreWhileSignedInRetriesThePaykitOpen() async {
         let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
         let savedStart = PubkyProfileManager.startPaykitWallet
         defer {
@@ -68,22 +91,8 @@ final class PubkyProfileManagerTests: XCTestCase {
         manager.authState = .authenticated
 
         await manager.restoreSessionIfNeeded(hasStoredIdentity: { true }) { .noSession }
+
         XCTAssertEqual(starts, 1)
-
-        let started = expectation(description: "Deletion started")
-        let (resume, continuation) = AsyncStream<Void>.makeStream()
-        let deletion = Task {
-            try await manager.performProfileDeletion {
-                started.fulfill()
-                for await _ in resume {}
-            }
-        }
-        await fulfillment(of: [started], timeout: 2)
-        await manager.restoreSessionIfNeeded(hasStoredIdentity: { true }) { .noSession }
-        continuation.finish()
-        try await deletion.value
-
-        XCTAssertEqual(starts, 1, "The identity being deleted opens no Paykit wallet")
     }
 
     @MainActor
@@ -1196,6 +1205,15 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertTrue(manager.isInitialized)
         XCTAssertNil(manager.initializationErrorMessage)
         XCTAssertFalse(manager.sessionRestorationFailed)
+    }
+
+    @MainActor
+    func testAFailedSessionStartShowsTheAppsToastTextNotTheRawPubkyError() async {
+        let manager = PubkyProfileManager()
+
+        await manager.initialize { throw PubkyError.AuthFailed(reason: "raw sdk text") }
+
+        XCTAssertEqual(manager.initializationErrorMessage, t("other__try_again"))
     }
 
     func testDisconnectOnlyForgetsAnIdentityThatNeverRestored() async throws {
@@ -3954,6 +3972,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
             paykitSession: "stale-session"
         )
+        var activated: [String] = []
 
         try await PubkyProfileManager.restoreSessionBackupState(
             PubkySessionBackupV1(kind: .localSeed),
@@ -3975,9 +3994,11 @@ final class PubkyProfileManagerTests: XCTestCase {
                 store[KeychainEntryType.pubkySecretKey.storageKey] = secretKey
                 store[KeychainEntryType.paykitSession.storageKey] = "fresh-session"
                 return "fresh-session"
-            }
+            },
+            activateRestoredIdentity: { activated.append($0) }
         )
 
+        XCTAssertEqual(activated.count, 1, "The restored identity is activated through the seam, never the app's own defaults")
         XCTAssertEqual(store[KeychainEntryType.paykitSession.storageKey], "fresh-session")
         XCTAssertFalse(store[KeychainEntryType.pubkySecretKey.storageKey, default: ""].isEmpty)
     }

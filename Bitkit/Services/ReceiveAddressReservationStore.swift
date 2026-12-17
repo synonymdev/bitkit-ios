@@ -129,20 +129,18 @@ actor ReceiveAddressReservationStore {
             else { continue }
 
             // A restored backup keeps only each type's ceiling, and every index up to it stays reserved. The range is walked
-            // in place, never collected, and a cancelled caller ends the walk without calling the address free.
+            // in place, never collected, and each index is resolved once.
             var explicitIndexes = Array(ledger.reservedReceiveIndexesByAddressType[addressTypeString] ?? [])
             if let restoredCeiling = ledger.restoredReservedReceiveIndexCeilingsByAddressType[addressTypeString] {
                 for receiveIndex in 0 ... restoredCeiling {
-                    guard !Task.isCancelled else { return true }
-                    if await resolves(addressType, receiveIndex, to: address) {
+                    if await isReserved(address, addressType, receiveIndex) {
                         return true
                     }
                 }
                 explicitIndexes.removeAll { $0 <= restoredCeiling }
             }
             for receiveIndex in explicitIndexes.sorted() {
-                guard !Task.isCancelled else { return true }
-                if await resolves(addressType, receiveIndex, to: address) {
+                if await isReserved(address, addressType, receiveIndex) {
                     return true
                 }
             }
@@ -151,9 +149,12 @@ actor ReceiveAddressReservationStore {
         return false
     }
 
-    private func resolves(_ addressType: LDKNode.AddressType, _ receiveIndex: UInt32, to address: String) async -> Bool {
+    /// Whether `address` is the one at the reserved `receiveIndex`. Every await of the walk is here, so a caller cancelled
+    /// at any point is answered true and never treats the address as free.
+    private func isReserved(_ address: String, _ addressType: LDKNode.AddressType, _ receiveIndex: UInt32) async -> Bool {
+        guard !Task.isCancelled else { return true }
         let resolved = try? await operations.resolve(addressType, receiveIndex)
-        return resolved == address
+        return Task.isCancelled || resolved == address
     }
 
     private func checkAddressAllocation(isCurrent: @Sendable () -> Bool) throws {

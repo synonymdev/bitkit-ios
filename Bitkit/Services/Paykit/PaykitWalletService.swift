@@ -77,10 +77,16 @@ final class PaykitWalletService: Sendable {
         return StoreReset()
     }
 
+    /// The one gate every start passes: a sign-out, reset, wipe or profile deletion is taking the identity's keys and
+    /// session away, so a start meanwhile opens nothing. A wipe that failed part way keeps its gate up until it is
+    /// retried, though its session hold has ended.
+    static func allowsOpen() async -> Bool {
+        guard await !PubkySessionService.shared.isTeardownRunning else { return false }
+        return await MainActor.run { WipeCoordinator.shared.allowsWalletWork && !PubkyProfileManager.isProfileDeletionInFlight }
+    }
+
     private static func openWallet(_ attempt: PaykitOpenAttempt) async throws -> NativeWallet? {
-        // A sign-out, reset or wipe is taking the identity's keys and session away; a start meanwhile opens nothing.
-        // A wipe that failed part way keeps its gate up until it is retried, though its session hold has ended.
-        guard await !PubkySessionService.shared.isTeardownRunning, await MainActor.run(body: { WipeCoordinator.shared.allowsWalletWork }),
+        guard await allowsOpen(),
               PaykitFeatureFlags.isUIEnabled,
               let dispatchOrigin = Env.paykitDispatchOrigin,
               let secretKeyHex = PubkyProfileManager.activeSecretKeyHex()
