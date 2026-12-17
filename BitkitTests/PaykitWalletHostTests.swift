@@ -635,6 +635,35 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertNil(wallet)
     }
 
+    func testACloseReturnsWhileTheFeedWaits() async {
+        let waker = PaykitFeedWaker<Int>()
+        let waiting = expectation(description: "the feed waits")
+        let recorder = Recorder()
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { _ in "wallet" },
+            close: { _ in },
+            feed: { _ in
+                while !Task.isCancelled {
+                    // A wallet call that ignores cancellation and never answers.
+                    _ = try? await waker.wait {
+                        waiting.fulfill()
+                        try? await Task.sleep(for: .seconds(3600))
+                        return 0
+                    }
+                }
+            },
+            removeStore: {},
+            endFeedWait: { waker.reset() },
+            feedEnded: { recorder.record("feed ended") }
+        ))
+        await lifecycle.start()
+        await fulfillment(of: [waiting], timeout: 5)
+
+        await lifecycle.shutdown()
+
+        XCTAssertEqual(recorder.events, ["feed ended"], "The close ended the wait and saw the feed end")
+    }
+
     func testWipeRemovesTheStoreOnlyAfterTheFeedEnded() async throws {
         let recorder = Recorder()
         let lifecycle = makeLifecycle(recorder)
@@ -860,6 +889,38 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(PaykitWalletService.feedStep(stopped: true, more: false), .backOff)
         XCTAssertEqual(PaykitWalletService.feedStep(stopped: false, more: true), .readAgain)
         XCTAssertEqual(PaykitWalletService.feedStep(stopped: false, more: false), .waitForMore)
+    }
+
+    func testAClosedFeedForgetsItsReadsAndAResetEndsItsWait() async throws {
+        let reads = PaykitFeedReads()
+        reads.opened(identity: "identity")
+        reads.read()
+        XCTAssertEqual(reads.lastReadIdentity, "identity")
+        reads.closed()
+        XCTAssertNil(reads.lastReadIdentity)
+        reads.read()
+        XCTAssertNil(reads.lastReadIdentity, "A closed wallet's feed reads under no identity")
+
+        let waker = PaykitFeedWaker<Int>()
+        let started = expectation(description: "wait started")
+        let pending = Task {
+            try await waker.wait {
+                started.fulfill()
+                try await Task.sleep(for: .seconds(3600))
+                return 1
+            }
+        }
+        await fulfillment(of: [started], timeout: 5)
+        waker.reset()
+        let ended = try await pending.value
+        XCTAssertNil(ended, "A reset ends the wait in progress")
+        let fresh = try await waker.wait { 2 }
+        XCTAssertEqual(fresh, 2, "The next wait starts its own rather than joining the closed wallet's")
+
+        waker.wake()
+        waker.reset()
+        let afterPendingWake = try await waker.wait { 3 }
+        XCTAssertEqual(afterPendingWake, 3, "A reset clears a pending wake")
     }
 
     func testAWakeEndsTheFeedsWaitOrItsNextOne() async throws {
