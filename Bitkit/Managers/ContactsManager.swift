@@ -7,26 +7,6 @@ private func ensurePubkyPrefix(_ key: String) -> String {
     key.hasPrefix(pubkyPrefix) ? key : "\(pubkyPrefix)\(key)"
 }
 
-private final class ContactRefreshWaiters: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 1
-
-    func join() -> Bool {
-        lock.withLock {
-            guard count > 0 else { return false }
-            count += 1
-            return true
-        }
-    }
-
-    func cancel() -> Bool {
-        lock.withLock {
-            count -= 1
-            return count == 0
-        }
-    }
-}
-
 enum AddContactValidationResult: Equatable {
     case empty
     case existingContact
@@ -155,7 +135,6 @@ class ContactsManager: ObservableObject {
 
     private var contactsRevision = 0
     private var loadGeneration = 0
-    private var contactRefresh: (id: UUID, publicKey: String, task: Task<Void, Error>, waiters: ContactRefreshWaiters)?
     private let shopContactImporter: ShopContactImporter
     private var isApplyingProfileRefresh = false
     private var profileRefresh: ContactProfileRefresh?
@@ -267,8 +246,6 @@ class ContactsManager: ObservableObject {
 
     func reset() {
         shopContactImporter.reset()
-        contactRefresh?.task.cancel()
-        contactRefresh = nil
         loadGeneration += 1
         walletReloadGeneration += 1
         walletReloads = 0
@@ -304,47 +281,13 @@ class ContactsManager: ObservableObject {
         }, isStillCurrent: isSessionCurrent)
     }
 
-    /// Reads the contacts again once any load already running ends, sharing one read between overlapping callers. A
-    /// caller that is cancelled stops waiting; the read stops once every caller has. The read applies its result only
-    /// while `isCurrent` holds; a caller that joins a running read shares the first caller's check, so callers pass the
-    /// sign-in check alone.
-    func refreshContacts(for publicKey: String, while isCurrent: @escaping @MainActor () -> Bool = { true }) async throws {
+    /// Reads the contacts again now, under this caller's own check: a caller whose sign-in already ended reads nothing,
+    /// and a load running for anyone else is overtaken, so only the newest read applies. Nothing is shared between callers.
+    func refreshContacts(for publicKey: String, while isCurrent: @MainActor () -> Bool = { true }) async throws {
         try Task.checkCancellation()
-        if contactRefresh?.publicKey != publicKey || contactRefresh?.task.isCancelled != false || contactRefresh?.waiters.join() != true {
-            contactRefresh?.task.cancel()
-            let task = Task {
-                try await loadFreshContacts(for: publicKey, while: isCurrent)
-            }
-            contactRefresh = (UUID(), publicKey, task, ContactRefreshWaiters())
-        }
-        guard let refresh = contactRefresh else { return }
-        let (completion, continuation) = AsyncStream<Result<Void, Error>>.makeStream()
-        let waiter = Task {
-            await continuation.yield(refresh.task.result)
-            continuation.finish()
-        }
-        defer {
-            waiter.cancel()
-            continuation.finish()
-            if contactRefresh?.id == refresh.id, !Task.isCancelled || refresh.task.isCancelled {
-                contactRefresh = nil
-            }
-        }
-        try await withTaskCancellationHandler {
-            for await result in completion {
-                try Task.checkCancellation()
-                return try result.get()
-            }
-            if refresh.task.isCancelled {
-                _ = await refresh.task.result
-            }
-            try Task.checkCancellation()
-        } onCancel: {
-            if refresh.waiters.cancel() {
-                refresh.task.cancel()
-            }
-            continuation.finish()
-        }
+        guard isCurrent() else { return }
+        try await loadContacts(for: publicKey, while: isCurrent, overtakingRunning: true)
+        try Task.checkCancellation()
     }
 
     private func loadFreshContacts(for publicKey: String, while isCurrent: @MainActor () -> Bool = { true }) async throws {
@@ -387,10 +330,13 @@ class ContactsManager: ObservableObject {
     /// profiles up in the background and updates rows as they resolve. A profile resolved in this session less than
     /// `contactProfileFreshness` ago is not looked up again, so coming back to Contacts does not look every contact up
     /// again. A failed lookup leaves its row as it is and remembers nothing, so the next load looks that contact up again.
-    /// A cancelled or failed load publishes nothing and leaves a running refresh to finish.
-    func loadContacts(for publicKey: String, while isCurrent: @MainActor () -> Bool = { true }) async throws {
+    /// A cancelled or failed load publishes nothing and leaves a running load to finish, unless the caller overtakes it:
+    /// then only the newest load's result applies.
+    func loadContacts(
+        for publicKey: String, while isCurrent: @MainActor () -> Bool = { true }, overtakingRunning: Bool = false
+    ) async throws {
         guard !Task.isCancelled, isCurrent() else { return }
-        guard !isLoading else {
+        guard overtakingRunning || !isLoading else {
             Logger.debug("loadContacts skipped — already loading", context: "ContactsManager")
             return
         }
