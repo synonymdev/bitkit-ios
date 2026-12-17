@@ -187,10 +187,6 @@ class BackupService {
     private var mergedTagRowLog: [String] = []
     /// Metadata builds running now; on `stateQueue`.
     private var metadataBuildsRunning = 0
-    /// The last stored WALLET and METADATA copy this device merged in, by category; on `stateQueue`. Every later upload
-    /// merges it in, as the next one finds that copy seen and merges nothing: the rules keep this device's value of each
-    /// key it has, so this only carries keys only that copy has. Cleared on a wipe or restore.
-    private var heldStoredCopies: [BackupCategory: Data] = [:]
 
     private let statusUpdateQueue = DispatchQueue(label: "backup-service-status-update", qos: .userInitiated)
     private let stateQueue = DispatchQueue(label: "backup-service-state", qos: .userInitiated)
@@ -294,9 +290,6 @@ class BackupService {
     func setWiping(_ isWiping: Bool) {
         stateQueue.sync {
             self.isWiping = isWiping
-            if isWiping {
-                heldStoredCopies.removeAll()
-            }
         }
     }
 
@@ -582,15 +575,14 @@ class BackupService {
                     return data
                 }
                 if let putMerged, Self.mergedCategories.contains(category) {
+                    let merged = MergedStoredCopy()
                     let stored = try await putMerged(category.rawValue, mergedCopy(category), { [self] in
                         try Task.checkCancellation()
                         if isScheduled, shouldSkipBackup(category: category) {
                             throw CancellationError()
                         }
                         _ = try await mergeStored(category: category, data: $0)
-                        if category == .metadata {
-                            holdStoredCopy($0, category: category)
-                        }
+                        merged.set($0)
                     }, { [self] in
                         let mergedSince = stateQueue.sync {
                             if category == .metadata {
@@ -616,7 +608,7 @@ class BackupService {
                                 throw CancellationError()
                             }
                             try requireMetadataBackupReady()
-                            return try withHeldStoredCopy(data, category: category)
+                            return try merged.applied(to: data, category: category)
                         }
                         return data
                     })
@@ -776,15 +768,17 @@ class BackupService {
                 try await self.uploadBackup(BackupCategory.wallet.rawValue, build())
                 return
             }
+            let merged = MergedStoredCopy()
             let stored = try await putMerged(BackupCategory.wallet.rawValue, self.mergedCopy(.wallet), { stored in
                 let local = try await LocalMergeStateUnavailable.wrapping(build)
                 let mergedData = try Self.mergeJson(.wallet, local: local, stored: stored)
                 try await LocalMergeStateUnavailable.wrapping {
                     try await Self.applyMergedWallet(BackupMerge.walletAdditions(merged: mergedData, local: local))
                 }
-                self.holdStoredCopy(stored, category: .wallet)
+                merged.set(stored)
             }, {
-                try await self.withHeldStoredCopy(build(), category: .wallet)
+                let local = try await build()
+                return try BackupMerge.keepingOwnWalletState(merged: merged.applied(to: local, category: .wallet), local: local)
             })
             self.setMergedCopy(stored, category: .wallet)
         }
@@ -1234,9 +1228,6 @@ class BackupService {
     func setRestoring(_ value: Bool) {
         stateQueue.sync {
             isRestoring = value
-            if value {
-                heldStoredCopies.removeAll()
-            }
         }
     }
 
@@ -1705,9 +1696,6 @@ class BackupService {
                     // metadata write uploads the activities before it drops a row this moved onto one.
                     let changed = try await mergeStored(category: category, data: data)
                     guard isCurrent(), !shouldSkipBackup(category: category) else { throw StartupMergeStopped() }
-                    if category == .metadata {
-                        holdStoredCopy(data, category: category)
-                    }
                     if changed {
                         markBackupRequired(category: category)
                     }
@@ -1836,7 +1824,8 @@ class BackupService {
             cacheChanged = await SettingsViewModel.shared.mergeAppCacheData(cache)
         }
         let addedNames = (merged.hwWalletNames ?? [:]).filter { names[$0.key] == nil }
-        HwKnownDeviceStorage.restoreNames(addedNames)
+        // Quiet, as the dropped Jade marks above: the caller marks the backup required when anything changed.
+        HwKnownDeviceStorage.restoreNames(addedNames, notify: false)
         return cacheChanged || !addedNames.isEmpty
     }
 
@@ -1861,20 +1850,6 @@ class BackupService {
                 digest: defaults.data(forKey: Self.mergedDigestKeyPrefix + category.rawValue)
             )
         }
-    }
-
-    /// Holds a stored copy this device merged in, unless a wipe or restore runs, which clears what is held.
-    private func holdStoredCopy(_ data: Data, category: BackupCategory) {
-        stateQueue.sync {
-            guard !isWiping, !isRestoring else { return }
-            heldStoredCopies[category] = data
-        }
-    }
-
-    /// `local` merged with the stored copy held for `category`, or `local` while none is held.
-    private func withHeldStoredCopy(_ local: Data, category: BackupCategory) throws -> Data {
-        guard let held = stateQueue.sync(execute: { heldStoredCopies[category] }) else { return local }
-        return try Self.mergeJson(category, local: local, stored: held)
     }
 
     private func setMergedCopy(_ copy: MergedCopy, category: BackupCategory) {
@@ -2042,7 +2017,6 @@ class BackupService {
     /// wallet restore kept from an earlier attempt has no known version: its digest alone tells it apart.
     func recordRestoredCopy(_ data: Data, version: Int64?, category: BackupCategory) {
         guard Self.mergedCategories.contains(category) else { return }
-        stateQueue.sync { _ = heldStoredCopies.removeValue(forKey: category) }
         setMergedCopy(.of(data, version: version ?? 0), category: category)
         vssBackupClient.markSeen(key: category.rawValue, value: data)
     }
@@ -2121,6 +2095,21 @@ struct LocalMergeStateUnavailable: Error, CustomStringConvertible {
         } catch where error is Swift.DecodingError || error is UnreadableStoredCopy {
             throw LocalMergeStateUnavailable(underlying: error)
         }
+    }
+}
+
+/// The stored copy one merged write merged, so the write carries the keys only that copy has.
+private final class MergedStoredCopy: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Data?
+
+    func set(_ stored: Data) {
+        lock.withLock { self.stored = stored }
+    }
+
+    func applied(to local: Data, category: BackupCategory) throws -> Data {
+        guard let stored = lock.withLock({ stored }) else { return local }
+        return try BackupService.mergeJson(category, local: local, stored: stored)
     }
 }
 

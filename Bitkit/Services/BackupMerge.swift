@@ -255,6 +255,57 @@ extension BackupMerge {
         return additions
     }
 
+    /// Puts this device's own values back into a WALLET copy merged for upload, where carrying the other copy's would undo
+    /// a change made here: the active on-chain attempt (none included), with any proof the merge brought for the other
+    /// copy's attempt, and the Paykit SDK state, which signing out clears. No device applies another's attempt, so a
+    /// carried one would pass between the two devices' uploads for good, and a restore would install a finished one.
+    static func keepingOwnWalletState(merged: Data, local: Data) throws -> Data {
+        guard merged != local, var copy = try JSONSerialization.jsonObject(with: merged) as? [String: Any],
+              let own = try JSONSerialization.jsonObject(with: local) as? [String: Any]
+        else { return merged }
+        copy["paykitSdkBackupState"] = present(own["paykitSdkBackupState"])
+        let ownState = own["paykitPaymentState"] as? [String: Any]
+        if var state = copy["paykitPaymentState"] as? [String: Any] {
+            let ownAttempt = present(ownState?["activeOnchainAttempt"])
+            if ownAttempt == nil, let theirs = present(state["activeOnchainAttempt"]) as? [String: Any],
+               let request = present(theirs["requestId"]), let payer = present(theirs["payerIdentity"])
+            {
+                let ownProofs = ownState?["pendingProofs"] as? [Any] ?? []
+                let proofs = state["pendingProofs"] as? [Any] ?? []
+                state["pendingProofs"] = proofs.filter { proof in
+                    let fields = proof as? [String: Any]
+                    let forTheirs = decodedEqual(fields?["requestId"], request) && decodedEqual(fields?["identity"], payer)
+                    return !forTheirs || ownProofs.contains { decodedEqual($0, proof) }
+                }
+            }
+            state["activeOnchainAttempt"] = ownAttempt
+            copy["paykitPaymentState"] = state
+        }
+        return try JSONSerialization.data(withJSONObject: copy)
+    }
+
+    /// `value` unless it is missing or null.
+    private static func present(_ value: Any?) -> Any? {
+        value is NSNull ? nil : value
+    }
+
+    /// Equal as the apps decode them, where a null field and a missing one are the same.
+    private static func decodedEqual(_ a: Any?, _ b: Any?) -> Bool {
+        switch (present(a), present(b)) {
+        case (nil, nil):
+            return true
+        case let (a as [String: Any], b as [String: Any]):
+            let a = a.filter { !($0.value is NSNull) }, b = b.filter { !($0.value is NSNull) }
+            return a.count == b.count && a.allSatisfy { decodedEqual($0.value, b[$0.key]) }
+        case let (a as [Any], b as [Any]):
+            return a.count == b.count && zip(a, b).allSatisfy { decodedEqual($0, $1) }
+        case let (a?, b?):
+            return (a as AnyObject).isEqual(b)
+        default:
+            return false
+        }
+    }
+
     /// Indexes start at zero, so one this device lacks is raised by any value, zero included.
     private static func raised(_ merged: [String: UInt32], over local: [String: UInt32]) -> [String: UInt32] {
         merged.filter { entry in local[entry.key].map { entry.value > $0 } ?? true }

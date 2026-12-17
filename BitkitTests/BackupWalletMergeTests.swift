@@ -49,42 +49,41 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertTrue(try BackupMerge.walletAdditions(merged: merged, local: local).isEmpty)
     }
 
-    func testAFollowUpUploadStillCarriesTheOtherPhonesKeysUntilAWipeOrRestore() async throws {
-        let local = try wallet(transfer: "a", spend: "spend-a", sdkState: "sdk-mine", usdtWallet: nil)
-        let stored = try wallet(transfer: "a", spend: "spend-a", sdkState: "sdk-theirs", usdtWallet: "usdt-theirs")
+    func testAnUploadKeepsThisPhonesAttemptAndSdkStateOverTheOtherCopys() async throws {
+        let local = try wallet(transfer: "a", spend: "spend-a", sdkState: nil)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: wallet(
+            transfer: "a",
+            spend: "spend-a",
+            sdkState: "sdk-theirs"
+        )) as? [String: Any])
+        var state = try XCTUnwrap(json["paykitPaymentState"] as? [String: Any])
+        let request = ["paymentRequestId": "finished", "counterparty": "pubkypayee"]
+        // This phone's own attempt, finished here since, still in the other phone's copy with its proof.
+        state["activeOnchainAttempt"] = ["requestId": request, "payerIdentity": identity, "txid": "tx"]
+        state["pendingProofs"] = [["identity": identity, "requestId": request, "kind": "onchain"]]
+        json["paykitPaymentState"] = state
+        let stored = try JSONSerialization.data(withJSONObject: json)
+        let merged = try vssMergeJson(category: "WALLET", local: local, stored: stored)
+        let handedOver = try XCTUnwrap(JSONSerialization.jsonObject(with: merged) as? [String: Any])
+        XCTAssertNotNil((handedOver["paykitPaymentState"] as? [String: Any])?["activeOnchainAttempt"])
         let writes = WrittenCopies()
-        let mergesNext = MergeOnce()
-        let putMerged: BackupService.PutMerged = { _, _, merge, build in
-            if await mergesNext.take() {
-                try await merge(stored)
-            }
+        let service = try BackupService(defaults: makeIsolatedDefaults(), backupData: { _ in local }, putMerged: { _, _, merge, build in
+            try await merge(stored)
             return try await writes.add(build())
-        }
-        let service = try BackupService(defaults: makeIsolatedDefaults(), backupData: { _ in local }, putMerged: putMerged)
-        let usdtWallets = {
-            try await writes.copies.map { try JSONDecoder().decode(WalletBackupV1.self, from: $0).usdtWallet }
-        }
+        })
 
-        await mergesNext.arm()
-        _ = await service.triggerBackup(category: .wallet)
-        // The stored copy is seen now, so this upload merges nothing in its own write.
-        _ = await service.triggerBackup(category: .wallet)
-        let followUps = try await usdtWallets()
-        XCTAssertEqual(followUps, ["usdt-theirs", "usdt-theirs"])
+        let outcome = await service.triggerBackup(category: .wallet)
 
-        service.setWiping(true)
-        service.setWiping(false)
-        _ = await service.triggerBackup(category: .wallet)
-        let afterWipe = try await usdtWallets().last
-        XCTAssertEqual(afterWipe, .some(nil))
-
-        await mergesNext.arm()
-        _ = await service.triggerBackup(category: .wallet)
-        service.setRestoring(true)
-        service.setRestoring(false)
-        _ = await service.triggerBackup(category: .wallet)
-        let afterRestore = try await usdtWallets().suffix(2)
-        XCTAssertEqual(Array(afterRestore), ["usdt-theirs", nil])
+        XCTAssertTrue(outcome == .completed)
+        let copies = await writes.copies
+        let written = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(copies.first)) as? [String: Any])
+        let writtenState = try XCTUnwrap(written["paykitPaymentState"] as? [String: Any])
+        XCTAssertNil(writtenState["activeOnchainAttempt"])
+        XCTAssertEqual((writtenState["pendingProofs"] as? [Any])?.count, 0)
+        XCTAssertNil(written["paykitSdkBackupState"])
+        // Still a copy the app reads.
+        let payload = try JSONDecoder().decode(WalletBackupV1.self, from: XCTUnwrap(copies.first))
+        XCTAssertEqual(payload.paykitPaymentState?.allowances?.byIdentity[identity]?.automaticSpends?.map(\.attemptId), ["spend-a"])
     }
 
     func testAnUndecodableStoredCopyIsWrittenOver() async throws {
@@ -357,7 +356,7 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertFalse(SparkExitFundingIndexes.raise(merged, into: defaults))
     }
 
-    private func wallet(transfer: String, spend: String, sdkState: String, usdtWallet: String? = nil) throws -> Data {
+    private func wallet(transfer: String, spend: String, sdkState: String?, usdtWallet: String? = nil) throws -> Data {
         var allowance = PaykitAllowanceLocalState()
         allowance.automaticSpends = [PaykitAllowanceLocalState.AutomaticSpend(
             attemptId: spend, counterparty: "pubkypayee", allowanceId: "allowance", amountSats: 100, admittedAt: Date(timeIntervalSince1970: 1)
@@ -399,20 +398,6 @@ private final class AllowanceStore: PaykitAllowanceStoring, @unchecked Sendable 
     }
 
     func setPausedAfterRestore(_: Bool) throws {}
-}
-
-/// Hands the next merged write the stored copy once, after `arm()`.
-private actor MergeOnce {
-    private var armed = false
-
-    func arm() {
-        armed = true
-    }
-
-    func take() -> Bool {
-        defer { armed = false }
-        return armed
-    }
 }
 
 /// The bytes each merged write was handed to store, answered with the next version.
