@@ -1065,6 +1065,16 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(rails.onchainSends.count, 2)
     }
 
+    func testAnOnchainSendUnderWayIsPending() async throws {
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2)
+        rails.onchainResult = .failure(PaykitRailInDoubt())
+
+        let outcome = try await method().pay(payment: payment(p2wpkh, payload: address))
+
+        XCTAssertEqual(outcome, .pending, "A swap's paid hold invoice or a Spark withdrawal without its txid yet is on its way")
+        XCTAssertNotEqual(try journal.attempt("attempt-1")?.state, .failed)
+    }
+
     func testAnAttemptACrashLeftBeforeItsHashOrSendFailsAsNeverSent() async throws {
         _ = try journal.begin(PaykitMethodAttempt(
             attemptId: "attempt-1", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.000015",

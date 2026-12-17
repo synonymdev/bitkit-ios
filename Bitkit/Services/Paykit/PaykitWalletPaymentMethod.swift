@@ -325,6 +325,10 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             )
         } catch let PaykitRailError.notSent(reason) {
             return try markFailed(attempt, reason: reason)
+        } catch is PaykitRailInDoubt {
+            // A send under way, such as a swap's paid hold invoice or a Spark withdrawal without its txid yet: a lookup
+            // settles it.
+            return .pending
         } catch {
             throw MethodError.Unknown(reason: "on-chain send unanswered")
         }
