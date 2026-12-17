@@ -118,7 +118,7 @@ class WalletViewModel: ObservableObject {
         )
     }
 
-    static func hasSavingsHistory(isNodeRunning: Bool, hasSyncedSinceStart: Bool, latestOnchainSyncTimestamp: UInt64?) -> Bool {
+    nonisolated static func hasSavingsHistory(isNodeRunning: Bool, hasSyncedSinceStart: Bool, latestOnchainSyncTimestamp: UInt64?) -> Bool {
         isNodeRunning && (hasSyncedSinceStart || latestOnchainSyncTimestamp != nil)
     }
 
