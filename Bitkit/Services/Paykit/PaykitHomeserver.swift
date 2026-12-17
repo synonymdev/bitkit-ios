@@ -49,7 +49,14 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
         do {
             try await pubkySessionDelete(sessionSecret: secret, path: path)
         } catch {
-            throw Self.writeError(error)
+            // bitkit-core fails a delete of a file that isn't there; Paykit asks that one to succeed.
+            let remaining: Data?
+            do {
+                remaining = try await pubkySessionGet(sessionSecret: secret, path: path, maxBytes: Self.maxReadBytes)
+            } catch _ {
+                throw Self.writeError(error)
+            }
+            guard remaining == nil else { throw Self.writeError(error) }
         }
     }
 
