@@ -94,7 +94,7 @@ struct SendConfirmationView: View {
 
     @State private var screenVisit = ConfirmScreenVisit()
     @State private var swipeLock = ConfirmSwipeLock()
-    @State private var refreshesAfterSwipe = false
+    @State private var refreshesSavingsLater = false
 
     private struct WalletSwitchRun {
         let id: UUID
@@ -572,7 +572,9 @@ struct SendConfirmationView: View {
                 if prepareRequestCoinsIfNeeded() {
                     return
                 }
-                await selectCoinsForDirectOnchainSendIfNeeded()
+                let replacesAutoSelection = refreshesSavingsLater
+                refreshesSavingsLater = false
+                await selectCoinsForDirectOnchainSendIfNeeded(replacesAutoSelection: replacesAutoSelection)
                 await calculateTransactionFee()
                 await calculateRoutingFee()
                 guard !Task.isCancelled else { return }
@@ -589,7 +591,8 @@ struct SendConfirmationView: View {
                 }
             }
             .onChange(of: wallet.hasSavingsHistory) { _, hasHistory in
-                if hasHistory {
+                // A first sync ever also sets hasSyncedOnchainSinceStart, which refreshes below
+                if hasHistory, !wallet.hasSyncedOnchainSinceStart {
                     refreshAfterSavingsSync()
                 }
             }
@@ -599,8 +602,8 @@ struct SendConfirmationView: View {
                 }
             }
             .onChange(of: swipeLock.isRunning) { _, isRunning in
-                guard !isRunning, refreshesAfterSwipe else { return }
-                refreshesAfterSwipe = false
+                guard !isRunning, refreshesSavingsLater else { return }
+                refreshesSavingsLater = false
                 refreshAfterSavingsSync()
             }
             .onChange(of: wallet.selectedFeeRateSatsPerVByte) {
@@ -1589,9 +1592,13 @@ struct SendConfirmationView: View {
             isAmountReviewRequired: requiresAmountReview,
             isPreparingOnchainSend: isPreparingOnchainSend,
             isRouteRefused: refusedRouteSource == app.selectedWalletToPayFrom,
-            // Its fee waits for the first sync, so there is nothing to approve yet
             isAwaitingSavingsSync: app.selectedWalletToPayFrom == .onchain
-                && Self.defersFeeFailureUntilSync(isHardwarePayment: hwSend.isActive, hasSyncedSavings: wallet.hasSavingsHistory)
+                && Self.awaitsSavingsSync(
+                    isHardwarePayment: hwSend.isActive,
+                    hasSavingsHistory: wallet.hasSavingsHistory,
+                    hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart,
+                    transactionFee: transactionFee
+                )
         )
     }
 
@@ -1606,6 +1613,13 @@ struct SendConfirmationView: View {
     /// recalculates it, so the failure is not shown.
     static func defersFeeFailureUntilSync(isHardwarePayment: Bool, hasSyncedSavings: Bool) -> Bool {
         !isHardwarePayment && !hasSyncedSavings
+    }
+
+    /// A Savings send has nothing to approve until its fee is known: before the wallet's first sync ever, or while a fee
+    /// from stored coins failed and waits for this run's sync.
+    static func awaitsSavingsSync(isHardwarePayment: Bool, hasSavingsHistory: Bool, hasSyncedOnchain: Bool, transactionFee: Int) -> Bool {
+        defersFeeFailureUntilSync(isHardwarePayment: isHardwarePayment, hasSyncedSavings: hasSavingsHistory)
+            || (defersFeeFailureUntilSync(isHardwarePayment: isHardwarePayment, hasSyncedSavings: hasSyncedOnchain) && transactionFee <= 0)
     }
 
     /// A send whose swipe runs, or that went past Confirm, was approved with the fee shown then.
@@ -2972,13 +2986,15 @@ struct SendConfirmationView: View {
     /// Manual selection is left to the swipe, which opens UTXO selection when no coins are chosen.
     /// The swipe stays disabled until the coins are chosen; the fee calculation that follows keeps it disabled.
     /// Picks auto-selected coins again and recalculates the fee once the wallet's coins are known and once this run's sync
-    /// lands. A swiped send keeps the fee it was approved with, since the service syncs before it sends; a swipe that ends
-    /// without paying refreshes then.
+    /// lands. A swiped send keeps the fee it was approved with, since the service syncs before it sends, and so does a fee
+    /// the service asked to approve again; a swipe that ends without paying, or a screen over Confirm, refreshes on return.
     @MainActor
     private func refreshAfterSavingsSync() {
-        guard preparingRequest == nil else { return }
-        guard !Self.isSendApproved(isSwipeRunning: swipeLock.isRunning, route: navigationPath.last) else {
-            refreshesAfterSwipe = swipeLock.isRunning
+        guard preparingRequest == nil, feeReapproval == nil else { return }
+        guard !Self.isSendApproved(isSwipeRunning: swipeLock.isRunning, route: navigationPath.last),
+              navigationPath.last == nil || navigationPath.last == .confirm
+        else {
+            refreshesSavingsLater = true
             return
         }
         guard !prepareRequestCoinsIfNeeded() else { return }

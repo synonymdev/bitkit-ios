@@ -1359,7 +1359,8 @@ struct SendSheet: View {
                 hasSavingsHistory: wallet.hasSavingsHistory,
                 hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart,
                 amountSats: wallet.sendAmountSats ?? app.scannedOnchainInvoice?.amountSatoshis ?? 0,
-                storedBalanceSats: currentOnchainBalanceSats
+                // A hardware wallet that can pay is counted through hasHardwareFunding below
+                storedBalanceSats: LightningService.shared.balances?.spendableOnchainBalanceSats ?? 0
             ),
             isContactPayment: Self.contactRoutePending(
                 hasContactPayment: app.contactPaymentContext != nil,

@@ -285,6 +285,19 @@ final class SendConfirmationSwipeTests: XCTestCase {
         XCTAssertTrue(SendConfirmationView.isSendApproved(isSwipeRunning: false, route: .success(paymentId: "txid")))
     }
 
+    func testASavingsSwipeWaitsUntilItsFeeIsKnown() {
+        func awaits(hardware: Bool = false, history: Bool, synced: Bool, fee: Int) -> Bool {
+            SendConfirmationView.awaitsSavingsSync(
+                isHardwarePayment: hardware, hasSavingsHistory: history, hasSyncedOnchain: synced, transactionFee: fee
+            )
+        }
+        XCTAssertTrue(awaits(history: false, synced: false, fee: 0))
+        XCTAssertFalse(awaits(history: true, synced: false, fee: 143))
+        XCTAssertTrue(awaits(history: true, synced: false, fee: 0))
+        XCTAssertFalse(awaits(history: true, synced: true, fee: 0))
+        XCTAssertFalse(awaits(hardware: true, history: false, synced: false, fee: 0))
+    }
+
     func testAmountRecalculatesTheSavingsMaximumOnTheFirstSync() {
         XCTAssertTrue(SendAmountView.recalculatesMaxAfterSync(hasSynced: true, isHardwarePayment: false, walletType: .onchain))
         XCTAssertFalse(SendAmountView.recalculatesMaxAfterSync(hasSynced: true, isHardwarePayment: true, walletType: .onchain))
