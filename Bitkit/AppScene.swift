@@ -675,7 +675,7 @@ struct AppScene: View {
 
     @Sendable
     private func setupTask() async {
-        AppReset.register(app: app, wallet: wallet, session: session, hardwareWallets: hwWalletManager)
+        AppReset.register(app: app, wallet: wallet, session: session, hardwareWallets: hwWalletManager, contacts: contactsManager)
 
         // Ahead of the orphaned keychain check, migration and wallet state: a pending wipe resumes here, even after a
         // reinstall, and a lockout state that cannot be read holds the launch.
@@ -1125,8 +1125,6 @@ struct AppScene: View {
     private func handleWipeGateChange(from previous: WipeCoordinator.Gate, to gate: WipeCoordinator.Gate) {
         if gate != .none {
             sheets.hideSheet(reason: "Wipe gate raised")
-            // A wipe shuts the Paykit wallet; contact work it interrupts ends as cancelled, not as an error over the gate.
-            contactsManager.reset()
         } else if previous == .blocked, wipeCoordinator.didHoldLaunch {
             // The launch stopped while the lockout state could not be verified: start it over. A block raised later lifts
             // over a session that is still running, behind its own PIN check.
