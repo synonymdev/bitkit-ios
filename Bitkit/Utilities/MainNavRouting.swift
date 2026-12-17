@@ -33,7 +33,7 @@ func preparePubkyContactLink(
     }
     guard let session = profile.currentSession else { return false }
     do {
-        try await contacts.refreshContacts(for: session.publicKey)
+        try await contacts.refreshContacts(for: session.publicKey) { profile.isCurrent(session) }
     } catch {
         guard !profile.isDeletingProfile, profile.isCurrent(session), !Task.isCancelled else { return false }
         throw error

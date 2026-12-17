@@ -328,8 +328,9 @@ struct AppScene: View {
                       let check = pubkyProfile.sessionCheck(), check.session == session
                 else { return }
                 startShopContactImport()
+                // Tied to the sign-in alone: a read the app's going to the background interrupts still applies.
                 contactsManager.reloadAfterWalletOpened(for: session.publicKey) {
-                    check.isCurrent() && localContactSession == session && pubkyProfile.automaticPaykitSession == session
+                    check.isCurrent() && pubkyProfile.automaticPaykitSession == session
                 }
             }
             .onChange(of: navigation.currentRoute) { oldRoute, newRoute in
@@ -908,7 +909,7 @@ struct AppScene: View {
         guard let session = foregroundContactSession, pubkyProfile.automaticPaykitSession == session else { return }
         startShopContactImport()
         do {
-            try await contactsManager.refreshContacts(for: session.publicKey)
+            try await contactsManager.refreshContacts(for: session.publicKey) { pubkyProfile.isCurrent(session) }
         } catch is CancellationError {
             return
         } catch {

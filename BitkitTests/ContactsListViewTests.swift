@@ -122,7 +122,7 @@ private final class SuspendedContactsListManager: ContactsManager {
         continuation.finish()
     }
 
-    override func loadObservedContacts(for publicKey: String) async throws {
+    override func loadObservedContacts(for publicKey: String, while _: @MainActor () -> Bool = { true }) async throws {
         started.fulfill()
         defer { finished.fulfill() }
         for await _ in stream {}

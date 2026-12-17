@@ -31,7 +31,7 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(manager.contacts.map(\.displayName), ["Alice", placeholderName(bobKey)], "A failed lookup keeps the placeholder")
     }
 
-    func testTheFirstLoadStaysAwaitedUntilEveryReloadAnOpenedWalletStartedHasEnded() async throws {
+    func testTheFirstLoadStaysAwaitedUntilEveryReloadAnOpenedWalletStartedHasEnded() async {
         let host = FakeContactsHost(saved: [aliceKey])
         await host.failReads(with: PaykitContactsError.walletUnavailable)
         let manager = makeManager(host: host, fetch: { _ in nil })
@@ -44,9 +44,7 @@ final class ContactsManagerTests: XCTestCase {
         let first = manager.reloadAfterWalletOpened(for: "owner") { true }
         let second = manager.reloadAfterWalletOpened(for: "owner") { true }
         XCTAssertEqual(manager.walletReloads, 2, "Counted as they start, before any of their work runs")
-        while await !host.isReadPaused {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await waitUntilReadPaused(host)
         XCTAssertTrue(manager.isAwaitingFirstLoad, "Between the wallet opening and its reload, no error shows")
 
         // The first reload holds the paused read; the second waits for it, and ends when cancelled.
@@ -69,9 +67,7 @@ final class ContactsManagerTests: XCTestCase {
         await host.pauseNextRead()
         let manager = makeManager(host: host, fetch: { _ in nil })
         let stale = manager.reloadAfterWalletOpened(for: "owner") { true }
-        while await !host.isReadPaused {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        await waitUntilReadPaused(host)
 
         manager.reset()
         XCTAssertEqual(manager.walletReloads, 0, "A reset ends every wait, so a draining reload holds none across it")
@@ -108,9 +104,7 @@ final class ContactsManagerTests: XCTestCase {
         var isCurrent = true
 
         let reload = manager.reloadAfterWalletOpened(for: "owner") { isCurrent }
-        while await !host.isReadPaused {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        await waitUntilReadPaused(host)
         isCurrent = false
         await host.resumeRead(with: [aliceKey])
         await reload.value
@@ -119,24 +113,57 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertFalse(manager.hasLoaded)
     }
 
-    func testTheManagersHereNeverReadTheAppsWalletStarts() {
-        PaykitWalletStarts.shared.begin()
-        defer { PaykitWalletStarts.end() }
+    func testALoadWhoseSessionAlreadyEndedReadsNothing() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        let manager = makeManager(host: host, fetch: { _ in nil })
 
-        XCTAssertFalse(makeManager(host: FakeContactsHost(saved: []), fetch: { _ in nil }).isAwaitingFirstLoad)
+        try await manager.loadContacts(for: "owner") { false }
+        try await manager.refreshContacts(for: "owner") { false }
+        try await manager.loadObservedContacts(for: "owner") { false }
+
+        let reads = await host.reads
+        XCTAssertEqual(reads, 0)
+        XCTAssertTrue(manager.contacts.isEmpty)
+        XCTAssertFalse(manager.isLoading)
     }
 
-    func testTheAppsWalletStartEndsInOneRunLoopHop() async {
-        let wasOpening = PaykitWalletStarts.shared.isOpening
-        PaykitWalletStarts.shared.begin()
-        PaykitWalletStarts.end()
-        XCTAssertTrue(PaykitWalletStarts.shared.isOpening)
+    func testARefreshWhoseSessionEndsDuringItsReadAppliesNothing() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        await host.pauseNextRead()
+        let manager = makeManager(host: host, fetch: { _ in nil })
+        var isCurrent = true
+
+        let refresh = Task { try await manager.refreshContacts(for: "owner") { isCurrent } }
+        await waitUntilReadPaused(host)
+        isCurrent = false
+        await host.resumeRead(with: [aliceKey])
+        try await refresh.value
+
+        XCTAssertTrue(manager.contacts.isEmpty, "A refresh still reading when the sign-in ended keeps none of it")
+    }
+
+    func testAManagerReadsOnlyItsOwnWalletStarts() {
+        let opening = PaykitWalletStarts()
+        opening.begin()
+
+        let own = makeManager(host: FakeContactsHost(saved: []), fetch: { _ in nil }, walletStarts: opening)
+        let other = makeManager(host: FakeContactsHost(saved: []), fetch: { _ in nil })
+
+        XCTAssertTrue(own.isAwaitingFirstLoad)
+        XCTAssertFalse(other.isAwaitingFirstLoad, "Each manager here gets a counter of its own, never the app's")
+    }
+
+    func testAWalletStartEndsInOneRunLoopHop() async {
+        let starts = PaykitWalletStarts()
+        starts.begin()
+        starts.end()
+        XCTAssertTrue(starts.isOpening)
 
         let hopped = expectation(description: "The hop queued after the end ran")
         RunLoop.main.perform { hopped.fulfill() }
         await fulfillment(of: [hopped], timeout: 2)
 
-        XCTAssertEqual(PaykitWalletStarts.shared.isOpening, wasOpening, "The end ran in the hop queued before this one")
+        XCTAssertFalse(starts.isOpening, "The end ran in the hop queued before this one")
     }
 
     func testTheFirstLoadIsAwaitedWhileAWalletStartIsOpening() async {
@@ -374,9 +401,7 @@ final class ContactsManagerTests: XCTestCase {
             await host.pauseNextRead()
             let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
             let load = Task { try await manager.loadContacts(for: "owner") }
-            while await !(host.isReadPaused) {
-                await Task.yield()
-            }
+            await waitUntilReadPaused(host)
             let expected: [String]
             if deletesContact {
                 manager.contacts.removeAll { $0.publicKey == bobKey }
@@ -429,9 +454,7 @@ final class ContactsManagerTests: XCTestCase {
         await host.pauseNextRead()
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
         let load = Task { try await manager.loadContacts(for: "owner") }
-        while await !(host.isReadPaused) {
-            await Task.yield()
-        }
+        await waitUntilReadPaused(host)
         manager.reset()
         await host.resumeRead(with: [aliceKey])
         try await load.value
@@ -445,9 +468,7 @@ final class ContactsManagerTests: XCTestCase {
         await host.pauseNextRead()
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
         let load = Task { try await manager.loadContacts(for: "owner") }
-        while await !(host.isReadPaused) {
-            await Task.yield()
-        }
+        await waitUntilReadPaused(host)
         let wait = Task { await manager.waitUntilLoaded(timeout: .seconds(30)) }
         await host.resumeRead(with: [aliceKey])
         await wait.value
@@ -492,9 +513,7 @@ final class ContactsManagerTests: XCTestCase {
         await host.pauseNextRead()
 
         let foreground = Task { try await manager.refreshContacts(for: "owner") }
-        while await !(host.isReadPaused) {
-            await Task.yield()
-        }
+        await waitUntilReadPaused(host)
         var checkoutStarted = false
         let checkout = Task {
             checkoutStarted = true
@@ -521,9 +540,7 @@ final class ContactsManagerTests: XCTestCase {
         await host.pauseNextRead()
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
         let foreground = Task { try await manager.refreshContacts(for: "owner") }
-        while await !(host.isReadPaused) {
-            await Task.yield()
-        }
+        await waitUntilReadPaused(host)
         var checkoutStarted = false
         let checkout = Task {
             checkoutStarted = true
@@ -548,9 +565,7 @@ final class ContactsManagerTests: XCTestCase {
         await host.pauseNextRead()
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
         let older = Task { try await manager.loadContacts(for: "owner") }
-        while await !(host.isReadPaused) {
-            await Task.yield()
-        }
+        await waitUntilReadPaused(host)
         let refresh = Task { try await manager.refreshContacts(for: "owner") }
         await Task.yield()
         await host.resumeRead(with: [aliceKey, bobKey])
@@ -992,9 +1007,7 @@ final class ContactsManagerTests: XCTestCase {
 
         await host.pauseNextRead()
         let cleanup = Task { await manager.deleteAllContactsBestEffort() }
-        while await !host.isReadPaused {
-            await Task.yield()
-        }
+        await waitUntilReadPaused(host)
         await host.failReads(with: PaykitContactsError.walletUnavailable)
         manager.reset()
         manager.contacts = [makeContact(publicKey: bobKey)]
@@ -1425,6 +1438,17 @@ final class ContactsManagerTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    /// Waits for `host`'s paused read, failing after a deadline rather than hanging the run.
+    private func waitUntilReadPaused(_ host: FakeContactsHost, file: StaticString = #filePath, line: UInt = #line) async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await !host.isReadPaused {
+            guard ContinuousClock.now < deadline else {
+                return XCTFail("The read never paused", file: file, line: line)
+            }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
 
     private func makeManager(
         host: FakeContactsHost,
