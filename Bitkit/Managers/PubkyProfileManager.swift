@@ -580,7 +580,9 @@ class PubkyProfileManager: ObservableObject {
             await Task.detached { PubkyProfileManager.activeSecretKeyHex() }.value
         }
     ) async throws {
+        let wasSettled = Self.isSessionRestorationSettled
         try Self.beginSessionMutation()
+        let revision = Self.sessionRevision
         defer { Self.endSessionMutation() }
         if let publicKey, isProfileSetupPending || AdoptedPubkyReference.current != nil {
             try await createProfile(
@@ -598,6 +600,12 @@ class PubkyProfileManager: ObservableObject {
         }
 
         setProfileSetupPending(false)
+        var sessionInstalled = false
+        defer {
+            if !sessionInstalled {
+                Self.keepSessionRestorationSettled(wasSettled, revision: revision)
+            }
+        }
         try await Self.completeIdentityCreation(
             loadStoredSecretKey: loadStoredSecretKey,
             signIn: { secretKeyHex in
@@ -619,6 +627,7 @@ class PubkyProfileManager: ObservableObject {
                 return publicKey
             },
             createProfile: { publicKey in
+                sessionInstalled = true
                 try await self.createProfile(
                     publicKey: publicKey,
                     name: name,
