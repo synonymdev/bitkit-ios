@@ -114,8 +114,14 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         paymentTimeToleranceMs: 2 * 60 * 60 * 1000
     )
 
+    /// The endpoints the wallet pays: USDT only while the build allows it and the user has it on. A change to the setting
+    /// opens the wallet again, since Paykit takes them once per open.
     static var endpoints: [EndpointSupport] {
-        PaykitBitcoin.endpointSupport() + (Env.isUsdtEnabled ? [PaykitUsdt.endpointSupport] : [])
+        endpoints(includesUsdt: Env.isUsdtEnabled && UsdtPreference.isEnabled())
+    }
+
+    static func endpoints(includesUsdt: Bool) -> [EndpointSupport] {
+        PaykitBitcoin.endpointSupport() + (includesUsdt ? [PaykitUsdt.endpointSupport] : [])
     }
 
     /// How long `pay` waits for a Lightning payment to settle before answering `Pending`; Paykit records the answer

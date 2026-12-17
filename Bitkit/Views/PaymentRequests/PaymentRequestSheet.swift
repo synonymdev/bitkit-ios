@@ -109,6 +109,10 @@ struct PaymentRequestSheet: View {
         config.request
     }
 
+    private var isUsdtOff: Bool {
+        request.isUsdt && !settings.isUsdtEnabled
+    }
+
     private var sats: UInt64? {
         request.sats ?? PaykitBitcoin.satsRoundedUp(request.amount)
     }
@@ -136,17 +140,29 @@ struct PaymentRequestSheet: View {
     var body: some View {
         Sheet(id: .paymentRequest, data: config) {
             NavigationStack(path: $path) {
-                review
-                    .navigationDestination(for: PaymentRequestPayRoute.self) { _ in
-                        PaykitFeeSpeedView(speed: $speed, fee: estimatedFee) { path.removeLast() }
+                Group {
+                    if isUsdtOff {
+                        // A USDT request is paid only with USDT on, as Send asks.
+                        UsdtIntroContent(
+                            isEnablePrompt: true,
+                            onDecline: { sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "USDT left off") },
+                            onEnable: { settings.usdtPreference = .enabled }
+                        )
+                    } else {
+                        review
                     }
+                }
+                .navigationDestination(for: PaymentRequestPayRoute.self) { _ in
+                    PaykitFeeSpeedView(speed: $speed, fee: estimatedFee) { path.removeLast() }
+                }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("PaymentRequestSheet")
         .interactiveDismissDisabled(isPaying || isDeclining)
         .paymentAuthorization(authorization)
-        .task {
+        .task(id: isUsdtOff) {
+            guard !isUsdtOff else { return }
             if let units = request.usdtUnits {
                 do {
                     usdtFeeCap = try await PaykitUsdtLiveRail.shared.feeCap(units: units)
