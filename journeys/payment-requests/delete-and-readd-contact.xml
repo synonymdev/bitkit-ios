@@ -1,17 +1,17 @@
 <journey name="Delete and Readd Private Contact">
   <description>
-    Verifies what deleting a contact does to its Payment Requests, and that adding it again restores them. On Paykit v0.2 deleting a contact blocks it in the Paykit wallet, so its pending request is no longer payable: it is not presented and does not count for the bell, and its list card, seen only while another payable request keeps the bell up, shows "Action required" with no Pay or Dismiss. Adding the contact again unblocks it. Requires two authenticated Bitkit instances saved as each other's contacts, built with Paykit UI enabled, and no other pending request on the payer. No payment needs to be sent. Close a sheet with a downward swipe from its drag indicator.
+    Verifies what deleting a contact does to its Payment Requests, and that adding it again restores them. On Paykit v0.2 deleting a contact blocks it in the Paykit wallet, so its pending request is held for the user: it is not presented, but it still counts for the bell, and its list card shows "Action required" above Pay and Dismiss, where Pay first asks "Pay this request?". Adding the contact again unblocks it. Requires two authenticated Bitkit instances saved as each other's contacts, built with Paykit UI enabled, and no other pending request on the payer. No payment needs to be sent. Close a sheet with a downward swipe from its drag indicator.
   </description>
   <actions>
     <action>On the requester, send the payer contact a Payment Request for 5,000 sats with the note "Before deletion"</action>
     <action>On the payer, background and reopen the app; verify the Payment Request sheet appears, then close it without paying</action>
     <action>On the payer, open Contacts, open the requester's contact, choose Delete Contact, and confirm deletion</action>
     <action>Verify the requester is absent from Contacts, and stays absent after leaving and reopening Contacts</action>
-    <action>Return Home and verify the Payment Requests bell (id "PaymentRequestsBell") is gone, since the blocked request is not payable</action>
+    <action>Return Home and verify the Payment Requests bell (id "PaymentRequestsBell") still shows; open it and verify "Before deletion" is listed under PAYMENT REQUESTS with "Action required" above Pay (id "PaymentRequestPay-&lt;requestHash&gt;") and Dismiss (id "PaymentRequestDismiss-&lt;requestHash&gt;"); tap Pay, verify the "Pay this request?" alert, choose Cancel, and return Home</action>
     <action>On the requester, send another Payment Request to the payer with the note "After deletion"</action>
-    <action>On the payer, wait a minute on Home, then background and reopen the app; verify no Payment Request sheet opens and the bell stays hidden</action>
+    <action>On the payer, wait a minute on Home, then background and reopen the app; verify no Payment Request sheet opens</action>
     <action>On the payer, add the requester's Pubky key as a contact again and verify it is listed once</action>
-    <action>Return Home and verify the bell shows again; open it and verify "Before deletion" is listed under PAYMENT REQUESTS with Pay (id "PaymentRequestPay-&lt;requestHash&gt;"). Record whether "After deletion" is listed or presented too; close any sheet that opens without paying</action>
+    <action>Return Home, open the bell and verify "Before deletion" is listed under PAYMENT REQUESTS with Pay (id "PaymentRequestPay-&lt;requestHash&gt;") and no "Action required". Record whether "After deletion" is listed or presented too; close any sheet that opens without paying</action>
     <action>On the requester, send a new Payment Request with the note "After readd"</action>
     <action>On the payer, background and reopen the app; verify the Payment Request sheet shows the saved contact's name in From (id "PaymentRequestFrom") and "After readd" in For (id "PaymentRequestFor")</action>
     <action>Close the sheet without paying</action>
