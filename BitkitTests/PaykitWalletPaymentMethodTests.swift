@@ -363,6 +363,10 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
+        setUpJournal()
+    }
+
+    private func setUpJournal() {
         store = PaykitMemoryJournalStore()
         journal = PaykitMethodJournal(store: store)
         rails = FakeRails(journal: journal)
@@ -627,9 +631,10 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         while store.saved.first?.lightningSentOn == nil {
             try await Task.sleep(for: .milliseconds(5))
         }
-        let earlierOnly = try await subject.payment(attemptId: "attempt-1")
         paying.cancel()
         let answered = try await paying.value
+        // Asked once no pay runs, so the lookup reaches Spark's attempt count.
+        let earlierOnly = try await subject.payment(attemptId: "attempt-1")
         XCTAssertEqual(earlierOnly, .pending, "The failure Spark lists is the earlier attempt's, so the retry stays open")
         XCTAssertEqual(answered, .pending)
         XCTAssertEqual(store.saved.first?.sparkAttemptsBefore, 1)
@@ -1075,21 +1080,69 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertNotEqual(try journal.attempt("attempt-1")?.state, .failed)
     }
 
-    func testAPaysOwnLookupThatCannotReadTheJournalAgainAnswersPending() async throws {
-        rails.setHash("hash-1", for: "lnbcrt1")
-        rails.sentOn = nil
-        rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: nil)
-        let store = try XCTUnwrap(store)
-        rails.lightningGate = { store.breakStore() }
-        let subject = method()
+    func testALightningPayThatCannotSaveOrReadTheJournalAfterItsSendAnswersPending() async throws {
+        for later in [PaykitMemoryJournalStore.LaterLoads.fail, .empty] {
+            setUpJournal()
+            rails.setHash("hash-1", for: "lnbcrt1")
+            rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: nil)
+            let store = try XCTUnwrap(store)
+            // Once the send went out, the journal fails or loses the attempt, and the pay is cancelled during its first wait.
+            rails.lightningGate = {
+                store.makeLoads(later, after: 0)
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+            let subject = method()
 
-        let pay = Task { try await subject.pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")) }
-        try await Task.sleep(for: .milliseconds(50))
-        pay.cancel()
-        let outcome = try await pay.value
+            let lightningPayment = payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")
+            let outcome = try await Task { try await subject.pay(payment: lightningPayment) }.value
 
-        XCTAssertEqual(outcome, .pending, "The send went out, so a journal it can't read again leaves it pending, not an error")
-        XCTAssertEqual(rails.lightningSends.count, 1)
+            XCTAssertEqual(outcome, .pending, "\(later): the send went out, so the journal after it leaves it pending, not an error")
+            XCTAssertEqual(rails.lightningSends.count, 1)
+        }
+    }
+
+    func testARepeatPayWhoseJournalReadFailsOrFindsNothingAnswersPending() async throws {
+        for later in [PaykitMemoryJournalStore.LaterLoads.fail, .empty] {
+            setUpJournal()
+            rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2)
+            rails.onchainResult = .failure(PaykitRailInDoubt())
+            let subject = method()
+            _ = try? await subject.pay(payment: payment(p2wpkh, payload: address))
+            let store = try XCTUnwrap(store)
+            // The repeat finds the attempt as it begins; its lookup's read then fails or finds nothing.
+            store.makeLoads(later, after: 1)
+
+            let repeated = try await subject.pay(payment: payment(p2wpkh, payload: address))
+
+            XCTAssertEqual(repeated, .pending, "\(later)")
+            XCTAssertEqual(rails.onchainSends.count, 1)
+        }
+    }
+
+    func testAPayThatBeganAfterTheLookupsJournalReadStopsItsRailQuery() async throws {
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2)
+        rails.onchainResult = .failure(PaykitRailInDoubt())
+        _ = try? await method().pay(payment: payment(p2wpkh, payload: address))
+        rails.onchainLookup = .pending
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        rails.onchainLookupGate = { asked.withLock { $0 += 1 } }
+        let repeatPayment = payment(p2wpkh, payload: address)
+        let subjectBox = OSAllocatedUnfairLock<PaykitWalletPaymentMethod?>(initialState: nil)
+        let subject = PaykitWalletPaymentMethod(
+            rails: rails, usdt: PaykitUsdtLiveRail(manager: { nil }), journal: journal, now: { 1000 },
+            afterLookupRead: {
+                // A repeat pay runs between this lookup's journal read and its rail query.
+                guard let subject = subjectBox.withLock({ $0 }) else { return }
+                subjectBox.withLock { $0 = nil }
+                _ = try? await subject.pay(payment: repeatPayment)
+            }
+        )
+        subjectBox.withLock { $0 = subject }
+
+        let outcome = try await subject.payment(attemptId: "attempt-1")
+
+        XCTAssertEqual(outcome, .pending)
+        XCTAssertEqual(asked.withLock { $0 }, 1, "Only the repeat's own lookup asked the rail; the earlier lookup's mark changed")
     }
 
     func testARouteAnswerCountsOnlyForTheRecordItWasReadFrom() {
