@@ -28,8 +28,9 @@ enum PaymentRequestConfirmationCopy {
     }
 }
 
-/// Opens the sheet for each new payable request once, when nothing else is on screen. It holds at most one check: each
-/// trigger cancels the running one and starts its own, so the latest wins and none is dropped.
+/// Opens the sheet for each new payable request once, when nothing else is on screen. It runs one check at a time: a
+/// trigger while one runs asks for one more run after it, so no trigger cancels a check or is dropped. Leaving the scene
+/// or a reset cancels it.
 @Observable @MainActor
 final class PaymentRequestPresenter {
     /// What a check reads live from the scene, never a snapshot taken when it started.
@@ -46,9 +47,10 @@ final class PaymentRequestPresenter {
     }
 
     @ObservationIgnored private var presented: Set<RequestId> = []
-    /// The identity whose first counted feed read already had its check; later reads only update the bell.
+    /// The identity a check already read requests for after a read under it; a feed read then only updates the bell.
     @ObservationIgnored private var autoPresentedIdentity: String?
     @ObservationIgnored private var check: Task<Void, Never>?
+    @ObservationIgnored private var rerunRequested = false
     private let host: PaykitRequestsHost
 
     init(host: PaykitRequestsHost = PaykitWalletRequests.shared) {
@@ -61,12 +63,18 @@ final class PaymentRequestPresenter {
         requests.first { $0.status == .payable && !presented.contains($0.id) }
     }
 
-    /// Starts a check in place of the running one. A feed read's check presents only for the first counted read under a
-    /// session's identity. Returns the check, for tests.
+    /// Runs a check, or one more after the running one. A feed read starts none once a check under the session's
+    /// identity read its requests. Returns the check that covers this trigger, for tests.
     @discardableResult
-    func presentIfReady(_ live: Live<some Equatable>, isFeedRead: Bool = false) -> Task<Void, Never> {
-        check?.cancel()
-        let task = Task { await self.run(live, isFeedRead: isFeedRead) }
+    func presentIfReady(_ live: Live<some Equatable>, isFeedRead: Bool = false) -> Task<Void, Never>? {
+        if isFeedRead, let session = live.session(), PubkyPublicKeyFormat.matches(autoPresentedIdentity, live.identity(session)) {
+            return nil
+        }
+        if let check {
+            rerunRequested = true
+            return check
+        }
+        let task = Task { await self.runChecks(live) }
         check = task
         return task
     }
@@ -75,24 +83,30 @@ final class PaymentRequestPresenter {
     func reset() {
         check?.cancel()
         check = nil
+        rerunRequested = false
         presented = []
         autoPresentedIdentity = nil
     }
 
-    /// Presents only under the session it started with, still ready after the read, once a read under its identity
-    /// brought the stored requests up to date.
-    private func run(_ live: Live<some Equatable>, isFeedRead: Bool) async {
-        guard let session = live.session(), live.isReady(),
-              PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), live.identity(session))
-        else { return }
-        if isFeedRead {
-            guard !PubkyPublicKeyFormat.matches(autoPresentedIdentity, live.identity(session)) else { return }
-            autoPresentedIdentity = live.identity(session)
+    private func runChecks(_ live: Live<some Equatable>) async {
+        repeat {
+            rerunRequested = false
+            await runCheck(live)
+        } while rerunRequested && !Task.isCancelled
+        if !Task.isCancelled {
+            check = nil
         }
-        guard let requests = try? await host.incomingRequests(),
-              !Task.isCancelled, live.isReady(), live.session() == session,
-              let request = Self.next(requests, presented: presented)
-        else { return }
+    }
+
+    /// Presents only under the session it captured, still ready after the read, once a read under its identity brought
+    /// the stored requests up to date.
+    private func runCheck(_ live: Live<some Equatable>) async {
+        guard let session = live.session(), let requests = try? await host.incomingRequests(), !Task.isCancelled else { return }
+        let identity = live.identity(session)
+        guard PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), identity) else { return }
+        // Read under the session, presented or not: a later feed read only updates the bell.
+        autoPresentedIdentity = identity
+        guard live.isReady(), live.session() == session, let request = Self.next(requests, presented: presented) else { return }
         presented.insert(request.id)
         live.present(request)
     }
