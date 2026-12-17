@@ -102,12 +102,12 @@ final class ContactsManagerTests: XCTestCase {
     func testAReloadWhoseSessionEndsDuringItsReadAppliesNothing() async {
         let host = FakeContactsHost(saved: [aliceKey])
         await host.pauseNextRead()
-        let manager = makeManager(host: host, fetch: { _ in nil })
-        var isCurrent = true
+        let signIn = TestSignIn()
+        let manager = makeManager(host: host, fetch: { _ in nil }, signIn: signIn)
 
-        let reload = manager.reloadAfterWalletOpened(for: "owner") { isCurrent }
+        let reload = manager.reloadAfterWalletOpened(for: "owner") { true }
         await waitUntilReadPaused(host)
-        isCurrent = false
+        signIn.end()
         await host.resumeRead(with: [aliceKey])
         await reload.value
 
@@ -132,16 +132,63 @@ final class ContactsManagerTests: XCTestCase {
     func testARefreshWhoseSessionEndsDuringItsReadAppliesNothing() async throws {
         let host = FakeContactsHost(saved: [aliceKey])
         await host.pauseNextRead()
-        let manager = makeManager(host: host, fetch: { _ in nil })
-        var isCurrent = true
+        let signIn = TestSignIn()
+        let manager = makeManager(host: host, fetch: { _ in nil }, signIn: signIn)
 
-        let refresh = Task { try await manager.refreshContacts(for: "owner") { isCurrent } }
+        let refresh = Task { try await manager.refreshContacts(for: "owner") { true } }
         await waitUntilReadPaused(host)
-        isCurrent = false
+        signIn.end()
         await host.resumeRead(with: [aliceKey])
         try await refresh.value
 
         XCTAssertTrue(manager.contacts.isEmpty, "A refresh still reading when the sign-in ended keeps none of it")
+    }
+
+    func testACallersOwnConditionNeverDropsALoadAnotherCallerAwaits() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        await host.pauseNextRead()
+        let manager = makeManager(host: host, fetch: { _ in nil })
+        var isOnline = true
+
+        let shopRead = Task { try await manager.refreshContacts(for: "owner") { isOnline } }
+        await waitUntilReadPaused(host)
+        let listRead = Task {
+            try await manager.loadObservedContacts(for: "owner") { true }
+            return manager.contacts.map(\.publicKey)
+        }
+        await Task.yield()
+        isOnline = false
+        await host.resumeRead(with: [aliceKey])
+        try await shopRead.value
+        let listSaw = try await listRead.value
+
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey], "Going offline ends only the Shop read's own wait")
+        XCTAssertEqual(listSaw, [aliceKey])
+        XCTAssertTrue(manager.hasLoaded)
+    }
+
+    func testALoadWhoseSignInEndedTouchesNoStateAndReadsNothing() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        await host.pauseNextRead()
+        let signIn = TestSignIn()
+        let manager = makeManager(host: host, fetch: { _ in nil }, signIn: signIn)
+        let first = Task { try await manager.refreshContacts(for: "owner") { true } }
+        await waitUntilReadPaused(host)
+        let queued = Task { try await manager.loadObservedContacts(for: "owner") { true } }
+        await Task.yield()
+        manager.loadErrorMessage = "earlier"
+
+        signIn.end()
+        await host.failReads(with: PaykitContactsError.walletUnavailable)
+        await host.resumeRead(with: [aliceKey])
+        try await first.value
+        try await queued.value
+
+        let reads = await host.reads
+        XCTAssertEqual(reads, 1, "The queued load's sign-in had ended, so it never read")
+        XCTAssertEqual(manager.loadErrorMessage, "earlier", "Neither load whose sign-in ended changes the shown error")
+        XCTAssertTrue(manager.contacts.isEmpty)
+        XCTAssertFalse(manager.isLoading)
     }
 
     func testAManagerReadsOnlyItsOwnWalletStarts() {
@@ -458,8 +505,11 @@ final class ContactsManagerTests: XCTestCase {
         let load = Task { try await manager.loadContacts(for: "owner") }
         await waitUntilReadPaused(host)
         manager.reset()
-        await host.resumeRead(with: [aliceKey])
         try await load.value
+        let isStillReading = await host.isReadPaused
+        XCTAssertTrue(isStillReading, "The reset woke the waiting caller while the host read was still suspended")
+        await host.resumeRead(with: [aliceKey])
+        await Task.yield()
         XCTAssertTrue(manager.contacts.isEmpty)
         XCTAssertFalse(manager.hasLoaded)
         XCTAssertFalse(manager.isLoading)
@@ -1485,16 +1535,19 @@ final class ContactsManagerTests: XCTestCase {
         fetch: @escaping @Sendable (String) async throws -> Bitkit.PubkyProfile?,
         clock: TestClock = TestClock(),
         identity: String = ownerKey,
-        walletStarts: PaykitWalletStarts? = nil
+        walletStarts: PaykitWalletStarts? = nil,
+        signIn: TestSignIn? = nil
     ) -> ContactsManager {
-        ContactsManager(
+        let signIn = signIn ?? TestSignIn()
+        return ContactsManager(
             contactsHost: host,
             fetchFollows: { _ in [] },
             fetchRemoteProfile: fetch,
             currentIdentity: { identity },
             currentDate: { clock.now() },
             shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false }),
-            walletStarts: walletStarts ?? PaykitWalletStarts()
+            walletStarts: walletStarts ?? PaykitWalletStarts(),
+            currentSignIn: { signIn.current }
         )
     }
 
@@ -1847,6 +1900,16 @@ private actor ContactProfileFetchStub {
         attempts += 1
         let outcome = outcomes.count > 1 ? outcomes.removeFirst() : outcomes[0]
         return try outcome.get()
+    }
+}
+
+/// The sign-in a test's manager loads for, until the test ends it.
+@MainActor
+private final class TestSignIn {
+    private(set) var current: AnyHashable? = 0
+
+    func end() {
+        current = nil
     }
 }
 

@@ -1864,7 +1864,7 @@ class PubkyProfileManager: ObservableObject {
 
     /// The signed-in session as work that started for it saw it. Work that waits compares it with `currentSession`
     /// afterwards to tell whether that session ended or changed meanwhile.
-    struct SignedInSession: Equatable {
+    struct SignedInSession: Hashable {
         let publicKey: String
         fileprivate let revision: UUID
     }
