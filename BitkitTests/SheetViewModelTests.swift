@@ -36,6 +36,53 @@ final class SheetViewModelTests: XCTestCase {
         XCTAssertEqual(replacement.initialRoute, .lnurlPayConfirm)
     }
 
+    func testWorkWaitingForTheSheetsRunsOnlyOnceTheLastHasFinishedClosing() async {
+        let sheets = SheetViewModel()
+        var runs = 0
+        sheets.performWhenSheetsClosed { runs += 1 }
+        XCTAssertEqual(runs, 1, "With no sheet open it runs at once")
+
+        sheets.showSheet(.receive)
+        sheets.performWhenSheetsClosed { runs += 1 }
+        sheets.hideSheet()
+        XCTAssertEqual(runs, 1, "Not while the closed sheet still animates out")
+        // Another sheet opens and closes before the first one's delay ends: the wait restarts from the last close.
+        sheets.showSheet(.quickpay)
+        sheets.hideSheet()
+        try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds * 0.6))
+        XCTAssertEqual(runs, 1)
+        let closed = expectation(description: "The last close's delay passed")
+        DispatchQueue.main.asyncAfter(deadline: .now() + SheetViewModel.replacementDelaySeconds) { closed.fulfill() }
+        await fulfillment(of: [closed], timeout: 3)
+        XCTAssertEqual(runs, 2)
+
+        sheets.showSheet(.receive)
+        sheets.performWhenSheetsClosed { runs += 1 }
+        sheets.showSheet(.quickpay)
+        let replaced = expectation(description: "The replacement opened")
+        DispatchQueue.main.asyncAfter(deadline: .now() + SheetViewModel.replacementDelaySeconds + 0.2) { replaced.fulfill() }
+        await fulfillment(of: [replaced], timeout: 3)
+        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .quickpay)
+        XCTAssertEqual(runs, 2, "A replacement is not a close: the sheet it opened is still up")
+    }
+
+    func testWorkAskedForWhileASheetAnimatesOutWaitsForItToFinish() async {
+        let sheets = SheetViewModel()
+        var runs = 0
+        sheets.showSheet(.receive)
+        sheets.hideSheet()
+        XCTAssertFalse(sheets.areSheetsClosed, "Closed, but still animating out")
+
+        sheets.performWhenSheetsClosed { runs += 1 }
+        XCTAssertEqual(runs, 0)
+        let closed = expectation(description: "The close's delay passed")
+        DispatchQueue.main.asyncAfter(deadline: .now() + SheetViewModel.replacementDelaySeconds + 0.1) { closed.fulfill() }
+        await fulfillment(of: [closed], timeout: 3)
+
+        XCTAssertEqual(runs, 1)
+        XCTAssertTrue(sheets.areSheetsClosed)
+    }
+
     func testReceivedTransactionCanReplaceOnlyReceive() {
         let sheets = SheetViewModel()
         XCTAssertTrue(sheets.canPresentReceivedTx)

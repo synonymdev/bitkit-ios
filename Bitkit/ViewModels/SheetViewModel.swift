@@ -63,8 +63,42 @@ class SheetViewModel: ObservableObject {
                 let cleanup = oldValue?.sendState?.onDismiss
                 oldValue?.sendState?.onDismiss = nil
                 cleanup?()
+                if oldValue != nil, activeSheetConfiguration == nil {
+                    // The closed sheet animates out for the replacement delay before the next may be shown.
+                    isClosingSheet = true
+                    let closedVersion = presentationVersion
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Self.replacementDelaySeconds) { [weak self] in
+                        guard let self, presentationVersion == closedVersion else { return }
+                        isClosingSheet = false
+                        runWhenSheetsClosed()
+                    }
+                }
             }
         }
+    }
+
+    /// What waits for the sheets to close: run once no sheet is open, none is being replaced, and the last one closed
+    /// has finished animating out.
+    private var afterSheetsClose: (() -> Void)?
+    /// Set from a sheet closing until it has finished animating out, while no other sheet was shown since.
+    @Published private(set) var isClosingSheet = false
+
+    /// No sheet is open, being replaced or still animating out, so a new one can be shown now.
+    var areSheetsClosed: Bool {
+        activeSheetConfiguration == nil && !isReplacingSheet && !isClosingSheet && pendingReplacements.isEmpty
+    }
+
+    /// Runs `action` once no sheet is open and the last one has finished closing: at once when none is open or being
+    /// replaced, else after the open one closes and the replacement delay passes. A later call replaces an earlier one.
+    func performWhenSheetsClosed(_ action: @escaping () -> Void) {
+        afterSheetsClose = action
+        runWhenSheetsClosed()
+    }
+
+    private func runWhenSheetsClosed() {
+        guard areSheetsClosed, let action = afterSheetsClose else { return }
+        afterSheetsClose = nil
+        action()
     }
 
     @Published var hardwareConnectHandlesPairing = false
@@ -105,6 +139,7 @@ class SheetViewModel: ObservableObject {
                 guard pendingReplacements.remove(replacement) != nil else { return }
                 guard isCurrent() else {
                     Logger.debug("Dropped sheet \(id.rawValue): its route is no longer current", context: "SheetViewModel")
+                    runWhenSheetsClosed()
                     return
                 }
                 Logger.debug("Showing sheet \(id.rawValue) after delay", context: "SheetViewModel")
@@ -167,6 +202,8 @@ class SheetViewModel: ObservableObject {
             if isLatestReplacement {
                 isReplacingSheet = false
             }
+            // What waits for the sheets runs once this replacement has done its part, unless that opened a sheet.
+            defer { runWhenSheetsClosed() }
             guard pendingReplacements.remove(replacement) != nil, isLatestReplacement,
                   presentationVersion == expectedPresentationVersion, activeSheetConfiguration == nil
             else {
@@ -187,6 +224,7 @@ class SheetViewModel: ObservableObject {
     /// Stops a deferred replacement that has not run yet: its sheet is not shown and its action does not run.
     func cancelReplacement(_ id: Int) {
         pendingReplacements.remove(id)
+        runWhenSheetsClosed()
     }
 
     func hideSheetIfActive(_ id: SheetID, reason: String? = nil, file: String = #file, function: String = #function, line: Int = #line) {

@@ -50,6 +50,37 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         )
     }
 
+    func testALightningPayeeIsRememberedUntilItsActivityTakesItAndAnOnchainOneNever() async throws {
+        let suite = "PaykitLinkContactTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let contacts = Bitkit.SentPaymentContacts(defaults: defaults)
+        let payee = "pubky" + String(repeating: "p", count: 52)
+        var rememberedWhileSetting: String?
+
+        try await PaykitAppOutcomeEffects.linkWalletActivity(
+            publicKey: payee, id: "hash-1", isLightning: true, contacts: contacts,
+            setContact: { _, id in rememberedWhileSetting = contacts.contact(forPaymentHash: id) }
+        )
+        XCTAssertEqual(rememberedWhileSetting, payee, "Remembered before the contact is set, for a row written meanwhile")
+        XCTAssertNil(contacts.contact(forPaymentHash: "hash-1"), "Forgotten once set")
+
+        do {
+            try await PaykitAppOutcomeEffects.linkWalletActivity(
+                publicKey: payee, id: "hash-2", isLightning: true, contacts: contacts,
+                setContact: { _, _ in throw URLError(.cannotFindHost) }
+            )
+            XCTFail("A failed link reports its error")
+        } catch is URLError {}
+        XCTAssertEqual(contacts.contact(forPaymentHash: "hash-2"), payee, "Kept when setting fails, for the row written later")
+
+        try await PaykitAppOutcomeEffects.linkWalletActivity(
+            publicKey: payee, id: "txid-1", isLightning: false, contacts: contacts,
+            setContact: { _, id in rememberedWhileSetting = contacts.contact(forPaymentHash: id) }
+        )
+        XCTAssertNil(rememberedWhileSetting, "An on-chain send's txid is never kept")
+    }
+
     func testAnOutcomeIsActedOnThenAcknowledged() async throws {
         let ledger = PaykitMemoryLedger()
         let recorder = Recorder()

@@ -319,11 +319,8 @@ struct AppScene: View {
             .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
                 presentIncomingPaymentRequest()
             }
-            // A request that arrived while a sheet was open shows once the sheet has finished closing, as a replacement does.
-            .onChange(of: canPresentPaymentRequest) { _, ready in
-                guard ready else { return }
-                Task {
-                    try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
+            .onChange(of: isReadyForPaymentRequest) { _, ready in
+                if ready {
                     presentIncomingPaymentRequest()
                 }
             }
@@ -1091,13 +1088,24 @@ struct AppScene: View {
         )
     }
 
-    private var canPresentPaymentRequest: Bool {
+    /// Everything a payment request waits for except the sheets, which `SheetViewModel` tracks.
+    private var isReadyForPaymentRequest: Bool {
         PaykitFeatureFlags.isUIEnabled && scenePhase == .active && wallet.walletExists == true && !wipeCoordinator.isGateUp &&
-            (isPinVerified || !settings.pinEnabled) && sheets.activeSheetConfiguration == nil && !sheets.isReplacingSheet
+            (isPinVerified || !settings.pinEnabled)
     }
 
+    private var canPresentPaymentRequest: Bool {
+        isReadyForPaymentRequest && sheets.areSheetsClosed
+    }
+
+    /// A request that arrives while a sheet is open or being replaced shows once the sheets have finished closing, through
+    /// the sheets' own close tracking: the one path that presents it.
     private func presentIncomingPaymentRequest() {
-        guard canPresentPaymentRequest else { return }
+        guard isReadyForPaymentRequest else { return }
+        guard canPresentPaymentRequest else {
+            sheets.performWhenSheetsClosed { presentIncomingPaymentRequest() }
+            return
+        }
         Task {
             await paymentRequestPresenter.presentNext(canPresent: { canPresentPaymentRequest }) { request in
                 sheets.showSheet(.paymentRequest, data: request)
