@@ -106,6 +106,20 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertNil(written["pubkyContactProfileOverrides"])
     }
 
+    func testAMetadataUploadKeepsThisPhonesFoldedTagRows() throws {
+        let mine: [String: Any] = ["id": "row-mine", "address": "bc1qsame", "tags": ["rent", "food"], "createdAt": 1]
+        let theirs: [String: Any] = ["id": "row-theirs", "address": "bc1qsame", "tags": ["food"], "createdAt": 1]
+        let local = try JSONSerialization.data(withJSONObject: ["version": 1, "createdAt": 1, "tagMetadata": [mine]])
+        let stored = try JSONSerialization.data(withJSONObject: ["version": 1, "createdAt": 2, "tagMetadata": [theirs]])
+        let merged = try vssMergeJson(category: "METADATA", local: local, stored: stored)
+
+        let upload = try BackupMerge.keepingOwnMetadataState(merged: merged, local: local)
+
+        let written = try XCTUnwrap(JSONSerialization.jsonObject(with: upload) as? [String: Any])
+        let rows = try XCTUnwrap(written["tagMetadata"] as? [[String: Any]])
+        XCTAssertEqual(rows.compactMap { $0["id"] as? String }, ["row-mine"])
+    }
+
     func testAnotherPhonesSparkExitInProgressTravelsButIsNotAppliedHere() throws {
         let local = try wallet(transfer: "a", spend: "spend-a", sdkState: "sdk-mine")
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: local) as? [String: Any])
