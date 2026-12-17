@@ -380,7 +380,13 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             return try markFailed(attempt, reason: "quote does not match")
         }
         // A lookup that found nothing sent may have closed the attempt meanwhile; then nothing goes out.
-        guard try save(attempt.attemptId, { $0.usdtQuoteId = quote.id })?.state == .submitting else { return .failed }
+        // Recorded only on an attempt still submitting, in the same update that checks it, so a closed one keeps no quote.
+        let quoted = try save(attempt.attemptId) {
+            if $0.state == .submitting {
+                $0.usdtQuoteId = quote.id
+            }
+        }
+        guard quoted?.state == .submitting else { return .failed }
         do {
             try await usdt.send(quote)
         } catch let PaykitRailError.notSent(reason) {
