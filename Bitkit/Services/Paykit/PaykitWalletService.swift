@@ -325,6 +325,7 @@ final class PaykitWalletService: Sendable {
                 case .waitForMore:
                     break
                 }
+                guard !Task.isCancelled else { return }
                 switch try await wallet.feedWait(seconds: feedWaitSeconds) {
                 case .ready, .quiet, .readNow:
                     continue
