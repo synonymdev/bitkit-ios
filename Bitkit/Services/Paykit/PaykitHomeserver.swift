@@ -36,7 +36,7 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
         let publicKey = try Self.publicKey(identity)
         do {
             if let secret = await sessionSecret(publicKey) {
-                return try await pubkySessionGet(sessionSecret: secret, path: path, maxBytes: Self.maxReadBytes)
+                return try await getOwnFile(secret, path)
             }
             guard path.hasPrefix("/pub/") else { throw HomeserverError.Refused }
             return try await fetchPubkyFileBounded(uri: "pubky://\(publicKey)\(path)", maxBytes: Self.maxReadBytes)

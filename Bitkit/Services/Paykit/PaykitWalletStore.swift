@@ -17,23 +17,28 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
 
     init(directory: URL) throws {
         let fm = FileManager.default
+        // Files made in these folders, the WAL and SHM sidecars and each namespace's lock, take their protection class.
+        let protection: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        try fm.setAttributes(protection, ofItemAtPath: directory.path)
         var dir = directory
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try dir.setResourceValues(values)
         lockDirectory = directory.appendingPathComponent("locks", isDirectory: true)
         try fm.createDirectory(at: lockDirectory, withIntermediateDirectories: true)
+        try fm.setAttributes(protection, ofItemAtPath: lockDirectory.path)
 
         let path = Self.databaseUrl(in: directory).path
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+            | SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION
         guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK else {
             throw StorageError.Unavailable
         }
         // Every namespace and process shares this file, so a writer waits for another's commit or checkpoint
         // instead of failing at once with SQLITE_BUSY.
         sqlite3_busy_timeout(db, Self.busyTimeoutMs)
-        try fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: path)
+        try fm.setAttributes(protection, ofItemAtPath: path)
         try exec("PRAGMA journal_mode=WAL")
         try exec("PRAGMA synchronous=FULL")
         try exec("CREATE TABLE IF NOT EXISTS entries (ns TEXT NOT NULL, k BLOB NOT NULL, v BLOB NOT NULL, PRIMARY KEY (ns, k)) WITHOUT ROWID")

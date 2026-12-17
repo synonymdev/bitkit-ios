@@ -577,6 +577,28 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(cancelled, .Timeout, "A cancelled delete is not a success")
     }
 
+    func testAHomeserverReadOfTheSignedInIdentityGoesThroughItsSession() async throws {
+        let identity = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        func read(_ result: @escaping () throws -> Data?) -> PaykitHomeserver {
+            PaykitHomeserver(sessionSecret: { _ in "secret" }, getOwnFile: { secret, path in
+                XCTAssertEqual(secret, "secret")
+                XCTAssertEqual(path, "/pub/paykit/file")
+                return try result()
+            })
+        }
+
+        let found = try await read { Data("x".utf8) }.get(identity: identity, path: "/pub/paykit/file")
+        XCTAssertEqual(found, Data("x".utf8))
+        let missing = try await read { nil }.get(identity: identity, path: "/pub/paykit/file")
+        XCTAssertNil(missing)
+        do {
+            _ = try await read { throw PubkyError.Transport(reason: "") }.get(identity: identity, path: "/pub/paykit/file")
+            XCTFail("A read that could not reach the homeserver returned")
+        } catch {
+            XCTAssertEqual(error as? HomeserverError, .Unavailable)
+        }
+    }
+
     func testHomeserverWritesThatMayHaveAppliedAreTimeouts() {
         guard case .Timeout = PaykitHomeserver.writeError(PubkyError.Transport(reason: "")) else { return XCTFail("Transport write") }
         guard case .Timeout = PaykitHomeserver.writeError(CancellationError()) else { return XCTFail("unexpected write error") }
