@@ -300,6 +300,12 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         case .spark: try await sparkStatus(send)
         case .swap: try await swapStatus(send)
         }
+        return settle(read, readFrom: send, attemptId: attemptId)
+    }
+
+    /// Records a route's final answer on the send it was read from. A record replaced or removed since, before the check
+    /// or before the write, leaves the attempt pending: the new send's own lookup settles it.
+    func settle(_ read: PaykitRailOnchainStatus, readFrom send: PaykitRailOnchainSend, attemptId: String) -> PaykitRailOnchainStatus {
         let status = Self.answer(read, readFrom: send, now: sends.lookup(attemptId))
         switch status {
         case .sent, .failed:
@@ -313,7 +319,6 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                     current.failed = true
                 }
             }
-            // Replaced since the answer was checked: the new send's own lookup settles it.
             guard isSameSend else { return .pending }
         case .pending, .unsent:
             break

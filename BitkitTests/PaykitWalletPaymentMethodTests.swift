@@ -263,7 +263,14 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _sent: [String] = []
         private var _verifyError: Error?
         private var _sendGate: (@Sendable () async -> Void)?
+        private var _quoteGate: (@Sendable () async -> Void)?
         private var _transferGate: (@Sendable () async -> Void)?
+
+        /// Runs inside `quote` before it returns, so a test can hold a pay before it saves its quote.
+        var quoteGate: (@Sendable () async -> Void)? {
+            get { lock.withLock { _quoteGate } }
+            set { lock.withLock { _quoteGate = newValue } }
+        }
 
         /// Runs inside `send` before it returns, so a test can hold a send in flight.
         var sendGate: (@Sendable () async -> Void)? {
@@ -299,8 +306,13 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
 
         func quote(recipient: String, units: UInt64) async throws -> UsdtQuote {
-            UsdtQuote(bridgeProvider: nil, id: "quote", recipient: recipient, destination: .arbitrum,
-                      amount: units, receivedAmount: units, maximumFee: maximumFee, expiresAt: UInt64.max)
+            if let gate = quoteGate {
+                await gate()
+            }
+            return UsdtQuote(
+                bridgeProvider: nil, id: "quote", recipient: recipient, destination: .arbitrum,
+                amount: units, receivedAmount: units, maximumFee: maximumFee, expiresAt: UInt64.max
+            )
         }
 
         func send(_ quote: UsdtQuote) async throws {
@@ -802,6 +814,68 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(usdt.sent, ["quote"])
         XCTAssertEqual(outcome, .pending, "A pay ran during the lookup's read, so finding no transfer proves nothing")
         XCTAssertNotEqual(try journal.attempt("attempt-1")?.state, .failed)
+    }
+
+    func testALookupThatReadTheAttemptBeforeThePaySavedAndSentItStaysPending() async throws {
+        let usdt = FakeUsdt()
+        rails.plan = .usdt(units: 1_000_000, feeCap: 20)
+        let (quoting, quotingSink) = AsyncStream<Void>.makeStream()
+        let (quoteRelease, quoteReleaseSink) = AsyncStream<Void>.makeStream()
+        usdt.quoteGate = {
+            quotingSink.yield()
+            for await _ in quoteRelease {
+                return
+            }
+        }
+        let paid = DoneSignal()
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 }, afterLookupRead: {
+            // Between the lookup's journal read and anything after it, the pay saves its quote, sends and ends.
+            quoteReleaseSink.yield()
+            await paid.wait()
+        })
+        let original = Task {
+            // Signalled whether the pay ends or throws, so a regression fails the test instead of hanging it.
+            do {
+                let outcome = try await subject.pay(payment: MethodPayment(
+                    endpoint: PaykitUsdt.identifier, payload: "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+                    amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "attempt-1", paymentReference: nil
+                ))
+                await paid.done()
+                return outcome
+            } catch {
+                await paid.done()
+                throw error
+            }
+        }
+        for await _ in quoting {
+            break
+        }
+
+        let outcome = try await subject.payment(attemptId: "attempt-1")
+        _ = try? await original.value
+
+        XCTAssertEqual(usdt.sent, ["quote"])
+        XCTAssertEqual(outcome, .pending, "Its copy has no quote, but the pay that saved one ran after the lookup began")
+        XCTAssertNotEqual(try journal.attempt("attempt-1")?.state, .failed)
+    }
+
+    func testARouteAnswerForASendReplacedOrRemovedSinceSettlesNothing() throws {
+        let suite = "PaykitRailOnchainSendsTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sends = PaykitRailOnchainSends(defaults: defaults)
+        let rails = PaykitLivePaymentRails(sends: sends)
+        let spark = PaykitRailOnchainSend(route: .spark, address: address, sats: 1500, startedAt: 100, withdrawalKey: "key-1")
+        let swap = PaykitRailOnchainSend(route: .swap, address: address, sats: 1500, startedAt: 200)
+        try sends.save("replaced", swap)
+
+        XCTAssertEqual(rails.settle(.sent(txid: txid), readFrom: spark, attemptId: "replaced"), .pending, "A swap replaced it")
+        XCTAssertNil(sends.send("replaced")?.txid, "The answer is never written to the send that replaced it")
+        XCTAssertEqual(rails.settle(.failed, readFrom: spark, attemptId: "removed"), .pending, "Its record is gone")
+
+        try sends.save("same", spark)
+        XCTAssertEqual(rails.settle(.sent(txid: txid), readFrom: spark, attemptId: "same"), .sent(txid: txid))
+        XCTAssertEqual(sends.send("same")?.txid, txid)
     }
 
     func testAUsdtAttemptACrashLeftUnsentFailsWhenPaidAgain() async throws {
@@ -1361,5 +1435,22 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(lightning.map(PaykitTestHex.string), preimageHash)
         XCTAssertEqual(onchain, Data([0x01]) + Data(repeating: 0xAB, count: 32))
         XCTAssertNil(try subject.settlementId(endpoint: p2wpkh, proofJson: Data("{}".utf8)))
+    }
+}
+
+/// Lets one task wait until another says it is done.
+private actor DoneSignal {
+    private var isDone = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        guard !isDone else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func done() {
+        isDone = true
+        waiters.forEach { $0.resume() }
+        waiters = []
     }
 }
