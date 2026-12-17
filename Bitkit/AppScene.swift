@@ -1518,7 +1518,7 @@ struct AppScene: View {
 
     /// Returns why a backup restore failed, or that an offline retry waits for the network, so the recovery screen
     /// shows that rather than the node start failure.
-    private func retryWalletStart() async -> String? {
+    private func retryWalletStart() async -> ConnectionRecoveryService.RetryResult {
         let lifecycle = connectionRecovery.lifecycleID
         restoreFailureMessage = nil
         do {
@@ -1560,16 +1560,16 @@ struct AppScene: View {
                 }
             }
         } catch ConnectionRecoveryService.AdmissionError.busy {
-            return nil
+            return .notAdmitted
         } catch {
-            guard !Task.isCancelled, connectionRecovery.isCurrentLifecycle(lifecycle) else { return nil }
+            guard !Task.isCancelled, connectionRecovery.isCurrentLifecycle(lifecycle) else { return .finished(failure: nil) }
             walletIsInitializing = true
             didWalletBackupRestoreFail = true
             Logger.error("Failed to start wallet on retry", context: "AppScene")
             app.toast(error)
             Haptics.notify(.error)
         }
-        return restoreFailureMessage
+        return .finished(failure: restoreFailureMessage)
     }
 
     private func retryPendingWalletRestoreIfNeeded() -> Bool {
