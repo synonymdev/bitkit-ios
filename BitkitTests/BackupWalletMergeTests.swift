@@ -133,7 +133,12 @@ final class BackupWalletMergeTests: XCTestCase {
             return try await writes.add(build())
         }
         let unreadable = DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "local allowance state"))
-        let service = try BackupService(defaults: makeIsolatedDefaults(), backupData: { _ in throw unreadable }, putMerged: putMerged)
+        let service = try BackupService(
+            defaults: makeIsolatedDefaults(),
+            backupData: { _ in throw unreadable },
+            putMerged: putMerged,
+            waitForBackupDelay: { throw CancellationError() }
+        )
 
         let outcome = await service.triggerBackup(category: .wallet)
 
