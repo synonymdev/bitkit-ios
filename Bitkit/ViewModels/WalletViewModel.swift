@@ -993,6 +993,8 @@ class WalletViewModel: ObservableObject {
             "Selecting UTXOs with algorithm: \(coinSelectionAlgorythm), target amount: \(sendAmountSats) sats, fee rate: \(selectedFeeRateSatsPerVByte) sats/vbyte"
         )
 
+        // Read before suspending: a sync that lands while the coins are picked did not see them
+        let predatesSync = !hasSyncedOnchainSinceStart
         let select = selectForAmount ?? { amount, rate, algorithm in
             try await self.lightningService.selectUtxosWithAlgorithm(
                 targetAmountSats: amount, satsPerVbyte: rate, coinSelectionAlgorythm: algorithm, utxos: nil
@@ -1007,7 +1009,7 @@ class WalletViewModel: ObservableObject {
         }
         guard !Task.isCancelled, isCurrentSend() else { throw CancellationError() }
         selectedUtxos = utxos
-        selectionPredatesSync = !hasSyncedOnchainSinceStart
+        selectionPredatesSync = predatesSync
 
         Logger.info("Selected UTXOs: \(String(describing: selectedUtxos))")
     }

@@ -588,7 +588,8 @@ struct SendConfirmationView: View {
                 }
             }
             .onChange(of: wallet.hasSavingsHistory) { _, hasHistory in
-                if hasHistory {
+                // A first sync ever also sets hasSyncedOnchainSinceStart, which refreshes below
+                if hasHistory, !wallet.hasSyncedOnchainSinceStart {
                     refreshAfterSavingsSync()
                 }
             }
@@ -598,7 +599,7 @@ struct SendConfirmationView: View {
                 }
             }
             .onChange(of: swipeLock.isRunning) { _, isRunning in
-                if !isRunning {
+                if !isRunning, reselectsStoredCoins {
                     refreshAfterSavingsSync()
                 }
             }
@@ -3020,7 +3021,7 @@ struct SendConfirmationView: View {
     }
 
     private func selectCoinsForDirectOnchainSendIfNeeded() async {
-        guard !isPreparingDirectOnchainSend, preparingRequest == nil, walletSwitchContext == nil, walletSwitchRun == nil,
+        guard preparingRequest == nil, walletSwitchContext == nil, walletSwitchRun == nil,
               app.contactPaymentContext == nil, app.scannedLightningInvoice == nil,
               app.selectedWalletToPayFrom == .onchain, !hwSend.isActive,
               settings.coinSelectionMethod == .autopilot, wallet.selectedUtxos == nil || reselectsStoredCoins,
