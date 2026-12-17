@@ -1441,6 +1441,9 @@ final class PaykitPaymentStateBackupTests: XCTestCase {
 
         for category in BackupCategory.allCases where category != .wallet {
             XCTAssertFalse(BackupRestoreFailurePolicy.isFatal(category))
+            // A read cut off by a client reset or a cancellation stops the restore, so it runs again.
+            XCTAssertTrue(BackupRestoreFailurePolicy.isFatal(category, error: Bitkit.VssSetupSupersededError()))
+            XCTAssertTrue(BackupRestoreFailurePolicy.isFatal(category, error: CancellationError()))
         }
     }
 

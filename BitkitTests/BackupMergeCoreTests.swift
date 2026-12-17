@@ -464,6 +464,30 @@ final class BackupMergeCoreTests: XCTestCase {
         await service.stopObservingBackups()
     }
 
+    func testAMetadataWriteStopsForAProfileRemovalThatRunsDuringItsActivityUpload() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let removals = ProfileRemovalStore(url: directory.appendingPathComponent("pending.json"))
+        let writes = WriteLog()
+        let store = FakeStore(mergesCopy: false)
+        let service = try mergingService(
+            stored: [], writes: writes, store: store, profileAdmission: ProfileOperationAdmission(store: removals)
+        )
+        // Started and finished before the write goes on, so only the admission snapshot taken before the build sees it.
+        store.afterActivityUpload = {
+            let id = UUID()
+            try? removals.begin(id: id)
+            try? removals.complete(id: id)
+        }
+
+        let outcome = await service.triggerBackup(category: .metadata)
+
+        XCTAssertEqual(outcome, .temporarilyUnavailable)
+        let written = await writes.keys
+        XCTAssertEqual(written, [BackupCategory.activity.rawValue], "The snapshot taken before the removal must not be uploaded")
+        await service.stopObservingBackups()
+    }
+
     func testAMetadataWriteKeepsNoTagRowsForAWipeThatEndsDuringItsActivityUpload() async throws {
         let writes = WriteLog()
         let store = FakeStore(mergesCopy: false)
@@ -698,6 +722,10 @@ final class BackupMergeCoreTests: XCTestCase {
     private func digestService(defaults: UserDefaults, server: DigestStore) -> BackupService {
         BackupService(
             defaults: defaults,
+            // Its own removal marker, so the host app's profile state cannot reach these tests.
+            profileAdmission: ProfileOperationAdmission(store: ProfileRemovalStore(
+                url: FileManager.default.temporaryDirectory.appendingPathComponent("BackupMergeCoreTests-\(UUID().uuidString).json")
+            )),
             backupData: { [self] category in
                 guard category == .metadata else { return Data() }
                 return try await metadataCopy(Bitkit.CoreService.shared.activity.getAllPreActivityMetadata(), createdAt: 2)
@@ -727,11 +755,16 @@ final class BackupMergeCoreTests: XCTestCase {
         writes: WriteLog,
         store: FakeStore = FakeStore(),
         getStoredBackup: @escaping (String) async throws -> VssItem? = { _ in nil },
-        defaults: UserDefaults? = nil
+        defaults: UserDefaults? = nil,
+        profileAdmission: ProfileOperationAdmission? = nil
     ) throws -> BackupService {
         let copy = try metadataCopy(stored, createdAt: 1)
         return try BackupService(
             defaults: defaults ?? isolatedDefaults(UUID().uuidString),
+            // Its own removal marker, so the host app's profile state cannot reach these tests.
+            profileAdmission: profileAdmission ?? ProfileOperationAdmission(store: ProfileRemovalStore(
+                url: FileManager.default.temporaryDirectory.appendingPathComponent("BackupMergeCoreTests-\(UUID().uuidString).json")
+            )),
             backupData: { [self] category in
                 guard category == .metadata else { return Data() }
                 let snapshot = try await metadataCopy(Bitkit.CoreService.shared.activity.getAllPreActivityMetadata(), createdAt: 2)
