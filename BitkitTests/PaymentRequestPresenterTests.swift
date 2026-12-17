@@ -3,18 +3,21 @@ import XCTest
 
 @MainActor
 final class PaymentRequestPresenterTests: XCTestCase {
-    func testTheFirstPresentationWaitsForAFeedReadAndASessionWhicheverComesSecond() {
+    func testTheFirstPresentationIsOwedOnlyByAReadUnderTheSessionsIdentity() {
         let presenter = PaymentRequestPresenter()
 
-        XCTAssertFalse(presenter.takeFirstPresentation(isSessionActive: true), "No feed read yet")
-        presenter.feedRead()
-        XCTAssertFalse(presenter.takeFirstPresentation(isSessionActive: false), "A read before the identity is known stays owed")
-        XCTAssertTrue(presenter.takeFirstPresentation(isSessionActive: true))
-        presenter.feedRead()
-        XCTAssertFalse(presenter.takeFirstPresentation(isSessionActive: true), "Only once")
+        XCTAssertFalse(presenter.takeFirstPresentation(identity: "pubkyA"), "No feed read yet")
+        presenter.feedRead(identity: nil)
+        XCTAssertFalse(presenter.takeFirstPresentation(identity: "pubkyA"), "A read under no session counts for nothing")
+        presenter.feedRead(identity: "pubkyA")
+        XCTAssertFalse(presenter.takeFirstPresentation(identity: nil), "It waits for the session")
+        XCTAssertFalse(presenter.takeFirstPresentation(identity: "pubkyB"), "Another identity's session takes nothing")
+        XCTAssertTrue(presenter.takeFirstPresentation(identity: "pubkyA"))
+        presenter.feedRead(identity: "pubkyA")
+        XCTAssertFalse(presenter.takeFirstPresentation(identity: "pubkyA"), "Only once")
+        presenter.feedRead(identity: "pubkyB")
+        XCTAssertTrue(presenter.takeFirstPresentation(identity: "pubkyB"), "An identity change owes it again")
         presenter.reset()
-        XCTAssertFalse(presenter.takeFirstPresentation(isSessionActive: true), "The next identity waits for its own read")
-        presenter.feedRead()
-        XCTAssertTrue(presenter.takeFirstPresentation(isSessionActive: true), "The next identity's first read presents again")
+        XCTAssertFalse(presenter.takeFirstPresentation(identity: "pubkyB"), "After a reset it waits for a read again")
     }
 }
