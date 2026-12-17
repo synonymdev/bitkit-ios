@@ -337,6 +337,33 @@ final class PubkySessionServiceTests: XCTestCase {
         }
     }
 
+    func testTheClientIsSetUpOnceForCallersThatOverlapAndAgainAfterAFailure() async throws {
+        let calls = CallLog()
+        let (release, releaseSetup) = AsyncStream.makeStream(of: Void.self)
+        let failsFirst = CallLog()
+        let service = PubkySessionService(backend: .stub(configureClient: {
+            await calls.record("configure")
+            if await failsFirst.entries.isEmpty {
+                await failsFirst.record("failed")
+                throw CancellationError()
+            }
+            for await _ in release {
+                break
+            }
+        }))
+
+        try? await service.configureClient()
+        async let first: Void = service.configureClient()
+        async let second: Void = service.configureClient()
+        releaseSetup.yield()
+        try await first
+        try await second
+        try await service.configureClient()
+
+        let recorded = await calls.entries
+        XCTAssertEqual(recorded, ["configure", "configure"], "A failed setup is tried again, then overlapping callers share one")
+    }
+
     private static func grantSession(secret: String) -> PubkyGrantSession {
         PubkyGrantSession(sessionSecret: secret, publicKey: rawPublicKey, clientId: "", capabilities: "")
     }

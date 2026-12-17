@@ -17,7 +17,10 @@ actor PubkyIdentityRepublisher {
     private var nextRepublishAt = Date.distantPast
 
     init(
-        publish: @escaping Publication = { try await BitkitCore.pubkyRepublishIdentity(publicKey: BitkitCore.rawPubkyPublicKey(value: $0)) },
+        publish: @escaping Publication = {
+            try await PubkyService.configureClient()
+            return try await BitkitCore.pubkyRepublishIdentity(publicKey: BitkitCore.rawPubkyPublicKey(value: $0))
+        },
         currentIdentity: (@Sendable () async -> String?)? = nil
     ) {
         self.publish = publish
