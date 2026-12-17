@@ -300,18 +300,20 @@ class ContactsManager: ObservableObject {
 
     func importShopContacts(for publicKey: String, isSessionCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
         _ = try await shopContactImporter.importPage(publicKey: publicKey, refreshContacts: {
-            try await self.loadFreshContacts(for: publicKey)
+            try await self.loadFreshContacts(for: publicKey, while: isSessionCurrent)
         }, isStillCurrent: isSessionCurrent)
     }
 
     /// Reads the contacts again once any load already running ends, sharing one read between overlapping callers. A
-    /// caller that is cancelled stops waiting; the read stops once every caller has.
-    func refreshContacts(for publicKey: String) async throws {
+    /// caller that is cancelled stops waiting; the read stops once every caller has. The read applies its result only
+    /// while `isCurrent` holds; a caller that joins a running read shares the first caller's check, so callers pass the
+    /// sign-in check alone.
+    func refreshContacts(for publicKey: String, while isCurrent: @escaping @MainActor () -> Bool = { true }) async throws {
         try Task.checkCancellation()
         if contactRefresh?.publicKey != publicKey || contactRefresh?.task.isCancelled != false || contactRefresh?.waiters.join() != true {
             contactRefresh?.task.cancel()
             let task = Task {
-                try await loadFreshContacts(for: publicKey)
+                try await loadFreshContacts(for: publicKey, while: isCurrent)
             }
             contactRefresh = (UUID(), publicKey, task, ContactRefreshWaiters())
         }
@@ -377,8 +379,8 @@ class ContactsManager: ObservableObject {
     }
 
     /// The Contacts list's pull to refresh. The wallet's allow list is the only source, so this is a plain load.
-    func loadObservedContacts(for publicKey: String) async throws {
-        try await loadContacts(for: publicKey)
+    func loadObservedContacts(for publicKey: String, while isCurrent: @MainActor () -> Bool = { true }) async throws {
+        try await loadContacts(for: publicKey, while: isCurrent)
     }
 
     /// Publishes the saved contacts straight away, each with the best profile already known, then looks the remaining
@@ -387,7 +389,7 @@ class ContactsManager: ObservableObject {
     /// again. A failed lookup leaves its row as it is and remembers nothing, so the next load looks that contact up again.
     /// A cancelled or failed load publishes nothing and leaves a running refresh to finish.
     func loadContacts(for publicKey: String, while isCurrent: @MainActor () -> Bool = { true }) async throws {
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, isCurrent() else { return }
         guard !isLoading else {
             Logger.debug("loadContacts skipped — already loading", context: "ContactsManager")
             return

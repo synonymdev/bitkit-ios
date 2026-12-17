@@ -436,7 +436,7 @@ final class ContactsRoutingTests: XCTestCase {
 
 @MainActor
 private final class FailingRefreshContactsManager: ContactsManager {
-    override func refreshContacts(for _: String) async throws {
+    override func refreshContacts(for _: String, while _: @escaping @MainActor () -> Bool = { true }) async throws {
         throw URLError(.notConnectedToInternet)
     }
 }

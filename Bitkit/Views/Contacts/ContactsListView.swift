@@ -333,7 +333,7 @@ struct ContactsListView: View {
 
         let session = pubkyProfile.currentSession
         do {
-            try await contactsManager.loadObservedContacts(for: pk)
+            try await contactsManager.loadObservedContacts(for: pk) { pubkyProfile.isUnchanged(since: session) }
             guard !Task.isCancelled, pubkyProfile.isCurrent(session) else { return }
             if !contactsManager.contacts.isEmpty {
                 app.hasSeenContactsIntro = true
