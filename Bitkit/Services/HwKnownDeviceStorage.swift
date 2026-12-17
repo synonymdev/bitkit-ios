@@ -432,11 +432,13 @@ enum HwKnownDeviceStorage {
     /// paired. Names already held locally win: they were set on this device after the backup was
     /// written. Never clears: an envelope without names predates the field and must not drop what is
     /// stored.
-    static func restoreNames(_ names: [String: String]) {
+    static func restoreNames(_ names: [String: String], notify: Bool = true) {
         guard !names.isEmpty else { return }
         let previousNames = backupSnapshot()
         writePendingNames(names.merging(storedPendingNames()) { _, local in local })
-        notifyIfNamesChanged(from: previousNames)
+        if notify {
+            notifyIfNamesChanged(from: previousNames)
+        }
     }
 
     // MARK: - Storage

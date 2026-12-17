@@ -123,6 +123,122 @@ final class WalletViewModelReceiveTests: XCTestCase {
         XCTAssertEqual(wallet.bip21, "bitcoin:bcrt1qreceive0?message=latest")
     }
 
+    func testAnotherPhonesMergedReservationsReplaceTheShownReceiveAddressWithItsTags() async throws {
+        let wallet = try await replacedReceiveRequest { wallet in
+            wallet.storedTags = ["bcrt1qshown": ["rent"]]
+        }
+
+        XCTAssertTrue(wallet.onchainAddress.hasPrefix("bcrt1qreceive"))
+        XCTAssertEqual(wallet.persistedTags.last, ["rent"])
+    }
+
+    func testAReplacedReceiveRequestKeepsItsInvoicesTags() async throws {
+        let wallet = try await replacedReceiveRequest { wallet in
+            wallet.bolt11 = "lnbcrt1shown"
+            wallet.invoiceHashes = ["lnbcrt1shown": "hash-shown"]
+            wallet.storedTags = ["hash-shown": ["food"]]
+        }
+
+        XCTAssertEqual(wallet.persistedTags.last, ["food"])
+    }
+
+    func testAReplacedReceiveRequestWhoseTagsFailToSaveIsStillBuilt() async throws {
+        let wallet = try await replacedReceiveRequest { wallet in
+            wallet.storedTags = ["bcrt1qshown": ["rent"]]
+            wallet.failsTagSaves = true
+        }
+
+        XCTAssertEqual(wallet.persistedTags, [])
+    }
+
+    func testARefreshStartedWhileTheTagsAreReadBuildsTheReplacementAlone() async throws {
+        let wallet = try await replacedReceiveRequest { wallet in
+            wallet.storedTags = ["bcrt1qshown": ["rent"]]
+            wallet.beforeFirstTagLookup = { try? await wallet.refreshBip21(syncPublicPaykit: false) }
+        }
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        XCTAssertEqual(wallet.metadataPersistenceCount, 1)
+        XCTAssertEqual(wallet.persistedTags, [["rent"]])
+    }
+
+    func testARefreshStartedWhileTheReplacementIsBuiltTakesTheReplacedAddressTags() async throws {
+        let wallet = try await replacedReceiveRequest { wallet in
+            wallet.storedTags = ["bcrt1qshown": ["rent"]]
+            wallet.beforeFirstMetadataPersistence = { try? await wallet.refreshBip21(syncPublicPaykit: false) }
+        }
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        XCTAssertEqual(wallet.persistedTags, [["rent"]])
+    }
+
+    func testARefreshStartedWhileTheReplacementIsBuiltTakesTheReplacedInvoicesTags() async throws {
+        let wallet = try await replacedReceiveRequest { wallet in
+            wallet.bolt11 = "lnbcrt1shown"
+            wallet.invoiceHashes = ["lnbcrt1shown": "hash-shown"]
+            wallet.storedTags = ["hash-shown": ["food"]]
+            wallet.beforeFirstMetadataPersistence = { try? await wallet.refreshBip21(syncPublicPaykit: false) }
+        }
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        XCTAssertEqual(wallet.persistedTags, [["food"]])
+    }
+
+    func testANewReceiveRequestTakesNoTagsFromAReplacedOne() async throws {
+        let wallet = try await replacedReceiveRequest { wallet in
+            wallet.storedTags = ["bcrt1qshown": ["rent"]]
+            wallet.failsTagSaves = true
+        }
+        wallet.failsTagSaves = false
+
+        _ = try await wallet.refreshReceiveRequest(forceRefreshBolt11: false, syncPublicPaykit: false, resetTags: true)
+
+        XCTAssertEqual(wallet.persistedTags, [[]])
+    }
+
+    /// A shown request for `bcrt1qshown`, replaced after a merge on the wallet's own store. The store and the wallet share
+    /// the app's defaults, as in the app, so the store clears the cached request before the wallet hears of it.
+    private func replacedReceiveRequest(_ setUp: (ReceiveWalletSpy) -> Void) async throws -> ReceiveWalletSpy {
+        snapshotAppDefaultsDomain()
+        // Reservations an earlier run left in the app's defaults would hold back the addresses these tests allocate.
+        UserDefaults.standard.removeObject(forKey: "privatePaykitAddressReservations")
+        let allocations = OSAllocatedUnfairLock(initialState: UInt32(0))
+        let reservations = PrivatePaykitAddressReservationStore(
+            defaults: .standard,
+            operations: .init(
+                next: { _, _ in
+                    let index = allocations.withLock { count in
+                        defer { count += 1 }
+                        return count
+                    }
+                    return .init(address: "bcrt1qreceive\(index)", index: index)
+                },
+                resolve: { _, index in "bcrt1qreceive\(index)" },
+                reveal: { _, _, _ in },
+                isUsed: { _ in false }
+            )
+        )
+        let wallet = ReceiveWalletSpy(
+            transferService: TransferService(lightningService: .shared),
+            sheetViewModel: SheetViewModel(),
+            feeEstimatesManager: FeeEstimatesManager(),
+            receiveAddressReservations: reservations
+        )
+        wallet.onchainAddress = "bcrt1qshown"
+        wallet.bolt11 = ""
+        wallet.bip21 = "bitcoin:bcrt1qshown"
+        wallet.nodeLifecycleState = .running
+        setUp(wallet)
+
+        await reservations.mergeBackup([:], legacyPublicAddresses: ["bcrt1qlegacy-\(UUID().uuidString)"])
+        for _ in 0 ..< 100 where wallet.bip21.isEmpty || wallet.bip21.contains("bcrt1qshown") {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        XCTAssertTrue(wallet.bip21.hasPrefix("bitcoin:bcrt1qreceive"), wallet.bip21)
+        return wallet
+    }
+
     func testSupersededEligibilityCheckCannotAllocateAfterTheNewerAddressCommits() async throws {
         snapshotAppDefaultsDomain()
         UserDefaults.standard.set("nativeSegwit", forKey: "selectedAddressType")
@@ -551,12 +667,25 @@ final class WalletViewModelReceiveTests: XCTestCase {
         var beforeFirstMetadataTagReset: (() async -> Void)?
         var beforeFirstMetadataPersistence: (() async -> Void)?
         var beforeFirstHashResolution: (() async -> Void)?
+        var storedTags: [String: [String]] = [:]
+        var invoiceHashes: [String: String] = [:]
+        var failsTagSaves = false
+        struct TagSaveFailed: Error {}
+        var beforeFirstTagLookup: (() async -> Void)?
+        var persistedTags: [[String]] = []
+
+        override func receiveInvoiceTags(paymentId: String, searchByAddress: Bool = false) async -> [String]? {
+            let beforeLookup = beforeFirstTagLookup
+            beforeFirstTagLookup = nil
+            await beforeLookup?()
+            return storedTags[paymentId]
+        }
 
         override func receiveInvoicePaymentHash(invoice: String) async -> String? {
             let beforeHash = beforeFirstHashResolution
             beforeFirstHashResolution = nil
             await beforeHash?()
-            return nil
+            return invoiceHashes[invoice]
         }
 
         override func resetReceiveInvoiceTags(paymentId: String?, address: String, isCurrent: @escaping @Sendable () -> Bool) async {
@@ -570,12 +699,16 @@ final class WalletViewModelReceiveTests: XCTestCase {
 
         override func persistPreActivityMetadata(
             paymentId: String, paymentHash: String?, address: String, tags: [String], isCurrent: @escaping @Sendable () -> Bool
-        ) async {
+        ) async throws {
             let beforePersist = beforeFirstMetadataPersistence
             beforeFirstMetadataPersistence = nil
             await beforePersist?()
+            if failsTagSaves, !tags.isEmpty {
+                throw TagSaveFailed()
+            }
             if isCurrent() {
                 metadataPersistenceCount += 1
+                persistedTags.append(tags)
             }
         }
 
