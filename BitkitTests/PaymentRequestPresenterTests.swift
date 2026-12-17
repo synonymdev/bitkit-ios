@@ -3,12 +3,18 @@ import XCTest
 
 @MainActor
 final class PaymentRequestPresenterTests: XCTestCase {
-    func testOnlyTheFirstFeedReadSinceLaunchOrASignInPresents() {
+    func testTheFirstPresentationWaitsForAFeedReadAndASessionWhicheverComesSecond() {
         let presenter = PaymentRequestPresenter()
 
-        XCTAssertTrue(presenter.isFirstFeedRead())
-        XCTAssertFalse(presenter.isFirstFeedRead(), "A later read presents nothing")
+        XCTAssertFalse(presenter.takeFirstPresentation(isSessionActive: true), "No feed read yet")
+        presenter.feedRead()
+        XCTAssertFalse(presenter.takeFirstPresentation(isSessionActive: false), "A read before the identity is known stays owed")
+        XCTAssertTrue(presenter.takeFirstPresentation(isSessionActive: true))
+        presenter.feedRead()
+        XCTAssertFalse(presenter.takeFirstPresentation(isSessionActive: true), "Only once")
         presenter.reset()
-        XCTAssertTrue(presenter.isFirstFeedRead(), "The next identity's first read presents again")
+        XCTAssertFalse(presenter.takeFirstPresentation(isSessionActive: true), "The next identity waits for its own read")
+        presenter.feedRead()
+        XCTAssertTrue(presenter.takeFirstPresentation(isSessionActive: true), "The next identity's first read presents again")
     }
 }
