@@ -1222,15 +1222,19 @@ class PubkyProfileManager: ObservableObject {
     ) async {
         let leaveTeardown = await Self.enterTeardown()
         defer { leaveTeardown() }
+        // A teardown like the others: work started on the session before it is over.
+        Self.sessionRevision = UUID()
         // Sign-up may have started the Paykit wallet on this session, so it stops before the session goes, as at sign-out.
         await Self.beginProfileTeardown()
         await Self.stopPaykitWallet()
         do {
             try await revokeSessionAccess()
+            Self.identityClears += 1
         } catch {
             Logger.warn("Failed to revoke abandoned Pubky session: \(error)", context: "PubkyProfileManager")
             do {
                 try await forgetSessionAccess()
+                Self.identityClears += 1
             } catch {
                 Logger.warn("Failed to forget abandoned Pubky session access: \(error)", context: "PubkyProfileManager")
             }
@@ -1617,6 +1621,8 @@ class PubkyProfileManager: ObservableObject {
     private func signOut(
         allowDuringProfileDeletion: Bool, performSessionCleanup: @escaping @Sendable () async throws -> Void
     ) async throws {
+        // Refused at once, as a session change would be, rather than queued behind the deletion's own sign-out.
+        guard !Self.isProfileDeletionInFlight || allowDuringProfileDeletion else { throw PubkyServiceError.identityChanged }
         let clearsWhenAsked = Self.identityClears
         let leaveTeardown = await Self.enterTeardown()
         defer { leaveTeardown() }

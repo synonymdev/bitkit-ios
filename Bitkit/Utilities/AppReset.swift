@@ -114,8 +114,9 @@ final class AppReset: WipeStepExecutor {
             let coreWipeResult = try await BackgroundTime.during("wipeAllDatabases") { try await wipeAllDatabases() }
             Logger.info("Core DB wipe: \(coreWipeResult)")
         case .clearPubkyState:
-            // Clear any live Pubky runtime state and cached profile images.
-            await PubkyProfileManager.clearLocalState()
+            // Clear any live Pubky runtime state and cached profile images. The reset waits for a running sign-out, whose
+            // remote revoke may stall, so the wait is bounded.
+            try await Self.bounded("Pubky teardown") { await PubkyProfileManager.clearLocalState() }
             await ReceiveAddressReservationStore.shared.clear()
             await PaykitWalletService.shared.wipe()
         case .wipeKeychain:
