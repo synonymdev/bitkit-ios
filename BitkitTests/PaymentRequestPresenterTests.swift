@@ -3,12 +3,12 @@ import XCTest
 
 @MainActor
 final class PaymentRequestPresenterTests: XCTestCase {
-    func testOnlyTheWalletsFirstOpenSinceLaunchPresents() {
+    func testOnlyTheFirstFeedReadSinceLaunchOrASignInPresents() {
         let presenter = PaymentRequestPresenter()
 
-        XCTAssertTrue(presenter.isFirstWalletOpen())
-        XCTAssertFalse(presenter.isFirstWalletOpen(), "A later open presents nothing")
+        XCTAssertTrue(presenter.isFirstFeedRead())
+        XCTAssertFalse(presenter.isFirstFeedRead(), "A later read presents nothing")
         presenter.reset()
-        XCTAssertFalse(presenter.isFirstWalletOpen(), "A sign-out's reset keeps the launch's first open used")
+        XCTAssertTrue(presenter.isFirstFeedRead(), "The next identity's first read presents again")
     }
 }

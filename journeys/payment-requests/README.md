@@ -21,7 +21,7 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
   Spending only when Lightning can receive.
 - A payable incoming request opens the Payment Request sheet (`PaymentRequestSheet`) by itself, once
   per request in each app process, only when the app comes to the foreground or is unlocked, or once
-  when the wallet first opens after launch, and never over another sheet. One that arrives while the app is in use only shows on the bell. The sheet shows the amount, From, For ("Not specified"
+  at the wallet's first feed read after launch or a sign-in, and never over another sheet. One that arrives while the app is in use only shows on the bell. The sheet shows the amount, From, For ("Not specified"
   without a note), Pay from (Spending or Savings) and the fee. Pay pays, after the PIN check when
   payments ask for one, and the sheet closes; a toast says how it went. If Paykit refuses, the toast
   says nothing was sent and the sheet stays open. If Paykit can't tell whether the payment went out,
