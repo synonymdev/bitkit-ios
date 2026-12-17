@@ -256,8 +256,10 @@ extension BackupMerge {
         }
     }
 
-    /// Compares the merged copy with `local`, the copy it was merged from. A field this build can't read adds nothing.
-    static func walletAdditions(merged: Data, local: Data) throws -> WalletAdditions {
+    /// Compares the merged copy with `local`, the copy it was merged from, except for the reserved index ceilings, which
+    /// are the stored copy's own: `mergeBackup` compares them with the ceilings already restored. A field this build can't
+    /// read adds nothing.
+    static func walletAdditions(merged: Data, local: Data, stored: Data) throws -> WalletAdditions {
         let merged = try JSONDecoder().decode(MergedWalletFields.self, from: merged)
         let local = try JSONDecoder().decode(MergedWalletFields.self, from: local)
         var additions = WalletAdditions()
@@ -266,7 +268,7 @@ extension BackupMerge {
         // Another device's Spark exit in progress stays in its copy only: without that device's exit record nothing here
         // settles it until a restart, while the balance counts it in transfer.
         additions.transfers = merged.transfers.filter { !transferIds.contains($0.id) && !($0.type == .sparkExit && !$0.isSettled) }
-        additions.reservedReceiveIndexCeilings = raised(merged.reservedReceiveIndexes, over: local.reservedReceiveIndexes)
+        additions.reservedReceiveIndexCeilings = try JSONDecoder().decode(MergedWalletFields.self, from: stored).reservedReceiveIndexes
         additions.legacyPublicAddresses = merged.legacyPublicAddresses.filter { !local.legacyPublicAddresses.contains($0) }
         additions.highestWatchOnlyAccountIndexes = raised(merged.highestWatchOnlyAccountIndexes, over: local.highestWatchOnlyAccountIndexes)
 

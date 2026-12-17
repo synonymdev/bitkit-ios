@@ -134,8 +134,10 @@ actor PrivatePaykitAddressReservationStore {
     func mergeBackup(_ highestReservedReceiveIndexByAddressType: [String: UInt32], legacyPublicAddresses: [String]) {
         let currentAddresses = Set(legacyPublicAddressesSnapshot() ?? [])
         let addresses = currentAddresses.union(legacyPublicAddresses)
-        let highest = self.highestReservedReceiveIndexByAddressType()
-        // Indexes start at zero: a type with no reservation here takes the other device's, zero included.
+        let highest = ledger.restoredReservedReceiveIndexCeilingsByAddressType
+        // Compared with the restored ceilings, not this device's own reservations: a ceiling equal to this device's own may
+        // still mean the other device reserved an index below it, which the shown address may be. Indexes start at zero,
+        // so a type with no restored ceiling takes the other device's, zero included.
         let raised = highestReservedReceiveIndexByAddressType.filter { entry in highest[entry.key].map { entry.value > $0 } ?? true }
         guard addresses != currentAddresses || !raised.isEmpty else { return }
         // As after a restore: the cached receive address may be one the other device reserved or exposed. Removed before
