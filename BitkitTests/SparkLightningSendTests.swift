@@ -70,6 +70,151 @@ final class SparkLightningSendTests: XCTestCase {
         XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
     }
 
+    func testAnUnsyncedSavingsRefusalWaitsForTheFirstSync() async throws {
+        // The node runs but its on-chain wallet has not synced, so a deposit made while the app was closed is missing.
+        let app = makeOnchainApp(lightning: nil)
+
+        try await app.handleScannedData(Self.fixedOnchainUri, hasSyncedSavings: false)
+
+        XCTAssertFalse(app.didRejectScannedPayment, "Stale Savings refused the request before the first sync")
+        XCTAssertNotNil(app.scannedOnchainInvoice)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
+    }
+
+    func testASyncedSavingsRefusalStillRefusesOnScan() async throws {
+        let app = makeOnchainApp(lightning: nil)
+
+        try await app.handleScannedData(Self.fixedOnchainUri)
+
+        XCTAssertTrue(app.didRejectScannedPayment)
+        XCTAssertNil(app.scannedOnchainInvoice)
+    }
+
+    func testAnUnsyncedSavingsFallbackFromLightningWaitsForTheFirstSync() async throws {
+        let app = makeOnchainApp(lightning: "lnbcrt1sparkonly")
+
+        try await app.handleScannedData(Self.fixedOnchainUri, hasSyncedSavings: false)
+
+        XCTAssertFalse(app.didRejectScannedPayment, "Stale Savings refused the on-chain fallback before the first sync")
+        XCTAssertNotNil(app.scannedOnchainInvoice)
+        XCTAssertNil(app.scannedLightningInvoice)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
+    }
+
+    func testAnInvoiceSparkCannotPayIsRefusedBeforeTheNodeStartsWithoutChannels() async throws {
+        let app = makeNodeDownApp(hasKnownChannels: false)
+
+        try await app.handleScannedData("lnbcrt1sparkonly")
+
+        XCTAssertTrue(app.didRejectScannedPayment, "Waited for a node that cannot pay without channels")
+        XCTAssertNil(app.scannedLightningInvoice)
+    }
+
+    func testAnInvoiceSparkCannotPayWaitsForTheNodeWhenChannelsAreKnown() async throws {
+        let app = makeNodeDownApp(hasKnownChannels: true)
+
+        try await app.handleScannedData("lnbcrt1sparkonly")
+
+        XCTAssertFalse(app.didRejectScannedPayment)
+        XCTAssertNotNil(app.scannedLightningInvoice)
+    }
+
+    func testAUnifiedInvoiceSparkCannotPayOpensSavingsBeforeTheNodeStartsWithoutChannels() async throws {
+        let app = makeNodeDownApp(hasKnownChannels: false)
+
+        try await app.handleScannedData(Self.unifiedUri)
+
+        XCTAssertFalse(app.didRejectScannedPayment)
+        XCTAssertNil(app.scannedLightningInvoice)
+        XCTAssertNotNil(app.scannedOnchainInvoice)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
+    }
+
+    func testARescanOfATrackedQuickpayIsNotRefusedBeforeTheNodeStarts() async throws {
+        let app = makeNodeDownApp(hasKnownChannels: false, hasOpenQuickPay: true)
+
+        try await app.handleScannedData("lnbcrt1sparkonly")
+
+        XCTAssertFalse(app.didRejectScannedPayment, "Refused a payment QuickPay is still tracking")
+        XCTAssertNotNil(app.scannedLightningInvoice)
+    }
+
+    func testAUnifiedRescanOfATrackedQuickpayKeepsItsLightningLeg() async throws {
+        let app = makeNodeDownApp(hasKnownChannels: false, hasOpenQuickPay: true)
+
+        try await app.handleScannedData(Self.unifiedUri)
+
+        XCTAssertNotNil(app.scannedLightningInvoice, "Switched a tracked QuickPay to Savings")
+    }
+
+    func testChannelsAreUnknownUntilTheNodeFirstPublishesThem() {
+        XCTAssertTrue(ScanPaymentState.mayHaveChannels(publishedChannels: nil, storedChannelCount: nil), "Fresh install or restore")
+        XCTAssertFalse(ScanPaymentState.mayHaveChannels(publishedChannels: nil, storedChannelCount: 0))
+        XCTAssertTrue(ScanPaymentState.mayHaveChannels(publishedChannels: nil, storedChannelCount: 2))
+        XCTAssertFalse(ScanPaymentState.mayHaveChannels(publishedChannels: [], storedChannelCount: 0))
+    }
+
+    /// The node has not started; Spark is ready but holds less than the 100-sat invoice.
+    private func makeNodeDownApp(hasKnownChannels: Bool, hasOpenQuickPay: Bool = false) -> AppViewModel {
+        AppViewModel(
+            sheetViewModel: SheetViewModel(),
+            navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: {
+                    ScanPaymentState(
+                        isNodeRunning: false,
+                        spendableOnchainBalanceSats: 0,
+                        totalLightningBalanceSats: 50,
+                        hasChannels: false,
+                        hasUsableChannels: false,
+                        hasChannelFreeRail: true,
+                        hasKnownChannels: hasKnownChannels
+                    )
+                },
+                canSendLightning: { _ in false },
+                decodeInvoice: { uri in
+                    uri.hasPrefix("bitcoin:")
+                        ? .onChain(invoice: OnChainInvoice(
+                            address: "bcrt1q95ukqhq8q3ymg74zvzpy0n9f8ec6xq26as60u3", amountSatoshis: 0, label: nil, message: nil,
+                            params: ["lightning": "lnbcrt1sparkonly"]
+                        ))
+                        : .lightning(invoice: self.invoice)
+                },
+                hasOpenQuickPay: { _ in hasOpenQuickPay }
+            )
+        )
+    }
+
+    private static let fixedOnchainUri = "bitcoin:bcrt1q95ukqhq8q3ymg74zvzpy0n9f8ec6xq26as60u3"
+
+    /// A running node holding 1,000 sats of Savings, no channels and no Spark, asked for 50,000 sats on-chain.
+    private func makeOnchainApp(lightning: String?) -> AppViewModel {
+        AppViewModel(
+            sheetViewModel: SheetViewModel(),
+            navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: {
+                    ScanPaymentState(
+                        isNodeRunning: true,
+                        spendableOnchainBalanceSats: 1000,
+                        totalLightningBalanceSats: 0,
+                        hasChannels: false,
+                        hasUsableChannels: false
+                    )
+                },
+                canSendLightning: { _ in false },
+                decodeInvoice: { uri in
+                    uri.hasPrefix("bitcoin:")
+                        ? .onChain(invoice: OnChainInvoice(
+                            address: "bcrt1q95ukqhq8q3ymg74zvzpy0n9f8ec6xq26as60u3", amountSatoshis: 50000, label: nil, message: nil,
+                            params: lightning.map { ["lightning": $0] }
+                        ))
+                        : .lightning(invoice: self.invoice)
+                }
+            )
+        )
+    }
+
     private static let unifiedUri = "bitcoin:bcrt1q95ukqhq8q3ymg74zvzpy0n9f8ec6xq26as60u3?lightning=lnbcrt1sparkonly"
 
     private func makeUnifiedApp(channelOutboundSats: UInt64, canSendLightning: @escaping (UInt64) -> Bool) -> AppViewModel {

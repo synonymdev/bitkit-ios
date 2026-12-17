@@ -975,9 +975,13 @@ final class HwWalletManager: Sendable {
             accountType: addressType.accountType,
             gapLimit: Constants.defaultGapLimit
         )
+        // A replaced key restarts its watcher under the same id: a callback the old one already queued is dropped.
+        weak var current: TrezorEventListener?
         let listener = TrezorEventListener { [weak self] id, event in
-            self?.handleWatcherEvent(watcherId: id, event: event)
+            guard let self, let current, listeners[id] === current else { return }
+            handleWatcherEvent(watcherId: id, event: event)
         }
+        current = listener
         listeners[spec.watcherId] = listener
         pendingWatcherStarts.insert(spec.watcherId)
 

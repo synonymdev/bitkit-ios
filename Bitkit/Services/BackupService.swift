@@ -1757,7 +1757,7 @@ class BackupService {
             // case to guard against. Nil rather than an empty map when nothing is named, so an
             // envelope this app writes stays byte-comparable with one bitkit-android writes.
             let hwWalletNames = HwKnownDeviceStorage.backupSnapshot()
-            let droppedJadeWalletIds = HwKnownDeviceStorage.droppedJadeWalletIds()
+            let droppedJadeWalletIds = HwKnownDeviceStorage.backedUpDroppedJadeWalletIds()
 
             try ProfileOperationAdmission.shared.validate(profileGeneration)
             let payload = MetadataBackupV1(

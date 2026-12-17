@@ -5,6 +5,24 @@ import XCTest
 
 final class SendConfirmationSwipeTests: XCTestCase {
     @MainActor
+    func testASwipeHiddenByTheOverlayStillHoldsItsSource() {
+        let lock = ConfirmSwipeLock()
+        var runs: [Bool] = []
+        lock.onRunChange = { runs.append($0) }
+        lock.setVisible(true)
+
+        lock.begin()
+        // The sync overlay replaces Confirm while the swipe waits on authentication
+        lock.setVisible(false)
+        XCTAssertFalse(lock.isLocked, "Back and the drag are not held for a hidden screen")
+        XCTAssertTrue(lock.isRunning, "The swipe still runs, so the sheet keeps its source")
+
+        lock.end()
+        XCTAssertFalse(lock.isRunning)
+        XCTAssertEqual(runs, [true, false], "One report as the swipe starts and one as it ends")
+    }
+
+    @MainActor
     func testARunningSwipeHoldsConfirmUntilItMovesOnOrReturns() {
         let holdsBefore = SwipeBackState.confirmSwipeHolds
         let lock = ConfirmSwipeLock()
@@ -241,6 +259,32 @@ final class SendConfirmationSwipeTests: XCTestCase {
         XCTAssertTrue(SendConfirmationView.canEditScannedAmount(walletToPayFrom: .onchain, lightningAmountSats: 10000, onchainAmountSats: 0))
         XCTAssertTrue(SendConfirmationView.canEditScannedAmount(walletToPayFrom: .lightning, lightningAmountSats: 0, onchainAmountSats: 10000))
         XCTAssertTrue(SendConfirmationView.canEditScannedAmount(walletToPayFrom: .onchain, lightningAmountSats: nil, onchainAmountSats: nil))
+    }
+
+    func testASavingsFeeFailureBeforeTheFirstSyncWaitsForIt() {
+        // No coins before the first on-chain sync, so the failure is not shown; the sync recalculates the fee.
+        XCTAssertTrue(SendConfirmationView.defersFeeFailureUntilSync(isHardwarePayment: false, hasSyncedSavings: false))
+        XCTAssertFalse(SendConfirmationView.defersFeeFailureUntilSync(isHardwarePayment: false, hasSyncedSavings: true))
+        // A hardware wallet's coins do not depend on the node's sync.
+        XCTAssertFalse(SendConfirmationView.defersFeeFailureUntilSync(isHardwarePayment: true, hasSyncedSavings: false))
+    }
+
+    func testAmountRecalculatesTheSavingsMaximumOnTheFirstSync() {
+        XCTAssertTrue(SendAmountView.recalculatesMaxAfterSync(hasSynced: true, isHardwarePayment: false, walletType: .onchain))
+        XCTAssertFalse(SendAmountView.recalculatesMaxAfterSync(hasSynced: true, isHardwarePayment: true, walletType: .onchain))
+        XCTAssertFalse(SendAmountView.recalculatesMaxAfterSync(hasSynced: true, isHardwarePayment: false, walletType: .lightning))
+        XCTAssertFalse(SendAmountView.recalculatesMaxAfterSync(hasSynced: false, isHardwarePayment: false, walletType: .onchain))
+    }
+
+    func testSavingsSwipeWaitsForTheFirstSync() {
+        // The fee is deferred until the first sync, so the payer cannot approve a send without one
+        XCTAssertTrue(SendConfirmationView.isSwipeDisabled(
+            walletType: .onchain, isHardwarePayment: false, isHardwareConfirmationUnavailable: false, feeRate: 2,
+            isAwaitingSavingsSync: true
+        ))
+        XCTAssertFalse(SendConfirmationView.isSwipeDisabled(
+            walletType: .onchain, isHardwarePayment: false, isHardwareConfirmationUnavailable: false, feeRate: 2
+        ))
     }
 
     func testAFailedHardwarePreviewLeavesConfirmOnlyForItsInitialSource() {

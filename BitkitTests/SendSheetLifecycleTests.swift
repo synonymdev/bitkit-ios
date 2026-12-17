@@ -287,7 +287,7 @@ final class SendSheetLifecycleTests: XCTestCase {
         sheets.showSheet(.send, data: SendConfig(view: .lnurlPayAmount))
         try await Task.sleep(for: .seconds(1))
         let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
-        let input = try XCTUnwrap(flow.lnurlAmountInput)
+        let input = try XCTUnwrap(flow.draftAmountInput)
         input.updateFromSats(150, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()))
         wallet.sendAmountSats = 150
         flow.navigationPath = [.lnurlPayConfirm]
@@ -299,8 +299,8 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertTrue(sheets.sendSheetItem?.state === flow)
         XCTAssertEqual(flow.rootRoute, .lnurlPayAmount)
         XCTAssertEqual(flow.navigationPath, [.lnurlPayConfirm])
-        XCTAssertEqual(flow.lnurlAmountInput?.amountSats, 150)
-        XCTAssertTrue(flow.lnurlAmountInput === input)
+        XCTAssertEqual(flow.draftAmountInput?.amountSats, 150)
+        XCTAssertTrue(flow.draftAmountInput === input)
         XCTAssertTrue(flow.routingCacheResetAttempted)
         XCTAssertEqual(wallet.sendAmountSats, 150)
         XCTAssertEqual(app.lnurlPayData?.minSendable, 149_500)
@@ -308,6 +308,121 @@ final class SendSheetLifecycleTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertNil(app.lnurlPayData)
         XCTAssertNil(wallet.sendAmountSats)
+    }
+
+    func testAmountKeepsItsTypedDraftWhenTheStepIsRebuilt() async throws {
+        let (app, sheets, prompt, window, wallet) = makeHost()
+        defer { sheets.hideSheet(reason: "Test cleanup"); window.isHidden = true; window.rootViewController = nil }
+        app.scannedLightningInvoice = LightningInvoice(
+            bolt11: "amountless", paymentHash: Data(), amountSatoshis: 0, timestampSeconds: 0, expirySeconds: 0,
+            isExpired: false, description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+        app.selectedWalletToPayFrom = .lightning
+        sheets.showSheet(.send, data: SendConfig(view: .amount))
+        try await Task.sleep(for: .seconds(1))
+        let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+        let input = try XCTUnwrap(flow.draftAmountInput, "Amount must type into the sheet's draft")
+        input.updateFromSats(123, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()))
+        // The sync overlay covering Amount rebuilds the step, as unmounting the sheet does
+        prompt.isSendMounted = false
+        try await Task.sleep(for: .milliseconds(500))
+        prompt.isSendMounted = true
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(flow.draftAmountInput === input)
+        XCTAssertEqual(flow.draftAmountInput?.amountSats, 123)
+
+        // Continue saved 123; back on Amount the payer changes it to 12, then the step is rebuilt again
+        wallet.sendAmountSats = 123
+        input.updateFromSats(12, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()))
+        prompt.isSendMounted = false
+        try await Task.sleep(for: .milliseconds(500))
+        prompt.isSendMounted = true
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(flow.draftAmountInput?.amountSats, 12, "The saved amount must not replace a later edit")
+        sheets.hideSheet(reason: "Close rebuilt amount")
+    }
+
+    func testALateWithdrawalCallbackKeepsASendOpenedAfterIt() throws {
+        let sheets = SheetViewModel()
+        sheets.showSheet(.send)
+        let withdrawing = try XCTUnwrap(sheets.activeSheetConfiguration)
+        sheets.hideSheet(reason: "Payer dismissed the withdrawal")
+        sheets.showSheet(.send)
+        let fresh = try XCTUnwrap(sheets.activeSheetConfiguration)
+
+        LnurlWithdrawConfirm.hideOriginatingSheet(sheets, presentationID: withdrawing.presentationID)
+        XCTAssertEqual(sheets.activeSheetConfiguration?.presentationID, fresh.presentationID, "The new Send stays open")
+
+        LnurlWithdrawConfirm.hideOriginatingSheet(sheets, presentationID: fresh.presentationID)
+        XCTAssertNil(sheets.activeSheetConfiguration, "A callback for the showing sheet still closes it")
+    }
+
+    func testALateWithdrawalResultLeavesAWithdrawalScannedAfterIt() {
+        let first = UUID()
+        XCTAssertTrue(LnurlWithdrawConfirm.isCurrentWithdrawal(startGeneration: first, generation: first))
+        XCTAssertFalse(LnurlWithdrawConfirm.isCurrentWithdrawal(startGeneration: first, generation: UUID()), "Back and a new scan")
+    }
+
+    func testAnAmountContinueRoutesOnlyFromItsOwnVisit() {
+        let generation = UUID()
+        XCTAssertTrue(SendAmountView.continueOwnsVisit(
+            generation: generation, currentGeneration: generation, pathAtContinue: [.amount], path: [.amount], continuedAmountSats: 10000,
+            amountSats: 10000
+        ))
+        XCTAssertFalse(SendAmountView.continueOwnsVisit(
+            generation: generation, currentGeneration: generation, pathAtContinue: [.amount], path: [], continuedAmountSats: 10000, amountSats: 10000
+        ), "Back while the rate loads")
+        XCTAssertFalse(SendAmountView.continueOwnsVisit(
+            generation: generation, currentGeneration: UUID(), pathAtContinue: [.amount], path: [.amount], continuedAmountSats: 10000,
+            amountSats: 10000
+        ), "A new recipient")
+        XCTAssertFalse(SendAmountView.continueOwnsVisit(
+            generation: generation, currentGeneration: generation, pathAtContinue: [.amount], path: [.amount],
+            continuedAmountSats: 10000, amountSats: 1000
+        ), "An edit while the rate loads")
+    }
+
+    func testOnlyATapOfAvailableTakesTheRecoveredMaximum() {
+        XCTAssertTrue(SendAmountView.tookAvailable(tapSats: 32000, amountSats: 32000))
+        XCTAssertFalse(SendAmountView.tookAvailable(tapSats: nil, amountSats: 32000), "The same number typed")
+        XCTAssertFalse(SendAmountView.tookAvailable(tapSats: 32000, amountSats: 31999), "Edited after the tap")
+    }
+
+    func testAnAbandonedManualLookupFillsOnlyAMissingDefaultRate() {
+        XCTAssertTrue(SendEnterManuallyView.abandonedLookupFillsRate(feeRate: nil, selectedSpeed: .normal, defaultSpeed: .normal))
+        XCTAssertFalse(SendEnterManuallyView.abandonedLookupFillsRate(feeRate: 4, selectedSpeed: .normal, defaultSpeed: .normal))
+        XCTAssertFalse(SendEnterManuallyView.abandonedLookupFillsRate(feeRate: nil, selectedSpeed: .fast, defaultSpeed: .normal))
+    }
+
+    func testWithdrawStepsStillRenderOnceClosingClearsTheWithdrawal() async throws {
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let app = AppViewModel()
+        app.lnurlWithdrawData = nil
+        let wallet = WalletViewModel()
+        let screens: [AnyView] = [AnyView(LnurlWithdrawConfirm { _ in }), AnyView(LnurlWithdrawAmount {})]
+        for screen in screens {
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.rootViewController = UIHostingController(rootView: NavigationStack { screen }
+                .environment(PaykitPaymentRequestManager())
+                .environment(HwWalletManager())
+                .environment(UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw CancellationError() }))
+                .environmentObject(app)
+                .environmentObject(wallet)
+                .environmentObject(SheetViewModel())
+                .environmentObject(NavigationViewModel())
+                .environmentObject(SettingsViewModel.shared)
+                .environmentObject(NetworkMonitor())
+                .environmentObject(TagManager())
+                .environmentObject(ActivityListViewModel())
+                .environmentObject(ContactsManager())
+                .environmentObject(FeeEstimatesManager())
+                .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService())))
+            window.makeKeyAndVisible()
+            window.rootViewController?.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(200))
+            window.isHidden = true
+            window.rootViewController = nil
+        }
     }
 
     func testNewScanStartsANewAmountDraftWithinTheSamePresentation() async throws {
@@ -318,13 +433,13 @@ final class SendSheetLifecycleTests: XCTestCase {
         sheets.showSheet(.send, data: SendConfig(view: .lnurlPayAmount))
         try await Task.sleep(for: .seconds(1))
         let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
-        let first = try XCTUnwrap(flow.lnurlAmountInput)
+        let first = try XCTUnwrap(flow.draftAmountInput)
         first.updateFromSats(150, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()))
         app.resetSendState(ownerID: sheets.activeSheetConfiguration?.presentationID)
         app.lnurlPayData = makeLnurlData()
         app.selectedWalletToPayFrom = .lightning
         try await Task.sleep(for: .milliseconds(500))
-        let second = try XCTUnwrap(flow.lnurlAmountInput)
+        let second = try XCTUnwrap(flow.draftAmountInput)
         XCTAssertFalse(first === second, "A distinct scan must not inherit the old amount draft")
         XCTAssertEqual(second.amountSats, 0)
         sheets.hideSheet(reason: "Close new scan")
@@ -482,6 +597,7 @@ final class SendSheetLifecycleTests: XCTestCase {
             .environment(PaykitPaymentRequestManager())
             .environment(HwWalletManager())
             .environment(TrezorManager())
+            .environment(UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw CancellationError() }))
             .environment(camera)
             .environmentObject(app)
             .environmentObject(wallet)

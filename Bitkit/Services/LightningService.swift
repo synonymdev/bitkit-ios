@@ -642,7 +642,7 @@ class LightningService: NodeLifecycleService {
 
         Logger.debug("Starting node...")
         do {
-            try await ServiceQueue.background(.ldk) { [self] in
+            try await Self.afterWalletSyncs { [self] in
                 defer { setupLock.withLock { startTriedNode = node } }
                 try node.start()
             }
@@ -735,7 +735,7 @@ class LightningService: NodeLifecycleService {
                 return true
             }
             do {
-                try Self.stopReleasingFinishedNode(node.stop)
+                try Self.stopAfterWalletSync(node.stop)
             } catch {
                 if wasStartTried {
                     setupLock.withLock { startTriedNode = node }
@@ -766,6 +766,30 @@ class LightningService: NodeLifecycleService {
         await releaseClearingStatus(node)
 
         Logger.info("Node stopped")
+    }
+
+    /// Wallet syncs run on their own queue, so a send waits for every sync requested before it to spend from the synced wallet.
+    /// Like a sync, it queues there from the LDK queue, so the LDK queue's order is the sync queue's order.
+    static func waitForWalletSync() async throws {
+        await withCheckedContinuation { continuation in
+            ServiceQueue.ServiceTypes.ldk.queue.async {
+                ServiceQueue.ServiceTypes.ldkSync.queue.async { continuation.resume() }
+            }
+        }
+    }
+
+    /// Runs `body` on the LDK queue once every wallet sync requested before it has ended, with no sync running alongside it.
+    static func afterWalletSyncs<T>(_ body: @escaping () throws -> T) async throws -> T {
+        try await ServiceQueue.background(.ldk) {
+            try ServiceQueue.ServiceTypes.ldkSync.queue.sync(execute: body)
+        }
+    }
+
+    /// Wallet syncs run on their own queue, and ldk-node's `stop()` does not wait for a running sync, so the stop waits for it there.
+    static func stopAfterWalletSync(_ stop: () throws -> Void) throws {
+        try ServiceQueue.ServiceTypes.ldkSync.queue.sync {
+            try stopReleasingFinishedNode(stop)
+        }
     }
 
     /// ldk-node's `stop()` fails with `NotRunning` for a node whose `start()` failed, which leaves it built but not running, so
@@ -971,9 +995,22 @@ class LightningService: NodeLifecycleService {
         }
 
         Logger.debug("Syncing LDK...")
-        try await ServiceQueue.background(.ldk) {
-            try node.syncWallets()
-            // try? self.setMaxDustHtlcExposureForCurrentChannels()
+        // The sync queues on the sync queue from the LDK queue: it runs after a start queued before it, and a stop, send or
+        // address type change queued later on the LDK queue waits for it.
+        let syncing = SyncingNode(node: node)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            ServiceQueue.ServiceTypes.ldk.queue.async {
+                ServiceQueue.ServiceTypes.ldkSync.queue.async {
+                    do {
+                        try syncing.node.syncWallets()
+                        continuation.resume()
+                    } catch {
+                        let appError = AppError(error: error)
+                        Logger.error("\(appError.message) [\(appError.debugMessage ?? "")]", context: "ServiceQueue: ldkSync")
+                        continuation.resume(throwing: appError)
+                    }
+                }
+            }
         }
         Logger.info("LDK synced")
 
@@ -1494,25 +1531,26 @@ class LightningService: NodeLifecycleService {
 
     @MainActor
     private func canSendWithChannels(amountSats: UInt64) -> Bool {
-        guard let channels else {
+        guard let channels, channels.contains(where: \.isUsable) else {
             return false
         }
 
-        let usableChannels = channels.filter(\.isUsable)
-        guard !usableChannels.isEmpty else {
-            return false
-        }
-
-        let totalNextOutboundHtlcLimitSats = usableChannels
-            .map(\.nextOutboundHtlcLimitMsat)
-            .reduce(0, +) / 1000
-
-        guard totalNextOutboundHtlcLimitSats > amountSats else {
-            Logger.warn("canSend: insufficient capacity: \(totalNextOutboundHtlcLimitSats) < \(amountSats)", context: "LightningService")
+        guard Self.channelsCover(amountSats: amountSats, channels: channels) else {
+            Logger.warn(
+                "canSend: insufficient capacity: \(Self.usableOutboundSats(channels)) < \(amountSats)", context: "LightningService"
+            )
             return false
         }
 
         return true
+    }
+
+    nonisolated static func channelsCover(amountSats: UInt64, channels: [ChannelDetails]) -> Bool {
+        usableOutboundSats(channels) > amountSats
+    }
+
+    private nonisolated static func usableOutboundSats(_ channels: [ChannelDetails]) -> UInt64 {
+        channels.filter(\.isUsable).map(\.nextOutboundHtlcLimitMsat).reduce(0, +) / 1000
     }
 
     private static func convertVByteToKwu(satsPerVByte: UInt32) -> FeeRate {
@@ -1537,6 +1575,7 @@ class LightningService: NodeLifecycleService {
         }
 
         Logger.info("Sending \(sats) sats to \(address) with fee rate \(satsPerVbyte) sats/vbyte (isMaxAmount: \(isMaxAmount))")
+        try await Self.waitForWalletSync()
 
         do {
             return try await ServiceQueue.background(.ldk, wrapErrors: false) {
@@ -2586,6 +2625,7 @@ class LightningService: NodeLifecycleService {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
         }
+        try await Self.waitForWalletSync()
 
         return try await ServiceQueue.background(.ldk) {
             try node.openChannel(
@@ -2896,7 +2936,7 @@ extension LightningService {
             throw AppError(serviceError: .nodeNotSetup)
         }
 
-        return try await ServiceQueue.background(.ldk) {
+        return try await Self.afterWalletSyncs {
             try node.getBalanceForAddressType(addressType: addressType)
         }
     }
@@ -2911,7 +2951,7 @@ extension LightningService {
         let passphraseRaw = try? Keychain.loadString(key: .bip39Passphrase(index: currentWalletIndex))
         let passphrase = passphraseRaw?.isEmpty == true ? nil : passphraseRaw
 
-        try await ServiceQueue.background(.ldk) {
+        try await Self.afterWalletSyncs {
             try node.addAddressTypeToMonitorWithMnemonic(addressType: addressType, mnemonic: mnemonic, passphrase: passphrase)
         }
     }
@@ -2921,7 +2961,7 @@ extension LightningService {
             throw AppError(serviceError: .nodeNotSetup)
         }
 
-        try await ServiceQueue.background(.ldk) {
+        try await Self.afterWalletSyncs {
             try node.removeAddressTypeFromMonitor(addressType: addressType)
         }
     }
@@ -2941,7 +2981,8 @@ extension LightningService {
         let passphraseRaw = try? Keychain.loadString(key: .bip39Passphrase(index: currentWalletIndex))
         let passphrase = passphraseRaw?.isEmpty == true ? nil : passphraseRaw
 
-        try await ServiceQueue.background(.ldk) {
+        // A sync in flight would apply its result to the new type and skip that type's first full scan.
+        try await Self.afterWalletSyncs {
             try node.setPrimaryAddressTypeWithMnemonic(addressType: addressType, mnemonic: mnemonic, passphrase: passphrase)
         }
     }
@@ -3593,6 +3634,7 @@ extension LightningService {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
         }
+        try await Self.waitForWalletSync()
 
         return try await ServiceQueue.background(.ldk) {
             try node.onchainPayment()
@@ -3607,6 +3649,7 @@ extension LightningService {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
         }
+        try await Self.waitForWalletSync()
 
         return try await ServiceQueue.background(.ldk) {
             try node.onchainPayment()
@@ -3771,4 +3814,9 @@ struct AttemptMark {
     let records: Int
     let railInFlight: Set<String>
     let ldkInFlight: Set<String>
+}
+
+/// Carries the node into the sync queue's closures; ldk-node's `Node` can be called from any thread.
+private struct SyncingNode: @unchecked Sendable {
+    let node: Node
 }

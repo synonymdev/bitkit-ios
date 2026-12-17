@@ -26,7 +26,8 @@ extension OnchainSending {
 
 extension LightningService: OnchainSending {
     func spendableOnchainInputs() async throws -> Set<OnchainSendInput>? {
-        try await Set(listSpendableOutputs().map { OnchainSendInput(txid: $0.outpoint.txid, vout: $0.outpoint.vout) })
+        try await Self.waitForWalletSync()
+        return try await Set(listSpendableOutputs().map { OnchainSendInput(txid: $0.outpoint.txid, vout: $0.outpoint.vout) })
     }
 
     func beforeOnchainNodeStops(_ action: @escaping () async -> Void) {
@@ -39,6 +40,7 @@ extension LightningService: OnchainSending {
         expectedWalletIndex: Int, expectedNode: AnyObject?, paymentDeadline: PaykitPreciseInstant?
     ) async throws -> PreparedOnchainSendDispatch {
         guard let node = onchainDispatchNode as? Node else { throw NodeError.NotRunning(message: "Node not set up") }
+        try await Self.waitForWalletSync()
         let (prepared, txid, inputs, recipientAmountSats, miningFeeSats) = try await ServiceQueue.background(.ldk, wrapErrors: false) {
             guard self.currentWalletIndex == expectedWalletIndex, self.onchainDispatchNode === node, expectedNode === node else {
                 throw NodeError.NotRunning(message: "Wallet or node changed before on-chain preparation")
@@ -161,7 +163,7 @@ extension LightningService {
         guard attempt.walletId == OnchainSendAttemptService.walletId(index: currentWalletIndex),
               let node = onchainDispatchNode as? Node, let inputs = attempt.recoveryContext?.inputs, !inputs.isEmpty
         else { return false }
-        // The requested sync runs on the serial LDK queue after any sync already in flight, so its success proves a
+        // The requested sync runs after any sync already in flight, one at a time, so its success proves a
         // fresh view. Failing that, an on-chain sync that finishes later than the one read here also counts.
         let previousSync = node.status().latestOnchainWalletSyncTimestamp ?? 0
         let requestedSync = RequestedSyncResult()
@@ -181,6 +183,8 @@ extension LightningService {
             guard ContinuousClock.now < deadline else { throw OnchainSendAbandonError.syncUnavailable }
             try await Task.sleep(for: .milliseconds(500))
         }
+        // The timestamp moves before every wallet is synced, so the check waits for the sync to end.
+        try await Self.waitForWalletSync()
         return try await ServiceQueue.background(.ldk, wrapErrors: false) {
             guard self.onchainDispatchNode === node,
                   attempt.candidateTxids.allSatisfy({ node.getTransactionDetails(txid: $0) == nil }) else { return false }

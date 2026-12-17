@@ -210,9 +210,9 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             wallet.sendAmountSats = app.paykitPaymentTerms?.amount.atomic
             wallet.selectedFeeRateSatsPerVByte = retryRate ? nil : 2
             if retryRate {
-                try? await wallet.loadFeeRateWithRetry(speed: .normal, retryDelay: .milliseconds(1)) { _ in
+                try? await wallet.loadFeeRateWithRetry(speed: .normal, retryDelay: .milliseconds(1), fetch: { _ in
                     throw Bitkit.AppError(message: "Fee unavailable", debugMessage: nil)
-                }
+                })
             }
             SettingsViewModel.shared.coinSelectionMethod = manual ? .manual : .autopilot
             SettingsViewModel.shared.coinSelectionAlgorithm = .largestFirst
@@ -235,9 +235,9 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(100))
                 XCTAssertEqual(wallet.preparationCount, 0)
                 XCTAssertEqual(navigation.path, [.confirm])
-                try await wallet.loadFeeRateWithRetry(speed: .normal) { _ in
+                try await wallet.loadFeeRateWithRetry(speed: .normal, fetch: { _ in
                     wallet.selectedFeeRateSatsPerVByte = 2
-                }
+                })
             }
             await fulfillment(of: [wallet.started], timeout: 3)
             wallet.resume()
@@ -1405,6 +1405,8 @@ private final class ControlledSendWallet: WalletViewModel {
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager()
         )
+        // These lifecycles run after the first on-chain sync; before it, Confirm defers a Savings fee failure to the sync
+        hasSyncedOnchainSinceStart = true
     }
 
     override func setFeeRate(speed: TransactionSpeed, isCurrentSend: () -> Bool = { true }) async throws {

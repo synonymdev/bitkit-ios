@@ -256,7 +256,9 @@ final class HwWalletManagerVendorTests: XCTestCase {
     private static let storageKey = "trezor.knownDevices"
     private static let pendingNamesKey = "trezor.pendingWalletNames"
     private static let droppedJadeIdsKey = "jade.droppedWalletIds"
+    private static let pairedDroppedJadeIdsKey = "jade.pairedDroppedWalletIds"
     private var savedDroppedJadeIds: [String]?
+    private var savedPairedDroppedJadeIds: [String]?
 
     private let trezorDeviceId = "dev1"
     private let trezorWalletId = "trezor:wallet"
@@ -279,6 +281,7 @@ final class HwWalletManagerVendorTests: XCTestCase {
         savedDefaults = UserDefaults.standard.data(forKey: Self.storageKey)
         savedPendingNames = UserDefaults.standard.dictionary(forKey: Self.pendingNamesKey) as? [String: String]
         savedDroppedJadeIds = UserDefaults.standard.stringArray(forKey: Self.droppedJadeIdsKey)
+        savedPairedDroppedJadeIds = UserDefaults.standard.stringArray(forKey: Self.pairedDroppedJadeIdsKey)
         HwKnownDeviceStorage.removeAll()
     }
 
@@ -292,6 +295,9 @@ final class HwWalletManagerVendorTests: XCTestCase {
         }
         if let savedDroppedJadeIds {
             UserDefaults.standard.set(savedDroppedJadeIds, forKey: Self.droppedJadeIdsKey)
+        }
+        if let savedPairedDroppedJadeIds {
+            UserDefaults.standard.set(savedPairedDroppedJadeIds, forKey: Self.pairedDroppedJadeIdsKey)
         }
         trezor = nil
         jade = nil

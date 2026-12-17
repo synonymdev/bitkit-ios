@@ -297,6 +297,8 @@ class ScannerManager: ObservableObject {
                 uri,
                 scope: scope,
                 alternativeOnchainBalanceSats: hwWalletManager?.maximumFundingBalanceSats ?? 0,
+                // As in manual entry, the Send sheet decides a Savings refusal once the first sync lands
+                hasSyncedSavings: scope == .onchainPayments || wallet?.hasSyncedOnchainSinceStart != false,
                 sendPresentationID: sheets?.activeSheetConfiguration?.presentationID,
                 isCurrentScan: isCurrent
             )
@@ -306,6 +308,7 @@ class ScannerManager: ObservableObject {
                 return
             }
 
+            wallet?.clearAmountForNewRecipient()
             let route = PaymentNavigationHelper.appropriateSendRoute(
                 app: app,
                 currency: currency,
