@@ -147,7 +147,6 @@ struct CreatePaymentRequestView: View {
                 sentStep
             }
         }
-        .padding(.horizontal, 16)
         .navigationBarHidden(true)
         .interactiveDismissDisabled(isSending)
     }
@@ -195,6 +194,8 @@ struct CreatePaymentRequestView: View {
                 .frame(minHeight: geometry.size.height, alignment: .top)
             }
         }
+        // Inside the background, so the sheet's background runs edge to edge.
+        .padding(.horizontal, 16)
         .sheetBackground()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("PaymentRequestAmount")
@@ -242,6 +243,7 @@ struct CreatePaymentRequestView: View {
             .buttonBottomPadding(isFocused: isNoteFocused)
             .accessibilityIdentifier("PaymentRequestSend")
         }
+        .padding(.horizontal, 16)
         .modifier(SheetBackgroundModifier(base: .gray7, applyGradient: false))
         .preference(key: SheetBackgroundPreferenceKey.self, value: .gray7)
         .disabled(isSending)
@@ -402,6 +404,7 @@ struct CreatePaymentRequestView: View {
             .accessibilityIdentifier("PaymentRequestSentOk")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 16)
         .sheetBackground()
         .allowSwipeBack(false)
         .accessibilityIdentifier("PaymentRequestSent")
