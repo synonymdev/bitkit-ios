@@ -337,31 +337,52 @@ final class PubkySessionServiceTests: XCTestCase {
         }
     }
 
-    func testTheClientIsSetUpOnceForCallersThatOverlapAndAgainAfterAFailure() async throws {
+    func testCallersThatOverlapShareOneClientSetup() async throws {
         let calls = CallLog()
-        let (release, releaseSetup) = AsyncStream.makeStream(of: Void.self)
-        let failsFirst = CallLog()
+        let gate = Gate()
         let service = PubkySessionService(backend: .stub(configureClient: {
             await calls.record("configure")
-            if await failsFirst.entries.isEmpty {
-                await failsFirst.record("failed")
-                throw CancellationError()
-            }
-            for await _ in release {
-                break
-            }
+            await gate.pass()
         }))
 
-        try? await service.configureClient()
-        async let first: Void = service.configureClient()
-        async let second: Void = service.configureClient()
-        releaseSetup.yield()
-        try await first
-        try await second
+        let first = Task { try await service.configureClient() }
+        await gate.waitUntilEntered()
+        let second = Task { try await service.configureClient() }
+        // The second caller reaches the service while the first setup is held; a second setup would enter the backend.
+        try await Task.sleep(for: .milliseconds(300))
+        gate.open()
+        try await first.value
+        try await second.value
         try await service.configureClient()
 
         let recorded = await calls.entries
-        XCTAssertEqual(recorded, ["configure", "configure"], "A failed setup is tried again, then overlapping callers share one")
+        XCTAssertEqual(recorded, ["configure"])
+    }
+
+    func testAFailedSetupIsTriedAgainByTheNextCallerWhicheverCallerSawItFail() async throws {
+        let calls = CallLog()
+        let gate = Gate()
+        let service = PubkySessionService(backend: .stub(configureClient: {
+            await calls.record("configure")
+            guard await calls.entries.count == 1 else { return }
+            await gate.pass()
+            throw CancellationError()
+        }))
+
+        let first = Task { try await service.configureClient() }
+        await gate.waitUntilEntered()
+        let second = Task { try await service.configureClient() }
+        try await Task.sleep(for: .milliseconds(300))
+        gate.open()
+        // The waiting caller may resume first; either one clears the failed setup.
+        let firstSucceeded = await (try? first.value) != nil
+        let secondSucceeded = await (try? second.value) != nil
+        XCTAssertFalse(firstSucceeded)
+        XCTAssertFalse(secondSucceeded)
+        try await service.configureClient()
+
+        let recorded = await calls.entries
+        XCTAssertEqual(recorded, ["configure", "configure"])
     }
 
     private static func grantSession(secret: String) -> PubkyGrantSession {

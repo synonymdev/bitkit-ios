@@ -5,12 +5,15 @@
     Precondition: an isolated wallet with a Pubky identity, on the integration fixture runtime described in this
     README, and a fresh setup auth URL with x-bitkit-claim=watch-only-account-v1 from the Shop's Connect Bitkit
     dialog or the Paykit Server setup fixture. iOS keeps the node running in the background, so the window is a cold start.
+    On Paykit v0.2 Bitkit accepts that claim only with capabilities exactly /pub/paykit/:rw; a setup URL asking for
+    other capabilities shows the "Invalid auth request" toast instead of the introduction (see README).
   </description>
   <actions>
     <action>Record the current wallet's watch-only account names and derivation paths</action>
     <action>Terminate Bitkit</action>
     <action>Hold node setup: stall the fixture's VSS backup endpoint (pause its container, or hold reads at a proxy), so the node build cannot finish</action>
     <action>Open the fixture's bitkit://pubky-auth/setup URL with `xcrun simctl openurl &lt;simulator-id&gt; "&lt;url&gt;"` so it cold-starts the app, and unlock it</action>
+    <action>If the toast "Invalid auth request" (id "PubkyAuthInvalidRequestToast") appears instead of the receiving-details introduction, record it and stop the run</action>
     <action>Before the app log shows "Node started", tap Approve on the receiving-details introduction</action>
     <action>Tap Authorize and complete PIN or biometrics if asked</action>
     <action>Verify the success screen appears and no node or wallet error toast is shown</action>

@@ -478,15 +478,15 @@ actor PubkySessionService {
     /// Sets up the client once. Callers that come while it is being set up wait for that one setup, so a second one
     /// never replaces the client and the sessions restored on it; a failed setup is tried again by the next caller.
     func configureClient() async throws {
-        if let configuring {
-            return try await configuring.value
-        }
-        let configuring = Task { [backend] in try await backend.configureClient() }
+        let configuring = configuring ?? Task { [backend] in try await backend.configureClient() }
         self.configuring = configuring
         do {
             try await configuring.value
         } catch {
-            self.configuring = nil
+            // Whichever caller sees the failure first clears it, so the next caller sets up again.
+            if self.configuring == configuring {
+                self.configuring = nil
+            }
             throw error
         }
     }
