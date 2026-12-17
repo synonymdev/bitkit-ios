@@ -10,6 +10,12 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
     private var currentOwner = ConnectionRecoveryService.Owner(walletIndex: 0, network: "regtest", binding: "original")
     private var service: ConnectionRecoveryService!
 
+    func testRetryNotAdmittedKeepsTheRunningStartsStatus() {
+        XCTAssertNil(ConnectionRecoveryService.RetryResult.notAdmitted.error(nodeFailure: "node failed"))
+        XCTAssertEqual(ConnectionRecoveryService.RetryResult.finished(failure: nil).error(nodeFailure: "node failed"), "node failed")
+        XCTAssertEqual(ConnectionRecoveryService.RetryResult.finished(failure: "restore failed").error(nodeFailure: "node failed"), "restore failed")
+    }
+
     override func setUp() async throws {
         suite = "ConnectionRecoveryTests.\(UUID())"
         defaults = UserDefaults(suiteName: suite)
@@ -58,8 +64,13 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         window.overrideUserInterfaceStyle = .dark
         let appeared = expectation(description: "Editor appears in the test window")
-        let host = UIHostingController(rootView: WalletConnectionRecoveryView(editor: editor, onBack: {}, onRetry: { nil }, recovery: service)
-            .onAppear { appeared.fulfill() })
+        let host = UIHostingController(rootView: WalletConnectionRecoveryView(
+            editor: editor,
+            onBack: {},
+            onRetry: { .finished(failure: nil) },
+            recovery: service
+        )
+        .onAppear { appeared.fulfill() })
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer {
@@ -104,8 +115,13 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
         }
         await fulfillment(of: [entered], timeout: 2)
         let appeared = expectation(description: "Editor is presented during startup")
-        let host = UIHostingController(rootView: WalletConnectionRecoveryView(editor: editor, onBack: {}, onRetry: { nil }, recovery: service)
-            .onAppear { appeared.fulfill() })
+        let host = UIHostingController(rootView: WalletConnectionRecoveryView(
+            editor: editor,
+            onBack: {},
+            onRetry: { .finished(failure: nil) },
+            recovery: service
+        )
+        .onAppear { appeared.fulfill() })
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer {

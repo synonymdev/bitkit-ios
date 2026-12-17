@@ -8,6 +8,20 @@ final class ConnectionRecoveryService: ObservableObject {
         case busy
     }
 
+    enum RetryResult: Equatable {
+        /// Another admitted start holds recovery, so its own outcome stands in for this retry's.
+        case notAdmitted
+        case finished(failure: String?)
+
+        /// The error the recovery screen shows, or nil while the admitted start is still running.
+        func error(nodeFailure: String) -> String? {
+            switch self {
+            case .notAdmitted: nil
+            case let .finished(failure): failure ?? nodeFailure
+            }
+        }
+    }
+
     struct Owner: Codable, Equatable {
         let walletIndex: Int
         let network: String
