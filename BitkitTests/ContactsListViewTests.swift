@@ -41,23 +41,20 @@ final class ContactsListViewTests: XCTestCase {
         }
     }
 
-    func testTheSignerTakeoverAlertClosesOnAnAnswerAndComesBackAfterADismissal() {
+    func testTheSignerTakeoverAlertShowsAgainOnlyOnceItIsUncoveredOrAskedAgain() {
         var alert = SignerTakeoverAlert()
-        var isBlocked = false
-        let binding = SignerTakeoverAlert.isPresented(
-            Binding(get: { alert }, set: { alert = $0 }), isPending: { true }, isBlocked: { isBlocked }
-        )
 
-        XCTAssertTrue(binding.wrappedValue)
-        binding.wrappedValue = false
-        XCTAssertTrue(binding.wrappedValue, "A dismissal without an answer shows the question again")
-        isBlocked = true
-        XCTAssertFalse(binding.wrappedValue, "It waits while the add sheet covers the screen")
-        isBlocked = false
-        alert.answer()
-        XCTAssertFalse(binding.wrappedValue, "An answer closes it at once")
-        alert.ask()
-        XCTAssertTrue(binding.wrappedValue, "A new question shows it again")
+        alert.arm(isPending: true, isCovered: true)
+        XCTAssertFalse(alert.isShowing, "It waits while a sheet covers the screen")
+        alert.arm(isPending: true, isCovered: false)
+        XCTAssertTrue(alert.isShowing, "It shows once the sheet goes")
+        alert.isShowing = false
+        XCTAssertFalse(alert.isShowing, "Closing it clears it, answered or not")
+        alert.arm(isPending: true, isCovered: false)
+        XCTAssertTrue(alert.isShowing, "A question still open shows again on appearing or uncovering")
+        alert.isShowing = false
+        alert.arm(isPending: false, isCovered: false)
+        XCTAssertFalse(alert.isShowing, "An answered question stays closed")
     }
 
     func testActiveLoadFailureStillShowsErrorWithExistingContacts() async {
@@ -98,6 +95,7 @@ final class ContactsListViewTests: XCTestCase {
             .environmentObject(NavigationViewModel())
             .environmentObject(profile)
             .environmentObject(manager)
+            .environmentObject(SheetViewModel())
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = UIHostingController(rootView: view)
         window.makeKeyAndVisible()
