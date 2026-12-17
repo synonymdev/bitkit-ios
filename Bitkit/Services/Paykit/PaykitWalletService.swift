@@ -78,14 +78,6 @@ final class PaykitWalletService: Sendable {
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 
-    /// The user turned USDT on or off: the open wallet closes and opens again in one lifecycle step, after a start under
-    /// way, so it pays with the endpoints the setting now allows. Nothing is withdrawn or cleared, as the identity stays
-    /// signed in. Returns once the step ran, with whether a wallet was open.
-    @discardableResult
-    func usdtSettingChanged() async -> Bool {
-        await lifecycle.reopen()
-    }
-
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.
     func wipe() async throws {
         try await Self.wipe(lifecycle, takeover: PaykitSignerTakeover.shared)

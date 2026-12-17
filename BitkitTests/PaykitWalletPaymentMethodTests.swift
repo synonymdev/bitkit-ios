@@ -404,14 +404,6 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
     // MARK: Selection
 
-    func testTheWalletPaysUsdtOnlyWhileTheUserHasItOn() {
-        let identifiers = { (usdt: Bool) in PaykitWalletPaymentMethod.endpoints(includesUsdt: usdt).map(\.identifier) }
-
-        XCTAssertTrue(identifiers(true).contains(PaykitUsdt.identifier))
-        XCTAssertFalse(identifiers(false).contains(PaykitUsdt.identifier))
-        XCTAssertEqual(identifiers(false), PaykitBitcoin.endpointSupport().map(\.identifier))
-    }
-
     func testSelectionRanksLightningFirstThenOnchainInTheWalletsOrder() throws {
         rails.balances = (1_000_000, 1_000_000)
         let onchain = PaykitBitcoin.onchainIdentifiers()

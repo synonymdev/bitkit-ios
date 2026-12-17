@@ -22,8 +22,6 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     private var feedTask: Task<Void, Never>?
     private var attempt: PaykitOpenAttempt?
     private var tail: Task<Void, Never>?
-    /// A reopen queued and not started yet, which a reopen asked meanwhile shares.
-    private var pendingReopen: Task<Bool, Never>?
 
     init(operations: Operations) {
         self.operations = operations
@@ -49,24 +47,6 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     func shutdown() async {
         endAttempt()
         try? await run(.close)
-    }
-
-    /// Closes the open wallet and opens it again in a new attempt, as one step queued after those asked before it, so a
-    /// setting the open reads applies. A start under way finishes first; a shutdown or wipe asked before the step runs
-    /// leaves it nothing to do, and one asked after it finds the wallet as the step left it. Returns whether a wallet was
-    /// open; reopens asked before the queued one starts share it.
-    func reopen() async -> Bool {
-        if let pendingReopen {
-            return await pendingReopen.value
-        }
-        let previous = tail
-        let reopen = Task {
-            await previous?.value
-            return await performReopen()
-        }
-        pendingReopen = reopen
-        tail = Task { _ = await reopen.value }
-        return await reopen.value
     }
 
     /// Shuts down, then deletes the store once nothing uses it; throws when the store could not be deleted.
@@ -102,30 +82,12 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         }
     }
 
-    private func performReopen() async -> Bool {
-        pendingReopen = nil
-        // A shutdown or wipe asked before this step ended the attempt; the wallet is theirs to close.
-        guard wallet != nil, let current = attempt, current.isCurrent else { return false }
-        current.end()
-        let reopened = PaykitOpenAttempt()
-        attempt = reopened
-        await close()
-        await open(reopened, keepingOvertaken: true)
-        return true
-    }
-
-    /// `keepingOvertaken`: a wallet whose attempt a shutdown or wipe ended while it opened stays for the close they
-    /// queued, so their last calls still reach it.
-    private func open(_ attempt: PaykitOpenAttempt, keepingOvertaken: Bool = false) async {
+    private func open(_ attempt: PaykitOpenAttempt) async {
         guard attempt.isCurrent, wallet == nil else { return }
         do {
             guard let opened = try await operations.open(attempt) else { return }
             guard attempt.isCurrent else {
-                if keepingOvertaken {
-                    wallet = opened
-                } else {
-                    await operations.close(opened)
-                }
+                await operations.close(opened)
                 return
             }
             wallet = opened
