@@ -28,16 +28,25 @@ enum PaymentRequestConfirmationCopy {
     }
 }
 
-/// Opens the sheet for each new payable request once, when nothing else is on screen.
+/// Opens the sheet for each new payable request once, when nothing else is on screen. It holds at most one check: each
+/// trigger cancels the running one and starts its own, so the latest wins and none is dropped.
 @Observable @MainActor
 final class PaymentRequestPresenter {
-    private var presented: Set<RequestId> = []
-    private var isChecking = false
-    /// Changes with each reset, so a check a sign-out overtook presents nothing.
-    private var generation = 0
-    /// The identity whose feed read last counted, and whether its first presentation is still owed.
-    private var feedReadIdentity: String?
-    private var owesFirstPresentation = true
+    /// What a check reads live from the scene, never a snapshot taken when it started.
+    struct Live<Session: Equatable> {
+        /// The active Paykit session, if any.
+        var session: @MainActor () -> Session?
+        var identity: @MainActor (Session) -> String
+        /// The identity of the wallet's last complete feed read: before one under the session's identity, the stored
+        /// requests may miss what arrived while the app was closed.
+        var lastFeedReadIdentity: @MainActor () -> String?
+        /// Everything else a payment request waits for, sheets included.
+        var isReady: @MainActor () -> Bool
+        var present: @MainActor (PaykitIncomingRequest) -> Void
+    }
+
+    @ObservationIgnored private var presented: Set<RequestId> = []
+    @ObservationIgnored private var check: Task<Void, Never>?
     private let host: PaykitRequestsHost
 
     init(host: PaykitRequestsHost = PaykitWalletRequests.shared) {
@@ -50,42 +59,33 @@ final class PaymentRequestPresenter {
         requests.first { $0.status == .payable && !presented.contains($0.id) }
     }
 
-    func presentNext(canPresent: () -> Bool, present: (PaykitIncomingRequest) -> Void) async {
-        guard !isChecking, canPresent() else { return }
-        isChecking = true
-        defer { isChecking = false }
-        let checked = generation
-        guard let requests = try? await host.incomingRequests(),
-              checked == generation,
-              let request = Self.next(requests, presented: presented),
-              canPresent()
+    /// Starts a check in place of the running one. Returns the check, for tests.
+    @discardableResult
+    func presentIfReady(_ live: Live<some Equatable>) -> Task<Void, Never> {
+        check?.cancel()
+        let task = Task { await self.run(live) }
+        check = task
+        return task
+    }
+
+    /// A sign-out or identity switch: its check presents nothing, and the next identity's requests are all new.
+    func reset() {
+        check?.cancel()
+        check = nil
+        presented = []
+    }
+
+    /// Presents only under the session it started with, still ready after the read, once a read under its identity
+    /// brought the stored requests up to date.
+    private func run(_ live: Live<some Equatable>) async {
+        guard let session = live.session(), live.isReady(),
+              PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), live.identity(session)),
+              let requests = try? await host.incomingRequests(),
+              !Task.isCancelled, live.isReady(), live.session() == session,
+              let request = Self.next(requests, presented: presented)
         else { return }
         presented.insert(request.id)
-        present(request)
-    }
-
-    /// A sign-out or identity switch: the next identity's first feed read presents again.
-    func reset() {
-        presented = []
-        generation += 1
-        feedReadIdentity = nil
-        owesFirstPresentation = true
-    }
-
-    /// The wallet's stored requests are current only once a feed read brought in what arrived while the app was closed. A
-    /// read counts only under a session's `identity`; one under another identity owes that identity's presentation instead.
-    func feedRead(identity: String?) {
-        guard let identity, feedReadIdentity != identity else { return }
-        feedReadIdentity = identity
-        owesFirstPresentation = true
-    }
-
-    /// Whether the one presentation owed since launch, the last reset or an identity change is due now, for the active
-    /// session's `identity`: once a read under that identity counted.
-    func takeFirstPresentation(identity: String?) -> Bool {
-        guard owesFirstPresentation, let identity, identity == feedReadIdentity else { return false }
-        owesFirstPresentation = false
-        return true
+        live.present(request)
     }
 }
 

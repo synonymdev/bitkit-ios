@@ -87,6 +87,8 @@ struct AppScene: View {
     @State private var deferredWalletStart: DeferredWalletStart?
     @State private var failedStartRetry = FailedStartRetry()
     @State private var isContactRefreshForeground = false
+    /// `scenePhase` mirrored, so a task reads it live rather than the value its copy of the scene held.
+    @State private var isSceneActive = false
     @State private var shopContactImport: (id: UUID, task: Task<Void, Never>)?
     @State private var paymentRequestPresenter = PaymentRequestPresenter()
 
@@ -253,7 +255,7 @@ struct AppScene: View {
             .onChange(of: isPinVerified) { _, verified in
                 if verified {
                     showPendingProfileUpdateToast()
-                    presentIncomingPaymentRequest()
+                    presentIfReady()
                     Task { await hwWalletManager.reconnectOnForeground() }
                 }
             }
@@ -315,16 +317,11 @@ struct AppScene: View {
             .onChange(of: scenePhase) { _, phase in
                 showPendingProfileUpdateToast()
                 if phase == .active {
-                    presentIncomingPaymentRequest()
+                    presentIfReady()
                 }
             }
-            .onReceive(PaykitWalletService.feedReadPublisher) {
-                // A read counts only under an active session, and for its identity; a wipe's or sign-out's counts for nothing.
-                guard isPaykitSessionReady else { return }
-                paymentRequestPresenter.feedRead(identity: pubkyProfile.automaticPaykitSession?.publicKey)
-                presentFirstIfDue()
-            }
-            .onChange(of: pubkyProfile.automaticPaykitSession) { presentFirstIfDue() }
+            .onReceive(PaykitWalletService.feedReadPublisher) { presentIfReady() }
+            .onChange(of: pubkyProfile.automaticPaykitSession) { presentIfReady() }
             .onChange(of: pubkyProfile.sessionRestorationFailed) { _, failed in
                 if failed {
                     pubkyProfile.sessionRestorationFailed = false
@@ -341,7 +338,7 @@ struct AppScene: View {
             .onReceive(PubkyProfileManager.sessionSettledPublisher) {
                 Task { await refreshForegroundContacts() }
                 // The session becomes active as its last change ends, which no published value may show.
-                presentFirstIfDue()
+                presentIfReady()
             }
             // The one reload an opened wallet starts, under the foreground refresh's guards; every screen reads its contacts
             // from the manager it fills.
@@ -1012,6 +1009,7 @@ struct AppScene: View {
     }
 
     private func handleScenePhaseChange(_ newPhase: ScenePhase) {
+        isSceneActive = newPhase == .active
         if newPhase != .inactive {
             isContactRefreshForeground = newPhase == .active
         }
@@ -1100,41 +1098,32 @@ struct AppScene: View {
         )
     }
 
-    /// Everything a payment request waits for except the sheets, which `SheetViewModel` tracks.
-    /// A Paykit session is active, so no sign-out, profile deletion or launch restore is under way, the wipe gate is down
-    /// and the wallet exists.
-    private var isPaykitSessionReady: Bool {
-        pubkyProfile.automaticPaykitSession != nil && !wipeCoordinator.isGateUp && wallet.walletExists == true
-    }
-
+    /// Everything a payment request waits for except the sheets, which `SheetViewModel` tracks: the scene is active and
+    /// unlocked, a Paykit session is active, so no sign-out, profile deletion or launch restore is under way, the wipe gate
+    /// is down and the wallet exists.
     private var isReadyForPaymentRequest: Bool {
-        PaykitFeatureFlags.isUIEnabled && scenePhase == .active && isPaykitSessionReady && (isPinVerified || !settings.pinEnabled)
+        PaykitFeatureFlags.isUIEnabled && isSceneActive && pubkyProfile.automaticPaykitSession != nil && !wipeCoordinator.isGateUp
+            && wallet.walletExists == true && (isPinVerified || !settings.pinEnabled)
     }
 
     private var canPresentPaymentRequest: Bool {
         isReadyForPaymentRequest && sheets.activeSheetConfiguration == nil && !sheets.isReplacingSheet
     }
 
-    /// The presentation owed once a feed read under the active session's identity happened; a sign-out or profile deletion
-    /// in progress has no session, so it presents nothing.
-    private func presentFirstIfDue() {
-        guard isPaykitSessionReady,
-              paymentRequestPresenter.takeFirstPresentation(identity: pubkyProfile.automaticPaykitSession?.publicKey)
-        else { return }
-        presentIncomingPaymentRequest()
-    }
-
-    /// Presents a payable request only as the app comes to the foreground or is unlocked, or once at the wallet's first
-    /// feed read after launch or a sign-in, with no sheet open. One that arrives while the app is in use only shows on the
-    /// bell, so no sheet opens over a sheet that is still closing. `canPresentPaymentRequest` is read again right before the
-    /// sheet opens.
-    private func presentIncomingPaymentRequest() {
-        guard canPresentPaymentRequest else { return }
-        Task {
-            await paymentRequestPresenter.presentNext(canPresent: { canPresentPaymentRequest }) { request in
-                sheets.showSheet(.paymentRequest, data: request)
-            }
+    /// Presents a payable request nothing showed yet, with no sheet open, at each trigger: a feed read, a session change,
+    /// the scene coming to the foreground or an unlock. A session with no read under its identity yet wakes the feed, so
+    /// that read comes at once and presents. Everything is read again after the wallet answers.
+    private func presentIfReady() {
+        if let session = pubkyProfile.automaticPaykitSession {
+            PaykitWalletService.sessionActivated(identity: session.publicKey)
         }
+        paymentRequestPresenter.presentIfReady(PaymentRequestPresenter.Live(
+            session: { pubkyProfile.automaticPaykitSession },
+            identity: { $0.publicKey },
+            lastFeedReadIdentity: { PaykitWalletService.lastFeedReadIdentity },
+            isReady: { canPresentPaymentRequest },
+            present: { sheets.showSheet(.paymentRequest, data: $0) }
+        ))
     }
 
     private func showPendingProfileUpdateToast() {
