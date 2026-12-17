@@ -783,7 +783,7 @@ class BackupService {
                 let local = try await LocalMergeStateUnavailable.wrapping(build)
                 let mergedData = try Self.mergeJson(.wallet, local: local, stored: stored)
                 try await LocalMergeStateUnavailable.wrapping {
-                    try await self.applyWalletAdditions(BackupMerge.walletAdditions(merged: mergedData, local: local))
+                    try await self.applyWalletAdditions(BackupMerge.walletAdditions(merged: mergedData, local: local, stored: stored))
                 }
                 merged.set(stored)
             }, {
@@ -1695,11 +1695,16 @@ class BackupService {
         guard putMerged != nil else { return true }
         let isCurrent = { [self] in !Task.isCancelled && stateQueue.sync { observationGeneration == generation } }
         var unreadable = false
+        var failed = false
         // Activities first, so a stored tag row finds its activity here, and again last: another device writes activities
         // before metadata, so a metadata copy read here may belong with activities stored after the first read.
         // The wallet last, on its own: an idle device merges it here only, so it sees what another device reserved.
         for category in [BackupCategory.activity, .metadata, .activity, .wallet] {
-            guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
+            if failed, category != .wallet {
+                continue
+            }
+            // A stop keeps an earlier failure, so a wallet-only restore gate does not drop an activity merge's retry.
+            guard isCurrent(), !shouldSkipBackup(category: category) else { return !unreadable && !failed }
             do {
                 if category == .wallet {
                     try await mergeStoredWallet(generation: generation)
@@ -1721,7 +1726,7 @@ class BackupService {
                 setMergedCopy(stored, category: category)
                 Logger.info("Merged stored '\(category.rawValue)' at version \(stored.version)", context: "BackupService")
             } catch is StartupMergeStopped {
-                return true
+                return !unreadable && !failed
             } catch is CancellationError {
                 // Observing stopped, which cancels this merge: nothing failed.
                 return true
@@ -1735,11 +1740,11 @@ class BackupService {
                 case is UnreadableStoredCopy, VssMergeError.Read:
                     unreadable = true
                 default:
-                    return false
+                    failed = true
                 }
             }
         }
-        return !unreadable
+        return !unreadable && !failed
     }
 
     /// Applies what the stored WALLET copy adds to this device's state, as a write's merge does, without recording the
@@ -1765,7 +1770,7 @@ class BackupService {
         }
         guard isCurrent() else { throw StartupMergeStopped() }
         try await LocalMergeStateUnavailable.wrapping {
-            try await applyWalletAdditions(BackupMerge.walletAdditions(merged: merged, local: local))
+            try await applyWalletAdditions(BackupMerge.walletAdditions(merged: merged, local: local, stored: stored))
         }
         guard isCurrent() else { throw StartupMergeStopped() }
         Logger.info("Applied stored '\(BackupCategory.wallet.rawValue)'", context: "BackupService")

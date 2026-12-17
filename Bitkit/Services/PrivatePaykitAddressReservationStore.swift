@@ -134,7 +134,7 @@ actor PrivatePaykitAddressReservationStore {
     func mergeBackup(_ highestReservedReceiveIndexByAddressType: [String: UInt32], legacyPublicAddresses: [String]) {
         let currentAddresses = Set(legacyPublicAddressesSnapshot() ?? [])
         let addresses = currentAddresses.union(legacyPublicAddresses)
-        let highest = self.highestReservedReceiveIndexByAddressType()
+        let highest = ledger.restoredReservedReceiveIndexCeilingsByAddressType
         // Indexes start at zero: a type with no reservation here takes the other device's, zero included.
         let raised = highestReservedReceiveIndexByAddressType.filter { entry in highest[entry.key].map { entry.value > $0 } ?? true }
         guard addresses != currentAddresses || !raised.isEmpty else { return }
