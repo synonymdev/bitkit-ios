@@ -39,6 +39,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _onchainResult: Result<String, Error> = .success("")
         private var _onchainLookup: PaykitRailOnchainStatus = .pending
         private var _onchainGate: (@Sendable () async -> Void)?
+        private var _onchainLookupGate: (@Sendable () async -> Void)?
         private var _receivedLightning: [String: (at: UInt64, msats: UInt64)] = [:]
         private var _receivedOnchain: (txid: String, address: String, paidSats: UInt64, at: UInt64)?
         private var _onchainLookups: [String?] = []
@@ -102,6 +103,12 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         var onchainGate: (@Sendable () async -> Void)? {
             get { locked { _onchainGate } }
             set { locked { _onchainGate = newValue } }
+        }
+
+        /// Runs inside `onchainSend(attemptId:)` before it answers, so a test can hold a lookup in flight.
+        var onchainLookupGate: (@Sendable () async -> Void)? {
+            get { locked { _onchainLookupGate } }
+            set { locked { _onchainLookupGate = newValue } }
         }
 
         var onchainLookup: PaykitRailOnchainStatus {
@@ -218,7 +225,10 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
 
         func onchainSend(attemptId _: String) async throws -> PaykitRailOnchainStatus {
-            onchainLookup
+            if let gate = onchainLookupGate {
+                await gate()
+            }
+            return onchainLookup
         }
 
         func receivedLightning(paymentHash: String, msats: UInt64) async throws -> UInt64? {
@@ -611,6 +621,10 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         XCTAssertEqual(refused, .failed)
         XCTAssertNil(store.saved.first { $0.attemptId == "attempt-1" }?.lightningSendOrder, "A refused send gives up its place")
+        let halfway = store.history.contains { saved in
+            saved.contains { $0.attemptId == "attempt-1" && $0.state == .submitting && $0.paymentHash != nil && $0.lightningSendOrder == nil }
+        }
+        XCTAssertFalse(halfway, "It gives up its place in the save that fails it, so no crash leaves it open without one")
         XCTAssertEqual(earlier, .failed, "The earlier send is the latest that went out, so the failure is its own")
     }
 
@@ -891,6 +905,52 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let paid = try await original.value
         XCTAssertEqual(paid, .paid(proofJson: PaykitBitcoin.Proof.onchain(txid: txid).json, paidAtMs: nil))
         XCTAssertEqual(rails.onchainSends.count, 1)
+    }
+
+    func testALookupThatStartedWhileThePayRanNeverFailsTheAttempt() async throws {
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2)
+        rails.onchainResult = .failure(PaykitRailInDoubt())
+        rails.onchainLookup = .unsent
+        let (started, startedSink) = AsyncStream<Void>.makeStream()
+        let (release, releaseSink) = AsyncStream<Void>.makeStream()
+        rails.onchainGate = {
+            startedSink.yield()
+            for await _ in release {
+                return
+            }
+        }
+        let (lookupRelease, lookupReleaseSink) = AsyncStream<Void>.makeStream()
+        rails.onchainLookupGate = {
+            for await _ in lookupRelease {
+                return
+            }
+        }
+        let subject = method()
+        let original = Task { try await subject.pay(payment: payment(p2wpkh, payload: address)) }
+        for await _ in started {
+            break
+        }
+
+        let lookup = Task { try await subject.payment(attemptId: "attempt-1") }
+        try await Task.sleep(for: .milliseconds(50))
+        releaseSink.yield()
+        _ = try? await original.value
+        lookupReleaseSink.yield()
+        let outcome = try await lookup.value
+
+        XCTAssertEqual(outcome, .pending, "The pay may have replaced the record the lookup read, so its read settles nothing")
+        XCTAssertNotEqual(try journal.attempt("attempt-1")?.state, .failed)
+    }
+
+    func testARouteAnswerCountsOnlyForTheRecordItWasReadFrom() {
+        let spark = PaykitRailOnchainSend(route: .spark, address: address, sats: 1500, startedAt: 100, withdrawalKey: "key-1")
+        let swap = PaykitRailOnchainSend(route: .swap, address: address, sats: 1500, startedAt: 200)
+
+        var settled = spark
+        settled.notSent = true
+        XCTAssertEqual(PaykitLivePaymentRails.answer(.unsent, readFrom: spark, now: .found(settled)), .unsent, "The same send, settled since")
+        XCTAssertEqual(PaykitLivePaymentRails.answer(.unsent, readFrom: spark, now: .found(swap)), .pending, "A swap fallback replaced it")
+        XCTAssertEqual(PaykitLivePaymentRails.answer(.sent(txid: txid), readFrom: spark, now: .unreadable), .pending)
     }
 
     func testASpendingSendThatEndedUnsentFailsTheAttempt() async throws {

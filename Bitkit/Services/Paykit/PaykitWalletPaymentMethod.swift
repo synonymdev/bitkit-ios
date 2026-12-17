@@ -269,9 +269,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         do {
             sentOn = try await rails.payLightning(bolt11: bolt11, amountMsats: msats, attemptId: attempt.attemptId)
         } catch let PaykitRailError.notSent(reason) {
-            // Nothing went out, so this attempt gives up its place and an earlier sender's failure stays its own.
-            try save(attempt.attemptId) { $0.lightningSendOrder = nil }
-            return try markFailed(attempt, reason: reason)
+            // Nothing went out, so this attempt gives up its place, in the same save that fails it, and an earlier
+            // sender's failure stays its own.
+            return try markFailed(attempt, reason: reason) { $0.lightningSendOrder = nil }
         } catch {
             throw MethodError.Unknown(reason: "lightning send unanswered")
         }
@@ -469,6 +469,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 return paid.map(Self.paidOutcome)
             }
         case .onchain:
+            // A pay still running here may yet replace the send record, as a swap after Spark does, so nothing it reads
+            // now settles the attempt.
+            guard lock.withLock({ paying[attempt.attemptId] == nil }) else { return .pending }
             switch try? await rails.onchainSend(attemptId: attempt.attemptId) {
             case let .sent(txid):
                 let paid = try save(attempt.attemptId) {
@@ -600,8 +603,13 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         return .pending
     }
 
-    private func markFailed(_ attempt: PaykitMethodAttempt, reason: String) throws -> MethodOutcome {
-        try save(attempt.attemptId) { $0.state = .failed }
+    private func markFailed(
+        _ attempt: PaykitMethodAttempt, reason: String, with change: (inout PaykitMethodAttempt) -> Void = { _ in }
+    ) throws -> MethodOutcome {
+        try save(attempt.attemptId) {
+            change(&$0)
+            $0.state = .failed
+        }
         Logger.info("Paykit method attempt failed before sending: \(reason)", context: "PaykitPaymentMethod")
         return .failed
     }
