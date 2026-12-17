@@ -124,7 +124,8 @@ actor PrivatePaykitAddressReservationStore {
             defaults.set(addresses.sorted(), forKey: Self.legacyPublicAddressesKey)
         }
         let highest = self.highestReservedReceiveIndexByAddressType()
-        let raised = highestReservedReceiveIndexByAddressType.filter { $0.value > highest[$0.key] ?? 0 }
+        // Indexes start at zero: a type with no reservation here takes the other device's, zero included.
+        let raised = highestReservedReceiveIndexByAddressType.filter { entry in highest[entry.key].map { entry.value > $0 } ?? true }
         if !raised.isEmpty {
             ledger.restoredReservedReceiveIndexCeilingsByAddressType.merge(raised) { max($0, $1) }
             persist()

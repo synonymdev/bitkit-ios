@@ -255,8 +255,9 @@ extension BackupMerge {
         return additions
     }
 
+    /// Indexes start at zero, so one this device lacks is raised by any value, zero included.
     private static func raised(_ merged: [String: UInt32], over local: [String: UInt32]) -> [String: UInt32] {
-        merged.filter { $0.value > local[$0.key] ?? 0 }
+        merged.filter { entry in local[entry.key].map { entry.value > $0 } ?? true }
     }
 
     /// The WALLET fields the shared client's rules merge, each read on its own so one this build can't decode leaves the

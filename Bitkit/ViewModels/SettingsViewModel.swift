@@ -1160,6 +1160,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         let addedSuggestions = merged.dismissedSuggestions.filter { !dismissed.contains($0) }
         if !addedSuggestions.isEmpty {
             defaults.set(dismissed + addedSuggestions, forKey: "dismissedSuggestions")
+            SuggestionsManager.dismissedMerged.send()
             changed = true
         }
         if SparkExitFundingIndexes.raise(merged.sparkExitNextFundingIndexes ?? [:], into: defaults) {
