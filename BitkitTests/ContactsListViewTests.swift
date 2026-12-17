@@ -41,6 +41,25 @@ final class ContactsListViewTests: XCTestCase {
         }
     }
 
+    func testTheSignerTakeoverAlertClosesOnAnAnswerAndComesBackAfterADismissal() {
+        var alert = SignerTakeoverAlert()
+        var isBlocked = false
+        let binding = SignerTakeoverAlert.isPresented(
+            Binding(get: { alert }, set: { alert = $0 }), isPending: { true }, isBlocked: { isBlocked }
+        )
+
+        XCTAssertTrue(binding.wrappedValue)
+        binding.wrappedValue = false
+        XCTAssertTrue(binding.wrappedValue, "A dismissal without an answer shows the question again")
+        isBlocked = true
+        XCTAssertFalse(binding.wrappedValue, "It waits while the add sheet covers the screen")
+        isBlocked = false
+        alert.answer()
+        XCTAssertFalse(binding.wrappedValue, "An answer closes it at once")
+        alert.ask()
+        XCTAssertTrue(binding.wrappedValue, "A new question shows it again")
+    }
+
     func testActiveLoadFailureStillShowsErrorWithExistingContacts() async {
         snapshotAppDefaultsDomain()
         let manager = SuspendedContactsListManager(error: TestError.offline)
