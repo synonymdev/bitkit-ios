@@ -243,6 +243,43 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(afterOther.count, 3, "Another identity's session is replaced")
     }
 
+    func testALaunchRestoreNeverReplacesTheDispatchSessionAskedWhileItRuns() async throws {
+        try Keychain.upsert(key: .paykitSession, data: Data("saved-secret".utf8))
+        let secretKeyHex = String(repeating: "01", count: 32)
+        let ownKey = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+        let gate = Gate()
+        // The Dispatch sign-in either starts at once or waits for the restore; the test opens the restore after either.
+        let (arrivals, arrived) = AsyncStream.makeStream(of: Void.self)
+        let service = PubkySessionService(backend: .stub(
+            importSession: { secret, _ in
+                await gate.pass()
+                // The saved session predates the Dispatch scopes.
+                return PubkyGrantSession(sessionSecret: secret, publicKey: ownKey, clientId: "", capabilities: "/pub/bitkit.to/:rw")
+            },
+            signIn: { _ in
+                arrived.yield()
+                return PubkyGrantSession(
+                    sessionSecret: "dispatch-secret", publicKey: ownKey, clientId: "", capabilities: PubkySessionService.dispatchCapabilities
+                )
+            },
+            queuedSignInChange: { arrived.yield() }
+        ))
+
+        let restore = Task { try await service.restorePersistedSession() }
+        await gate.waitUntilEntered()
+        let ensure = Task { try await service.ensureDispatchSession(secretKeyHex: secretKeyHex) }
+        for await _ in arrivals {
+            break
+        }
+        gate.open()
+        _ = try await restore.value
+        try await ensure.value
+
+        let session = await service.session
+        XCTAssertEqual(session?.sessionSecret, "dispatch-secret", "The older session never replaces the Dispatch one")
+        XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "dispatch-secret")
+    }
+
     func testTheDispatchSignInNeverStartsPaykitAgain() async throws {
         let calls = CallLog()
         let service = PubkySessionService(backend: .stub(
@@ -395,7 +432,8 @@ private extension PubkySessionService.Backend {
         signUp: @escaping @Sendable (String, String, String?) async throws -> PubkyGrantSession = { _, _, _ in throw CancellationError() },
         activateCachedIdentity: @escaping @Sendable (String, String?) async -> Void = { _, _ in },
         startPaykitWallet: @escaping @Sendable () async -> Void = {},
-        joinedClientSetup: @escaping @Sendable () -> Void = {}
+        joinedClientSetup: @escaping @Sendable () -> Void = {},
+        queuedSignInChange: @escaping @Sendable () -> Void = {}
     ) -> Self {
         // The cached profile metadata and the Paykit wallet are the app's own; tests that need them pass them in.
         Self(
@@ -407,7 +445,8 @@ private extension PubkySessionService.Backend {
             startRepublish: { _ in },
             activateCachedIdentity: activateCachedIdentity,
             startPaykitWalletIfNodeRunning: startPaykitWallet,
-            joinedClientSetup: joinedClientSetup
+            joinedClientSetup: joinedClientSetup,
+            queuedSignInChange: queuedSignInChange
         )
     }
 }
