@@ -288,8 +288,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         } catch {
             throw MethodError.Unknown(reason: "lightning send unanswered")
         }
+        // Best effort once the send went out: a journal that can't take the rail leaves the attempt pending, never an error.
         if let sentOn {
-            try save(attempt.attemptId) { $0.lightningSentOn = sentOn }
+            _ = try? save(attempt.attemptId) { $0.lightningSentOn = sentOn }
         }
         let deadline = ContinuousClock.now + Self.lightningWait
         while ContinuousClock.now < deadline {
@@ -487,7 +488,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         case .failed: return .failed
         case .submitting: break
         }
-        guard mark != nil else { return .pending }
+        // Checked again right before the rail is asked: a pay that began since the mark, even after the journal read, stops it.
+        guard let mark, payingMark(attempt.attemptId, ownPays: mark.ownPays) == mark else { return .pending }
         switch attempt.rail {
         case .usdt:
             return try await usdtOutcome(of: attempt, since: mark)

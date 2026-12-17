@@ -7,9 +7,21 @@ final class PaykitMemoryJournalStore: PaykitMethodJournalStoring, @unchecked Sen
     private let lock = NSLock()
     private var attempts: [PaykitMethodAttempt]
     private var failing = false
+    private var laterLoads: (change: LaterLoads, after: Int)?
+
+    /// What the store holds for every load after the next few: nothing it can read, or no attempts.
+    enum LaterLoads {
+        case fail
+        case empty
+    }
 
     init(_ attempts: [PaykitMethodAttempt] = []) {
         self.attempts = attempts
+    }
+
+    /// Changes every load after the next `count` to `change`.
+    func makeLoads(_ change: LaterLoads, after count: Int) {
+        lock.withLock { laterLoads = (change, count) }
     }
 
     private var writes: [[PaykitMethodAttempt]] = []
@@ -31,6 +43,16 @@ final class PaykitMemoryJournalStore: PaykitMethodJournalStoring, @unchecked Sen
         try lock.withLock {
             if failing {
                 throw CocoaError(.fileReadCorruptFile)
+            }
+            if let later = laterLoads {
+                guard later.after == 0 else {
+                    laterLoads = (later.change, later.after - 1)
+                    return attempts
+                }
+                switch later.change {
+                case .fail: throw CocoaError(.fileReadCorruptFile)
+                case .empty: return []
+                }
             }
             return attempts
         }
