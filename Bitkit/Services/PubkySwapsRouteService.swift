@@ -1,5 +1,6 @@
 import BitkitCore
 import Foundation
+import os
 
 /// How a swap's claim wait ended without a claim: bitkit-core failed the swap, or the wait ran out with the outcome
 /// still open, when the provider may yet settle the hold invoice.
@@ -147,7 +148,12 @@ enum PubkySwapsRouteService {
     static func claimTxid(swapId: String) async throws -> String? {
         let (mnemonic, passphrase) = try secrets()
         switch try await pubkySwapsAdvance(swapId: swapId, mnemonic: mnemonic, bip39Passphrase: passphrase).state {
-        case let .claimed(txid), let .claimBroadcast(txid):
+        case let .claimed(txid):
+            return txid
+        case let .claimBroadcast(txid):
+            // Not confirmed yet: it keeps advancing, so bitkit-core rebroadcasts the claim until it confirms, also when
+            // nothing awaited it since a relaunch.
+            try advanceInBackground(swapId: swapId, wallet: walletFingerprint())
             return txid
         case let .failed(reason):
             throw PubkySwapClaimError.failed(reason)
@@ -156,8 +162,13 @@ enum PubkySwapsRouteService {
         }
     }
 
+    /// The swaps advancing in the background in this process, each once.
+    private static let advancing = OSAllocatedUnfairLock<Set<String>>(initialState: [])
+
     private static func advanceInBackground(swapId: String, wallet: Int) {
+        guard advancing.withLock({ $0.insert(swapId).inserted }) else { return }
         Task.detached {
+            defer { advancing.withLock { _ = $0.remove(swapId) } }
             do {
                 let confirmed = try await pollClaim(
                     swapId: swapId, wallet: wallet, interval: confirmationPollInterval, timeout: confirmationTimeout, untilConfirmed: true
