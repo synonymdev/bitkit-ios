@@ -1227,19 +1227,24 @@ class PubkyProfileManager: ObservableObject {
         // Sign-up may have started the Paykit wallet on this session, so it stops before the session goes, as at sign-out.
         await Self.beginProfileTeardown()
         await Self.stopPaykitWallet()
+        var isCleared = false
         do {
             try await revokeSessionAccess()
-            Self.identityClears += 1
+            isCleared = true
         } catch {
             Logger.warn("Failed to revoke abandoned Pubky session: \(error)", context: "PubkyProfileManager")
             do {
                 try await forgetSessionAccess()
-                Self.identityClears += 1
+                isCleared = true
             } catch {
                 Logger.warn("Failed to forget abandoned Pubky session access: \(error)", context: "PubkyProfileManager")
             }
         }
         await Self.endProfileTeardown()
+        // Counted with no suspension left before the next teardown starts, as the other teardowns do.
+        if isCleared {
+            Self.identityClears += 1
+        }
     }
 
     #if DEBUG
@@ -1544,6 +1549,8 @@ class PubkyProfileManager: ObservableObject {
     ) async {
         let leaveTeardown = await enterTeardown()
         defer { leaveTeardown() }
+        // A wipe that gave up waiting for the teardown before this one runs none of its own later.
+        guard !Task.isCancelled else { return }
         // A wallet reset may revoke deletion's owner, but no replacement identity can start until deletion drains.
         try? beginSessionMutation(allowDuringProfileDeletion: true)
         defer { endSessionMutation() }

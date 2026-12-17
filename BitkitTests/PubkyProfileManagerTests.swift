@@ -296,6 +296,85 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testAnAbandonedSessionDiscardEndsTheSessionItRanOn() async {
+        let manager = PubkyProfileManager()
+        manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+        manager.authState = .authenticated
+        let session = manager.currentSession
+        XCTAssertNotNil(session)
+
+        await manager.discardAbandonedSessionForTesting(revokeSessionAccess: {}, forgetSessionAccess: {})
+
+        XCTAssertNotEqual(manager.currentSession, session, "Work started on the discarded session sees it end, as after any teardown")
+    }
+
+    @MainActor
+    func testASignOutWaitingBehindADiscardThatOnlyForgotTheSessionOwesNoWalletStart() async {
+        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
+        let savedStart = PubkyProfileManager.startPaykitWallet
+        defer {
+            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
+            PubkyProfileManager.startPaykitWallet = savedStart
+        }
+        var starts = 0
+        PubkyProfileManager.isNodeRunning = { true }
+        PubkyProfileManager.startPaykitWallet = { starts += 1 }
+        let manager = PubkyProfileManager()
+        manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+        manager.authState = .authenticated
+        let forgetting = expectation(description: "The discard is forgetting the session")
+        let (release, releaseSink) = AsyncStream<Void>.makeStream()
+
+        let discard = Task {
+            await manager.discardAbandonedSessionForTesting(revokeSessionAccess: {
+                throw PubkyServiceError.authFailed("revoke failed")
+            }, forgetSessionAccess: {
+                forgetting.fulfill()
+                for await _ in release {}
+            })
+        }
+        await fulfillment(of: [forgetting], timeout: 2)
+        let signOut = Task { try await manager.signOut { throw PubkyServiceError.authFailed("revoke failed") } }
+        await Task.yield()
+        releaseSink.finish()
+        await discard.value
+        _ = try? await signOut.value
+
+        XCTAssertEqual(starts, 0, "Forgetting the session cleared it too, so the waiting sign-out's failure starts no wallet")
+    }
+
+    @MainActor
+    func testAResetCancelledWhileItWaitsForASignOutRunsNoTeardown() async {
+        let manager = PubkyProfileManager()
+        manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+        manager.authState = .authenticated
+        let events = TeardownEvents()
+        let revoking = expectation(description: "The sign-out is revoking")
+        let (release, releaseSink) = AsyncStream<Void>.makeStream()
+
+        let signOut = Task {
+            try await manager.signOut {
+                revoking.fulfill()
+                for await _ in release {}
+                throw PubkyServiceError.authFailed("revoke failed")
+            }
+        }
+        await fulfillment(of: [revoking], timeout: 2)
+        let reset = Task {
+            await PubkyProfileManager.clearLocalState(forgetSessionAccess: { events.record("forget") }, clearAppState: {
+                events.record("clear")
+            })
+        }
+        await Task.yield()
+        reset.cancel()
+        releaseSink.finish()
+        _ = try? await signOut.value
+        await reset.value
+
+        XCTAssertEqual(events.take(), [], "A wipe that gave up waiting leaves no teardown to run later")
+    }
+
+    @MainActor
     func testASignOutInsideADeletionQueuedBehindAResetOwesNoWalletStart() async {
         let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
         let savedStart = PubkyProfileManager.startPaykitWallet
