@@ -119,7 +119,8 @@ class WalletViewModel: ObservableObject {
     }
 
     nonisolated static func hasSavingsHistory(isNodeRunning: Bool, hasSyncedSinceStart: Bool, latestOnchainSyncTimestamp: UInt64?) -> Bool {
-        isNodeRunning && (hasSyncedSinceStart || latestOnchainSyncTimestamp != nil)
+        // The flag resets whenever the node stops; a cached status can outlive the node it came from
+        hasSyncedSinceStart || (isNodeRunning && latestOnchainSyncTimestamp != nil)
     }
 
     @Published var nodeId: String?
