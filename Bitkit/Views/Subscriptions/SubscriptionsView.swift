@@ -241,6 +241,8 @@ struct SubscriptionsView: View {
     private func incomingCard(_ request: PaykitIncomingRequest, opensDetail: Bool) -> some View {
         let needsCheck = model.needsCheck(request)
         let isPayable = request.isPayable && !needsCheck
+        // A build without USDT can only decline a USDT request.
+        let canPay = isPayable && (!request.isUsdt || Env.isUsdtEnabled)
         return PaymentRequestCard(
             counterparty: request.payee,
             amount: request.amount,
@@ -249,7 +251,7 @@ struct SubscriptionsView: View {
             isHighlighted: isPayable,
             accessibilityId: request.id.requestHash.hex,
             onOpen: opensDetail ? { navigation.navigate(.subscriptionDetail(requestHash: request.id.requestHash)) } : nil,
-            onPay: isPayable && !opensDetail ? { sheets.showSheet(.paymentRequest, data: request) } : nil,
+            onPay: canPay && !opensDetail ? { sheets.showSheet(.paymentRequest, data: request) } : nil,
             onDecline: isPayable && !opensDetail ? { await decline(request) } : nil
         )
     }
