@@ -64,6 +64,13 @@ final class PaykitWalletService: Sendable {
         NotificationCenter.default.publisher(for: walletOpenedNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
     }
 
+    /// Posted after each feed read the open wallet handled.
+    static let feedReadNotification = Notification.Name("PaykitFeedRead")
+
+    static var feedReadPublisher: AnyPublisher<Void, Never> {
+        NotificationCenter.default.publisher(for: feedReadNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
+    }
+
     func start() async {
         await PaykitWalletStarts.shared.begin()
         await lifecycle.start()
@@ -299,6 +306,7 @@ final class PaykitWalletService: Sendable {
                 }
                 try await acknowledgeHandled(wallet.unacknowledgedEvents(), wallet: wallet)
                 await PaykitWalletRequests.shared.afterReceive(wallet)
+                NotificationCenter.default.post(name: feedReadNotification, object: nil)
                 try await wallet.flush()
                 for notice in try await wallet.notices() {
                     Logger.info("Paykit notice \(noticeName(notice.kind)) subject=\(subjectName(notice.settlement))", context: context)

@@ -35,7 +35,7 @@ final class PaymentRequestPresenter {
     private var isChecking = false
     /// Changes with each reset, so a check a sign-out overtook presents nothing.
     private var generation = 0
-    private var hasSeenWalletOpen = false
+    private var hasSeenFeedRead = false
     private let host: PaykitRequestsHost
 
     init(host: PaykitRequestsHost = PaykitWalletRequests.shared) {
@@ -62,16 +62,19 @@ final class PaymentRequestPresenter {
         present(request)
     }
 
+    /// A sign-out or identity switch: the next identity's first feed read presents again.
     func reset() {
         presented = []
         generation += 1
+        hasSeenFeedRead = false
     }
 
-    /// Whether this is the wallet's first open since launch. On a cold start it usually opens after unlock, so that open
-    /// presents a waiting request once; no later open does, and a reset does not bring it back.
-    func isFirstWalletOpen() -> Bool {
-        defer { hasSeenWalletOpen = true }
-        return !hasSeenWalletOpen
+    /// Whether this is the first feed read since launch or the last reset. The wallet's stored requests are current only
+    /// once a read brought in what arrived while the app was closed, so that read presents a waiting request once; no
+    /// later read does.
+    func isFirstFeedRead() -> Bool {
+        defer { hasSeenFeedRead = true }
+        return !hasSeenFeedRead
     }
 }
 
