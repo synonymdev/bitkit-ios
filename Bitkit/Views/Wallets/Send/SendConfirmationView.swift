@@ -94,6 +94,7 @@ struct SendConfirmationView: View {
 
     @State private var screenVisit = ConfirmScreenVisit()
     @State private var swipeLock = ConfirmSwipeLock()
+    @State private var refreshesAfterSwipe = false
 
     private struct WalletSwitchRun {
         let id: UUID
@@ -587,15 +588,20 @@ struct SendConfirmationView: View {
                     await startAutomaticPaymentIfNeeded()
                 }
             }
-            .onChange(of: wallet.hasSyncedOnchainSinceStart) { _, hasSynced in
-                // A swiped or paid send keeps the fee it was approved with; the service syncs before it sends.
-                guard hasSynced, !Self.isSendApproved(isSwipeRunning: swipeLock.isRunning, route: navigationPath.last),
-                      preparingRequest == nil, !prepareRequestCoinsIfNeeded() else { return }
-                Task {
-                    // Coins auto-selected from the stored wallet may be gone after this sync, so they are picked again
-                    await selectCoinsForDirectOnchainSendIfNeeded(replacesAutoSelection: true)
-                    await calculateTransactionFee()
+            .onChange(of: wallet.hasSavingsHistory) { _, hasHistory in
+                if hasHistory {
+                    refreshAfterSavingsSync()
                 }
+            }
+            .onChange(of: wallet.hasSyncedOnchainSinceStart) { _, hasSynced in
+                if hasSynced {
+                    refreshAfterSavingsSync()
+                }
+            }
+            .onChange(of: swipeLock.isRunning) { _, isRunning in
+                guard !isRunning, refreshesAfterSwipe else { return }
+                refreshesAfterSwipe = false
+                refreshAfterSavingsSync()
             }
             .onChange(of: wallet.selectedFeeRateSatsPerVByte) {
                 guard preparingRequest == nil, !prepareRequestCoinsIfNeeded() else { return }
@@ -1585,7 +1591,7 @@ struct SendConfirmationView: View {
             isRouteRefused: refusedRouteSource == app.selectedWalletToPayFrom,
             // Its fee waits for the first sync, so there is nothing to approve yet
             isAwaitingSavingsSync: app.selectedWalletToPayFrom == .onchain
-                && Self.defersFeeFailureUntilSync(isHardwarePayment: hwSend.isActive, hasSavingsHistory: wallet.hasSavingsHistory)
+                && Self.defersFeeFailureUntilSync(isHardwarePayment: hwSend.isActive, hasSyncedSavings: wallet.hasSavingsHistory)
         )
     }
 
@@ -1598,8 +1604,8 @@ struct SendConfirmationView: View {
     /// has its own amount review. After a funding switch Confirm stays, so another source can still be picked.
     /// A software Savings fee fails before the first on-chain sync because the wallet has no coins yet; the sync
     /// recalculates it, so the failure is not shown.
-    static func defersFeeFailureUntilSync(isHardwarePayment: Bool, hasSavingsHistory: Bool) -> Bool {
-        !isHardwarePayment && !hasSavingsHistory
+    static func defersFeeFailureUntilSync(isHardwarePayment: Bool, hasSyncedSavings: Bool) -> Bool {
+        !isHardwarePayment && !hasSyncedSavings
     }
 
     /// A send whose swipe runs, or that went past Confirm, was approved with the fee shown then.
@@ -2965,7 +2971,23 @@ struct SendConfirmationView: View {
     /// A BIP21 request with an amount opens here without Amount, which normally runs automatic coin selection.
     /// Manual selection is left to the swipe, which opens UTXO selection when no coins are chosen.
     /// The swipe stays disabled until the coins are chosen; the fee calculation that follows keeps it disabled.
+    /// Picks auto-selected coins again and recalculates the fee once the wallet's coins are known and once this run's sync
+    /// lands. A swiped send keeps the fee it was approved with, since the service syncs before it sends; a swipe that ends
+    /// without paying refreshes then.
     @MainActor
+    private func refreshAfterSavingsSync() {
+        guard preparingRequest == nil else { return }
+        guard !Self.isSendApproved(isSwipeRunning: swipeLock.isRunning, route: navigationPath.last) else {
+            refreshesAfterSwipe = swipeLock.isRunning
+            return
+        }
+        guard !prepareRequestCoinsIfNeeded() else { return }
+        Task {
+            await selectCoinsForDirectOnchainSendIfNeeded(replacesAutoSelection: true)
+            await calculateTransactionFee()
+        }
+    }
+
     private func selectCoinsForDirectOnchainSendIfNeeded(replacesAutoSelection: Bool = false) async {
         guard preparingRequest == nil, walletSwitchContext == nil, walletSwitchRun == nil,
               app.contactPaymentContext == nil, app.scannedLightningInvoice == nil,
@@ -2988,6 +3010,8 @@ struct SendConfirmationView: View {
         } catch {
             guard isCurrentSend(), !(error is CancellationError) else { return }
             Logger.error("Failed to select UTXOs for on-chain request: \(error)", context: "SendConfirmationView")
+            // Stored coins can miss a deposit until this run's on-chain sync, which selects again when it lands.
+            guard wallet.hasSyncedOnchainSinceStart else { return }
             // Savings cannot pay the fixed amount, but a hardware wallet can, so Confirm switches to it instead of leaving.
             if let amount = wallet.sendAmountSats,
                let walletId = Self.hardwareWalletCovering(
@@ -3178,8 +3202,8 @@ struct SendConfirmationView: View {
                 }
                 return
             }
-            // Savings have no coins before the wallet's first on-chain sync, which calculates the fee again when it lands.
-            guard !Self.defersFeeFailureUntilSync(isHardwarePayment: hwSend.isActive, hasSavingsHistory: wallet.hasSavingsHistory)
+            // Stored coins can miss a deposit until this run's on-chain sync, which calculates the fee again when it lands.
+            guard !Self.defersFeeFailureUntilSync(isHardwarePayment: hwSend.isActive, hasSyncedSavings: wallet.hasSyncedOnchainSinceStart)
             else { return }
             if app.contactPaymentContext?.incomingPaymentRequest != nil {
                 returnToAmountReview()

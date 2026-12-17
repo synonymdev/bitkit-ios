@@ -2493,6 +2493,14 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendEnterManuallyView.continueOwnsVisit(isShowing: true, pathAtContinue: [.manual], path: []))
     }
 
+    func testSavingsConfirmEstimatesFromStoredCoinsOnlyWhenTheyCoverTheAmount() {
+        XCTAssertTrue(SendSheet.storedCoinsCover(hasSavingsHistory: true, hasSyncedOnchain: false, amountSats: 10000, storedBalanceSats: 50000))
+        // A deposit that landed while the app was closed shows only after this run's sync
+        XCTAssertFalse(SendSheet.storedCoinsCover(hasSavingsHistory: true, hasSyncedOnchain: false, amountSats: 60000, storedBalanceSats: 50000))
+        XCTAssertTrue(SendSheet.storedCoinsCover(hasSavingsHistory: true, hasSyncedOnchain: true, amountSats: 60000, storedBalanceSats: 50000))
+        XCTAssertFalse(SendSheet.storedCoinsCover(hasSavingsHistory: false, hasSyncedOnchain: false, amountSats: 10000, storedBalanceSats: 50000))
+    }
+
     func testSavingsConfirmWaitsBehindTheOverlayUntilTheWalletsFirstSync() {
         XCTAssertTrue(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSavingsHistory: false))
         XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSavingsHistory: true))

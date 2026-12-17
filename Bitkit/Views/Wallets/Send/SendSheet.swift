@@ -633,6 +633,13 @@ struct SendSheet: View {
         route == .confirm && paysFromSavings && !hasSavingsHistory && !isContactPayment && !hasHardwareFunding
     }
 
+    /// Whether Confirm can estimate from the wallet's stored coins before this run's sync: they must exist and cover the
+    /// amount, since a deposit that landed while the app was closed shows only after the sync.
+    static func storedCoinsCover(hasSavingsHistory: Bool, hasSyncedOnchain: Bool, amountSats: UInt64, storedBalanceSats: UInt64) -> Bool {
+        hasSavingsHistory
+            && !defersSavingsRefusal(invoiceAmount: amountSats, onchainBalance: storedBalanceSats, hasSyncedOnchain: hasSyncedOnchain)
+    }
+
     /// The smallest fee a hardware send composes: one native SegWit input and one native SegWit output, with no change,
     /// at 1 sat/vbyte (110 vbytes, as the hardware compose sizes it). A lower bound only, so From is never hidden from a
     /// wallet the exact hardware preview can pay.
@@ -1348,7 +1355,12 @@ struct SendSheet: View {
         Self.waitsForSavingsSync(
             route: route,
             paysFromSavings: !isLightningPayment,
-            hasSavingsHistory: wallet.hasSavingsHistory,
+            hasSavingsHistory: Self.storedCoinsCover(
+                hasSavingsHistory: wallet.hasSavingsHistory,
+                hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart,
+                amountSats: wallet.sendAmountSats ?? app.scannedOnchainInvoice?.amountSatoshis ?? 0,
+                storedBalanceSats: currentOnchainBalanceSats
+            ),
             isContactPayment: Self.contactRoutePending(
                 hasContactPayment: app.contactPaymentContext != nil,
                 settled: flow.settledContactRoute,

@@ -262,11 +262,11 @@ final class SendConfirmationSwipeTests: XCTestCase {
     }
 
     func testASavingsFeeFailureBeforeTheFirstSyncWaitsForIt() {
-        // No coins before the wallet's first on-chain sync, so the failure is not shown; the sync recalculates the fee.
-        XCTAssertTrue(SendConfirmationView.defersFeeFailureUntilSync(isHardwarePayment: false, hasSavingsHistory: false))
-        XCTAssertFalse(SendConfirmationView.defersFeeFailureUntilSync(isHardwarePayment: false, hasSavingsHistory: true))
+        // No coins before the first on-chain sync, so the failure is not shown; the sync recalculates the fee.
+        XCTAssertTrue(SendConfirmationView.defersFeeFailureUntilSync(isHardwarePayment: false, hasSyncedSavings: false))
+        XCTAssertFalse(SendConfirmationView.defersFeeFailureUntilSync(isHardwarePayment: false, hasSyncedSavings: true))
         // A hardware wallet's coins do not depend on the node's sync.
-        XCTAssertFalse(SendConfirmationView.defersFeeFailureUntilSync(isHardwarePayment: true, hasSavingsHistory: false))
+        XCTAssertFalse(SendConfirmationView.defersFeeFailureUntilSync(isHardwarePayment: true, hasSyncedSavings: false))
     }
 
     func testAWalletSyncedOnAnEarlierRunHasSavingsHistoryBeforeThisRunSyncs() {
