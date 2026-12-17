@@ -315,6 +315,17 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertNil(try Keychain.loadString(key: .paykitSession))
     }
 
+    func testARegisteredIdentityStoresTheKeyItSignedUpWithWhenItActivates() async throws {
+        let service = PubkySessionService(backend: .stub(signUp: { _, _, _ in Self.grantSession(secret: "signup-secret") }))
+        let identity = try await service.registerIdentity(secretKeyHex: "secret-key", homeserverPublicKey: Self.rawPublicKey, signupCode: nil)
+        XCTAssertNil(try Keychain.loadString(key: .pubkySecretKey), "Nothing stores the key before the sign-up activates")
+
+        try await service.activateRegisteredIdentity(identity)
+
+        XCTAssertEqual(try Keychain.loadString(key: .pubkySecretKey), "secret-key")
+        XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "signup-secret")
+    }
+
     func testSignUpAndRegisterIdentityConfigureClientFirst() async {
         for useRegisterIdentity in [false, true] {
             let calls = CallLog()

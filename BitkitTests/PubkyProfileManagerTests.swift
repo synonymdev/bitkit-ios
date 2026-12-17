@@ -2015,6 +2015,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             let manager = PubkyProfileManager()
             let session = PubkyRegisteredIdentity(
                 session: PubkyGrantSession(sessionSecret: "session", publicKey: "pubky_test", clientId: "", capabilities: ""),
+                secretKeyHex: "secret-key",
                 walletGeneration: 0
             )
             do {
@@ -2067,6 +2068,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             let manager = PubkyProfileManager()
             let session = PubkyRegisteredIdentity(
                 session: PubkyGrantSession(sessionSecret: "session", publicKey: "pubky_test", clientId: "", capabilities: ""),
+                secretKeyHex: "secret-key",
                 walletGeneration: 0
             )
             var events: [String] = []
@@ -2115,6 +2117,7 @@ final class PubkyProfileManagerTests: XCTestCase {
         let manager = PubkyProfileManager()
         let session = PubkyRegisteredIdentity(
             session: PubkyGrantSession(sessionSecret: "session", publicKey: "pubky_test", clientId: "", capabilities: ""),
+            secretKeyHex: "secret-key",
             walletGeneration: 0
         )
         var shouldFailActivation = true
@@ -2183,6 +2186,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             let manager = PubkyProfileManager()
             let session = PubkyRegisteredIdentity(
                 session: PubkyGrantSession(sessionSecret: "session", publicKey: "pubky_first", clientId: "", capabilities: ""),
+                secretKeyHex: "secret-key",
                 walletGeneration: 0
             )
             let approvalStarted = expectation(description: "Approval started")

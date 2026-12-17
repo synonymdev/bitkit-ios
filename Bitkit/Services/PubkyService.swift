@@ -25,9 +25,11 @@ enum PubkyServiceError: LocalizedError {
     }
 }
 
-/// A sign-up that is not active yet, tied to the wallet it was made for.
+/// A sign-up that is not active yet, tied to the wallet it was made for. It carries the key it signed up with: until it
+/// activates, nothing has stored that key.
 struct PubkyRegisteredIdentity {
     let session: PubkyGrantSession
+    let secretKeyHex: String
     let walletGeneration: Int
 }
 
@@ -549,11 +551,11 @@ actor PubkySessionService {
         let generation = walletGeneration
         try await configureClient()
         let session = try await backend.signUp(secretKeyHex, homeserverPublicKey, signupCode)
-        return PubkyRegisteredIdentity(session: session, walletGeneration: generation)
+        return PubkyRegisteredIdentity(session: session, secretKeyHex: secretKeyHex, walletGeneration: generation)
     }
 
     func activateRegisteredIdentity(_ identity: PubkyRegisteredIdentity) async throws {
-        try await activate(identity.session, generation: identity.walletGeneration, secretKeyHex: PubkyProfileManager.activeSecretKeyHex())
+        try await activate(identity.session, generation: identity.walletGeneration, secretKeyHex: identity.secretKeyHex)
     }
 
     func signIn(secretKeyHex: String) async throws -> PubkyGrantSession {
