@@ -147,6 +147,41 @@ final class SparkLightningSendTests: XCTestCase {
         XCTAssertNotNil(app.scannedLightningInvoice, "Switched a tracked QuickPay to Savings")
     }
 
+    func testAUnifiedRescanOfATrackedQuickpayNeverOffersSavings() async throws {
+        // Spending no longer covers the amount its own payment holds, and Savings does
+        let app = makeTrackedQuickpayApp(isExpired: false)
+
+        try await app.handleScannedData(Self.unifiedUri)
+
+        XCTAssertFalse(app.didRejectScannedPayment)
+        XCTAssertNotNil(app.scannedLightningInvoice)
+        XCTAssertNil(app.scannedOnchainInvoice, "Offered Savings for a code QuickPay is still paying")
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+    }
+
+    func testARescanOfATrackedQuickpayReplaysItAfterItsInvoiceExpires() async throws {
+        for uri in [Self.unifiedUri, "lnbcrt1sparkonly"] {
+            let app = makeTrackedQuickpayApp(isExpired: true)
+
+            try await app.handleScannedData(uri)
+
+            XCTAssertNotNil(app.scannedLightningInvoice, "\(uri) did not replay a payment in flight")
+            XCTAssertNil(app.scannedOnchainInvoice, "\(uri) fell back to Savings")
+        }
+    }
+
+    func testAnExpiredTrackedQuickpayThatCannotReplayIsRefusedNotSentFromSavings() async throws {
+        for uri in [Self.unifiedUri, "lnbcrt1sparkonly"] {
+            let app = makeTrackedQuickpayApp(isExpired: true)
+            app.suppressQuickPay(UUID())
+
+            try await app.handleScannedData(uri)
+
+            XCTAssertNil(app.scannedLightningInvoice, "\(uri) opened an expired invoice for review")
+            XCTAssertNil(app.scannedOnchainInvoice, "\(uri) fell back to Savings")
+        }
+    }
+
     func testChannelsAreUnknownUntilTheNodeFirstPublishesThem() {
         XCTAssertTrue(ScanPaymentState.mayHaveChannels(publishedChannels: nil, storedChannelCount: nil), "Fresh install or restore")
         XCTAssertFalse(ScanPaymentState.mayHaveChannels(publishedChannels: nil, storedChannelCount: 0))
@@ -181,6 +216,46 @@ final class SparkLightningSendTests: XCTestCase {
                         : .lightning(invoice: self.invoice)
                 },
                 hasOpenQuickPay: { _ in hasOpenQuickPay }
+            )
+        )
+    }
+
+    /// A running node with Savings and no Lightning capacity left, rescanning a code QuickPay is still paying.
+    private func makeTrackedQuickpayApp(isExpired: Bool) -> AppViewModel {
+        let invoice = LightningInvoice(
+            bolt11: "lnbcrt1sparkonly",
+            paymentHash: Data(),
+            amountSatoshis: 100,
+            timestampSeconds: UInt64(Date().timeIntervalSince1970),
+            expirySeconds: 3600,
+            isExpired: isExpired,
+            description: nil,
+            networkType: .regtest,
+            payeeNodeId: nil
+        )
+        return AppViewModel(
+            sheetViewModel: SheetViewModel(),
+            navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: {
+                    ScanPaymentState(
+                        isNodeRunning: true,
+                        spendableOnchainBalanceSats: 50000,
+                        totalLightningBalanceSats: 0,
+                        hasChannels: true,
+                        hasUsableChannels: true
+                    )
+                },
+                canSendLightning: { _ in false },
+                decodeInvoice: { uri in
+                    uri.hasPrefix("bitcoin:")
+                        ? .onChain(invoice: OnChainInvoice(
+                            address: "bcrt1q95ukqhq8q3ymg74zvzpy0n9f8ec6xq26as60u3", amountSatoshis: 0, label: nil, message: nil,
+                            params: ["lightning": "lnbcrt1sparkonly"]
+                        ))
+                        : .lightning(invoice: invoice)
+                },
+                hasOpenQuickPay: { _ in true }
             )
         )
     }
