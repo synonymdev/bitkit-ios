@@ -828,6 +828,22 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
         XCTAssertTrue(usdt.sent.isEmpty)
         XCTAssertNil(try journal.attempt("attempt-off"), "Nothing is saved for a payment refused before it starts")
+
+        // An attempt sent while USDT was on is answered from its record on a retry, never refused as unsent.
+        let sentWhileOn = MethodPayment(
+            endpoint: PaykitUsdt.identifier,
+            payload: payee,
+            amount: amount,
+            attemptId: "attempt-on",
+            paymentReference: nil
+        )
+        usdt.turnedOn = true
+        _ = try? await subject.pay(payment: sentWhileOn)
+        usdt.turnedOn = false
+        let retried = try await subject.pay(payment: sentWhileOn)
+        let lookedUp = try await subject.payment(attemptId: "attempt-on")
+        XCTAssertEqual(retried, lookedUp)
+        XCTAssertEqual(usdt.sent, ["quote"])
     }
 
     func testAUsdtLookupWhileThePayRunsAnswersPendingWithoutAskingTheRail() async throws {

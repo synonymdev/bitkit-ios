@@ -342,8 +342,18 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     private func payUsdt(_ payment: MethodPayment) async throws -> MethodOutcome {
         guard let units = PaykitUsdt.units(payment.amount) else { throw MethodError.NotSubmitted(reason: "unsupported amount") }
-        // The user may have turned USDT off since the request was reviewed; nothing is saved or sent then.
-        guard usdt.isTurnedOn() else { throw MethodError.NotSubmitted(reason: "usdt is off") }
+        // The user may have turned USDT off since the request was reviewed; a fresh attempt is then neither saved nor sent.
+        // A retry of one already journaled may have sent while USDT was on, so its record answers it.
+        guard usdt.isTurnedOn() else {
+            let journaled: PaykitMethodAttempt?
+            do {
+                journaled = try journal.attempt(payment.attemptId)
+            } catch {
+                throw MethodError.Unknown(reason: "journal unavailable")
+            }
+            guard journaled != nil else { throw MethodError.NotSubmitted(reason: "usdt is off") }
+            return await lookUpAfterPay(payment.attemptId)
+        }
         let plan = rails.stagedPlan()
         let fresh = PaykitMethodAttempt(
             attemptId: payment.attemptId, endpoint: payment.endpoint, payload: payment.payload, amountValue: payment.amount.value,
