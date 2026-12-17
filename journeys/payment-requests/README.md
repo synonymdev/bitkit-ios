@@ -28,7 +28,7 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
   the toast says it is on its way and the sheet closes. Dismiss declines the request;
   closing the sheet with a downward swipe from its drag indicator leaves it pending.
 - When Paykit has a question (the request may already be paid, the contact is blocked, a restore held
-  it), Pay first shows a system alert titled "Pay this request?" with Cancel and Pay. The alert has
+  it), the sheet's Pay (`PaymentRequestConfirmPay`), after authorization, first shows a system alert titled "Pay this request?" with Cancel and Pay. The alert has
   no identifiers; assert on its text.
 - The Home bell (`PaymentRequestsBell`) shows while a request can be paid, including one that may
   already be paid. It opens the Payment Requests list, which nothing else opens, with PAYMENT
