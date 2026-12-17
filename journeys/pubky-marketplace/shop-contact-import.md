@@ -7,6 +7,10 @@ Run the same cases on iOS and Android. Record the app commit, SDK version, buyer
 seller public keys, marker publication time, request id and lifecycle transitions.
 Never record credentials or Paykit secrets.
 
+Contacts and the Shop contact import are not on this branch: Paykit UI is off and Contacts
+shows Coming Soon, so these cases can't run here. They return with contacts on
+`paykit-v02/contacts-local`, and the contract below describes them there.
+
 ## Contract
 
 Shop writes a permanent marker at

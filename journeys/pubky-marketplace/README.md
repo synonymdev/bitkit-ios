@@ -1,7 +1,7 @@
 # Pubky marketplace wallet leg
 
 This suite covers the two-wallet Bitkit leg of a Pubky marketplace purchase: a seller grants
-Paykit access, a watch-only account and a marketplace write grant, a linked buyer receives the
+a watch-only account and a marketplace write grant, a linked buyer receives the
 Payment Request, and the buyer pays the request on regtest through confirmation. It does not cover
 marketplace browsing, Locks content delivery, fiat payment, or Hypercolor.
 
@@ -30,8 +30,9 @@ the fixture state and must provide:
 - A fresh Pubky testnet or isolated staging namespace reachable by both simulator wallets.
 - A Paykit Server using the same shared-runtime SDK and the
   [companion-claim contract](../../Docs/pubky-auth-companion-claims.md), including a `/setup` auth
-  URL whose payload requests `x-bitkit-claim=watch-only-account-v1` (earlier fixture revisions combined
-  it with `paykit-access-v1`); v0.2 refuses both, see above.
+  URL whose payload requests `x-bitkit-claim=watch-only-account-v1` with capabilities exactly
+  `/pub/paykit/:rw`. Bitkit refuses other capabilities and the earlier fixture's `paykit-access-v1` claim,
+  alone or combined; see above.
 - A regtest bitcoind and Electrum/Fulcrum endpoint on the same chain. Before launching either
   wallet, publish the fixture's Fulcrum endpoint to the simulator host at
   `tcp://127.0.0.1:60001`; this is Bitkit's local-E2E default and prevents either wallet from
@@ -124,7 +125,7 @@ artifacts at each boundary:
 
 | Boundary | Bitkit evidence | Integration evidence |
 | --- | --- | --- |
-| Combined claim | `PubkyAuthWatchOnlyConsent`, `PubkyAuthWatchOnlyApprove`, `PubkyAuthAuthorize`, and `PubkyAuthOK` snapshots | Setup completion for the seller identity, with no spending key |
+| Watch-only claim | `PubkyAuthWatchOnlyConsent`, `PubkyAuthWatchOnlyApprove`, `PubkyAuthAuthorize`, and `PubkyAuthOK` snapshots | Setup completion for the seller identity, with no spending key |
 | Marketplace grant | Authorization screen with the single `/pub/app.locks` row from `locks.app`, `PubkyAuthAuthorize`, and `PubkyAuthOK` snapshots | `bitkit_seller.marketplace_grant` and a non-null `bitkit_seller.setup_completed_at` |
 | Linked buyer | `Contact_<seller-public-key>` and `Contact_<buyer-public-key>` snapshots | Seller and buyer peer-link state |
 | Incoming request | `ReviewAmount`, `PaymentRequestsBell`, `PaymentRequestsSheet`, and `PaymentRequestRow-<payment-request-id>-one-time` snapshots showing the automatic review, seller, amount, and note when present | Delivery record and exact Payment Request id |
