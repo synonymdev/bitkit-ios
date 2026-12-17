@@ -455,10 +455,13 @@ actor PubkySessionService {
     private let backend: Backend
     private(set) var session: PubkyGrantSession?
     private var configuring: Task<Void, Error>?
-    /// Bumped by sign-out, forgetting the session, wallet wipes and every activation. A sign-in change reads it as it
-    /// starts, inside its turn; one it no longer matches after an await was voided, and activates and persists nothing.
-    /// A sign-up registered outside the queue keeps the value it registered under, so any change since voids it.
+    /// Bumped by sign-out, forgetting the session, wallet wipes and every activation. A sign-in change reads it when it is
+    /// called, before it queues; once the value moved on, or while a teardown runs, it was voided: its turn and every step
+    /// after an await check that, and a voided change calls no backend and persists nothing.
     private var walletGeneration = 0
+    /// The generation the last sign-out, forget or wipe moved to. The Dispatch sign-in and reauthentication only make the
+    /// current identity's session good, so a teardown voids them but an activation of that same identity does not.
+    private var lastTeardownGeneration = 0
     /// The last sign-in change. Restores, sign-ins, sign-ups, activations, sign-outs and forgets run one at a time in call
     /// order, each reading the session, generation and teardown state the one before left.
     private var signInChanges: Task<Void, Never>?
@@ -521,9 +524,11 @@ actor PubkySessionService {
 
     /// Restores the stored session, or signs in again with the stored key. Called once per launch.
     func restorePersistedSession() async throws -> PubkyProfileManager.SessionInitializationResult {
-        try await oneAtATime {
-            let generation = try self.currentGeneration()
+        let generation = walletGeneration
+        return try await oneAtATime {
+            try self.check(generation)
             try await self.configureClient()
+            try self.check(generation)
             self.backend.startRepublish(nil)
             // Read inside the change: a session another change activated first is the one stored now, and restores as is.
             let savedSessionSecret = try Keychain.loadString(key: .paykitSession)
@@ -550,11 +555,12 @@ actor PubkySessionService {
     }
 
     func signUp(secretKeyHex: String, homeserverPublicKey: String, signupCode: String?) async throws -> PubkyGrantSession {
-        try await oneAtATime {
-            let generation = try self.currentGeneration()
+        let generation = walletGeneration
+        return try await oneAtATime {
+            try self.check(generation)
             try await self.configureClient()
             // A grant issued now could never activate, and nothing would revoke it; a signup code would be spent on it.
-            guard self.mayPersist(generation) else { throw PubkyServiceError.identityChanged }
+            try self.check(generation)
             let session = try await self.backend.signUp(secretKeyHex, homeserverPublicKey, signupCode)
             try await self.activate(session, generation: generation, secretKeyHex: secretKeyHex)
             return session
@@ -563,7 +569,9 @@ actor PubkySessionService {
 
     func registerIdentity(secretKeyHex: String, homeserverPublicKey: String, signupCode: String?) async throws -> PubkyRegisteredIdentity {
         let generation = walletGeneration
+        try check(generation)
         try await configureClient()
+        try check(generation)
         let session = try await backend.signUp(secretKeyHex, homeserverPublicKey, signupCode)
         return PubkyRegisteredIdentity(session: session, secretKeyHex: secretKeyHex, walletGeneration: generation)
     }
@@ -575,7 +583,8 @@ actor PubkySessionService {
     }
 
     func signIn(secretKeyHex: String) async throws -> PubkyGrantSession {
-        try await oneAtATime { try await self.signInNow(secretKeyHex: secretKeyHex, generation: self.currentGeneration()) }
+        let generation = walletGeneration
+        return try await oneAtATime { try await self.signInNow(secretKeyHex: secretKeyHex, generation: generation) }
     }
 
     func reauthenticate(
@@ -585,8 +594,9 @@ actor PubkySessionService {
         guard let secretKeyHex = secretKeyHex(),
               PubkyPublicKeyFormat.matches(try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex), expectedIdentity)
         else { throw PubkyServiceError.identityChanged }
+        let called = walletGeneration
         return try await oneAtATime {
-            let generation = try self.currentGeneration()
+            let generation = try self.generationForCurrentIdentity(calledAt: called)
             // Only for the identity current now: another identity's activation while this one waited voids it.
             guard let session = self.session, PubkyPublicKeyFormat.matches(session.publicKey, expectedIdentity) else {
                 throw PubkyServiceError.identityChanged
@@ -605,9 +615,10 @@ actor PubkySessionService {
     /// scope lacks them, so it is replaced by a fresh sign-in, never kept beside a second one. The Paykit open that calls
     /// this is what starts the wallet, so the sign-in does not start it again.
     func ensureDispatchSession(secretKeyHex: String) async throws {
+        let called = walletGeneration
         try await oneAtATime {
             // Checked inside the change, so a restore that ran first is replaced, never left to replace this sign-in.
-            let generation = try self.currentGeneration()
+            let generation = try self.generationForCurrentIdentity(calledAt: called)
             let identity = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
             if let session = self.session {
                 // Only for the identity current now: another identity's activation while this one waited voids it.
@@ -615,8 +626,11 @@ actor PubkySessionService {
                 if Self.holdsEach(of: Self.dispatchCapabilities, in: session.capabilities) {
                     return
                 }
-            } else if let stored = try? Keychain.loadString(key: .pubkySecretKey), !stored.isEmpty, stored != secretKeyHex {
-                throw PubkyServiceError.identityChanged
+            } else {
+                // With no session, only the identity whose key Bitkit holds now, never a Ring identity or a removed key.
+                guard AdoptedPubkyReference.current == nil, let stored = try? Keychain.loadString(key: .pubkySecretKey),
+                      !stored.isEmpty, stored == secretKeyHex
+                else { throw PubkyServiceError.identityChanged }
             }
             _ = try await self.signInNow(secretKeyHex: secretKeyHex, generation: generation, startsPaykitWallet: false)
         }
@@ -693,8 +707,9 @@ actor PubkySessionService {
 
     private func signInNow(secretKeyHex: String, generation: Int, startsPaykitWallet: Bool = true) async throws -> PubkyGrantSession {
         // A grant issued now could never activate, and nothing would revoke it.
-        guard mayPersist(generation) else { throw PubkyServiceError.identityChanged }
+        try check(generation)
         try await configureClient()
+        try check(generation)
         let session = try await backend.signIn(secretKeyHex)
         try await activate(session, generation: generation, secretKeyHex: secretKeyHex, startsPaykitWallet: startsPaykitWallet)
         return session
@@ -702,15 +717,22 @@ actor PubkySessionService {
 
     private func voidPendingWork() {
         walletGeneration += 1
+        lastTeardownGeneration = walletGeneration
     }
 
     private func mayPersist(_ generation: Int) -> Bool {
         generation == walletGeneration && !isTeardownRunning
     }
 
-    /// The generation a change reads as its turn starts; a teardown running then voids it before it does anything.
-    private func currentGeneration() throws -> Int {
-        guard !isTeardownRunning else { throw PubkyServiceError.identityChanged }
+    /// Throws unless `generation` is still current and no teardown runs: a change voided since it was called stops here.
+    private func check(_ generation: Int) throws {
+        guard mayPersist(generation) else { throw PubkyServiceError.identityChanged }
+    }
+
+    /// For a change that keeps the current identity's session good: voided by a teardown since it was called, or one
+    /// running, but not by an activation; it goes on under the generation current at its turn.
+    private func generationForCurrentIdentity(calledAt called: Int) throws -> Int {
+        guard lastTeardownGeneration <= called, !isTeardownRunning else { throw PubkyServiceError.identityChanged }
         return walletGeneration
     }
 

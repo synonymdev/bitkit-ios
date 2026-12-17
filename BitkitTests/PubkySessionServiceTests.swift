@@ -121,6 +121,7 @@ final class PubkySessionServiceTests: XCTestCase {
 
         await service.endProfileTeardown()
         gate.open()
+        try Keychain.upsert(key: .pubkySecretKey, data: Data("secret-key".utf8))
         try await service.ensureDispatchSession(secretKeyHex: "secret-key")
         XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "new-secret")
     }
@@ -209,6 +210,7 @@ final class PubkySessionServiceTests: XCTestCase {
             startPaykitWallet: { await calls.record("start") }
         ))
 
+        try Keychain.upsert(key: .pubkySecretKey, data: Data("secret-key".utf8))
         let ensure = Task { try await service.ensureDispatchSession(secretKeyHex: "secret-key") }
         await gate.waitUntilEntered()
         // What a sign-out does before it shuts the Paykit wallet down.
@@ -360,6 +362,89 @@ final class PubkySessionServiceTests: XCTestCase {
         } catch PubkyServiceError.identityChanged {}
     }
 
+    func testADispatchSignInWithNoSessionNeedsTheStoredKey() async throws {
+        let calls = CallLog()
+        let service = PubkySessionService(backend: .stub(signIn: { _ in
+            await calls.record("signIn")
+            return Self.grantSession(secret: "new-secret")
+        }))
+
+        for stored in [nil, "other-key"] {
+            if let stored {
+                try Keychain.upsert(key: .pubkySecretKey, data: Data(stored.utf8))
+            }
+            do {
+                try await service.ensureDispatchSession(secretKeyHex: "secret-key")
+                XCTFail("A Dispatch sign-in for a key Bitkit doesn't hold must not sign in")
+            } catch PubkyServiceError.identityChanged {}
+        }
+        try Keychain.upsert(key: .pubkySecretKey, data: Data("secret-key".utf8))
+        AdoptedPubkyReference.current = (sourceApp: "ring", pubky: Self.rawPublicKey)
+        do {
+            try await service.ensureDispatchSession(secretKeyHex: "secret-key")
+            XCTFail("A Ring identity is never signed in here")
+        } catch PubkyServiceError.identityChanged {}
+        AdoptedPubkyReference.current = nil
+        let recorded = await calls.entries
+        XCTAssertEqual(recorded, [])
+    }
+
+    func testASignInCalledDuringASignOutDoesNothingAfterIt() async throws {
+        let gate = Gate()
+        let calls = CallLog()
+        let (queued, queue) = AsyncStream.makeStream(of: Void.self)
+        let service = PubkySessionService(backend: .stub(
+            signIn: { key in
+                await calls.record(key)
+                if key == "first-key" {
+                    await gate.pass()
+                }
+                return Self.grantSession(secret: "\(key)-secret")
+            },
+            queuedSignInChange: { queue.yield() }
+        ))
+        let first = Task { try await service.signIn(secretKeyHex: "first-key") }
+        await gate.waitUntilEntered()
+        let signOut = Task { try await service.signOut() }
+        await Self.first(queued)
+        let during = Task { try await service.signIn(secretKeyHex: "during-key") }
+        await Self.first(queued)
+        gate.open()
+        _ = try? await first.value
+        try await signOut.value
+
+        do {
+            _ = try await during.value
+            XCTFail("A sign-in called while a sign-out ran must not sign in after it")
+        } catch PubkyServiceError.identityChanged {}
+        let recorded = await calls.entries
+        XCTAssertEqual(recorded, ["first-key"])
+        XCTAssertNil(try Keychain.loadString(key: .paykitSession))
+    }
+
+    func testATeardownDuringClientSetupStopsTheSignIn() async throws {
+        let gate = Gate()
+        let calls = CallLog()
+        let service = PubkySessionService(backend: .stub(
+            configureClient: { await gate.pass() },
+            signIn: { _ in
+                await calls.record("signIn")
+                return Self.grantSession(secret: "new-secret")
+            }
+        ))
+        let signIn = Task { try await service.signIn(secretKeyHex: "secret-key") }
+        await gate.waitUntilEntered()
+        await service.beginProfileTeardown()
+        gate.open()
+
+        do {
+            _ = try await signIn.value
+            XCTFail("A sign-in a teardown overtook during client setup must not reach the homeserver")
+        } catch PubkyServiceError.identityChanged {}
+        let recorded = await calls.entries
+        XCTAssertEqual(recorded, [])
+    }
+
     func testAnActivationVoidsASignUpRegisteredBeforeIt() async throws {
         let service = PubkySessionService(backend: .stub(
             signIn: { _ in Self.grantSession(secret: "sign-in-secret") },
@@ -450,6 +535,7 @@ final class PubkySessionServiceTests: XCTestCase {
             startPaykitWallet: { await calls.record("start") }
         ))
 
+        try Keychain.upsert(key: .pubkySecretKey, data: Data("secret-key".utf8))
         try await service.ensureDispatchSession(secretKeyHex: "secret-key")
         XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "new-secret")
         let afterDispatch = await calls.entries
