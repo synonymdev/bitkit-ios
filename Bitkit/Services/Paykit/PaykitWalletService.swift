@@ -21,10 +21,19 @@ final class PaykitWalletStarts {
 
     /// Ends a start after the main run loop has delivered what it already queued, such as the wallet-opened notification,
     /// so a screen waiting on it starts its reload before the start counts as over.
+    nonisolated func end() {
+        RunLoop.main.perform {
+            MainActor.assumeIsolated {
+                self.count -= 1
+            }
+        }
+    }
+
+    /// `end()` of the app's one counter, for callers off the main actor.
     nonisolated static func end() {
         RunLoop.main.perform {
             MainActor.assumeIsolated {
-                shared.count -= 1
+                shared.end()
             }
         }
     }

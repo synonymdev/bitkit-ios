@@ -1676,6 +1676,11 @@ final class PubkyProfileManagerTests: XCTestCase {
 
         XCTAssertFalse(check.isCurrent(), "Another identity ends the check every screen was handed")
         XCTAssertFalse(manager.isCurrent(check.session))
+
+        manager.publicKey = nil
+        XCTAssertFalse(manager.isCurrent(nil), "No session is ever current, signed out or mid-change")
+        XCTAssertTrue(manager.isUnchanged(since: nil), "Work started signed out still holds while signed out")
+        XCTAssertFalse(manager.isUnchanged(since: check.session))
     }
 
     @MainActor

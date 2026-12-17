@@ -1887,10 +1887,16 @@ class PubkyProfileManager: ObservableObject {
     }
 
     /// The one identity-change check for work that outlives the moment it started: false once `session` is no longer the
-    /// signed-in one, after a sign-out, an identity switch or a session replaced in place. A nil session is current while
-    /// signed out.
+    /// signed-in one, after a sign-out, an identity switch or a session replaced in place. A nil session is never current.
     func isCurrent(_ session: SignedInSession?) -> Bool {
-        currentSession == session
+        guard let session else { return false }
+        return currentSession == session
+    }
+
+    /// Whether the session state work started in still holds: the same session, or still none for work started signed
+    /// out, such as a contact link that routes to a public profile.
+    func isUnchanged(since session: SignedInSession?) -> Bool {
+        session.map(isCurrent) ?? (currentSession == nil)
     }
 
     /// The signed-in session, with the check that it is still current, for work a screen hands off; nil when signed out.

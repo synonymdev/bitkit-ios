@@ -41,9 +41,9 @@ final class ContactsManagerTests: XCTestCase {
 
         await host.failReads(with: nil)
         await host.pauseNextRead()
-        let first = Task { await manager.reloadAfterWalletOpened(for: "owner") }
-        let second = Task { await manager.reloadAfterWalletOpened(for: "owner") }
-        try await waitUntil { manager.walletReloads == 2 }
+        let first = manager.reloadAfterWalletOpened(for: "owner") { true }
+        let second = manager.reloadAfterWalletOpened(for: "owner") { true }
+        XCTAssertEqual(manager.walletReloads, 2, "Counted as they start, before any of their work runs")
         while await !host.isReadPaused {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -63,26 +63,51 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
     }
 
+    func testAResetEndsTheWaitOfAReloadStartedBeforeIt() async {
+        let host = FakeContactsHost(saved: [aliceKey])
+        await host.pauseNextRead()
+        let manager = makeManager(host: host, fetch: { _ in nil })
+        let stale = manager.reloadAfterWalletOpened(for: "owner") { true }
+        while await !host.isReadPaused {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+
+        manager.reset()
+        XCTAssertEqual(manager.walletReloads, 0, "A reset ends every wait, so a draining reload holds none across it")
+        let next = manager.reloadAfterWalletOpened(for: "owner") { false }
+        XCTAssertEqual(manager.walletReloads, 1)
+        await next.value
+        XCTAssertEqual(manager.walletReloads, 0, "A reload whose session ended reads nothing and ends its own count")
+
+        let again = manager.reloadAfterWalletOpened(for: "owner") { true }
+        await again.value
+        XCTAssertEqual(manager.walletReloads, 0)
+        await host.resumeRead(with: [aliceKey])
+        await stale.value
+        XCTAssertEqual(manager.walletReloads, 0, "The reload from before the reset never ends a count started after it")
+    }
+
     func testTheFirstLoadIsAwaitedWhileAWalletStartIsOpening() async {
-        let manager = makeManager(host: FakeContactsHost(saved: []), fetch: { _ in nil })
-        PaykitWalletStarts.shared.begin()
+        let starts = PaykitWalletStarts()
+        let manager = makeManager(host: FakeContactsHost(saved: []), fetch: { _ in nil }, walletStarts: starts)
+        starts.begin()
         XCTAssertTrue(manager.isAwaitingFirstLoad)
 
         let delivered = expectation(description: "Queued work ran before the start ended")
         var openingWhenDelivered: Bool?
         RunLoop.main.perform {
-            openingWhenDelivered = MainActor.assumeIsolated { PaykitWalletStarts.shared.isOpening }
+            openingWhenDelivered = MainActor.assumeIsolated { starts.isOpening }
             delivered.fulfill()
         }
-        PaykitWalletStarts.end()
-        XCTAssertTrue(PaykitWalletStarts.shared.isOpening, "A start ends only after the main run loop's queued work")
+        starts.end()
+        XCTAssertTrue(starts.isOpening, "A start ends only after the main run loop's queued work")
         await fulfillment(of: [delivered], timeout: 2)
         let ended = expectation(description: "The start ended")
         RunLoop.main.perform { ended.fulfill() }
         await fulfillment(of: [ended], timeout: 2)
 
         XCTAssertEqual(openingWhenDelivered, true, "The wallet-opened notification queued first still sees the start")
-        XCTAssertFalse(PaykitWalletStarts.shared.isOpening)
+        XCTAssertFalse(starts.isOpening)
         XCTAssertFalse(manager.isAwaitingFirstLoad)
     }
 
@@ -1361,7 +1386,8 @@ final class ContactsManagerTests: XCTestCase {
         host: FakeContactsHost,
         fetch: @escaping @Sendable (String) async throws -> Bitkit.PubkyProfile?,
         clock: TestClock = TestClock(),
-        identity: String = ownerKey
+        identity: String = ownerKey,
+        walletStarts: PaykitWalletStarts? = nil
     ) -> ContactsManager {
         ContactsManager(
             contactsHost: host,
@@ -1369,7 +1395,8 @@ final class ContactsManagerTests: XCTestCase {
             fetchRemoteProfile: fetch,
             currentIdentity: { identity },
             currentDate: { clock.now() },
-            shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false })
+            shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false }),
+            walletStarts: walletStarts
         )
     }
 

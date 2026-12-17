@@ -135,7 +135,7 @@ final class ContactLinkRouter {
 
         let isCurrent: @MainActor () -> Bool = { [weak self, weak app, weak profile] in
             guard let self, let app, let profile else { return false }
-            return isMounted && isSceneActive && app.pendingDeepLinkURL == url && profile.isCurrent(session) && !profile.isDeletingProfile
+            return isMounted && isSceneActive && app.pendingDeepLinkURL == url && profile.isUnchanged(since: session) && !profile.isDeletingProfile
                 && !Task.isCancelled
         }
         var started = Preparation(url: url, session: session)
@@ -147,7 +147,7 @@ final class ContactLinkRouter {
             preparation = nil
             if isReady, isCurrent() {
                 await route()
-            } else if isMounted, isSceneActive, app.pendingDeepLinkURL != url || !profile.isCurrent(session) {
+            } else if isMounted, isSceneActive, app.pendingDeepLinkURL != url || !profile.isUnchanged(since: session) {
                 // A sign-out or newer link ended this preparation; the link now pending routes for the state now.
                 await handle(app: app, profile: profile, contacts: contacts, route: route)
             }
