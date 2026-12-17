@@ -89,6 +89,7 @@ struct AppScene: View {
     @State private var isContactRefreshForeground = false
     /// `scenePhase` mirrored, so a task reads it live rather than the value its copy of the scene held.
     @State private var isSceneActive = false
+    @State private var isSheetSlidingOut = false
     @State private var shopContactImport: (id: UUID, task: Task<Void, Never>)?
     @State private var paymentRequestPresenter = PaymentRequestPresenter()
 
@@ -321,14 +322,18 @@ struct AppScene: View {
                 }
             }
             .onReceive(PaykitWalletService.feedReadPublisher) { presentIfReady() }
-            // As master does: once a sheet has closed and finished sliding out, the next request comes up.
-            .onChange(of: sheets.activeSheetConfiguration?.id) { _, activeSheetId in
-                guard activeSheetId == nil, !sheets.isReplacingSheet else { return }
-                Task {
-                    try? await Task.sleep(for: .milliseconds(700))
-                    guard sheets.activeSheetConfiguration == nil, !sheets.isReplacingSheet else { return }
-                    presentIfReady()
+            // As master does: once a sheet has closed and finished sliding out, the next request comes up. Until then a
+            // sheet counts as up; a new sheet or replacement meanwhile cancels the wait.
+            .task(id: PaymentRequestSheetState(id: sheets.activeSheetConfiguration?.id, isReplacing: sheets.isReplacingSheet)) {
+                guard sheets.activeSheetConfiguration == nil, !sheets.isReplacingSheet else {
+                    isSheetSlidingOut = false
+                    return
                 }
+                isSheetSlidingOut = true
+                try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
+                guard !Task.isCancelled else { return }
+                isSheetSlidingOut = false
+                presentIfReady()
             }
             .onChange(of: app.showDrawer) { _, isShowing in
                 if !isShowing {
@@ -1120,8 +1125,10 @@ struct AppScene: View {
             && wallet.walletExists == true && (isPinVerified || !settings.pinEnabled)
     }
 
+    /// As master's check: no sheet up or sliding out, and the drawer closed.
     private var canPresentPaymentRequest: Bool {
-        isReadyForPaymentRequest && sheets.activeSheetConfiguration == nil && !sheets.isReplacingSheet
+        isReadyForPaymentRequest && sheets.activeSheetConfiguration == nil && !sheets.isReplacingSheet && !isSheetSlidingOut
+            && !app.showDrawer
     }
 
     /// Presents a payable request nothing showed yet, with no sheet open, at each trigger: a session change, the scene
@@ -1285,4 +1292,10 @@ enum DeferredWalletStart: Equatable {
     case launch
     /// An automatic start came while in the background: the node starts once the app is active.
     case start
+}
+
+/// What the sheet-close trigger follows: a change of either restarts its wait.
+private struct PaymentRequestSheetState: Equatable {
+    let id: SheetID?
+    let isReplacing: Bool
 }
