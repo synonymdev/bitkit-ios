@@ -833,22 +833,27 @@ struct MainNavView: View {
                       isContactDeepLinkReady
                 else { throw ContactsManagerError.invalidPublicKey }
 
-                if routePublicContactIfSignedOut(publicKey: publicKey, profile: pubkyProfile, navigation: navigation) {
-                    return
+                // A scan the user started finishes first; the link then routes from under any open sheet, as a USDT link does.
+                await scannerManager.waitForUserScan()
+                let path = navigation.path
+                sheets.hideSheetBeforePerforming(reason: "Deeplink routed contact") {
+                    guard navigation.path == path else { return }
+                    if routePublicContactIfSignedOut(publicKey: publicKey, profile: pubkyProfile, navigation: navigation) {
+                        return
+                    }
+                    scannerManager.configure(
+                        app: app,
+                        contactsManager: contactsManager,
+                        currency: currency,
+                        settings: settings,
+                        navigation: navigation,
+                        pubkyProfile: pubkyProfile,
+                        sheets: sheets,
+                        wallet: wallet,
+                        hwWalletManager: hwWalletManager
+                    )
+                    Task { await scannerManager.handleScan(publicKey, context: .main, waitsForScan: true) }
                 }
-
-                scannerManager.configure(
-                    app: app,
-                    contactsManager: contactsManager,
-                    currency: currency,
-                    settings: settings,
-                    navigation: navigation,
-                    pubkyProfile: pubkyProfile,
-                    sheets: sheets,
-                    wallet: wallet,
-                    hwWalletManager: hwWalletManager
-                )
-                await scannerManager.handleScan(publicKey, context: .main)
                 return
             }
             try await app.handleDeepLinkData(

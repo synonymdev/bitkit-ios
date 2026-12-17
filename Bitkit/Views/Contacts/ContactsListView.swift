@@ -340,9 +340,11 @@ struct ContactsListView: View {
         Binding(get: { signerTakeoverAlert.isShowing }, set: { signerTakeoverAlert.isShowing = $0 })
     }
 
-    /// UIKit drops an alert raised over a sheet, so it waits for the add sheet or any app sheet to close.
+    /// UIKit drops an alert raised over a sheet, so it waits for the add sheet or any app sheet to close. The list stays
+    /// mounted under the screens pushed over it, so it also waits to be on top again.
     private var isSignerTakeoverCovered: Bool {
-        showAddContactSheet || isAddContactSheetUp || sheets.activeSheetConfiguration != nil || sheets.isReplacingSheet
+        navigation.currentRoute != .contacts || showAddContactSheet || isAddContactSheetUp
+            || sheets.activeSheetConfiguration != nil || sheets.isReplacingSheet
     }
 
     private func updateSignerTakeover() {
