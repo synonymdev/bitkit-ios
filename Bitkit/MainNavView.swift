@@ -193,10 +193,12 @@ struct MainNavView: View {
             .sheet(
                 item: $sheets.contactPaymentSheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.contactPayment, reason: "Contact payment sheet dismissed")
+                    // By presentation, so a late dismissal never closes the next contact payment shown in its place.
+                    sheets.hideDismissedSheet(reason: "Contact payment sheet dismissed")
                 }
-            ) {
-                config in ContactPaymentSheet(config: config)
+            ) { config in
+                ContactPaymentSheet(config: config)
+                    .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
             }
             .sheet(
                 item: $sheets.receiveSheetItem,
