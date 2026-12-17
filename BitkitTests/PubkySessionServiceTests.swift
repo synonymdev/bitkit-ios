@@ -46,17 +46,24 @@ final class PubkySessionServiceTests: XCTestCase {
     func testSignOutDuringRestoreDoesNotPersistSession() async throws {
         try Keychain.upsert(key: .paykitSession, data: Data("saved-secret".utf8))
         let gate = Gate()
-        let service = PubkySessionService(backend: .stub(importSession: { secret, _ in
-            await gate.pass()
-            return Self.grantSession(secret: secret)
-        }))
+        let (queued, queue) = AsyncStream.makeStream(of: Void.self)
+        let service = PubkySessionService(backend: .stub(
+            importSession: { secret, _ in
+                await gate.pass()
+                return Self.grantSession(secret: secret)
+            },
+            queuedSignInChange: { queue.yield() }
+        ))
 
         let restore = Task { try await service.restorePersistedSession() }
         await gate.waitUntilEntered()
-        try await service.signOut()
+        // The sign-out voids the restore at once and waits for its turn.
+        let signOut = Task { try await service.signOut() }
+        await Self.first(queued)
         gate.open()
 
         let result = try await restore.value
+        try await signOut.value
         XCTAssertEqual(result, .restorationFailed)
         XCTAssertNil(try Keychain.loadString(key: .paykitSession))
         let session = await service.session
@@ -165,21 +172,25 @@ final class PubkySessionServiceTests: XCTestCase {
     func testASignOutDuringTheHopToTheMainActorFailsTheSignIn() async throws {
         let gate = Gate()
         let calls = CallLog()
+        let (queued, queue) = AsyncStream.makeStream(of: Void.self)
         let service = PubkySessionService(backend: .stub(
             signIn: { _ in Self.grantSession(secret: "new-secret") },
             activateCachedIdentity: { _, _ in await gate.pass() },
-            startPaykitWallet: { await calls.record("start") }
+            startPaykitWallet: { await calls.record("start") },
+            queuedSignInChange: { queue.yield() }
         ))
 
         let signIn = Task { try await service.signIn(secretKeyHex: "secret-key") }
         await gate.waitUntilEntered()
-        try await service.signOut()
+        let signOut = Task { try await service.signOut() }
+        await Self.first(queued)
         gate.open()
 
         do {
             _ = try await signIn.value
             XCTFail("A sign-in that a sign-out overtook must not report an active session")
         } catch PubkyServiceError.identityChanged {}
+        try await signOut.value
         let session = await service.session
         XCTAssertNil(session)
         XCTAssertNil(try Keychain.loadString(key: .paykitSession))
@@ -238,9 +249,161 @@ final class PubkySessionServiceTests: XCTestCase {
         let afterOwn = await signIns.entries
         XCTAssertEqual(afterOwn.count, 2, "Its own identity's session holding every Dispatch scope, in any order, is kept")
 
-        try await service.ensureDispatchSession(secretKeyHex: String(repeating: "02", count: 32))
+        do {
+            try await service.ensureDispatchSession(secretKeyHex: String(repeating: "02", count: 32))
+            XCTFail("Another identity's session is never replaced")
+        } catch PubkyServiceError.identityChanged {}
         let afterOther = await signIns.entries
-        XCTAssertEqual(afterOther.count, 3, "Another identity's session is replaced")
+        XCTAssertEqual(afterOther.count, 2, "Another identity's session is never replaced")
+    }
+
+    func testAQueuedDispatchSignInNeverOverwritesANewerIdentity() async throws {
+        let ownKey = String(repeating: "01", count: 32)
+        let newerKey = String(repeating: "02", count: 32)
+        let newerIdentity = try PubkyProfileManager.publicKeyFromSecretKey(newerKey)
+        let gate = Gate()
+        let signIns = CallLog()
+        let (queued, queue) = AsyncStream.makeStream(of: Void.self)
+        let service = PubkySessionService(backend: .stub(
+            signIn: { key in
+                await signIns.record(key)
+                await gate.pass()
+                let publicKey = try PubkyProfileManager.publicKeyFromSecretKey(key)
+                return PubkyGrantSession(sessionSecret: "\(key)-secret", publicKey: publicKey, clientId: "", capabilities: "")
+            },
+            queuedSignInChange: { queue.yield() }
+        ))
+
+        let newer = Task { try await service.signIn(secretKeyHex: newerKey) }
+        await gate.waitUntilEntered()
+        let ensure = Task { try await service.ensureDispatchSession(secretKeyHex: ownKey) }
+        await Self.first(queued)
+        gate.open()
+        _ = try await newer.value
+
+        do {
+            try await ensure.value
+            XCTFail("A Dispatch sign-in asked for another identity must not replace the newer one")
+        } catch PubkyServiceError.identityChanged {}
+        let session = await service.session
+        XCTAssertTrue(PubkyPublicKeyFormat.matches(session?.publicKey, newerIdentity))
+        XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "\(newerKey)-secret")
+        let recorded = await signIns.entries
+        XCTAssertEqual(recorded, [newerKey], "The voided change called no backend")
+    }
+
+    func testAReauthenticationOutlivesAnActivationOfTheSameIdentity() async throws {
+        let key = String(repeating: "01", count: 32)
+        let identity = try PubkyProfileManager.publicKeyFromSecretKey(key)
+        let gate = Gate()
+        let signIns = CallLog()
+        let (queued, queue) = AsyncStream.makeStream(of: Void.self)
+        let service = PubkySessionService(backend: .stub(
+            signIn: { _ in
+                let count = await signIns.entries.count
+                await signIns.record("signIn")
+                if count == 1 {
+                    await gate.pass()
+                }
+                return PubkyGrantSession(sessionSecret: "secret-\(count)", publicKey: identity, clientId: "", capabilities: "")
+            },
+            queuedSignInChange: { queue.yield() }
+        ))
+        _ = try await service.signIn(secretKeyHex: key)
+
+        let activation = Task { try await service.signIn(secretKeyHex: key) }
+        await gate.waitUntilEntered()
+        let reauthentication = Task { try await service.reauthenticate(expectedIdentity: identity, secretKeyHex: { key }) }
+        // The activation queued behind the first sign-in's finished turn, then the reauthentication behind it.
+        await Self.first(queued)
+        await Self.first(queued)
+        gate.open()
+        _ = try await activation.value
+
+        let session = try await reauthentication.value
+        XCTAssertEqual(session.sessionSecret, "secret-2", "The same identity's activation leaves it to run")
+        XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "secret-2")
+    }
+
+    func testARestoreQueuedDuringATeardownNeverReportsRestored() async throws {
+        let gate = Gate()
+        let (queued, queue) = AsyncStream.makeStream(of: Void.self)
+        let service = PubkySessionService(backend: .stub(
+            signIn: { _ in
+                await gate.pass()
+                return Self.grantSession(secret: "saved-secret")
+            },
+            queuedSignInChange: { queue.yield() }
+        ))
+        let signIn = Task { try await service.signIn(secretKeyHex: "secret-key") }
+        await gate.waitUntilEntered()
+        let restore = Task { try await service.restorePersistedSession() }
+        await Self.first(queued)
+        await service.beginProfileTeardown()
+        gate.open()
+        _ = try? await signIn.value
+
+        do {
+            let result = try await restore.value
+            XCTFail("A restore that a teardown overtook reported \(result)")
+        } catch PubkyServiceError.identityChanged {}
+    }
+
+    func testARestoreDuringATeardownNeverTakesItsFastPath() async throws {
+        let service = PubkySessionService(backend: .stub(signIn: { _ in Self.grantSession(secret: "saved-secret") }))
+        _ = try await service.signIn(secretKeyHex: "secret-key")
+        await service.beginProfileTeardown()
+
+        do {
+            let result = try await service.restorePersistedSession()
+            XCTFail("A restore during a teardown reported \(result)")
+        } catch PubkyServiceError.identityChanged {}
+    }
+
+    func testAnActivationVoidsASignUpRegisteredBeforeIt() async throws {
+        let service = PubkySessionService(backend: .stub(
+            signIn: { _ in Self.grantSession(secret: "sign-in-secret") },
+            signUp: { _, _, _ in Self.grantSession(secret: "signup-secret") }
+        ))
+        let identity = try await service.registerIdentity(secretKeyHex: "secret-key", homeserverPublicKey: Self.rawPublicKey, signupCode: nil)
+        _ = try await service.signIn(secretKeyHex: "other-key")
+
+        do {
+            try await service.activateRegisteredIdentity(identity)
+            XCTFail("A sign-up registered before another activation must not replace it")
+        } catch PubkyServiceError.identityChanged {}
+        XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "sign-in-secret")
+    }
+
+    func testASignUpVoidedWhileItWaitedNeverReachesTheHomeserver() async throws {
+        let gate = Gate()
+        let calls = CallLog()
+        let (queued, queue) = AsyncStream.makeStream(of: Void.self)
+        let service = PubkySessionService(backend: .stub(
+            signIn: { _ in
+                await gate.pass()
+                return Self.grantSession(secret: "sign-in-secret")
+            },
+            signUp: { _, _, _ in
+                await calls.record("signUp")
+                return Self.grantSession(secret: "signup-secret")
+            },
+            queuedSignInChange: { queue.yield() }
+        ))
+        let signIn = Task { try await service.signIn(secretKeyHex: "secret-key") }
+        await gate.waitUntilEntered()
+        let signUp = Task { try await service.signUp(secretKeyHex: "secret-key", homeserverPublicKey: Self.rawPublicKey, signupCode: "code") }
+        await Self.first(queued)
+        await service.beginProfileTeardown()
+        gate.open()
+        _ = try? await signIn.value
+
+        do {
+            _ = try await signUp.value
+            XCTFail("A sign-up a teardown overtook must not activate")
+        } catch PubkyServiceError.identityChanged {}
+        let recorded = await calls.entries
+        XCTAssertEqual(recorded, [], "Its signup code is never spent")
     }
 
     func testALaunchRestoreNeverReplacesTheDispatchSessionAskedWhileItRuns() async throws {
@@ -417,6 +580,12 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(seen.sorted(), ["configure", "joined"], "The second caller joined the setup under way")
         let recorded = await calls.entries
         XCTAssertEqual(recorded, ["configure"])
+    }
+
+    private static func first(_ stream: AsyncStream<Void>) async {
+        for await _ in stream {
+            return
+        }
     }
 
     private static func grantSession(secret: String) -> PubkyGrantSession {
