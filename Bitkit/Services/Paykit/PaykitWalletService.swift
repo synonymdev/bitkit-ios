@@ -86,7 +86,9 @@ final class PaykitWalletService: Sendable {
         guard await allowsOpen(),
               PaykitFeatureFlags.isUIEnabled,
               let dispatchOrigin = Env.paykitDispatchOrigin,
-              let secretKeyHex = PubkyProfileManager.activeSecretKeyHex()
+              // A pubky linked from Pubky Ring is Ring's: Bitkit enrolls only an identity whose key it holds itself.
+              AdoptedPubkyReference.current == nil,
+              let secretKeyHex = try? Keychain.loadString(key: .pubkySecretKey), !secretKeyHex.isEmpty
         else { return nil }
         let identity = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
         let stateStore = PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt)
