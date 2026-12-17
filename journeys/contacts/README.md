@@ -32,7 +32,7 @@ The import journeys (`import-all-contacts.xml`, `import-selected-contacts.xml`,
 `import-friend-count.xml`) cannot run on Paykit v0.2: the import is offered only after adopting a
 Ring identity, and Ring identities cannot use contacts. They are kept for when the import comes back.
 `ContactImportUITests.swift` drives the import screens through the `-contact-import-ui-test` fixture,
-which the app no longer handles on this branch.
+whose follows are saved through a Paykit contacts host the fixture holds.
 
 `import-friend-count.xml` checks that the import preview count uses plural forms: "1 friend" for one
 follow, "N friends" otherwise, and the locale's own forms in Russian.
