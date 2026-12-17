@@ -65,7 +65,7 @@ struct AppScene: View {
     @StateObject private var wipeCoordinator = WipeCoordinator.shared
     @StateObject private var languageManager = LanguageManager.shared
     @StateObject private var pubkyProfile: PubkyProfileManager
-    @StateObject private var contactsManager = ContactsManager()
+    @StateObject private var contactsManager: ContactsManager
     @State private var keyboardManager = KeyboardManager()
     @State private var trezorManager: TrezorManager
     @State private var trezorViewModel: TrezorViewModel
@@ -121,6 +121,10 @@ struct AppScene: View {
         let feeEstimatesManager = FeeEstimatesManager()
         let pubkyProfile = PubkyProfileManager()
         _pubkyProfile = StateObject(wrappedValue: pubkyProfile)
+        // Contacts load only while the sign-in they were asked for is still the current one.
+        _contactsManager = StateObject(wrappedValue: ContactsManager(
+            currentSignIn: { [weak pubkyProfile] in pubkyProfile?.currentSession.map(AnyHashable.init) }
+        ))
         let walletVm = WalletViewModel(
             transferService: transferService,
             sheetViewModel: sheetViewModel,
