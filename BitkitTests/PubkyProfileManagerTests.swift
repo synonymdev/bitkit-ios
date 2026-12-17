@@ -2016,7 +2016,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             let session = PubkyRegisteredIdentity(
                 session: PubkyGrantSession(sessionSecret: "session", publicKey: "pubky_test", clientId: "", capabilities: ""),
                 secretKeyHex: "secret-key",
-                walletGeneration: 0
+                teardownEpoch: 0
             )
             do {
                 try await manager.completeSignupAuthenticationForTesting(
@@ -2069,7 +2069,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             let session = PubkyRegisteredIdentity(
                 session: PubkyGrantSession(sessionSecret: "session", publicKey: "pubky_test", clientId: "", capabilities: ""),
                 secretKeyHex: "secret-key",
-                walletGeneration: 0
+                teardownEpoch: 0
             )
             var events: [String] = []
             func perform(_ step: String) throws {
@@ -2118,7 +2118,7 @@ final class PubkyProfileManagerTests: XCTestCase {
         let session = PubkyRegisteredIdentity(
             session: PubkyGrantSession(sessionSecret: "session", publicKey: "pubky_test", clientId: "", capabilities: ""),
             secretKeyHex: "secret-key",
-            walletGeneration: 0
+            teardownEpoch: 0
         )
         var shouldFailActivation = true
         var activationCount = 0
@@ -2187,7 +2187,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             let session = PubkyRegisteredIdentity(
                 session: PubkyGrantSession(sessionSecret: "session", publicKey: "pubky_first", clientId: "", capabilities: ""),
                 secretKeyHex: "secret-key",
-                walletGeneration: 0
+                teardownEpoch: 0
             )
             let approvalStarted = expectation(description: "Approval started")
             let signupFinished = expectation(description: "Signup stops without waiting for approval")

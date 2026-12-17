@@ -389,37 +389,57 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(recorded, [])
     }
 
-    func testASignInCalledDuringASignOutDoesNothingAfterIt() async throws {
+    func testASignInCalledDuringAFailingSignOutIsRefused() async throws {
         let gate = Gate()
         let calls = CallLog()
-        let (queued, queue) = AsyncStream.makeStream(of: Void.self)
         let service = PubkySessionService(backend: .stub(
             signIn: { key in
                 await calls.record(key)
-                if key == "first-key" {
-                    await gate.pass()
-                }
                 return Self.grantSession(secret: "\(key)-secret")
             },
-            queuedSignInChange: { queue.yield() }
+            revoke: { _ in
+                await gate.pass()
+                throw CancellationError()
+            }
         ))
-        let first = Task { try await service.signIn(secretKeyHex: "first-key") }
-        await gate.waitUntilEntered()
+        _ = try await service.signIn(secretKeyHex: "first-key")
         let signOut = Task { try await service.signOut() }
-        await Self.first(queued)
-        let during = Task { try await service.signIn(secretKeyHex: "during-key") }
-        await Self.first(queued)
-        gate.open()
-        _ = try? await first.value
-        try await signOut.value
+        await gate.waitUntilEntered()
 
         do {
-            _ = try await during.value
-            XCTFail("A sign-in called while a sign-out ran must not sign in after it")
+            _ = try await service.signIn(secretKeyHex: "during-key")
+            XCTFail("A sign-in called while a sign-out runs must be refused")
         } catch PubkyServiceError.identityChanged {}
+        gate.open()
+        _ = try? await signOut.value
+
         let recorded = await calls.entries
-        XCTAssertEqual(recorded, ["first-key"])
-        XCTAssertNil(try Keychain.loadString(key: .paykitSession))
+        XCTAssertEqual(recorded, ["first-key"], "The refused sign-in never reached the homeserver")
+    }
+
+    func testARestoreAndAUserSignInQueuedBehindItBothComplete() async throws {
+        try Keychain.upsert(key: .paykitSession, data: Data("saved-secret".utf8))
+        let gate = Gate()
+        let (queued, queue) = AsyncStream.makeStream(of: Void.self)
+        let service = PubkySessionService(backend: .stub(
+            importSession: { secret, _ in
+                await gate.pass()
+                return Self.grantSession(secret: secret)
+            },
+            signIn: { _ in Self.grantSession(secret: "sign-in-secret") },
+            queuedSignInChange: { queue.yield() }
+        ))
+        let restore = Task { try await service.restorePersistedSession() }
+        await gate.waitUntilEntered()
+        let signIn = Task { try await service.signIn(secretKeyHex: "secret-key") }
+        await Self.first(queued)
+        gate.open()
+
+        let restored = try await restore.value
+        XCTAssertEqual(restored, try .restored(publicKey: XCTUnwrap(PubkyPublicKeyFormat.normalized(Self.rawPublicKey))))
+        let session = try await signIn.value
+        XCTAssertEqual(session.sessionSecret, "sign-in-secret", "The restore's activation never voids the sign-in after it")
+        XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "sign-in-secret", "The last activation wins")
     }
 
     func testATeardownDuringClientSetupStopsTheSignIn() async throws {
@@ -445,7 +465,7 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(recorded, [])
     }
 
-    func testAnActivationVoidsASignUpRegisteredBeforeIt() async throws {
+    func testARegisteredSignUpActivatesAfterAnotherSignInAndTheLastWins() async throws {
         let service = PubkySessionService(backend: .stub(
             signIn: { _ in Self.grantSession(secret: "sign-in-secret") },
             signUp: { _, _, _ in Self.grantSession(secret: "signup-secret") }
@@ -453,11 +473,8 @@ final class PubkySessionServiceTests: XCTestCase {
         let identity = try await service.registerIdentity(secretKeyHex: "secret-key", homeserverPublicKey: Self.rawPublicKey, signupCode: nil)
         _ = try await service.signIn(secretKeyHex: "other-key")
 
-        do {
-            try await service.activateRegisteredIdentity(identity)
-            XCTFail("A sign-up registered before another activation must not replace it")
-        } catch PubkyServiceError.identityChanged {}
-        XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "sign-in-secret")
+        try await service.activateRegisteredIdentity(identity)
+        XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "signup-secret")
     }
 
     func testASignUpVoidedWhileItWaitedNeverReachesTheHomeserver() async throws {
@@ -685,6 +702,7 @@ private extension PubkySessionService.Backend {
         importSession: @escaping @Sendable (String, String?) async throws -> PubkyGrantSession = { _, _ in throw CancellationError() },
         signIn: @escaping @Sendable (String) async throws -> PubkyGrantSession = { _ in throw CancellationError() },
         signUp: @escaping @Sendable (String, String, String?) async throws -> PubkyGrantSession = { _, _, _ in throw CancellationError() },
+        revoke: @escaping @Sendable (String) async throws -> Void = { _ in },
         activateCachedIdentity: @escaping @Sendable (String, String?) async -> Void = { _, _ in },
         startPaykitWallet: @escaping @Sendable () async -> Void = {},
         joinedClientSetup: @escaping @Sendable () -> Void = {},
@@ -696,7 +714,7 @@ private extension PubkySessionService.Backend {
             importSession: importSession,
             signIn: signIn,
             signUp: signUp,
-            revoke: { _ in },
+            revoke: revoke,
             startRepublish: { _ in },
             activateCachedIdentity: activateCachedIdentity,
             startPaykitWalletIfNodeRunning: startPaykitWallet,
