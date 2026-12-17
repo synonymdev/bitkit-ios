@@ -655,11 +655,11 @@ class ContactsManager: ObservableObject {
 
     // MARK: - Add Contact
 
-    /// Saving a contact the user removed before unblocks it: adding is the user's explicit choice. A reset or another
-    /// identity's load while it runs, such as after a sign-out, stops it with `CancellationError`: it saves nothing once
-    /// the session changed and adds nothing to the next session's list.
+    /// Saving a contact the user removed before unblocks it: adding is the user's explicit choice. A reset, another
+    /// identity's load or a sign-in change while it runs, such as a sign-out, stops it with `CancellationError`: it saves
+    /// nothing once the session changed and adds nothing to the next session's list.
     func addContact(publicKey: String, existingProfile: PubkyProfile? = nil, ownPublicKey: String? = nil) async throws {
-        let profilesGeneration = resolvedProfilesGeneration
+        let isCurrent = signInCheck()
         guard let prefixedKey = PubkyPublicKeyFormat.normalized(publicKey) else {
             throw ContactsManagerError.invalidPublicKey
         }
@@ -683,19 +683,19 @@ class ContactsManager: ObservableObject {
                 status: existingProfile.status
             )
         } else {
-            try await overtakenAdd(since: profilesGeneration) {
+            try await overtaken(unless: isCurrent) {
                 try await resolveContactProfile(publicKey: prefixedKey, includePlaceholder: true, retryTransient: true)
             }
         }
 
-        guard profilesGeneration == resolvedProfilesGeneration else {
+        guard isCurrent() else {
             Logger.info("Dropped a contact add that a reset overtook", context: "ContactsManager")
             throw CancellationError()
         }
-        try await overtakenAdd(since: profilesGeneration) {
+        try await overtaken(unless: isCurrent) {
             try await contactsHost.saveContact(publicKey: prefixedKey)
         }
-        guard profilesGeneration == resolvedProfilesGeneration else {
+        guard isCurrent() else {
             Logger.info("Kept a contact add that a reset overtook out of the list", context: "ContactsManager")
             throw CancellationError()
         }
@@ -709,14 +709,22 @@ class ContactsManager: ObservableObject {
         contacts.sort(by: Self.isOrderedByName)
     }
 
-    private func overtakenAdd<T>(since generation: Int, _ body: () async throws -> T) async throws -> T {
+    /// Runs `body`, reading its failure as a cancellation once the session it began in has ended.
+    private func overtaken<T>(unless isCurrent: @MainActor () -> Bool, _ body: () async throws -> T) async throws -> T {
         do {
             return try await body()
         } catch {
-            // A reset that closed the wallet fails the call with a wallet error; that is the reset's cancellation.
-            guard generation == resolvedProfilesGeneration else { throw CancellationError() }
+            // A sign-out or reset that closed the wallet fails the call with a wallet error; that is its cancellation.
+            guard isCurrent() else { throw CancellationError() }
             throw error
         }
+    }
+
+    /// True while no reset or other owner's load has run and the sign-in is still the one in force now. A sign-out closes
+    /// the wallet before the contacts reset, so the sign-in is checked as well.
+    private func signInCheck() -> @MainActor () -> Bool {
+        let signIn = currentSignIn()
+        return sessionCheck { [weak self] in self?.currentSignIn() == signIn }
     }
 
     // MARK: - Import Contacts
@@ -724,11 +732,11 @@ class ContactsManager: ObservableObject {
     /// Saves the selected contacts one by one, skipping those already listed, and remembers the profiles it saves for this
     /// session, so the Contacts list shows them at once rather than only their placeholders. A placeholder for a follow whose
     /// lookup failed is not remembered, so that profile is still looked up. When a save fails or the import is cancelled,
-    /// the contacts saved before it are still listed and the error is thrown. An import outlives its screens, so a reset
-    /// or another identity's load while it runs, such as after a sign-out, stops it quietly: it adds nothing to the next
-    /// session's list and reports no error.
+    /// the contacts saved before it are still listed and the error is thrown. An import outlives its screens, so a reset,
+    /// another identity's load or a sign-in change while it runs, such as a sign-out, stops it quietly: it adds nothing to
+    /// the next session's list and reports no error.
     func importContacts(contacts selected: [PubkyContact]) async throws {
-        let profilesGeneration = resolvedProfilesGeneration
+        let isCurrent = signInCheck()
         var existingKeys = Set(contacts.map(\.publicKey))
         let candidates = selected.compactMap { contact -> PubkyContact? in
             guard let key = PubkyPublicKeyFormat.normalized(contact.publicKey), existingKeys.insert(key).inserted else { return nil }
@@ -740,7 +748,7 @@ class ContactsManager: ObservableObject {
         var imported: [PubkyContact] = []
         var failure: Error?
         for contact in candidates {
-            guard profilesGeneration == resolvedProfilesGeneration else { break }
+            guard isCurrent() else { break }
             do {
                 try Task.checkCancellation()
                 try await contactsHost.saveContact(publicKey: contact.publicKey)
@@ -751,7 +759,7 @@ class ContactsManager: ObservableObject {
             }
         }
 
-        guard profilesGeneration == resolvedProfilesGeneration else {
+        guard isCurrent() else {
             Logger.info("Discarded a contact import that a reset overtook", context: "ContactsManager")
             return
         }
@@ -959,12 +967,14 @@ class ContactsManager: ObservableObject {
 
     /// Removes the contact from the allow list and blocks it, so it does not come back on its own, then drops its
     /// override. Also stops the profile lookups of the contact, the running refresh's and any a screen started. Throws
-    /// `CancellationError` when a reset overtook the removal, leaving the next session's state as it is.
+    /// `CancellationError` when a reset or a sign-in change overtook the removal, leaving the next session's state as it is.
     func removeContact(publicKey: String) async throws {
         guard let prefixedKey = PubkyPublicKeyFormat.normalized(publicKey) else {
             throw ContactsManagerError.invalidPublicKey
         }
         let session = removalSession
+        let signIn = currentSignIn()
+        let isCurrent = { @MainActor [weak self] in self?.removalSession == session && self?.currentSignIn() == signIn }
         let removal = UUID()
         runningRemovals[prefixedKey, default: []].insert(removal)
         defer {
@@ -977,11 +987,11 @@ class ContactsManager: ObservableObject {
         do {
             try await contactsHost.removeContact(publicKey: prefixedKey)
         } catch {
-            // A reset that closed the wallet fails the removal with a wallet error; that is the reset's cancellation.
-            guard session == removalSession else { throw CancellationError() }
+            // A sign-out or reset that closed the wallet fails the removal with a wallet error; that is its cancellation.
+            guard isCurrent() else { throw CancellationError() }
             throw error
         }
-        guard session == removalSession else {
+        guard isCurrent() else {
             Logger.info("Kept the contacts a reset loaded during a contact removal", context: "ContactsManager")
             throw CancellationError()
         }
