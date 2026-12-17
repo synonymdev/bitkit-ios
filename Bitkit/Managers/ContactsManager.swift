@@ -124,6 +124,12 @@ struct ContactEdit {
 
 // MARK: - ContactsManager
 
+/// What a load reads for: the owner's key and the check that their sign-in still holds.
+private struct ContactsLoadRequest {
+    let publicKey: String
+    let isCurrent: @MainActor () -> Bool
+}
+
 /// Membership lives on the Paykit wallet's Dispatch allow list, through `PaykitContactsHost`. Profiles come from
 /// pubky.app; an edit writes a local profile override, which backups carry.
 @MainActor
@@ -134,7 +140,16 @@ class ContactsManager: ObservableObject {
     nonisolated static let contactRefreshBatchWindow: Duration = .milliseconds(300)
 
     private var contactsRevision = 0
-    private var loadGeneration = 0
+    /// The manager's one contacts loader: callers ask for a load and wait for it, but never own one. A reset ends the
+    /// loader's epoch, which drops whatever its running load reads and ends every wait.
+    private var loader: Task<Void, Never>?
+    private var loaderEpoch = 0
+    private var requestedLoad = 0
+    private var completedLoad = 0
+    private var completedLoadError: Error?
+    private var latestLoadRequest: ContactsLoadRequest?
+    /// Sent whenever a load completes, the loader stops or a reset comes, so each waiting caller checks its turn again.
+    private let loadSignal = CurrentValueSubject<Void, Never>(())
     private let shopContactImporter: ShopContactImporter
     private var isApplyingProfileRefresh = false
     private var profileRefresh: ContactProfileRefresh?
@@ -246,7 +261,13 @@ class ContactsManager: ObservableObject {
 
     func reset() {
         shopContactImporter.reset()
-        loadGeneration += 1
+        loaderEpoch += 1
+        loader?.cancel()
+        loader = nil
+        requestedLoad = 0
+        completedLoad = 0
+        completedLoadError = nil
+        latestLoadRequest = nil
         walletReloadGeneration += 1
         walletReloads = 0
         endRemovalSession()
@@ -257,6 +278,7 @@ class ContactsManager: ObservableObject {
         loadErrorMessage = nil
         shouldOpenAddContactSheet = false
         clearPendingImport()
+        loadSignal.send(())
     }
 
     func clearPendingImport() {
@@ -281,29 +303,13 @@ class ContactsManager: ObservableObject {
         }, isStillCurrent: isSessionCurrent)
     }
 
-    /// Reads the contacts again now, under this caller's own check: a caller whose sign-in already ended reads nothing,
-    /// and a load running for anyone else is overtaken, so only the newest read applies. Nothing is shared between callers.
-    func refreshContacts(for publicKey: String, while isCurrent: @MainActor () -> Bool = { true }) async throws {
-        try Task.checkCancellation()
-        guard isCurrent() else { return }
-        try await loadContacts(for: publicKey, while: isCurrent, overtakingRunning: true)
-        try Task.checkCancellation()
+    /// Reads the contacts again for a caller whose sign-in `isCurrent` checks, through the manager's one loader.
+    func refreshContacts(for publicKey: String, while isCurrent: @escaping @MainActor () -> Bool = { true }) async throws {
+        try await requestLoad(for: publicKey, while: isCurrent)
     }
 
-    private func loadFreshContacts(for publicKey: String, while isCurrent: @MainActor () -> Bool = { true }) async throws {
-        while isLoading {
-            try Task.checkCancellation()
-            for await loading in $isLoading.values {
-                try Task.checkCancellation()
-                if !loading {
-                    break
-                }
-            }
-        }
-        try Task.checkCancellation()
-        guard isCurrent() else { return }
-        try await loadContacts(for: publicKey, while: isCurrent)
-        try Task.checkCancellation()
+    private func loadFreshContacts(for publicKey: String, while isCurrent: @escaping @MainActor () -> Bool = { true }) async throws {
+        try await requestLoad(for: publicKey, while: isCurrent)
     }
 
     /// Waits until the saved contacts have loaded, or until `timeout` passes, without starting a load itself.
@@ -322,45 +328,78 @@ class ContactsManager: ObservableObject {
     }
 
     /// The Contacts list's pull to refresh. The wallet's allow list is the only source, so this is a plain load.
-    func loadObservedContacts(for publicKey: String, while isCurrent: @MainActor () -> Bool = { true }) async throws {
-        try await loadContacts(for: publicKey, while: isCurrent)
+    func loadObservedContacts(for publicKey: String, while isCurrent: @escaping @MainActor () -> Bool = { true }) async throws {
+        try await requestLoad(for: publicKey, while: isCurrent)
     }
 
     /// Publishes the saved contacts straight away, each with the best profile already known, then looks the remaining
     /// profiles up in the background and updates rows as they resolve. A profile resolved in this session less than
     /// `contactProfileFreshness` ago is not looked up again, so coming back to Contacts does not look every contact up
     /// again. A failed lookup leaves its row as it is and remembers nothing, so the next load looks that contact up again.
-    /// A cancelled or failed load publishes nothing and leaves a running load to finish, unless the caller overtakes it:
-    /// then only the newest load's result applies.
-    func loadContacts(
-        for publicKey: String, while isCurrent: @MainActor () -> Bool = { true }, overtakingRunning: Bool = false
-    ) async throws {
-        guard !Task.isCancelled, isCurrent() else { return }
-        guard overtakingRunning || !isLoading else {
-            Logger.debug("loadContacts skipped — already loading", context: "ContactsManager")
-            return
-        }
+    func loadContacts(for publicKey: String, while isCurrent: @escaping @MainActor () -> Bool = { true }) async throws {
+        try await requestLoad(for: publicKey, while: isCurrent)
+    }
 
-        loadGeneration += 1
-        let generation = loadGeneration
-        useResolvedProfiles(of: publicKey)
-        isLoading = true
-        loadErrorMessage = nil
-        defer {
-            if generation == loadGeneration {
-                isLoading = false
+    /// Asks the manager's one loader for a load that starts after this call and waits for it. The load belongs to the
+    /// manager, not the caller: cancelling the caller ends only its own wait, and a load another caller waits for runs
+    /// on. The caller then gets the result of the first load that started after it asked, or of a newer one, the
+    /// load's error included; it returns with nothing once its sign-in ends, a reset comes, or it is cancelled.
+    private func requestLoad(for publicKey: String, while isCurrent: @escaping @MainActor () -> Bool) async throws {
+        guard !Task.isCancelled, isCurrent() else { return }
+        requestedLoad += 1
+        let version = requestedLoad
+        let epoch = loaderEpoch
+        latestLoadRequest = ContactsLoadRequest(publicKey: publicKey, isCurrent: isCurrent)
+        if loader == nil {
+            startLoader()
+        }
+        for await _ in loadSignal.values {
+            guard !Task.isCancelled, epoch == loaderEpoch, isCurrent() else { return }
+            if completedLoad >= version {
+                break
             }
         }
+        guard !Task.isCancelled, epoch == loaderEpoch, isCurrent() else { return }
+        if let completedLoadError {
+            throw completedLoadError
+        }
+    }
 
+    /// Runs loads until one has started after the newest request. Each load reads for the newest request, applies only
+    /// while that request's sign-in still holds, and then answers every caller that asked before it started.
+    private func startLoader() {
+        let epoch = loaderEpoch
+        isLoading = true
+        loader = Task {
+            while epoch == loaderEpoch, completedLoad < requestedLoad, let request = latestLoadRequest {
+                let version = requestedLoad
+                let error = await load(request, epoch: epoch)
+                guard epoch == loaderEpoch else { return }
+                completedLoad = version
+                completedLoadError = error
+                loadSignal.send(())
+            }
+            guard epoch == loaderEpoch else { return }
+            loader = nil
+            isLoading = false
+            loadSignal.send(())
+        }
+    }
+
+    /// One read of the saved contacts for `request`, read again when the saved contacts change meanwhile. Returns the
+    /// read's error; a read whose sign-in ended or that a reset overtook applies nothing and returns none.
+    private func load(_ request: ContactsLoadRequest, epoch: Int) async -> Error? {
+        let publicKey = request.publicKey
+        useResolvedProfiles(of: publicKey)
+        loadErrorMessage = nil
         Logger.info("Loading contacts for \(PubkyPublicKeyFormat.redacted(publicKey))", context: "ContactsManager")
 
         let contactsHost = contactsHost
-        while generation == loadGeneration {
-            guard !Task.isCancelled else { return }
+        while epoch == loaderEpoch {
             let revision = contactsRevision
             do {
                 let entries = try await contactsHost.contacts()
-                guard !Task.isCancelled, generation == loadGeneration, isCurrent() else { return }
+                guard epoch == loaderEpoch, request.isCurrent() else { return nil }
                 guard contactsRevision == revision else { continue }
 
                 var seen = Set<String>()
@@ -374,18 +413,19 @@ class ContactsManager: ObservableObject {
                 )
 
                 Logger.info("Loaded \(contacts.count) contacts", context: "ContactsManager")
-                return
+                return nil
             } catch {
-                guard !Task.isCancelled, generation == loadGeneration, isCurrent() else { return }
+                guard epoch == loaderEpoch, request.isCurrent() else { return nil }
                 guard contactsRevision == revision else { continue }
 
                 Logger.error("Failed to load contacts: \(error)", context: "ContactsManager")
                 if contacts.isEmpty {
                     loadErrorMessage = error.localizedDescription
                 }
-                throw error
+                return error
             }
         }
+        return nil
     }
 
     private func savedContact(publicKey: String, overrides: [String: PubkyProfileData]) -> PubkyContact {

@@ -52,11 +52,13 @@ final class ContactsManagerTests: XCTestCase {
         await second.value
         XCTAssertEqual(manager.walletReloads, 1, "One reload ending ends only its own count")
         XCTAssertTrue(manager.isAwaitingFirstLoad, "One reload ending leaves the other's wait in place")
-        try? await manager.loadContacts(for: "owner")
+        let screenLoad = Task { try? await manager.loadContacts(for: "owner") }
+        await Task.yield()
         XCTAssertTrue(manager.isAwaitingFirstLoad, "A screen's own load meanwhile ends no reload's wait")
 
         await host.resumeRead(with: [aliceKey])
         await first.value
+        await screenLoad.value
         XCTAssertEqual(manager.walletReloads, 0)
         XCTAssertFalse(manager.isAwaitingFirstLoad)
         XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
@@ -506,20 +508,76 @@ final class ContactsManagerTests: XCTestCase {
 
     // MARK: - Refresh
 
-    func testARefreshOvertakesAnOlderLoadAndOnlyTheNewestApplies() async throws {
-        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+    func testACallerThatAsksDuringALoadGetsTheNextLoadsResult() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
         await host.pauseNextRead()
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
         let older = Task { try await manager.loadContacts(for: "owner") }
         await waitUntilReadPaused(host)
+        await host.pauseNextRead()
+        let newer = Task {
+            try await manager.refreshContacts(for: "owner") { true }
+            return manager.contacts.map(\.publicKey)
+        }
+        await Task.yield()
 
-        try await manager.refreshContacts(for: "owner") { true }
         await host.resumeRead(with: [aliceKey])
         try await older.value
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey], "The older caller gets the load it asked for")
+        // The newer caller asked after that load started, so it waits for the next one.
+        await waitUntilReadPaused(host)
+        await host.resumeRead(with: [aliceKey, bobKey])
+        let newerSaw = try await newer.value
 
+        XCTAssertEqual(Set(newerSaw), [aliceKey, bobKey], "It returns with the newer load's contacts")
         let reads = await host.reads
-        XCTAssertEqual(reads, 2, "The refresh reads again at once rather than joining the older read")
-        XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), [aliceKey, bobKey], "The older read's result is dropped")
+        XCTAssertEqual(reads, 2)
+        XCTAssertFalse(manager.isLoading)
+    }
+
+    func testACancelledCallerLeavesALoadAnotherCallerAwaitsRunning() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        await host.pauseNextRead()
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        let cancelled = Task { try await manager.refreshContacts(for: "owner") { true } }
+        await waitUntilReadPaused(host)
+        let waiting = Task { try await manager.loadObservedContacts(for: "owner") { true } }
+        await Task.yield()
+
+        cancelled.cancel()
+        try await cancelled.value
+        XCTAssertTrue(manager.isLoading, "Cancelling a caller ends only its own wait")
+        await host.resumeRead(with: [aliceKey])
+        try await waiting.value
+
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey], "The load the other caller waited for applied")
+        XCTAssertTrue(manager.hasLoaded)
+        XCTAssertFalse(manager.isLoading)
+    }
+
+    func testALoadErrorReachesEveryWaitingCaller() async {
+        let host = FakeContactsHost(saved: [aliceKey])
+        await host.pauseNextRead()
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        let callers = [
+            Task { try await manager.loadContacts(for: "owner") },
+            Task { try await manager.refreshContacts(for: "owner") { true } },
+            Task { try await manager.loadObservedContacts(for: "owner") { true } },
+        ]
+        await waitUntilReadPaused(host)
+
+        await host.failReads(with: PaykitContactsError.walletUnavailable)
+        await host.resumeRead(with: [aliceKey])
+        for caller in callers {
+            do {
+                try await caller.value
+                XCTFail("Every caller the failed load answered gets its error")
+            } catch PaykitContactsError.walletUnavailable {} catch {
+                XCTFail("Unexpected error: \(error)")
+            }
+        }
+
+        XCTAssertEqual(manager.loadErrorMessage, t("contacts__error_unavailable"))
         XCTAssertFalse(manager.isLoading)
     }
 
