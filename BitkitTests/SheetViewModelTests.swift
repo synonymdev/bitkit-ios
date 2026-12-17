@@ -36,6 +36,20 @@ final class SheetViewModelTests: XCTestCase {
         XCTAssertEqual(replacement.initialRoute, .lnurlPayConfirm)
     }
 
+    func testAWipeThatStartsDuringAReplacementDropsTheScannedSheet() async throws {
+        var allowsWalletWork = true
+        let sheets = SheetViewModel(allowsWalletWork: { allowsWalletWork })
+        sheets.showSheet(.scanner)
+        sheets.showSheet(.lnurlAuth)
+        XCTAssertTrue(sheets.isReplacingSheet)
+
+        allowsWalletWork = false
+        try await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds + 0.3))
+
+        XCTAssertNil(sheets.activeSheetConfiguration, "A sheet a scan or deep link asked for never opens over a wipe")
+        XCTAssertFalse(sheets.isReplacingSheet)
+    }
+
     func testALatePaymentClosesOnlyItsOwnContactPaymentSheet() throws {
         let sheets = SheetViewModel()
         sheets.showSheet(.contactPayment, data: ContactPaymentSheetItem(publicKey: "pubky-a"))
