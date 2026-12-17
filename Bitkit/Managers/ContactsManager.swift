@@ -315,7 +315,8 @@ class ContactsManager: ObservableObject {
         }, isStillCurrent: isSessionCurrent)
     }
 
-    /// Reads the contacts again for a caller whose sign-in `isCurrent` checks, through the manager's one loader.
+    /// Reads the contacts again through the manager's one loader, which checks the sign-in itself. `isCurrent` is only the
+    /// caller's own condition, such as being online, and ends only this caller's wait.
     func refreshContacts(for publicKey: String, while isCurrent: @MainActor () -> Bool = { true }) async throws {
         try await requestLoad(for: publicKey, while: isCurrent)
     }
