@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       e2e_branch:
-        description: "Ref in synonymdev/bitkit-e2e-tests"
+        description: "E2E branch override (default matches the app branch, then main)"
         type: string
-        default: main
+        default: default-feature-branch
       post_to_slack:
         description: "Post Local E2E Nightly summary to Slack (#bitkit-staging-nightly)"
         type: boolean
@@ -27,11 +27,38 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  e2e-branch:
+    uses: synonymdev/bitkit-e2e-tests/.github/workflows/determine-e2e-branch.yml@main
+    with:
+      app_branch: ${{ github.ref_name }}
+      e2e_branch_input: ${{ inputs.e2e_branch || 'default-feature-branch' }}
+
+  e2e-source:
+    needs: e2e-branch
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.checkout.outputs.commit }}
+      save-cache: ${{ steps.resolve.outputs.ref == 'main' }}
+    steps:
+      - uses: synonymdev/bitkit-e2e-tests/.github/actions/resolve-e2e-ref@main
+        id: resolve
+        with:
+          selected: ${{ needs.e2e-branch.outputs.branch }}
+          e2e_branch_input: ${{ inputs.e2e_branch || 'default-feature-branch' }}
+
+      - uses: actions/checkout@v7
+        id: checkout
+        with:
+          repository: synonymdev/bitkit-e2e-tests
+          ref: ${{ steps.resolve.outputs.ref }}
+          persist-credentials: false
+
   spark-images:
+    needs: e2e-source
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 80
     outputs:
-      e2e-sha: ${{ steps.e2e.outputs.sha }}
+      e2e-sha: ${{ needs.e2e-source.outputs.sha }}
       spark-config: ${{ steps.settings.outputs.SPARK_LOCAL_CONFIG_B64 }}
       spark-chain-url: ${{ steps.settings.outputs.SPARK_LOCAL_CHAIN_URL }}
       image-fingerprint: ${{ steps.settings.outputs.image-fingerprint }}
@@ -39,16 +66,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: synonymdev/bitkit-e2e-tests
-          ref: ${{ inputs.e2e_branch || 'main' }}
+          ref: ${{ needs.e2e-source.outputs.sha }}
           persist-credentials: false
-
-      - name: Record shared E2E revision
-        id: e2e
-        run: |
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          if [[ "$(git symbolic-ref --quiet HEAD)" == refs/heads/main ]]; then
-            echo 'save-cache=true' >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Restore pinned Spark fixture images
         id: images
@@ -70,7 +89,7 @@ jobs:
           echo "image-fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: Save pinned Spark fixture images
-        if: steps.images.outputs.cache-hit != 'true' && steps.e2e.outputs.save-cache == 'true'
+        if: steps.images.outputs.cache-hit != 'true' && needs.e2e-source.outputs.save-cache == 'true'
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
@@ -115,7 +134,14 @@ jobs:
       - name: Swift packages
         uses: ./.github/actions/swift-packages
 
-      - name: Build iOS Spark app
+      - name: Export pinned USDT fixture endpoints
+        working-directory: bitkit-e2e-tests
+        run: |
+          ./scripts/usdt-fixture prepare
+          settings="$(./scripts/usdt-fixture env)"
+          printf '%s\n' "$settings" | sed 's/^export //' >> "$GITHUB_ENV"
+
+      - name: Build iOS Spark and USDT app
         working-directory: bitkit-e2e-tests
         env:
           IOS_ROOT: ${{ github.workspace }}
@@ -137,6 +163,7 @@ jobs:
           retention-days: 3
 
   e2e-spark:
+    name: Spark and USDT on the Mac mini
     needs: [spark-images, build-spark-ios]
     runs-on: [self-hosted, macOS]
     timeout-minutes: 120
@@ -145,6 +172,7 @@ jobs:
       SIMULATOR_OS_VERSION: "27.2"
       # The PR suite uses the same fixed Bitcoin and Electrum ports on this Mac.
       COMPOSE_PROJECT_NAME: docker
+      USDT_PROJECT: bitkit-usdt-e2e
     steps:
       - uses: actions/checkout@v7
         with:
@@ -272,6 +300,44 @@ jobs:
           mkdir -p artifacts
           ./scripts/local-backend spark-logs --tail 200 > artifacts/spark-docker.log 2>&1 || true
 
+      - name: Build pinned USDT fixture on the Mac mini
+        if: ${{ !cancelled() && steps.spark.outcome == 'success' }}
+        id: usdt-build
+        uses: ./bitkit-e2e-tests/.github/actions/build-usdt-fixture
+        with:
+          e2e-directory: bitkit-e2e-tests
+          service-token: ${{ secrets.USDT_SERVICE_READ_TOKEN }}
+
+      - name: Start pinned USDT fixture
+        if: ${{ !cancelled() && steps.usdt-build.outcome == 'success' }}
+        id: usdt
+        working-directory: bitkit-e2e-tests
+        env:
+          ARBITRUM_RPC_URL: ${{ secrets.ARBITRUM_RPC_URL }}
+        run: |
+          ./scripts/usdt-fixture down
+          ./scripts/usdt-fixture ci-up
+
+      - name: Run USDT E2E on the same simulator
+        if: ${{ !cancelled() && steps.usdt.outcome == 'success' }}
+        working-directory: bitkit-e2e-tests
+        env:
+          BACKEND: local
+          RECORD_VIDEO: true
+        run: |
+          for attempt in 1 2 3; do
+            if ATTEMPT="usdt-$attempt" ./scripts/run-usdt-e2e.sh ios; then
+              exit 0
+            fi
+            ./scripts/usdt-fixture ci-logs > "artifacts/attempt-usdt-$attempt/usdt-docker.log" 2>&1 || true
+          done
+          exit 1
+
+      - name: Stop USDT fixture
+        if: always() && steps.usdt.outcome != 'skipped'
+        working-directory: bitkit-e2e-tests
+        run: ./scripts/usdt-fixture down
+
       - name: Stop Spark fixture
         if: always() && steps.spark.outcome != 'skipped'
         working-directory: bitkit-e2e-tests
@@ -317,7 +383,8 @@ jobs:
                 contains(needs.*.result, 'cancelled') && 'cancelled' || needs.e2e-spark.result }}
           SPARK_IMAGES_RESULT: ${{ needs.spark-images.result }}
           BUILD_RESULT: ${{ needs.build-spark-ios.result }}
-          E2E_TESTS_REF: ${{ needs.spark-images.outputs.e2e-sha || inputs.e2e_branch || 'main' }}
+          E2E_TESTS_REF: ${{ needs.spark-images.outputs.e2e-sha || 'unknown' }}
+          E2E_TESTS_JOB: e2e-spark-and-usdt
           E2E_TESTS_RESULT: ${{ needs.e2e-spark.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
