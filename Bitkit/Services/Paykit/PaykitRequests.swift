@@ -92,6 +92,8 @@ enum PaykitPayResult: Equatable {
     case needsConfirmation(PaykitPaymentConfirmation)
     /// Paykit refused: nothing was paid.
     case refused(code: String)
+    /// Paykit can't tell whether the payment went out: it may have, so it is shown as on its way, never as unsent.
+    case unknown
 }
 
 /// A question Paykit asks before it pays.

@@ -160,6 +160,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
             return .outcome(outcome)
         case let .error(error):
+            if case .OutcomeUnknown = error {
+                Logger.warn("Paykit can't tell whether a payment went out", context: Self.context)
+                return .unknown
+            }
             guard let failure = Self.failure(of: error) else { throw error }
             if let refusal = failure.refusal(), let question = PaykitPaymentConfirmation(refusal) {
                 return .needsConfirmation(question)
@@ -171,8 +175,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     private static func failure(of error: WalletError) -> WalletFailure? {
         switch error {
-        case let .NeedsUser(failure), let .RetryLater(failure), let .OutcomeUnknown(failure), let .NotSent(failure),
-             let .Permanent(failure), let .Recovery(failure):
+        case let .NeedsUser(failure), let .RetryLater(failure), let .NotSent(failure), let .Permanent(failure), let .Recovery(failure):
             failure
         default:
             nil
