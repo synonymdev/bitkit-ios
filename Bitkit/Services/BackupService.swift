@@ -142,7 +142,7 @@ class BackupService {
     }
 
     private let vssBackupClient = VssBackupClient.shared
-    private let walletRestoreGate = WalletBackupRestoreGate.keychain
+    private let walletRestoreGate: WalletBackupRestoreGate
     private let walletBackupWriter = WalletBackupWriter()
     private let usdtBackupWriter = WalletBackupWriter()
     private let usdtRecoveryBackup: UsdtRecoveryBackupStore
@@ -224,6 +224,7 @@ class BackupService {
         applyWalletAdditions: @escaping (BackupMerge.WalletAdditions) async throws -> Void = {
             try await BackupService.applyMergedWallet($0)
         },
+        walletRestoreGate: WalletBackupRestoreGate = .keychain,
         waitForBackupDelay: @escaping () async throws -> Void = {
             try await Task.sleep(nanoseconds: 5_000_000_000)
         },
@@ -258,6 +259,7 @@ class BackupService {
         self.putMerged = putMerged
         self.mergeStoredCopy = mergeStoredCopy
         self.applyWalletAdditions = applyWalletAdditions
+        self.walletRestoreGate = walletRestoreGate
         self.fetchBackup = fetchBackup
         self.backupData = backupData
         self.usdtRecoveryBackup = usdtRecoveryBackup
@@ -613,7 +615,7 @@ class BackupService {
                                 throw CancellationError()
                             }
                             try requireMetadataBackupReady()
-                            return try merged.applied(to: data, category: category)
+                            return try BackupMerge.keepingOwnMetadataState(merged: merged.applied(to: data, category: category), local: data)
                         }
                         return data
                     })
@@ -1740,27 +1742,31 @@ class BackupService {
         return !unreadable
     }
 
-    /// Merges the stored WALLET copy into this device's state, as a write's merge does, between the wallet writes so none
-    /// runs between the merge and the record of the copy as seen.
+    /// Applies what the stored WALLET copy adds to this device's state, as a write's merge does, without recording the
+    /// copy as seen: the next write still merges it, so its upload carries the keys this device doesn't apply. Applying
+    /// again adds nothing.
     private func mergeStoredWallet(generation: UInt64) async throws {
-        guard !hasPendingWalletRestore() else { return }
-        try await walletBackupWriter.write { [self] in
-            let isCurrent = { [self] in
-                !Task.isCancelled && !shouldSkipBackup(category: .wallet) && stateQueue.sync { observationGeneration == generation }
-            }
-            let stored = try await mergeStoredCopy(BackupCategory.wallet.rawValue, mergedCopy(.wallet)) { [self] data in
-                guard isCurrent() else { throw StartupMergeStopped() }
-                let local = try await LocalMergeStateUnavailable.wrapping { try await getBackupDataBytes(category: .wallet) }
-                let merged = try Self.mergeJson(.wallet, local: local, stored: data)
-                guard isCurrent() else { throw StartupMergeStopped() }
-                try await LocalMergeStateUnavailable.wrapping {
-                    try await applyWalletAdditions(BackupMerge.walletAdditions(merged: merged, local: local))
-                }
-            }
-            guard let stored, isCurrent() else { return }
-            setMergedCopy(stored, category: .wallet)
-            Logger.info("Merged stored '\(BackupCategory.wallet.rawValue)' at version \(stored.version)", context: "BackupService")
+        let isCurrent = { [self] in
+            !Task.isCancelled && !shouldSkipBackup(category: .wallet) && !hasPendingWalletRestore()
+                && stateQueue.sync { observationGeneration == generation }
         }
+        guard isCurrent() else { throw StartupMergeStopped() }
+        guard let stored = try await fetchBackup(BackupCategory.wallet.rawValue) else { return }
+        guard isCurrent() else { throw StartupMergeStopped() }
+        let local = try await LocalMergeStateUnavailable.wrapping { try await getBackupDataBytes(category: .wallet) }
+        let merged: Data
+        do {
+            merged = try Self.mergeJson(.wallet, local: local, stored: stored)
+        } catch let error as VssMergeHandlerError {
+            guard case .Undecodable = error else { throw error }
+            throw UnreadableStoredCopy(underlying: error)
+        }
+        guard isCurrent() else { throw StartupMergeStopped() }
+        try await LocalMergeStateUnavailable.wrapping {
+            try await applyWalletAdditions(BackupMerge.walletAdditions(merged: merged, local: local))
+        }
+        guard isCurrent() else { throw StartupMergeStopped() }
+        Logger.info("Applied stored '\(BackupCategory.wallet.rawValue)'", context: "BackupService")
     }
 
     /// Stops a startup merge that observing moved past, before the client counts the stored copy as merged.

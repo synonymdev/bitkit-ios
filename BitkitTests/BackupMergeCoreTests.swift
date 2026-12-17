@@ -629,7 +629,8 @@ final class BackupMergeCoreTests: XCTestCase {
                     throw failure
                 }
                 return Bitkit.MergedCopy(version: step.version, digest: Data([UInt8(step.version)]))
-            }
+            },
+            fetchBackup: { _ in nil }
         )
 
         // Observing stops while the copy merges: the merge ends without saving the copy.
@@ -694,7 +695,8 @@ final class BackupMergeCoreTests: XCTestCase {
                     try await merge(stored.value)
                 }
                 return Bitkit.MergedCopy(version: stored.version, digest: stored.digest)
-            }
+            },
+            fetchBackup: { await server.copy($0)?.value }
         )
     }
 
@@ -740,7 +742,8 @@ final class BackupMergeCoreTests: XCTestCase {
                     try await merge(stored.value)
                 }
                 return .of(stored.value, version: stored.version)
-            }
+            },
+            fetchBackup: { try await getStoredBackup($0)?.value }
         )
     }
 

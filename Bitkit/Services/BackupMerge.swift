@@ -258,30 +258,31 @@ extension BackupMerge {
     }
 
     /// Puts this device's own values back into a WALLET copy merged for upload, where carrying the other copy's would undo
-    /// a change made here: the active on-chain attempt (none included), with any proof the merge brought for the other
-    /// copy's attempt, and the Paykit SDK state, which signing out clears. No device applies another's attempt, so a
-    /// carried one would pass between the two devices' uploads for good, and a restore would install a finished one.
+    /// a change made here: the active on-chain attempt (none included) with this device's own proofs, and the Paykit SDK
+    /// state, which signing out clears. No device applies another's attempt, so a carried one would pass between the two
+    /// devices' uploads for good, and a restore would install a finished one.
     static func keepingOwnWalletState(merged: Data, local: Data) throws -> Data {
         guard merged != local, var copy = try JSONSerialization.jsonObject(with: merged) as? [String: Any],
               let own = try JSONSerialization.jsonObject(with: local) as? [String: Any]
         else { return merged }
         copy["paykitSdkBackupState"] = present(own["paykitSdkBackupState"])
-        let ownState = own["paykitPaymentState"] as? [String: Any]
         if var state = copy["paykitPaymentState"] as? [String: Any] {
-            let ownAttempt = present(ownState?["activeOnchainAttempt"])
-            if ownAttempt == nil, let theirs = present(state["activeOnchainAttempt"]) as? [String: Any],
-               let request = present(theirs["requestId"]), let payer = present(theirs["payerIdentity"])
-            {
-                let ownProofs = ownState?["pendingProofs"] as? [Any] ?? []
-                let proofs = state["pendingProofs"] as? [Any] ?? []
-                state["pendingProofs"] = proofs.filter { proof in
-                    let fields = proof as? [String: Any]
-                    let forTheirs = decodedEqual(fields?["requestId"], request) && decodedEqual(fields?["identity"], payer)
-                    return !forTheirs || ownProofs.contains { decodedEqual($0, proof) }
-                }
-            }
-            state["activeOnchainAttempt"] = ownAttempt
+            let ownState = own["paykitPaymentState"] as? [String: Any]
+            state["activeOnchainAttempt"] = present(ownState?["activeOnchainAttempt"])
+            state["pendingProofs"] = present(ownState?["pendingProofs"])
             copy["paykitPaymentState"] = state
+        }
+        return try JSONSerialization.data(withJSONObject: copy)
+    }
+
+    /// Puts this device's own Pubky session and contact profile overrides back into a METADATA copy merged for upload,
+    /// none included: signing out clears them, and the other copy's would sign a restore back in.
+    static func keepingOwnMetadataState(merged: Data, local: Data) throws -> Data {
+        guard merged != local, var copy = try JSONSerialization.jsonObject(with: merged) as? [String: Any],
+              let own = try JSONSerialization.jsonObject(with: local) as? [String: Any]
+        else { return merged }
+        for key in ["pubkySession", "pubkyContactProfileOverrides"] {
+            copy[key] = present(own[key])
         }
         return try JSONSerialization.data(withJSONObject: copy)
     }
@@ -289,23 +290,6 @@ extension BackupMerge {
     /// `value` unless it is missing or null.
     private static func present(_ value: Any?) -> Any? {
         value is NSNull ? nil : value
-    }
-
-    /// Equal as the apps decode them, where a null field and a missing one are the same.
-    private static func decodedEqual(_ a: Any?, _ b: Any?) -> Bool {
-        switch (present(a), present(b)) {
-        case (nil, nil):
-            return true
-        case let (a as [String: Any], b as [String: Any]):
-            let a = a.filter { !($0.value is NSNull) }, b = b.filter { !($0.value is NSNull) }
-            return a.count == b.count && a.allSatisfy { decodedEqual($0.value, b[$0.key]) }
-        case let (a as [Any], b as [Any]):
-            return a.count == b.count && zip(a, b).allSatisfy { decodedEqual($0, $1) }
-        case let (a?, b?):
-            return (a as AnyObject).isEqual(b)
-        default:
-            return false
-        }
     }
 
     /// Indexes start at zero, so one this device lacks is raised by any value, zero included.

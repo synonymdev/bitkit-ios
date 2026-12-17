@@ -49,15 +49,20 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertTrue(try BackupMerge.walletAdditions(merged: merged, local: local).isEmpty)
     }
 
-    func testAnUploadKeepsThisPhonesAttemptAndSdkStateOverTheOtherCopys() async throws {
-        let local = try wallet(transfer: "a", spend: "spend-a", sdkState: nil)
+    func testAnUploadKeepsThisPhonesAttemptProofsAndSdkStateOverTheOtherCopys() async throws {
+        let request = ["paymentRequestId": "finished", "counterparty": "pubkypayee"]
+        let ownProof: [String: Any] = ["identity": identity, "requestId": request, "kind": "onchain", "paymentStarted": true, "proofData": "verified"]
+        var localJson = try XCTUnwrap(JSONSerialization.jsonObject(with: wallet(transfer: "a", spend: "spend-a", sdkState: nil)) as? [String: Any])
+        var localState = try XCTUnwrap(localJson["paykitPaymentState"] as? [String: Any])
+        localState["pendingProofs"] = [ownProof]
+        localJson["paykitPaymentState"] = localState
+        let local = try JSONSerialization.data(withJSONObject: localJson)
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: wallet(
             transfer: "a",
             spend: "spend-a",
             sdkState: "sdk-theirs"
         )) as? [String: Any])
         var state = try XCTUnwrap(json["paykitPaymentState"] as? [String: Any])
-        let request = ["paymentRequestId": "finished", "counterparty": "pubkypayee"]
         // This phone's own attempt, finished here since, still in the other phone's copy with its proof.
         state["activeOnchainAttempt"] = ["requestId": request, "payerIdentity": identity, "txid": "tx"]
         state["pendingProofs"] = [["identity": identity, "requestId": request, "kind": "onchain"]]
@@ -79,11 +84,26 @@ final class BackupWalletMergeTests: XCTestCase {
         let written = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(copies.first)) as? [String: Any])
         let writtenState = try XCTUnwrap(written["paykitPaymentState"] as? [String: Any])
         XCTAssertNil(writtenState["activeOnchainAttempt"])
-        XCTAssertEqual((writtenState["pendingProofs"] as? [Any])?.count, 0)
+        let proofs = try XCTUnwrap(writtenState["pendingProofs"] as? [[String: Any]])
+        XCTAssertEqual(proofs.map { $0["proofData"] as? String }, ["verified"])
         XCTAssertNil(written["paykitSdkBackupState"])
-        // Still a copy the app reads.
-        let payload = try JSONDecoder().decode(WalletBackupV1.self, from: XCTUnwrap(copies.first))
-        XCTAssertEqual(payload.paykitPaymentState?.allowances?.byIdentity[identity]?.automaticSpends?.map(\.attemptId), ["spend-a"])
+    }
+
+    func testAMetadataUploadKeepsThisPhonesSignedOutStateOverTheOtherCopysSession() throws {
+        let local = try JSONSerialization.data(withJSONObject: ["version": 1, "createdAt": 1, "tagMetadata": []])
+        let stored = try JSONSerialization.data(withJSONObject: [
+            "version": 1, "createdAt": 2, "tagMetadata": [],
+            "pubkySession": ["secret": "theirs"],
+            "pubkyContactProfileOverrides": ["pubkycontact": ["name": "Theirs"]],
+        ])
+        let merged = try vssMergeJson(category: "METADATA", local: local, stored: stored)
+        XCTAssertNotNil(try (JSONSerialization.jsonObject(with: merged) as? [String: Any])?["pubkySession"])
+
+        let upload = try BackupMerge.keepingOwnMetadataState(merged: merged, local: local)
+
+        let written = try XCTUnwrap(JSONSerialization.jsonObject(with: upload) as? [String: Any])
+        XCTAssertNil(written["pubkySession"])
+        XCTAssertNil(written["pubkyContactProfileOverrides"])
     }
 
     func testAnotherPhonesSparkExitInProgressTravelsButIsNotAppliedHere() throws {
@@ -102,41 +122,75 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertEqual(try BackupMerge.walletAdditions(merged: merged, local: local).transfers.map(\.id), ["exit-done"])
     }
 
-    func testAStartupMergeOfTheStoredWalletRaisesTheReservedIndexes() async throws {
+    func testAStartupWalletMergeRaisesTheReservedIndexesAndTheNextWriteStillCarriesTheOtherCopy() async throws {
         let local = try wallet(transfer: "a", spend: "spend-a", sdkState: "sdk-mine")
-        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: local) as? [String: Any])
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: wallet(
+            transfer: "a", spend: "spend-a", sdkState: "sdk-mine", usdtWallet: "usdt-theirs"
+        )) as? [String: Any])
         json["privatePaykitHighestReservedReceiveIndexByAddressType"] = ["nativeSegwit": 7]
+        let exit = Bitkit.Transfer(id: "exit-open", type: .sparkExit, amountSats: 5000, createdAt: 2)
+        var transfers = try XCTUnwrap(json["transfers"] as? [Any])
+        try transfers.append(JSONSerialization.jsonObject(with: JSONEncoder().encode(exit)))
+        json["transfers"] = transfers
         let stored = try JSONSerialization.data(withJSONObject: json)
         let defaults = try makeIsolatedDefaults()
         let reservations = PrivatePaykitAddressReservationStore(defaults: defaults)
-        let merges = WrittenCopies()
-        let service = BackupService(
-            defaults: defaults,
-            backupData: { _ in local },
-            putMerged: { _, seen, _, _ in seen },
-            mergeStoredCopy: { key, seen, merge in
-                guard key == BackupCategory.wallet.rawValue else { return nil }
-                let copy = Bitkit.MergedCopy.of(stored, version: 3)
-                if copy != seen {
-                    try await merge(stored)
-                    _ = await merges.add(stored)
-                }
-                return copy
-            },
-            applyWalletAdditions: { additions in
-                try await BackupService.applyMergedWallet(additions, reservations: reservations, defaults: defaults)
-            }
-        )
+        let writes = WrittenCopies()
+        let service = makeStartupService(defaults: defaults, local: local, stored: stored, reservations: reservations, writes: writes)
 
         let merged = await service.mergeStoredCopies(generation: 0)
         let ceilings = await reservations.backupSnapshot()
-        // Seen now, so the next startup merges nothing.
-        _ = await service.mergeStoredCopies(generation: 0)
+        let outcome = await service.triggerBackup(category: .wallet)
 
         XCTAssertTrue(merged)
         XCTAssertEqual(ceilings, ["nativeSegwit": 7])
-        let count = await merges.copies.count
-        XCTAssertEqual(count, 1)
+        XCTAssertTrue(outcome == .completed)
+        let copies = await writes.copies
+        let written = try JSONDecoder().decode(WalletBackupV1.self, from: XCTUnwrap(copies.last))
+        XCTAssertEqual(written.usdtWallet, "usdt-theirs")
+        XCTAssertEqual(written.transfers.map(\.id), ["a", "exit-open"])
+    }
+
+    func testAStartupWalletMergeWaitsForAPendingRestore() async throws {
+        let local = try wallet(transfer: "a", spend: "spend-a", sdkState: "sdk-mine")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: local) as? [String: Any])
+        json["privatePaykitHighestReservedReceiveIndexByAddressType"] = ["nativeSegwit": 7]
+        let defaults = try makeIsolatedDefaults()
+        let reservations = PrivatePaykitAddressReservationStore(defaults: defaults)
+        let pending = WalletBackupRestoreGate(load: { Data() }, store: { _ in }, clear: {})
+        let service = try makeStartupService(
+            defaults: defaults, local: local, stored: JSONSerialization.data(withJSONObject: json), reservations: reservations,
+            writes: WrittenCopies(), restoreGate: pending
+        )
+
+        let merged = await service.mergeStoredCopies(generation: 0)
+
+        XCTAssertTrue(merged)
+        let ceilings = await reservations.backupSnapshot()
+        XCTAssertNil(ceilings)
+    }
+
+    private func makeStartupService(
+        defaults: UserDefaults, local: Data, stored: Data, reservations: PrivatePaykitAddressReservationStore, writes: WrittenCopies,
+        restoreGate: WalletBackupRestoreGate = WalletBackupRestoreGate(load: { nil }, store: { _ in }, clear: {})
+    ) -> BackupService {
+        let storedCopy = Bitkit.MergedCopy.of(stored, version: 1)
+        return BackupService(
+            defaults: defaults,
+            backupData: { _ in local },
+            putMerged: { _, seen, merge, build in
+                if seen != storedCopy {
+                    try await merge(stored)
+                }
+                return try await writes.add(build())
+            },
+            mergeStoredCopy: { _, _, _ in nil },
+            applyWalletAdditions: { additions in
+                try await BackupService.applyMergedWallet(additions, reservations: reservations, defaults: defaults)
+            },
+            walletRestoreGate: restoreGate,
+            fetchBackup: { $0 == BackupCategory.wallet.rawValue ? stored : nil }
+        )
     }
 
     func testAnUndecodableStoredCopyIsWrittenOver() async throws {
@@ -379,8 +433,16 @@ final class BackupWalletMergeTests: XCTestCase {
         let defaults = try makeIsolatedDefaults()
         let store = PrivatePaykitAddressReservationStore(defaults: defaults)
         defaults.set("bcrt1qcached", forKey: "onchainAddress")
+        defaults.set("bitcoin:bcrt1qcached", forKey: "bip21")
+        let invalidated = expectation(description: "receive address invalidated")
+        let subscription = PrivatePaykitAddressReservationStore.receiveAddressInvalidatedPublisher
+            .filter { $0 == ObjectIdentifier(store) }
+            .sink { _ in invalidated.fulfill() }
 
         await store.mergeBackup(["nativeSegwit": 5], legacyPublicAddresses: ["bcrt1qlegacy"])
+        await fulfillment(of: [invalidated], timeout: 1)
+        subscription.cancel()
+        XCTAssertNil(defaults.string(forKey: "bip21"))
         let raised = await store.backupSnapshot()
         let legacy = await store.legacyPublicAddressesSnapshot()
         XCTAssertEqual(raised, ["nativeSegwit": 5])

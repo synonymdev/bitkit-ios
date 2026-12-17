@@ -12,6 +12,14 @@ actor PrivatePaykitAddressReservationStore {
         walletBackupDataChangedSubject.eraseToAnyPublisher()
     }
 
+    private static let receiveAddressInvalidatedSubject = PassthroughSubject<ObjectIdentifier, Never>()
+
+    /// Sent, with the store's identity, when another device's reservations make the cached receive address one this
+    /// device may no longer show.
+    nonisolated static var receiveAddressInvalidatedPublisher: AnyPublisher<ObjectIdentifier, Never> {
+        receiveAddressInvalidatedSubject.eraseToAnyPublisher()
+    }
+
     private static let defaultsKey = "privatePaykitAddressReservations"
     private static let schemaVersion = 1
     static let legacyPublicAddressesKey = "publicPaykitLegacyAddresses"
@@ -127,6 +135,8 @@ actor PrivatePaykitAddressReservationStore {
         // As after a restore: the cached receive address may be one the other device reserved or exposed. Removed before
         // the addresses and ceilings are saved, so a stop between the two never leaves it cached.
         defaults.removeObject(forKey: "onchainAddress")
+        defaults.removeObject(forKey: "bip21")
+        Self.receiveAddressInvalidatedSubject.send(ObjectIdentifier(self))
         if addresses != currentAddresses {
             defaults.set(addresses.sorted(), forKey: Self.legacyPublicAddressesKey)
         }
