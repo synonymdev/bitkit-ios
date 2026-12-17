@@ -606,10 +606,10 @@ final class ContactsManagerTests: XCTestCase {
         let host = FakeContactsHost(saved: [aliceKey])
         await host.pauseNextRead()
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        // Both ask before the loader starts, so they await the same load.
         let cancelled = Task { try await manager.refreshContacts(for: "owner") { true } }
-        await waitUntilReadPaused(host)
         let waiting = Task { try await manager.loadObservedContacts(for: "owner") { true } }
-        await Task.yield()
+        await waitUntilReadPaused(host)
 
         cancelled.cancel()
         try await cancelled.value
@@ -617,6 +617,8 @@ final class ContactsManagerTests: XCTestCase {
         await host.resumeRead(with: [aliceKey])
         try await waiting.value
 
+        let reads = await host.reads
+        XCTAssertEqual(reads, 1, "The one load both awaited ran on and answered the other caller")
         XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey], "The load the other caller waited for applied")
         XCTAssertTrue(manager.hasLoaded)
         XCTAssertFalse(manager.isLoading)
