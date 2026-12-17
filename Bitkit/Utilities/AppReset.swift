@@ -9,6 +9,7 @@ final class AppReset: WipeStepExecutor {
     private weak static var liveWallet: WalletViewModel?
     private weak static var liveSession: SessionManager?
     private weak static var hardwareWallets: HwWalletManager?
+    private weak static var liveContacts: ContactsManager?
 
     private let app: AppViewModel
     private let wallet: WalletViewModel
@@ -21,11 +22,14 @@ final class AppReset: WipeStepExecutor {
         self.session = session
     }
 
-    static func register(app: AppViewModel, wallet: WalletViewModel, session: SessionManager, hardwareWallets: HwWalletManager) {
+    static func register(
+        app: AppViewModel, wallet: WalletViewModel, session: SessionManager, hardwareWallets: HwWalletManager, contacts: ContactsManager
+    ) {
         liveApp = app
         liveWallet = wallet
         liveSession = session
         self.hardwareWallets = hardwareWallets
+        liveContacts = contacts
     }
 
     static func attached() -> WipeStepExecutor? {
@@ -47,6 +51,8 @@ final class AppReset: WipeStepExecutor {
         // Before waiting for Paykit work to drain, so nothing uploads or starts the node meanwhile.
         BackupService.shared.setWiping(true)
         wallet.closeStartAdmissionForWipe()
+        // Before the Paykit wallet shuts: contact work it interrupts ends as cancelled, not as an error over the gate.
+        Self.liveContacts?.reset()
         // A Trezor connect that reaches its PIN or pairing prompt during the attempt is answered at once instead of shown
         TrezorUiHandler.shared.refusePinRequests()
         TrezorTransport.shared.refusePairingCodeRequests()
