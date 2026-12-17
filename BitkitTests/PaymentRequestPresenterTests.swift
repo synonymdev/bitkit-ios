@@ -87,6 +87,7 @@ final class PaymentRequestPresenterTests: XCTestCase {
 
     private let identity = try! PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
     private let request = PaymentRequestPresenterTests.makeRequest(hash: 2)
+    private let otherRequest = PaymentRequestPresenterTests.makeRequest(hash: 5)
 
     private nonisolated static func makeRequest(hash: UInt8) -> PaykitIncomingRequest {
         PaykitIncomingRequest(
@@ -123,6 +124,21 @@ final class PaymentRequestPresenterTests: XCTestCase {
         await presenter.presentIfReady(scene.live).value
         XCTAssertEqual(scene.shown, [request.id], "The woken read presents")
         XCTAssertFalse(feedReads.takeWake(identity: identity), "A read under it needs no wake")
+    }
+
+    func testASecondFeedReadWithANewRequestOpensNoSheet() async {
+        let host = FakeHost(answers: [[request], [request, otherRequest], [request, otherRequest]])
+        let presenter = PaymentRequestPresenter(host: host)
+        let scene = Scene()
+        scene.session = identity
+        scene.lastFeedReadIdentity = identity
+
+        await presenter.presentIfReady(scene.live, isFeedRead: true).value
+        XCTAssertEqual(scene.shown, [request.id], "The first counted read presents")
+        await presenter.presentIfReady(scene.live, isFeedRead: true).value
+        XCTAssertEqual(scene.shown, [request.id], "A later read only updates the bell")
+        await presenter.presentIfReady(scene.live).value
+        XCTAssertEqual(scene.shown, [request.id, otherRequest.id], "A return to the foreground presents it")
     }
 
     func testATriggerDuringARunningCheckWinsAndDropsNothing() async {
