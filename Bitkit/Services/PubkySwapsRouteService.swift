@@ -149,7 +149,10 @@ enum PubkySwapsRouteService {
         let (mnemonic, passphrase) = try secrets()
         // The wallet these secrets are of, so a wallet restored while the advance runs stops the background polling.
         let wallet = fingerprint(mnemonic, passphrase)
-        switch try await pubkySwapsAdvance(swapId: swapId, mnemonic: mnemonic, bip39Passphrase: passphrase).state {
+        let state = try await pubkySwapsAdvance(swapId: swapId, mnemonic: mnemonic, bip39Passphrase: passphrase).state
+        // A wallet wiped or replaced while it advanced has nothing to report for the old one.
+        guard (try? walletFingerprint()) == wallet else { throw CancellationError() }
+        switch state {
         case let .claimed(txid):
             return txid
         case let .claimBroadcast(txid):
