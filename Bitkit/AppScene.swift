@@ -230,7 +230,8 @@ struct AppScene: View {
                 }
             }
             .task(id: wakeRegistrationInputs) { await WakeManager.shared.registerIfAllowed(wakeRegistrationInputs) }
-            .task(id: foregroundContactSession) {
+            // The allow list is local, so contacts load offline too; going online again reads pubky.app.
+            .task(id: [localContactSession, foregroundContactSession]) {
                 shopContactImport?.task.cancel()
                 shopContactImport = nil
                 await refreshForegroundContacts()
@@ -910,7 +911,7 @@ struct AppScene: View {
     }
 
     private func refreshForegroundContacts() async {
-        guard let session = foregroundContactSession, pubkyProfile.automaticPaykitSession == session else { return }
+        guard let session = localContactSession, pubkyProfile.automaticPaykitSession == session else { return }
         startShopContactImport()
         do {
             try await contactsManager.refreshContacts(for: session.publicKey) { pubkyProfile.isCurrent(session) }
