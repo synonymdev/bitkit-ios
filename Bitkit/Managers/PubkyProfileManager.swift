@@ -134,6 +134,12 @@ class PubkyProfileManager: ObservableObject {
     /// A sign-out that failed inside a profile deletion owes the wallet it stopped a start, which waits for the deletion
     /// to end, since the open refuses while one runs.
     private static var isWalletStartOwedAfterDeletion = false
+    /// The last teardown (sign-out, reset or abandoned-session discard) to start: each waits for the one before it, so no
+    /// two ever overlap.
+    private static var lastTeardown: Task<Void, Never>?
+    /// Counts the teardowns that cleared the identity, so a sign-out that waited behind one knows the identity it was
+    /// asked for is already gone.
+    private static var identityClears = 0
     private let remoteProfileResolver: RemoteProfileResolver
     private let profilePublisher: ProfilePublisher
     private let avatarUploader: AvatarUploader
@@ -159,6 +165,17 @@ class PubkyProfileManager: ObservableObject {
         guard !isProfileDeletionInFlight || allowDuringProfileDeletion else { throw PubkyServiceError.identityChanged }
         sessionRevision = UUID()
         sessionMutationCount += 1
+    }
+
+    /// Waits for the teardown before this one to end and returns the call that ends this one, which the next waits for.
+    private static func enterTeardown() async -> () -> Void {
+        let previous = lastTeardown
+        let (ended, end) = AsyncStream<Void>.makeStream()
+        lastTeardown = Task {
+            for await _ in ended {}
+        }
+        await previous?.value
+        return { end.finish() }
     }
 
     private static func endSessionMutation() {
@@ -1203,6 +1220,8 @@ class PubkyProfileManager: ObservableObject {
         revokeSessionAccess: @escaping () async throws -> Void,
         forgetSessionAccess: @escaping () async throws -> Void
     ) async {
+        let leaveTeardown = await Self.enterTeardown()
+        defer { leaveTeardown() }
         // Sign-up may have started the Paykit wallet on this session, so it stops before the session goes, as at sign-out.
         await Self.beginProfileTeardown()
         await Self.stopPaykitWallet()
@@ -1519,6 +1538,8 @@ class PubkyProfileManager: ObservableObject {
         forgetSessionAccess: () async throws -> Void = { try await PubkyService.forgetSessionAccess() },
         clearAppState: () async -> Void = { await clearLocalAppState() }
     ) async {
+        let leaveTeardown = await enterTeardown()
+        defer { leaveTeardown() }
         // A wallet reset may revoke deletion's owner, but no replacement identity can start until deletion drains.
         try? beginSessionMutation(allowDuringProfileDeletion: true)
         defer { endSessionMutation() }
@@ -1535,11 +1556,7 @@ class PubkyProfileManager: ObservableObject {
         }
         await clearAppState()
         await endProfileTeardown()
-        // A sign-out that failed while this ran may have owed the start again; the identity is gone all the same.
-        isWalletStartOwedAfterDeletion = false
-        // A sign-out that began while this ran took a newer revision than the start's, so this one ends it too, and its
-        // failure after this returns owes the cleared identity nothing.
-        sessionRevision = UUID()
+        identityClears += 1
     }
 
     static func clearLocalAppState() async {
@@ -1600,6 +1617,9 @@ class PubkyProfileManager: ObservableObject {
     private func signOut(
         allowDuringProfileDeletion: Bool, performSessionCleanup: @escaping @Sendable () async throws -> Void
     ) async throws {
+        let clearsWhenAsked = Self.identityClears
+        let leaveTeardown = await Self.enterTeardown()
+        defer { leaveTeardown() }
         let retainedProfile = hasReadOnlyProfileIdentity ? readOnlyProfile : nil
         try Self.beginSessionMutation(allowDuringProfileDeletion: allowDuringProfileDeletion)
         if let retainedProfile {
@@ -1622,8 +1642,9 @@ class PubkyProfileManager: ObservableObject {
             }.value
         } catch {
             await Self.endProfileTeardown()
-            // A reset or another sign-in that ran meanwhile owns the identity now, so this owes its wallet nothing.
-            guard Self.sessionRevision == revision else { throw error }
+            // A sign-in that ran meanwhile owns the identity now, and a reset or sign-out this one waited behind already
+            // cleared the identity it was asked for, so either way this owes its wallet nothing.
+            guard Self.sessionRevision == revision, Self.identityClears == clearsWhenAsked else { throw error }
             // The identity stays, so the wallet stopped for it opens again, once any profile deletion around this ends.
             if Self.isProfileDeletionInFlight {
                 Self.isWalletStartOwedAfterDeletion = true
@@ -1635,6 +1656,7 @@ class PubkyProfileManager: ObservableObject {
         await Self.endProfileTeardown()
         // The identity is gone, so a start an earlier failed attempt owed its wallet is dropped.
         Self.isWalletStartOwedAfterDeletion = false
+        Self.identityClears += 1
 
         setProfileSetupPending(false)
         hasUnrestoredSession = false
