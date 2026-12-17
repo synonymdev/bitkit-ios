@@ -46,6 +46,8 @@ final class PaymentRequestPresenter {
     }
 
     @ObservationIgnored private var presented: Set<RequestId> = []
+    /// The identity whose first counted feed read already had its check; later reads only update the bell.
+    @ObservationIgnored private var autoPresentedIdentity: String?
     @ObservationIgnored private var check: Task<Void, Never>?
     private let host: PaykitRequestsHost
 
@@ -59,11 +61,12 @@ final class PaymentRequestPresenter {
         requests.first { $0.status == .payable && !presented.contains($0.id) }
     }
 
-    /// Starts a check in place of the running one. Returns the check, for tests.
+    /// Starts a check in place of the running one. A feed read's check presents only for the first counted read under a
+    /// session's identity. Returns the check, for tests.
     @discardableResult
-    func presentIfReady(_ live: Live<some Equatable>) -> Task<Void, Never> {
+    func presentIfReady(_ live: Live<some Equatable>, isFeedRead: Bool = false) -> Task<Void, Never> {
         check?.cancel()
-        let task = Task { await self.run(live) }
+        let task = Task { await self.run(live, isFeedRead: isFeedRead) }
         check = task
         return task
     }
@@ -73,14 +76,20 @@ final class PaymentRequestPresenter {
         check?.cancel()
         check = nil
         presented = []
+        autoPresentedIdentity = nil
     }
 
     /// Presents only under the session it started with, still ready after the read, once a read under its identity
     /// brought the stored requests up to date.
-    private func run(_ live: Live<some Equatable>) async {
+    private func run(_ live: Live<some Equatable>, isFeedRead: Bool) async {
         guard let session = live.session(), live.isReady(),
-              PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), live.identity(session)),
-              let requests = try? await host.incomingRequests(),
+              PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), live.identity(session))
+        else { return }
+        if isFeedRead {
+            guard !PubkyPublicKeyFormat.matches(autoPresentedIdentity, live.identity(session)) else { return }
+            autoPresentedIdentity = live.identity(session)
+        }
+        guard let requests = try? await host.incomingRequests(),
               !Task.isCancelled, live.isReady(), live.session() == session,
               let request = Self.next(requests, presented: presented)
         else { return }
