@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import CryptoKit
 import Paykit
 import XCTest
 
@@ -538,6 +539,42 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(reset(legacy), Reset(removeStore: true, dropMarker: true))
         XCTAssertEqual(reset(marker, database: false), Reset(removeStore: true, dropMarker: true))
         XCTAssertEqual(reset(marker, store: false, database: false), Reset(dropMarker: true))
+    }
+
+    func testTheWalletOpensOnlyForAnIdentityBitkitHoldsTheKeyOf() {
+        XCTAssertEqual(PaykitWalletService.heldSecretKeyHex(isLinkedFromRing: false, storedKey: { "key" }), "key")
+        XCTAssertNil(PaykitWalletService.heldSecretKeyHex(isLinkedFromRing: true, storedKey: { "key" }), "A pubky linked from Ring")
+        XCTAssertNil(PaykitWalletService.heldSecretKeyHex(isLinkedFromRing: false, storedKey: { nil }), "No stored key")
+        XCTAssertNil(PaykitWalletService.heldSecretKeyHex(isLinkedFromRing: false, storedKey: { "" }), "An empty stored key")
+    }
+
+    func testAHomeserverDeleteSucceedsOnlyOnceTheFileIsGone() async {
+        let identity = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        func delete(failing failure: Error, remaining: @escaping () throws -> Data?) async -> HomeserverError? {
+            let homeserver = PaykitHomeserver(
+                sessionSecret: { _ in "secret" },
+                deleteOwnFile: { _, _ in throw failure },
+                getOwnFile: { _, _ in try remaining() }
+            )
+            do {
+                try await homeserver.delete(identity: identity, path: "/pub/paykit/file")
+                return nil
+            } catch {
+                return error as? HomeserverError ?? .Unavailable
+            }
+        }
+        let notFound = PubkyError.FetchFailed(reason: "404")
+
+        let gone = await delete(failing: notFound) { nil }
+        XCTAssertNil(gone, "A file that isn't there was deleted")
+        let stillThere = await delete(failing: notFound) { Data("x".utf8) }
+        XCTAssertEqual(stillThere, .Timeout, "A file still there failed to delete")
+        let unreadable = await delete(failing: notFound) { throw PubkyError.Transport(reason: "") }
+        XCTAssertEqual(unreadable, .Timeout, "A file that can't be read may still be there")
+        let refused = await delete(failing: PubkyError.Refused(reason: "")) { nil }
+        XCTAssertEqual(refused, .Refused, "A refusal is the answer even with the file gone")
+        let cancelled = await delete(failing: CancellationError()) { nil }
+        XCTAssertEqual(cancelled, .Timeout, "A cancelled delete is not a success")
     }
 
     func testHomeserverWritesThatMayHaveAppliedAreTimeouts() {

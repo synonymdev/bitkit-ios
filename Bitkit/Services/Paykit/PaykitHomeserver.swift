@@ -11,9 +11,21 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
     static let maxReadBytes: UInt64 = 5 * 1024 * 1024
 
     private let sessionSecret: (String) async -> String?
+    private let deleteOwnFile: (_ secret: String, _ path: String) async throws -> Void
+    private let getOwnFile: (_ secret: String, _ path: String) async throws -> Data?
 
-    init(sessionSecret: @escaping (String) async -> String? = PaykitHomeserver.currentSessionSecret) {
+    init(
+        sessionSecret: @escaping (String) async -> String? = PaykitHomeserver.currentSessionSecret,
+        deleteOwnFile: @escaping (_ secret: String, _ path: String) async throws -> Void = {
+            try await pubkySessionDelete(sessionSecret: $0, path: $1)
+        },
+        getOwnFile: @escaping (_ secret: String, _ path: String) async throws -> Data? = {
+            try await pubkySessionGet(sessionSecret: $0, path: $1, maxBytes: PaykitHomeserver.maxReadBytes)
+        }
+    ) {
         self.sessionSecret = sessionSecret
+        self.deleteOwnFile = deleteOwnFile
+        self.getOwnFile = getOwnFile
     }
 
     private static func currentSessionSecret(for publicKey: String) async -> String? {
@@ -47,16 +59,19 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
     func delete(identity: Data, path: String) async throws {
         let secret = try await ownSessionSecret(identity)
         do {
-            try await pubkySessionDelete(sessionSecret: secret, path: path)
+            try await deleteOwnFile(secret, path)
         } catch {
+            // A refusal or a cancellation is the answer, whether or not the file is there.
+            let failure = Self.writeError(error)
+            guard failure != .Refused, !(error is CancellationError), !Task.isCancelled else { throw failure }
             // bitkit-core fails a delete of a file that isn't there; Paykit asks that one to succeed.
             let remaining: Data?
             do {
-                remaining = try await pubkySessionGet(sessionSecret: secret, path: path, maxBytes: Self.maxReadBytes)
+                remaining = try await getOwnFile(secret, path)
             } catch _ {
-                throw Self.writeError(error)
+                throw failure
             }
-            guard remaining == nil else { throw Self.writeError(error) }
+            guard remaining == nil else { throw failure }
         }
     }
 

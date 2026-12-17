@@ -82,13 +82,21 @@ final class PaykitWalletService: Sendable {
         return await MainActor.run { WipeCoordinator.shared.allowsWalletWork && !PubkyProfileManager.isProfileDeletionInFlight }
     }
 
+    /// The key of the identity the wallet opens for. A pubky linked from Pubky Ring is Ring's: Bitkit enrolls only an identity
+    /// whose key it holds itself.
+    static func heldSecretKeyHex(
+        isLinkedFromRing: Bool = AdoptedPubkyReference.current != nil,
+        storedKey: () -> String? = { try? Keychain.loadString(key: .pubkySecretKey) }
+    ) -> String? {
+        guard !isLinkedFromRing, let key = storedKey(), !key.isEmpty else { return nil }
+        return key
+    }
+
     private static func openWallet(_ attempt: PaykitOpenAttempt) async throws -> NativeWallet? {
         guard await allowsOpen(),
               PaykitFeatureFlags.isUIEnabled,
               let dispatchOrigin = Env.paykitDispatchOrigin,
-              // A pubky linked from Pubky Ring is Ring's: Bitkit enrolls only an identity whose key it holds itself.
-              AdoptedPubkyReference.current == nil,
-              let secretKeyHex = try? Keychain.loadString(key: .pubkySecretKey), !secretKeyHex.isEmpty
+              let secretKeyHex = heldSecretKeyHex()
         else { return nil }
         let identity = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
         let stateStore = PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt)
