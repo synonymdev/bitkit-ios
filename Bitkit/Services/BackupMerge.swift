@@ -269,7 +269,8 @@ extension BackupMerge {
         if var state = copy["paykitPaymentState"] as? [String: Any] {
             let ownState = own["paykitPaymentState"] as? [String: Any]
             state["activeOnchainAttempt"] = present(ownState?["activeOnchainAttempt"])
-            state["pendingProofs"] = present(ownState?["pendingProofs"])
+            // A list the app requires, so none here is an empty one.
+            state["pendingProofs"] = present(ownState?["pendingProofs"]) ?? []
             copy["paykitPaymentState"] = state
         }
         return try JSONSerialization.data(withJSONObject: copy)

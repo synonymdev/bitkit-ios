@@ -1752,6 +1752,8 @@ class BackupService {
         }
         guard isCurrent() else { throw StartupMergeStopped() }
         guard let stored = try await fetchBackup(BackupCategory.wallet.rawValue) else { return }
+        // This device's own last write, or the copy it restored, which must not merge back as another device's.
+        guard MergedCopy.of(stored, version: 0).digest != mergedCopy(.wallet).digest else { return }
         guard isCurrent() else { throw StartupMergeStopped() }
         let local = try await LocalMergeStateUnavailable.wrapping { try await getBackupDataBytes(category: .wallet) }
         let merged: Data

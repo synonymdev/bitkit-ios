@@ -151,6 +151,23 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertEqual(written.transfers.map(\.id), ["a", "exit-open"])
     }
 
+    func testAStartupWalletMergeSkipsTheCopyThisPhoneRestored() async throws {
+        let local = try wallet(transfer: "a", spend: "spend-a", sdkState: "sdk-mine")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: local) as? [String: Any])
+        json["privatePaykitHighestReservedReceiveIndexByAddressType"] = ["nativeSegwit": 7]
+        let stored = try JSONSerialization.data(withJSONObject: json)
+        let defaults = try makeIsolatedDefaults()
+        let reservations = PrivatePaykitAddressReservationStore(defaults: defaults)
+        let service = makeStartupService(defaults: defaults, local: local, stored: stored, reservations: reservations, writes: WrittenCopies())
+
+        service.recordRestoredCopy(stored, version: 1, category: .wallet)
+        let merged = await service.mergeStoredCopies(generation: 0)
+
+        XCTAssertTrue(merged)
+        let ceilings = await reservations.backupSnapshot()
+        XCTAssertNil(ceilings)
+    }
+
     func testAStartupWalletMergeWaitsForAPendingRestore() async throws {
         let local = try wallet(transfer: "a", spend: "spend-a", sdkState: "sdk-mine")
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: local) as? [String: Any])

@@ -123,6 +123,44 @@ final class WalletViewModelReceiveTests: XCTestCase {
         XCTAssertEqual(wallet.bip21, "bitcoin:bcrt1qreceive0?message=latest")
     }
 
+    func testAnotherPhonesMergedReservationsReplaceTheShownReceiveAddress() async throws {
+        snapshotAppDefaultsDomain()
+        let allocations = OSAllocatedUnfairLock(initialState: UInt32(0))
+        let reservations = try PrivatePaykitAddressReservationStore(
+            defaults: XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)),
+            operations: .init(
+                next: { _, _ in
+                    let index = allocations.withLock { count in
+                        defer { count += 1 }
+                        return count
+                    }
+                    return .init(address: "bcrt1qreceive\(index)", index: index)
+                },
+                resolve: { _, index in "bcrt1qreceive\(index)" },
+                reveal: { _, _, _ in },
+                isUsed: { _ in false }
+            )
+        )
+        let wallet = ReceiveWalletSpy(
+            transferService: TransferService(lightningService: .shared),
+            sheetViewModel: SheetViewModel(),
+            feeEstimatesManager: FeeEstimatesManager(),
+            receiveAddressReservations: reservations
+        )
+        wallet.onchainAddress = "bcrt1qshown"
+        wallet.bolt11 = ""
+        wallet.bip21 = "bitcoin:bcrt1qshown"
+        wallet.nodeLifecycleState = .running
+
+        await reservations.mergeBackup([:], legacyPublicAddresses: ["bcrt1qlegacy"])
+        for _ in 0 ..< 100 where wallet.bip21.isEmpty || wallet.bip21.contains("bcrt1qshown") {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        XCTAssertTrue(wallet.bip21.hasPrefix("bitcoin:bcrt1qreceive"), wallet.bip21)
+        XCTAssertTrue(wallet.onchainAddress.hasPrefix("bcrt1qreceive"))
+    }
+
     func testSupersededEligibilityCheckCannotAllocateAfterTheNewerAddressCommits() async throws {
         snapshotAppDefaultsDomain()
         UserDefaults.standard.set("nativeSegwit", forKey: "selectedAddressType")

@@ -249,16 +249,18 @@ class WalletViewModel: ObservableObject {
         lightningService.channelFreeRailSupported = { await MainActor.run { SparkManager.shared.isSupported } }
         // Another device's reservations merged in: the shown request and any refresh still running may hold an address it
         // reserved, so both are dropped and the request is built again.
+        let reservations = ObjectIdentifier(receiveAddressReservations)
         PrivatePaykitAddressReservationStore.receiveAddressInvalidatedPublisher
-            .filter { $0 == ObjectIdentifier(PrivatePaykitAddressReservationStore.shared) }
+            .filter { $0 == reservations }
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                guard let self else { return }
+                guard let self, isReceiveWorkAvailable else { return }
                 invalidateReceiveAddressWork()
                 invalidateReceiveInvoice()
                 onchainAddress = ""
                 bip21 = ""
-                Task { try? await self.refreshBip21(reportsError: false) }
+                // As Receive does: a failed invoice still commits a new on-chain address.
+                Task { _ = try? await self.refreshReceiveRequest(forceRefreshBolt11: false, reportsError: false, allowsBitcoinFallback: true) }
             }
             .store(in: &cancellables)
         // A Spark funding whose outcome was unknown resolves later, from the pending screen or once the chain shows it.
