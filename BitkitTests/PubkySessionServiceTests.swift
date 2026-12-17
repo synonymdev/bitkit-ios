@@ -665,7 +665,7 @@ final class PubkySessionServiceTests: XCTestCase {
         let service = PubkySessionService(backend: .stub(signIn: { _ in Self.grantSession(secret: "new-secret") }))
 
         let events = TeardownEvents()
-        try await AppReset.withPubkySessionsHeld(service, stopPaykitWallet: {
+        try await AppReset.withPubkySessionsHeld(service, contacts: nil, stopPaykitWallet: {
             let isHeld = await service.isTeardownRunning
             events.record(isHeld ? "stop while held" : "stop")
         }) {
@@ -680,7 +680,7 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "new-secret")
 
         do {
-            try await AppReset.withPubkySessionsHeld(service, stopPaykitWallet: {}) { throw CancellationError() }
+            try await AppReset.withPubkySessionsHeld(service, contacts: nil, stopPaykitWallet: {}) { throw CancellationError() }
             XCTFail("expected the wipe attempt to fail")
         } catch is CancellationError {}
 
@@ -689,7 +689,7 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(session?.sessionSecret, "new-secret")
 
         do {
-            try await AppReset.withPubkySessionsHeld(service, stopPaykitWallet: {
+            try await AppReset.withPubkySessionsHeld(service, contacts: nil, stopPaykitWallet: {
                 try? await Task.sleep(for: .seconds(60))
             }, timeout: .milliseconds(20)) {
                 events.record("body")
@@ -708,7 +708,7 @@ final class PubkySessionServiceTests: XCTestCase {
         _ = try await service.signIn(secretKeyHex: "secret-key")
         let events = TeardownEvents()
 
-        try await AppReset.withPubkySessionsHeld(service, removeV01Endpoints: {
+        try await AppReset.withPubkySessionsHeld(service, contacts: nil, removeV01Endpoints: {
             let session = await service.session
             let isHeld = await service.isTeardownRunning
             events.record("remove held=\(isHeld) session=\(session != nil)")
@@ -734,7 +734,7 @@ final class PubkySessionServiceTests: XCTestCase {
         let events = TeardownEvents()
 
         do {
-            try await AppReset.withPubkySessionsHeld(service, removeV01Endpoints: {
+            try await AppReset.withPubkySessionsHeld(service, contacts: nil, removeV01Endpoints: {
                 let session = await service.session
                 events.record("remove session=\(session != nil)")
             }, stopPaykitWallet: {
