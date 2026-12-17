@@ -472,6 +472,28 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testFailedProfileCreationKeepsSettledRestoration() async throws {
+        // A stored key that cannot sign in, then a stored session whose key is gone.
+        for (key, value) in [(KeychainEntryType.pubkySecretKey, "not-a-key"), (.paykitSession, "stored-session")] {
+            try await withEmptyIdentityStorage {
+                try Keychain.upsert(key: key, data: Data(value.utf8))
+                let manager = KeyDerivationProbeProfileManager()
+                await manager.initialize { .restorationFailed }
+                XCTAssertTrue(PubkyProfileManager.isSessionRestorationSettled)
+
+                do {
+                    try await manager.createIdentity(name: "Test", bio: "", links: [])
+                    XCTFail("Expected the sign-in to fail")
+                } catch {}
+
+                XCTAssertNil(manager.publicKey)
+                XCTAssertTrue(try PubkyProfileManager.hasStoredIdentityForBackup(), "\(key)")
+                XCTAssertTrue(PubkyProfileManager.isSessionRestorationSettled, "Wallet backups stall: \(key)")
+            }
+        }
+    }
+
+    @MainActor
     func testDroppingALostAdoptedIdentityEndsPendingSignIn() async throws {
         try await withEmptyIdentityStorage {
             AdoptedPubkyReference.current = (sourceApp: "missing.test.app", pubky: "pubky\(String(repeating: "m", count: 52))")

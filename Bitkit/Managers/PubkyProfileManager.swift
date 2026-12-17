@@ -880,7 +880,9 @@ class PubkyProfileManager: ObservableObject {
         }
     ) async throws {
         return try await ProfileOperationAdmission.shared.withSessionTransition {
+            let wasSettled = Self.isSessionRestorationSettled
             try Self.beginSessionMutation()
+            let revision = Self.sessionRevision
             defer { Self.endSessionMutation() }
             if let publicKey, isProfileSetupPending || AdoptedPubkyReference.current != nil {
                 try await createProfile(
@@ -901,6 +903,12 @@ class PubkyProfileManager: ObservableObject {
             var attempt: PaykitSdkService.CredentialAttempt?
             var preparedProfile: PubkyProfile?
             var acknowledged = false
+            var sessionInstalled = false
+            defer {
+                if !sessionInstalled {
+                    Self.keepSessionRestorationSettled(wasSettled, revision: revision)
+                }
+            }
             do {
                 try await Self.completeIdentityCreation(
                     loadStoredSecretKey: loadStoredSecretKey,
@@ -922,6 +930,10 @@ class PubkyProfileManager: ObservableObject {
                         return publicKey
                     },
                     createProfile: { publicKey in
+                        // A stored key's sign-in installs its session here; a new sign-up installs it once committed.
+                        if attempt == nil {
+                            sessionInstalled = true
+                        }
                         preparedProfile = try await self.createProfile(
                             publicKey: publicKey,
                             name: name,
@@ -940,6 +952,7 @@ class PubkyProfileManager: ObservableObject {
                 if let attempt {
                     let activation = try await PaykitSdkService.shared.commitCredentialAttempt(attempt)
                     acknowledged = true
+                    sessionInstalled = true
                     #if DEBUG
                         await beforeCommittedIdentityInstallForTesting?()
                     #endif
