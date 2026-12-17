@@ -576,7 +576,8 @@ actor PubkySessionService {
     }
 
     func activateRegisteredIdentity(_ identity: PubkyRegisteredIdentity) async throws {
-        _ = try admit()
+        // An identity a teardown voided since it registered is refused here, not after the queue.
+        try check(identity.teardownEpoch)
         try await oneAtATime {
             try await self.activate(identity.session, epoch: identity.teardownEpoch, secretKeyHex: identity.secretKeyHex)
         }
@@ -760,6 +761,8 @@ actor PubkySessionService {
         backend.startRepublish(publicKey ?? newSession.publicKey)
         if startsPaykitWallet {
             await backend.startPaykitWalletIfNodeRunning()
+            // A teardown during the start owns the state from here; the sign-in never reports done.
+            try check(epoch)
         }
     }
 }

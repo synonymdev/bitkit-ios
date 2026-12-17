@@ -618,6 +618,27 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertNil(try Keychain.loadString(key: .paykitSession))
     }
 
+    func testATeardownDuringARegisteringSignUpVoidsTheIdentity() async throws {
+        let gate = Gate()
+        let service = PubkySessionService(backend: .stub(signUp: { _, _, _ in
+            await gate.pass()
+            return Self.grantSession(secret: "signup-secret")
+        }))
+        let registering = Task {
+            try await service.registerIdentity(secretKeyHex: "secret-key", homeserverPublicKey: Self.rawPublicKey, signupCode: nil)
+        }
+        await gate.waitUntilEntered()
+
+        await service.beginProfileTeardown()
+        gate.open()
+
+        do {
+            _ = try await registering.value
+            XCTFail("A sign-up a teardown overtook registers nothing")
+        } catch PubkyServiceError.identityChanged {}
+        XCTAssertNil(try Keychain.loadString(key: .paykitSession))
+    }
+
     func testARegisteredIdentityStoresTheKeyItSignedUpWithWhenItActivates() async throws {
         let service = PubkySessionService(backend: .stub(signUp: { _, _, _ in Self.grantSession(secret: "signup-secret") }))
         let identity = try await service.registerIdentity(secretKeyHex: "secret-key", homeserverPublicKey: Self.rawPublicKey, signupCode: nil)
