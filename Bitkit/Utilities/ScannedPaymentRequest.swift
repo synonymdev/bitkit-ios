@@ -49,17 +49,19 @@ enum ScannedPaymentRequest {
 
     /// Whether `uri`, as the decoder receives it, is a `bitcoin:` URI without an address whose Lightning request, the
     /// first non-empty `lightning` value as bitkit-core reads it, is missing or not a BOLT11 invoice. The decoder would
-    /// resolve an LNURL there over the network.
+    /// resolve an LNURL there over the network. A URI with a segwit fallback (`bc`, `tb`, `bcrt`) does not count: the
+    /// decoder reads it as that address, locally.
     nonisolated static func isAddresslessWithoutInvoice(_ uri: String) -> Bool {
         let request = decoderInput(uri)
         guard hasLiteralPrefix(request.lowercased(), bitcoinWithoutAddress) else { return false }
-        let lightning = queryFields(request).lazy.compactMap { field -> String? in
+        let fields = queryFields(request).compactMap { field -> (key: String, value: String)? in
             let parts = field.unicodeScalars.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
                 .map { String(String.UnicodeScalarView($0)) }
-            guard parts.count == 2, parts[0].lowercased() == "lightning", !parts[1].isEmpty else { return nil }
-            return parts[1]
-        }.first
-        guard let lightning else { return true }
+            guard parts.count == 2, !parts[1].isEmpty else { return nil }
+            return (parts[0].lowercased(), parts[1])
+        }
+        guard !fields.contains(where: { ["bc", "tb", "bcrt"].contains($0.key) }) else { return false }
+        guard let lightning = fields.first(where: { $0.key == "lightning" })?.value else { return true }
         return !isBolt11Invoice(lightning)
     }
 

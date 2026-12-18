@@ -373,7 +373,7 @@ class ScannerManager: ObservableObject {
         func isStillCurrent() -> Bool {
             isOnVisit() && owns(scanID)
         }
-        guard let uri = await readNfcPaymentRequest(scope: scope, isCurrent: isStillCurrent), isStillCurrent() else {
+        guard let uri = await readNfcPaymentRequest(isCurrent: isStillCurrent), isStillCurrent() else {
             completion(nil)
             return
         }
@@ -528,7 +528,7 @@ class ScannerManager: ObservableObject {
 
     /// Reads a payment request over NFC. A failure shows its error only while [isCurrent] holds: a read that ends after
     /// the payer left the scanner, or the app locked, ends quietly.
-    private func readNfcPaymentRequest(scope: ScanHandlingScope = .unrestricted, isCurrent: () -> Bool) async -> String? {
+    private func readNfcPaymentRequest(isCurrent: () -> Bool) async -> String? {
         do {
             let request = try await nfcReader.readPaymentRequest(alertMessage: t("other__nfc_alert"))
             let uri = request.trimmingCharacters(in: .whitespacesAndNewlines)

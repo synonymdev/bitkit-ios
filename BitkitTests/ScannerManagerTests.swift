@@ -337,6 +337,20 @@ final class ScannerManagerTests: XCTestCase {
         }
     }
 
+    func testHardwareSendRefusesAnAddresslessLnurlWithoutDecodingIt() async {
+        let scanner = ScannerManager {}
+        let app = configure(scanner, decodeInvoice: { input in
+            XCTFail("Decoded \(input)")
+            throw DecodingError.InvalidFormat
+        })
+
+        do {
+            try await app.handleScannedData("bitcoin:?lightning=lnurl1dp68gurn8ghj7", scope: .onchainPayments)
+            XCTFail("Expected Hardware Send to refuse an LNURL")
+        } catch {}
+        XCTAssertNil(app.scannedLightningInvoice)
+    }
+
     func testHardwareSendCameraKeepsOnchainAddressInUnifiedRequest() async {
         let scanner = ScannerManager {}
         let app = configure(scanner)

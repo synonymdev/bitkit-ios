@@ -56,6 +56,7 @@ final class ScannedPaymentRequestTests: XCTestCase {
             "bitcoin:?lightning=&lightning=\(invoice)",
             "bitcoin:?lno=lno1qgsq&LIGHTNING=\(invoice.uppercased())",
             "bitcoin:bcrt1qtest?lightning=lnurl1dp68gurn8ghj7",
+            "bitcoin:?bcrt=bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk&lightning=lnurl1dp68gurn8ghj7",
             "lightning:\(invoice)",
         ] {
             XCTAssertFalse(ScannedPaymentRequest.isAddresslessWithoutInvoice(request), request)
