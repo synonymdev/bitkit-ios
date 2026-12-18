@@ -205,7 +205,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
 
     private func settleSavingsSend(attemptId: String, requestId: OnchainSendRequestID, txid: String) async {
         sends.update(attemptId) { $0.txid = txid }
-        // Saving the activity ends the attempt's follow-up, which otherwise holds every later savings send.
+        // Saving the activity ends the attempt's follow-up, which otherwise holds every later savings send. One that fails
+        // here is retried at the next launch and on each observed transaction (`resolveAcceptedRequestSend(walletId:)`).
         do {
             try await OnchainSendAttemptService.shared.resumeAcceptedRequestSend(requestId: requestId, txid: txid, onlyIfIncomplete: true)
         } catch {

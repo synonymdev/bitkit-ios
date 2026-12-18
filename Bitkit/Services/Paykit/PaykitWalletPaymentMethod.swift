@@ -273,7 +273,11 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         }
         // Unreadable, the count leaves a Spark failure unattributed, so it never fails the attempt.
         let sparkAttemptsBefore = await rails.sparkAttempts(paymentHash: paymentHash)
-        guard !Task.isCancelled else { throw CancellationError() }
+        // Nothing went out yet, so a cancelled payment fails its attempt as every other abort before sending does.
+        guard !Task.isCancelled else {
+            _ = try markFailed(attempt, reason: "cancelled")
+            throw MethodError.NotSubmitted(reason: "cancelled")
+        }
         let begun: PaykitMethodAttempt?
         do {
             begun = try journal.beginLightningSend(
