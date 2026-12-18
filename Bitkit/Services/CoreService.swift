@@ -671,14 +671,14 @@ class ActivityService {
                 } else {
                     await fetchTransactionDetails(txid: txid)
                 }
-                if let details {
-                    resolvedContact = await privateOnchainAddressContactResolver?(
-                        resolvedAddress ?? snapshot?.address ?? "Loading...",
-                        details.outputs.compactMap(\.scriptpubkeyAddress)
-                    )
+                let outputs = details?.outputs.compactMap(\.scriptpubkeyAddress) ?? []
+                if details != nil {
+                    resolvedContact = await privateOnchainAddressContactResolver?(resolvedAddress ?? snapshot?.address ?? "Loading...", outputs)
                 }
-                if resolvedContact == nil, let address = resolvedAddress ?? snapshot?.address {
-                    resolvedContact = Self.sentRequestPayerForAddress(address)
+                // Any output of the transaction may be a sent request's address, as one paying several of this wallet's.
+                if resolvedContact == nil {
+                    let addresses = [resolvedAddress ?? snapshot?.address].compactMap { $0 } + outputs
+                    resolvedContact = addresses.lazy.compactMap { Self.sentRequestPayerForAddress($0) }.first
                 }
             }
         }
