@@ -39,10 +39,22 @@ enum PaykitV01Endpoints {
         } catch let PubkyError.FetchFailed(reason) where reason.contains("404") {
             return
         }
+        // One file that fails to go doesn't keep the others; the first failure is reported once every file was tried.
+        var firstFailure: Error?
         for url in files {
             guard let range = url.range(of: path), !url.hasSuffix("/") else { continue }
             try check()
-            try await session.delete(String(url[range.lowerBound...]))
+            do {
+                try await session.delete(String(url[range.lowerBound...]))
+            } catch let PubkyError.FetchFailed(reason) where reason.contains("404") {
+                // Already gone.
+            } catch {
+                try check()
+                firstFailure = firstFailure ?? error
+            }
+        }
+        if let firstFailure {
+            throw firstFailure
         }
     }
 

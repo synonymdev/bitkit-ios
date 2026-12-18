@@ -605,6 +605,24 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(afterTimeout?.sessionSecret, "new-secret", "A stop that ran out releases the hold too")
     }
 
+    @MainActor
+    func testTheWipeRemovesTheV01EndpointsWhileTheSessionStillExists() async throws {
+        let service = PubkySessionService(backend: .stub(signIn: { _ in Self.grantSession(secret: "session-secret") }))
+        _ = try await service.signIn(secretKeyHex: "secret-key")
+        let events = TeardownEvents()
+
+        try await AppReset.withPubkySessionsHeld(service, removeV01Endpoints: {
+            let session = await service.session
+            events.record(session == nil ? "remove without a session" : "remove with the session")
+        }, stopPaykitWallet: {}) {
+            events.record("body")
+        }
+
+        XCTAssertEqual(events.take(), ["remove with the session", "body"], "The endpoints go before the wipe clears the session")
+        let session = await service.session
+        XCTAssertNil(session)
+    }
+
     func testSignOutVoidsRegisteredIdentity() async throws {
         let service = PubkySessionService(backend: .stub(signUp: { _, _, _ in Self.grantSession(secret: "signup-secret") }))
         let identity = try await service.registerIdentity(secretKeyHex: "secret-key", homeserverPublicKey: Self.rawPublicKey, signupCode: nil)

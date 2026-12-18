@@ -65,12 +65,15 @@ final class AppReset: WipeStepExecutor {
     /// No Pubky session activates while `body` runs, and the hold ends before this returns, so a sign-in right after the
     /// wipe, or the next attempt's hold, never races it. As at a sign-out, the Paykit wallet stops first, so an open already
     /// under way ends too; one that doesn't stop in time fails the attempt.
+    /// The Paykit v0.1 endpoints go first, under their own deadline, while the session that may delete them still exists.
     static func withPubkySessionsHeld(
         _ service: PubkySessionService,
+        removeV01Endpoints: () async -> Void = { await PaykitV01Endpoints.removeBeforeSessionEnds() },
         stopPaykitWallet: @escaping () async -> Void = { await PaykitWalletService.shared.shutdown() },
         timeout: Duration = waitTimeout,
         _ body: () async throws -> Void
     ) async throws {
+        await removeV01Endpoints()
         await service.resetForWalletWipe(isWiping: true)
         do {
             try await bounded("paykit wallet", timeout: timeout, stopPaykitWallet)
@@ -93,7 +96,6 @@ final class AppReset: WipeStepExecutor {
             // Before the keychain wipe, which deletes the device secret it needs.
             await Self.runRemoteCleanup {
                 await WakeManager.shared.unregister()
-                await PaykitV01Endpoints.removeBeforeSessionEnds()
             }
         case .resetLocalServices:
             await VssBackupClient.shared.reset()
