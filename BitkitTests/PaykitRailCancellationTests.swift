@@ -24,6 +24,14 @@ final class PaykitRailCancellationTests: XCTestCase {
         XCTAssertFalse(PaykitRailCancellation.stoppedBeforeDispatch(OnchainSendAttemptError.preDispatch(URLError(.timedOut))))
     }
 
+    func testASparkWithdrawalStillPendingIsInDoubtAndOnlyARefusedOneIsNotSent() {
+        let pending = Bitkit.AppError(message: "wallet__payment_failed_description", debugMessage: "Spark withdrawal 'w' is still pending")
+        XCTAssertNil(PaykitLivePaymentRails.sparkRefusal(pending), "A pending withdrawal can still go out, so it is never failed or sent again")
+        XCTAssertEqual(
+            PaykitLivePaymentRails.sparkRefusal(SparkWithdrawalNotSent(underlying: pending)), "spark withdrawal refused"
+        )
+    }
+
     func testTheCheckRefusesOnlyACancelledPayment() async {
         XCTAssertNoThrow(try PaykitRailCancellation.check())
 
