@@ -268,8 +268,11 @@ PR turns Paykit on. Each suite's flows come back in this stack:
 - The Paykit steps of `backup-restore/restore-waits-for-extra-wallets.xml` and
   `security/wallet-wipe-new-profile.xml`: the backup PR.
 
-`pubky-auth`, `profile` and `pubky-profile` keep running: their sign-in, grant and profile flows don't go
-through Paykit.
+The profile journeys that reach the removed contact import and contacts screens wait too:
+`pubky-profile/contact-import-after-leaving.xml`, `pubky-profile/contacts-list-loading.xml`,
+`pubky-profile/ring-choice-rows.xml`, `profile/create-profile.xml` (it waits for Pay Contacts) and the
+imported-contacts runs of `profile/delete-profile.xml`. They come back with the Ring contact import that the
+contacts PR restores. The rest of `pubky-auth`, `profile` and `pubky-profile` keeps running.
 
 ## Porting from Android
 
