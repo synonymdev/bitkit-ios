@@ -1,17 +1,16 @@
 <journey name="Payment Review Refresh Deferral">
   <description>
-    Verifies that a Bitcoin Payment Request stays usable while reviewing and authorizing it, and that closing or backgrounding review does not prevent later requests from arriving; a request is presented only when the app comes to the foreground or is unlocked. Requires two disposable regtest wallets saved as each other's contacts, built with Paykit UI enabled, an existing PIN with payment-PIN enabled and biometric authorization disabled, and at least 10,000 sats in Savings. Use only authorized regtest payments. iOS selects Spending first whenever Spending covers the amount, so select Savings where a step says so. Close a sheet with a downward swipe from its drag indicator.
+    Verifies that a Bitcoin Payment Request stays usable while reviewing and authorizing it, and that closing or backgrounding review does not prevent later requests from arriving. Requires two disposable regtest wallets saved as each other's contacts, built with Paykit UI enabled, an existing PIN with payment-PIN enabled and biometric authorization disabled, and at least 10,000 sats in Savings. Use only authorized regtest payments. iOS selects Spending first whenever Spending covers the amount, so select Savings where a step says so. Close a sheet with a downward swipe from its drag indicator.
   </description>
   <actions>
     <action>On the requester, send the payer an on-chain-only Bitcoin Payment Request for 1,000 sats</action>
-    <action>On the payer, background and reopen the app and complete app unlock; verify the Payment Request sheet (id "PaymentRequestSheet") shows 1,000 sats; select Savings (id "PaymentRequestPayFrom-savings") if it is not selected</action>
+    <action>On the payer, verify the Payment Request sheet (id "PaymentRequestSheet") shows 1,000 sats; select Savings (id "PaymentRequestPayFrom-savings") if it is not selected</action>
     <action>Leave the sheet open for 30 seconds and verify the amount stays 1,000 sats</action>
     <action>On the requester, send the payer a second on-chain-only Bitcoin Payment Request for 2,000 sats</action>
     <action>Verify the open sheet still shows 1,000 sats and is not replaced by the second request</action>
     <action>Tap Pay (id "PaymentRequestConfirmPay") and wait on PIN entry for 30 seconds without authorizing</action>
     <action>Cancel PIN entry, then close the sheet without paying</action>
-    <action>Verify no sheet opens by itself once the first sheet has closed</action>
-    <action>Background and reopen the payer and complete app unlock; verify the second request's sheet opens by itself with 2,000 sats, then close it without paying</action>
+    <action>Verify the second request's sheet opens by itself with 2,000 sats once the first has closed, then close it without paying</action>
     <action>Verify Activity contains no outgoing payment for either request</action>
     <action>Background and reopen the payer and complete app unlock; verify neither request opens again by itself</action>
     <action>Reopen the first request from the bell (id "PaymentRequestsBell") with its Pay (id "PaymentRequestPay-&lt;requestHash&gt;")</action>
@@ -19,6 +18,6 @@
     <action>Tap Pay and complete PIN authorization</action>
     <action>Verify the sheet closes and the toast "Your payment went through." (id "PaymentRequestPaidToast") or "Your payment is on its way." appears</action>
     <action>Verify Activity contains exactly one outgoing payment for the original request</action>
-    <action>Open the bell and verify the original request is listed under EARLIER as Paid and the second remains unpaid under PAYMENT REQUESTS</action>
+    <action>On the requester, verify the original request's card shows Paid and the second request remains unpaid</action>
   </actions>
 </journey>

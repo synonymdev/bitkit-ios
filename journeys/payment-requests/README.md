@@ -20,8 +20,11 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
   screen opens only once the request is delivered. A request is in bitcoin only. Savings is offered only from 547 sats (`Env.dustLimit`);
   Spending only when Lightning can receive.
 - A payable incoming request opens the Payment Request sheet (`PaymentRequestSheet`) by itself, once
-  per request in each app process, only when the app comes to the foreground or is unlocked, or once
-  at the wallet's first feed read after launch or a sign-in, and never over another sheet. One that arrives while the app is in use only shows on the bell. The sheet shows the amount, From, For ("Not specified"
+  per request, after unlock, when the app comes to the foreground, when another sheet closes, and on
+  every feed read once the Paykit wallet has read its feed, so one that arrives while the app is in
+  use opens too; never over another sheet, a sheet still closing or an open drawer, and never before
+  that first feed read. A request whose sheet was shown, by itself or from the bell, never opens by
+  itself again, across relaunches and identity switches, until the wallet is wiped. The sheet shows the amount, From, For ("Not specified"
   without a note), Pay from (Spending or Savings) and the fee. Pay pays, after the PIN check when
   payments ask for one, and the sheet closes; a toast says how it went. If Paykit refuses, the toast
   says nothing was sent and the sheet stays open. If Paykit can't tell whether the payment went out,
@@ -104,7 +107,7 @@ These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what
 
 ## Automatic refresh during review
 
-`automatic-presentation.xml` checks that each received request is presented once, on foreground or
-unlock only, and never over an open sheet. `review-refresh.xml` sends a second request while the
-first sheet is open, then checks that the open review stays usable and the second request is
-presented on the next foreground once the first sheet has closed. These steps set no arrival deadline.
+`automatic-presentation.xml` checks that each received request is presented once and waits for an
+open sheet. `review-refresh.xml` sends a second request while the first sheet is open, then checks
+that the open review stays usable and the second request is presented once the first sheet has
+closed. These steps set no arrival deadline.
