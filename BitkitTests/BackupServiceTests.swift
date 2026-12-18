@@ -993,7 +993,7 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
     }
 
     /// The fixture's attempt as one paying a v0.1 request from `payer`.
-    private func requestAttempt(payer: String) throws -> OnchainSendAttemptBackup {
+    private func requestAttempt(payer: String, periodStartsAt: String? = nil) throws -> OnchainSendAttemptBackup {
         var attempt = try XCTUnwrap(
             JSONDecoder().decode([String: JSONValue].self, from: masterBackup)["paykitPaymentState"].flatMap {
                 if case let .object(state) = $0, case let .object(attempt) = state["activeOnchainAttempt"] {
@@ -1003,7 +1003,10 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
                 }
             }
         )
-        attempt["requestId"] = .object(["paymentRequestId": .string("r"), "counterparty": .string("c"), "billingPeriodStartsAt": .null])
+        attempt["requestId"] = .object([
+            "paymentRequestId": .string("r"), "counterparty": .string("c"),
+            "billingPeriodStartsAt": periodStartsAt.map(JSONValue.string) ?? .null,
+        ])
         attempt["payerIdentity"] = .string(payer)
         return try JSONDecoder().decode(OnchainSendAttemptBackup.self, from: JSONEncoder().encode(attempt))
     }
@@ -1038,6 +1041,37 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         let again = try XCTUnwrap(LegacyPaykitWalletBackup(paykitPaymentState: state.legacyPaykitState)
             .paymentState(activeOnchainAttempt: attempt, localProofs: [localProof(payer: payer)]))
         XCTAssertEqual(again.legacyPaykitState, state.legacyPaykitState, "A proof already backed up is not added twice")
+    }
+
+    func testAPeriodicRequestPaymentGoesUpWithItsPeriodAsThreeTwoRestoresIt() throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        let remote = try LegacyPaykitWalletBackup(JSONDecoder().decode(WalletBackupV1.self, from: masterBackup))
+        let (startsAt, endsAt) = ("2026-12-01T00:00:00Z", "2027-01-01T00:00:00Z")
+        func periodic(_ start: String) -> [String: JSONValue] {
+            var proof = localProof(payer: payer)
+            // As 3.2.0 encoded it: dates as numbers, the exact timestamps beside them.
+            proof["requestId"] = .object(["paymentRequestId": .string("r"), "counterparty": .string("c"), "billingPeriodStartsAt": .int(1)])
+            proof["billingPeriod"] = .object([
+                "startsAt": .int(1), "endsAt": .int(2), "startsAtTimestamp": .string(start), "endsAtTimestamp": .string(endsAt),
+            ])
+            return proof
+        }
+
+        let state = try XCTUnwrap(remote.paymentState(
+            activeOnchainAttempt: requestAttempt(payer: payer, periodStartsAt: startsAt),
+            localProofs: [periodic("2026-11-01T00:00:00Z"), periodic(startsAt)]
+        ))
+
+        guard case let .array(proofs) = state.legacyPaykitState["pendingProofs"], case let .object(added) = proofs.last else {
+            return XCTFail("The local proof is not backed up")
+        }
+        XCTAssertEqual(added["requestId"], .object([
+            "paymentRequestId": .string("r"), "counterparty": .string("c"), "billingPeriodStartsAt": .string(startsAt),
+        ]))
+        XCTAssertEqual(added["billingPeriod"], .object(["startsAt": .string(startsAt), "endsAt": .string(endsAt)]))
+        XCTAssertThrowsError(try remote.paymentState(
+            activeOnchainAttempt: requestAttempt(payer: payer, periodStartsAt: startsAt), localProofs: [localProof(payer: payer)]
+        ), "A proof for no period doesn't pay this one")
     }
 
     func testARequestPaymentWithoutAMatchingProofDefersTheUpload() throws {

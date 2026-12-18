@@ -156,16 +156,15 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
                 []
             }
             let isBackedUp = pending.contains { proof in
-                guard case let .object(fields) = proof else { return false }
-                return Self.proof(fields, startedFor: attempt, request: request, billingPeriodStartsAt: request.billingPeriodStartsAt)
+                guard case let .object(fields) = proof, case let .object(id) = fields["requestId"] else { return false }
+                return id["billingPeriodStartsAt"] ?? .null == request.billingPeriodStartsAt.map(JSONValue.string) ?? .null &&
+                    Self.proof(fields, startedFor: attempt, request: request)
             }
             if !isBackedUp {
-                guard request.billingPeriodStartsAt == nil,
-                      let local = localProofs.first(where: {
-                          $0["billingPeriod"] ?? .null == .null &&
-                              Self.proof($0, startedFor: attempt, request: request, billingPeriodStartsAt: nil)
-                      })
-                else { throw OnchainSendAttemptError.unresolved }
+                // 3.2.0 kept a request's period on the proof, and only as a date on its request id.
+                guard let local = localProofs.first(where: {
+                    Self.localPeriod($0)?.startsAt == request.billingPeriodStartsAt && Self.proof($0, startedFor: attempt, request: request)
+                }) else { throw OnchainSendAttemptError.unresolved }
                 state["pendingProofs"] = .array(pending + [.object(Self.backupProof(local))])
             }
         }
@@ -187,14 +186,12 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
 
     /// The match 3.2.0's restore looks for: the payer's started on-chain proof of this request, to this address and amount.
     private static func proof(
-        _ fields: [String: JSONValue], startedFor attempt: OnchainSendAttemptBackup, request: OnchainSendAttemptBackup.RequestID,
-        billingPeriodStartsAt: String?
+        _ fields: [String: JSONValue], startedFor attempt: OnchainSendAttemptBackup, request: OnchainSendAttemptBackup.RequestID
     ) -> Bool {
         guard case let .string(identity) = fields["identity"], let payer = attempt.payerIdentity,
               PubkyPublicKeyFormat.matches(identity, payer),
               case let .object(id) = fields["requestId"],
               id["paymentRequestId"] == .string(request.paymentRequestId), id["counterparty"] == .string(request.counterparty),
-              id["billingPeriodStartsAt"] ?? .null == billingPeriodStartsAt.map(JSONValue.string) ?? .null,
               fields["kind"] == .string("bitcoin-onchain-txid"), fields["paymentStarted"] == .bool(true),
               fields["onchainAddress"] == .string(attempt.address),
               number(fields["onchainAmountSats"]).map(String.init) == attempt.amountSats
@@ -211,7 +208,15 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         }
     }
 
-    /// A stored proof in the backup's shape: the fields 3.2.0 backs up, with an unperiodic request id.
+    /// The billing period of a proof 3.2.0 kept on this device, as the timestamps its backup writes.
+    private static func localPeriod(_ local: [String: JSONValue]) -> (startsAt: String, endsAt: String)? {
+        guard case let .object(period) = local["billingPeriod"],
+              case let .string(startsAt) = period["startsAtTimestamp"], case let .string(endsAt) = period["endsAtTimestamp"]
+        else { return nil }
+        return (startsAt, endsAt)
+    }
+
+    /// A stored proof in the backup's shape: the fields 3.2.0 backs up, with the period's start on the request id.
     private static func backupProof(_ local: [String: JSONValue]) -> [String: JSONValue] {
         let kept = [
             "identity", "paymentAppId", "paymentEndpointIdentifier", "kind", "paymentStarted", "paymentIdentifier", "proofData",
@@ -220,13 +225,14 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
             "previousPrivatePaymentListVersion", "onchainAcceptanceVerified",
         ]
         var proof = local.filter { kept.contains($0.key) }
+        let period = localPeriod(local)
         if case let .object(id) = local["requestId"] {
             proof["requestId"] = .object([
                 "paymentRequestId": id["paymentRequestId"] ?? .null, "counterparty": id["counterparty"] ?? .null,
-                "billingPeriodStartsAt": .null,
+                "billingPeriodStartsAt": period.map { .string($0.startsAt) } ?? .null,
             ])
         }
-        proof["billingPeriod"] = .null
+        proof["billingPeriod"] = period.map { .object(["startsAt": .string($0.startsAt), "endsAt": .string($0.endsAt)]) } ?? .null
         proof["onchainMatchingTransactionIdsBeforeAttempt"] = local["onchainMatchingTransactionIdsBeforeAttempt"] ?? .array([])
         if proof["onchainMatchingTransactionIdsBeforeAttempt"] == .null {
             proof["onchainMatchingTransactionIdsBeforeAttempt"] = .array([])
