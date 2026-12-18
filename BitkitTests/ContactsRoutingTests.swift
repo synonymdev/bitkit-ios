@@ -353,6 +353,40 @@ final class ContactsRoutingTests: XCTestCase {
         XCTAssertEqual(contacts.preparedImports, 0)
     }
 
+    func testAContactLinkWaitsForTheClosedPaykitWalletThenRoutes() async throws {
+        let savedReference = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = savedReference }
+        AdoptedPubkyReference.current = nil
+        let contacts = ClosedWalletContactsManager()
+        var waits = 0
+        let router = ContactLinkRouter(isPaykitUIEnabled: { true }, awaitWallet: { _ in
+            waits += 1
+            contacts.isWalletOpen = true
+            return .open
+        })
+        router.mounted(isSceneActive: true)
+        let app = AppViewModel()
+        let profile = PubkyProfileManager()
+        profile.publicKey = ownKey
+        profile.authState = .authenticated
+        profile.isInitialized = true
+        let link = try XCTUnwrap(URL(string: "bitkit://contact?pubky=\(contactKey)"))
+        var routedLinks: [URL?] = []
+
+        app.retainDeepLink(link)
+        await router.handle(app: app, profile: profile, contacts: contacts) {
+            routedLinks.append(app.pendingDeepLinkURL)
+        }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(5))
+        while routedLinks.isEmpty, clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        XCTAssertEqual(waits, 1, "A closed wallet makes the link wait for it")
+        XCTAssertEqual(routedLinks, [link], "Once the wallet opens the link routes, never dropped with a scan error")
+    }
+
     func testAContactLinkFailsAtOnceForARingIdentity() async {
         let savedReference = AdoptedPubkyReference.current
         defer { AdoptedPubkyReference.current = savedReference }
@@ -438,6 +472,15 @@ final class ContactsRoutingTests: XCTestCase {
 private final class FailingRefreshContactsManager: ContactsManager {
     override func refreshContacts(for _: String, while _: @MainActor () -> Bool = { true }) async throws {
         throw URLError(.notConnectedToInternet)
+    }
+}
+
+@MainActor
+private final class ClosedWalletContactsManager: ContactsManager {
+    var isWalletOpen = false
+
+    override func refreshContacts(for publicKey: String, while isCurrent: @MainActor () -> Bool = { true }) async throws {
+        guard isWalletOpen else { throw PaykitContactsError.walletUnavailable }
     }
 }
 
