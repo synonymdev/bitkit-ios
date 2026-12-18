@@ -32,6 +32,34 @@ final class PaykitImportedAllowanceHistoryTests: XCTestCase {
                        ["r1", "r2"])
     }
 
+    func testEmptyListsThisPhoneAlreadyWritesAreFilledAndOnlyAutomaticSuccessesCount() throws {
+        let own = try wallet(["groups": [], "journal": []])
+        var manual = paid("r3", 5)
+        manual["isAutomatic"] = false
+        var failed = paid("r4", 6)
+        failed["stage"] = "failed"
+        // The same payment again, its counterparty written as the bare key.
+        var prefixed = paid("r1", 12)
+        prefixed["requestId"] = ["paymentRequestId": "r1", "counterparty": String(counterparty.dropFirst(5)),
+                                 "billingPeriodStartsAt": NSNull()]
+        let other = try wallet(["journal": [paid("r1", 12), manual, failed, prefixed]])
+        try sut.refresh(local: own, merged: vssMergeJson(category: "WALLET", local: own, stored: other))
+
+        let entry = try XCTUnwrap(allowances(in: sut.fillGaps(own, own: own))[identity] as? [String: Any])
+
+        XCTAssertEqual(journalIds(entry).count, 4)
+        XCTAssertEqual((entry["autoPaidSatsByAllowance"] as? [String: NSNumber])?[key], 12)
+    }
+
+    func testTotalsKeptWithoutTheirRequestIdsAreNotCountedAgain() throws {
+        let own = try wallet(nil)
+        let other = try wallet(["journal": [paid("r1", 12)], "autoPaidSatsByAllowance": [key: 12]])
+
+        try sut.refresh(local: own, merged: vssMergeJson(category: "WALLET", local: own, stored: other))
+
+        XCTAssertEqual(try (savedEntry()["autoPaidSatsByAllowance"] as? [String: NSNumber])?[key], 12)
+    }
+
     func testAnEmptyUploadFromAnOlderAppKeepsTheSavedHistory() throws {
         let own = try wallet(nil)
         try sut.refresh(local: own, merged: vssMergeJson(category: "WALLET", local: own, stored: wallet(["journal": [paid("r1", 12)]])))

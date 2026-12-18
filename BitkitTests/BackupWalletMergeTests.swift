@@ -7,9 +7,15 @@ import XCTest
 final class BackupWalletMergeTests: XCTestCase {
     private let identity = "pubkyidentity"
 
+    override func setUp() async throws {
+        try await super.setUp()
+        try Keychain.delete(key: .paykitImportedAllowanceHistory)
+    }
+
     override func tearDown() async throws {
         // A restored copy is marked seen on the shared client.
         await Bitkit.VssBackupClient.shared.reset()
+        try Keychain.delete(key: .paykitImportedAllowanceHistory)
         try await super.tearDown()
     }
 

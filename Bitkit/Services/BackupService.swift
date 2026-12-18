@@ -1776,6 +1776,7 @@ class BackupService {
             throw UnreadableStoredCopy(underlying: error)
         }
         guard isCurrent() else { throw StartupMergeStopped() }
+        try importedAllowanceHistory.refresh(local: local, merged: merged)
         try await LocalMergeStateUnavailable.wrapping {
             try await applyWalletAdditions(BackupMerge.walletAdditions(merged: merged, local: local, stored: stored))
         }

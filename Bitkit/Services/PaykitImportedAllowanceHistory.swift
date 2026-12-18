@@ -10,9 +10,10 @@ struct PaykitImportedAllowanceHistory {
     private static let paidIds = "autoPaidRequestIds"
     private static let paidSats = "autoPaidSatsByAllowance"
     private static let fields = [groups, journal, paidIds, paidSats]
-    /// The fields an allowance state needs to be read back, for an identity only the other device has.
+    /// Every field an allowance state backup writes, empty, for an identity only the other device has.
     private static let newEntry: [String: Any] = [
         groups: [], journal: [], "presentedProposalIds": [], "unannouncedOfferIds": [], "notifiedRequestIds": [],
+        "lastTrustedTime": NSNull(), "ledgerRevisionFloor": NSNull(), "automaticSpends": [], "endedAllowanceIds": [],
     ]
 
     var load: () throws -> Data? = { try Keychain.load(key: .paykitImportedAllowanceHistory) }
@@ -70,7 +71,11 @@ struct PaykitImportedAllowanceHistory {
 
     private func loadAll() throws -> [String: Any] {
         guard let data = try load() else { return [:] }
-        return try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        guard let saved = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            Logger.warn("Failed to read imported allowance history, starting over", context: "PaykitAllowance")
+            return [:]
+        }
+        return saved
     }
 
     private static func allowances(in wallet: Data) -> [String: Any] {
@@ -79,9 +84,12 @@ struct PaykitImportedAllowanceHistory {
     }
 
     private static func withJournalTotals(_ entry: [String: Any]) -> [String: Any] {
-        var counted = entry[paidIds] as? [[String: Any]] ?? []
+        // Totals this build can't read, or kept without their request ids, stay as they are rather than counted twice.
+        guard var counted = isEmpty(entry[paidIds]) ? [] : entry[paidIds] as? [[String: Any]],
+              var totals = isEmpty(entry[paidSats]) ? [:] : entry[paidSats] as? [String: Any],
+              !(counted.isEmpty && !totals.isEmpty)
+        else { return entry }
         var countedKeys = Set(counted.map(requestKey))
-        var totals = entry[paidSats] as? [String: Any] ?? [:]
         var changed = false
         for payment in entry[journal] as? [[String: Any]] ?? [] {
             guard payment["isAutomatic"] as? Bool == true,
