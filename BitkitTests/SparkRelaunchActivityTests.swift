@@ -124,7 +124,19 @@ final class SparkRelaunchActivityTests: XCTestCase {
         guard case let .lightning(lightning)? = activity else { return XCTFail("The payment wasn't recorded") }
         XCTAssertEqual(lightning.contact, payer)
         XCTAssertNil(PaykitSentRequest.payer(forPaymentHash: "other", in: [order]), "Only the request sent with that invoice names its payer")
+        XCTAssertEqual(PaykitSentRequest.payer(forPaymentHash: hash.uppercased(), in: [order]), payer, "A hash matches in either case")
         _ = try? await CoreService.shared.activity.delete(id: hash)
+    }
+
+    func testAnOnchainPaymentToARequestsAddressNamesItsPayer() {
+        let payer = "pubky" + String(repeating: "y", count: 52)
+        let address = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
+        let order = PaykitSentRequest(
+            id: UUID(), payer: payer, sats: 20, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: address
+        )
+
+        XCTAssertEqual(PaykitSentRequest.payer(forAddress: address.uppercased(), in: [order]), payer)
+        XCTAssertNil(PaykitSentRequest.payer(forAddress: "bcrt1qother", in: [order]), "Only the request sent with that address names its payer")
     }
 
     func testASwapHoldPaymentIsRecordedWithTheSwapsAmountFeeAndNote() async throws {
