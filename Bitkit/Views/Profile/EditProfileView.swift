@@ -111,8 +111,9 @@ struct EditProfileView: View {
         }
         .accessibilityIdentifier("EditProfileAvatar")
         .accessibilityLabel(t("profile__create_avatar_label"))
-        .onChange(of: selectedPhotoItem) { _, newItem in
-            Task { await loadSelectedImage(newItem) }
+        // A newer pick cancels the load of the one before, so a slower earlier load never replaces it.
+        .task(id: selectedPhotoItem) {
+            await loadSelectedImage(selectedPhotoItem)
         }
         .frame(maxWidth: .infinity)
     }
@@ -146,12 +147,13 @@ struct EditProfileView: View {
     private func loadSelectedImage(_ item: PhotosPickerItem?) async {
         guard let item else { return }
         do {
-            if let data = try await item.loadTransferable(type: Data.self),
-               let uiImage = UIImage(data: data)
-            {
+            let data = try await item.loadTransferable(type: Data.self)
+            guard !Task.isCancelled else { return }
+            if let data, let uiImage = UIImage(data: data) {
                 avatarImage = uiImage
             }
         } catch {
+            guard !Task.isCancelled else { return }
             Logger.error("Failed to load selected image: \(error)", context: "EditProfileView")
         }
         selectedPhotoItem = nil
