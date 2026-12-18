@@ -105,10 +105,11 @@ final class PaykitWalletService: Sendable {
     /// the wallet is off, not installed, in use by another process or fails to open.
     /// The wake runs in turn with start, shutdown and wipe, so they wait for it.
     func openForWake() async -> [PaykitIncomingRequest]? {
-        guard await Self.allowsOpen(), let secretKeyHex = Self.heldSecretKeyHex(),
-              let identity = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
-        else { return nil }
-        return await lifecycle.whileClosed { attempt in
+        await lifecycle.whileClosed { attempt in
+            // Checked in turn, as `openWallet` does: a wipe or sign-out queued before the wake has ended by now.
+            guard await Self.allowsOpen(), let secretKeyHex = Self.heldSecretKeyHex(),
+                  let identity = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+            else { return nil }
             var wake = PaykitWalletWake(homeserver: { PaykitHomeserver.app() })
             wake.identity = { identity }
             return await wake.openForWake(isCurrent: { attempt.isCurrent })
