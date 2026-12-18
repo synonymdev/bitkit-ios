@@ -1,5 +1,6 @@
 import BitkitCore
 import Foundation
+import LDKNode
 import Paykit
 
 /// A one-time request a contact sent this identity, as Paykit holds it.
@@ -160,6 +161,17 @@ struct PaykitSentRequest: Codable, Identifiable, Equatable {
     var status: Status = .sending
     /// A USDT request's amount in atomic units; `sats` is then 0.
     var usdtUnits: UInt64?
+
+    /// The note of the sent request whose invoice has `paymentHash`, nil when none has or its note is empty.
+    static func note(forPaymentHash paymentHash: String, in orders: [PaykitSentRequest]) -> String? {
+        let order = orders.first { order in
+            guard !order.note.isEmpty, let invoice = order.invoice, let parsed = try? Bolt11Invoice.fromStr(invoiceStr: invoice) else {
+                return false
+            }
+            return String(parsed.paymentHash()) == paymentHash
+        }
+        return order?.note
+    }
 
     /// The status the user sees: a request the payer hasn't accepted reads expired once its expiry passed. One already
     /// accepted, paid or ended keeps its own status.
