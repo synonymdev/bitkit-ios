@@ -431,10 +431,20 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     private func swapStatus(_ send: PaykitRailOnchainSend) async throws -> PaykitRailOnchainStatus {
         guard let swapId = send.swapId else { return .pending }
         do {
-            return try await PubkySwapsRouteService.claimTxid(swapId: swapId).map { .sent(txid: $0) } ?? .pending
+            if let txid = try await PubkySwapsRouteService.claimTxid(swapId: swapId) {
+                return .sent(txid: txid)
+            }
         } catch PubkySwapClaimError.failed {
             return .failed
         }
+        guard let holdHash = send.holdHash, let hold = try? await lightningPayment(paymentHash: holdHash) else { return .pending }
+        return Self.swapStatus(hold: hold)
+    }
+
+    /// A swap whose hold payment failed on every rail never paid the provider, so it ends now rather than when the
+    /// swap's lockup times out; a hold still in flight or paid waits for the claim.
+    static func swapStatus(hold: PaykitRailPayment) -> PaykitRailOnchainStatus {
+        hold.status == .failed ? .failed : .pending
     }
 
     private func sparkStatus(_ send: PaykitRailOnchainSend) async throws -> PaykitRailOnchainStatus {

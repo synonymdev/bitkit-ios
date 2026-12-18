@@ -940,6 +940,16 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(try PaykitLivePaymentRails.combined(ldk: .unknown, rail: .unknown, latestAttempt: nil), .unknown)
     }
 
+    func testASwapEndsOnceItsHoldPaymentFailed() {
+        XCTAssertEqual(PaykitLivePaymentRails.swapStatus(hold: PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 1)), .failed)
+        XCTAssertEqual(PaykitLivePaymentRails.swapStatus(hold: PaykitRailPayment(status: .pending, preimage: nil, timestampMs: 1)), .pending)
+        XCTAssertEqual(
+            PaykitLivePaymentRails.swapStatus(hold: PaykitRailPayment(status: .succeeded, preimage: "p", timestampMs: 1)),
+            .pending,
+            "A paid hold waits for the claim"
+        )
+    }
+
     func testWholeSatsRoundUpWithoutOverflowing() {
         XCTAssertEqual(PaykitBitcoin.satsRoundedUp(msats: 0), 0)
         XCTAssertEqual(PaykitBitcoin.satsRoundedUp(msats: 1000), 1)
