@@ -724,6 +724,25 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertEqual(recorder.events, ["end wait", "feed ended"], "A wake or reads from before the shutdown go with it")
     }
 
+    func testAWipeWaitsForAPaymentOutcomeStillBeingHandledBeforeItRemovesTheStore() async throws {
+        let recorder = Recorder()
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { _ in "wallet" },
+            close: { _ in recorder.record("close") },
+            feed: { _ in },
+            removeStore: { recorder.record("remove store") },
+            drain: {
+                try? await Task.sleep(for: .milliseconds(50))
+                recorder.record("outcome handled")
+            }
+        ))
+        await lifecycle.start()
+
+        try await lifecycle.wipe()
+
+        XCTAssertEqual(recorder.events, ["close", "outcome handled", "remove store"])
+    }
+
     func testWipeRemovesTheStoreOnlyAfterTheFeedEnded() async throws {
         let recorder = Recorder()
         let lifecycle = makeLifecycle(recorder)
