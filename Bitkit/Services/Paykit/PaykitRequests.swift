@@ -143,7 +143,8 @@ struct PaykitPaymentConfirmation: Equatable {
 /// A request this identity sent: the host's own order, kept before Paykit sends it.
 struct PaykitSentRequest: Codable, Identifiable, Equatable {
     enum Status: String, Codable {
-        case sending, requested, accepted, declined, cancelled, proofReceived, paid, failed
+        /// `expired` is only shown, never stored: see `shownStatus(at:)`.
+        case sending, requested, accepted, declined, cancelled, proofReceived, paid, failed, expired
     }
 
     let id: UUID
@@ -159,6 +160,13 @@ struct PaykitSentRequest: Codable, Identifiable, Equatable {
     var status: Status = .sending
     /// A USDT request's amount in atomic units; `sats` is then 0.
     var usdtUnits: UInt64?
+
+    /// The status the user sees: a request the payer hasn't accepted reads expired once its expiry passed. One already
+    /// accepted, paid or ended keeps its own status.
+    func shownStatus(at now: Date = Date()) -> Status {
+        guard [.sending, .requested].contains(status), let expiresAt, expiresAt <= now else { return status }
+        return .expired
+    }
 }
 
 /// A public endpoint a payee's app publishes, as the payer reads it.

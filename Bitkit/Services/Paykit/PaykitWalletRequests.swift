@@ -374,15 +374,25 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// The record an order whose send went unanswered made: the only one to that payer for that amount that no other
-    /// order holds.
+    /// order holds, while no other order still unlinked asked that payer for that amount. A payee's record carries no
+    /// payment reference, so two such orders can't be told apart and both stay unlinked rather than risk swapping.
     static func unlinkedRecord(of order: PaykitSentRequest, in records: [PayeeRequest], orders: [PaykitSentRequest]) -> Data? {
         guard let peer = try? PaykitWalletContacts.peer(order.payer) else { return nil }
-        let amount = order.usdtUnits.map(PaykitUsdt.amount(units:)) ?? PaykitBitcoin.amount(sats: order.sats)
+        let amount = Self.amount(of: order)
+        let isTwin = { (other: PaykitSentRequest) in
+            other.id != order.id && other.requestHash == nil && Self.amount(of: other) == amount
+                && PubkyPublicKeyFormat.matches(other.payer, order.payer)
+        }
+        guard !orders.contains(where: isTwin) else { return nil }
         let linked = Set(orders.compactMap(\.requestHash))
         let matches = records.filter {
             $0.payer == peer && $0.amount == amount && !$0.recurring && $0.requestHash.map { !linked.contains($0) } == true
         }
         return matches.count == 1 ? matches[0].requestHash : nil
+    }
+
+    private static func amount(of order: PaykitSentRequest) -> Amount {
+        order.usdtUnits.map(PaykitUsdt.amount(units:)) ?? PaykitBitcoin.amount(sats: order.sats)
     }
 
     static func status(_ status: PayeeStatus, current: PaykitSentRequest.Status) -> PaykitSentRequest.Status {

@@ -25,6 +25,7 @@ enum PaymentRequestDisplay {
         case .proofReceived: "wallet__payment_request_status_proof_submitted"
         case .paid: "wallet__payment_request_status_paid"
         case .failed: "wallet__payment_request_status_unavailable"
+        case .expired: "wallet__payment_request_status_expired"
         }
     }
 
@@ -39,7 +40,7 @@ enum PaymentRequestDisplay {
     static func isActive(_ status: PaykitSentRequest.Status) -> Bool {
         switch status {
         case .sending, .requested, .accepted, .proofReceived: true
-        case .declined, .cancelled, .paid, .failed: false
+        case .declined, .cancelled, .paid, .failed, .expired: false
         }
     }
 }
@@ -243,7 +244,7 @@ struct PaymentRequestsView: View {
     }
 
     private var activeSent: [PaykitSentRequest] {
-        model.sent.filter { PaymentRequestDisplay.isActive($0.status) }
+        model.sent.filter { PaymentRequestDisplay.isActive($0.shownStatus()) }
     }
 
     private var pastIncoming: [PaykitIncomingRequest] {
@@ -255,7 +256,7 @@ struct PaymentRequestsView: View {
     }
 
     private var pastSent: [PaykitSentRequest] {
-        model.sent.filter { !PaymentRequestDisplay.isActive($0.status) }
+        model.sent.filter { !PaymentRequestDisplay.isActive($0.shownStatus()) }
     }
 
     var body: some View {
@@ -331,7 +332,7 @@ struct PaymentRequestsView: View {
             counterparty: request.payer,
             amount: request.usdtUnits.map(PaykitUsdt.amount(units:)) ?? PaykitBitcoin.amount(sats: request.sats),
             note: request.note,
-            status: t(PaymentRequestDisplay.statusKey(request.status)),
+            status: t(PaymentRequestDisplay.statusKey(request.shownStatus())),
             isHighlighted: false,
             accessibilityId: request.id.uuidString
         )
