@@ -169,8 +169,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         if spark.isReady, spark.sendableSats >= sats {
             do {
                 return try await sendThroughSpark(address: address, sats: sats, maxFeeSats: maxFeeSats, attemptId: attemptId)
-            } catch PaykitRailError.notSent where PubkySwapsRouteService.isEnabled {
-                // Spark sent nothing, so a swap can't pay twice.
+            } catch let PaykitRailError.notSent(reason) where PubkySwapsRouteService.isEnabled && reason != "cancelled" {
+                // Spark sent nothing, so a swap can't pay twice. A cancelled payment, such as one a wipe stopped, ends here.
             }
         }
         guard !Task.isCancelled else { throw PaykitRailError.notSent("cancelled") }
