@@ -416,6 +416,9 @@ class PubkyProfileManager: ObservableObject {
             updatePromptRevision = nil
             Logger.info("Paykit session restored for \(pk)", context: "PubkyProfileManager")
             Task { await loadProfile() }
+            // Once per identity after the update from v0.1, with this session's secret, so a sign-out stops it. A sign-in,
+            // creation or Ring adoption never runs it, as the identity may still be live on a device with v0.1.
+            Task.detached { await PaykitV01Endpoints.removeOnce(identity: pk) }
         case .restorationFailed, .restorationNeedsUpdate:
             sessionRestorationDeferred = false
             hasUnrestoredSession = true

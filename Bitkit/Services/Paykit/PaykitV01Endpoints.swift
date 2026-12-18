@@ -13,11 +13,32 @@ enum PaykitV01Endpoints {
         ("/pub/paykit/v0/", ["app-registry.json", "shared-state.bin"]),
     ]
     private static let context = "PaykitV01Endpoints"
+    /// The identities whose endpoints were removed after the update, so a restored session removes them once for each.
+    static let removedKey = "paykitV01PublicEndpointsRemoved"
+    static let pageSize: UInt16 = 100
 
-    /// The session calls the removal makes, so a test can stand in for the homeserver.
+    /// The calls the removal makes, so a test can stand in for the homeserver: a page of a folder's listing after
+    /// `cursor`, and a delete through the session.
     struct Session: Sendable {
-        var list: @Sendable (_ dirPath: String) async throws -> [String]
+        var list: @Sendable (_ dirPath: String, _ cursor: String?) async throws -> [String]
         var delete: @Sendable (_ path: String) async throws -> Void
+    }
+
+    /// For a session restored after the update from v0.1: removes the identity's endpoints unless that already succeeded
+    /// for it, and remembers a removal that did. A failure only logs, so the next restore tries again.
+    static func removeOnce(
+        identity: String,
+        defaults: UserDefaults = .standard,
+        remove: @Sendable (String) async throws -> Void = { try await PaykitV01Endpoints.remove(identity: $0, isCurrent: { true }) }
+    ) async {
+        guard let identity = PubkyPublicKeyFormat.normalized(identity),
+              !(defaults.stringArray(forKey: removedKey) ?? []).contains(identity) else { return }
+        do {
+            try await remove(identity)
+            defaults.set(Array(Set(defaults.stringArray(forKey: removedKey) ?? []).union([identity])).sorted(), forKey: removedKey)
+        } catch {
+            Logger.warn("Paykit v0.1 endpoints not removed: \(error)", context: context)
+        }
     }
 
     /// Deletes the endpoint files under `identity`'s session, stopping once `isCurrent` turns false.
@@ -25,9 +46,10 @@ enum PaykitV01Endpoints {
         try Task.checkCancellation()
         guard isCurrent() else { throw CancellationError() }
         let secret = try await PubkySessionService.shared.requireSessionSecret(expectedIdentity: identity)
+        let owner = PubkyPublicKeyFormat.normalized(identity).map { String($0.dropFirst("pubky".count)) } ?? identity
         try await remove(
             session: Session(
-                list: { try await pubkySessionList(sessionSecret: secret, dirPath: $0) },
+                list: { try await PubkyService.listPublicDirectoryPage(uri: "pubky://\(owner)\($0)", cursor: $1, limit: pageSize) },
                 delete: { try await pubkySessionDelete(sessionSecret: secret, path: $0) }
             ),
             isCurrent: isCurrent
@@ -43,9 +65,16 @@ enum PaykitV01Endpoints {
         var firstFailure: Error?
         for folder in folders {
             try check()
-            let files: [String]
+            var files: [String] = []
             do {
-                files = try await session.list(folder.path)
+                // Page by page: a folder can hold more files than one listing returns.
+                var cursor: String?
+                repeat {
+                    let page = try await session.list(folder.path, cursor)
+                    files += page
+                    cursor = page.count < pageSize ? nil : page.last
+                    try check()
+                } while cursor != nil
             } catch let PubkyError.FetchFailed(reason) where reason.contains("404") {
                 continue
             } catch {

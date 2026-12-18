@@ -16,7 +16,7 @@ final class PaykitV01EndpointsTests: XCTestCase {
         let app = "/pub/paykit/v0/apps/bitkit/endpoints/"
         let root = "/pub/paykit/v0/"
         let session = PaykitV01Endpoints.Session(
-            list: { dir in
+            list: { dir, _ in
                 switch dir {
                 case app: ["\(owner)\(app)onchain", "\(owner)\(app)lightning"]
                 case root: [
@@ -43,7 +43,7 @@ final class PaykitV01EndpointsTests: XCTestCase {
         let homeserver = Homeserver()
         let dir = "/pub/paykit/v0/apps/bitkit/endpoints/"
         let session = PaykitV01Endpoints.Session(
-            list: { listed in
+            list: { listed, _ in
                 guard listed == dir else { throw PubkyError.FetchFailed(reason: "404 Not Found") }
                 return ["pubky://abc\(dir)gone", "pubky://abc\(dir)failing", "pubky://abc\(dir)onchain"]
             },
@@ -69,10 +69,46 @@ final class PaykitV01EndpointsTests: XCTestCase {
 
     func testAMissingEndpointsDirectoryIsNothingToRemove() async throws {
         let session = PaykitV01Endpoints.Session(
-            list: { _ in throw PubkyError.FetchFailed(reason: "404 Not Found") },
+            list: { _, _ in throw PubkyError.FetchFailed(reason: "404 Not Found") },
             delete: { _ in XCTFail("Nothing is listed, so nothing is deleted") }
         )
 
         try await PaykitV01Endpoints.remove(session: session, isCurrent: { true })
+    }
+
+    func testAFolderLongerThanOneListingIsReadPageByPage() async throws {
+        let homeserver = Homeserver()
+        let dir = "/pub/paykit/v0/apps/bitkit/endpoints/"
+        let files = (0 ..< Int(PaykitV01Endpoints.pageSize) + 1).map { "pubky://abc\(dir)method-\($0)" }
+        let session = PaykitV01Endpoints.Session(
+            list: { listed, cursor in
+                guard listed == dir else { return [] }
+                let start = cursor.flatMap { files.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+                return Array(files[start...].prefix(Int(PaykitV01Endpoints.pageSize)))
+            },
+            delete: { await homeserver.delete($0) }
+        )
+
+        try await PaykitV01Endpoints.remove(session: session, isCurrent: { true })
+
+        let deleted = await homeserver.deleted
+        XCTAssertEqual(deleted.count, files.count, "The file on the second page goes too")
+    }
+
+    func testARestoredIdentityRemovesItsEndpointsOnceAndRetriesAFailure() async throws {
+        struct Offline: Error {}
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: #function))
+        defaults.removePersistentDomain(forName: #function)
+        let identity = "pubky" + String(repeating: "y", count: 52)
+        let other = "pubky" + String(repeating: "b", count: 52)
+        let homeserver = Homeserver()
+
+        await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { _ in throw Offline() }
+        await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { await homeserver.delete($0) }
+        await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { await homeserver.delete($0) }
+        await PaykitV01Endpoints.removeOnce(identity: other, defaults: defaults) { await homeserver.delete($0) }
+
+        let removals = await homeserver.deleted
+        XCTAssertEqual(removals, [identity, other], "A failed removal runs again, a done one never does, and each identity has its own")
     }
 }
