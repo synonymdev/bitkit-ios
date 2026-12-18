@@ -59,6 +59,25 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         try await run(.wipe)
     }
 
+    /// Runs `body` in turn with start, shutdown and wipe while no wallet is open, so each waits for it rather than finding
+    /// the store in use or deleting it under `body`. Nil when the wallet is open or the attempt ended; a shutdown or wipe
+    /// ends `body`'s attempt at once, so it can stop early.
+    func whileClosed<T: Sendable>(_ body: @escaping @Sendable (PaykitOpenAttempt) async -> T?) async -> T? {
+        let attempt = currentAttempt()
+        let previous = tail
+        let task = Task { () -> T? in
+            await previous?.value
+            guard attempt.isCurrent, isClosed else { return nil }
+            return await body(attempt)
+        }
+        tail = Task { _ = await task.value }
+        return await task.value
+    }
+
+    private var isClosed: Bool {
+        wallet == nil
+    }
+
     private func endAttempt() {
         attempt?.end()
         attempt = nil
