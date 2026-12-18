@@ -836,22 +836,24 @@ struct MainNavView: View {
                 // A scan the user started, or a sheet still being replaced, keeps the screen; the link is not routed over it.
                 guard !scannerManager.isUserScanRunning, !sheets.isReplacingSheet, !pubkyProfile.isRestoringSession else { return }
                 let isUnlocked = app.lockCheck()
+                let wasSignedOut = !pubkyProfile.isAuthenticated
                 let session = pubkyProfile.currentSession
                 let path = navigation.path
+                let isCurrent = {
+                    isUnlocked() && UIApplication.shared.applicationState == .active && !pubkyProfile.isRestoringSession
+                        && !pubkyProfile.isDeletingProfile && pubkyProfile.currentSession == session
+                }
                 // The link routes from under any open sheet, as a USDT link does, only if nothing changed while it closed.
                 sheets.hideSheetBeforePerforming(reason: "Deeplink routed contact") {
-                    guard isUnlocked(), UIApplication.shared.applicationState == .active, navigation.path == path,
-                          !pubkyProfile.isRestoringSession, !pubkyProfile.isDeletingProfile, isContactDeepLinkReady,
-                          !scannerManager.isUserScanRunning
+                    guard isCurrent(), navigation.path == path, isContactDeepLinkReady, !scannerManager.isUserScanRunning
                     else { return }
-                    // Without a session it opens only as the public link of a wallet with no identity; a sign-in, sign-out or
-                    // restore that started meanwhile leaves no session and routes nothing.
-                    guard let session, pubkyProfile.currentSession == session else {
-                        if session == nil {
-                            _ = routePublicContactIfSignedOut(publicKey: publicKey, profile: pubkyProfile, navigation: navigation)
-                        }
+                    // Signed out, it opens only as the public link of a wallet with no identity. Signed in, it needs the
+                    // session it started with; a sign-out or sign-in in flight leaves none and routes nothing.
+                    if wasSignedOut {
+                        _ = routePublicContactIfSignedOut(publicKey: publicKey, profile: pubkyProfile, navigation: navigation)
                         return
                     }
+                    guard session != nil else { return }
                     scannerManager.configure(
                         app: app,
                         contactsManager: contactsManager,
@@ -863,7 +865,11 @@ struct MainNavView: View {
                         wallet: wallet,
                         hwWalletManager: hwWalletManager
                     )
-                    Task { await scannerManager.handleScan(publicKey, context: .main) }
+                    // Checked again on the turn the scan starts, after any work queued before it, and through the scan.
+                    Task {
+                        guard isCurrent(), navigation.path == path, !scannerManager.isUserScanRunning else { return }
+                        await scannerManager.handleScan(publicKey, context: .main, isCurrent: isCurrent)
+                    }
                 }
                 return
             }
