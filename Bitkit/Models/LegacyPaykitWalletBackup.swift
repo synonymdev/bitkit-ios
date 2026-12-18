@@ -157,13 +157,24 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
             }
             let isBackedUp = pending.contains { proof in
                 guard case let .object(fields) = proof, case let .object(id) = fields["requestId"] else { return false }
-                return id["billingPeriodStartsAt"] ?? .null == request.billingPeriodStartsAt.map(JSONValue.string) ?? .null &&
-                    Self.proof(fields, startedFor: attempt, request: request)
+                let startsAt: String?
+                switch id["billingPeriodStartsAt"] ?? .null {
+                case .null: startsAt = nil
+                case let .string(value): startsAt = value
+                default: return false
+                }
+                return Self.samePeriodStart(startsAt, request.billingPeriodStartsAt) && Self.proof(fields, startedFor: attempt, request: request)
             }
             if !isBackedUp {
-                // 3.2.0 kept a request's period on the proof, and only as a date on its request id.
-                guard let local = localProofs.first(where: {
-                    Self.localPeriod($0)?.startsAt == request.billingPeriodStartsAt && Self.proof($0, startedFor: attempt, request: request)
+                // 3.2.0 kept a request's period on the proof, and only as a date on its request id: an unperiodic request
+                // matches a proof with neither, a periodic one a proof whose period starts at the same instant.
+                guard let local = localProofs.first(where: { local in
+                    let isPeriodMatch = if let startsAt = request.billingPeriodStartsAt {
+                        Self.localPeriod(local).map { Self.samePeriodStart($0.startsAt, startsAt) } ?? false
+                    } else {
+                        local["billingPeriod"] ?? .null == .null && Self.localRequestPeriodStart(local) == .null
+                    }
+                    return isPeriodMatch && Self.proof(local, startedFor: attempt, request: request)
                 }) else { throw OnchainSendAttemptError.unresolved }
                 state["pendingProofs"] = .array(pending + [.object(Self.backupProof(local))])
             }
@@ -206,6 +217,20 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         case let .uint(number): number
         default: nil
         }
+    }
+
+    /// Whether two period starts name the same instant, however each is spelled; none matches only none.
+    private static func samePeriodStart(_ lhs: String?, _ rhs: String?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): true
+        case let (lhs?, rhs?): BackupTimestamp.date(lhs).map { $0 == BackupTimestamp.date(rhs) } ?? false
+        default: false
+        }
+    }
+
+    private static func localRequestPeriodStart(_ local: [String: JSONValue]) -> JSONValue {
+        guard case let .object(id) = local["requestId"] else { return .null }
+        return id["billingPeriodStartsAt"] ?? .null
     }
 
     /// The billing period of a proof 3.2.0 kept on this device, as the timestamps its backup writes.

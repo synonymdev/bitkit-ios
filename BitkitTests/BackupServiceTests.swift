@@ -1072,6 +1072,24 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         XCTAssertThrowsError(try remote.paymentState(
             activeOnchainAttempt: requestAttempt(payer: payer, periodStartsAt: startsAt), localProofs: [localProof(payer: payer)]
         ), "A proof for no period doesn't pay this one")
+
+        let respelled = try XCTUnwrap(remote.paymentState(
+            activeOnchainAttempt: requestAttempt(payer: payer, periodStartsAt: startsAt), localProofs: [periodic("2026-12-01T00:00:00.000Z")]
+        ))
+        guard case let .array(respelledProofs) = respelled.legacyPaykitState["pendingProofs"] else { return XCTFail("No proofs") }
+        XCTAssertEqual(respelledProofs.count, 2, "The same instant spelled otherwise matches")
+        let again = try XCTUnwrap(LegacyPaykitWalletBackup(paykitPaymentState: respelled.legacyPaykitState).paymentState(
+            activeOnchainAttempt: requestAttempt(payer: payer, periodStartsAt: "2026-12-01T00:00:00.000+00:00"), localProofs: []
+        ))
+        XCTAssertEqual(again.legacyPaykitState, respelled.legacyPaykitState, "A backed-up proof matches however its start is spelled")
+
+        var periodWithoutTimestamps = localProof(payer: payer)
+        periodWithoutTimestamps["requestId"] = .object([
+            "paymentRequestId": .string("r"), "counterparty": .string("c"), "billingPeriodStartsAt": .int(1),
+        ])
+        XCTAssertThrowsError(try remote.paymentState(
+            activeOnchainAttempt: requestAttempt(payer: payer), localProofs: [periodWithoutTimestamps]
+        ), "A periodic proof never pays a request with no period")
     }
 
     func testARequestPaymentWithoutAMatchingProofDefersTheUpload() throws {
