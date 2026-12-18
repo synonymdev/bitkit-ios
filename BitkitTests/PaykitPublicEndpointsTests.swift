@@ -732,24 +732,6 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         XCTAssertEqual(acknowledged, ["n1"])
     }
 
-    func testV01EndpointsAreRemovedOncePerIdentity() async {
-        let source = FakeSources(address: address)
-        let endpoints = PaykitPublicEndpoints(sources: source.sources, defaults: defaults)
-        let wallet = FakePublicWallet()
-        source.v01Fails.withLock { $0 = true }
-
-        await endpoints.afterReceive(wallet)
-        let sets = await wallet.sets
-        XCTAssertEqual(sets.count, 1, "A failed v0.1 removal doesn't hold back the v0.2 endpoints")
-
-        await endpoints.afterReceive(wallet)
-        source.v01Fails.withLock { $0 = false }
-        await endpoints.afterReceive(wallet)
-        await endpoints.markStale()
-        await endpoints.afterReceive(wallet)
-        XCTAssertEqual(source.v01Removals.withLock { $0 }, 3, "A failed removal is tried after each receive, a done one never")
-    }
-
     func testWithdrawTakesEveryEndpointDownAndDropsTheInvoice() async {
         let source = FakeSources(address: address)
         let endpoints = PaykitPublicEndpoints(sources: source.sources, defaults: defaults)
@@ -781,9 +763,7 @@ private final class FakeSources: Sendable {
     let invoiceLacksHints = OSAllocatedUnfairLock(initialState: false)
     let hintChannels = OSAllocatedUnfairLock<[UInt64]?>(initialState: nil)
     let invoiceIsRail = OSAllocatedUnfairLock<Bool?>(initialState: nil)
-    let v01Fails = OSAllocatedUnfairLock(initialState: false)
     let usdtFails = OSAllocatedUnfairLock(initialState: false)
-    let v01Removals = OSAllocatedUnfairLock(initialState: 0)
     /// Payment hashes the wallet received, with or without the app open.
     let paidHashes = OSAllocatedUnfairLock<Set<String>>(initialState: [])
     let paidReadFails = OSAllocatedUnfairLock(initialState: false)
@@ -835,12 +815,6 @@ private final class FakeSources: Sendable {
                     throw URLError(.notConnectedToInternet)
                 }
                 return PaykitPublicEndpointsTests.usdtAddress
-            },
-            removeV01Endpoints: { _, _ in
-                self.v01Removals.withLock { $0 += 1 }
-                if self.v01Fails.withLock({ $0 }) {
-                    throw URLError(.notConnectedToInternet)
-                }
             },
             now: { self.clock.withLock { $0 } },
             publicKey: { _ in "pubky7don8zi885feihpjsyx7t53srod6z1n4xjiyaaxucpqarm6sh85o" }

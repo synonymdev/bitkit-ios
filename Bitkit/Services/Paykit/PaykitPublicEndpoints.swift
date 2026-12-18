@@ -20,12 +20,12 @@ extension NativeWallet: PaykitPublicEndpointsWallet {}
 /// The wallet's public Paykit endpoints, signed into its app record (`publishesRecord`): an amountless invoice, a
 /// reserved on-chain address and, with USDT on, the USDT address, as 3.2.0 published them. They follow the Paykit UI:
 /// with it off they are withdrawn. The invoice rotates once paid, after channel changes and before it expires; the address
-/// once used. Paykit v0.1's endpoint files are removed once per identity through the session.
+/// once used. Paykit v0.1's endpoint files are removed at launch for the identity this device held before the update
+/// (`PaykitV01Endpoints.removeOnce`).
 actor PaykitPublicEndpoints {
     static let shared = PaykitPublicEndpoints()
 
     static let invoiceKey = "paykitPublicInvoice"
-    static let v01RemovedKey = "paykitV01PublicEndpointsRemoved"
     static let invoiceExpirySecs: UInt32 = 86400
     /// An invoice with less left is replaced, so a payer never reads one about to expire.
     static let invoiceRefreshBufferSecs: UInt64 = 30 * 60
@@ -50,7 +50,6 @@ actor PaykitPublicEndpoints {
         var isInvoicePaid: @Sendable (_ paymentHash: String) async throws -> Bool = { _ in false }
         var address: @Sendable (_ identity: String, _ isCurrent: @escaping @Sendable () -> Bool) async throws -> String
         var usdtAddress: @Sendable () async throws -> String
-        var removeV01Endpoints: @Sendable (_ identity: String, _ isCurrent: @escaping @Sendable () -> Bool) async throws -> Void
         var now: @Sendable () -> UInt64
         var publicKey: @Sendable (Data) throws -> String = { try pubkyPublicKeyFromBytes(bytes: $0) }
 
@@ -61,7 +60,6 @@ actor PaykitPublicEndpoints {
             isInvoicePaid: { try await PaykitLivePaymentRails.shared.receivedLightning(paymentHash: $0, msats: 0) != nil },
             address: { try await ReceiveAddressReservationStore.shared.publicAddress(for: $0, isCurrent: $1) },
             usdtAddress: { try await PaykitUsdtLiveRail.shared.ownAddress() },
-            removeV01Endpoints: { try await PaykitV01Endpoints.remove(identity: $0, isCurrent: $1) },
             now: { UInt64(Date().timeIntervalSince1970) }
         )
     }
@@ -80,7 +78,6 @@ actor PaykitPublicEndpoints {
     private var isInvoiceRefreshOwed = false
     private var publishedUsdt: Bool?
     private var publishedIsPublishing: Bool?
-    private var isV01CleanupOwed = true
     /// Ends when the last queued step finishes, or when its caller stopped waiting for it.
     private var running: AsyncStream<Void>?
     private var queuedTasks: [Int: Task<Void, Never>] = [:]
@@ -111,7 +108,7 @@ actor PaykitPublicEndpoints {
         let isInvoiceDue = storedInvoice.map { $0.expiresAt <= sources.now() + Self.invoiceRefreshBufferSecs } ?? false
         let isPublishing = sources.isPublishing()
         let isUsdtChanged = publishedUsdt != (isPublishing && sources.includesUsdt())
-        guard isStale || isInvoiceDue || isV01CleanupOwed || publishedIsPublishing != isPublishing || isUsdtChanged else { return }
+        guard isStale || isInvoiceDue || publishedIsPublishing != isPublishing || isUsdtChanged else { return }
         await queued { await self.syncNow(wallet, generation: generation, attempt: attempt) }
     }
 
@@ -282,8 +279,6 @@ actor PaykitPublicEndpoints {
             let key = try await sources.publicKey(wallet.identity())
             try Self.check(generation, attempt)
             let identity = PubkyPublicKeyFormat.normalized(key) ?? key
-            try await removeV01EndpointsOnce(identity: identity, generation: generation)
-            try Self.check(generation, attempt)
             let isPublishing = sources.isPublishing()
             let includesUsdt = isPublishing && sources.includesUsdt()
             if !isPublishing {
@@ -473,27 +468,6 @@ actor PaykitPublicEndpoints {
         } catch {
             guard (try? Self.check(generation)) != nil else { return }
             Logger.warn("Unpublished public endpoint change not withdrawn: \(PaykitWalletService.describe(error))", context: Self.context)
-        }
-    }
-
-    /// v0.1 payers read other files than v0.2 payers, so a failed removal is retried after the next `receive` without
-    /// holding back the v0.2 endpoints.
-    private func removeV01EndpointsOnce(identity: String, generation: PaykitOpenAttempt) async throws {
-        var removed = Set(defaults.stringArray(forKey: Self.v01RemovedKey) ?? [])
-        guard !removed.contains(identity) else {
-            isV01CleanupOwed = false
-            return
-        }
-        do {
-            try await sources.removeV01Endpoints(identity) { generation.isCurrent }
-            try Self.check(generation)
-            removed.insert(identity)
-            defaults.set(removed.sorted(), forKey: Self.v01RemovedKey)
-            isV01CleanupOwed = false
-        } catch {
-            try Self.check(generation)
-            isV01CleanupOwed = true
-            Logger.warn("Paykit v0.1 endpoints not removed: \(error)", context: Self.context)
         }
     }
 }
