@@ -987,6 +987,9 @@ class ActivityService {
     /// The note of the payment request this wallet sent with the invoice of a payment hash, which a received payment of
     /// it shows; nil for others. Set at launch.
     nonisolated(unsafe) static var sentRequestNote: (String) -> String? = { _ in nil }
+    /// The payer of the payment request this wallet sent with the invoice of a payment hash, which a received payment of it
+    /// shows as its contact; nil for others. Set at launch.
+    nonisolated(unsafe) static var sentRequestPayer: (String) -> String? = { _ in nil }
 
     /// Whether a Lightning activity keeps its status against an update: a settled payment stays settled, and a failure
     /// from the rail that didn't carry the latest attempt is stale.
@@ -1148,6 +1151,9 @@ class ActivityService {
 
     private func privatePaykitContactPublicKey(forReceivedInvoicePaymentHash paymentHash: String, direction: PaymentDirection) async -> String? {
         guard direction == .inbound, !isContactDetached(activityId: paymentHash, walletId: WalletScope.default) else { return nil }
+        if let payer = Self.sentRequestPayer(paymentHash) {
+            return payer
+        }
         return await privateInvoiceContactResolver?(paymentHash)
     }
 

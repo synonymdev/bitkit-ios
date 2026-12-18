@@ -164,13 +164,17 @@ struct PaykitSentRequest: Codable, Identifiable, Equatable {
 
     /// The note of the sent request whose invoice has `paymentHash`, nil when none has or its note is empty.
     static func note(forPaymentHash paymentHash: String, in orders: [PaykitSentRequest]) -> String? {
-        let order = orders.first { order in
-            guard !order.note.isEmpty, let invoice = order.invoice, let parsed = try? Bolt11Invoice.fromStr(invoiceStr: invoice) else {
-                return false
-            }
-            return String(parsed.paymentHash()) == paymentHash
-        }
-        return order?.note
+        orders.first { !$0.note.isEmpty && $0.hasInvoice(paymentHash: paymentHash) }?.note
+    }
+
+    /// The payer of the sent request whose invoice has `paymentHash`, which a received payment of it shows as its contact.
+    static func payer(forPaymentHash paymentHash: String, in orders: [PaykitSentRequest]) -> String? {
+        orders.first { $0.hasInvoice(paymentHash: paymentHash) }?.payer
+    }
+
+    private func hasInvoice(paymentHash: String) -> Bool {
+        guard let invoice, let parsed = try? Bolt11Invoice.fromStr(invoiceStr: invoice) else { return false }
+        return String(parsed.paymentHash()) == paymentHash
     }
 
     /// The status the user sees: a request the payer hasn't accepted reads expired once its expiry passed. One already

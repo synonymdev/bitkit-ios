@@ -102,6 +102,31 @@ final class SparkRelaunchActivityTests: XCTestCase {
         _ = try? await CoreService.shared.activity.delete(id: hash)
     }
 
+    func testAPaymentOfARequestThisWalletSentShowsItsPayerAsTheContact() async throws {
+        let previous = ActivityService.sentRequestPayer
+        defer { ActivityService.sentRequestPayer = previous }
+        let invoice = ChannelFreeRailTests.invoice
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: invoice).paymentHash())
+        _ = try? await CoreService.shared.activity.delete(id: hash)
+        let payer = "pubky" + String(repeating: "y", count: 52)
+        let order = PaykitSentRequest(
+            id: UUID(), payer: payer, sats: 20, note: "Lunch", createdAt: Date(), expiresAt: nil, invoice: invoice, address: nil
+        )
+        ActivityService.sentRequestPayer = { PaykitSentRequest.payer(forPaymentHash: $0, in: [order]) }
+
+        try await CoreService.shared.activity.recordChannelFreeRailPayment(PaymentDetails(
+            id: hash,
+            kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: "Lunch", bolt11: invoice),
+            amountMsat: 20000, feePaidMsat: nil, direction: .inbound, status: .succeeded, latestUpdateTimestamp: 100
+        ))
+
+        let activity = try await CoreService.shared.activity.getActivity(id: hash)
+        guard case let .lightning(lightning)? = activity else { return XCTFail("The payment wasn't recorded") }
+        XCTAssertEqual(lightning.contact, payer)
+        XCTAssertNil(PaykitSentRequest.payer(forPaymentHash: "other", in: [order]), "Only the request sent with that invoice names its payer")
+        _ = try? await CoreService.shared.activity.delete(id: hash)
+    }
+
     func testASwapHoldPaymentIsRecordedWithTheSwapsAmountFeeAndNote() async throws {
         let previous = ActivityService.swapHoldActivity
         defer { ActivityService.swapHoldActivity = previous }
