@@ -276,16 +276,17 @@ actor PubkySwapsTracker {
         while true {
             try Task.checkCancellation()
             try checkNotWiped(since: started)
-            // A swap whose hold failed, also while the app was closed or over Spark, is never funded.
-            if dropped.contains(swapId) {
-                throw PubkySwapClaimError.holdFailed
-            }
             if checksHold, let hold = store.holdPayment(for: swapId) {
                 let holdFailed = await isHoldPaymentFailed(hold)
                 try checkNotWiped(since: started)
                 if holdFailed {
                     throw PubkySwapClaimError.holdFailed
                 }
+            }
+            // A swap whose hold failed, also while the app was closed or over Spark, is never funded. This comes after
+            // the check above, so a drop that lands while it awaits still stops the swap here.
+            if dropped.contains(swapId) {
+                throw PubkySwapClaimError.holdFailed
             }
             var advanced: PubkySwapAdvance?
             var advanceFailure: Error?

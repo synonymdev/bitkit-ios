@@ -250,6 +250,30 @@ final class PubkySwapsTrackerTests: XCTestCase {
         XCTAssertEqual(txid, "claim")
     }
 
+    func testADropDuringTheHoldCheckStopsTheSwapBeforeItAdvances() async throws {
+        let advance = ScriptedAdvance([.success(.awaitingLockup(confirmations: 0, required: 1))])
+        let checks = SlowHoldChecks(delay: .milliseconds(200))
+        let tracker = makeTracker(advance, isHoldPaymentFailed: { _ in await checks.next() })
+        await tracker.didCommit("swap")
+        await tracker.watchHold(PubkySwapHoldPayment(paymentHash: "hash", invoice: "lnbcrt1"), swapId: "swap")
+        await tracker.resume()
+        for _ in 0 ..< 400 {
+            if await checks.calls > 0 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        // The send flow drops the swap while the background loop checks its hold payment.
+        await tracker.drop("swap")
+        try await Task.sleep(for: .milliseconds(300))
+
+        let holdChecks = await checks.calls
+        let calls = await advance.calls
+        XCTAssertEqual(holdChecks, 1)
+        XCTAssertEqual(calls, 0, "A swap dropped during the check never advances")
+    }
+
     func testAnAdvanceKeepsTheHoldPaymentTheAppRecorded() async throws {
         let advance = ScriptedAdvance([.success(.awaitingLockup(confirmations: 0, required: 1))], paymentHash: "hash")
         let tracker = makeTracker(advance)
@@ -425,6 +449,23 @@ private actor HoldChecks {
     func next() -> Bool {
         calls += 1
         return calls >= failsFrom
+    }
+}
+
+/// Answers each hold payment check with "not failed" after a delay, or once its task is cancelled, as a lookup still
+/// running when the swap is dropped.
+private actor SlowHoldChecks {
+    private let delay: Duration
+    private(set) var calls = 0
+
+    init(delay: Duration) {
+        self.delay = delay
+    }
+
+    func next() async -> Bool {
+        calls += 1
+        try? await Task.sleep(for: delay)
+        return false
     }
 }
 
