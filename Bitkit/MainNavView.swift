@@ -358,6 +358,24 @@ struct MainNavView: View {
     }
 
     var body: some View {
+        deepLinkTriggers
+            .alert(
+                t("other__clipboard_redirect_title"),
+                isPresented: $showClipboardAlert
+            ) {
+                Button(t("common__ok")) {
+                    processClipboardUri()
+                }
+                Button(t("common__dialog_cancel"), role: .cancel) {
+                    clipboardUri = nil
+                }
+            } message: {
+                Text(t("other__clipboard_redirect_msg"))
+            }
+    }
+
+    /// The modifiers come in groups, each its own `some View`, so no one expression grows too long to type-check in time.
+    private var permissionObservers: some View {
         navigationWithReceipts
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .active {
@@ -392,6 +410,10 @@ struct MainNavView: View {
                     Task { await WakeManager.shared.unregister() }
                 }
             }
+    }
+
+    private var sessionLinkTriggers: some View {
+        permissionObservers
             .onAppear { app.contactLinks.mounted(isSceneActive: scenePhase == .active) }
             .onDisappear { app.contactLinks.unmounted() }
             .task(id: canHandleDeepLinks) {
@@ -412,6 +434,10 @@ struct MainNavView: View {
                 guard canHandleDeepLinks, let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url) else { return }
                 Task { await handlePendingDeepLink() }
             }
+    }
+
+    private var deepLinkTriggers: some View {
+        sessionLinkTriggers
             .onChange(of: sheets.isPubkyAuthApprovalShownOrPending) { _, isShownOrPending in
                 guard canHandleDeepLinks, !isShownOrPending else { return }
                 Task {
@@ -443,19 +469,6 @@ struct MainNavView: View {
             .onChange(of: isContactDeepLinkReady) { _, isReady in
                 guard canHandleDeepLinks, isReady, let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url) else { return }
                 Task { await handlePendingDeepLink() }
-            }
-            .alert(
-                t("other__clipboard_redirect_title"),
-                isPresented: $showClipboardAlert
-            ) {
-                Button(t("common__ok")) {
-                    processClipboardUri()
-                }
-                Button(t("common__dialog_cancel"), role: .cancel) {
-                    clipboardUri = nil
-                }
-            } message: {
-                Text(t("other__clipboard_redirect_msg"))
             }
     }
 
