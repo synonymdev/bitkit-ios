@@ -1138,21 +1138,26 @@ class PubkyProfileManager: ObservableObject {
         try await operation()
     }
 
-    func deleteProfile(expectedSession: SignedInSession? = nil) async throws {
+    /// `afterProfileDeleted` runs once the profile is gone, while the session and the Paykit wallet still are, before the
+    /// sign-out; a failed profile delete never reaches it.
+    func deleteProfile(
+        expectedSession: SignedInSession? = nil,
+        afterProfileDeleted: @MainActor () async -> Void = {}
+    ) async throws {
         guard let session = expectedSession ?? currentSession else { throw PubkyServiceError.sessionNotActive }
         try requireCurrentSession(session)
         if expectedSession != nil {
             // The UI supplies its captured session from inside performProfileDeletion.
             guard isDeletingProfile else { throw PubkyServiceError.identityChanged }
-            try await deleteProfile(for: session)
+            try await deleteProfile(for: session, afterProfileDeleted: afterProfileDeleted)
         } else {
             try await performProfileDeletion {
-                try await deleteProfile(for: session)
+                try await deleteProfile(for: session, afterProfileDeleted: afterProfileDeleted)
             }
         }
     }
 
-    private func deleteProfile(for session: SignedInSession) async throws {
+    private func deleteProfile(for session: SignedInSession, afterProfileDeleted: @MainActor () async -> Void) async throws {
         try requireCurrentSession(session)
         let delete = profileDeleter
         do {
@@ -1167,6 +1172,8 @@ class PubkyProfileManager: ObservableObject {
             Logger.info("Bitkit profile storage already missing, continuing sign out", context: "PubkyProfileManager")
         }
 
+        try requireCurrentSession(session)
+        await afterProfileDeleted()
         try requireCurrentSession(session)
         invalidateProfileLoads()
         try await signOut(allowDuringProfileDeletion: true)

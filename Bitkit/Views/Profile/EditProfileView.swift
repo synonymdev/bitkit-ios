@@ -215,13 +215,12 @@ struct EditProfileView: View {
         }
     }
 
-    /// The contacts go first, while the session is current and the Paykit wallet open; the same identity created again
-    /// starts with none. A failed contact delete doesn't stop the profile's.
+    /// The contacts go once the profile is, while the session is current and the Paykit wallet open, so the same identity
+    /// created again starts with none, and a failed profile delete keeps them. A failed contact delete doesn't stop the sign-out.
     private func performDeleteProfile(session: PubkyProfileManager.SignedInSession) async throws {
-        try pubkyProfile.requireCurrentSession(session)
-        await contactsManager.deleteAllContactsBestEffort()
-        try pubkyProfile.requireCurrentSession(session)
-        try await pubkyProfile.deleteProfile(expectedSession: session)
+        try await pubkyProfile.deleteProfile(expectedSession: session) {
+            await contactsManager.deleteAllContactsBestEffort()
+        }
         navigation.path = [app.hasSeenProfileIntro ? .pubkyChoice : .profileIntro]
     }
 
