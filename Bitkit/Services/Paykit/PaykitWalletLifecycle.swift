@@ -15,6 +15,9 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var endFeedWait: @Sendable () -> Void = {}
         /// Called at a close once the closed wallet's feed, if any, ended.
         var feedEnded: @Sendable () -> Void = {}
+        /// Awaited at a close after the feed: work the wallet started outside its feed, such as a payment's outcome, ends
+        /// before the close does, so none of it writes after a wipe.
+        var drain: @Sendable () async -> Void = {}
     }
 
     private enum Step {
@@ -136,6 +139,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         // Also with no feed: a wake asked for meanwhile, or reads an open counted, belong to the closed wallet.
         operations.endFeedWait()
         await feed?.value
+        await operations.drain()
         operations.feedEnded()
     }
 }

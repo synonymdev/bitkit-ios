@@ -201,7 +201,8 @@ final class PaykitWalletService: Sendable {
         },
         endFeedWait: { feedWaker.reset() },
         // A closed or wiped wallet's reads count for nothing.
-        feedEnded: { feedReads.closed() }
+        feedEnded: { feedReads.closed() },
+        drain: { await PaykitWalletRequests.shared.outcomesHandled() }
     )
 
     /// What opening must clear before it enrolls anew.
