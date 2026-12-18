@@ -145,14 +145,13 @@ If the final tag already exists, verify its signature and confirm that it points
 
 ## 4. Submit for App Store Review
 
-Before submission or resubmission, complete the [shared store-note preflight](https://github.com/synonymdev/bitkit/blob/master/docs/store-release-notes.md): reopen and verify every saved locale against the approved notes, inspect other public listing metadata for platform references, synchronize the local/Drive/GitHub copies, and resolve pending content or policy questions. Record the actual readback and selected build/release policy; a generated draft alone does not complete this check.
+Use the [shared store-note preflight](https://github.com/synonymdev/bitkit/blob/master/docs/store-release-notes.md) for each submission or resubmission.
 
-1. Go to [App Store Connect](https://appstoreconnect.apple.com/) -> **Apps** -> **Bitkit** -> **Distribution** tab
-2. Click **+** (top left) to create a new version (e.g. 2.0.7)
-3. Paste translated release notes from `.ai/release-notes-{version}.md` into **"What's new in this version"** for each language
-4. Under **Build**, select the exact TestFlight build that passed QA
-5. Confirm **"Manually release this version"** is selected at the bottom
-6. **Submit for Review**
+1. Open [App Store Connect](https://appstoreconnect.apple.com/) and go to **Apps** → **Bitkit** → **Distribution**.
+2. Open the intended version. Use **+** if the version does not exist yet.
+3. Reconcile the live **What’s New** locale fields with the approved locale-labelled copy. Paste each matching paragraph, select the exact TestFlight build that passed QA, choose **Manually release this version**, and save.
+4. Reopen every saved locale field and compare it with its approved paragraph. Check any other edited listing metadata for platform references, synchronize approved copies and resolve content or policy gaps. Record the per-locale readback, selected build and release policy.
+5. Select **Submit for Review** once all checks are complete.
 
 ---
 
