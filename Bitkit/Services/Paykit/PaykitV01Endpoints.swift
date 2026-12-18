@@ -46,8 +46,8 @@ enum PaykitV01Endpoints {
             try check()
             do {
                 try await session.delete(String(url[range.lowerBound...]))
-            } catch let PubkyError.FetchFailed(reason) where reason.contains("404") {
-                // Already gone.
+            } catch let PubkyError.WriteFailed(reason) where reason.contains("404") {
+                // Already gone: bitkit-core reports a delete of a missing file as a failed write.
             } catch {
                 try check()
                 firstFailure = firstFailure ?? error

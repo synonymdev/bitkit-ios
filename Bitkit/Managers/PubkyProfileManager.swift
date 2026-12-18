@@ -1586,9 +1586,20 @@ class PubkyProfileManager: ObservableObject {
     /// A profile deletion signs out here too, so both remove the v0.1 endpoints while the session still allows it.
     private func signOut(allowDuringProfileDeletion: Bool) async throws {
         try await signOutOrForget(allowDuringProfileDeletion: allowDuringProfileDeletion) {
-            await PaykitV01Endpoints.removeBeforeSessionEnds()
-            try await PubkyService.signOut()
+            try await Self.endRestoredSession(
+                removeV01Endpoints: { await PaykitV01Endpoints.removeBeforeSessionEnds() },
+                revoke: { try await PubkyService.signOut() }
+            )
         }
+    }
+
+    /// The v0.1 endpoints go before the revoke, which ends the session their removal signs with.
+    nonisolated static func endRestoredSession(
+        removeV01Endpoints: @Sendable () async -> Void,
+        revoke: @Sendable () async throws -> Void
+    ) async throws {
+        await removeV01Endpoints()
+        try await revoke()
     }
 
     /// Waits for a restore already running, so an identity it restores is signed out rather than only forgotten.

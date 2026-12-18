@@ -54,7 +54,9 @@ final class AppReset: WipeStepExecutor {
             TrezorUiHandler.shared.allowPinRequests()
             TrezorTransport.shared.allowPairingCodeRequests()
         }
-        try await Self.withPubkySessionsHeld(PubkySessionService.shared) {
+        try await Self.withPubkySessionsHeld(
+            PubkySessionService.shared, removeV01Endpoints: { await PaykitV01Endpoints.removeBeforeSessionEnds() }
+        ) {
             // A server switch restarts the node, so one under way finishes first, and no new one starts until the wipe ends.
             defer { SettingsViewModel.shared.endServerSettingsWipe() }
             try await Self.bounded("server settings") { await SettingsViewModel.shared.beginServerSettingsWipe() }
@@ -64,19 +66,21 @@ final class AppReset: WipeStepExecutor {
 
     /// No Pubky session activates while `body` runs, and the hold ends before this returns, so a sign-in right after the
     /// wipe, or the next attempt's hold, never races it. As at a sign-out, the Paykit wallet stops first, so an open already
-    /// under way ends too; one that doesn't stop in time fails the attempt.
-    /// The Paykit v0.1 endpoints go first, under their own deadline, while the session that may delete them still exists.
+    /// under way ends too; one that doesn't stop in time fails the attempt. Once it stopped, the Paykit v0.1 endpoints go
+    /// under their own deadline, while the session that may delete them still exists; only the wipe passes that removal, so
+    /// no test reaches a homeserver.
     static func withPubkySessionsHeld(
         _ service: PubkySessionService,
-        removeV01Endpoints: () async -> Void = { await PaykitV01Endpoints.removeBeforeSessionEnds() },
+        removeV01Endpoints: () async -> Void = {},
         stopPaykitWallet: @escaping () async -> Void = { await PaykitWalletService.shared.shutdown() },
         timeout: Duration = waitTimeout,
         _ body: () async throws -> Void
     ) async throws {
-        await removeV01Endpoints()
-        await service.resetForWalletWipe(isWiping: true)
+        await service.holdForWalletWipe()
         do {
             try await bounded("paykit wallet", timeout: timeout, stopPaykitWallet)
+            await removeV01Endpoints()
+            await service.resetForWalletWipe(isWiping: true)
             try await body()
         } catch {
             await service.resetForWalletWipe()

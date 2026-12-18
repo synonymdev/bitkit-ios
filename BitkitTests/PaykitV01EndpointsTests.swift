@@ -35,7 +35,7 @@ final class PaykitV01EndpointsTests: XCTestCase {
             list: { _ in ["pubky://abc\(dir)gone", "pubky://abc\(dir)failing", "pubky://abc\(dir)onchain"] },
             delete: { path in
                 if path.hasSuffix("gone") {
-                    throw PubkyError.FetchFailed(reason: "404 Not Found")
+                    throw PubkyError.WriteFailed(reason: "delete failed: Request failed: Server responded with an error: 404 Not Found - Not Found")
                 }
                 if path.hasSuffix("failing") {
                     throw Dropped()

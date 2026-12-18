@@ -613,12 +613,19 @@ final class PubkySessionServiceTests: XCTestCase {
 
         try await AppReset.withPubkySessionsHeld(service, removeV01Endpoints: {
             let session = await service.session
-            events.record(session == nil ? "remove without a session" : "remove with the session")
-        }, stopPaykitWallet: {}) {
-            events.record("body")
+            let isHeld = await service.isTeardownRunning
+            events.record("remove held=\(isHeld) session=\(session != nil)")
+        }, stopPaykitWallet: {
+            events.record("stop")
+        }) {
+            let session = await service.session
+            events.record("body session=\(session != nil)")
         }
 
-        XCTAssertEqual(events.take(), ["remove with the session", "body"], "The endpoints go before the wipe clears the session")
+        XCTAssertEqual(
+            events.take(), ["stop", "remove held=true session=true", "body session=false"],
+            "The wallet stops first, then the endpoints go while the session exists, and the wipe clears it after"
+        )
         let session = await service.session
         XCTAssertNil(session)
     }

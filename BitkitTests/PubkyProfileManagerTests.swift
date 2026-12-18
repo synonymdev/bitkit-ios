@@ -1688,6 +1688,17 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertEqual(calls.values, ["forget", "signOut"])
     }
 
+    func testASignOutOrProfileDeletionRemovesTheV01EndpointsBeforeTheRevoke() async throws {
+        let calls = LockedCalls()
+
+        try await PubkyProfileManager.endRestoredSession(
+            removeV01Endpoints: { calls.append("remove v0.1 endpoints") },
+            revoke: { calls.append("revoke") }
+        )
+
+        XCTAssertEqual(calls.values, ["remove v0.1 endpoints", "revoke"], "The removal signs with the session the revoke ends")
+    }
+
     @MainActor
     func testDisconnectForgetsAProfileThatNeedsAnUpdate() async throws {
         try await withEmptyIdentityStorage {

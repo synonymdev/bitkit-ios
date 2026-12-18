@@ -685,6 +685,12 @@ actor PubkySessionService {
         try PubkySessionAccessTeardown.clear { try Keychain.delete(key: $0) }
     }
 
+    /// A wipe begins: nothing signs in or persists a session from now, and the current session stays until the wallet stopped.
+    func holdForWalletWipe() {
+        voidPendingWork()
+        isWalletWipeRunning = true
+    }
+
     /// Drops the session in memory and voids session work that started before; while a wipe runs nothing is persisted.
     func resetForWalletWipe(isWiping: Bool = false) {
         voidPendingWork()
