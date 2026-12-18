@@ -737,6 +737,36 @@ final class TransferServiceActivityTests: XCTestCase {
         XCTAssertEqual(onchain.fee, 500, "fee must be preserved")
     }
 
+    func testASendPendingOpenedAfterARequestSendSettledReadsItsSavedActivity() async throws {
+        let txid = String(repeating: "ab", count: 32)
+        var settled = OnchainSendAttempt(
+            id: UUID(), walletId: "node-0",
+            requestId: OnchainSendRequestID(paymentRequestId: "request", counterparty: "payee", billingPeriodStartsAt: nil),
+            orderId: nil, address: "bcrt1qrequest", amountSats: 1000, isMaxAmount: false, status: .accepted, txid: txid
+        )
+        settled.localFollowupComplete = true
+        let store = MemoryAttemptStore()
+        try store.save([settled])
+        let service = OnchainSendAttemptService(store: store)
+        let context = OnchainSendPendingContext(attemptId: settled.id, walletId: "node-0", txid: txid)
+
+        // Its activity not saved yet, the screen keeps waiting rather than showing a payment it can't read.
+        await assertThrowsAsync { _ = try await service.resolveAcceptedRequestSend(context: context) } _: { error in
+            guard case .localFollowupNotSaved = error as? OnchainSendAttemptError else { return XCTFail("\(error)") }
+        }
+
+        try await activity.insert(.onchain(OnchainActivity(
+            walletId: WalletScope.default, id: txid, txType: .sent, txId: txid, value: 1000, fee: 100, feeRate: 1,
+            address: "bcrt1qrequest", confirmed: false, timestamp: 1, isBoosted: false, boostTxIds: [], isTransfer: false,
+            doesExist: true, confirmTimestamp: nil, channelId: nil, transferTxId: nil, contact: nil, createdAt: 1, updatedAt: 1, seenAt: 1
+        )))
+        let resolution = try await service.resolveAcceptedRequestSend(context: context)
+
+        XCTAssertEqual(resolution?.attemptId, settled.id)
+        XCTAssertEqual(resolution?.amountSats, 1000)
+        XCTAssertEqual(resolution?.activity.txId, txid)
+    }
+
     func testOnlyAReceivedActivityCountsAsAChannelsOnchainActivity() async throws {
         func onchain(_ id: String, _ txType: PaymentType) -> Activity {
             .onchain(OnchainActivity(

@@ -111,6 +111,8 @@ class WalletViewModel: ObservableObject {
     private let balanceManager: BalanceManager
     private let transferService: TransferService
     private let onchainAttemptService: OnchainSendAttemptService
+    /// The accepted sends' settle after a start, which a wipe cancels and waits out before it touches storage.
+    private(set) var acceptedSendSettle: Task<Void, Never>?
     private let sheetViewModel: SheetViewModel
     private let feeEstimatesManager: FeeEstimatesManager
     private let pubkyProfile: PubkyProfileManager?
@@ -284,14 +286,19 @@ class WalletViewModel: ObservableObject {
         guard didStart else { return }
         // A start that finished late does nothing more once a wipe is under way
         guard !isStartAdmissionClosedForWipe, !WipeCoordinator.shared.isGateUp else { return }
-        // The settle at launch ran before the node could read the send's fee; with the node up it can.
+        // The settle at launch ran before the node could read the sends' fees; with the node up it can.
         let attempts = onchainAttemptService
         let walletId = OnchainSendAttemptService.walletId(index: walletIndex)
-        Task {
+        acceptedSendSettle?.cancel()
+        acceptedSendSettle = Task { [weak self] in
+            let isAdmitted = { self.map { !$0.isStartAdmissionClosedForWipe && !WipeCoordinator.shared.isGateUp } ?? false }
             do {
+                guard isAdmitted(), !Task.isCancelled else { return }
+                _ = try await attempts.resumeAcceptedTransfer(walletId: walletId)
+                guard isAdmitted(), !Task.isCancelled else { return }
                 try await attempts.resolveAcceptedRequestSend(walletId: walletId)
             } catch {
-                Logger.warn("Accepted request send local follow-up remains guarded: \(error)", context: "WalletViewModel")
+                Logger.warn("Accepted send local follow-up remains guarded: \(error)", context: "WalletViewModel")
             }
         }
 
@@ -517,6 +524,9 @@ class WalletViewModel: ObservableObject {
     /// it reports: a start that failed leaves a node that is built but not running.
     func stopForWipe() async throws {
         closeStartAdmissionForWipe()
+        acceptedSendSettle?.cancel()
+        await acceptedSendSettle?.value
+        acceptedSendSettle = nil
         try await withNodeLifecycleLockForWipe {
             if nodeLifecycle.hasNode {
                 try await stopNodeLocked(clearEventCallback: true)
