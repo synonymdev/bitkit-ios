@@ -91,6 +91,17 @@ struct PubkyContact: Identifiable, Hashable, Sendable {
         hasher.combine(publicKey)
     }
 
+    /// What a row shows of the contact. `==` compares only the key, so a view that keeps a contact keeps this beside it:
+    /// SwiftUI then redraws the view when the name or avatar changes.
+    struct Look: Equatable {
+        let name: String
+        let imageUrl: String?
+    }
+
+    var look: Look {
+        Look(name: displayName, imageUrl: profile.imageUrl)
+    }
+
     var displayName: String {
         profile.name
     }
@@ -468,7 +479,9 @@ class ContactsManager: ObservableObject {
     /// applies the last batch as soon as its lookups finish.
     private func refreshContactProfiles(for keys: [String]) {
         let keys = Set(keys)
-        if let running = profileRefresh, running.keys.isSuperset(of: keys) {
+        // Only lookups still running or results still to apply cover a key: one that failed, or was stopped or taken
+        // over, is looked up again. With no key to look up, a running refresh is obsolete and stops.
+        if let running = profileRefresh, !keys.isEmpty, running.pendingKeys.union(running.batchedProfiles.keys).isSuperset(of: keys) {
             return
         }
         stopProfileRefresh()
@@ -770,6 +783,7 @@ class ContactsManager: ObservableObject {
         }
         for contact in imported {
             removedContactKeys.remove(contact.publicKey)
+            unfinishedRemovals.remove(contact.publicKey)
             rememberResolvedProfile(contact.profile, for: contact.publicKey)
         }
         let currentKeys = Set(contacts.map(\.publicKey))

@@ -140,6 +140,14 @@ final class PubkyModelTests: XCTestCase {
         XCTAssertEqual(contact.displayName, "Alice")
     }
 
+    func testARenamedContactKeepsItsIdentityButNotItsLook() {
+        let before = PubkyContact(publicKey: "pk1", profile: .forDisplay(publicKey: "pk1", name: "pk1", imageUrl: nil))
+        let after = PubkyContact(publicKey: "pk1", profile: .forDisplay(publicKey: "pk1", name: "Alice", imageUrl: "pubky://pk1/avatar"))
+
+        XCTAssertEqual(before, after, "Still the same contact")
+        XCTAssertNotEqual(before.look, after.look, "So an activity row keeping the look redraws with the new name and avatar")
+    }
+
     func testContactSortLetterAlpha() {
         let profile = PubkyProfile(publicKey: "pk1", name: "Bob", bio: "", imageUrl: nil, links: [], status: nil)
         let contact = PubkyContact(publicKey: "pk1", profile: profile)

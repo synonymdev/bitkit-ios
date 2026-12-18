@@ -13,7 +13,7 @@ struct PaykitContactEntry: Equatable, Sendable {
 ///
 /// Mapping from v0.1: saving a contact unblocks it if the deny list holds it, keeps it and allows it to connect
 /// (`unblock`, `keepPeer`, `allowConnect`); removing one drops both admission reasons and blocks it, as v0.1 blocked a
-/// removed contact (`removeKeptPeer`, `removeReply`, `block`).
+/// removed contact (`removeReply`, `block`, then `removeKeptPeer` last).
 protocol PaykitContactsHost: Sendable {
     /// Kept peers, blocked ones left out, in the allow list's order.
     func contacts() async throws -> [PaykitContactEntry]
