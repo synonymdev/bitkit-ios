@@ -105,6 +105,49 @@ final class PaykitWalletContactsTests: XCTestCase {
         XCTAssertEqual(calls, [.allowList, .removeKept(kept.bytes), .block(kept.bytes), .allowList])
     }
 
+    /// Applies each write to its allow list, and fails `removeReply`, as a dropped connection would.
+    private actor FailingReplyRemovalWallet: PaykitContactsWallet {
+        struct Failed: Error {}
+        var list: AllowList
+
+        init(peer: AllowedPeer) {
+            list = AllowList(peers: [peer], deny: [], flagged: [], inviteCodes: [])
+        }
+
+        func allowList() async throws -> AllowList {
+            list
+        }
+
+        func keepPeer(peer _: Data) async throws {}
+        func allowConnect(payee _: Data) async throws {}
+        func unblock(peer _: Data) async throws {}
+
+        func removeKeptPeer(peer: Data) async throws {
+            list.peers = list.peers.map { $0.pubky == peer ? AllowedPeer(pubky: peer, kept: false, reply: $0.reply) : $0 }
+        }
+
+        func removeReply(peer _: Data) async throws {
+            throw Failed()
+        }
+
+        func block(peer: Data) async throws {
+            list.deny.append(peer)
+        }
+    }
+
+    func testARemovalThatFailsPartwayStillBlocksThePeerAndReportsTheFailure() async throws {
+        let peer = try key(1)
+        let wallet = FailingReplyRemovalWallet(peer: AllowedPeer(pubky: peer.bytes, kept: true, reply: reply))
+
+        do {
+            try await PaykitWalletContacts(wallet: { wallet }).removeContact(publicKey: peer.publicKey)
+            XCTFail("The failed reply removal is reported")
+        } catch is FailingReplyRemovalWallet.Failed {}
+
+        let blocked = try await PaykitWalletContacts(wallet: { wallet }).blocked()
+        XCTAssertTrue(blocked.contains(peer.publicKey), "A peer no longer listed is blocked, so it loses its reply admission")
+    }
+
     func testContactsAreKeptPeersNotDeniedInTheAllowListsOrder() async throws {
         let (first, replyOnly, denied, last) = try (key(1), key(2), key(3), key(4))
         let wallet = FakeWallet(

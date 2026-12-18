@@ -51,14 +51,24 @@ struct PaykitWalletContacts: PaykitContactsHost {
         let wallet = try await openWallet()
         let list = try await wallet.allowList()
         let allowed = list.peers.first { $0.pubky == peer }
-        if allowed?.kept == true {
-            try await wallet.removeKeptPeer(peer: peer)
-        }
-        if allowed?.reply != nil {
-            try await wallet.removeReply(peer: peer)
+        // The peer is blocked even when a removal write fails: one no longer kept would otherwise be neither listed, so
+        // nothing retries it, nor blocked, so it keeps its reply admission.
+        var removalError: Error?
+        do {
+            if allowed?.kept == true {
+                try await wallet.removeKeptPeer(peer: peer)
+            }
+            if allowed?.reply != nil {
+                try await wallet.removeReply(peer: peer)
+            }
+        } catch {
+            removalError = error
         }
         if !list.deny.contains(peer) {
             try await wallet.block(peer: peer)
+        }
+        if let removalError {
+            throw removalError
         }
     }
 
