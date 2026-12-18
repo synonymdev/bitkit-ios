@@ -5,12 +5,15 @@ struct ActivityRowOnchain: View {
     let item: OnchainActivity
     let feeEstimates: FeeRates?
     let contact: PubkyContact?
+    /// Redraws the row when the contact's name or avatar changes, which `contact`'s equality doesn't see.
+    private let contactLook: PubkyContact.Look?
     let titleOverride: String?
 
     init(item: OnchainActivity, feeEstimates: FeeRates?, contact: PubkyContact? = nil, titleOverride: String? = nil) {
         self.item = item
         self.feeEstimates = feeEstimates
         self.contact = contact
+        contactLook = contact?.look
         self.titleOverride = titleOverride
     }
 

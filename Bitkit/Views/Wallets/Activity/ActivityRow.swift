@@ -5,6 +5,8 @@ struct ActivityRow: View {
     let item: Activity
     let feeEstimates: FeeRates?
     let contact: PubkyContact?
+    /// Redraws the row when the contact's name or avatar changes, which `contact`'s equality doesn't see.
+    private let contactLook: PubkyContact.Look?
     let titleOverride: String?
     let showContactAvatar: Bool
 
@@ -12,6 +14,7 @@ struct ActivityRow: View {
         self.item = item
         self.feeEstimates = feeEstimates
         self.contact = contact
+        contactLook = contact?.look
         self.titleOverride = titleOverride
         self.showContactAvatar = showContactAvatar
     }
