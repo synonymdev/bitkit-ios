@@ -414,6 +414,22 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertEqual(try transfers.getAll().map(\.isSettled), [true])
     }
 
+    func testASparkExitRunningHereStaysPendingWhenTheOtherPhoneCallsItSettled() throws {
+        let local = try wallet(transfer: "a", spend: "spend-a", sdkState: "sdk-mine")
+        var localJson = try XCTUnwrap(JSONSerialization.jsonObject(with: local) as? [String: Any])
+        let exit = Bitkit.Transfer(id: "exit", type: .sparkExit, amountSats: 1000, createdAt: 1)
+        localJson["transfers"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode([exit]))
+        let mine = try JSONSerialization.data(withJSONObject: localJson)
+        let settled = Bitkit.Transfer(id: "exit", type: .sparkExit, amountSats: 1000, isSettled: true, createdAt: 1, settledAt: 9)
+        localJson["transfers"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode([settled]))
+        let stored = try JSONSerialization.data(withJSONObject: localJson)
+
+        let merged = try vssMergeJson(category: "WALLET", local: mine, stored: stored)
+        let additions = try BackupMerge.walletAdditions(merged: merged, local: mine, stored: stored)
+
+        XCTAssertEqual(additions.transfers.map(\.id), [])
+    }
+
     func testAppliedWalletAdditionsInsertOnlyMissingTransfersAndMergeChecksThroughTheExecutor() async throws {
         let defaults = try makeIsolatedDefaults()
         let transfers = Bitkit.TransferStorage(defaults: defaults)

@@ -1881,14 +1881,15 @@ class BackupService {
         let addedNames = (merged.hwWalletNames ?? [:]).filter { names[$0.key] == nil }
         // Quiet, as the dropped Jade marks above: the caller marks the backup required when anything changed.
         // On the main actor, where the vendor managers write the same entries.
-        let renamed = await MainActor.run {
+        let namesChanged = await MainActor.run {
+            let before = HwKnownDeviceStorage.backupSnapshot()
             // A newer rename from the other device names a wallet this device already holds too. Applied before the
             // names, which would otherwise count as names held here and hold back a rename dated earliest.
             let renamed = HwKnownDeviceStorage.applyRenames(merged.hwWalletRenames ?? [:], notify: false)
             HwKnownDeviceStorage.restoreNames(addedNames, notify: false)
-            return renamed
+            return renamed || HwKnownDeviceStorage.backupSnapshot() != before
         }
-        return cacheChanged || !addedNames.isEmpty || renamed
+        return cacheChanged || namesChanged
     }
 
     /// A stored copy the rules can't merge counts as unreadable, as one the metadata decode refuses does.

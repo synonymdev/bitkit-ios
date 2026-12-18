@@ -730,8 +730,9 @@ final class TrezorManager: Sendable {
     @discardableResult
     func saveCurrentDeviceAsKnown() async -> Bool {
         guard let device = connectedDevice else { return false }
-        let stored = HwKnownDeviceStorage.loadAll(vendor: .trezor)
         let (fetched, transientFailures) = await fetchAccountXpubs()
+        // Read after the device answers, so a name a backup merge applied meanwhile isn't written back over.
+        let stored = HwKnownDeviceStorage.loadAll(vendor: .trezor)
         // Not matched by transport id alone: a passphrase wallet is a separate identity on the same
         // device, so that would overwrite another identity or blend two identities' xpubs into one
         // record. Shared key material is the identity.
