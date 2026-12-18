@@ -83,8 +83,9 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 bolt11: bolt11, sats: sats, recheckBeforeSubmission: { try PaykitRailCancellation.check() }
             )
         } catch {
-            // A Spark retry runs the check again after its first attempt was recorded; only one that recorded none sent nothing.
-            if PaykitRailCancellation.stoppedBeforeDispatch(error), lightning.attemptRail(paymentHash: String(invoice.paymentHash())) == nil {
+            // The check runs only before this send submits (a Spark retry swallows its refusal), so its refusal means this
+            // send sent nothing, whatever an earlier send of the invoice did: one in doubt answers pending instead.
+            if PaykitRailCancellation.stoppedBeforeDispatch(error) {
                 throw PaykitRailError.notSent("cancelled")
             }
             guard Self.sentNothing(error) else { throw error }
@@ -317,9 +318,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 recheckBeforeSubmission: { try PaykitRailCancellation.check() }
             )
         } catch {
-            if PaykitRailCancellation.stoppedBeforeDispatch(error),
-               paymentHash(bolt11: payment.invoice).map({ lightning.attemptRail(paymentHash: $0) == nil }) ?? false
-            {
+            if PaykitRailCancellation.stoppedBeforeDispatch(error) {
                 throw notSent(attemptId, "cancelled")
             }
             guard Self.sentNothing(error) else { throw error }
