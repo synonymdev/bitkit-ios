@@ -1,3 +1,4 @@
+import BitkitCore
 import CryptoKit
 import Foundation
 import LDKNode
@@ -39,6 +40,16 @@ enum PaykitBitcoin {
             nil
         }
         return kind.map { "btc-\(networkSegment(network))-\($0)" }
+    }
+
+    /// Whether `payload` is a bitcoin address of `network` of the kind `identifier` names, as an on-chain endpoint's must be.
+    static func isAddress(_ payload: String, of identifier: String, network: LDKNode.Network = Env.network) -> Bool {
+        guard let validation = try? BitkitCore.validateBitcoinAddress(address: payload),
+              !NetworkValidationHelper.isNetworkMismatch(
+                  addressNetwork: NetworkValidationHelper.convertNetworkType(validation.network), currentNetwork: network
+              )
+        else { return false }
+        return onchainIdentifier(address: payload, network: network) == identifier
     }
 
     /// Every endpoint the wallet pays, each with the fraction digits its rail carries.

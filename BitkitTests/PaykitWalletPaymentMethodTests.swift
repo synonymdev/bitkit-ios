@@ -417,8 +417,40 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         PaykitWalletPaymentMethod(rails: rails, usdt: PaykitUsdtLiveRail(manager: { nil }), journal: journal, now: { 1000 })
     }
 
+    /// An on-chain endpoint carries a regtest address of its kind; any other a placeholder.
     private func candidate(_ id: UInt32, _ identifier: String) -> EndpointCandidate {
-        EndpointCandidate(id: id, identifier: identifier, payload: "payload-\(id)")
+        let addresses = [
+            address, "bcrt1pqypqxpq9qcrsszg2pvxq6rs0zqg3yyc5z5tpwxqergd3c8g7rusq58nmtx", "2MsFFCK16VhsCcvPXruztdzzcTZEQCbNKjJ",
+            "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn",
+        ]
+        let payload = PaykitBitcoin.onchainIdentifiers().firstIndex(of: identifier).map { addresses[$0] } ?? "payload-\(id)"
+        return EndpointCandidate(id: id, identifier: identifier, payload: payload)
+    }
+
+    func testAnOnchainEndpointWhosePayloadIsNotABitcoinAddressOfItsKindIsNeitherOfferedNorSent() async throws {
+        // A Spark address, an invoice, an address of another kind, and one of another network.
+        let payloads = [
+            "sprt1pgss9qdvrtyqlhxlcd5wtsz0gvtc8yr5dnkhf3l4s0h9scf2gmpf0rqrt8zsjh", "lnbcrt1pjqxyz", "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn",
+            "bc1q6rhpng9evdsfnn833a4f4vej0asu6dk5cvanku",
+        ]
+        rails.balances = (lightning: 1800, onchain: 1800)
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 7, viaSpending: true)
+        rails.onchainResult = .success(txid)
+
+        let selected = try method().selectEndpoints(
+            candidates: payloads.enumerated().map { EndpointCandidate(id: UInt32($0.offset), identifier: p2wpkh, payload: $0.element) },
+            amount: PaykitBitcoin.amount(sats: 1500)
+        )
+        var outcomes: [MethodOutcome] = []
+        for (index, payload) in payloads.enumerated() {
+            try await outcomes.append(method().pay(payment: payment(p2wpkh, payload: payload, attemptId: "attempt-\(index)")))
+        }
+
+        let valid = try method().selectEndpoints(candidates: [candidate(9, p2wpkh)], amount: PaykitBitcoin.amount(sats: 1500))
+        XCTAssertEqual(selected.payable, [], "None is offered")
+        XCTAssertEqual(valid.payable, [9], "A regtest address of its kind is")
+        XCTAssertEqual(outcomes, [.failed, .failed, .failed, .failed])
+        XCTAssertEqual(rails.onchainSends.map(\.address), [], "None reaches a rail")
     }
 
     private func payment(_ endpoint: String, payload: String, sats: UInt64 = 1500, attemptId: String = "attempt-1") -> MethodPayment {

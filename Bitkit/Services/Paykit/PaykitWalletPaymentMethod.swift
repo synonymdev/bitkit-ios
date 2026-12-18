@@ -184,6 +184,10 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: "not the rail chosen")))
                 continue
             }
+            if rail == .onchain, !PaykitBitcoin.isAddress(candidate.payload, of: candidate.identifier) {
+                failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: "invalid address")))
+                continue
+            }
             let fromSpending = rail == .lightning || plan?.viaSpending == true
             let fee = rail == .onchain && fromSpending ? plan?.spendingFeeCapSats ?? 0 : 0
             let (needed, overflow) = sats.addingReportingOverflow(fee)
@@ -322,6 +326,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     private func payOnchain(_ attempt: PaykitMethodAttempt, msats: UInt64) async throws -> MethodOutcome {
         try failIfCancelled(attempt)
         guard msats % 1000 == 0 else { return try markFailed(attempt, reason: "fraction of a sat") }
+        guard PaykitBitcoin.isAddress(attempt.payload, of: attempt.endpoint) else { return try markFailed(attempt, reason: "invalid address") }
         // Only the user picks an on-chain fee, so an on-chain payment nobody reviewed is not made.
         let isReviewed = attempt.viaSpending
             ? attempt.spendingFeeCapSats != nil || attempt.satsPerVbyte != nil
