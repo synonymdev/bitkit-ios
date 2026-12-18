@@ -1,4 +1,5 @@
 import BitkitCore
+import LDKNode
 import Paykit
 import SwiftUI
 
@@ -35,12 +36,55 @@ enum PaykitPaymentOption: String, CaseIterable {
 
 /// The plan a Paykit payment stages from the user's choices.
 enum PaykitPaymentChoice {
-    /// A one-input, two-output native SegWit spend; the payee's address is known only once Paykit picks the endpoint, so
-    /// the fee shown for review is the rate times this size.
-    static let estimatedVbytes: UInt64 = 141
+    /// What a payee's output may add over the wallet's own: a P2TR or P2WSH output (43 vbytes) over a P2WPKH one (31).
+    static let payeeOutputHeadroomVbytes: UInt64 = 12
 
-    static func estimatedFee(satsPerVbyte: UInt32) -> UInt64 {
-        UInt64(satsPerVbyte) * estimatedVbytes
+    /// The most a savings payment of `sats` pays in mining fees at each rate: the fee of the transaction coin selection
+    /// builds, quoted to `quoteAddress` (the wallet's own, since the payee's is known only once Paykit picks the endpoint),
+    /// plus room for a larger payee output. A rate that can't be quoted has no fee, so it can't be paid at.
+    static func savingsFeesSats(
+        sats: UInt64,
+        rates: [TransactionSpeed: UInt32],
+        quoteAddress: String,
+        select: (UInt64, UInt32) async throws -> [SpendableUtxo],
+        fee: (String, UInt64, UInt32, [SpendableUtxo]) async throws -> UInt64
+    ) async -> [TransactionSpeed: UInt64] {
+        guard sats > 0, !quoteAddress.isEmpty else { return [:] }
+        var fees: [TransactionSpeed: UInt64] = [:]
+        for (speed, rate) in rates {
+            guard !Task.isCancelled else { return [:] }
+            do {
+                let utxos = try await select(sats, rate)
+                let quoted = try await fee(quoteAddress, sats, rate, utxos)
+                fees[speed] = quoted.saturatingAdd(UInt64(rate) * payeeOutputHeadroomVbytes)
+            } catch {
+                Logger.warn("Savings fee not quoted at \(rate) sat/vB: \(error)", context: "PaykitPaymentPieces")
+            }
+        }
+        return Task.isCancelled ? [:] : fees
+    }
+
+    /// The fee quoted again just before a savings payment goes out, when it is above the `reviewed` one; nil when the
+    /// reviewed fee still holds. A fee that can't be quoted again counts as above it.
+    static func increasedSavingsFee(reviewed: UInt64, now: UInt64?) -> UInt64? {
+        guard let now else { return .max }
+        return now > reviewed ? now : nil
+    }
+
+    /// The live quote, with the coin selection a payment from savings uses.
+    @MainActor
+    static func savingsFeesSats(sats: UInt64, estimates: FeeRates?, quoteAddress: String) async -> [TransactionSpeed: UInt64] {
+        guard let estimates else { return [:] }
+        let rates = Dictionary(uniqueKeysWithValues: [TransactionSpeed.fast, .normal, .slow].map { ($0, $0.getFeeRate(from: estimates)) })
+        let algorithm = SettingsViewModel.shared.coinSelectionAlgorithm
+        let lightning = LightningService.shared
+        return await savingsFeesSats(
+            sats: sats, rates: rates, quoteAddress: quoteAddress,
+            select: { try await lightning.selectUtxosWithAlgorithm(
+                targetAmountSats: $0, satsPerVbyte: $1, coinSelectionAlgorythm: algorithm, utxos: nil
+            ) },
+            fee: { try await lightning.calculateTotalFee(address: $0, amountSats: $1, satsPerVByte: $2, utxosToSpend: $3) }
+        )
     }
 
     static func defaultOption(sats: UInt64?, spendingSats: UInt64) -> PaykitPaymentOption {
@@ -49,11 +93,12 @@ enum PaykitPaymentChoice {
     }
 
     /// Spending pays over Lightning, or an on-chain endpoint within the reviewed `spendingOnchainFeeSats`; savings pays
-    /// on-chain, never without a reviewed fee rate.
+    /// on-chain, never without a reviewed fee rate and the fee quoted for it, which it never pays more than.
     static func plan(
         sats: UInt64?,
         option: PaykitPaymentOption?,
         satsPerVbyte: UInt32?,
+        savingsFeeSats: UInt64? = nil,
         spendingOnchainFeeSats: UInt64?
     ) -> PaykitPaymentPlan? {
         guard let sats, sats > 0, let option else { return nil }
@@ -61,8 +106,8 @@ enum PaykitPaymentChoice {
         case .spending:
             return .spending(sats: sats, onchainFeeCapSats: spendingOnchainFeeSats)
         case .savings:
-            guard let satsPerVbyte else { return nil }
-            return PaykitPaymentPlan(rail: .onchain, amountSats: sats, satsPerVbyte: satsPerVbyte)
+            guard let satsPerVbyte, let savingsFeeSats else { return nil }
+            return PaykitPaymentPlan(rail: .onchain, amountSats: sats, satsPerVbyte: satsPerVbyte, savingsFeeCapSats: savingsFeeSats)
         }
     }
 }

@@ -13,6 +13,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     static let onchainSendableKey = "spendableOnchainBalanceSats"
     /// Marks the `OnchainSendRequestID` of a v0.2 attempt, which has no v0.1 counterparty.
     static let requestCounterparty = "paykit-v0.2"
+    /// Why a savings payment sent nothing: its transaction would pay more than the fee the user reviewed.
+    static let feeAboveReviewed = "fee above the reviewed fee"
 
     private let lightning: LightningService
     private let balances: UserDefaults
@@ -153,7 +155,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         attemptId: String
     ) async throws -> String {
         guard viaSpending else {
-            return try await sendFromSavings(address: address, sats: sats, satsPerVbyte: satsPerVbyte, attemptId: attemptId)
+            return try await sendFromSavings(address: address, sats: sats, satsPerVbyte: satsPerVbyte, maxFeeSats: maxFeeSats, attemptId: attemptId)
         }
         let spark = await MainActor.run { (isReady: SparkManager.shared.isReady, sendableSats: SparkManager.shared.sendableSats) }
         guard !Task.isCancelled else { throw PaykitRailError.notSent("cancelled") }
@@ -168,7 +170,20 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         return try await sendThroughSwap(address: address, sats: sats, maxFeeSats: maxFeeSats, attemptId: attemptId)
     }
 
-    private func sendFromSavings(address: String, sats: UInt64, satsPerVbyte: UInt32, attemptId: String) async throws -> String {
+    /// Spends the inputs the user's coin selection picks, as the review quoted, and never more than `maxFeeSats` in mining
+    /// fees: a transaction that would pay more is refused before it goes out, so the user reviews the payment again.
+    private func sendFromSavings(address: String, sats: UInt64, satsPerVbyte: UInt32, maxFeeSats: UInt64?, attemptId: String) async throws -> String {
+        guard let maxFeeSats else { throw PaykitRailError.notSent("no reviewed fee") }
+        let algorithm = await MainActor.run { SettingsViewModel.shared.coinSelectionAlgorithm }
+        let utxos: [SpendableUtxo]
+        do {
+            utxos = try await lightning.selectUtxosWithAlgorithm(
+                targetAmountSats: sats, satsPerVbyte: satsPerVbyte, coinSelectionAlgorythm: algorithm, utxos: nil
+            )
+        } catch {
+            Logger.warn("No inputs selected for a Paykit savings payment: \(error)", context: "PaykitRails")
+            throw PaykitRailError.notSent("no inputs selected")
+        }
         try persist(attemptId, PaykitRailOnchainSend(route: .savings, address: address, sats: sats, startedAt: Self.nowSeconds()))
         let requestId = Self.requestId(attemptId)
         let result: OnchainSendResult
@@ -178,18 +193,21 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 address: address,
                 amountSats: sats,
                 satsPerVbyte: satsPerVbyte,
-                utxosToSpend: nil,
+                utxosToSpend: utxos,
                 isMaxAmount: false,
                 requestId: requestId,
                 followupContext: OnchainSendFollowupContext(
                     feeSats: 0, feeRate: satsPerVbyte, tags: [], contact: nil, createdAt: Self.nowSeconds()
                 ),
+                approvedMiningFeeSats: maxFeeSats,
                 // Kept before the broadcast, so a crash after it resolves by this txid.
                 onPrepared: { [sends] txid in
                     guard sends.update(attemptId, { $0.candidateTxid = txid }) else { throw PaykitRailError.notSent("send record unavailable") }
                 },
                 onPreDispatchFailure: { _ in }
             )
+        } catch let OnchainSendAttemptError.preDispatch(error) where error is SparkFundingChanged {
+            throw notSent(attemptId, Self.feeAboveReviewed)
         } catch OnchainSendAttemptError.preDispatch {
             throw notSent(attemptId, "on-chain send not prepared")
         } catch OnchainSendAttemptError.blocked {
