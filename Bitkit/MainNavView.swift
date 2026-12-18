@@ -595,6 +595,7 @@ struct MainNavView: View {
         // Widgets
         case .widgetsIntro: return AnyView(WidgetsIntroView())
         default:
+            assertionFailure("No destination for \(route)")
             return AnyView(EmptyView())
         }
     }
@@ -706,6 +707,7 @@ struct MainNavView: View {
         case .createProfile: return AnyView(CreateProfileView())
         case .editProfile: return AnyView(EditProfileView())
         default:
+            assertionFailure("No destination for \(route)")
             return AnyView(EmptyView())
         }
     }
@@ -770,6 +772,7 @@ struct MainNavView: View {
         case .logs: return AnyView(LogView())
         case .trezor: return AnyView(TrezorRootView())
         default:
+            assertionFailure("No destination for \(route)")
             return AnyView(EmptyView())
         }
     }
