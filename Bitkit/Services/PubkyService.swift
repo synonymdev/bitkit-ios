@@ -383,14 +383,18 @@ enum PubkyService {
 actor PubkySessionService {
     static let shared = PubkySessionService()
 
-    /// Every Paykit v0.1 session holds this scope, so a stored session that has it still restores.
-    nonisolated static let restoreCapabilities = "/pub/paykit/:rw,/pub/paykit-authority/v0/current-key.json:rw"
+    /// Every Paykit v0.1 session holds this scope, a Ring-approved one included, so a restore asks for it alone; the session
+    /// still reports all it holds.
+    nonisolated static let restoreCapabilities = "/pub/paykit/:rw"
+    /// The identity-signed Noise key authorization, which Bitkit as the identity's own authorizer may publish.
+    nonisolated static let authorityCapabilities = "/pub/paykit-authority/v0/current-key.json:rw"
     /// What Paykit v0.2 self-enrollment needs: the Dispatch paths of the identity's own session (Dispatch spec 3.4).
     nonisolated static let dispatchCapabilities = "/pub/pubky-dispatch/v1/:rw,/priv/pubky-dispatch/v1/signer-backup.json:rw"
 
-    /// Scope for sessions Bitkit creates: the restore scope, the shared pubky.app profile and the Dispatch paths.
+    /// Scope for sessions Bitkit creates: the restore scope, the key authorization, the shared pubky.app profile and the
+    /// Dispatch paths.
     nonisolated static var sessionCapabilities: String {
-        "\(restoreCapabilities),\(BitkitCore.pubkyAppProfileSessionCapabilities()),\(dispatchCapabilities)"
+        "\(restoreCapabilities),\(authorityCapabilities),\(BitkitCore.pubkyAppProfileSessionCapabilities()),\(dispatchCapabilities)"
     }
 
     nonisolated static var clientID: String {
@@ -717,9 +721,28 @@ actor PubkySessionService {
         try check(epoch)
         try await configureClient()
         try check(epoch)
+        let replaced = session
         let session = try await backend.signIn(secretKeyHex)
-        try await activate(session, epoch: epoch, secretKeyHex: secretKeyHex, startsPaykitWallet: startsPaykitWallet)
+        do {
+            try await activate(session, epoch: epoch, secretKeyHex: secretKeyHex, startsPaykitWallet: startsPaykitWallet)
+        } catch {
+            await revoke(replaced, ifReplacedBy: session)
+            throw error
+        }
+        await revoke(replaced, ifReplacedBy: session)
         return session
+    }
+
+    /// A fresh sign-in of the same identity, a Dispatch scope extension included, leaves no grant it replaced live.
+    private func revoke(_ replaced: PubkyGrantSession?, ifReplacedBy newSession: PubkyGrantSession) async {
+        guard let replaced, session?.sessionSecret == newSession.sessionSecret, replaced.sessionSecret != newSession.sessionSecret,
+              PubkyPublicKeyFormat.matches(replaced.publicKey, newSession.publicKey)
+        else { return }
+        do {
+            try await backend.revoke(replaced.sessionSecret)
+        } catch {
+            Logger.warn("Failed to revoke the replaced Pubky grant: \(error)", context: "PubkySessionService")
+        }
     }
 
     private func voidPendingWork() {

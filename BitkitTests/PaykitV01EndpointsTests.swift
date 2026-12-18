@@ -13,10 +13,18 @@ final class PaykitV01EndpointsTests: XCTestCase {
     func testOnlyTheV01EndpointFilesAreDeleted() async throws {
         let homeserver = Homeserver()
         let owner = "pubky://abc"
+        let app = "/pub/paykit/v0/apps/bitkit/endpoints/"
+        let root = "/pub/paykit/v0/"
         let session = PaykitV01Endpoints.Session(
             list: { dir in
-                XCTAssertEqual(dir, PaykitV01Endpoints.path)
-                return ["\(owner)\(dir)onchain", "\(owner)\(dir)lightning", "\(owner)\(dir)nested/"]
+                switch dir {
+                case app: ["\(owner)\(app)onchain", "\(owner)\(app)lightning"]
+                case root: [
+                        "\(owner)\(root)app-registry.json", "\(owner)\(root)apps/bitkit/endpoints/onchain", "\(owner)\(root)btc-onchain",
+                        "\(owner)\(root)private/slot", "\(owner)\(root)shared-state.bin", "\(owner)\(root)shared-state-writes/a",
+                    ]
+                default: []
+                }
             },
             delete: { await homeserver.delete($0) }
         )
@@ -24,15 +32,21 @@ final class PaykitV01EndpointsTests: XCTestCase {
         try await PaykitV01Endpoints.remove(session: session, isCurrent: { true })
 
         let deleted = await homeserver.deleted
-        XCTAssertEqual(deleted, ["\(PaykitV01Endpoints.path)onchain", "\(PaykitV01Endpoints.path)lightning"])
+        XCTAssertEqual(
+            deleted, ["\(app)onchain", "\(app)lightning", "\(root)btc-onchain"],
+            "The app folder's endpoints and the older flat ones go; the registry, shared state and private data stay"
+        )
     }
 
     func testAFailedDeleteLeavesTheOthersGoingAndAFileAlreadyGoneIsDone() async throws {
         struct Dropped: Error {}
         let homeserver = Homeserver()
-        let dir = PaykitV01Endpoints.path
+        let dir = "/pub/paykit/v0/apps/bitkit/endpoints/"
         let session = PaykitV01Endpoints.Session(
-            list: { _ in ["pubky://abc\(dir)gone", "pubky://abc\(dir)failing", "pubky://abc\(dir)onchain"] },
+            list: { listed in
+                guard listed == dir else { throw PubkyError.FetchFailed(reason: "404 Not Found") }
+                return ["pubky://abc\(dir)gone", "pubky://abc\(dir)failing", "pubky://abc\(dir)onchain"]
+            },
             delete: { path in
                 if path.hasSuffix("gone") {
                     throw PubkyError.WriteFailed(reason: "delete failed: Request failed: Server responded with an error: 404 Not Found - Not Found")

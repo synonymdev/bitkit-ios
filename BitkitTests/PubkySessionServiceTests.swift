@@ -259,6 +259,31 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(afterOther.count, 2, "Another identity's session is never replaced")
     }
 
+    func testADispatchSignInRevokesTheGrantItReplaces() async throws {
+        let secretKeyHex = String(repeating: "01", count: 32)
+        let ownKey = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+        let calls = CallLog()
+        let service = PubkySessionService(backend: .stub(signIn: { _ in
+            let count = await calls.entries.filter { $0.hasPrefix("signIn") }.count
+            await calls.record("signIn \(count)")
+            let capabilities = count == 0 ? "" : PubkySessionService.dispatchCapabilities
+            return PubkyGrantSession(sessionSecret: "secret-\(count)", publicKey: ownKey, clientId: "", capabilities: capabilities)
+        }, revoke: { secret in
+            await calls.record("revoke \(secret)")
+        }))
+
+        _ = try await service.signIn(secretKeyHex: secretKeyHex)
+        try await service.ensureDispatchSession(secretKeyHex: secretKeyHex)
+
+        let entries = await calls.entries
+        XCTAssertEqual(entries, ["signIn 0", "signIn 1", "revoke secret-0"], "The replaced grant is revoked once the new one is current")
+    }
+
+    func testARestoreAsksOnlyForThePaykitScopeEveryV01SessionHolds() {
+        XCTAssertEqual(PubkySessionService.restoreCapabilities, "/pub/paykit/:rw")
+        XCTAssertTrue(PubkySessionService.sessionCapabilities.hasPrefix("/pub/paykit/:rw,"), "Sessions Bitkit creates still restore")
+    }
+
     func testAQueuedDispatchSignInNeverOverwritesANewerIdentity() async throws {
         let ownKey = String(repeating: "01", count: 32)
         let newerKey = String(repeating: "02", count: 32)

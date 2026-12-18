@@ -1,10 +1,17 @@
 import BitkitCore
 import Foundation
 
-/// The public endpoint files Paykit v0.1 published, which 3.2.0 payers still read and pay. Every other v0.1 file under
-/// `/pub/paykit/` stays: the profile copy, and what the backup migration reads.
+/// The public endpoint files Paykit v0.1 published, which older payers still read and pay: one file per method, under
+/// Bitkit's app folder since 2.6.0 and directly under `/pub/paykit/v0/` before. Every other v0.1 file under
+/// `/pub/paykit/` stays: the registry and shared state beside the old files, the profile copy, and what the backup
+/// migration reads.
 enum PaykitV01Endpoints {
-    static let path = "/pub/paykit/v0/apps/bitkit/endpoints/"
+    /// Each folder whose own files are endpoints, but for the ones it keeps; the same set Bitkit for Android removes, plus
+    /// the app folder.
+    static let folders: [(path: String, keeps: Set<String>)] = [
+        ("/pub/paykit/v0/apps/bitkit/endpoints/", []),
+        ("/pub/paykit/v0/", ["app-registry.json", "shared-state.bin"]),
+    ]
     private static let context = "PaykitV01Endpoints"
 
     /// The session calls the removal makes, so a test can stand in for the homeserver.
@@ -32,25 +39,34 @@ enum PaykitV01Endpoints {
             try Task.checkCancellation()
             guard isCurrent() else { throw CancellationError() }
         }
-        try check()
-        let files: [String]
-        do {
-            files = try await session.list(path)
-        } catch let PubkyError.FetchFailed(reason) where reason.contains("404") {
-            return
-        }
-        // One file that fails to go doesn't keep the others; the first failure is reported once every file was tried.
+        // One file or folder that fails doesn't keep the others; the first failure is reported once every one was tried.
         var firstFailure: Error?
-        for url in files {
-            guard let range = url.range(of: path), !url.hasSuffix("/") else { continue }
+        for folder in folders {
             try check()
+            let files: [String]
             do {
-                try await session.delete(String(url[range.lowerBound...]))
-            } catch let PubkyError.WriteFailed(reason) where reason.contains("404") {
-                // Already gone: bitkit-core reports a delete of a missing file as a failed write.
+                files = try await session.list(folder.path)
+            } catch let PubkyError.FetchFailed(reason) where reason.contains("404") {
+                continue
             } catch {
                 try check()
                 firstFailure = firstFailure ?? error
+                continue
+            }
+            for url in files {
+                // A listing reaches into subfolders; only the folder's own files are endpoints.
+                guard let range = url.range(of: folder.path) else { continue }
+                let name = url[range.upperBound...]
+                guard !name.isEmpty, !name.contains("/"), !folder.keeps.contains(String(name)) else { continue }
+                try check()
+                do {
+                    try await session.delete(String(url[range.lowerBound...]))
+                } catch let PubkyError.WriteFailed(reason) where reason.contains("404") {
+                    // Already gone: bitkit-core reports a delete of a missing file as a failed write.
+                } catch {
+                    try check()
+                    firstFailure = firstFailure ?? error
+                }
             }
         }
         if let firstFailure {
