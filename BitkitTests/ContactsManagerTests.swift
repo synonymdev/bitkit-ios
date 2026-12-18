@@ -781,7 +781,7 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), [dianaKey, aliceKey, bobKey, carolKey])
     }
 
-    func testImportThatAResetOvertakesDoesNotPublishOrReportFailure() async throws {
+    func testImportThatAResetOvertakesPublishesNothingAndIsCancelled() async {
         for saveFails in [false, true] {
             let host = FakeContactsHost(saved: [])
             if saveFails {
@@ -795,7 +795,7 @@ final class ContactsManagerTests: XCTestCase {
             }
             manager.reset()
             await host.releaseSaves()
-            try await importTask.value
+            await assertCancelled(importTask)
             let attempts = await host.saveAttempts
             XCTAssertEqual(attempts, [aliceKey], "The import stops saving once a reset overtakes it")
             XCTAssertTrue(manager.contacts.isEmpty, "An import a reset overtook adds nothing to the cleared list")
@@ -1131,24 +1131,28 @@ final class ContactsManagerTests: XCTestCase {
         await host.releaseRemovals()
 
         await assertCancelled(add)
-        try await importing.value
+        await assertCancelled(importing)
         do {
             try await removal.value
             XCTFail("A removal a sign-out overtook reports it was cancelled")
         } catch is CancellationError {}
         XCTAssertEqual(manager.contacts.map(\.publicKey), [bobKey], "Nothing changes in the list the sign-out is clearing")
 
-        // Started once the sign-in has already ended, they cancel too and leave the list to the sign-out.
+        // Started once the sign-in has already ended, they cancel before touching the wallet and leave the list to the sign-out.
+        await host.releaseSaves()
         await host.releaseRemovals()
+        await host.failSaves(of: [])
         await host.failRemovals(of: [])
-        do {
-            try await manager.removeContact(publicKey: bobKey)
-            XCTFail("A removal started during a sign-out reports it was cancelled")
-        } catch is CancellationError {}
-        do {
-            try await manager.deleteAllContacts()
-            XCTFail("Deleting every contact during a sign-out reports it was cancelled")
-        } catch is CancellationError {}
+        let savedBefore = await host.savedKeys
+        let blockedBefore = await host.blockedKeys
+        await assertCancelled(Task { try await manager.addContact(publicKey: aliceKey, ownPublicKey: "owner") })
+        await assertCancelled(Task { try await manager.importContacts(contacts: [makeContact(publicKey: carolKey)]) })
+        await assertCancelled(Task { try await manager.removeContact(publicKey: bobKey) })
+        await assertCancelled(Task { try await manager.deleteAllContacts() })
+        let saved = await host.savedKeys
+        let blocked = await host.blockedKeys
+        XCTAssertEqual(saved, savedBefore)
+        XCTAssertEqual(blocked, blockedBefore)
         XCTAssertEqual(manager.contacts.map(\.publicKey), [bobKey])
     }
 
@@ -1707,7 +1711,7 @@ final class ContactsManagerTests: XCTestCase {
     private func assertCancelled(_ task: Task<Void, Error>, file: StaticString = #filePath, line: UInt = #line) async {
         do {
             try await task.value
-            XCTFail("The add should stop with CancellationError", file: file, line: line)
+            XCTFail("It should stop with CancellationError", file: file, line: line)
         } catch {
             XCTAssertTrue(error is CancellationError, "Unexpected \(error)", file: file, line: line)
         }

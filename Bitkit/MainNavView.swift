@@ -834,17 +834,22 @@ struct MainNavView: View {
                 else { throw ContactsManagerError.invalidPublicKey }
 
                 // A scan the user started, or a sheet still being replaced, keeps the screen; the link is not routed over it.
-                guard !scannerManager.isUserScanRunning, !sheets.isReplacingSheet else { return }
+                guard !scannerManager.isUserScanRunning, !sheets.isReplacingSheet, !pubkyProfile.isRestoringSession else { return }
                 let isUnlocked = app.lockCheck()
                 let session = pubkyProfile.currentSession
                 let path = navigation.path
                 // The link routes from under any open sheet, as a USDT link does, only if nothing changed while it closed.
                 sheets.hideSheetBeforePerforming(reason: "Deeplink routed contact") {
                     guard isUnlocked(), UIApplication.shared.applicationState == .active, navigation.path == path,
-                          pubkyProfile.currentSession == session, !pubkyProfile.isDeletingProfile, isContactDeepLinkReady,
+                          !pubkyProfile.isRestoringSession, !pubkyProfile.isDeletingProfile, isContactDeepLinkReady,
                           !scannerManager.isUserScanRunning
                     else { return }
-                    if routePublicContactIfSignedOut(publicKey: publicKey, profile: pubkyProfile, navigation: navigation) {
+                    // Without a session it opens only as the public link of a wallet with no identity; a sign-in, sign-out or
+                    // restore that started meanwhile leaves no session and routes nothing.
+                    guard let session, pubkyProfile.currentSession == session else {
+                        if session == nil {
+                            _ = routePublicContactIfSignedOut(publicKey: publicKey, profile: pubkyProfile, navigation: navigation)
+                        }
                         return
                     }
                     scannerManager.configure(

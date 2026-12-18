@@ -36,9 +36,10 @@ class ScannerManager: ObservableObject {
         scanOwner?.isOnVisit() == true
     }
 
-    /// True while a scan the user started holds the scan lock; a Bluetooth request's lock is taken over as a user scan would.
+    /// True while a picked photo decodes or a scan the user started holds the scan lock; a Bluetooth request's lock is
+    /// taken over as a user scan would.
     var isUserScanRunning: Bool {
-        scanOwner.map { $0.id != nearbyScanID && $0.isOnVisit() } ?? false
+        isImageScanPending || scanOwner.map { $0.id != nearbyScanID && $0.isOnVisit() } ?? false
     }
 
     /// Photos the user picked that are still loading or decoding, each with a check that turns false once its scanner
