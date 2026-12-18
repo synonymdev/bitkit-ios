@@ -1260,6 +1260,26 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(manager.contacts.map(\.publicKey), [bobKey])
     }
 
+    func testDeleteAllRetriesAContactWhoseRemovalStoppedAfterItLeftTheSavedList() async throws {
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        await host.failRemovalsAfterUnkeeping([bobKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: "owner")
+
+        do {
+            try await manager.deleteAllContacts()
+            XCTFail("Bob's removal failed before blocking him")
+        } catch {}
+        let savedAfterFailure = await host.savedKeys
+        XCTAssertEqual(savedAfterFailure, [], "Bob is no longer listed as saved")
+
+        try await manager.deleteAllContacts()
+
+        let blocked = await host.blockedKeys
+        XCTAssertEqual(Set(blocked), [aliceKey, bobKey], "The retry finished Bob's removal")
+        XCTAssertTrue(manager.contacts.isEmpty)
+    }
+
     func testBestEffortDeleteClearsLocalContactsWhenTheWalletIsUnavailable() async throws {
         storeOverrides([aliceKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])
         let host = FakeContactsHost(saved: [aliceKey])
@@ -1777,6 +1797,7 @@ private actor FakeContactsHost: PaykitContactsHost {
     private var readError: Error?
     private var failingSaves: Set<String> = []
     private var failingRemovals: Set<String> = []
+    private var failingAfterUnkeeping: Set<String> = []
     private var pausesNextRead = false
     private var pausedRead: CheckedContinuation<Void, Never>?
     private var isHoldingSaves = false
@@ -1822,6 +1843,11 @@ private actor FakeContactsHost: PaykitContactsHost {
 
     func failRemovals(of keys: Set<String>) {
         failingRemovals = keys
+    }
+
+    /// The next removal of each key takes it off the saved list, then fails before it blocks it.
+    func failRemovalsAfterUnkeeping(_ keys: Set<String>) {
+        failingAfterUnkeeping = keys
     }
 
     func holdSaves() {
@@ -1885,6 +1911,9 @@ private actor FakeContactsHost: PaykitContactsHost {
             throw TransportError()
         }
         savedKeys.removeAll { $0 == publicKey }
+        if failingAfterUnkeeping.remove(publicKey) != nil {
+            throw TransportError()
+        }
         try await block(publicKey: publicKey)
     }
 
