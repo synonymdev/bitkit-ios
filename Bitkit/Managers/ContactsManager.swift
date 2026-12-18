@@ -1008,11 +1008,11 @@ class ContactsManager: ObservableObject {
             unfinishedRemovals.insert(prefixedKey)
             throw error
         }
-        unfinishedRemovals.remove(prefixedKey)
         guard isCurrent() else {
             Logger.info("Kept the contacts a reset loaded during a contact removal", context: "ContactsManager")
             throw CancellationError()
         }
+        unfinishedRemovals.remove(prefixedKey)
         stopProfileLookups(for: [prefixedKey])
         removedContactKeys.insert(prefixedKey)
         contactRemovals[prefixedKey, default: 0] += 1

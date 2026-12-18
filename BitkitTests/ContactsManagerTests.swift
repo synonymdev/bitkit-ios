@@ -1280,6 +1280,53 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertTrue(manager.contacts.isEmpty)
     }
 
+    func testAResetForgetsTheRemovalsItsSessionLeftUnfinished() async throws {
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        await host.failRemovalsAfterUnkeeping([bobKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: "owner")
+        do {
+            try await manager.deleteAllContacts()
+            XCTFail("Bob's removal failed before blocking him")
+        } catch {}
+
+        manager.reset()
+        try await manager.loadContacts(for: "next-owner")
+        try await manager.deleteAllContacts()
+
+        let removals = await host.removalAttempts
+        XCTAssertEqual(removals.filter { $0 == bobKey }.count, 1, "The next session doesn't retry the last one's removal")
+    }
+
+    func testARemovalOvertakenByAResetLeavesTheNextSessionsUnfinishedRemovals() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: "owner")
+        await host.holdRemovals()
+        let stale = Task { try await manager.removeContact(publicKey: aliceKey) }
+        while await host.heldRemovals < 1 {
+            await Task.yield()
+        }
+        manager.reset()
+        try await manager.loadContacts(for: "next-owner")
+        await host.stopHoldingNewRemovals()
+        await host.failRemovalsAfterUnkeeping([aliceKey])
+        do {
+            try await manager.deleteAllContacts()
+            XCTFail("Alice's removal failed before blocking her")
+        } catch {}
+
+        await host.releaseRemovals()
+        do {
+            try await stale.value
+            XCTFail("An overtaken removal reports it was cancelled")
+        } catch is CancellationError {}
+        try await manager.deleteAllContacts()
+
+        let removals = await host.removalAttempts
+        XCTAssertEqual(removals, [aliceKey, aliceKey, aliceKey], "The next session still retries the removal it left unfinished")
+    }
+
     func testBestEffortDeleteClearsLocalContactsWhenTheWalletIsUnavailable() async throws {
         storeOverrides([aliceKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])
         let host = FakeContactsHost(saved: [aliceKey])
@@ -1794,6 +1841,7 @@ private actor FakeContactsHost: PaykitContactsHost {
     private(set) var blockedKeys: [String]
     private(set) var reads = 0
     private(set) var saveAttempts: [String] = []
+    private(set) var removalAttempts: [String] = []
     private var readError: Error?
     private var failingSaves: Set<String> = []
     private var failingRemovals: Set<String> = []
@@ -1864,6 +1912,11 @@ private actor FakeContactsHost: PaykitContactsHost {
         isHoldingRemovals = true
     }
 
+    /// Lets new removals through while the held ones stay held.
+    func stopHoldingNewRemovals() {
+        isHoldingRemovals = false
+    }
+
     func releaseRemovals() {
         isHoldingRemovals = false
         heldRemovalContinuations.forEach { $0.resume() }
@@ -1904,6 +1957,7 @@ private actor FakeContactsHost: PaykitContactsHost {
     }
 
     func removeContact(publicKey: String) async throws {
+        removalAttempts.append(publicKey)
         if isHoldingRemovals {
             await withCheckedContinuation { heldRemovalContinuations.append($0) }
         }
