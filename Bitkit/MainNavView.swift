@@ -174,7 +174,7 @@ struct MainNavView: View {
         }
     }
 
-    private var navigationWithPaymentSheets: some View {
+    private var navigationWithReceiveSheets: some View {
         navigationWithGeneralSheets
             .sheet(
                 item: $sheets.receiveSheetItem,
@@ -218,6 +218,10 @@ struct MainNavView: View {
             ) {
                 config in SecuritySheet(config: config)
             }
+    }
+
+    private var navigationWithPaymentSheets: some View {
+        navigationWithReceiveSheets
             .sheet(item: $sheets.usdtIntroSheetItem, onDismiss: {
                 sheets.hideSheetIfActive(.usdtIntro, reason: "USDT intro dismissed")
             }) { config in
@@ -436,7 +440,7 @@ struct MainNavView: View {
             }
     }
 
-    private var deepLinkTriggers: some View {
+    private var sceneLinkTriggers: some View {
         sessionLinkTriggers
             .onChange(of: sheets.isPubkyAuthApprovalShownOrPending) { _, isShownOrPending in
                 guard canHandleDeepLinks, !isShownOrPending else { return }
@@ -454,6 +458,10 @@ struct MainNavView: View {
                 else { return }
                 await handlePendingDeepLink()
             }
+    }
+
+    private var deepLinkTriggers: some View {
+        sceneLinkTriggers
             .task(id: wallet.nodeLifecycleState == .running) {
                 guard canHandleDeepLinks,
                       wallet.nodeLifecycleState == .running,
@@ -506,194 +514,235 @@ struct MainNavView: View {
 
     private var navigationContent: some View {
         HomeScreen()
-            .navigationDestination(for: Route.self) { screenValue in
-                switch screenValue {
-                case .activityList: AllActivityView()
-                case let .activityDetail(activity): ActivityItemView(item: activity)
-                case let .activityExplorer(activity): ActivityExplorerView(item: activity)
-                case .buyBitcoin: BuyBitcoinView()
-                case .savingsWallet: SavingsWalletScreen()
-                case .spendingWallet: SpendingWalletScreen()
-                case let .hardwareWallet(walletId): HardwareWalletScreen(walletId: walletId)
-                case .usdtWallet: UsdtWalletScreen()
-                case let .usdtPayment(recipient, amount): UsdtWalletScreen(initialRecipient: recipient, initialAmount: amount)
-                case let .usdtActivity(transferId): UsdtActivityDetail(transferId: transferId)
-                case .usdtDepositHistory: UsdtDepositHistoryView()
-                case .scanner: ScannerScreen()
+            .navigationDestination(for: Route.self) { destination(for: $0) }
+    }
 
-                // Transfer
-                case .transferIntro: TransferIntroView()
-                case .fundingOptions: FundingOptions()
-                case .spendingIntro: SpendingIntroView()
-                case let .spendingIntroHw(walletId): SpendingIntroView(walletId: walletId)
-                case .spendingAmount: SpendingAmount()
-                case let .spendingAmountHw(walletId): SpendingAmountHw(walletId: walletId)
-                case let .spendingHwSign(walletId): SpendingHwSign(walletId: walletId)
-                case .spendingHwSigned: SpendingHwSigned()
-                case .spendingConfirm: SpendingConfirm()
-                case .transferLearnMore: TransferLearnMoreView()
-                case .settingUp: SettingUpView()
-                case let .fundManual(nodeUri): FundManualSetupView(initialNodeUri: nodeUri)
-                case let .fundManualAmount(lnPeer): FundManualAmountView(lnPeer: lnPeer)
-                case let .fundManualConfirm(lnPeer, amountSats): FundManualConfirmView(lnPeer: lnPeer, amountSats: amountSats)
-                case .fundManualSuccess: FundManualSuccessView()
-                case let .lnurlChannel(channelData): LnurlChannel(channelData: channelData)
-                case .savingsIntro: SavingsIntroView()
-                case .savingsAvailability: SavingsAvailabilityView()
-                case .savingsConfirm: SavingsConfirmView()
-                case .savingsAdvanced: SavingsAdvancedView()
-                case .savingsProgress: SavingsProgressView()
+    /// The routes come in groups, each its own `some View`, so no one switch grows too long to type-check in time.
+    @ViewBuilder
+    private func destination(for route: Route) -> some View {
+        switch route {
+        case .contacts, .contactsIntro, .contactDetail, .contactSaved, .contactActivity, .assignActivityContact,
+             .contactImportOverview, .contactImportSelect, .addContact, .editContact, .profile, .profileIntro,
+             .pubkyChoice, .createProfile, .editProfile:
+            contactsDestination(route)
+        case .settings, .support, .languageSettings, .currencySettings, .unitSettings, .transactionSpeedSettings,
+             .quickpay, .quickpayIntro, .customSpeedSettings, .tagSettings, .widgetsSettings, .notifications,
+             .notificationsIntro, .hardwareWalletsSettings, .changePin, .dataBackups, .reset, .reportIssue,
+             .appStatus, .coinSelection, .addressTypePreference, .connections, .connectionDetail,
+             .sparkConnectionDetail, .sparkExitIntro, .sparkExitQuote, .sparkExitFunding, .sparkExitPay,
+             .sparkExitConfirm, .sparkExitProgress, .sparkExitFeeBump, .closeConnection, .node,
+             .electrumSettings, .rgsSettings, .addressViewer, .watchOnlyAccounts, .devSettings, .ldkDebug,
+             .vssDebug, .probingTool, .legacyRnRecovery, .logs, .trezor:
+            settingsDestination(route)
+        default:
+            walletDestination(route)
+        }
+    }
 
-                // Profile & Contacts
-                case .contacts:
-                    if PaykitFeatureFlags.isUIEnabled {
-                        ContactsDestinationView()
-                    } else {
-                        ComingSoonScreen()
-                    }
-                case .contactsIntro:
-                    if PaykitFeatureFlags.isUIEnabled {
-                        ContactsIntroView()
-                    } else {
-                        ComingSoonScreen()
-                    }
-                case let .contactDetail(publicKey):
-                    if PaykitFeatureFlags.isUIEnabled {
-                        ContactDetailView(publicKey: publicKey)
-                    } else {
-                        paykitDisabledRedirectView
-                    }
-                case let .contactSaved(publicKey):
-                    if PaykitFeatureFlags.isUIEnabled {
-                        ContactDetailView(publicKey: publicKey, showsDeleteAction: true)
-                    } else {
-                        paykitDisabledRedirectView
-                    }
-                case let .contactActivity(publicKey):
-                    if PaykitFeatureFlags.isUIEnabled {
-                        ContactActivityView(publicKey: publicKey)
-                    } else {
-                        paykitDisabledRedirectView
-                    }
-                case let .assignActivityContact(activityId, walletId):
-                    if PaykitFeatureFlags.isUIEnabled {
-                        AssignActivityContactView(activityId: activityId, walletId: walletId)
-                    } else {
-                        paykitDisabledRedirectView
-                    }
-                case .contactImportOverview:
-                    if !PaykitFeatureFlags.isUIEnabled {
-                        paykitDisabledRedirectView
-                    } else if let fallbackRoute = fallbackRouteForMissingPendingImport(hasPendingImport: contactsManager.hasPendingImport) {
-                        missingPendingImportView(fallbackRoute: fallbackRoute)
-                    } else if let profile = contactsManager.pendingImportProfile {
-                        ContactImportOverviewView(
-                            profile: profile,
-                            contacts: contactsManager.pendingImportContacts
-                        )
-                    } else {
-                        missingPendingImportView(fallbackRoute: .contacts)
-                    }
-                case .contactImportSelect:
-                    if !PaykitFeatureFlags.isUIEnabled {
-                        paykitDisabledRedirectView
-                    } else if let fallbackRoute = fallbackRouteForMissingPendingImport(hasPendingImport: contactsManager.hasPendingImport) {
-                        missingPendingImportView(fallbackRoute: fallbackRoute)
-                    } else {
-                        ContactImportSelectView(contacts: contactsManager.pendingImportContacts)
-                    }
-                case let .addContact(publicKey):
-                    if PaykitFeatureFlags.isUIEnabled {
-                        AddContactView(publicKey: publicKey)
-                    } else {
-                        paykitDisabledRedirectView
-                    }
-                case let .editContact(publicKey):
-                    if PaykitFeatureFlags.isUIEnabled {
-                        EditContactView(publicKey: publicKey)
-                    } else {
-                        paykitDisabledRedirectView
-                    }
-                case .profile:
-                    if let initializationErrorMessage = pubkyProfile.initializationErrorMessage {
-                        pubkyInitializationErrorView(message: initializationErrorMessage)
-                    } else if !pubkyProfile.isInitialized {
-                        pubkyLoadingView
-                    } else {
-                        ProfileDestinationView(hasSeenIntro: app.hasSeenProfileIntro)
-                    }
-                case .profileIntro: ProfileIntroView()
-                case .pubkyChoice: PubkyChoiceView()
-                case .createProfile: CreateProfileView()
-                case .editProfile: EditProfileView()
+    @ViewBuilder
+    private func walletDestination(_ route: Route) -> some View {
+        switch route {
+        case .activityList: AllActivityView()
+        case let .activityDetail(activity): ActivityItemView(item: activity)
+        case let .activityExplorer(activity): ActivityExplorerView(item: activity)
+        case .buyBitcoin: BuyBitcoinView()
+        case .savingsWallet: SavingsWalletScreen()
+        case .spendingWallet: SpendingWalletScreen()
+        case let .hardwareWallet(walletId): HardwareWalletScreen(walletId: walletId)
+        case .usdtWallet: UsdtWalletScreen()
+        case let .usdtPayment(recipient, amount): UsdtWalletScreen(initialRecipient: recipient, initialAmount: amount)
+        case let .usdtActivity(transferId): UsdtActivityDetail(transferId: transferId)
+        case .usdtDepositHistory: UsdtDepositHistoryView()
+        case .scanner: ScannerScreen()
 
-                // Shop
-                case .shopIntro: ShopIntro()
-                case .shopDiscover: ShopDiscover()
-                case let .shopMain(page): ShopMain(page: page)
+        // Transfer
+        case .transferIntro: TransferIntroView()
+        case .fundingOptions: FundingOptions()
+        case .spendingIntro: SpendingIntroView()
+        case let .spendingIntroHw(walletId): SpendingIntroView(walletId: walletId)
+        case .spendingAmount: SpendingAmount()
+        case let .spendingAmountHw(walletId): SpendingAmountHw(walletId: walletId)
+        case let .spendingHwSign(walletId): SpendingHwSign(walletId: walletId)
+        case .spendingHwSigned: SpendingHwSigned()
+        case .spendingConfirm: SpendingConfirm()
+        case .transferLearnMore: TransferLearnMoreView()
+        case .settingUp: SettingUpView()
+        case let .fundManual(nodeUri): FundManualSetupView(initialNodeUri: nodeUri)
+        case let .fundManualAmount(lnPeer): FundManualAmountView(lnPeer: lnPeer)
+        case let .fundManualConfirm(lnPeer, amountSats): FundManualConfirmView(lnPeer: lnPeer, amountSats: amountSats)
+        case .fundManualSuccess: FundManualSuccessView()
+        case let .lnurlChannel(channelData): LnurlChannel(channelData: channelData)
+        case .savingsIntro: SavingsIntroView()
+        case .savingsAvailability: SavingsAvailabilityView()
+        case .savingsConfirm: SavingsConfirmView()
+        case .savingsAdvanced: SavingsAdvancedView()
+        case .savingsProgress: SavingsProgressView()
 
-                // Widgets
-                case .widgetsIntro: WidgetsIntroView()
+        // Shop
+        case .shopIntro: ShopIntro()
+        case .shopDiscover: ShopDiscover()
+        case let .shopMain(page): ShopMain(page: page)
 
-                // Settings
-                case .settings: MainSettingsScreen()
-                case .support: SupportScreen()
+        // Widgets
+        case .widgetsIntro: WidgetsIntroView()
+        default:
+            EmptyView()
+        }
+    }
 
-                // General settings
-                case .languageSettings: LanguageSettingsScreen()
-                case .currencySettings: LocalCurrencySettingsView()
-                case .unitSettings: DefaultUnitSettingsView()
-                case .transactionSpeedSettings: TransactionSpeedSettingsView()
-                case .quickpay: QuickpaySettings()
-                case .quickpayIntro: QuickpayIntroView()
-                case .customSpeedSettings: CustomSpeedView()
-                case .tagSettings: TagSettingsView()
-                case .widgetsSettings: WidgetsSettingsScreen()
-                case .notifications: NotificationsSettings()
-                case .notificationsIntro: NotificationsIntro()
-                case .hardwareWalletsSettings: HardwareWalletsSettingsScreen()
-
-                // Security settings
-                case .changePin: ChangePinScreen()
-
-                // Backup settings
-                case .dataBackups: DataBackupsScreen()
-                case .reset: ResetScreen()
-
-                // Support settings
-                case let .reportIssue(prefill): ReportIssue(prefill: prefill)
-                case .appStatus: AppStatusView()
-
-                // Advanced settings
-                case .coinSelection: CoinSelectionSettingsView()
-                case .addressTypePreference: AddressTypePreferenceView()
-                case .connections: LightningConnectionsView()
-                case let .connectionDetail(channelId): LightningConnectionDetailView(channelId: channelId)
-                case .sparkConnectionDetail: SparkConnectionDetailView()
-                case .sparkExitIntro: SparkExitIntroView()
-                case .sparkExitQuote: SparkExitQuoteView()
-                case .sparkExitFunding: SparkExitFundingView()
-                case .sparkExitPay: SparkExitPayView()
-                case .sparkExitConfirm: SparkExitConfirmView()
-                case .sparkExitProgress: SparkExitProgressView()
-                case .sparkExitFeeBump: SparkExitFeeBumpView()
-                case let .closeConnection(channel: channel): CloseConnectionConfirmation(channel: channel)
-                case .node: NodeStateView()
-                case .electrumSettings: ElectrumSettingsScreen()
-                case .rgsSettings: RgsSettingsScreen()
-                case .addressViewer: AddressViewer()
-                case .watchOnlyAccounts: WatchOnlyAccountsView()
-                case .devSettings: DevSettingsView()
-
-                // Dev settings
-                case .ldkDebug: LdkDebugScreen()
-                case .vssDebug: VssDebugScreen()
-                case .probingTool: ProbingToolScreen()
-                case .legacyRnRecovery: LegacyRnRecoveryScreen()
-                case .logs: LogView()
-                case .trezor: TrezorRootView()
-                }
+    @ViewBuilder
+    private func contactsDestination(_ route: Route) -> some View {
+        switch route {
+        // Profile & Contacts
+        case .contacts:
+            if PaykitFeatureFlags.isUIEnabled {
+                ContactsDestinationView()
+            } else {
+                ComingSoonScreen()
             }
+        case .contactsIntro:
+            if PaykitFeatureFlags.isUIEnabled {
+                ContactsIntroView()
+            } else {
+                ComingSoonScreen()
+            }
+        case let .contactDetail(publicKey):
+            if PaykitFeatureFlags.isUIEnabled {
+                ContactDetailView(publicKey: publicKey)
+            } else {
+                paykitDisabledRedirectView
+            }
+        case let .contactSaved(publicKey):
+            if PaykitFeatureFlags.isUIEnabled {
+                ContactDetailView(publicKey: publicKey, showsDeleteAction: true)
+            } else {
+                paykitDisabledRedirectView
+            }
+        case let .contactActivity(publicKey):
+            if PaykitFeatureFlags.isUIEnabled {
+                ContactActivityView(publicKey: publicKey)
+            } else {
+                paykitDisabledRedirectView
+            }
+        case let .assignActivityContact(activityId, walletId):
+            if PaykitFeatureFlags.isUIEnabled {
+                AssignActivityContactView(activityId: activityId, walletId: walletId)
+            } else {
+                paykitDisabledRedirectView
+            }
+        case .contactImportOverview:
+            if !PaykitFeatureFlags.isUIEnabled {
+                paykitDisabledRedirectView
+            } else if let fallbackRoute = fallbackRouteForMissingPendingImport(hasPendingImport: contactsManager.hasPendingImport) {
+                missingPendingImportView(fallbackRoute: fallbackRoute)
+            } else if let profile = contactsManager.pendingImportProfile {
+                ContactImportOverviewView(
+                    profile: profile,
+                    contacts: contactsManager.pendingImportContacts
+                )
+            } else {
+                missingPendingImportView(fallbackRoute: .contacts)
+            }
+        case .contactImportSelect:
+            if !PaykitFeatureFlags.isUIEnabled {
+                paykitDisabledRedirectView
+            } else if let fallbackRoute = fallbackRouteForMissingPendingImport(hasPendingImport: contactsManager.hasPendingImport) {
+                missingPendingImportView(fallbackRoute: fallbackRoute)
+            } else {
+                ContactImportSelectView(contacts: contactsManager.pendingImportContacts)
+            }
+        case let .addContact(publicKey):
+            if PaykitFeatureFlags.isUIEnabled {
+                AddContactView(publicKey: publicKey)
+            } else {
+                paykitDisabledRedirectView
+            }
+        case let .editContact(publicKey):
+            if PaykitFeatureFlags.isUIEnabled {
+                EditContactView(publicKey: publicKey)
+            } else {
+                paykitDisabledRedirectView
+            }
+        case .profile:
+            if let initializationErrorMessage = pubkyProfile.initializationErrorMessage {
+                pubkyInitializationErrorView(message: initializationErrorMessage)
+            } else if !pubkyProfile.isInitialized {
+                pubkyLoadingView
+            } else {
+                ProfileDestinationView(hasSeenIntro: app.hasSeenProfileIntro)
+            }
+        case .profileIntro: ProfileIntroView()
+        case .pubkyChoice: PubkyChoiceView()
+        case .createProfile: CreateProfileView()
+        case .editProfile: EditProfileView()
+        default:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func settingsDestination(_ route: Route) -> some View {
+        switch route {
+        // Settings
+        case .settings: MainSettingsScreen()
+        case .support: SupportScreen()
+
+        // General settings
+        case .languageSettings: LanguageSettingsScreen()
+        case .currencySettings: LocalCurrencySettingsView()
+        case .unitSettings: DefaultUnitSettingsView()
+        case .transactionSpeedSettings: TransactionSpeedSettingsView()
+        case .quickpay: QuickpaySettings()
+        case .quickpayIntro: QuickpayIntroView()
+        case .customSpeedSettings: CustomSpeedView()
+        case .tagSettings: TagSettingsView()
+        case .widgetsSettings: WidgetsSettingsScreen()
+        case .notifications: NotificationsSettings()
+        case .notificationsIntro: NotificationsIntro()
+        case .hardwareWalletsSettings: HardwareWalletsSettingsScreen()
+
+        // Security settings
+        case .changePin: ChangePinScreen()
+
+        // Backup settings
+        case .dataBackups: DataBackupsScreen()
+        case .reset: ResetScreen()
+
+        // Support settings
+        case let .reportIssue(prefill): ReportIssue(prefill: prefill)
+        case .appStatus: AppStatusView()
+
+        // Advanced settings
+        case .coinSelection: CoinSelectionSettingsView()
+        case .addressTypePreference: AddressTypePreferenceView()
+        case .connections: LightningConnectionsView()
+        case let .connectionDetail(channelId): LightningConnectionDetailView(channelId: channelId)
+        case .sparkConnectionDetail: SparkConnectionDetailView()
+        case .sparkExitIntro: SparkExitIntroView()
+        case .sparkExitQuote: SparkExitQuoteView()
+        case .sparkExitFunding: SparkExitFundingView()
+        case .sparkExitPay: SparkExitPayView()
+        case .sparkExitConfirm: SparkExitConfirmView()
+        case .sparkExitProgress: SparkExitProgressView()
+        case .sparkExitFeeBump: SparkExitFeeBumpView()
+        case let .closeConnection(channel: channel): CloseConnectionConfirmation(channel: channel)
+        case .node: NodeStateView()
+        case .electrumSettings: ElectrumSettingsScreen()
+        case .rgsSettings: RgsSettingsScreen()
+        case .addressViewer: AddressViewer()
+        case .watchOnlyAccounts: WatchOnlyAccountsView()
+        case .devSettings: DevSettingsView()
+
+        // Dev settings
+        case .ldkDebug: LdkDebugScreen()
+        case .vssDebug: VssDebugScreen()
+        case .probingTool: ProbingToolScreen()
+        case .legacyRnRecovery: LegacyRnRecoveryScreen()
+        case .logs: LogView()
+        case .trezor: TrezorRootView()
+        default:
+            EmptyView()
+        }
     }
 
     private func missingPendingImportView(fallbackRoute: Route) -> some View {
