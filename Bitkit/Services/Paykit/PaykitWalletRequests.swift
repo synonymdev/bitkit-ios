@@ -539,8 +539,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let records = try await wallet.payeeActivity()
         var changed = false
         // A recurring request is credited by Billing Period, each with its own record (host guide, "Selling with a request").
-        let credits = records.filter { $0.status == .proofReceived && !$0.recurring && $0.requestHash != nil }.map(\.record)
-            + records.filter(\.recurring).flatMap { $0.periods.filter { $0.paid && !$0.credited }.map(\.record) }
+        let oneTime: [Data] = records.filter { $0.status == .proofReceived && !$0.recurring && $0.requestHash != nil }.map(\.record)
+        let periods: [Data] = records.filter(\.recurring).flatMap { $0.periods.filter { $0.paid && !$0.credited }.map(\.record) }
+        let credits = oneTime + periods
         for record in credits {
             do {
                 _ = try await wallet.confirmPayment(record: record, details: nil)
