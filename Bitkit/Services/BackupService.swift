@@ -1757,7 +1757,15 @@ class BackupService {
     /// Applies what the stored WALLET copy adds to this device's state, as a write's merge does, without recording the
     /// copy as seen: the next write still merges it, so its upload carries the keys this device doesn't apply. Applying
     /// again adds nothing.
+    /// Runs in the wallet writer's queue, as an upload's merge does, so the two never save the other device's allowance
+    /// history at once and an older copy's history cannot land after a newer one.
     private func mergeStoredWallet(generation: UInt64) async throws {
+        try await walletBackupWriter.write { [self] in
+            try await mergeStoredWalletInQueue(generation: generation)
+        }
+    }
+
+    private func mergeStoredWalletInQueue(generation: UInt64) async throws {
         let isCurrent = { [self] in
             !Task.isCancelled && !shouldSkipBackup(category: .wallet) && !hasPendingWalletRestore()
                 && stateQueue.sync { observationGeneration == generation }
