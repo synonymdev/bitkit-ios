@@ -254,6 +254,23 @@ inset on the address-type toast, on both platforms.
 the Payments tab, but not Discover — it is unimplemented on iOS. Two linked Bitkit instances are
 required to run the suite.
 
+**Paykit journeys during the Paykit v0.2 move.** The Paykit v0.1 screens are removed and
+`PaykitFeatureFlags` keeps the v0.2 ones unreachable, so these journeys can't run until the v0.2 cutover
+PR turns Paykit on. Each suite's flows come back in this stack:
+
+- `contacts`, `pubky-marketplace` and `deeplinks/pubky-contact.xml`: the contacts PR
+  ([bitkit-ios#1680](https://github.com/synonymdev/bitkit-ios/pull/1680)).
+- `payment-requests`, `paykit-amount-layout.xml`, `paykit-quoted-usdt.xml`, `paykit-spark-route.xml` and the
+  contact sends in `send` (`contact-reselect-after-back.xml`, `lightning-fee-review.xml`,
+  `onchain-accepted-result.xml`, `onchain-single-activity.xml`): the requests PR
+  ([bitkit-ios#1683](https://github.com/synonymdev/bitkit-ios/pull/1683)).
+- `allowances` and `subscriptions`: the allowances PR, stacked on the endpoints PR.
+- The Paykit steps of `backup-restore/restore-waits-for-extra-wallets.xml` and
+  `security/wallet-wipe-new-profile.xml`: the backup PR.
+
+`pubky-auth`, `profile` and `pubky-profile` keep running: their sign-in, grant and profile flows don't go
+through Paykit.
+
 ## Porting from Android
 
 When you port an Android feature, port its journeys too — see the Journeys section in `AGENTS.md`.
