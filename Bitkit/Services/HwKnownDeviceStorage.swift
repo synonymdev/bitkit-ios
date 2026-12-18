@@ -226,6 +226,12 @@ struct PendingHwWalletName: Equatable {
     let name: String?
 }
 
+/// A hardware wallet name with the time it was set, in milliseconds, as the backup's `hwWalletRenames` carries it.
+struct HwWalletRename: Codable, Equatable {
+    let name: String
+    let updatedAt: Int64
+}
+
 /// Persists paired hardware wallet entries of every vendor in UserDefaults. Each vendor's manager
 /// reads and writes only its own slice; the wallet names and their backup span every vendor.
 /// THP credentials remain in Keychain via TrezorCredentialStorage.
@@ -240,7 +246,11 @@ enum HwKnownDeviceStorage {
     private static let pendingNamesKey = "trezor.pendingWalletNames"
     private static let droppedJadeWalletIdsKey = "jade.droppedWalletIds"
     private static let pairedDroppedJadeWalletIdsKey = "jade.pairedDroppedWalletIds"
+    private static let nameEditsKey = "hw.walletNameEdits"
     private static let namesChangedSubject = PassthroughSubject<Void, Never>()
+    private static let renamesAppliedSubject = PassthroughSubject<Void, Never>()
+    /// Fires after `applyRenames` named a paired wallet, so the vendor managers take the name into the entries they hold.
+    static let renamesAppliedPublisher = renamesAppliedSubject.eraseToAnyPublisher()
 
     /// Load the known devices of `vendor`, or of every vendor when nil, most recently connected first.
     /// Entries of a vendor this build does not know are never returned.
@@ -307,6 +317,7 @@ enum HwKnownDeviceStorage {
         let previousNames = backupSnapshot()
         UserDefaults.standard.removeObject(forKey: key)
         UserDefaults.standard.removeObject(forKey: pendingNamesKey)
+        UserDefaults.standard.removeObject(forKey: nameEditsKey)
         droppedMarksLock.lock()
         UserDefaults.standard.removeObject(forKey: droppedJadeWalletIdsKey)
         UserDefaults.standard.removeObject(forKey: pairedDroppedJadeWalletIdsKey)
@@ -435,10 +446,93 @@ enum HwKnownDeviceStorage {
     static func restoreNames(_ names: [String: String], notify: Bool = true) {
         guard !names.isEmpty else { return }
         let previousNames = backupSnapshot()
-        writePendingNames(names.merging(storedPendingNames()) { _, local in local })
+        // A wallet with an edit here takes its name from the dated renames instead: a name cleared here stays cleared.
+        let edited = storedNameEdits()
+        writePendingNames(names.filter { edited[$0.key] == nil }.merging(storedPendingNames()) { _, local in local })
         if notify {
             notifyIfNamesChanged(from: previousNames)
         }
+    }
+
+    // MARK: - Dated renames
+
+    /// Dates the rename of `walletId` from `previousName` to its current name, after any edit of that wallet seen before,
+    /// so another device's merge can tell the newest name. A cleared name keeps that date as an empty name, so an older
+    /// name from a merge stays out. An unchanged name, such as a pairing's prefill, dates nothing and keeps the other
+    /// device's newer rename able to apply; a wallet's first name here is dated earliest.
+    static func recordRename(walletId: String, from previousName: String?, at date: Date = Date()) {
+        let name = backupSnapshot()[walletId]
+        guard !walletId.isEmpty, name != previousName else { return }
+        var edits = storedNameEdits()
+        let now = Int64(date.timeIntervalSince1970 * 1000)
+        let after = edits[walletId].map { $0.updatedAt == .max ? .max : $0.updatedAt + 1 } ?? 0
+        // A wallet's first name here, often the pairing's default, yields to any rename the other device dated.
+        let updatedAt = previousName == nil && edits[walletId] == nil ? 0 : max(now, after)
+        edits[walletId] = HwWalletRename(name: name ?? "", updatedAt: updatedAt)
+        writeNameEdits(edits)
+        // The names changed before the edit was written: the backup this marks due carries both.
+        namesChangedSubject.send()
+    }
+
+    /// The dated edits of the names a backup carries: only those still naming their wallet. An edit a later change
+    /// overtook (a removal, a name adopted at pairing) would otherwise bring its older name back on another device's merge.
+    static func backupRenames() -> [String: HwWalletRename] {
+        let names = backupSnapshot()
+        return storedNameEdits().filter { names[$0.key] == $0.value.name }
+    }
+
+    /// Applies each edit newer than this device's edit of that wallet: the paired wallet takes the name, an unpaired one
+    /// keeps it as pending. Edits from a merge or a restore, so a rename made on another device replaces an older one.
+    /// Returns whether any name changed.
+    @MainActor
+    @discardableResult
+    static func applyRenames(_ edits: [String: HwWalletRename], notify: Bool = true) -> Bool {
+        var stored = storedNameEdits()
+        let names = backupSnapshot()
+        let newer = edits.filter { id, edit in
+            // A name held here with no date, set before renames were dated, yields only to a dated rename.
+            let floor = stored[id]?.updatedAt ?? (names[id] == nil ? -1 : 0)
+            return !id.isEmpty && !edit.name.isEmpty && edit.updatedAt > floor
+        }
+        guard !newer.isEmpty else { return false }
+        let previousNames = backupSnapshot()
+        let devices = loadAll()
+        let paired = Set(devices.compactMap(\.resolvedWalletId))
+        var pending = storedPendingNames()
+        // A paired wallet's name moves to its entry: a pending one left behind would come back once the label is cleared.
+        for (id, edit) in newer {
+            pending[id] = paired.contains(id) ? nil : edit.name
+        }
+        writePendingNames(pending)
+        writeDevices(devices.map { device in
+            guard let id = device.resolvedWalletId, let edit = newer[id] else { return device }
+            var renamed = device
+            renamed.customLabel = edit.name
+            return renamed
+        })
+        stored.merge(newer) { _, new in new }
+        writeNameEdits(stored)
+        if newer.keys.contains(where: paired.contains) {
+            renamesAppliedSubject.send()
+        }
+        let changed = backupSnapshot() != previousNames
+        if notify, changed {
+            namesChangedSubject.send()
+        }
+        return changed
+    }
+
+    private static func storedNameEdits() -> [String: HwWalletRename] {
+        guard let data = UserDefaults.standard.data(forKey: nameEditsKey) else { return [:] }
+        return (try? JSONDecoder().decode([String: HwWalletRename].self, from: data)) ?? [:]
+    }
+
+    private static func writeNameEdits(_ edits: [String: HwWalletRename]) {
+        guard !edits.isEmpty, let data = try? JSONEncoder().encode(edits) else {
+            UserDefaults.standard.removeObject(forKey: nameEditsKey)
+            return
+        }
+        UserDefaults.standard.set(data, forKey: nameEditsKey)
     }
 
     // MARK: - Storage

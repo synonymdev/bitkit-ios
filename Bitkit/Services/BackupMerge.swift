@@ -264,10 +264,17 @@ extension BackupMerge {
         let local = try JSONDecoder().decode(MergedWalletFields.self, from: local)
         var additions = WalletAdditions()
 
-        let transferIds = Set(local.transfers.map(\.id))
-        // Another device's Spark exit in progress stays in its copy only: without that device's exit record nothing here
-        // settles it until a restart, while the balance counts it in transfer.
-        additions.transfers = merged.transfers.filter { !transferIds.contains($0.id) && !($0.type == .sparkExit && !$0.isSettled) }
+        let localTransfers = Dictionary(local.transfers.map { ($0.id, $0) }) { first, _ in first }
+        // A transfer settled on the other device settles this device's pending one, as the rules merge it; a Spark exit
+        // settles only by its own record here, since another device settles one it has none for. Another device's Spark
+        // exit in progress stays in its copy only: without that device's exit record nothing here settles it until a
+        // restart, while the balance counts it in transfer.
+        additions.transfers = merged.transfers.filter { transfer in
+            if let own = localTransfers[transfer.id] {
+                return transfer.isSettled && !own.isSettled && own.type != .sparkExit
+            }
+            return !(transfer.type == .sparkExit && !transfer.isSettled)
+        }
         additions.reservedReceiveIndexCeilings = try JSONDecoder().decode(MergedWalletFields.self, from: stored).reservedReceiveIndexes
         additions.legacyPublicAddresses = merged.legacyPublicAddresses.filter { !local.legacyPublicAddresses.contains($0) }
         additions.highestWatchOnlyAccountIndexes = raised(merged.highestWatchOnlyAccountIndexes, over: local.highestWatchOnlyAccountIndexes)

@@ -27,6 +27,9 @@ struct MetadataBackupV1: Codable {
     /// before this field, and in envelopes from an app that knows no names. Shared with
     /// bitkit-android, which spells the key the same way — see its `MetadataBackupV1`.
     let hwWalletNames: [String: String]?
+    /// The latest rename of each named hardware wallet with its time, keyed by wallet id, so another device's merge keeps
+    /// the newest name. Nil in envelopes written before this field. Shared with bitkit-android, which spells it the same.
+    var hwWalletRenames: [String: HwWalletRename]?
     /// The earlier Spark exit addresses each wallet watches, keyed `<network>/wallet<n>` as bitkit-android keys them.
     /// Nil in envelopes written before this field.
     var sparkExitEarlierAddresses: [String: [SparkExitEarlierAddressBackupV1]]?
@@ -43,6 +46,7 @@ struct MetadataBackupV1: Codable {
         pubkySession: PubkySessionBackupV1?,
         pubkyContactProfileOverrides: [String: PubkyProfileData]?,
         hwWalletNames: [String: String]? = nil,
+        hwWalletRenames: [String: HwWalletRename]? = nil,
         sparkExitEarlierAddresses: [String: [SparkExitEarlierAddressBackupV1]]? = nil,
         droppedJadeWalletIds: [String]? = nil
     ) {
@@ -53,6 +57,7 @@ struct MetadataBackupV1: Codable {
         self.pubkySession = pubkySession
         self.pubkyContactProfileOverrides = pubkyContactProfileOverrides
         self.hwWalletNames = hwWalletNames
+        self.hwWalletRenames = hwWalletRenames
         self.sparkExitEarlierAddresses = sparkExitEarlierAddresses
         self.droppedJadeWalletIds = droppedJadeWalletIds
     }
@@ -69,6 +74,7 @@ extension MetadataBackupV1 {
         pubkySession = try c.decodeIfPresent(PubkySessionBackupV1.self, forKey: .pubkySession)
         pubkyContactProfileOverrides = try c.decodeIfPresent([String: PubkyProfileData].self, forKey: .pubkyContactProfileOverrides)
         hwWalletNames = try c.decodeIfPresent([String: String].self, forKey: .hwWalletNames)
+        hwWalletRenames = try? c.decodeIfPresent([String: HwWalletRename].self, forKey: .hwWalletRenames)
         sparkExitEarlierAddresses = try? c.decodeIfPresent(
             [String: [SparkExitEarlierAddressBackupV1]].self,
             forKey: .sparkExitEarlierAddresses
