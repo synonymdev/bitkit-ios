@@ -993,7 +993,7 @@
 "settings__about_title" = "A propos";
 "settings__support_title" = "Support";
 "settings__about__title" = "À propos de Bitkit";
-"settings__about__text" = "Merci d\'être un Bitcoiner responsable.\nChangez de wallet, changez le monde.\n\nBitkit vous donne les clés de votre argent, de votre profil, de vos contacts et de vos comptes web. \n\nBitkit a été conçu par Synonym Software Ltd.";
+"settings__about__text" = "Merci d\'être un Bitcoiner responsable.\nChangez de wallet, changez le monde.\n\nBitkit vous donne les clés de votre argent, de votre profil, de vos contacts et de vos comptes web. \n\nBitkit a été conçu par Synonym Software, S.A. de C.V.";
 "settings__about__legal" = "Juridique";
 "settings__about__share" = "Partager";
 "settings__about__version" = "Version";

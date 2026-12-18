@@ -974,7 +974,7 @@
 "settings__about_title" = "Informazioni";
 "settings__support_title" = "Supporto";
 "settings__about__title" = "Informazioni su Bitkit";
-"settings__about__text" = "Grazie per essere un Bitcoiner responsabile.\nCambia il tuo portafoglio, cambia il mondo.\n\nBitkit ti consegna le chiavi del tuo denaro, del tuo profilo, dei tuoi contatti e dei tuoi account web.\n\nBitkit è stato realizzato da Synonym Software Ltd.";
+"settings__about__text" = "Grazie per essere un Bitcoiner responsabile.\nCambia il tuo portafoglio, cambia il mondo.\n\nBitkit ti consegna le chiavi del tuo denaro, del tuo profilo, dei tuoi contatti e dei tuoi account web.\n\nBitkit è stato realizzato da Synonym Software, S.A. de C.V.";
 "settings__about__legal" = "Termini di Utilizzo";
 "settings__about__share" = "Condividi";
 "settings__about__version" = "Versione";
