@@ -118,7 +118,8 @@ struct ContactPaymentSheet: View {
             speed = PaykitPaymentChoice.pickerSpeed(settings.defaultTransactionSpeed)
             await feeEstimatesManager.getEstimates()
         }
-        .task(id: sats) {
+        // Quoted again once the wallet's address, Spark or a balance is ready, so a sheet shown right after launch gets one.
+        .task(id: SpendingQuoteKey(sats: sats, wallet: wallet)) {
             spendingOnchainFee = nil
             let fee = await PaykitPaymentChoice.spendingOnchainFeeSats(
                 sats: sats, lightningSats: UInt64(max(wallet.maxSendLightningSats, 0)), quoteAddress: wallet.onchainAddress
@@ -210,10 +211,12 @@ struct ContactPaymentSheet: View {
                     }
                 } else {
                     PaykitPayFromPicker(option: $option, identifierPrefix: "ContactPayment")
+                        .disabled(isPaying)
                 }
 
                 if option == .savings {
                     PaykitFeeRow(speed: speed, fee: estimatedFee(speed), identifier: "ContactPaymentFee") { path.append(.fee) }
+                        .disabled(isPaying)
                 } else if option == .spending, let spendingOnchainFee {
                     PaykitSpendingOnchainFeeRow(fee: spendingOnchainFee, identifier: "ContactPaymentSpendingOnchainFee")
                 }

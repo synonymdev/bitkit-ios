@@ -254,11 +254,15 @@ struct PaymentRequestSheet: View {
             speed = PaykitPaymentChoice.pickerSpeed(settings.defaultTransactionSpeed)
             option = PaykitPaymentChoice.defaultOption(sats: sats, spendingSats: UInt64(max(wallet.maxSendLightningSats, 0)))
             await feeEstimatesManager.getEstimates()
-            // A sheet closed meanwhile asks for no quote and keeps none.
-            guard !Task.isCancelled else { return }
+        }
+        // Quoted again once the wallet's address, Spark or a balance is ready, so a sheet shown right after launch gets one.
+        .task(id: isReadyToQuote && request.usdtUnits == nil ? SpendingQuoteKey(sats: sats, wallet: wallet) : nil) {
+            spendingOnchainFee = nil
+            guard isReadyToQuote, request.usdtUnits == nil else { return }
             let fee = await PaykitPaymentChoice.spendingOnchainFeeSats(
                 sats: sats ?? 0, lightningSats: UInt64(max(wallet.maxSendLightningSats, 0)), quoteAddress: wallet.onchainAddress
             )
+            // A sheet closed meanwhile, or a quote for what changed since, keeps none.
             guard !Task.isCancelled else { return }
             spendingOnchainFee = fee
         }
@@ -304,9 +308,11 @@ struct PaymentRequestSheet: View {
                     }
                 } else {
                     PaykitPayFromPicker(option: $option, identifierPrefix: "PaymentRequest")
+                        .disabled(isPaying || isDeclining)
 
                     if option == .savings {
                         PaykitFeeRow(speed: speed, fee: estimatedFee(speed), identifier: "PaymentRequestFee") { path.append(.fee) }
+                            .disabled(isPaying || isDeclining)
                     } else if option == .spending, let spendingOnchainFee {
                         PaykitSpendingOnchainFeeRow(fee: spendingOnchainFee, identifier: "PaymentRequestSpendingOnchainFee")
                     }

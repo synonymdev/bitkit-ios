@@ -44,6 +44,26 @@ struct SavingsQuoteKey: Equatable {
     let savingsSats: Int
 }
 
+/// What the Spending on-chain fee quote depends on, so it is quoted again once the wallet's address, Spark or a balance
+/// is ready.
+struct SpendingQuoteKey: Equatable {
+    let sats: UInt64?
+    let address: String
+    let isSparkReady: Bool
+    let sparkSats: UInt64
+    let lightningSats: Int
+
+    @MainActor
+    init(sats: UInt64?, wallet: WalletViewModel) {
+        let spark = SparkManager.shared
+        self.sats = sats
+        address = wallet.onchainAddress
+        isSparkReady = spark.isReady
+        sparkSats = spark.sendableSats
+        lightningSats = wallet.maxSendLightningSats
+    }
+}
+
 /// The plan a Paykit payment stages from the user's choices.
 enum PaykitPaymentChoice {
     /// What a payee's output may add over the wallet's own: a P2TR or P2WSH output (43 vbytes) over a P2WPKH one (31).
