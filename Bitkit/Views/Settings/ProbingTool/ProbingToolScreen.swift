@@ -165,10 +165,12 @@ struct ProbingToolScreen: View {
 
     /// Decodes input; returns bolt11 and invoice amount (0 if variable). Nil if not a valid lightning invoice.
     private func decodeInvoice(_ input: String) async -> (bolt11: String, amountSatoshis: UInt64)? {
-        // A `bitcoin:` URI without an address is probed as its invoice, unwrapped only when its amount agrees.
-        let trimmed = ScannedPaymentRequest.normalized(input.removingLightningSchemes(), addresslessBolt11Only: true)
-            .removingLightningSchemes()
-        guard !trimmed.isEmpty, !ScannedPaymentRequest.isAddressless(trimmed), !ScannedPaymentRequest.reachesLnurlFallback(trimmed) else {
+        // bitkit-core decodes a `bitcoin:` URI without an address as its invoice when the amounts agree. One with an
+        // LNURL is not probed, since decoding it would contact the LNURL server.
+        let trimmed = input.removingLightningSchemes()
+        guard !trimmed.isEmpty, !ScannedPaymentRequest.isAddresslessWithoutInvoice(trimmed),
+              !ScannedPaymentRequest.reachesLnurlFallback(trimmed)
+        else {
             return nil
         }
         do {
@@ -181,7 +183,8 @@ struct ProbingToolScreen: View {
                 }
                 return nil
             case let .lightning(invoice):
-                return (trimmed, invoice.amountSatoshis)
+                // A `bitcoin:` URI without an address decodes as its invoice, which is what gets probed.
+                return (invoice.bolt11, invoice.amountSatoshis)
             default:
                 return nil
             }
