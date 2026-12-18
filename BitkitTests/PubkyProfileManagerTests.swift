@@ -804,6 +804,27 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testTheContactsGoOnlyOnceTheProfileIsDeleted() async throws {
+        try await withEmptyIdentityStorage {
+            for fails in [true, false] {
+                let steps = DeletionSteps()
+                let manager = PubkyProfileManager(profileDeleter: { _ in
+                    if fails {
+                        throw URLError(.notConnectedToInternet)
+                    }
+                    await MainActor.run { steps.all.append("profile") }
+                })
+                manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+                manager.authState = .authenticated
+
+                try? await manager.deleteProfile { steps.all.append("contacts") }
+
+                XCTAssertEqual(steps.all, fails ? [] : ["profile", "contacts"], "A failed profile delete keeps the contacts")
+            }
+        }
+    }
+
+    @MainActor
     func testDeletionSessionRejectsAReplacementAndANewSessionForTheSameKey() async throws {
         try await withEmptyIdentityStorage {
             let secret = String(repeating: "01", count: 32)
@@ -5089,4 +5110,10 @@ final class TeardownEvents: @unchecked Sendable {
             return events
         }
     }
+}
+
+/// What a profile deletion did, in order.
+@MainActor
+private final class DeletionSteps {
+    var all: [String] = []
 }
