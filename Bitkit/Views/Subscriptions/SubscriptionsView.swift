@@ -261,7 +261,7 @@ struct SubscriptionsView: View {
             counterparty: request.payer,
             amount: PaykitBitcoin.amount(sats: request.sats),
             note: request.frequency?.description ?? request.note,
-            status: t(request.status == .accepted ? "subscriptions__subscribed" : PaymentRequestDisplay.statusKey(request.status)),
+            status: t(request.status == .accepted ? "subscriptions__subscribed" : PaymentRequestDisplay.statusKey(request.shownStatus())),
             isHighlighted: false,
             accessibilityId: request.id.uuidString
         )
