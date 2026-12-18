@@ -1879,9 +1879,12 @@ class BackupService {
         }
         let addedNames = (merged.hwWalletNames ?? [:]).filter { names[$0.key] == nil }
         // Quiet, as the dropped Jade marks above: the caller marks the backup required when anything changed.
-        HwKnownDeviceStorage.restoreNames(addedNames, notify: false)
-        // A newer rename from the other device names a wallet this device already holds too.
-        let renamed = await MainActor.run { HwKnownDeviceStorage.applyRenames(merged.hwWalletRenames ?? [:], notify: false) }
+        // On the main actor, where the vendor managers write the same entries.
+        let renamed = await MainActor.run {
+            HwKnownDeviceStorage.restoreNames(addedNames, notify: false)
+            // A newer rename from the other device names a wallet this device already holds too.
+            return HwKnownDeviceStorage.applyRenames(merged.hwWalletRenames ?? [:], notify: false)
+        }
         return cacheChanged || !addedNames.isEmpty || renamed
     }
 

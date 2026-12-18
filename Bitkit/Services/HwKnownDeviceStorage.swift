@@ -446,7 +446,9 @@ enum HwKnownDeviceStorage {
     static func restoreNames(_ names: [String: String], notify: Bool = true) {
         guard !names.isEmpty else { return }
         let previousNames = backupSnapshot()
-        writePendingNames(names.merging(storedPendingNames()) { _, local in local })
+        // A wallet with an edit here takes its name from the dated renames instead: a name cleared here stays cleared.
+        let edited = storedNameEdits()
+        writePendingNames(names.filter { edited[$0.key] == nil }.merging(storedPendingNames()) { _, local in local })
         if notify {
             notifyIfNamesChanged(from: previousNames)
         }
@@ -457,14 +459,16 @@ enum HwKnownDeviceStorage {
     /// Dates the rename of `walletId` from `previousName` to its current name, after any edit of that wallet seen before,
     /// so another device's merge can tell the newest name. A cleared name keeps that date as an empty name, so an older
     /// name from a merge stays out. An unchanged name, such as a pairing's prefill, dates nothing and keeps the other
-    /// device's newer rename able to apply.
+    /// device's newer rename able to apply; a wallet's first name here is dated earliest.
     static func recordRename(walletId: String, from previousName: String?, at date: Date = Date()) {
         let name = backupSnapshot()[walletId]
         guard !walletId.isEmpty, name != previousName else { return }
         var edits = storedNameEdits()
         let now = Int64(date.timeIntervalSince1970 * 1000)
         let after = edits[walletId].map { $0.updatedAt == .max ? .max : $0.updatedAt + 1 } ?? 0
-        edits[walletId] = HwWalletRename(name: name ?? "", updatedAt: max(now, after))
+        // A wallet's first name here, often the pairing's default, yields to any rename the other device dated.
+        let updatedAt = previousName == nil && edits[walletId] == nil ? 0 : max(now, after)
+        edits[walletId] = HwWalletRename(name: name ?? "", updatedAt: updatedAt)
         writeNameEdits(edits)
         // The names changed before the edit was written: the backup this marks due carries both.
         namesChangedSubject.send()

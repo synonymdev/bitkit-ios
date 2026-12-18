@@ -301,7 +301,7 @@ final class HwKnownDeviceStorageTests: XCTestCase {
     @MainActor
     func testANewerRenameFromAnotherPhoneNamesThePairedWallet() {
         HwKnownDeviceStorage.save(makeDevice(xpubs: ["nativeSegwit": "zA"], customLabel: "Mine", walletId: "trezor:a"))
-        HwKnownDeviceStorage.recordRename(walletId: "trezor:a", from: nil, at: Date(timeIntervalSince1970: 1))
+        HwKnownDeviceStorage.recordRename(walletId: "trezor:a", from: "Old", at: Date(timeIntervalSince1970: 1))
         let mine = HwKnownDeviceStorage.backupRenames()["trezor:a"]
         XCTAssertEqual(mine, HwWalletRename(name: "Mine", updatedAt: 1000))
 
@@ -314,7 +314,7 @@ final class HwKnownDeviceStorageTests: XCTestCase {
     @MainActor
     func testAnOlderOrReplayedRenameChangesNothing() {
         HwKnownDeviceStorage.save(makeDevice(xpubs: ["nativeSegwit": "zA"], customLabel: "Mine", walletId: "trezor:a"))
-        HwKnownDeviceStorage.recordRename(walletId: "trezor:a", from: nil, at: Date(timeIntervalSince1970: 1))
+        HwKnownDeviceStorage.recordRename(walletId: "trezor:a", from: "Old", at: Date(timeIntervalSince1970: 1))
 
         XCTAssertFalse(HwKnownDeviceStorage.applyRenames(["trezor:a": HwWalletRename(name: "Older", updatedAt: 999)]))
         XCTAssertFalse(HwKnownDeviceStorage.applyRenames(["trezor:a": HwWalletRename(name: "Same time", updatedAt: 1000)]))
@@ -362,6 +362,27 @@ final class HwKnownDeviceStorageTests: XCTestCase {
         HwKnownDeviceStorage.applyRenames(["trezor:a": HwWalletRename(name: "Older", updatedAt: 1000)])
 
         XCTAssertNil(HwKnownDeviceStorage.loadAll().first?.customLabel)
+    }
+
+    @MainActor
+    func testAFirstNameHereYieldsToTheOtherPhonesDatedRename() {
+        HwKnownDeviceStorage.save(makeDevice(xpubs: ["nativeSegwit": "zA"], customLabel: "Trezor", walletId: "trezor:a"))
+        HwKnownDeviceStorage.recordRename(walletId: "trezor:a", from: nil)
+
+        HwKnownDeviceStorage.applyRenames(["trezor:a": HwWalletRename(name: "Cold", updatedAt: 1)])
+
+        XCTAssertEqual(HwKnownDeviceStorage.loadAll().first?.customLabel, "Cold")
+    }
+
+    func testAMergedNameNeverBringsBackOneClearedHere() {
+        HwKnownDeviceStorage.save(makeDevice(xpubs: ["nativeSegwit": "zA"], customLabel: "Mine", walletId: "trezor:a"))
+        HwKnownDeviceStorage.recordRename(walletId: "trezor:a", from: nil)
+        HwKnownDeviceStorage.save(makeDevice(xpubs: ["nativeSegwit": "zA"], walletId: "trezor:a"))
+        HwKnownDeviceStorage.recordRename(walletId: "trezor:a", from: "Mine")
+
+        HwKnownDeviceStorage.restoreNames(["trezor:a": "Older"])
+
+        XCTAssertEqual(HwKnownDeviceStorage.backupSnapshot(), [:])
     }
 
     @MainActor
