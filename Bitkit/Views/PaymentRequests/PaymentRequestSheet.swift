@@ -398,8 +398,9 @@ struct PaymentRequestSheet: View {
         isPaying = true
         let recheck = await PaykitPaymentChoice.recheck(reviewed, speed: reviewedSpeed, quoteSavingsFees: { await quoteSavingsFees() })
         isPaying = false
-        // The button's task outlives the sheet, so a sheet closed during Face ID, the PIN or the quote pays nothing.
-        guard isShown else { return }
+        // The button's task outlives the sheet, so a sheet closed or hidden during Face ID, the PIN or the quote pays
+        // nothing; a hide counts at once, before the sheet's dismiss animation ends.
+        guard isShown, sheets.activeSheetConfiguration?.presentationID == config.presentationID else { return }
         switch recheck {
         case let .pay(plan):
             reviewedPlan = plan

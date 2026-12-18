@@ -252,11 +252,13 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         ))
         let sent: String
         do {
+            // A payment cancelled during the quote stops before Spark sends.
             sent = try await SparkManager.shared.withdraw(
-                to: address, amountSats: sats, contact: nil, maxFeeSats: maxFeeSats, idempotencyKey: withdrawalKey
+                to: address, amountSats: sats, contact: nil, maxFeeSats: maxFeeSats, idempotencyKey: withdrawalKey,
+                beforeSend: { try Task.checkCancellation() }
             )
-        } catch is SparkWithdrawalNotSent {
-            throw notSent(attemptId, "spark withdrawal refused")
+        } catch let refused as SparkWithdrawalNotSent {
+            throw notSent(attemptId, refused.underlying is CancellationError ? "cancelled" : "spark withdrawal refused")
         }
         // Spark returns its payment id while it gives no txid yet; the journal settles it later.
         guard Self.isTxid(sent) else { throw PaykitRailInDoubt() }
