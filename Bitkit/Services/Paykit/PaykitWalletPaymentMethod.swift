@@ -318,11 +318,11 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     }
 
     private func payOnchain(_ attempt: PaykitMethodAttempt, msats: UInt64) async throws -> MethodOutcome {
+        try failIfCancelled(attempt)
         guard msats % 1000 == 0 else { return try markFailed(attempt, reason: "fraction of a sat") }
         // Only the user picks an on-chain fee, so an on-chain payment nobody reviewed is not made.
         let isReviewed = attempt.viaSpending ? attempt.spendingFeeCapSats != nil || attempt.satsPerVbyte != nil : attempt.satsPerVbyte != nil
         guard isReviewed else { return try markFailed(attempt, reason: "needs the user") }
-        try failIfCancelled(attempt)
         let txid: String
         do {
             txid = try await rails.sendOnchain(

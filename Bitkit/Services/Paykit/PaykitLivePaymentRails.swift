@@ -156,6 +156,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             return try await sendFromSavings(address: address, sats: sats, satsPerVbyte: satsPerVbyte, attemptId: attemptId)
         }
         let spark = await MainActor.run { (isReady: SparkManager.shared.isReady, sendableSats: SparkManager.shared.sendableSats) }
+        guard !Task.isCancelled else { throw PaykitRailError.notSent("cancelled") }
         if spark.isReady, spark.sendableSats >= sats {
             do {
                 return try await sendThroughSpark(address: address, sats: sats, maxFeeSats: maxFeeSats, attemptId: attemptId)
