@@ -45,8 +45,8 @@ class TransferStorage {
         }
     }
 
-    /// Inserts the transfers whose id isn't stored yet, and settles a stored pending one with its settled copy; every
-    /// other stored transfer stays as it is.
+    /// Inserts the transfers whose id isn't stored yet, and settles a stored pending one that a transfer comes settled
+    /// for, keeping the stored one's details; every other stored transfer stays as it is.
     func insertMissingOrSettled(_ transfers: [Transfer]) throws {
         lock.lock()
         defer { lock.unlock() }
@@ -54,8 +54,23 @@ class TransferStorage {
         var changed = 0
         for transfer in transfers {
             if let index = allTransfers.firstIndex(where: { $0.id == transfer.id }) {
-                guard transfer.isSettled, !allTransfers[index].isSettled else { continue }
-                allTransfers[index] = transfer
+                let own = allTransfers[index]
+                guard transfer.isSettled, !own.isSettled else { continue }
+                allTransfers[index] = Transfer(
+                    id: own.id,
+                    type: own.type,
+                    amountSats: own.amountSats,
+                    channelId: own.channelId,
+                    fundingTxId: own.fundingTxId,
+                    lspOrderId: own.lspOrderId,
+                    isSettled: true,
+                    createdAt: own.createdAt,
+                    settledAt: transfer.settledAt ?? own.settledAt,
+                    claimableAtHeight: own.claimableAtHeight,
+                    txTotalSats: own.txTotalSats,
+                    preTransferOnchainSats: own.preTransferOnchainSats,
+                    sweepShares: own.sweepShares
+                )
             } else {
                 allTransfers.append(transfer)
             }

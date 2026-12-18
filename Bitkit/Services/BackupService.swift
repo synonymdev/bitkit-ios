@@ -1031,8 +1031,9 @@ class BackupService {
 
                 // App-owned, so it takes no part in the core field migration above and never sets
                 // needsRewrite. Restored names wait as pending ones until each wallet is paired again.
-                HwKnownDeviceStorage.restoreNames(payload.hwWalletNames ?? [:])
+                // Renames first: the names would otherwise count as names held here and hold back a rename dated earliest.
                 await MainActor.run { _ = HwKnownDeviceStorage.applyRenames(payload.hwWalletRenames ?? [:]) }
+                HwKnownDeviceStorage.restoreNames(payload.hwWalletNames ?? [:])
                 HwKnownDeviceStorage.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds ?? [])
                 SparkExitEarlierAddressBackup.restore(payload.sparkExitEarlierAddresses, network: "\(Env.network)") {
                     SparkExitEarlierAddressStore(walletIndex: $0)
@@ -1881,9 +1882,11 @@ class BackupService {
         // Quiet, as the dropped Jade marks above: the caller marks the backup required when anything changed.
         // On the main actor, where the vendor managers write the same entries.
         let renamed = await MainActor.run {
+            // A newer rename from the other device names a wallet this device already holds too. Applied before the
+            // names, which would otherwise count as names held here and hold back a rename dated earliest.
+            let renamed = HwKnownDeviceStorage.applyRenames(merged.hwWalletRenames ?? [:], notify: false)
             HwKnownDeviceStorage.restoreNames(addedNames, notify: false)
-            // A newer rename from the other device names a wallet this device already holds too.
-            return HwKnownDeviceStorage.applyRenames(merged.hwWalletRenames ?? [:], notify: false)
+            return renamed
         }
         return cacheChanged || !addedNames.isEmpty || renamed
     }

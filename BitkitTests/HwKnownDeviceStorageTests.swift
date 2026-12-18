@@ -386,6 +386,28 @@ final class HwKnownDeviceStorageTests: XCTestCase {
     }
 
     @MainActor
+    func testANameHeldWithoutADateYieldsOnlyToADatedRename() {
+        HwKnownDeviceStorage.save(makeDevice(xpubs: ["nativeSegwit": "zA"], customLabel: "Legacy", walletId: "trezor:a"))
+
+        HwKnownDeviceStorage.applyRenames(["trezor:a": HwWalletRename(name: "Trezor", updatedAt: 0)])
+        XCTAssertEqual(HwKnownDeviceStorage.loadAll().first?.customLabel, "Legacy")
+
+        HwKnownDeviceStorage.applyRenames(["trezor:a": HwWalletRename(name: "Cold", updatedAt: 1)])
+        XCTAssertEqual(HwKnownDeviceStorage.loadAll().first?.customLabel, "Cold")
+    }
+
+    @MainActor
+    func testAFirstNameTheOtherPhoneDatedEarliestStillNamesAWalletUnnamedHere() {
+        HwKnownDeviceStorage.save(makeDevice(xpubs: ["nativeSegwit": "zA"], walletId: "trezor:a"))
+
+        HwKnownDeviceStorage.applyRenames(["trezor:a": HwWalletRename(name: "Trezor", updatedAt: 0)])
+        HwKnownDeviceStorage.restoreNames(["trezor:a": "Trezor"])
+
+        XCTAssertEqual(HwKnownDeviceStorage.loadAll().first?.customLabel, "Trezor")
+        XCTAssertEqual(HwKnownDeviceStorage.loadPendingNames(), [:])
+    }
+
+    @MainActor
     func testAMergedRenameOfAPairedWalletLeavesNoPendingNameBehind() {
         HwKnownDeviceStorage.save(makeDevice(xpubs: ["nativeSegwit": "zA"], walletId: "trezor:a"))
         HwKnownDeviceStorage.restoreNames(["trezor:a": "Theirs"])

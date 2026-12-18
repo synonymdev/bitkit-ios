@@ -488,8 +488,11 @@ enum HwKnownDeviceStorage {
     @discardableResult
     static func applyRenames(_ edits: [String: HwWalletRename], notify: Bool = true) -> Bool {
         var stored = storedNameEdits()
+        let names = backupSnapshot()
         let newer = edits.filter { id, edit in
-            !id.isEmpty && !edit.name.isEmpty && edit.updatedAt > (stored[id]?.updatedAt ?? -1)
+            // A name held here with no date, set before renames were dated, yields only to a dated rename.
+            let floor = stored[id]?.updatedAt ?? (names[id] == nil ? -1 : 0)
+            return !id.isEmpty && !edit.name.isEmpty && edit.updatedAt > floor
         }
         guard !newer.isEmpty else { return false }
         let previousNames = backupSnapshot()

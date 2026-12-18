@@ -400,9 +400,15 @@ final class BackupWalletMergeTests: XCTestCase {
 
         XCTAssertEqual(additions.transfers.map(\.isSettled), [true])
         let transfers = try Bitkit.TransferStorage(defaults: makeIsolatedDefaults())
-        try transfers.insert(pending)
+        let detailed = Bitkit.Transfer(
+            id: pending.id, type: pending.type, amountSats: pending.amountSats, channelId: "mine", createdAt: pending.createdAt
+        )
+        try transfers.insert(detailed)
         try transfers.insertMissingOrSettled(additions.transfers)
         XCTAssertEqual(try transfers.getAll().map(\.isSettled), [true])
+        // Only the settled fields change: this phone's details stay.
+        XCTAssertEqual(try transfers.getAll().first?.channelId, "mine")
+        XCTAssertEqual(try transfers.getAll().first?.settledAt, 9)
         // A replay, or the pending copy coming back, leaves the settled one.
         try transfers.insertMissingOrSettled([pending, settled])
         XCTAssertEqual(try transfers.getAll().map(\.isSettled), [true])
