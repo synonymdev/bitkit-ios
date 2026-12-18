@@ -2,9 +2,9 @@ import BitkitCore
 import Foundation
 import Paykit
 
-/// Paykit v0.2's `WalletHomeserver` on the app's one Pubky grant session (`PubkySessionService`), read at each call and
-/// never restored here. The signed-in identity's files go through that session; other identities' `/pub/` files are read
-/// publicly by their `pubky://` address.
+/// Paykit v0.2's `WalletHomeserver` on the one Pubky grant session whose secret `sessionSecret` gives, read at each call
+/// and never restored here: the app passes `PubkySessionService`'s, the notification extension its own. The signed-in
+/// identity's files go through that session; other identities' `/pub/` files are read publicly by their `pubky://` address.
 ///
 /// Paykit reads `Unavailable` and `Refused` as "nothing was sent", so a write that may have applied answers `Timeout`.
 final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
@@ -15,7 +15,7 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
     private let getOwnFile: (_ secret: String, _ path: String) async throws -> Data?
 
     init(
-        sessionSecret: @escaping (String) async -> String? = PaykitHomeserver.currentSessionSecret,
+        sessionSecret: @escaping (String) async -> String?,
         deleteOwnFile: @escaping (_ secret: String, _ path: String) async throws -> Void = {
             try await pubkySessionDelete(sessionSecret: $0, path: $1)
         },
@@ -26,10 +26,6 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
         self.sessionSecret = sessionSecret
         self.deleteOwnFile = deleteOwnFile
         self.getOwnFile = getOwnFile
-    }
-
-    private static func currentSessionSecret(for publicKey: String) async -> String? {
-        await PubkySessionService.shared.sessionSecret(for: publicKey)
     }
 
     func get(identity: Data, path: String) async throws -> Data? {

@@ -1,0 +1,128 @@
+import BitkitCore
+import Foundation
+import Observation
+import Paykit
+
+/// The USDT wallet as the Paykit payment method uses it.
+protocol PaykitUsdtRail: Sendable {
+    /// Whether USDT may be paid now: the build allows it and the user has it on, read at the moment of paying.
+    func isTurnedOn() -> Bool
+    /// The spendable balance in atomic units, read from a cache with no network; nil when unknown.
+    func spendableUnits() -> UInt64?
+    /// This wallet's Arbitrum address.
+    func ownAddress() async throws -> String
+    func quote(recipient: String, units: UInt64) async throws -> UsdtQuote
+    /// Sends the quoted transfer, whose ID is the quote's. Throws `PaykitRailError.notSent` only when nothing went out.
+    func send(_ quote: UsdtQuote) async throws
+    /// The transfer stored under `id`, after checking its execution; nil when the wallet never stored it.
+    func transfer(id: String) async throws -> UsdtTransfer?
+    func proof(transferId: String, binding: UsdtPaymentProofBinding) async throws -> UsdtPaymentProof?
+    func verify(binding: UsdtPaymentProofBinding, proof: UsdtPaymentProof) async throws -> UsdtVerifiedPayment?
+}
+
+enum PaykitUsdtRailError: Error {
+    case unavailable
+}
+
+/// `PaykitUsdtRail` over the app's `UsdtWalletManager`.
+final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
+    static let shared = PaykitUsdtLiveRail()
+
+    private let manager: @MainActor () -> UsdtWalletManager?
+    private let lock = NSLock()
+    private var balance: UInt64?
+    private var tracked: ObjectIdentifier?
+
+    init(manager: @escaping @MainActor () -> UsdtWalletManager? = { BackupService.shared.usdtWallet }) {
+        self.manager = manager
+        Task { @MainActor [weak self] in
+            guard let self, let wallet = manager() else { return }
+            track(wallet)
+        }
+    }
+
+    /// Mirrors `wallet`'s balance so selection can read it off the main thread.
+    @MainActor
+    func track(_ wallet: UsdtWalletManager) {
+        let id = ObjectIdentifier(wallet)
+        lock.withLock { tracked = id }
+        observe(wallet, id: id)
+    }
+
+    @MainActor
+    private func observe(_ wallet: UsdtWalletManager, id: ObjectIdentifier) {
+        let current = withObservationTracking { wallet.balance } onChange: { [weak self, weak wallet] in
+            Task { @MainActor in
+                guard let self, let wallet else { return }
+                self.observe(wallet, id: id)
+            }
+        }
+        lock.withLock {
+            if tracked == id {
+                balance = current
+            }
+        }
+    }
+
+    func isTurnedOn() -> Bool {
+        Env.isUsdtEnabled && UsdtPreference.isEnabled()
+    }
+
+    func spendableUnits() -> UInt64? {
+        lock.withLock { balance }
+    }
+
+    func ownAddress() async throws -> String {
+        try await wallet().receiveAddress()
+    }
+
+    /// The most a USDT payment of `units` may pay in fees, as the user reviews it: the request names no endpoint before
+    /// Paykit picks one, and bitkit-core refuses a quote to the wallet's own address, so it is quoted to a fixed address
+    /// that holds no USDT, the costliest kind of recipient.
+    func feeCap(units: UInt64) async throws -> UInt64 {
+        try await quote(recipient: Self.feeQuoteRecipient, units: units).maximumFee
+    }
+
+    static let feeQuoteRecipient = "0x7a3f09c51d2e4b86a0c3e5f7d9b1a2c4e6f80913"
+
+    func quote(recipient: String, units: UInt64) async throws -> UsdtQuote {
+        let amount = PaykitBitcoin.decimalString(units: units, digits: Int(PaykitUsdt.fractionDigits))
+        return try await wallet().quote(recipient: recipient, amount: amount, destination: .arbitrum)
+    }
+
+    func send(_ quote: UsdtQuote) async throws {
+        let wallet = try await wallet()
+        do {
+            try await wallet.send(quote)
+        } catch let sendError {
+            // Core stores a transfer before it submits it, so none stored means nothing went out.
+            let stored: UsdtTransfer?
+            do {
+                stored = try await wallet.storedTransfer(quote.id)
+            } catch {
+                throw sendError
+            }
+            guard stored != nil else { throw PaykitRailError.notSent(PaykitWalletService.describe(sendError)) }
+            throw sendError
+        }
+    }
+
+    func transfer(id: String) async throws -> UsdtTransfer? {
+        let wallet = try await wallet()
+        await wallet.waitForTransfer(id)
+        return try await wallet.storedTransfer(id)
+    }
+
+    func proof(transferId: String, binding: UsdtPaymentProofBinding) async throws -> UsdtPaymentProof? {
+        try await wallet().paymentProof(quoteId: transferId, binding: binding)
+    }
+
+    func verify(binding: UsdtPaymentProofBinding, proof: UsdtPaymentProof) async throws -> UsdtVerifiedPayment? {
+        try await wallet().verifyPayment(binding: binding, proof: proof)
+    }
+
+    private func wallet() async throws -> UsdtWalletManager {
+        guard let wallet = await manager() else { throw PaykitUsdtRailError.unavailable }
+        return wallet
+    }
+}

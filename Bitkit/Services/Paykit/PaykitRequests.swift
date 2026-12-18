@@ -3,88 +3,6 @@ import Foundation
 import LDKNode
 import Paykit
 
-/// A one-time request a contact sent this identity, as Paykit holds it.
-struct PaykitIncomingRequest: Identifiable, Equatable {
-    enum Status: Equatable {
-        /// Nothing paid it yet: the user can pay it.
-        case payable
-        case beingPaid
-        case handledElsewhere
-        /// A payment may already have gone out; paying again needs the user's yes.
-        case mayBePaid
-        case paid
-        case declined
-        case cancelled
-        case expired
-        case held
-        case blocked
-        case unavailable
-    }
-
-    let id: RequestId
-    let payee: String
-    let amount: Amount
-    /// The amount in whole sats, nil for another asset or a fraction of a sat.
-    let sats: UInt64?
-    /// The amount in USDT atomic units, nil for another asset.
-    let usdtUnits: UInt64?
-    /// The payee's note, carried as the request's payment reference.
-    let note: String
-    let expiresAt: Date?
-    let status: Status
-    /// Paid only by hand, never automatically.
-    let manualOnly: Bool
-
-    /// Whether the user can pay or decline it. A request that may be paid, held after a restore or from a blocked payee
-    /// is paid only after the user confirms the question Paykit asks, so none of them is left without an action.
-    var isPayable: Bool {
-        switch status {
-        case .payable, .mayBePaid, .held, .blocked: true
-        case .beingPaid, .handledElsewhere, .paid, .declined, .cancelled, .expired, .unavailable: false
-        }
-    }
-
-    /// The asset the request asks for: `PaykitBitcoin.asset` or `PaykitUsdt.asset`.
-    var asset: String {
-        amount.asset
-    }
-
-    var isUsdt: Bool {
-        asset == PaykitUsdt.asset
-    }
-
-    init(_ request: OneTimeRequest, payee: String) {
-        id = request.id
-        self.payee = payee
-        amount = request.amount
-        sats = PaykitBitcoin.sats(request.amount)
-        usdtUnits = PaykitUsdt.units(request.amount)
-        note = PaykitPaymentReference.note(request.paymentReference)
-        expiresAt = request.proposalExpiresAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
-        manualOnly = request.manualOnly
-        status = Self.status(request.status, receipted: request.receipt != nil)
-    }
-
-    static func status(_ status: OneTimeRequestStatus, receipted: Bool) -> Status {
-        if receipted {
-            return .paid
-        }
-        switch status {
-        case .open: return .payable
-        case .beingPaidHere: return .beingPaid
-        case .beingHandledByOtherWallet: return .handledElsewhere
-        case .mayBePaid: return .mayBePaid
-        case .paid: return .paid
-        case .rejected: return .declined
-        case .cancelled: return .cancelled
-        case .expired: return .expired
-        case .held, .divergent: return .held
-        case .blocked: return .blocked
-        case .unrecorded, .other: return .unavailable
-        }
-    }
-}
-
 /// What paying a request came to.
 enum PaykitPayResult: Equatable {
     /// Paykit decided the payment: show the outcome and keep its attempt.
@@ -287,25 +205,6 @@ final class PaykitPaymentPlans: @unchecked Sendable {
         try Task.checkCancellation()
         lock.withLock { self.plan = plan }
         return try await body()
-    }
-}
-
-/// A request's `paymentReference` carries the payee's note, but Paykit requires 1-256 characters, so a request without a
-/// note carries `bitkit-` and the order ID's first 8 hex digits, which both apps read back as no note.
-enum PaykitPaymentReference {
-    static func make(note: String, orderId: UUID) -> String {
-        guard note.isEmpty else { return note }
-        let hex = orderId.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
-        return "bitkit-\(hex.prefix(8))"
-    }
-
-    static func note(_ reference: String) -> String {
-        isGenerated(reference) ? "" : reference
-    }
-
-    private static func isGenerated(_ reference: String) -> Bool {
-        let hex = reference.dropFirst("bitkit-".count)
-        return reference.hasPrefix("bitkit-") && hex.count == 8 && hex.allSatisfy { "0123456789abcdef".contains($0) }
     }
 }
 
