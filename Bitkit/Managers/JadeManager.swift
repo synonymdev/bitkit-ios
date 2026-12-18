@@ -593,8 +593,11 @@ final class JadeManager {
     }
 
     private func refreshKnownDevice(_ entry: HwKnownDevice, path: String) -> HwKnownDevice {
-        let refreshed = entry.refreshed(path: path, at: now())
-        let updated = allKnownDevices().map { $0.id == entry.id && $0.walletKey == entry.walletKey ? refreshed : $0 }
+        let devices = allKnownDevices()
+        // The stored entry, read now: one captured before the device answered misses a name a backup merge applied since.
+        let current = devices.first { $0.id == entry.id && $0.walletKey == entry.walletKey } ?? entry
+        let refreshed = current.refreshed(path: path, at: now())
+        let updated = devices.map { $0.id == entry.id && $0.walletKey == entry.walletKey ? refreshed : $0 }
         store.saveAll(updated, pendingName: nil)
         setKnownDevices(updated)
         return refreshed

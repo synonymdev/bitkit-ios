@@ -414,6 +414,21 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertEqual(try transfers.getAll().map(\.isSettled), [true])
     }
 
+    func testAForceCloseThisNodeStillSweepsStaysPendingWhenTheOtherPhoneCallsItSettled() throws {
+        let transfers = try Bitkit.TransferStorage(defaults: makeIsolatedDefaults())
+        let mine = Bitkit.Transfer(id: "fc", type: .forceClose, amountSats: 75000, channelId: "chan-x", createdAt: 1)
+        try transfers.insert(mine)
+        // The other phone's node has no balance for chan-x, so its sync settled the imported row.
+        let theirs = Bitkit.Transfer(
+            id: "fc", type: .forceClose, amountSats: 75000, channelId: "chan-x", isSettled: true, createdAt: 1, settledAt: 9
+        )
+
+        // This node still holds chan-x's pending sweep.
+        try transfers.insertMissingOrSettled([theirs], claimedChannelIds: ["chan-x"])
+
+        XCTAssertEqual(try transfers.getAll().map(\.isSettled), [false])
+    }
+
     func testASparkExitRunningHereStaysPendingWhenTheOtherPhoneCallsItSettled() throws {
         let local = try wallet(transfer: "a", spend: "spend-a", sdkState: "sdk-mine")
         var localJson = try XCTUnwrap(JSONSerialization.jsonObject(with: local) as? [String: Any])

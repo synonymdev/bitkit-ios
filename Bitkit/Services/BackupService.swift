@@ -812,7 +812,12 @@ class BackupService {
     ) async throws {
         guard !additions.isEmpty else { return }
         if !additions.transfers.isEmpty {
-            try transfers.insertMissingOrSettled(additions.transfers)
+            let claimed = await MainActor.run { () -> Set<String> in
+                guard let balances = LightningService.shared.balances else { return [] }
+                return Set(balances.lightningBalances.map(\.channelIdString))
+                    .union(balances.pendingBalancesFromChannelClosures.compactMap(\.sweepChannelId))
+            }
+            try transfers.insertMissingOrSettled(additions.transfers, claimedChannelIds: claimed)
         }
         await reservations.mergeBackup(
             additions.reservedReceiveIndexCeilings,
