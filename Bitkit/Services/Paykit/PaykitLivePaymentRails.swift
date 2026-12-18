@@ -79,8 +79,14 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         }
         let paymentHash: String
         do {
-            paymentHash = try await lightning.send(bolt11: bolt11, sats: sats)
+            paymentHash = try await lightning.send(
+                bolt11: bolt11, sats: sats, recheckBeforeSubmission: { try PaykitRailCancellation.check() }
+            )
         } catch {
+            // A Spark retry runs the check again after its first attempt was recorded; only one that recorded none sent nothing.
+            if PaykitRailCancellation.stoppedBeforeDispatch(error), lightning.attemptRail(paymentHash: String(invoice.paymentHash())) == nil {
+                throw PaykitRailError.notSent("cancelled")
+            }
             guard Self.sentNothing(error) else { throw error }
             Logger.info("Paykit Lightning send refused before submission: \(error)", context: "PaykitRails")
             throw PaykitRailError.notSent("lightning send refused")
@@ -207,7 +213,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 ),
                 approvedMiningFeeSats: maxFeeSats,
                 // A payment cancelled while its transaction was prepared stops before the broadcast.
-                beforeBroadcastAttempt: { try Task.checkCancellation() },
+                beforeBroadcastAttempt: { try PaykitRailCancellation.check() },
                 // Kept before the broadcast, so a crash after it resolves by this txid.
                 onPrepared: { [sends] txid in
                     guard sends.update(attemptId, { $0.candidateTxid = txid }) else { throw PaykitRailError.notSent("send record unavailable") }
@@ -216,7 +222,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             )
         } catch let OnchainSendAttemptError.preDispatch(error) where error is SparkFundingChanged {
             throw notSent(attemptId, Self.feeAboveReviewed)
-        } catch let OnchainSendAttemptError.preDispatch(error) where error is CancellationError {
+        } catch let error where PaykitRailCancellation.stoppedBeforeDispatch(error) {
             throw notSent(attemptId, "cancelled")
         } catch OnchainSendAttemptError.preDispatch {
             throw notSent(attemptId, "on-chain send not prepared")
@@ -255,10 +261,10 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             // A payment cancelled during the quote stops before Spark sends.
             sent = try await SparkManager.shared.withdraw(
                 to: address, amountSats: sats, contact: nil, maxFeeSats: maxFeeSats, idempotencyKey: withdrawalKey,
-                beforeSend: { try Task.checkCancellation() }
+                beforeSend: { try PaykitRailCancellation.check() }
             )
         } catch let refused as SparkWithdrawalNotSent {
-            throw notSent(attemptId, refused.underlying is CancellationError ? "cancelled" : "spark withdrawal refused")
+            throw notSent(attemptId, PaykitRailCancellation.stoppedBeforeDispatch(refused) ? "cancelled" : "spark withdrawal refused")
         }
         // Spark returns its payment id while it gives no txid yet; the journal settles it later.
         guard Self.isTxid(sent) else { throw PaykitRailInDoubt() }
@@ -306,8 +312,16 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             holdHash: paymentHash(bolt11: payment.invoice)
         ))
         do {
-            _ = try await lightning.send(bolt11: payment.invoice, params: routingLimitSats.map(PubkySwapsRouteService.routeParameters))
+            _ = try await lightning.send(
+                bolt11: payment.invoice, params: routingLimitSats.map(PubkySwapsRouteService.routeParameters),
+                recheckBeforeSubmission: { try PaykitRailCancellation.check() }
+            )
         } catch {
+            if PaykitRailCancellation.stoppedBeforeDispatch(error),
+               paymentHash(bolt11: payment.invoice).map({ lightning.attemptRail(paymentHash: $0) == nil }) ?? false
+            {
+                throw notSent(attemptId, "cancelled")
+            }
             guard Self.sentNothing(error) else { throw error }
             throw notSent(attemptId, "swap hold invoice refused")
         }
@@ -492,6 +506,9 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
 
     /// Whether a send error proves nothing reached the node or Spark.
     static func sentNothing(_ error: Error) -> Bool {
+        if PaykitRailCancellation.stoppedBeforeDispatch(error) {
+            return false
+        }
         let underlying = (error as? AppError)?.underlyingError ?? error
         switch underlying {
         case is ChannelFreeRailSendRefused, is SendStoppedBeforeSubmission:
@@ -761,5 +778,32 @@ struct PaykitOnchainReads: Sendable {
             outputs: { await lightning.getTransactionDetails(txid: $0, walletIndex: lightning.currentWalletIndex)?.outputs },
             isPaykitAddress: { try await ReceiveAddressReservationStore.shared.isPaykitAddress($0) }
         )
+    }
+}
+
+/// The one cancellation rule every rail follows: each send runs `check` as its last step before it submits, and a send
+/// that stopped there sent nothing, so its payment fails as cancelled.
+enum PaykitRailCancellation {
+    struct Stopped: Error {}
+
+    static func check() throws {
+        if Task.isCancelled {
+            throw Stopped()
+        }
+    }
+
+    /// Whether `error` is that check's refusal, or a cancellation, as each rail reports a send that never went out.
+    static func stoppedBeforeDispatch(_ error: Error) -> Bool {
+        let underlying = (error as? AppError)?.underlyingError ?? error
+        switch underlying {
+        case is Stopped:
+            return true
+        case let OnchainSendAttemptError.preDispatch(inner):
+            return inner is CancellationError || stoppedBeforeDispatch(inner)
+        case let refused as SparkWithdrawalNotSent:
+            return refused.underlying is CancellationError || stoppedBeforeDispatch(refused.underlying)
+        default:
+            return false
+        }
     }
 }
