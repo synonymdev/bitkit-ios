@@ -1,3 +1,4 @@
+import LDKNode
 import Paykit
 import SwiftUI
 
@@ -17,11 +18,18 @@ enum ContactPaymentRefusal {
         ["waiting_for_list", clockBehind, "no_destination"].contains(code)
     }
 
-    /// The public endpoints this wallet can pay, Lightning first.
-    static func payable(_ endpoints: [PaykitPublicEndpoint]) -> [PaykitPublicEndpoint] {
+    /// The public endpoints this wallet can pay, Lightning first. An on-chain one needs an address of its kind on this
+    /// network, as the payment checks, so none is offered only to fail after the review.
+    static func payable(_ endpoints: [PaykitPublicEndpoint], network: LDKNode.Network = Env.network) -> [PaykitPublicEndpoint] {
         endpoints
             .filter { PaykitPaymentOption(endpoint: $0.identifier) != nil }
+            .filter { hasPayableAddress($0, network: network) }
             .sorted { PaykitBitcoin.isLightning($0.identifier) && !PaykitBitcoin.isLightning($1.identifier) }
+    }
+
+    private static func hasPayableAddress(_ endpoint: PaykitPublicEndpoint, network: LDKNode.Network) -> Bool {
+        !PaykitBitcoin.isOnchain(endpoint.identifier, network: network)
+            || PaykitBitcoin.isAddress(endpoint.payload, of: endpoint.identifier, network: network)
     }
 }
 
