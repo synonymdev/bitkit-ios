@@ -13,8 +13,9 @@ enum PaykitV01Endpoints {
         ("/pub/paykit/v0/", ["app-registry.json", "shared-state.bin"]),
     ]
     private static let context = "PaykitV01Endpoints"
-    /// The identities whose endpoints were removed after the update, so a restored session removes them once for each.
-    static let removedKey = "paykitV01PublicEndpointsRemoved"
+    /// Set once by the update from a version that held a Pubky session, so v0.1 may have published that identity's
+    /// endpoints from this device; cleared once they are removed.
+    static let owedKey = "paykitV01EndpointsRemovalOwed"
     static let pageSize: UInt16 = 100
 
     /// The calls the removal makes, so a test can stand in for the homeserver: a page of a folder's listing after
@@ -24,21 +25,27 @@ enum PaykitV01Endpoints {
         var delete: @Sendable (_ path: String) async throws -> Void
     }
 
-    /// For a session restored after the update from v0.1: removes the identity's endpoints unless that already succeeded
-    /// for it, and remembers a removal that did. A failure only logs, so the next restore tries again.
+    /// For the session the launch restores: removes its identity's endpoints while the update still owes it, that is for
+    /// the identity this device held on v0.1, and never for one signed in, created, adopted or restored from a backup since,
+    /// which may still be live on a device with v0.1. A failure only logs, so the next launch tries again.
     static func removeOnce(
         identity: String,
         defaults: UserDefaults = .standard,
         remove: @Sendable (String) async throws -> Void = { try await PaykitV01Endpoints.remove(identity: $0, isCurrent: { true }) }
     ) async {
-        guard let identity = PubkyPublicKeyFormat.normalized(identity),
-              !(defaults.stringArray(forKey: removedKey) ?? []).contains(identity) else { return }
+        guard defaults.bool(forKey: owedKey), let identity = PubkyPublicKeyFormat.normalized(identity) else { return }
         do {
             try await remove(identity)
-            defaults.set(Array(Set(defaults.stringArray(forKey: removedKey) ?? []).union([identity])).sorted(), forKey: removedKey)
+            defaults.removeObject(forKey: owedKey)
         } catch {
             Logger.warn("Paykit v0.1 endpoints not removed: \(error)", context: context)
         }
+    }
+
+    /// The identity changed, by a sign-out, sign-in, creation or adoption: no removal is owed any more. A sign-out removes
+    /// the endpoints itself.
+    static func dropOwedRemoval(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: owedKey)
     }
 
     /// Deletes the endpoint files under `identity`'s session, stopping once `isCurrent` turns false.
@@ -66,22 +73,25 @@ enum PaykitV01Endpoints {
         for folder in folders {
             try check()
             var files: [String] = []
-            do {
-                // Page by page: a folder can hold more files than one listing returns.
-                var cursor: String?
-                repeat {
-                    let page = try await session.list(folder.path, cursor)
-                    files += page
-                    cursor = page.count < pageSize ? nil : page.last
+            // Page by page: a folder can hold more files than one listing returns. A page that fails ends the listing, and
+            // what the pages before listed is still deleted; a missing folder or page is the end of it.
+            var cursor: String?
+            repeat {
+                let page: [String]
+                do {
+                    page = try await session.list(folder.path, cursor)
+                } catch let PubkyError.FetchFailed(reason) where reason.contains("404") {
+                    break
+                } catch {
                     try check()
-                } while cursor != nil
-            } catch let PubkyError.FetchFailed(reason) where reason.contains("404") {
-                continue
-            } catch {
+                    firstFailure = firstFailure ?? error
+                    break
+                }
                 try check()
-                firstFailure = firstFailure ?? error
-                continue
-            }
+                files += page
+                // A cursor that doesn't move would list the same page forever.
+                cursor = page.count < pageSize || page.last == cursor ? nil : page.last
+            } while cursor != nil
             for url in files {
                 // A listing reaches into subfolders; only the folder's own files are endpoints.
                 guard let range = url.range(of: folder.path) else { continue }

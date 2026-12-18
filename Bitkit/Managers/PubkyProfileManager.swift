@@ -163,6 +163,8 @@ class PubkyProfileManager: ObservableObject {
 
     private static func beginSessionMutation(allowDuringProfileDeletion: Bool = false) throws {
         guard !isProfileDeletionInFlight || allowDuringProfileDeletion else { throw PubkyServiceError.identityChanged }
+        // Whatever identity holds the session from here was not this device's on v0.1.
+        PaykitV01Endpoints.dropOwedRemoval()
         sessionRevision = UUID()
         sessionMutationCount += 1
     }
@@ -416,8 +418,8 @@ class PubkyProfileManager: ObservableObject {
             updatePromptRevision = nil
             Logger.info("Paykit session restored for \(pk)", context: "PubkyProfileManager")
             Task { await loadProfile() }
-            // Once per identity after the update from v0.1, with this session's secret, so a sign-out stops it. A sign-in,
-            // creation or Ring adoption never runs it, as the identity may still be live on a device with v0.1.
+            // Once after the update from v0.1, for the identity this device held then, with this session's secret, so a
+            // sign-out stops it. Any sign-in, creation, adoption or backup restore since drops it (`beginSessionMutation`).
             Task.detached { await PaykitV01Endpoints.removeOnce(identity: pk) }
         case .restorationFailed, .restorationNeedsUpdate:
             sessionRestorationDeferred = false

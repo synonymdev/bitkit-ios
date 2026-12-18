@@ -95,20 +95,52 @@ final class PaykitV01EndpointsTests: XCTestCase {
         XCTAssertEqual(deleted.count, files.count, "The file on the second page goes too")
     }
 
-    func testARestoredIdentityRemovesItsEndpointsOnceAndRetriesAFailure() async throws {
+    func testTheUpdatesIdentityHasItsEndpointsRemovedOnceAndAFailureIsRetried() async throws {
         struct Offline: Error {}
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: #function))
-        defaults.removePersistentDomain(forName: #function)
+        let defaults = try makeIsolatedDefaults()
         let identity = "pubky" + String(repeating: "y", count: 52)
-        let other = "pubky" + String(repeating: "b", count: 52)
         let homeserver = Homeserver()
 
+        await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { await homeserver.delete($0) }
+        let unowed = await homeserver.deleted
+        XCTAssertEqual(unowed, [], "Without the update's mark, no identity's endpoints are removed")
+
+        defaults.set(true, forKey: PaykitV01Endpoints.owedKey)
         await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { _ in throw Offline() }
         await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { await homeserver.delete($0) }
         await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { await homeserver.delete($0) }
-        await PaykitV01Endpoints.removeOnce(identity: other, defaults: defaults) { await homeserver.delete($0) }
-
         let removals = await homeserver.deleted
-        XCTAssertEqual(removals, [identity, other], "A failed removal runs again, a done one never does, and each identity has its own")
+        XCTAssertEqual(removals, [identity], "A failed removal runs again, a done one never does")
+
+        defaults.set(true, forKey: PaykitV01Endpoints.owedKey)
+        PaykitV01Endpoints.dropOwedRemoval(defaults: defaults)
+        await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { await homeserver.delete($0) }
+        let afterChange = await homeserver.deleted
+        XCTAssertEqual(afterChange, [identity], "A session change since the update drops the removal")
+    }
+
+    func testAPageThatFailsStillLeavesThePagesBeforeItDeleted() async throws {
+        struct Dropped: Error {}
+        for failure in [PubkyError.FetchFailed(reason: "404 Not Found") as Error, Dropped()] {
+            let homeserver = Homeserver()
+            let dir = "/pub/paykit/v0/apps/bitkit/endpoints/"
+            let first = (0 ..< Int(PaykitV01Endpoints.pageSize)).map { "pubky://abc\(dir)method-\($0)" }
+            let session = PaykitV01Endpoints.Session(
+                list: { listed, cursor in
+                    guard listed == dir else { return [] }
+                    guard cursor == nil else { throw failure }
+                    return first
+                },
+                delete: { await homeserver.delete($0) }
+            )
+
+            do {
+                try await PaykitV01Endpoints.remove(session: session, isCurrent: { true })
+                XCTAssertTrue(failure is PubkyError, "Only a failure other than a missing page is reported")
+            } catch is Dropped {}
+
+            let deleted = await homeserver.deleted
+            XCTAssertEqual(deleted.count, first.count, "The first page's files are deleted: \(failure)")
+        }
     }
 }

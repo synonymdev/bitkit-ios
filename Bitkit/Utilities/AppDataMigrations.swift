@@ -8,7 +8,8 @@ enum AppDataMigrations {
     /// Call once at app launch (before feature code loads migrated state).
     static func run(
         defaults: UserDefaults = .standard,
-        deleteLegacyKeychainEntries: () throws -> Void = Keychain.deleteLegacyEntries
+        deleteLegacyKeychainEntries: () throws -> Void = Keychain.deleteLegacyEntries,
+        hasPubkySession: () throws -> Bool = { try Keychain.exists(key: .paykitSession) }
     ) {
         let current = defaults.integer(forKey: versionKey)
 
@@ -27,6 +28,19 @@ enum AppDataMigrations {
             // A keychain that cannot be read yet (before the first unlock) is tried again on the next launch.
             guard (try? deleteLegacyKeychainEntries()) != nil else { return }
             defaults.set(5, forKey: versionKey)
+        }
+
+        // Migration 6: an update from a version with Paykit v0.1 whose Pubky session is still here owes the removal of that
+        // identity's v0.1 endpoints (`PaykitV01Endpoints.removeOnce`). A first install owes none: a keychain an earlier
+        // install left is not this one's.
+        if current < 6 {
+            if current > 0 {
+                guard let hasSession = try? hasPubkySession() else { return }
+                if hasSession {
+                    defaults.set(true, forKey: PaykitV01Endpoints.owedKey)
+                }
+            }
+            defaults.set(6, forKey: versionKey)
         }
     }
 

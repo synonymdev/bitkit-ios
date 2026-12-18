@@ -5,9 +5,9 @@ final class AppDataMigrationsTests: XCTestCase {
     func testUpgradeRunsToLatestSchema() throws {
         let defaults = try makeIsolatedDefaults()
 
-        AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {})
+        AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {}, hasPubkySession: { false })
 
-        XCTAssertEqual(defaults.integer(forKey: AppDataMigrations.versionKey), 5)
+        XCTAssertEqual(defaults.integer(forKey: AppDataMigrations.versionKey), 6)
     }
 
     func testLegacyKeychainCleanupIsRetriedUntilItSucceeds() throws {
@@ -19,12 +19,23 @@ final class AppDataMigrationsTests: XCTestCase {
         XCTAssertEqual(defaults.integer(forKey: AppDataMigrations.versionKey), 4, "A locked keychain is tried again on the next launch")
 
         var deletions = 0
-        AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: { deletions += 1 })
+        AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: { deletions += 1 }, hasPubkySession: { false })
         XCTAssertEqual(deletions, 1)
-        XCTAssertEqual(defaults.integer(forKey: AppDataMigrations.versionKey), 5)
+        XCTAssertEqual(defaults.integer(forKey: AppDataMigrations.versionKey), 6)
 
-        AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: { deletions += 1 })
+        AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: { deletions += 1 }, hasPubkySession: { false })
         XCTAssertEqual(deletions, 1, "The cleanup runs once")
+    }
+
+    func testAnUpdateWithAPubkySessionOwesTheV01EndpointRemovalAndAFirstInstallDoesNot() throws {
+        for (version, hasSession, owed) in [(4, true, true), (4, false, false), (0, true, false)] {
+            let defaults = try makeIsolatedDefaults()
+            defaults.set(version, forKey: AppDataMigrations.versionKey)
+
+            AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {}, hasPubkySession: { hasSession })
+
+            XCTAssertEqual(defaults.bool(forKey: PaykitV01Endpoints.owedKey), owed, "version \(version), session \(hasSession)")
+        }
     }
 
     func testPublicSharingUpgradeRequiresNewConsentAndQuarantinesReceiveAddress() throws {
@@ -36,7 +47,7 @@ final class AppDataMigrationsTests: XCTestCase {
         defaults.set("published-address", forKey: "onchainAddress")
         defaults.set("public-invoice", forKey: "publicPaykitBolt11")
 
-        AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {})
+        AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {}, hasPubkySession: { false })
 
         XCTAssertFalse(defaults.bool(forKey: publishingKey))
         XCTAssertTrue(defaults.bool(forKey: AppDataMigrations.publicPaykitCleanupPendingKey))
@@ -48,7 +59,7 @@ final class AppDataMigrationsTests: XCTestCase {
 
         defaults.set(true, forKey: publishingKey)
         defaults.set("ordinary-address", forKey: "onchainAddress")
-        AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {})
+        AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {}, hasPubkySession: { false })
         XCTAssertTrue(defaults.bool(forKey: publishingKey))
         XCTAssertEqual(defaults.string(forKey: "onchainAddress"), "ordinary-address")
     }
@@ -56,7 +67,7 @@ final class AppDataMigrationsTests: XCTestCase {
     func testWalletWithoutPublicationKeepsItsReceiveAddressDuringUpgrade() throws {
         let defaults = try makeIsolatedDefaults()
         defaults.set("ordinary-address", forKey: "onchainAddress")
-        AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {})
+        AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {}, hasPubkySession: { false })
         XCTAssertFalse(defaults.bool(forKey: AppDataMigrations.publicPaykitPublishingEnabledKey))
         XCTAssertFalse(defaults.bool(forKey: AppDataMigrations.publicPaykitCleanupPendingKey))
         XCTAssertNil(defaults.stringArray(forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey))
@@ -70,7 +81,7 @@ final class AppDataMigrationsTests: XCTestCase {
             defaults.set(3, forKey: AppDataMigrations.versionKey)
             defaults.set(true, forKey: evidenceKey)
             defaults.set("legacy-public-address", forKey: "onchainAddress")
-            AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {})
+            AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {}, hasPubkySession: { false })
             XCTAssertFalse(defaults.bool(forKey: AppDataMigrations.publicPaykitPublishingEnabledKey))
             XCTAssertTrue(defaults.bool(forKey: AppDataMigrations.publicPaykitCleanupPendingKey))
             XCTAssertNil(defaults.string(forKey: "onchainAddress"))
