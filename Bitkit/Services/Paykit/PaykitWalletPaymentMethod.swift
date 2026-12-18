@@ -266,9 +266,10 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 ? try await rails.invoice(lnurl: attempt.payload, amountMsats: msats)
                 : attempt.payload
         } catch {
-            try failIfCancelled(attempt)
+            try failIfCancelled(attempt, error: error)
             return try markFailed(attempt, reason: "invoice unavailable")
         }
+        try failIfCancelled(attempt)
         guard let paymentHash = rails.paymentHash(bolt11: bolt11) else {
             return try markFailed(attempt, reason: "invalid invoice")
         }
@@ -318,6 +319,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         // Only the user picks an on-chain fee, so an on-chain payment nobody reviewed is not made.
         let isReviewed = attempt.viaSpending ? attempt.spendingFeeCapSats != nil || attempt.satsPerVbyte != nil : attempt.satsPerVbyte != nil
         guard isReviewed else { return try markFailed(attempt, reason: "needs the user") }
+        try failIfCancelled(attempt)
         let txid: String
         do {
             txid = try await rails.sendOnchain(
@@ -325,6 +327,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 maxFeeSats: attempt.spendingFeeCapSats, attemptId: attempt.attemptId
             )
         } catch let PaykitRailError.notSent(reason) {
+            // Nothing went out, such as a swap quote the cancellation stopped.
+            try failIfCancelled(attempt)
             return try markFailed(attempt, reason: reason)
         } catch is PaykitRailInDoubt {
             // A send under way, such as a swap's paid hold invoice or a Spark withdrawal without its txid yet: a lookup
@@ -389,7 +393,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         do {
             quote = try await usdt.quote(recipient: address, units: units)
         } catch {
-            try failIfCancelled(attempt)
+            try failIfCancelled(attempt, error: error)
             return try markFailed(attempt, reason: "quote unavailable")
         }
         try failIfCancelled(attempt)
@@ -418,8 +422,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     }
 
     /// Nothing went out yet, so a cancelled payment fails its attempt as every other abort before sending does, and says so.
-    private func failIfCancelled(_ attempt: PaykitMethodAttempt) throws {
-        guard Task.isCancelled else { return }
+    /// A step that ended in `CancellationError` counts as cancelled, as a wallet wipe stops one without cancelling the task.
+    private func failIfCancelled(_ attempt: PaykitMethodAttempt, error: Error? = nil) throws {
+        guard Task.isCancelled || error is CancellationError else { return }
         _ = try markFailed(attempt, reason: "cancelled")
         throw MethodError.NotSubmitted(reason: "cancelled")
     }

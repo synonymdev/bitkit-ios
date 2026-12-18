@@ -254,9 +254,14 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             }
             payment = try await PubkySwapsRouteService.commit(quoteId: quote.quoteId)
         } catch {
+            if error is CancellationError || Task.isCancelled {
+                throw PaykitRailError.notSent("cancelled")
+            }
             Logger.warn("No Pubky Swaps route for a Paykit payment: \(error)", context: "PaykitRails")
             throw PaykitRailError.notSent("no swap route")
         }
+        // The committed swap is paid only through its hold invoice, so a payment cancelled now leaves it to expire.
+        guard !Task.isCancelled else { throw PaykitRailError.notSent("cancelled") }
         guard payment.deliveredSat == sats, payment.destinationAddress == address else {
             throw PaykitRailError.notSent("swap pays another amount or address")
         }

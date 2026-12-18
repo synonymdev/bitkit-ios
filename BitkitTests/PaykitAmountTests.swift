@@ -33,6 +33,10 @@ final class PaykitAmountTests: XCTestCase {
         let tiny = "0." + String(repeating: "0", count: 20) + "1"
         XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: tiny), locale: locale), tiny + " USDT")
         XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: "1234.5"), locale: Locale(identifier: "de_DE")), "1.234,5 USDT")
+        let arabic = PaykitAmountText.assetText(Amount(asset: "usdt", value: "1234.5"), locale: Locale(identifier: "ar_EG"))
+        XCTAssertFalse(arabic.contains { $0.isASCII && $0.isNumber }, "One numbering system for the whole value: \(arabic)")
+        let huge = String(repeating: "9", count: 39)
+        XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: huge), locale: locale), huge + " USDT")
     }
 
     func testConversionPreservesValueAndRoundsPaymentUnitsUpward() throws {

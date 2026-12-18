@@ -32,6 +32,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _plan: PaykitPaymentPlan?
         private var _hashes: [String: String] = [:]
         private var _lnurlInvoice: String?
+        private var _invoiceError: Error?
         private var _lightningSendError: Error?
         private var _lightningPayment: PaykitRailPayment?
         private var _sentOn: PaykitLightningRail? = .ldk
@@ -72,6 +73,12 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         var lnurlInvoice: String? {
             get { locked { _lnurlInvoice } }
             set { locked { _lnurlInvoice = newValue } }
+        }
+
+        /// Thrown by the LNURL invoice fetch when set.
+        var invoiceError: Error? {
+            get { locked { _invoiceError } }
+            set { locked { _invoiceError = newValue } }
         }
 
         var lightningSendError: Error? {
@@ -183,6 +190,9 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
                 _invoiceRequests.append((lnurl, amountMsats))
                 return _lnurlInvoice
             }
+            if let invoiceError {
+                throw invoiceError
+            }
             guard let invoice else { throw URLError(.badServerResponse) }
             return invoice
         }
@@ -284,7 +294,14 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _verifyError: Error?
         private var _sendGate: (@Sendable () async -> Void)?
         private var _quoteGate: (@Sendable () async -> Void)?
+        private var _quoteError: Error?
         private var _transferGate: (@Sendable () async -> Void)?
+
+        /// Thrown by `quote` when set.
+        var quoteError: Error? {
+            get { lock.withLock { _quoteError } }
+            set { lock.withLock { _quoteError = newValue } }
+        }
 
         /// Runs inside `quote` before it returns, so a test can hold a pay before it saves its quote.
         var quoteGate: (@Sendable () async -> Void)? {
@@ -339,6 +356,9 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         func quote(recipient: String, units: UInt64) async throws -> UsdtQuote {
             if let gate = quoteGate {
                 await gate()
+            }
+            if let quoteError {
+                throw quoteError
             }
             return UsdtQuote(
                 bridgeProvider: nil, id: "quote", recipient: recipient, destination: .arbitrum,
@@ -563,6 +583,35 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(rails.invoiceRequests.map(\.msats), [1_500_000])
         XCTAssertEqual(rails.lightningSends.map(\.bolt11), ["lnbcrt-from-lnurl"])
         XCTAssertEqual(store.saved.first?.bolt11, "lnbcrt-from-lnurl")
+    }
+
+    func testAPaymentWhoseInvoiceOrQuoteFetchWasCancelledFailsTheAttemptWithAMethodError() async throws {
+        // A wallet wipe stops a fetch with CancellationError while the paying task itself runs on.
+        rails.invoiceError = CancellationError()
+        do {
+            _ = try await method().pay(payment: payment(PaykitBitcoin.lightningLnurl, payload: "lnurl1xyz"))
+            XCTFail("A cancelled payment must not read as an outcome")
+        } catch {
+            XCTAssertEqual(error as? MethodError, .NotSubmitted(reason: "cancelled"))
+        }
+        XCTAssertTrue(rails.lightningSends.isEmpty)
+        XCTAssertEqual(try journal.attempt("attempt-1")?.state, .failed)
+
+        let usdt = FakeUsdt()
+        usdt.quoteError = CancellationError()
+        rails.plan = .usdt(units: 1_000_000, feeCap: 20)
+        let paykit = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        do {
+            _ = try await paykit.pay(payment: MethodPayment(
+                endpoint: PaykitUsdt.identifier, payload: "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+                amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "attempt-2", paymentReference: nil
+            ))
+            XCTFail("A cancelled payment must not read as an outcome")
+        } catch {
+            XCTAssertEqual(error as? MethodError, .NotSubmitted(reason: "cancelled"))
+        }
+        XCTAssertTrue(usdt.sent.isEmpty)
+        XCTAssertEqual(try journal.attempt("attempt-2")?.state, .failed)
     }
 
     func testAnLnurlWithoutAnInvoiceFailsWithoutSending() async throws {
@@ -1364,6 +1413,13 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             )
         }.value
         XCTAssertNil(closed)
+        let closedAfterSpark = await Task {
+            await PaykitPaymentChoice.spendingOnchainFeeSats(
+                sparkFee: { withUnsafeCurrentTask { $0?.cancel() }; return 210 },
+                swapFee: { 900 }
+            )
+        }.value
+        XCTAssertNil(closedAfterSpark, "A fee quoted for a closed review is dropped")
     }
 
     func testSpendingPaysAnOnchainEndpointWithinTheReviewedFee() async throws {
