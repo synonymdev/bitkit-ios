@@ -960,9 +960,8 @@ class ContactsManager: ObservableObject {
     private var runningRemovals: [String: Set<UUID>] = [:]
     /// Moves on a sign-out or a switch to another identity, never on the session's first load.
     private var removalSession = 0
-    /// Contacts whose removal failed this removal session. A removal takes the contact off the allow list before it drops
-    /// its reply grant and blocks it, so one that failed partway is no longer listed as saved, and only this set brings it
-    /// back to a later delete-all.
+    /// Contacts whose removal failed this removal session, which a later delete-all tries again. One cut short after its
+    /// block is no longer listed as saved but still kept, so the kept peers bring it back after a relaunch too.
     private var unfinishedRemovals: Set<String> = []
 
     func isRemoving(publicKey: String) -> Bool {
@@ -1033,16 +1032,16 @@ class ContactsManager: ObservableObject {
         guard isCurrent() else { throw CancellationError() }
         stopProfileRefresh()
         stopPendingProfileLookups()
-        let entries: [PaykitContactEntry]
+        let kept: [String]
         do {
-            entries = try await contactsHost.contacts()
+            kept = try await contactsHost.keptPeers()
         } catch {
             guard isCurrent() else { throw CancellationError() }
             throw error
         }
         guard isCurrent() else { throw CancellationError() }
 
-        var keys = entries.map { Self.contactKey(for: $0.publicKey) }
+        var keys = kept.map { Self.contactKey(for: $0) }
         keys += unfinishedRemovals.subtracting(keys).sorted()
         var deletedKeys = Set<String>()
         var failure: Error?
