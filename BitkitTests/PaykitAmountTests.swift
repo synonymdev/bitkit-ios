@@ -28,6 +28,11 @@ final class PaykitAmountTests: XCTestCase {
         XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: "1234.50"), locale: locale), "1,234.5 USDT")
         XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: "0.000001"), locale: locale), "0.000001 USDT")
         XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: "garbage"), locale: locale), "garbage USDT")
+        XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: "100abc"), locale: locale), "100abc USDT")
+        XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: "1,234.50"), locale: locale), "1,234.50 USDT")
+        let tiny = "0." + String(repeating: "0", count: 20) + "1"
+        XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: tiny), locale: locale), tiny + " USDT")
+        XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: "1234.5"), locale: Locale(identifier: "de_DE")), "1.234,5 USDT")
     }
 
     func testConversionPreservesValueAndRoundsPaymentUnitsUpward() throws {

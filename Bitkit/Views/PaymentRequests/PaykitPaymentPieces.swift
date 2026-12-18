@@ -69,11 +69,12 @@ enum PaykitPaymentChoice {
 
 extension PaykitPaymentChoice {
     /// The on-chain fee from spending the user reviews: Spark's withdrawal fee, else, when Spark can't quote or cover the
-    /// amount, the Lightning-funded Pubky Swap's own fee; nil when neither quotes.
+    /// amount, the Lightning-funded Pubky Swap's own fee; nil when neither quotes or the review closed meanwhile.
     static func spendingOnchainFeeSats(sparkFee: () async -> UInt64?, swapFee: () async -> UInt64?) async -> UInt64? {
         if let fee = await sparkFee() {
             return fee
         }
+        guard !Task.isCancelled else { return nil }
         return await swapFee()
     }
 

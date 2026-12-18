@@ -268,7 +268,9 @@ struct PaymentRequestSheet: View {
             guard isReadyToQuote else { return }
             if let units = request.usdtUnits {
                 do {
-                    usdtFeeCap = try await PaykitUsdtLiveRail.shared.feeCap(units: units)
+                    let feeCap = try await PaykitUsdtLiveRail.shared.feeCap(units: units)
+                    guard !Task.isCancelled else { return }
+                    usdtFeeCap = feeCap
                 } catch is CancellationError {
                 } catch {
                     // Without a reviewed fee cap the payment can't go out, so the user learns why Pay stays off.
