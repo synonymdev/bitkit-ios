@@ -214,6 +214,35 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         XCTAssertNil(afterwards, "A new send is no longer sent to Send Pending")
     }
 
+    func testAPaykitSavingsSendWhoseFollowupFailedIsSettledAtTheNextStartup() async throws {
+        let store = MemoryAttemptStore()
+        let request = OnchainSendRequestID(paymentRequestId: "request", counterparty: "payee", billingPeriodStartsAt: nil)
+        let accepted = OnchainSendAttempt(
+            id: UUID(), walletId: walletId, requestId: request, orderId: nil, address: "bcrt1qrequest", amountSats: 1000,
+            isMaxAmount: false, status: .accepted, txid: txid,
+            followupContext: .init(feeSats: 100, feeRate: 1, tags: [], contact: nil, createdAt: 123),
+            recoveryContext: .init(inputs: [.init(txid: String(repeating: "cd", count: 32), vout: 0)],
+                                   satsPerVbyte: 1, paymentIdentity: "payer", candidateTxids: [txid])
+        )
+        try store.save([accepted])
+        let failing = OnchainSendAttemptService(store: store, localFollowup: CapturingWinningFeeFollowup())
+        do {
+            try await failing.resumeAcceptedRequestSend(requestId: request, txid: txid, onlyIfIncomplete: true)
+            XCTFail("The follow-up failed")
+        } catch {}
+        let held = try await failing.unresolvedAttempt(walletId: walletId)
+        XCTAssertEqual(held?.id, accepted.id, "A failed follow-up holds the next send")
+
+        let followup = SavingFollowup()
+        let restarted = OnchainSendAttemptService(store: store, localFollowup: followup)
+        let resolution = try await restarted.resolveAcceptedRequestSend(walletId: walletId)
+
+        XCTAssertEqual(resolution?.attemptId, accepted.id)
+        XCTAssertEqual(followup.saved.map(\.id), [accepted.id])
+        let afterwards = try await restarted.unresolvedAttempt(walletId: walletId)
+        XCTAssertNil(afterwards, "The next savings send goes ahead")
+    }
+
     func testAnAcceptedV01RequestPaymentResolvesAtStartupWithoutSendPending() async throws {
         let store = MemoryAttemptStore()
         let accepted = OnchainSendAttempt(

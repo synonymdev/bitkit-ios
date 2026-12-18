@@ -1253,7 +1253,8 @@ actor OnchainSendAttemptService {
     }
 
     /// The same at startup, once the node has started and on each observed transaction, as the v0.1 reconcile settled it:
-    /// an upgraded wallet's accepted v0.1 request payment never holds back new sends or loses its sent activity.
+    /// an upgraded wallet's accepted v0.1 request payment, or a Paykit savings send whose follow-up failed when it was paid,
+    /// never holds back new sends or loses its sent activity.
     @discardableResult
     func resolveAcceptedRequestSend(walletId: String) async throws -> OnchainSendLocalResolution? {
         guard let attempt = try currentAttempt(), attempt.walletId == walletId else { return nil }

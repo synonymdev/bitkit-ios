@@ -591,6 +591,24 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(lookup, .failed)
     }
 
+    func testALightningPaymentCancelledBeforeItsSendFailsTheAttemptWithAMethodError() async throws {
+        rails.setHash("hash-1", for: "lnbcrt1")
+        // The paying task is cancelled while it reads Spark's attempts, before anything is sent.
+        rails.sparkAttemptsGate = { withUnsafeCurrentTask { $0?.cancel() } }
+        let paykit = method()
+        let request = payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")
+        let paying = Task { try await paykit.pay(payment: request) }
+
+        do {
+            _ = try await paying.value
+            XCTFail("A cancelled payment must not read as an outcome")
+        } catch {
+            XCTAssertEqual(error as? MethodError, .NotSubmitted(reason: "cancelled"))
+        }
+        XCTAssertTrue(rails.lightningSends.isEmpty)
+        XCTAssertEqual(store.saved.first?.state, .failed)
+    }
+
     func testAnUnansweredLightningSendIsUnknownAndStaysOpenUntilItSettles() async throws {
         rails.setHash("hash-1", for: "lnbcrt1")
         rails.lightningSendError = Unanswered()
