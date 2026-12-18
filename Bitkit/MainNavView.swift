@@ -843,17 +843,17 @@ struct MainNavView: View {
                     isUnlocked() && UIApplication.shared.applicationState == .active && !pubkyProfile.isRestoringSession
                         && !pubkyProfile.isDeletingProfile && pubkyProfile.currentSession == session
                 }
+                // Signed out, it opens only as the public link of a wallet with no identity. Signed in, it needs the session
+                // it started with; a sign-out or sign-in in flight leaves none and routes nothing, closing no sheet.
+                guard isCurrent(), wasSignedOut || session != nil else { return }
                 // The link routes from under any open sheet, as a USDT link does, only if nothing changed while it closed.
                 sheets.hideSheetBeforePerforming(reason: "Deeplink routed contact") {
                     guard isCurrent(), navigation.path == path, isContactDeepLinkReady, !scannerManager.isUserScanRunning
                     else { return }
-                    // Signed out, it opens only as the public link of a wallet with no identity. Signed in, it needs the
-                    // session it started with; a sign-out or sign-in in flight leaves none and routes nothing.
                     if wasSignedOut {
                         _ = routePublicContactIfSignedOut(publicKey: publicKey, profile: pubkyProfile, navigation: navigation)
                         return
                     }
-                    guard session != nil else { return }
                     scannerManager.configure(
                         app: app,
                         contactsManager: contactsManager,
@@ -867,7 +867,9 @@ struct MainNavView: View {
                     )
                     // Checked again on the turn the scan starts, after any work queued before it, and through the scan.
                     Task {
-                        guard isCurrent(), navigation.path == path, !scannerManager.isUserScanRunning else { return }
+                        guard isCurrent(), navigation.path == path, isContactDeepLinkReady, !scannerManager.isUserScanRunning,
+                              !sheets.isAnySheetOpen, !sheets.isReplacingSheet
+                        else { return }
                         await scannerManager.handleScan(publicKey, context: .main, isCurrent: isCurrent)
                     }
                 }
