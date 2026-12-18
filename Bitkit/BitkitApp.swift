@@ -159,6 +159,7 @@ struct BitkitApp: App {
         _ = ToastWindowManager.shared
         ActivityService.swapHoldActivity = { PaykitSwapHold.live(paymentHash: $0.id)?.shown($0) }
         ActivityService.sentRequestNote = { PaykitSentRequest.note(forPaymentHash: $0, in: (try? PaykitSentRequestFile.live.load()) ?? []) }
+        ActivityService.sentRequestPayer = { PaykitSentRequest.payer(forPaymentHash: $0, in: (try? PaykitSentRequestFile.live.load()) ?? []) }
     }
 
     var body: some Scene {
