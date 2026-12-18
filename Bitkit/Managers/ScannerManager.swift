@@ -36,8 +36,10 @@ class ScannerManager: ObservableObject {
         scanOwner?.isOnVisit() == true
     }
 
-    /// Callers waiting for the user scan that holds the lock to end.
-    private var scanWaiters: [CheckedContinuation<Void, Never>] = []
+    /// True while a scan the user started holds the scan lock; a Bluetooth request's lock is taken over as a user scan would.
+    var isUserScanRunning: Bool {
+        scanOwner.map { $0.id != nearbyScanID && $0.isOnVisit() } ?? false
+    }
 
     /// Photos the user picked that are still loading or decoding, each with a check that turns false once its scanner
     /// visit ends. A nearby request waits until every photo is handled or its visit ends.
@@ -95,17 +97,7 @@ class ScannerManager: ObservableObject {
         self.hwWalletManager = hwWalletManager
     }
 
-    /// A scan that `waitsForScan`, such as a deep link's, starts once a user scan holding the lock ends, rather than being
-    /// dropped.
-    func handleScan(
-        _ uri: String,
-        context: ScannerContext,
-        waitsForScan: Bool = false,
-        isCurrent: @escaping () -> Bool = { true }
-    ) async {
-        if waitsForScan {
-            await waitForUserScan()
-        }
+    func handleScan(_ uri: String, context: ScannerContext, isCurrent: @escaping () -> Bool = { true }) async {
         // A lookup can outlast the scanner visit or a PIN lock; its result must not route, or choose QuickPay, after
         // the user left the scanner or unlocked. The origin check covers both.
         let isCurrentOrigin = originCheck()
@@ -493,16 +485,6 @@ class ScannerManager: ObservableObject {
     private func endUserScan(_ scanID: UUID) {
         guard owns(scanID) else { return }
         scanOwner = nil
-        let waiters = scanWaiters
-        scanWaiters = []
-        waiters.forEach { $0.resume() }
-    }
-
-    /// Returns once no user scan holds the scan lock; a Bluetooth request's lock is taken over as a user scan would.
-    func waitForUserScan() async {
-        while let owner = scanOwner, owner.id != nearbyScanID, owner.isOnVisit() {
-            await withCheckedContinuation { scanWaiters.append($0) }
-        }
     }
 
     private func owns(_ scanID: UUID) -> Bool {

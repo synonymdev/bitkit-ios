@@ -833,11 +833,17 @@ struct MainNavView: View {
                       isContactDeepLinkReady
                 else { throw ContactsManagerError.invalidPublicKey }
 
-                // A scan the user started finishes first; the link then routes from under any open sheet, as a USDT link does.
-                await scannerManager.waitForUserScan()
+                // A scan the user started, or a sheet still being replaced, keeps the screen; the link is not routed over it.
+                guard !scannerManager.isUserScanRunning, !sheets.isReplacingSheet else { return }
+                let isUnlocked = app.lockCheck()
+                let session = pubkyProfile.currentSession
                 let path = navigation.path
+                // The link routes from under any open sheet, as a USDT link does, only if nothing changed while it closed.
                 sheets.hideSheetBeforePerforming(reason: "Deeplink routed contact") {
-                    guard navigation.path == path else { return }
+                    guard isUnlocked(), UIApplication.shared.applicationState == .active, navigation.path == path,
+                          pubkyProfile.currentSession == session, !pubkyProfile.isDeletingProfile, isContactDeepLinkReady,
+                          !scannerManager.isUserScanRunning
+                    else { return }
                     if routePublicContactIfSignedOut(publicKey: publicKey, profile: pubkyProfile, navigation: navigation) {
                         return
                     }
@@ -852,7 +858,7 @@ struct MainNavView: View {
                         wallet: wallet,
                         hwWalletManager: hwWalletManager
                     )
-                    Task { await scannerManager.handleScan(publicKey, context: .main, waitsForScan: true) }
+                    Task { await scannerManager.handleScan(publicKey, context: .main) }
                 }
                 return
             }

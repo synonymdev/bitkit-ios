@@ -1137,6 +1137,19 @@ final class ContactsManagerTests: XCTestCase {
             XCTFail("A removal a sign-out overtook reports it was cancelled")
         } catch is CancellationError {}
         XCTAssertEqual(manager.contacts.map(\.publicKey), [bobKey], "Nothing changes in the list the sign-out is clearing")
+
+        // Started once the sign-in has already ended, they cancel too and leave the list to the sign-out.
+        await host.releaseRemovals()
+        await host.failRemovals(of: [])
+        do {
+            try await manager.removeContact(publicKey: bobKey)
+            XCTFail("A removal started during a sign-out reports it was cancelled")
+        } catch is CancellationError {}
+        do {
+            try await manager.deleteAllContacts()
+            XCTFail("Deleting every contact during a sign-out reports it was cancelled")
+        } catch is CancellationError {}
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [bobKey])
     }
 
     func testRemovingAContactStopsItsQueuedProfileLookup() async throws {
