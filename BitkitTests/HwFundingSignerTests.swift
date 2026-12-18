@@ -1076,6 +1076,28 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertFalse(reopened.isPreviewLoading)
     }
 
+    func testARetainedSendIsFoundBeforeAWalletIsSelected() async {
+        let funding = MockHwFunding()
+        let service = HwRetainedSendService.inMemory()
+        funding.broadcastError = Failure.unknown
+        await failSend(makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service))
+
+        // The send sheet asks before any wallet is selected, so its Savings wait doesn't hide the retry
+        let sheet = HwSendCoordinator(walletId: nil, retainedSends: service)
+        XCTAssertFalse(sheet.isActive)
+        let found = await sheet.hasRetainedSend(walletId: "jade:wallet", address: "bc1qtest", sats: 42000)
+        let otherAmount = await sheet.hasRetainedSend(walletId: "jade:wallet", address: "bc1qtest", sats: 41000)
+        let otherWallet = await sheet.hasRetainedSend(walletId: "trezor:other", address: "bc1qtest", sats: 42000)
+        XCTAssertTrue(found)
+        XCTAssertFalse(otherAmount)
+        XCTAssertFalse(otherWallet)
+
+        // A refused retry asks to sign again, which composes anew, so it doesn't lift the wait
+        try? await service.markRetryRefused(walletId: "jade:wallet")
+        let refused = await sheet.hasRetainedSend(walletId: "jade:wallet", address: "bc1qtest", sats: 42000)
+        XCTAssertFalse(refused)
+    }
+
     func testPreviewOfTheRetainedPaymentSkipsCompositionEvenWhenItWouldFail() async throws {
         let funding = MockHwFunding()
         let connecting = MockHwConnecting()

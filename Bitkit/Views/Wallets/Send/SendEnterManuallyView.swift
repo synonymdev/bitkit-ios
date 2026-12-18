@@ -14,7 +14,17 @@ struct SendEnterManuallyView: View {
 
     @Binding var navigationPath: [SendRoute]
     let hwSend: HwSendCoordinator
+    /// Called when a Continue the payer left is dropped, so its sync bookkeeping does not outlive it.
+    var onAbandonedContinue: () -> Void = {}
     @FocusState private var isTextEditorFocused: Bool
+    /// This visit to the screen. Back and Enter Manually again make a new one, though the path looks the same.
+    @State private var visit = Visit()
+
+    final class Visit {
+        var isShowing = true
+        /// A Continue started here is waiting on its fee lookup or scan.
+        var continueInFlight = false
+    }
 
     private var manualEntryBinding: Binding<String> {
         Binding(
@@ -29,9 +39,11 @@ struct SendEnterManuallyView: View {
     private func validateInput(_ input: String) {
         app.validateManualEntryInput(
             input,
-            savingsBalanceSats: max(
-                wallet.spendableOnchainBalanceSats,
-                Int(clamping: hwWalletManager.maximumFundingBalanceSats)
+            savingsBalanceSats: AppViewModel.manualEntrySavingsSats(
+                storedSats: wallet.spendableOnchainBalanceSats,
+                hardwareSats: Int(clamping: hwWalletManager.maximumFundingBalanceSats),
+                hasSyncedSavings: wallet.hasSyncedOnchainSinceStart,
+                isHardwareSend: hwSend.isActive
             ),
             spendingBalanceSats: wallet.maxSendLightningSats,
             scope: hwSend.isActive ? .onchainPayments : .unrestricted
@@ -71,14 +83,61 @@ struct SendEnterManuallyView: View {
         .sheetBackground()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
+            visit.isShowing = true
             isTextEditorFocused = true
             if !app.manualEntryInput.isEmpty {
                 validateInput(app.manualEntryInput)
             }
         }
+        .onChange(of: wallet.maxSendLightningSats) {
+            // A rising Spending limit, such as Spark becoming ready during startup, can make the typed invoice payable
+            if !app.manualEntryInput.isEmpty {
+                validateInput(app.manualEntryInput)
+            }
+        }
+        .onChange(of: wallet.hasSyncedOnchainSinceStart) {
+            // Savings are checked from the first on-chain sync on
+            if !app.manualEntryInput.isEmpty {
+                validateInput(app.manualEntryInput)
+            }
+        }
         .onDisappear {
+            visit.isShowing = false
             app.invalidateManualEntryValidation()
         }
+    }
+
+    /// Runs once the abandoned Continue's own lookup has ended, so the reload never overlaps it. It covers a lookup that
+    /// failed before the payer left during decoding as well as one that failed after.
+    private func abandonContinue() {
+        onAbandonedContinue()
+        reloadClearedFeeRate()
+    }
+
+    /// Continue cleared the sheet's fee rate before its lookup. Abandoned, the lookup still fills that rate at the
+    /// default speed, so a recipient pasted meanwhile shares it instead of starting a second lookup behind Core's lock.
+    static func abandonedLookupFillsRate(feeRate: UInt32?, selectedSpeed: TransactionSpeed, defaultSpeed: TransactionSpeed) -> Bool {
+        feeRate == nil && selectedSpeed == defaultSpeed
+    }
+
+    /// An abandoned lookup that failed leaves the rate missing. It is loaded once more at the default speed, unless the
+    /// payer has picked another or the send has loaded its own.
+    private func reloadClearedFeeRate() {
+        guard wallet.selectedFeeRateSatsPerVByte == nil else { return }
+        let speed = settings.defaultTransactionSpeed
+        Task {
+            guard wallet.selectedFeeRateSatsPerVByte == nil else { return }
+            // Only a missing rate is filled, so a slower reload never replaces a rate the new send already loaded. A rate
+            // loaded meanwhile cancels the reload, so its failure shows Try Again only while the send still needs one.
+            try? await wallet.loadFeeRateWithRetry(speed: speed, fetch: {
+                try await wallet.setFeeRate(speed: $0) { wallet.selectedSpeed == speed && wallet.selectedFeeRateSatsPerVByte == nil }
+            })
+        }
+    }
+
+    /// A Continue routes only into the visit it started from, still showing with the path it saw.
+    static func continueOwnsVisit(isShowing: Bool, pathAtContinue: [SendRoute], path: [SendRoute]) -> Bool {
+        isShowing && path == pathAtContinue
     }
 
     func handleContinue() async {
@@ -109,25 +168,50 @@ struct SendEnterManuallyView: View {
         // A lookup (LNURL, Lightning address) can outlast a PIN lock; its result must not route, or choose QuickPay,
         // after the unlock.
         let isBeforeLock = app.lockCheck()
+        // Back while the lookup runs abandons it, so its target must not open on top of the step the payer went to
+        let pathAtContinue = navigationPath
+        let visit = visit
+        visit.continueInFlight = true
+        defer { visit.continueInFlight = false }
+        // A recipient pasted or scanned after Back owns the send; the abandoned Continue must not write its fee or target
+        let ownsVisit = { Self.continueOwnsVisit(isShowing: visit.isShowing, pathAtContinue: pathAtContinue, path: navigationPath) }
+        let isCurrentContinue = { isBeforeLock() && ownsVisit() }
         do {
             wallet.resetSendState(speed: settings.defaultTransactionSpeed)
 
+            let defaultSpeed = settings.defaultTransactionSpeed
             do {
-                try await wallet.setFeeRate(speed: settings.defaultTransactionSpeed)
+                try await wallet.setFeeRate(speed: defaultSpeed) {
+                    isCurrentContinue() || Self.abandonedLookupFillsRate(
+                        feeRate: wallet.selectedFeeRateSatsPerVByte,
+                        selectedSpeed: wallet.selectedSpeed,
+                        defaultSpeed: defaultSpeed
+                    )
+                }
             } catch {
                 Logger.error("Failed to set default fee rate: \(error)")
             }
 
             guard sheets.activeSheetConfiguration?.presentationID == presentationID, isBeforeLock() else { return }
+            guard ownsVisit() else {
+                abandonContinue()
+                return
+            }
             try await app.handleScannedData(
                 uri,
                 scope: hwSend.isActive ? .onchainPayments : .unrestricted,
                 alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+                // Manual entry admits a request before the first sync, so its Savings refusal waits for that sync too
+                hasSyncedSavings: hwSend.isActive || wallet.hasSyncedOnchainSinceStart,
                 sendPresentationID: presentationID,
-                isCurrentScan: isBeforeLock
+                isCurrentScan: isCurrentContinue
             )
 
             guard isBeforeLock() else { return }
+            guard ownsVisit() else {
+                abandonContinue()
+                return
+            }
             if let route = PaymentNavigationHelper.appropriateSendRoute(
                 app: app,
                 currency: currency,
@@ -139,6 +223,10 @@ struct SendEnterManuallyView: View {
             Logger.error(error, context: "Failed to read data from clipboard")
             // A lookup from before a lock that fails after the unlock is dropped without a toast.
             guard isBeforeLock() else { return }
+            guard ownsVisit() else {
+                abandonContinue()
+                return
+            }
             app.toast(error)
         }
     }

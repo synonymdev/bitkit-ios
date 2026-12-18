@@ -153,6 +153,7 @@ struct SendContactSelectView: View {
             return false
         }
 
+        wallet.clearAmountForNewRecipient()
         navigationPath.append(route)
         return true
     }
