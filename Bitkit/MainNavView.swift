@@ -833,46 +833,7 @@ struct MainNavView: View {
                       isContactDeepLinkReady
                 else { throw ContactsManagerError.invalidPublicKey }
 
-                // A scan the user started, or a sheet still being replaced, keeps the screen; the link is not routed over it.
-                guard !scannerManager.isUserScanRunning, !sheets.isReplacingSheet, !pubkyProfile.isRestoringSession else { return }
-                let isUnlocked = app.lockCheck()
-                let wasSignedOut = !pubkyProfile.isAuthenticated
-                let session = pubkyProfile.currentSession
-                let path = navigation.path
-                let isCurrent = {
-                    isUnlocked() && UIApplication.shared.applicationState == .active && !pubkyProfile.isRestoringSession
-                        && !pubkyProfile.isDeletingProfile && pubkyProfile.currentSession == session
-                }
-                // Signed out, it opens only as the public link of a wallet with no identity. Signed in, it needs the session
-                // it started with; a sign-out or sign-in in flight leaves none and routes nothing, closing no sheet.
-                guard isCurrent(), wasSignedOut || session != nil else { return }
-                // The link routes from under any open sheet, as a USDT link does, only if nothing changed while it closed.
-                sheets.hideSheetBeforePerforming(reason: "Deeplink routed contact") {
-                    guard isCurrent(), navigation.path == path, isContactDeepLinkReady, !scannerManager.isUserScanRunning
-                    else { return }
-                    if wasSignedOut {
-                        _ = routePublicContactIfSignedOut(publicKey: publicKey, profile: pubkyProfile, navigation: navigation)
-                        return
-                    }
-                    scannerManager.configure(
-                        app: app,
-                        contactsManager: contactsManager,
-                        currency: currency,
-                        settings: settings,
-                        navigation: navigation,
-                        pubkyProfile: pubkyProfile,
-                        sheets: sheets,
-                        wallet: wallet,
-                        hwWalletManager: hwWalletManager
-                    )
-                    // Checked again on the turn the scan starts, after any work queued before it, and through the scan.
-                    Task {
-                        guard isCurrent(), navigation.path == path, isContactDeepLinkReady, !scannerManager.isUserScanRunning,
-                              !sheets.isAnySheetOpen, !sheets.isReplacingSheet
-                        else { return }
-                        await scannerManager.handleScan(publicKey, context: .main, isCurrent: isCurrent)
-                    }
-                }
+                routeContactLink(publicKey: publicKey)
                 return
             }
             try await app.handleDeepLinkData(
@@ -897,6 +858,58 @@ struct MainNavView: View {
                 description: t("other__scan__error__generic"),
                 accessibilityIdentifier: "InvalidAddressToast"
             )
+        }
+    }
+
+    /// Routes a contact link once nothing it started under has changed: the sign-in, the lock, the screen and the scan.
+    private func routeContactLink(publicKey: String) {
+        // A scan the user started, or a sheet still being replaced, keeps the screen; the link is not routed over it.
+        guard !scannerManager.isUserScanRunning, !sheets.isReplacingSheet, !pubkyProfile.isRestoringSession else { return }
+        let isUnlocked = app.lockCheck()
+        let wasSignedOut = !pubkyProfile.isAuthenticated
+        let session = pubkyProfile.currentSession
+        let path = navigation.path
+        let isCurrent = contactLinkCheck(isUnlocked: isUnlocked, session: session)
+        // Signed out, it opens only as the public link of a wallet with no identity. Signed in, it needs the session
+        // it started with; a sign-out or sign-in in flight leaves none and routes nothing, closing no sheet.
+        guard isCurrent(), wasSignedOut || session != nil else { return }
+        // The link routes from under any open sheet, as a USDT link does, only if nothing changed while it closed.
+        sheets.hideSheetBeforePerforming(reason: "Deeplink routed contact") {
+            guard isCurrent(), navigation.path == path, isContactDeepLinkReady, !scannerManager.isUserScanRunning
+            else { return }
+            if wasSignedOut {
+                _ = routePublicContactIfSignedOut(publicKey: publicKey, profile: pubkyProfile, navigation: navigation)
+                return
+            }
+            scannerManager.configure(
+                app: app,
+                contactsManager: contactsManager,
+                currency: currency,
+                settings: settings,
+                navigation: navigation,
+                pubkyProfile: pubkyProfile,
+                sheets: sheets,
+                wallet: wallet,
+                hwWalletManager: hwWalletManager
+            )
+            // Checked again on the turn the scan starts, after any work queued before it, and through the scan.
+            Task {
+                guard isCurrent(), navigation.path == path, isContactDeepLinkReady, !scannerManager.isUserScanRunning,
+                      !sheets.isAnySheetOpen, !sheets.isReplacingSheet
+                else { return }
+                await scannerManager.handleScan(publicKey, context: .main, isCurrent: isCurrent)
+            }
+        }
+    }
+
+    /// Whether a contact link is still the one the user opened: the app unlocked and active, no restore or deletion running,
+    /// and the session it started with still signed in.
+    private func contactLinkCheck(isUnlocked: @escaping () -> Bool, session: PubkyProfileManager.SignedInSession?) -> () -> Bool {
+        let profile = pubkyProfile
+        return {
+            guard isUnlocked(), UIApplication.shared.applicationState == .active, !profile.isRestoringSession,
+                  !profile.isDeletingProfile else { return false }
+            return profile.currentSession == session
         }
     }
 
