@@ -241,6 +241,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             throw PaykitRailError.notSent("no spending route")
         }
         let payment: PubkySwapRoutePayment
+        let routingLimitSats: UInt64?
         do {
             let route = try await PubkySwapsRouteService.quote(
                 amountSats: sats,
@@ -249,11 +250,13 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 onchainSpendableSats: 0,
                 contacts: PubkySwapsRouteService.savedContacts()
             )
-            guard case let .swap(quote) = route, quote.deliveredSat == sats, quote.endpoint.value == address,
+            // The hold invoice's routing fee is part of the reviewed fee: it may spend what the swap's own fee leaves of it.
+            guard case let .swap(quote) = route, quote.deliveredSat == sats, quote.endpoint.value == address, quote.debitSat >= sats,
                   maxFeeSats.map({ quote.debitSat <= sats.saturatingAdd($0) }) ?? true
             else {
                 throw PaykitRailError.notSent("no swap route")
             }
+            routingLimitSats = maxFeeSats.map { $0 - (quote.debitSat - sats) }
             try Task.checkCancellation()
             payment = try await PubkySwapsRouteService.commit(quoteId: quote.quoteId)
         } catch {
@@ -273,7 +276,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             holdHash: paymentHash(bolt11: payment.invoice)
         ))
         do {
-            _ = try await lightning.send(bolt11: payment.invoice)
+            _ = try await lightning.send(bolt11: payment.invoice, params: routingLimitSats.map(PubkySwapsRouteService.routeParameters))
         } catch {
             guard Self.sentNothing(error) else { throw error }
             throw notSent(attemptId, "swap hold invoice refused")

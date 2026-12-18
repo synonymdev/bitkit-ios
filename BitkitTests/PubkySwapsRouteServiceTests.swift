@@ -1,4 +1,5 @@
 @testable import Bitkit
+import LDKNode
 import XCTest
 
 final class PubkySwapsRouteServiceTests: XCTestCase {
@@ -11,5 +12,13 @@ final class PubkySwapsRouteServiceTests: XCTestCase {
             PubkySwapsRouteService.candidates(contacts: [contact, providerContact, contact], providers: [provider]),
             [provider, contact]
         )
+    }
+
+    func testTheReviewedFeeHoldsTheHoldInvoicesRoutingAndItsSendGetsWhatTheSwapLeaves() {
+        // 1,000 sats delivered for a 1,100-sat hold: 100 for the swap, at most 61 to route the hold.
+        let reviewed = PubkySwapsRouteService.reviewedFeeSats(sats: 1000, debitSats: 1100)
+        XCTAssertEqual(reviewed, 161)
+        XCTAssertEqual(PubkySwapsRouteService.routeParameters(maxFeeSats: reviewed - 100).maxTotalRoutingFeeMsat, 61000)
+        XCTAssertEqual(PubkySwapsRouteService.routeParameters(maxFeeSats: .max).maxTotalRoutingFeeMsat, UInt64.max / 1000 * 1000)
     }
 }

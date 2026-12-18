@@ -1,5 +1,6 @@
 import BitkitCore
 import Foundation
+import LDKNode
 import os
 
 /// How a swap's claim wait ended without a claim: bitkit-core failed the swap, or the wait ran out with the outcome
@@ -23,6 +24,23 @@ enum PubkySwapsRouteService {
 
     static var isEnabled: Bool {
         Env.isPubkySwapsRouteEnabled
+    }
+
+    /// The fee the user reviews for a swap that delivers `sats` for a hold invoice of `debitSats`: the swap's own fee
+    /// and the most the hold invoice's routing may cost, which a send's own limit allows.
+    static func reviewedFeeSats(sats: UInt64, debitSats: UInt64) -> UInt64 {
+        (debitSats - sats).saturatingAdd(LightningService.defaultMaxFeeSats(amountSats: debitSats))
+    }
+
+    /// Route parameters that keep the hold invoice's routing within `maxFeeSats`, what the reviewed fee leaves after
+    /// the swap's own fee.
+    static func routeParameters(maxFeeSats: UInt64) -> RouteParametersConfig {
+        RouteParametersConfig(
+            maxTotalRoutingFeeMsat: min(maxFeeSats, UInt64.max / 1000) * 1000,
+            maxTotalCltvExpiryDelta: 1008,
+            maxPathCount: 10,
+            maxChannelSaturationPowerOfHalf: 2
+        )
     }
 
     static func quote(
