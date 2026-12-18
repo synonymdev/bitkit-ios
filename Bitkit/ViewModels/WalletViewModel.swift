@@ -236,21 +236,20 @@ class WalletViewModel: ObservableObject {
                 try? await self.refreshBip21(reportsError: false)
             }
         }
-        settleAcceptedSends { OnchainSendAttemptService.walletId(index: lightningService.currentWalletIndex) }
     }
 
-    /// Settles accepted sends whose follow-up is still owed, at launch and again once a start brought up the node that can
-    /// read their fees. Each settle runs after the one before it and only while no wipe is closing the wallet, and a wipe
-    /// cancels and waits out the latest, which waits for the rest.
-    private func settleAcceptedSends(walletId: @escaping @MainActor () -> String) {
+    /// Settles accepted sends whose follow-up is still owed once a start brought up the node that can read their fees, so
+    /// after the launch's wipe checks. A start cancels and waits out the settle before it, the settle runs only while no
+    /// wipe is closing the wallet, and a wipe cancels and waits it out.
+    private func settleAcceptedSends(walletId: String) {
         let previous = acceptedSendSettle
         let attempts = onchainAttemptService
+        previous?.cancel()
         acceptedSendSettle = Task { [weak self] in
             await previous?.value
             let isAdmitted = { self.map { !$0.isStartAdmissionClosedForWipe && !WipeCoordinator.shared.isGateUp } ?? false }
             do {
                 guard isAdmitted(), !Task.isCancelled else { return }
-                let walletId = walletId()
                 _ = try await attempts.resumeAcceptedTransfer(walletId: walletId)
                 guard isAdmitted(), !Task.isCancelled else { return }
                 try await attempts.resolveAcceptedRequestSend(walletId: walletId)
@@ -301,7 +300,7 @@ class WalletViewModel: ObservableObject {
         guard !isStartAdmissionClosedForWipe, !WipeCoordinator.shared.isGateUp else { return }
         // The settle at launch ran before the node could read the sends' fees; with the node up it can.
         let walletId = OnchainSendAttemptService.walletId(index: walletIndex)
-        settleAcceptedSends { walletId }
+        settleAcceptedSends(walletId: walletId)
 
         do {
             try await lightningService.disconnectIdlePeers()

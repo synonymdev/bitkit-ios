@@ -85,8 +85,13 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
 private final class CountingFollowup: OnchainSendLocalFollowupHandling, @unchecked Sendable {
     private let lock = NSLock()
     private var _count = 0
+    private var _gate: (@Sendable () async -> Void)?
+
     /// Runs before the save, so a test can hold a settle in flight.
-    var gate: (@Sendable () async -> Void)?
+    var gate: (@Sendable () async -> Void)? {
+        get { lock.withLock { _gate } }
+        set { lock.withLock { _gate = newValue } }
+    }
 
     var count: Int {
         lock.withLock { _count }
@@ -302,11 +307,14 @@ final class WalletViewModelWipeTests: XCTestCase {
         let (released, release) = AsyncStream<Void>.makeStream()
         let (entered, enter) = AsyncStream<Void>.makeStream()
         let (wallet, _, _, followup) = try makeWalletWithAnAcceptedRequestSend(nodeLifecycleWipeTimeout: .milliseconds(200))
+        // Held the way a save on a busy queue is: cancelling the settle does not end the wait.
         followup.gate = {
             enter.yield()
-            for await _ in released {
-                break
-            }
+            await Task.detached {
+                for await _ in released {
+                    break
+                }
+            }.value
         }
         try await wallet.start(walletIndex: 0)
         for await _ in entered {
@@ -323,16 +331,11 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertNil(wallet.acceptedSendSettle, "The retry waits the settle out")
     }
 
-    /// A wallet whose launch settle looks at another wallet, so only a start settles the accepted request send it holds.
+    /// A wallet holding an accepted request send whose follow-up is still owed.
     private func makeWalletWithAnAcceptedRequestSend(
         nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout
     ) throws -> (WalletViewModel, OnchainSendAttemptService, String, CountingFollowup) {
         snapshotAppDefaultsDomain()
-        // The launch settle reads the wallet index lazily; pointed at another wallet, it leaves this one to the start.
-        let lightning = LightningService.shared
-        let index = lightning.currentWalletIndex
-        lightning.currentWalletIndex = 1
-        addTeardownBlock { @MainActor in lightning.currentWalletIndex = index }
         let walletId = OnchainSendAttemptService.walletId(index: 0)
         let txid = String(repeating: "ab", count: 32)
         let accepted = OnchainSendAttempt(
