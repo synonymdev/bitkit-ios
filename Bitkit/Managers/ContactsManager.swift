@@ -659,7 +659,8 @@ class ContactsManager: ObservableObject {
     /// identity's load or a sign-in change while it runs, such as a sign-out, stops it with `CancellationError`: it saves
     /// nothing once the session changed and adds nothing to the next session's list.
     func addContact(publicKey: String, existingProfile: PubkyProfile? = nil, ownPublicKey: String? = nil) async throws {
-        let isCurrent = signInCheck()
+        // Signed out, the save fails as it is; with an identity and no sign-in, a sign-out is under way.
+        let isCurrent = signInCheck(signedOutIsCurrent: ownPublicKey == nil)
         guard let prefixedKey = PubkyPublicKeyFormat.normalized(publicKey) else {
             throw ContactsManagerError.invalidPublicKey
         }
@@ -721,10 +722,12 @@ class ContactsManager: ObservableObject {
     }
 
     /// True while no reset or other owner's load has run and the sign-in is still the one in force now. A sign-out closes
-    /// the wallet before the contacts reset, so the sign-in is checked as well.
-    private func signInCheck() -> @MainActor () -> Bool {
+    /// the wallet before the contacts reset, so the sign-in is checked as well; none in force counts as one ending.
+    private func signInCheck(signedOutIsCurrent: Bool = false) -> @MainActor () -> Bool {
         let signIn = currentSignIn()
-        return sessionCheck { [weak self] in self?.currentSignIn() == signIn }
+        return sessionCheck { [weak self] in
+            (signIn != nil || signedOutIsCurrent) && self?.currentSignIn() == signIn
+        }
     }
 
     // MARK: - Import Contacts
@@ -960,6 +963,13 @@ class ContactsManager: ObservableObject {
         runningRemovals.keys.contains { PubkyPublicKeyFormat.matches($0, publicKey) }
     }
 
+    /// True while no sign-out, reset or switch has ended the removal session and a sign-in is still the one in force now.
+    private func removalCheck() -> @MainActor () -> Bool {
+        let session = removalSession
+        let signIn = currentSignIn()
+        return { [weak self] in signIn != nil && self?.removalSession == session && self?.currentSignIn() == signIn }
+    }
+
     private func endRemovalSession() {
         removalSession += 1
         runningRemovals = [:]
@@ -972,9 +982,7 @@ class ContactsManager: ObservableObject {
         guard let prefixedKey = PubkyPublicKeyFormat.normalized(publicKey) else {
             throw ContactsManagerError.invalidPublicKey
         }
-        let session = removalSession
-        let signIn = currentSignIn()
-        let isCurrent = { @MainActor [weak self] in self?.removalSession == session && self?.currentSignIn() == signIn }
+        let isCurrent = removalCheck()
         let removal = UUID()
         runningRemovals[prefixedKey, default: []].insert(removal)
         defer {
@@ -1011,21 +1019,21 @@ class ContactsManager: ObservableObject {
     /// every contact it can and throws the first failure, leaving listed only the contacts still saved. Throws
     /// `CancellationError` when a reset overtook it, leaving the next session's state as it is.
     func deleteAllContacts() async throws {
-        let session = removalSession
+        let isCurrent = removalCheck()
         stopProfileRefresh()
         stopPendingProfileLookups()
         let entries: [PaykitContactEntry]
         do {
             entries = try await contactsHost.contacts()
         } catch {
-            guard session == removalSession else { throw CancellationError() }
+            guard isCurrent() else { throw CancellationError() }
             throw error
         }
 
         var deletedKeys = Set<String>()
         var failure: Error?
         // A reset or another identity's wallet may take over meanwhile; nothing removes that session's contacts.
-        for entry in entries where session == removalSession {
+        for entry in entries where isCurrent() {
             do {
                 try await contactsHost.removeContact(publicKey: entry.publicKey)
                 deletedKeys.insert(Self.contactKey(for: entry.publicKey))
@@ -1033,7 +1041,7 @@ class ContactsManager: ObservableObject {
                 failure = failure ?? error
             }
         }
-        guard session == removalSession else {
+        guard isCurrent() else {
             Logger.info("Kept the contacts a reset loaded while deleting all contacts", context: "ContactsManager")
             throw CancellationError()
         }

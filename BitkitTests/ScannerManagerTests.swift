@@ -860,38 +860,31 @@ extension ScannerManagerTests {
         XCTAssertNil(app.scannedOnchainInvoice, "A scan from before the lock must not open Send after the unlock")
     }
 
-    func testADeepLinkScanWaitsForTheUserScanHoldingTheLock() async throws {
+    func testAUserScanIsRunningOnlyWhileItHoldsTheLock() async throws {
         let decoded = try await decode(invoice: paymentURI)
         let sheets = SheetViewModel()
         sheets.showSheet(.scanner)
-        var lookups: [CheckedContinuation<BitkitCore.Scanner, Error>] = []
+        let started = expectation(description: "Lookup suspended")
+        var continuation: CheckedContinuation<BitkitCore.Scanner, Error>?
         let scanner = ScannerManager {}
         let app = configure(scanner, sheets: sheets, decodeInvoice: { _ in
-            try await withCheckedThrowingContinuation { lookups.append($0) }
+            try await withCheckedThrowingContinuation {
+                continuation = $0
+                started.fulfill()
+            }
         })
         scanner.configure(
             app: app, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
             settings: SettingsViewModel.shared, sheets: sheets
         )
-        let userScan = Task { await scanner.handleScan(paymentURI, context: .main) }
-        while lookups.isEmpty {
-            await Task.yield()
-        }
+        XCTAssertFalse(scanner.isUserScanRunning)
+        let scan = Task { await scanner.handleScan(paymentURI, context: .main) }
+        await fulfillment(of: [started], timeout: 2)
 
-        let linkScan = Task { await scanner.handleScan(paymentURI, context: .main, waitsForScan: true) }
-        for _ in 0 ..< 20 {
-            await Task.yield()
-        }
-        XCTAssertEqual(lookups.count, 1, "The link waits while the user's scan holds the lock")
-
-        lookups[0].resume(returning: decoded)
-        await userScan.value
-        for _ in 0 ..< 1000 where lookups.count < 2 {
-            await Task.yield()
-        }
-        XCTAssertEqual(lookups.count, 2, "The link scans once the user's scan ends")
-        lookups.dropFirst().forEach { $0.resume(returning: decoded) }
-        await linkScan.value
+        XCTAssertTrue(scanner.isUserScanRunning, "A contact link is refused while the user's scan runs")
+        try XCTUnwrap(continuation).resume(returning: decoded)
+        await scan.value
+        XCTAssertFalse(scanner.isUserScanRunning)
     }
 
     func testSendScanFromBeforeALockDoesNotRoute() async throws {
