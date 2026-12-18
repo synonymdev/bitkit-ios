@@ -260,6 +260,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     }
 
     private func payLightning(_ attempt: PaykitMethodAttempt, msats: UInt64) async throws -> MethodOutcome {
+        try failIfCancelled(attempt)
         let bolt11: String
         do {
             bolt11 = attempt.endpoint == PaykitBitcoin.lightningLnurl
@@ -292,7 +293,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         } catch let PaykitRailError.notSent(reason) {
             // Nothing went out, so this attempt gives up its place, in the same save that fails it, and an earlier
             // sender's failure stays its own.
-            return try markFailed(attempt, reason: reason) { $0.lightningSendOrder = nil }
+            let givesUpItsPlace: (inout PaykitMethodAttempt) -> Void = { $0.lightningSendOrder = nil }
+            try failIfCancelled(attempt, reason: reason, with: givesUpItsPlace)
+            return try markFailed(attempt, reason: reason, with: givesUpItsPlace)
         } catch {
             throw MethodError.Unknown(reason: "lightning send unanswered")
         }
@@ -328,7 +331,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             )
         } catch let PaykitRailError.notSent(reason) {
             // Nothing went out, such as a swap quote the cancellation stopped.
-            try failIfCancelled(attempt)
+            try failIfCancelled(attempt, reason: reason)
             return try markFailed(attempt, reason: reason)
         } catch is PaykitRailInDoubt {
             // A send under way, such as a swap's paid hold invoice or a Spark withdrawal without its txid yet: a lookup
@@ -384,6 +387,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             return await lookUpAfterPay(payment.attemptId)
         }
         let attempt = begun.attempt
+        try failIfCancelled(attempt)
         guard let feeCap = attempt.usdtFeeCap, plan?.usdtUnits == units else {
             // Only the user approves a USDT fee, so a payment nobody reviewed is not made.
             return try markFailed(attempt, reason: "needs the user")
@@ -414,6 +418,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         do {
             try await usdt.send(quote)
         } catch let PaykitRailError.notSent(reason) {
+            try failIfCancelled(attempt, reason: reason)
             return try markFailed(attempt, reason: reason)
         } catch {
             throw MethodError.Unknown(reason: "usdt send unanswered")
@@ -422,10 +427,14 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     }
 
     /// Nothing went out yet, so a cancelled payment fails its attempt as every other abort before sending does, and says so.
-    /// A step that ended in `CancellationError` counts as cancelled, as a wallet wipe stops one without cancelling the task.
-    private func failIfCancelled(_ attempt: PaykitMethodAttempt, error: Error? = nil) throws {
-        guard Task.isCancelled || error is CancellationError else { return }
-        _ = try markFailed(attempt, reason: "cancelled")
+    /// A step that ended in `CancellationError`, or a rail that sent nothing because it was cancelled, counts as cancelled,
+    /// as a wallet wipe stops one without cancelling the task.
+    private func failIfCancelled(
+        _ attempt: PaykitMethodAttempt, error: Error? = nil, reason: String? = nil,
+        with change: (inout PaykitMethodAttempt) -> Void = { _ in }
+    ) throws {
+        guard Task.isCancelled || error is CancellationError || reason == "cancelled" else { return }
+        _ = try markFailed(attempt, reason: "cancelled", with: change)
         throw MethodError.NotSubmitted(reason: "cancelled")
     }
 

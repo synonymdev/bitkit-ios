@@ -163,6 +163,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 // Spark sent nothing, so a swap can't pay twice.
             }
         }
+        guard !Task.isCancelled else { throw PaykitRailError.notSent("cancelled") }
         return try await sendThroughSwap(address: address, sats: sats, maxFeeSats: maxFeeSats, attemptId: attemptId)
     }
 
@@ -252,6 +253,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             else {
                 throw PaykitRailError.notSent("no swap route")
             }
+            try Task.checkCancellation()
             payment = try await PubkySwapsRouteService.commit(quoteId: quote.quoteId)
         } catch {
             if error is CancellationError || Task.isCancelled {

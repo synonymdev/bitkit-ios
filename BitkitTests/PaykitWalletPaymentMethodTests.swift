@@ -1130,6 +1130,36 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertTrue(rails.onchainSends.isEmpty)
     }
 
+    func testAnOnchainPaymentCancelledBeforeItSendsFailsTheAttemptWithAMethodError() async throws {
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 7, viaSpending: true)
+        rails.onchainResult = .success(txid)
+        let paykit = method()
+        let request = payment(p2wpkh, payload: address)
+        // Cancelled before the rail is reached: nothing is handed to it.
+        let paying = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await paykit.pay(payment: request)
+        }
+        do {
+            _ = try await paying.value
+            XCTFail("A cancelled payment must not read as an outcome")
+        } catch {
+            XCTAssertEqual(error as? MethodError, .NotSubmitted(reason: "cancelled"))
+        }
+        XCTAssertTrue(rails.onchainSends.isEmpty)
+        XCTAssertEqual(try journal.attempt("attempt-1")?.state, .failed)
+
+        // The swap route stopped by a wallet wipe sent nothing and says it was cancelled, while the task runs on.
+        rails.onchainResult = .failure(PaykitRailError.notSent("cancelled"))
+        do {
+            _ = try await paykit.pay(payment: payment(p2wpkh, payload: address, attemptId: "attempt-2"))
+            XCTFail("A cancelled payment must not read as an outcome")
+        } catch {
+            XCTAssertEqual(error as? MethodError, .NotSubmitted(reason: "cancelled"))
+        }
+        XCTAssertEqual(try journal.attempt("attempt-2")?.state, .failed)
+    }
+
     func testAnOnchainPaymentSendsTheReviewedPlanAndProvesItsTxid() async throws {
         rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 7, viaSpending: true)
         rails.onchainResult = .success(txid)
