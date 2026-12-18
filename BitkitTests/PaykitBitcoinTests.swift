@@ -122,6 +122,20 @@ final class PaykitBitcoinTests: XCTestCase {
         }
     }
 
+    func testAContactsPublicOnchainEndpointIsOfferedOnlyWithAnAddressOfItsKind() {
+        let valid = PaykitPublicEndpoint(appId: Data(), identifier: "btc-regtest-p2wpkh", payload: "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x")
+        let wrongKind = PaykitPublicEndpoint(
+            appId: Data(), identifier: "btc-regtest-p2wpkh", payload: "bcrt1qqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0scjhmyt"
+        )
+        let wrongNetwork = PaykitPublicEndpoint(
+            appId: Data(),
+            identifier: "btc-regtest-p2wpkh",
+            payload: "tb1q6rhpng9evdsfnn833a4f4vej0asu6dk5j2xqd0"
+        )
+
+        XCTAssertEqual(ContactPaymentRefusal.payable([wrongKind, valid, wrongNetwork], network: .regtest), [valid])
+    }
+
     func testAPayloadMustBeAnAddressOfExactlyTheKindAndNetworkItsEndpointNames() {
         let p2wpkh = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
         XCTAssertTrue(PaykitBitcoin.isAddress(p2wpkh, of: "btc-regtest-p2wpkh", network: .regtest))
