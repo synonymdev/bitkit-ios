@@ -25,7 +25,8 @@ enum PaykitBitcoin {
         identifier == lightningBolt11 || identifier == lightningLnurl
     }
 
-    /// The identifier of an on-chain `address` of `network`, read from its prefix; nil for one Paykit doesn't name.
+    /// The identifier of an on-chain `address` of `network`, read from its prefix; nil for one Paykit doesn't name. For the
+    /// wallet's own addresses: an address someone else sent goes through `isAddress`.
     static func onchainIdentifier(address: String, network: LDKNode.Network = Env.network) -> String? {
         let lower = address.lowercased()
         let kind: String? = if lower.hasPrefix("bc1q") || lower.hasPrefix("tb1q") || lower.hasPrefix("bcrt1q") {
@@ -49,7 +50,37 @@ enum PaykitBitcoin {
                   addressNetwork: NetworkValidationHelper.convertNetworkType(validation.network), currentNetwork: network
               )
         else { return false }
-        return onchainIdentifier(address: payload, network: network) == identifier
+        return identifier == "btc-\(networkSegment(network))-\(kind(ofValid: payload, network: network) ?? "")"
+    }
+
+    /// The kind of an address already validated for `network`. A bech32 address must name that network exactly, since the
+    /// base58 testnet prefixes also serve signet and regtest; its kind comes from its witness version and program length
+    /// (a 20-byte P2WPKH program is 39 characters with version and checksum, a 32-byte one 59), not from bitkit-core's
+    /// reading of the prefix.
+    private static func kind(ofValid address: String, network: LDKNode.Network) -> String? {
+        let lower = address.lowercased()
+        let prefix = bech32Prefix(network) + "1"
+        if lower.hasPrefix(prefix) {
+            let data = lower.dropFirst(prefix.count)
+            switch (data.first, data.count) {
+            case ("q", 39): return "p2wpkh"
+            case ("p", 59): return "p2tr"
+            default: return nil
+            }
+        }
+        switch address.first {
+        case "1", "m", "n": return "p2pkh"
+        case "3", "2": return "p2sh"
+        default: return nil
+        }
+    }
+
+    private static func bech32Prefix(_ network: LDKNode.Network) -> String {
+        switch network {
+        case .bitcoin: "bc"
+        case .testnet, .signet: "tb"
+        case .regtest: "bcrt"
+        }
     }
 
     /// Every endpoint the wallet pays, each with the fraction digits its rail carries.
