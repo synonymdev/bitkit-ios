@@ -209,6 +209,47 @@ final class PubkySwapsTrackerTests: XCTestCase {
         XCTAssertEqual(known, [], "A later restore leaves the dropped swap alone")
     }
 
+    func testARestoredSwapsClaimWaitStopsWhenItsHoldFailsAfterTheFirstCheck() async throws {
+        let advance = ScriptedAdvance([.success(.awaitingLockup(confirmations: 0, required: 1))], paymentHash: "hash")
+        // The first check finds the hold pending, or the rail not yet synced.
+        let checks = HoldChecks(failsFrom: 2)
+        let tracker = makeTracker(advance, isHoldPaymentFailed: { _ in await checks.next() })
+        _ = await tracker.adoptRestored(restored: ["swap"], known: [])
+
+        var outcome: Error?
+        do {
+            _ = try await tracker.awaitClaim(swapId: "swap", timeout: 1)
+        } catch {
+            outcome = error
+        }
+
+        let advances = await advance.calls
+        let holdChecks = await checks.calls
+        let tracked = store.swapIds
+        await tracker.resetForWipe()
+        guard case PubkySwapClaimError.holdFailed? = outcome else {
+            return XCTFail("Expected holdFailed, got \(String(describing: outcome)) after \(advances) advances and \(holdChecks) hold checks")
+        }
+        XCTAssertEqual(advances, 1, "The wait checks the hold again before the next advance")
+        XCTAssertEqual(tracked, [])
+    }
+
+    func testTheSendFlowsClaimWaitLeavesItsHoldPaymentToTheSendFlow() async throws {
+        let advance = ScriptedAdvance([
+            .success(.awaitingLockup(confirmations: 0, required: 1)),
+            .success(.claimBroadcast(txid: "claim")),
+        ])
+        let tracker = makeTracker(advance, isHoldPaymentFailed: { _ in true })
+        await tracker.didCommit("swap")
+        await tracker.watchHold(PubkySwapHoldPayment(paymentHash: "hash", invoice: "lnbcrt1"), swapId: "swap")
+
+        // The send flow watches its own hold payment, so the history the check reads never ends this wait.
+        let txid = try await tracker.awaitClaim(swapId: "swap", timeout: 5)
+        await tracker.resetForWipe()
+
+        XCTAssertEqual(txid, "claim")
+    }
+
     func testAnAdvanceKeepsTheHoldPaymentTheAppRecorded() async throws {
         let advance = ScriptedAdvance([.success(.awaitingLockup(confirmations: 0, required: 1))], paymentHash: "hash")
         let tracker = makeTracker(advance)
@@ -368,6 +409,22 @@ final class PubkySwapsTrackerTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(5))
         }
         XCTFail("Swap \(swapId) still advancing")
+    }
+}
+
+/// Answers a hold payment check with "not failed" until the given call, as for a hold that fails later or a rail that
+/// has not synced yet.
+private actor HoldChecks {
+    private let failsFrom: Int
+    private(set) var calls = 0
+
+    init(failsFrom: Int) {
+        self.failsFrom = failsFrom
+    }
+
+    func next() -> Bool {
+        calls += 1
+        return calls >= failsFrom
     }
 }
 

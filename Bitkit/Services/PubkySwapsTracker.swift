@@ -269,6 +269,10 @@ actor PubkySwapsTracker {
         let deadline = timeout.map { Date().addingTimeInterval($0) }
         var lastFailure: Error = AppError(message: "Swap \(swapId) not claimed yet", debugMessage: nil)
         var consecutiveFailures = 0
+        // The send flow watches the hold payment of a swap it committed, so its claim wait leaves the hold to it. Every
+        // other wait checks the hold before each advance: an earlier check may have found it pending, or the rail not
+        // yet synced.
+        let checksHold = untilConfirmed || !committed.contains(swapId)
         while true {
             try Task.checkCancellation()
             try checkNotWiped(since: started)
@@ -276,7 +280,7 @@ actor PubkySwapsTracker {
             if dropped.contains(swapId) {
                 throw PubkySwapClaimError.holdFailed
             }
-            if untilConfirmed, let hold = store.holdPayment(for: swapId) {
+            if checksHold, let hold = store.holdPayment(for: swapId) {
                 let holdFailed = await isHoldPaymentFailed(hold)
                 try checkNotWiped(since: started)
                 if holdFailed {
@@ -318,8 +322,8 @@ actor PubkySwapsTracker {
             case nil:
                 break
             }
-            // A hold payment just recorded may have failed already, and a claim wait checks it nowhere else.
-            if let newHold {
+            // A hold payment just recorded may have failed already, so it is checked now rather than after the pause.
+            if checksHold, let newHold {
                 let holdFailed = await isHoldPaymentFailed(newHold)
                 try checkNotWiped(since: started)
                 if holdFailed {
