@@ -719,6 +719,57 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.first?.record, Data([1]))
     }
 
+    func testTwoUnansweredOrdersToOnePayerForOneAmountStayUnlinked() throws {
+        let payer = try key(2)
+        func order(_ sats: UInt64) -> PaykitSentRequest {
+            PaykitSentRequest(
+                id: UUID(), payer: payer.publicKey, sats: sats, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil
+            )
+        }
+        func record(_ id: UInt8) -> PayeeRequest {
+            PayeeRequest(
+                record: Data([id]), payer: payer.bytes, requestHash: Data(repeating: id, count: 32),
+                amount: PaykitBitcoin.amount(sats: 1500), label: nil, attemptId: nil, status: .requested, divergent: false,
+                recurring: false, periods: []
+            )
+        }
+        let first = order(1500)
+        let second = order(1500)
+
+        // Only one record has landed: it may be either order's, so neither takes it and neither can cancel the other's.
+        XCTAssertNil(PaykitWalletRequests.unlinkedRecord(of: first, in: [record(7)], orders: [first, second]))
+        XCTAssertNil(PaykitWalletRequests.unlinkedRecord(of: second, in: [record(7), record(8)], orders: [first, second]))
+        XCTAssertEqual(
+            PaykitWalletRequests.unlinkedRecord(of: first, in: [record(7)], orders: [first, order(2100)]),
+            Data(repeating: 7, count: 32),
+            "An order alone with its payer and amount still takes the one record"
+        )
+    }
+
+    func testASentRequestExpiresOnlyWhileThePayerHasntAcceptedIt() {
+        let expiry = Date(timeIntervalSince1970: 1000)
+        func order(_ status: PaykitSentRequest.Status, expiresAt: Date? = expiry) -> PaykitSentRequest {
+            var order = PaykitSentRequest(
+                id: UUID(), payer: "a", sats: 1, note: "", createdAt: Date(timeIntervalSince1970: 0), expiresAt: expiresAt,
+                invoice: nil, address: nil
+            )
+            order.status = status
+            return order
+        }
+        let before = Date(timeIntervalSince1970: 999)
+        let after = Date(timeIntervalSince1970: 1001)
+
+        XCTAssertEqual(order(.requested).shownStatus(at: before), .requested)
+        XCTAssertEqual(order(.requested).shownStatus(at: after), .expired)
+        XCTAssertEqual(order(.sending).shownStatus(at: after), .expired)
+        XCTAssertEqual(order(.requested, expiresAt: nil).shownStatus(at: after), .requested)
+        for kept in [PaykitSentRequest.Status.accepted, .proofReceived, .paid, .declined, .cancelled, .failed] {
+            XCTAssertEqual(order(kept).shownStatus(at: after), kept, "An accepted or ended request keeps its status")
+        }
+        XCTAssertFalse(PaymentRequestDisplay.isActive(PaykitSentRequest.Status.expired))
+        XCTAssertEqual(PaymentRequestDisplay.statusKey(PaykitSentRequest.Status.expired), "wallet__payment_request_status_expired")
+    }
+
     func testPayeeStatusMapsOntoTheOrder() {
         let cases: [(PayeeStatus, PaykitSentRequest.Status, PaykitSentRequest.Status)] = [
             (.requested, .requested, .requested),

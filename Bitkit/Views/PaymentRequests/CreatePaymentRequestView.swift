@@ -393,7 +393,7 @@ struct CreatePaymentRequestView: View {
             CaptionMText(t("wallet__payment_request_recipient").localizedUppercase, textColor: .white64, lineHeight: 18)
                 .padding(.bottom, 8)
 
-            recipientCard(note: sent?.note ?? note, status: sent?.status)
+            recipientCard(note: sent?.note ?? note, status: sent?.shownStatus())
                 .accessibilityIdentifier("PaymentRequestSentCard")
                 .padding(.bottom, 16)
 
@@ -460,6 +460,7 @@ struct CreatePaymentRequestView: View {
         case .proofReceived: t("wallet__payment_request_status_proof_submitted")
         case .paid: t("wallet__payment_request_status_paid")
         case .failed: t("wallet__payment_request_status_unavailable")
+        case .expired: t("wallet__payment_request_status_expired")
         }
     }
 }
