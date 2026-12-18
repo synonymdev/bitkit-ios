@@ -133,6 +133,10 @@ final class PaykitBitcoinTests: XCTestCase {
             PaykitBitcoin.isAddress("tb1q6rhpng9evdsfnn833a4f4vej0asu6dk5j2xqd0", of: "btc-regtest-p2wpkh", network: .regtest),
             "A testnet bech32 address is not a regtest one"
         )
+        XCTAssertTrue(
+            PaykitBitcoin.isAddress("tb1q6rhpng9evdsfnn833a4f4vej0asu6dk5j2xqd0", of: "btc-signet-p2wpkh", network: .signet),
+            "Signet shares testnet's addresses"
+        )
     }
 
     // MARK: Proofs

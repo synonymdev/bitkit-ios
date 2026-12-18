@@ -45,10 +45,11 @@ enum PaykitBitcoin {
 
     /// Whether `payload` is a bitcoin address of `network` of the kind `identifier` names, as an on-chain endpoint's must be.
     static func isAddress(_ payload: String, of identifier: String, network: LDKNode.Network = Env.network) -> Bool {
-        guard let validation = try? BitkitCore.validateBitcoinAddress(address: payload),
-              !NetworkValidationHelper.isNetworkMismatch(
-                  addressNetwork: NetworkValidationHelper.convertNetworkType(validation.network), currentNetwork: network
-              )
+        guard let validation = try? BitkitCore.validateBitcoinAddress(address: payload) else { return false }
+        let addressNetwork = NetworkValidationHelper.convertNetworkType(validation.network)
+        // Signet shares testnet's prefixes, so bitkit-core reads its addresses as testnet ones.
+        guard !NetworkValidationHelper.isNetworkMismatch(addressNetwork: addressNetwork, currentNetwork: network) ||
+            network == .signet && addressNetwork == .testnet
         else { return false }
         return identifier == "btc-\(networkSegment(network))-\(kind(ofValid: payload, network: network) ?? "")"
     }
