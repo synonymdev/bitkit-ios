@@ -5,6 +5,7 @@ struct EditProfileView: View {
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
+    @EnvironmentObject private var contactsManager: ContactsManager
 
     @State private var username: String = ""
     @State private var bio: String = ""
@@ -214,7 +215,12 @@ struct EditProfileView: View {
         }
     }
 
+    /// The contacts go first, while the session is current and the Paykit wallet open; the same identity created again
+    /// starts with none. A failed contact delete doesn't stop the profile's.
     private func performDeleteProfile(session: PubkyProfileManager.SignedInSession) async throws {
+        try pubkyProfile.requireCurrentSession(session)
+        await contactsManager.deleteAllContactsBestEffort()
+        try pubkyProfile.requireCurrentSession(session)
         try await pubkyProfile.deleteProfile(expectedSession: session)
         navigation.path = [app.hasSeenProfileIntro ? .pubkyChoice : .profileIntro]
     }
@@ -319,6 +325,7 @@ private struct RemovalCopy {
             .environmentObject(AppViewModel())
             .environmentObject(NavigationViewModel())
             .environmentObject(PubkyProfileManager())
+            .environmentObject(ContactsManager())
             .environment(KeyboardManager())
     }
     .preferredColorScheme(.dark)
