@@ -17,12 +17,21 @@ struct PaykitContactEntry: Equatable, Sendable {
 protocol PaykitContactsHost: Sendable {
     /// Kept peers, blocked ones left out, in the allow list's order.
     func contacts() async throws -> [PaykitContactEntry]
+    /// Every kept peer, blocked ones included: a delete cut short after its block still keeps the peer, so deleting all
+    /// contacts finishes it.
+    func keptPeers() async throws -> [String]
     /// Prefixed public keys on the deny list.
     func blocked() async throws -> [String]
     func saveContact(publicKey: String) async throws
     func removeContact(publicKey: String) async throws
     func block(publicKey: String) async throws
     func unblock(publicKey: String) async throws
+}
+
+extension PaykitContactsHost {
+    func keptPeers() async throws -> [String] {
+        try await contacts().map(\.publicKey)
+    }
 }
 
 enum PaykitContactsError: LocalizedError, Equatable {
