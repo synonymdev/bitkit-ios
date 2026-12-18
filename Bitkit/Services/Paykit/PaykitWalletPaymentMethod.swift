@@ -23,7 +23,7 @@ protocol PaykitPaymentRails: Sendable {
     /// before that send. False when that can't be told.
     func isOwnLightningFailure(paymentHash: String, on rail: PaykitLightningRail, sparkAttemptsBefore: Int?) async -> Bool
     /// Sends on-chain under the attempt's key and returns the txid: from savings at `satsPerVbyte`, or with `viaSpending`
-    /// from the spending balance (a Spark withdrawal, else a Pubky Swaps route) for at most `maxFeeSats` in fees. Throws
+    /// from the spending balance (a Spark withdrawal, else a Pubky Swaps route), for at most `maxFeeSats` in fees. Throws
     /// `PaykitRailError.notSent` only when nothing went out.
     func sendOnchain(
         address: String,
@@ -79,6 +79,8 @@ struct PaykitPaymentPlan: Equatable {
     var viaSpending = false
     /// The most an on-chain payment from spending may pay in fees, as the user reviewed it.
     var spendingFeeCapSats: UInt64?
+    /// The most an on-chain payment from savings may pay in mining fees, as the user reviewed it.
+    var savingsFeeCapSats: UInt64?
     /// The USDT amount in atomic units.
     var usdtUnits: UInt64?
     /// The most the USDT payment may pay in fees, in atomic units: the reviewed quote's maximum fee.
@@ -230,7 +232,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         var fresh = PaykitMethodAttempt(
             attemptId: payment.attemptId, endpoint: payment.endpoint, payload: payment.payload, amountValue: payment.amount.value,
             rail: rail, createdAtMs: now(), satsPerVbyte: plan?.satsPerVbyte, viaSpending: rail == .onchain && plan?.viaSpending == true,
-            spendingFeeCapSats: plan?.spendingFeeCapSats
+            spendingFeeCapSats: plan?.spendingFeeCapSats, savingsFeeCapSats: plan?.savingsFeeCapSats
         )
         fresh.note = payment.paymentReference.map(PaykitPaymentReference.note).flatMap { $0.isEmpty ? nil : $0 }
         beginPaying(payment.attemptId)
@@ -321,13 +323,15 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         try failIfCancelled(attempt)
         guard msats % 1000 == 0 else { return try markFailed(attempt, reason: "fraction of a sat") }
         // Only the user picks an on-chain fee, so an on-chain payment nobody reviewed is not made.
-        let isReviewed = attempt.viaSpending ? attempt.spendingFeeCapSats != nil || attempt.satsPerVbyte != nil : attempt.satsPerVbyte != nil
+        let isReviewed = attempt.viaSpending
+            ? attempt.spendingFeeCapSats != nil || attempt.satsPerVbyte != nil
+            : attempt.satsPerVbyte != nil && attempt.savingsFeeCapSats != nil
         guard isReviewed else { return try markFailed(attempt, reason: "needs the user") }
         let txid: String
         do {
             txid = try await rails.sendOnchain(
                 address: attempt.payload, sats: msats / 1000, satsPerVbyte: attempt.satsPerVbyte ?? 0, viaSpending: attempt.viaSpending,
-                maxFeeSats: attempt.spendingFeeCapSats, attemptId: attempt.attemptId
+                maxFeeSats: attempt.viaSpending ? attempt.spendingFeeCapSats : attempt.savingsFeeCapSats, attemptId: attempt.attemptId
             )
         } catch let PaykitRailError.notSent(reason) {
             // Nothing went out, such as a swap quote the cancellation stopped.

@@ -454,7 +454,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let candidates = [candidate(1, PaykitBitcoin.lightningBolt11), candidate(2, p2wpkh)]
         let notChosen = MethodError.NotSubmitted(reason: "not the rail chosen")
 
-        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1000, satsPerVbyte: 2)
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1000, satsPerVbyte: 2, savingsFeeCapSats: 500)
         var selected = try method().selectEndpoints(candidates: candidates, amount: PaykitBitcoin.amount(sats: 1000))
         XCTAssertEqual(selected.payable, [2])
         XCTAssertEqual(selected.failures, [EndpointFailure(id: 1, error: notChosen)])
@@ -483,7 +483,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, viaSpending: true)
         XCTAssertEqual(try method().selectEndpoints(candidates: candidates, amount: PaykitBitcoin.amount(sats: 1500)).payable, [1])
 
-        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2)
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 500)
         let fromSavings = try method().selectEndpoints(candidates: candidates, amount: PaykitBitcoin.amount(sats: 1500))
         XCTAssertEqual(fromSavings.payable, [])
         XCTAssertEqual(fromSavings.failures, [EndpointFailure(id: 1, error: .NotSubmitted(reason: "balance too low"))])
@@ -546,7 +546,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(second, first)
         XCTAssertEqual(rails.lightningSends.count, 1)
 
-        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 3)
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 3, savingsFeeCapSats: 500)
         rails.onchainResult = .success(txid)
         _ = try await method().pay(payment: payment(p2wpkh, payload: address, attemptId: "attempt-2"))
         let again = try await method().pay(payment: payment(p2wpkh, payload: address, attemptId: "attempt-2"))
@@ -1117,8 +1117,53 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(store.saved.first?.state, .failed)
     }
 
-    func testAnOnchainPaymentOfAFractionOfASatIsNeverSent() async throws {
+    func testASavingsPaymentWithoutAReviewedFeeIsNeverSentAndOneWithItSendsUnderIt() async throws {
         rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2)
+        let unreviewed = try await method().pay(payment: payment(p2wpkh, payload: address))
+        XCTAssertEqual(unreviewed, .failed, "A fee rate alone shows no fee the payment keeps to")
+        XCTAssertTrue(rails.onchainSends.isEmpty)
+
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 444)
+        rails.onchainResult = .success(txid)
+        _ = try await method().pay(payment: payment(p2wpkh, payload: address, attemptId: "attempt-2"))
+        XCTAssertEqual(rails.onchainSends.map(\.maxFeeSats), [444])
+        XCTAssertEqual(rails.onchainSends.map(\.viaSpending), [false])
+    }
+
+    func testTheSavingsFeeReviewedIsTheSelectedInputsFeeWithRoomForThePayeesOutput() async {
+        var selected: [(UInt64, UInt32)] = []
+        let fees = await PaykitPaymentChoice.savingsFeesSats(
+            sats: 20000, rates: [.fast: 10, .slow: 2], quoteAddress: "bcrt1qown",
+            select: { sats, rate in
+                selected.append((sats, rate))
+                return []
+            },
+            fee: { address, sats, rate, _ in
+                XCTAssertEqual(address, "bcrt1qown")
+                XCTAssertEqual(sats, 20000)
+                // Consolidating many inputs costs far more than a one-input estimate would show.
+                if rate == 2 {
+                    throw URLError(.cannotConnectToHost)
+                }
+                return 6000
+            }
+        )
+
+        XCTAssertEqual(fees, [.fast: 6120], "A rate that can't be quoted can't be paid at")
+        XCTAssertEqual(selected.count, 2)
+        XCTAssertNil(PaykitPaymentChoice.plan(sats: 20000, option: .savings, satsPerVbyte: 2, spendingOnchainFeeSats: nil))
+        XCTAssertEqual(
+            PaykitPaymentChoice.plan(sats: 20000, option: .savings, satsPerVbyte: 10, savingsFeeSats: 6120, spendingOnchainFeeSats: nil)?
+                .savingsFeeCapSats,
+            6120
+        )
+        XCTAssertNil(PaykitPaymentChoice.increasedSavingsFee(reviewed: 6120, now: 6120))
+        XCTAssertEqual(PaykitPaymentChoice.increasedSavingsFee(reviewed: 6120, now: 7000), 7000, "A higher fee is reviewed again")
+        XCTAssertEqual(PaykitPaymentChoice.increasedSavingsFee(reviewed: 6120, now: nil), .max)
+    }
+
+    func testAnOnchainPaymentOfAFractionOfASatIsNeverSent() async throws {
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 500)
         let fractional = MethodPayment(
             endpoint: p2wpkh, payload: address, amount: Amount(asset: PaykitBitcoin.asset, value: "0.00001500001"),
             attemptId: "attempt-1", paymentReference: nil
@@ -1179,7 +1224,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     }
 
     func testAnOnchainSendNothingLeftFailsAndAnUnansweredOneIsLookedUpByItsKeyOnly() async throws {
-        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2)
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 500)
         rails.onchainResult = .failure(PaykitRailError.notSent("insufficient funds"))
         let refused = try await method().pay(payment: payment(p2wpkh, payload: address))
         XCTAssertEqual(refused, .failed)
@@ -1201,7 +1246,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     }
 
     func testAnOnchainSendUnderWayIsPending() async throws {
-        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2)
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 500)
         rails.onchainResult = .failure(PaykitRailInDoubt())
 
         let outcome = try await method().pay(payment: payment(p2wpkh, payload: address))
@@ -1231,7 +1276,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     }
 
     func testARepeatWhileTheOriginalStillSendsLeavesItOpen() async throws {
-        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2)
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 500)
         rails.onchainResult = .success(txid)
         rails.onchainLookup = .unsent
         let (started, startedSink) = AsyncStream<Void>.makeStream()
@@ -1260,7 +1305,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     }
 
     func testAnOnchainLookupWhileThePayRunsAnswersPendingWithoutAskingTheRail() async throws {
-        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2)
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 500)
         rails.onchainResult = .failure(PaykitRailInDoubt())
         rails.onchainLookup = .failed
         let (started, startedSink) = AsyncStream<Void>.makeStream()
@@ -1312,7 +1357,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     func testARepeatPayWhoseJournalReadFailsOrFindsNothingAnswersPending() async throws {
         for later in [PaykitMemoryJournalStore.LaterLoads.fail, .empty] {
             setUpJournal()
-            rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2)
+            rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 500)
             rails.onchainResult = .failure(PaykitRailInDoubt())
             let subject = method()
             _ = try? await subject.pay(payment: payment(p2wpkh, payload: address))
@@ -1332,7 +1377,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     }
 
     func testAnOnchainPayWhoseJournalFailsAfterTheBroadcastAnswersPending() async throws {
-        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2)
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 500)
         rails.onchainResult = .success(txid)
         let store = try XCTUnwrap(store)
         rails.onchainGate = { store.makeLoads(.fail, after: 0) }
@@ -1379,7 +1424,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     }
 
     func testAPayThatBeganAfterTheLookupsJournalReadStopsItsRailQuery() async throws {
-        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2)
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 500)
         rails.onchainResult = .failure(PaykitRailInDoubt())
         _ = try? await method().pay(payment: payment(p2wpkh, payload: address))
         rails.onchainLookup = .pending

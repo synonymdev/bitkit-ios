@@ -51,6 +51,8 @@ struct ContactPaymentSheet: View {
     @State private var option: PaykitPaymentOption?
     @State private var speed: TransactionSpeed = .normal
     @State private var spendingOnchainFee: UInt64?
+    /// The most a payment from savings pays in mining fees at each speed, quoted from the inputs coin selection picks.
+    @State private var savingsFees: [TransactionSpeed: UInt64] = [:]
     @State private var publicEndpoint: PaykitPublicEndpoint?
     @State private var publicEndpoints: [PaykitPublicEndpoint] = []
     @State private var isClockBehind = false
@@ -75,11 +77,13 @@ struct ContactPaymentSheet: View {
     }
 
     private func estimatedFee(_ speed: TransactionSpeed) -> UInt64? {
-        feeEstimatesManager.estimates.map { PaykitPaymentChoice.estimatedFee(satsPerVbyte: speed.getFeeRate(from: $0)) }
+        savingsFees[speed]
     }
 
     private var plan: PaykitPaymentPlan? {
-        PaykitPaymentChoice.plan(sats: sats, option: option, satsPerVbyte: feeRate, spendingOnchainFeeSats: spendingOnchainFee)
+        PaykitPaymentChoice.plan(
+            sats: sats, option: option, satsPerVbyte: feeRate, savingsFeeSats: savingsFees[speed], spendingOnchainFeeSats: spendingOnchainFee
+        )
     }
 
     var body: some View {
@@ -108,12 +112,18 @@ struct ContactPaymentSheet: View {
         }
         .task(id: sats) {
             spendingOnchainFee = nil
+            savingsFees = [:]
             let fee = await PaykitPaymentChoice.spendingOnchainFeeSats(
                 sats: sats, lightningSats: UInt64(max(wallet.maxSendLightningSats, 0)), quoteAddress: wallet.onchainAddress
             )
             // A quote for an amount the user changed meanwhile is not this one's.
             guard !Task.isCancelled else { return }
             spendingOnchainFee = fee
+            await feeEstimatesManager.getEstimates()
+            guard !Task.isCancelled else { return }
+            let savings = await quoteSavingsFees()
+            guard !Task.isCancelled else { return }
+            savingsFees = savings
         }
         .paykitConfirmation($question, onCancel: { confirmed = [] }) { refusal in
             confirmed.append(refusal)
@@ -272,8 +282,31 @@ struct ContactPaymentSheet: View {
         let isAuthorized = await authorization.authorize(settings: settings)
         isPaying = false
         guard isAuthorized else { return }
-        reviewedPlan = reviewed
-        await pay(reviewed)
+        // A savings fee is quoted again, as the regular send does: one now above the reviewed fee is shown for review instead.
+        if let shown = reviewed.savingsFeeCapSats {
+            isPaying = true
+            let fees = await quoteSavingsFees()
+            isPaying = false
+            guard !Task.isCancelled else { return }
+            savingsFees = fees
+            if let increased = PaykitPaymentChoice.increasedSavingsFee(reviewed: shown, now: fees[speed]) {
+                app.toast(
+                    type: .warning,
+                    title: t("wallet__send_fee_increased_title"),
+                    description: increased == .max ? nil : currency.primaryAmountText(sats: increased)
+                )
+                return
+            }
+        }
+        guard let fresh = plan else { return }
+        reviewedPlan = fresh
+        await pay(fresh)
+    }
+
+    private func quoteSavingsFees() async -> [TransactionSpeed: UInt64] {
+        await PaykitPaymentChoice.savingsFeesSats(
+            sats: sats, estimates: feeEstimatesManager.estimates, quoteAddress: wallet.onchainAddress
+        )
     }
 
     private func pay(_ plan: PaykitPaymentPlan) async {
