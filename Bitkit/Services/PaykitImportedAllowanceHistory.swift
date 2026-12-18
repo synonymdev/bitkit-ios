@@ -74,6 +74,8 @@ struct PaykitImportedAllowanceHistory {
             }
             if !Self.hasTotals(ownEntry), Self.hasTotals(saved) {
                 Self.totals.forEach { entry[$0] = saved[$0] }
+                // The saved totals count the other phone's payments; this phone's own journal adds its own, each once.
+                entry = Self.withJournalTotals(entry)
             }
             allowances[identity] = entry
         }

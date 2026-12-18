@@ -171,6 +171,20 @@ final class PaykitImportedAllowanceHistoryTests: XCTestCase {
         XCTAssertNil(entry["autoPaidRequestIds"])
     }
 
+    func testAWriteCountsThisPhonesOwnPaymentsIntoTheOtherPhonesTotals() throws {
+        try sut.refresh(local: wallet(nil), merged: wallet(["journal": [paid("r1", 12)], "autoPaidRequestIds": [request("r1")],
+                                                            "autoPaidSatsByAllowance": [key: 12]]))
+        // This phone's own journal holds its payment and the shared one; an iOS copy carries no totals.
+        let own = try wallet(["journal": [paid("r1", 12), paid("r2", 7)]])
+
+        let entry = try XCTUnwrap(allowances(in: sut.fillGaps(own, own: own))[identity] as? [String: Any])
+
+        XCTAssertEqual(journalIds(entry), ["r1", "r2"])
+        XCTAssertEqual((entry["autoPaidSatsByAllowance"] as? [String: NSNumber])?[key], 19)
+        XCTAssertEqual(Set((entry["autoPaidRequestIds"] as? [[String: Any]] ?? []).compactMap { $0["paymentRequestId"] as? String }),
+                       ["r1", "r2"])
+    }
+
     func testAWriteWithNothingSavedStaysAsBuilt() throws {
         let own = try wallet(nil)
 
