@@ -178,28 +178,34 @@ struct MainNavView: View {
             }
     }
 
-    private var navigationWithReceiveSheets: some View {
+    private var navigationWithPaykitSheets: some View {
         navigationWithGeneralSheets
             .sheet(
                 item: $sheets.paymentRequestSheetItem,
-                onDismiss: {
-                    // By presentation, so a late dismissal never closes the next request shown in its place.
-                    sheets.hideDismissedSheet(reason: "Payment request sheet dismissed")
-                }
-            ) { config in
-                PaymentRequestSheet(config: config)
-                    .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
-            }
+                // By presentation, so a late dismissal never closes the next request shown in its place.
+                onDismiss: { sheets.hideDismissedSheet(reason: "Payment request sheet dismissed") },
+                content: paymentRequestSheet
+            )
             .sheet(
                 item: $sheets.contactPaymentSheetItem,
-                onDismiss: {
-                    // By presentation, so a late dismissal never closes the next contact payment shown in its place.
-                    sheets.hideDismissedSheet(reason: "Contact payment sheet dismissed")
-                }
-            ) { config in
-                ContactPaymentSheet(config: config)
-                    .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
-            }
+                // By presentation, so a late dismissal never closes the next contact payment shown in its place.
+                onDismiss: { sheets.hideDismissedSheet(reason: "Contact payment sheet dismissed") },
+                content: contactPaymentSheet
+            )
+    }
+
+    private func paymentRequestSheet(_ config: PaymentRequestSheetItem) -> some View {
+        PaymentRequestSheet(config: config)
+            .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
+    }
+
+    private func contactPaymentSheet(_ config: ContactPaymentSheetItem) -> some View {
+        ContactPaymentSheet(config: config)
+            .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
+    }
+
+    private var navigationWithReceiveSheets: some View {
+        navigationWithPaykitSheets
             .sheet(
                 item: $sheets.receiveSheetItem,
                 onDismiss: {
