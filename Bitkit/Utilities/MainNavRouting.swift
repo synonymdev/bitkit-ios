@@ -22,6 +22,8 @@ func preparePubkyContactLink(
           !profile.isRestoringSession, !profile.isDeletingProfile, !Task.isCancelled
     else { return false }
     guard profile.isAuthenticated else { return (try? hasStoredIdentity()) == false }
+    // A sign-in, sign-out or Ring adoption under way leaves no session; the link waits for the one that follows.
+    guard let session = profile.currentSession else { return false }
     // Contacts of a Ring identity never load. As for a scan, its own profile and known contacts still open; a link that
     // would open Add Contact fails at once instead of waiting for the wallet.
     if profile.isRingAdoptedIdentity {
@@ -31,7 +33,6 @@ func preparePubkyContactLink(
         else { throw ContactsManagerError.ringIdentity }
         return !Task.isCancelled
     }
-    guard let session = profile.currentSession else { return false }
     do {
         try await contacts.refreshContacts(for: session.publicKey) { profile.isCurrent(session) }
     } catch {
