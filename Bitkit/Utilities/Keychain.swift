@@ -23,6 +23,7 @@ enum KeychainEntryType {
     case usdtPendingBackupRestore
     case paykitAllowanceState
     case paykitAllowancesPausedAfterRestore
+    case paykitImportedAllowanceHistory
     case pubkySecretKey
 
     var storageKey: String {
@@ -48,6 +49,7 @@ enum KeychainEntryType {
         case .usdtPendingBackupRestore: "usdt_pending_backup_restore"
         case .paykitAllowanceState: "paykit_allowance_state"
         case .paykitAllowancesPausedAfterRestore: "paykit_allowances_paused_after_restore"
+        case .paykitImportedAllowanceHistory: "paykit_imported_allowance_history"
         case .pubkySecretKey: "pubky_secret_key"
         }
     }

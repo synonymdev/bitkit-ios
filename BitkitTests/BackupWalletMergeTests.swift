@@ -7,9 +7,15 @@ import XCTest
 final class BackupWalletMergeTests: XCTestCase {
     private let identity = "pubkyidentity"
 
+    override func setUp() async throws {
+        try await super.setUp()
+        try Keychain.delete(key: .paykitImportedAllowanceHistory)
+    }
+
     override func tearDown() async throws {
         // A restored copy is marked seen on the shared client.
         await Bitkit.VssBackupClient.shared.reset()
+        try Keychain.delete(key: .paykitImportedAllowanceHistory)
         try await super.tearDown()
     }
 
@@ -264,6 +270,44 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertFalse(merged, "The failed activity merge must still be retried")
         let ceilings = await reservations.backupSnapshot()
         XCTAssertEqual(ceilings, ["nativeSegwit": 7], "A failed activity merge hid the index the other phone reserved")
+    }
+
+    func testAStartupWalletMergeWaitsForAWalletUploadInFlight() async throws {
+        let local = try wallet(transfer: "a", spend: "spend-a", sdkState: "sdk-mine")
+        let stored = try wallet(transfer: "b", spend: "spend-b", sdkState: "sdk-theirs")
+        let events = WriteEvents()
+        let uploading = expectation(description: "Wallet upload started")
+        let (uploadGate, releaseUpload) = AsyncStream<Void>.makeStream()
+        defer { releaseUpload.finish() }
+        let service = try BackupService(
+            defaults: makeIsolatedDefaults(),
+            backupData: { _ in local },
+            putMerged: { _, _, _, build in
+                await events.record("upload")
+                uploading.fulfill()
+                for await _ in uploadGate {}
+                await events.record("upload done")
+                return try await Bitkit.MergedCopy.of(build(), version: 1)
+            },
+            applyWalletAdditions: { _ in },
+            fetchBackup: { key in
+                if key == BackupCategory.wallet.rawValue {
+                    await events.record("startup read")
+                }
+                return key == BackupCategory.wallet.rawValue ? stored : nil
+            }
+        )
+
+        let upload = Task { await service.triggerBackup(category: .wallet) }
+        await fulfillment(of: [uploading], timeout: 2)
+        let startup = Task { await service.mergeStoredCopies(generation: 0) }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        releaseUpload.finish()
+        _ = await upload.value
+        _ = await startup.value
+
+        let recorded = await events.names
+        XCTAssertEqual(recorded, ["upload", "upload done", "startup read"])
     }
 
     private func makeStartupService(
@@ -648,5 +692,13 @@ private actor WrittenCopies {
     func add(_ data: Data) -> Bitkit.MergedCopy {
         copies.append(data)
         return Bitkit.MergedCopy.of(data, version: Int64(copies.count))
+    }
+}
+
+private actor WriteEvents {
+    var names: [String] = []
+
+    func record(_ name: String) {
+        names.append(name)
     }
 }
