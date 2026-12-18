@@ -221,6 +221,10 @@ struct PaymentRequestSheet: View {
             ?? PubkyPublicKeyFormat.displayTruncated(request.payee)
     }
 
+    private var feeRates: [UInt32]? {
+        feeEstimatesManager.estimates.map { estimates in [TransactionSpeed.fast, .normal, .slow].map { $0.getFeeRate(from: estimates) } }
+    }
+
     private var feeRate: UInt32? {
         feeEstimatesManager.estimates.map { speed.getFeeRate(from: $0) }
     }
@@ -295,6 +299,11 @@ struct PaymentRequestSheet: View {
             )
             guard !Task.isCancelled else { return }
             spendingOnchainFee = fee
+        }
+        // Quoted apart from the spending quote, and again once the wallet's address or the fee estimates arrive.
+        .task(id: SavingsQuoteKey(sats: request.usdtUnits == nil ? sats : nil, address: wallet.onchainAddress, rates: feeRates)) {
+            savingsFees = [:]
+            guard request.usdtUnits == nil else { return }
             let savings = await quoteSavingsFees()
             guard !Task.isCancelled else { return }
             savingsFees = savings
@@ -373,30 +382,28 @@ struct PaymentRequestSheet: View {
     /// check on, so a second tap starts nothing, and pays the plan the user reviewed.
     private func authorizeAndPay() async {
         guard let reviewed = plan, !isPaying else { return }
+        let reviewedSpeed = speed
         confirmed = []
         isPaying = true
         let isAuthorized = await authorization.authorize(settings: settings)
         isPaying = false
         guard isAuthorized else { return }
-        // A savings fee is quoted again, as the regular send does: one now above the reviewed fee is shown for review instead.
-        if let shown = reviewed.savingsFeeCapSats {
-            isPaying = true
-            let fees = await quoteSavingsFees()
-            isPaying = false
-            guard !Task.isCancelled else { return }
+        isPaying = true
+        let recheck = await PaykitPaymentChoice.recheck(reviewed, speed: reviewedSpeed, quoteSavingsFees: { await quoteSavingsFees() })
+        isPaying = false
+        guard !Task.isCancelled else { return }
+        switch recheck {
+        case let .pay(plan):
+            reviewedPlan = plan
+            await pay(plan)
+        case let .feeChanged(fee, fees):
             savingsFees = fees
-            if let increased = PaykitPaymentChoice.increasedSavingsFee(reviewed: shown, now: fees[speed]) {
-                app.toast(
-                    type: .warning,
-                    title: t("wallet__send_fee_increased_title"),
-                    description: increased == .max ? nil : currency.primaryAmountText(sats: increased)
-                )
-                return
-            }
+            app.toast(
+                type: .warning,
+                title: t("wallet__send_fee_increased_title"),
+                description: fee.map { currency.primaryAmountText(sats: $0) }
+            )
         }
-        guard let fresh = plan else { return }
-        reviewedPlan = fresh
-        await pay(fresh)
     }
 
     private func quoteSavingsFees() async -> [TransactionSpeed: UInt64] {
