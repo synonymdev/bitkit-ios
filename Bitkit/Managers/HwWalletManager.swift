@@ -379,6 +379,7 @@ final class HwWalletManager: Sendable {
         case .blockstream:
             jadeSession?.renameWallet(walletId: walletId, newName: newName)
         }
+        HwKnownDeviceStorage.recordRename(walletId: walletId, name: HwKnownDeviceStorage.backupSnapshot()[walletId])
     }
 
     // MARK: - Wallet identity & the device session

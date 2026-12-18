@@ -45,17 +45,25 @@ class TransferStorage {
         }
     }
 
-    /// Inserts the transfers whose id isn't stored yet, leaving every stored one as it is.
-    func insertMissing(_ transfers: [Transfer]) throws {
+    /// Inserts the transfers whose id isn't stored yet, and settles a stored pending one with its settled copy; every
+    /// other stored transfer stays as it is.
+    func insertMissingOrSettled(_ transfers: [Transfer]) throws {
         lock.lock()
         defer { lock.unlock() }
         var allTransfers = try getAll()
-        let knownIds = Set(allTransfers.map(\.id))
-        let missing = transfers.filter { !knownIds.contains($0.id) }
-        guard !missing.isEmpty else { return }
-        allTransfers += missing
+        var changed = 0
+        for transfer in transfers {
+            if let index = allTransfers.firstIndex(where: { $0.id == transfer.id }) {
+                guard transfer.isSettled, !allTransfers[index].isSettled else { continue }
+                allTransfers[index] = transfer
+            } else {
+                allTransfers.append(transfer)
+            }
+            changed += 1
+        }
+        guard changed > 0 else { return }
         try save(allTransfers)
-        Logger.info("Inserted \(missing.count) missing transfers", context: "TransferStorage")
+        Logger.info("Inserted or settled \(changed) transfers", context: "TransferStorage")
         transfersChangedSubject.send()
     }
 

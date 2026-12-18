@@ -812,7 +812,7 @@ class BackupService {
     ) async throws {
         guard !additions.isEmpty else { return }
         if !additions.transfers.isEmpty {
-            try transfers.insertMissing(additions.transfers)
+            try transfers.insertMissingOrSettled(additions.transfers)
         }
         await reservations.mergeBackup(
             additions.reservedReceiveIndexCeilings,
@@ -1032,6 +1032,7 @@ class BackupService {
                 // App-owned, so it takes no part in the core field migration above and never sets
                 // needsRewrite. Restored names wait as pending ones until each wallet is paired again.
                 HwKnownDeviceStorage.restoreNames(payload.hwWalletNames ?? [:])
+                HwKnownDeviceStorage.applyRenames(payload.hwWalletRenames ?? [:])
                 HwKnownDeviceStorage.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds ?? [])
                 SparkExitEarlierAddressBackup.restore(payload.sparkExitEarlierAddresses, network: "\(Env.network)") {
                     SparkExitEarlierAddressStore(walletIndex: $0)
@@ -1623,6 +1624,7 @@ class BackupService {
             // case to guard against. Nil rather than an empty map when nothing is named, so an
             // envelope this app writes stays byte-comparable with one bitkit-android writes.
             let hwWalletNames = HwKnownDeviceStorage.backupSnapshot()
+            let hwWalletRenames = HwKnownDeviceStorage.backupRenames()
             let droppedJadeWalletIds = HwKnownDeviceStorage.backedUpDroppedJadeWalletIds()
 
             let payload = MetadataBackupV1(
@@ -1633,6 +1635,7 @@ class BackupService {
                 pubkySession: pubkySession,
                 pubkyContactProfileOverrides: pubkyContactProfileOverrides,
                 hwWalletNames: hwWalletNames.isEmpty ? nil : hwWalletNames,
+                hwWalletRenames: hwWalletRenames.isEmpty ? nil : hwWalletRenames,
                 sparkExitEarlierAddresses: SparkExitEarlierAddressBackup.backup(
                     SparkExitEarlierAddressStore(walletIndex: LightningService.shared.currentWalletIndex),
                     walletKey: SparkExitFundingIndexes.walletKey(network: "\(Env.network)", walletIndex: LightningService.shared.currentWalletIndex)
@@ -1863,9 +1866,11 @@ class BackupService {
     /// field rules; the tag rows merge above. Returns whether anything changed.
     private func mergeCacheAndWalletNames(stored: Data) async throws -> Bool {
         let names = HwKnownDeviceStorage.backupSnapshot()
+        let renames = HwKnownDeviceStorage.backupRenames()
         let local = try await JSONEncoder().encode(MetadataCacheAndNames(
             cache: SettingsViewModel.shared.getAppCacheData(),
-            hwWalletNames: names.isEmpty ? nil : names
+            hwWalletNames: names.isEmpty ? nil : names,
+            hwWalletRenames: renames.isEmpty ? nil : renames
         ))
         let merged = try Self.mergedCacheAndNames(local: local, stored: stored)
         var cacheChanged = false
@@ -1875,7 +1880,9 @@ class BackupService {
         let addedNames = (merged.hwWalletNames ?? [:]).filter { names[$0.key] == nil }
         // Quiet, as the dropped Jade marks above: the caller marks the backup required when anything changed.
         HwKnownDeviceStorage.restoreNames(addedNames, notify: false)
-        return cacheChanged || !addedNames.isEmpty
+        // A newer rename from the other device names a wallet this device already holds too.
+        let renamed = HwKnownDeviceStorage.applyRenames(merged.hwWalletRenames ?? [:], notify: false)
+        return cacheChanged || !addedNames.isEmpty || renamed
     }
 
     /// A stored copy the rules can't merge counts as unreadable, as one the metadata decode refuses does.
@@ -2128,6 +2135,7 @@ class BackupService {
 struct MetadataCacheAndNames: Codable {
     let cache: AppCacheData?
     let hwWalletNames: [String: String]?
+    var hwWalletRenames: [String: HwWalletRename]?
 }
 
 /// A failure reading this device's own state during a merge. The merge client takes a decode failure for a stored copy
