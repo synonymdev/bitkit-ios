@@ -266,6 +266,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 ? try await rails.invoice(lnurl: attempt.payload, amountMsats: msats)
                 : attempt.payload
         } catch {
+            try failIfCancelled(attempt)
             return try markFailed(attempt, reason: "invoice unavailable")
         }
         guard let paymentHash = rails.paymentHash(bolt11: bolt11) else {
@@ -273,11 +274,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         }
         // Unreadable, the count leaves a Spark failure unattributed, so it never fails the attempt.
         let sparkAttemptsBefore = await rails.sparkAttempts(paymentHash: paymentHash)
-        // Nothing went out yet, so a cancelled payment fails its attempt as every other abort before sending does.
-        guard !Task.isCancelled else {
-            _ = try markFailed(attempt, reason: "cancelled")
-            throw MethodError.NotSubmitted(reason: "cancelled")
-        }
+        try failIfCancelled(attempt)
         let begun: PaykitMethodAttempt?
         do {
             begun = try journal.beginLightningSend(
@@ -392,8 +389,10 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         do {
             quote = try await usdt.quote(recipient: address, units: units)
         } catch {
+            try failIfCancelled(attempt)
             return try markFailed(attempt, reason: "quote unavailable")
         }
+        try failIfCancelled(attempt)
         guard quote.maximumFee <= feeCap else { return try markFailed(attempt, reason: "fee above the approved cap") }
         guard quote.amount == units, quote.destination == .arbitrum, quote.recipient.lowercased() == address,
               quote.expiresAt > now() / 1000
@@ -416,6 +415,13 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             throw MethodError.Unknown(reason: "usdt send unanswered")
         }
         return .pending
+    }
+
+    /// Nothing went out yet, so a cancelled payment fails its attempt as every other abort before sending does, and says so.
+    private func failIfCancelled(_ attempt: PaykitMethodAttempt) throws {
+        guard Task.isCancelled else { return }
+        _ = try markFailed(attempt, reason: "cancelled")
+        throw MethodError.NotSubmitted(reason: "cancelled")
     }
 
     private func usdtOutcome(of attempt: PaykitMethodAttempt, since mark: PayingMark?) async throws -> MethodOutcome? {

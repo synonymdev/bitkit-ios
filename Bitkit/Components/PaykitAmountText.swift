@@ -18,17 +18,22 @@ struct PaykitAmountText: View {
         }
     }
 
-    /// The value with grouped digits and no trailing zeros, then the asset's code; a malformed value is shown as sent.
+    /// A plain decimal value with its whole part grouped and every fraction digit kept but trailing zeros, then the asset's
+    /// code; any other value is shown as sent.
     static func assetText(_ amount: Amount, locale: Locale = .current) -> String {
         let code = amount.asset.uppercased()
-        guard let value = Decimal(string: amount.value, locale: Locale(identifier: "en_US_POSIX")) else {
+        let parts = amount.value.split(separator: ".", omittingEmptySubsequences: false)
+        let isDigits = { (part: Substring) in !part.isEmpty && part.allSatisfy { $0.isASCII && $0.isNumber } }
+        guard (1 ... 2).contains(parts.count), parts.allSatisfy(isDigits), let whole = Decimal(string: String(parts[0])) else {
             return amount.value + " " + code
         }
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
         formatter.locale = locale
-        formatter.maximumFractionDigits = 18
-        return (formatter.string(from: value as NSDecimalNumber) ?? amount.value) + " " + code
+        formatter.maximumFractionDigits = 0
+        let grouped = formatter.string(from: whole as NSDecimalNumber) ?? String(parts[0])
+        let fraction = parts.count == 2 ? String(parts[1].reversed().drop { $0 == "0" }.reversed()) : ""
+        return (fraction.isEmpty ? grouped : grouped + formatter.decimalSeparator + fraction) + " " + code
     }
 
     @ViewBuilder

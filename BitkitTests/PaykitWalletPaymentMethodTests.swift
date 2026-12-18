@@ -824,6 +824,28 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(usdt.sent, ["quote"], "One attempt sends once")
     }
 
+    func testAUsdtPaymentCancelledWhileQuotingFailsTheAttemptWithAMethodError() async throws {
+        let usdt = FakeUsdt()
+        // The paying task is cancelled while the quote is fetched, before anything is sent.
+        usdt.quoteGate = { withUnsafeCurrentTask { $0?.cancel() } }
+        let paykit = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let request = MethodPayment(
+            endpoint: PaykitUsdt.identifier, payload: "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+            amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "attempt-1", paymentReference: nil
+        )
+        rails.plan = .usdt(units: 1_000_000, feeCap: 20)
+        let paying = Task { try await paykit.pay(payment: request) }
+
+        do {
+            _ = try await paying.value
+            XCTFail("A cancelled payment must not read as an outcome")
+        } catch {
+            XCTAssertEqual(error as? MethodError, .NotSubmitted(reason: "cancelled"))
+        }
+        XCTAssertTrue(usdt.sent.isEmpty)
+        XCTAssertEqual(try journal.attempt("attempt-1")?.state, .failed)
+    }
+
     func testAUsdtPaymentWithUsdtTurnedOffIsRefusedBeforeAnythingIsSaved() async throws {
         let usdt = FakeUsdt()
         let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
@@ -1335,6 +1357,13 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(swap, 900, "Spark can't quote or cover it, so the Lightning-funded swap's fee is reviewed")
         let none = await PaykitPaymentChoice.spendingOnchainFeeSats(sparkFee: { nil }, swapFee: { nil })
         XCTAssertNil(none, "Without a quote, Spending pays Lightning endpoints only")
+        let closed = await Task {
+            await PaykitPaymentChoice.spendingOnchainFeeSats(
+                sparkFee: { withUnsafeCurrentTask { $0?.cancel() }; return nil },
+                swapFee: { XCTFail("A closed review asks the swap for no quote"); return 900 }
+            )
+        }.value
+        XCTAssertNil(closed)
     }
 
     func testSpendingPaysAnOnchainEndpointWithinTheReviewedFee() async throws {
