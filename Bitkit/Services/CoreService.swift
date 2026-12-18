@@ -677,6 +677,9 @@ class ActivityService {
                         details.outputs.compactMap(\.scriptpubkeyAddress)
                     )
                 }
+                if resolvedContact == nil, let address = resolvedAddress ?? snapshot?.address {
+                    resolvedContact = Self.sentRequestPayerForAddress(address)
+                }
             }
         }
 
@@ -990,6 +993,9 @@ class ActivityService {
     /// The payer of the payment request this wallet sent with the invoice of a payment hash, which a received payment of it
     /// shows as its contact; nil for others. Set at launch.
     nonisolated(unsafe) static var sentRequestPayer: (String) -> String? = { _ in nil }
+    /// The payer of the payment request this wallet sent with an on-chain address, which a payment received there shows as
+    /// its contact; nil for others. Set at launch.
+    nonisolated(unsafe) static var sentRequestPayerForAddress: (String) -> String? = { _ in nil }
 
     /// Whether a Lightning activity keeps its status against an update: a settled payment stays settled, and a failure
     /// from the rail that didn't carry the latest attempt is stale.

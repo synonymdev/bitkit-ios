@@ -90,9 +90,14 @@ struct PaykitSentRequest: Codable, Identifiable, Equatable {
         orders.first { $0.hasInvoice(paymentHash: paymentHash) }?.payer
     }
 
+    /// The payer of the sent request with the on-chain `address`, which a payment received there shows as its contact.
+    static func payer(forAddress address: String, in orders: [PaykitSentRequest]) -> String? {
+        orders.first { $0.address.map { $0.caseInsensitiveCompare(address) == .orderedSame } == true }?.payer
+    }
+
     private func hasInvoice(paymentHash: String) -> Bool {
         guard let invoice, let parsed = try? Bolt11Invoice.fromStr(invoiceStr: invoice) else { return false }
-        return String(parsed.paymentHash()) == paymentHash
+        return String(parsed.paymentHash()).caseInsensitiveCompare(paymentHash) == .orderedSame
     }
 
     /// The status the user sees: a request the payer hasn't accepted reads expired once its expiry passed. One already
