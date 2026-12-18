@@ -48,8 +48,9 @@ class TransferStorage {
     /// Inserts the transfers whose id isn't stored yet, and settles a stored pending one that a transfer comes settled
     /// for, keeping the stored one's details; every other stored transfer stays as it is.
     /// A transfer on a channel in `claimedChannelIds`, which this node still holds a balance for, stays pending: the other
-    /// device's node may not hold the channel and settles it early.
-    func insertMissingOrSettled(_ transfers: [Transfer], claimedChannelIds: Set<String> = []) throws {
+    /// device's node may not hold the channel and settles it early. With `nil` (this node's balances are unknown), every
+    /// transfer on a channel stays pending.
+    func insertMissingOrSettled(_ transfers: [Transfer], claimedChannelIds: Set<String>? = []) throws {
         lock.lock()
         defer { lock.unlock() }
         var allTransfers = try getAll()
@@ -57,7 +58,8 @@ class TransferStorage {
         for transfer in transfers {
             if let index = allTransfers.firstIndex(where: { $0.id == transfer.id }) {
                 let own = allTransfers[index]
-                guard transfer.isSettled, !own.isSettled, !claimedChannelIds.contains(own.channelId ?? "") else { continue }
+                let heldHere = own.channelId.map { claimedChannelIds?.contains($0) ?? true } ?? false
+                guard transfer.isSettled, !own.isSettled, !heldHere else { continue }
                 allTransfers[index] = Transfer(
                     id: own.id,
                     type: own.type,

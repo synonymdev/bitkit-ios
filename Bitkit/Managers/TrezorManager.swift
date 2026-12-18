@@ -908,7 +908,9 @@ final class TrezorManager: Sendable {
             await clearCredentials(path: entry.path)
         }
 
-        HwKnownDeviceStorage.saveAll(remaining, vendor: .trezor, pendingName: pendingName)
+        // Read again after the awaits, so a name a backup merge applied to another wallet meanwhile is kept.
+        let current = HwKnownDeviceStorage.loadAll(vendor: .trezor).filter { $0.resolvedWalletId != walletId }
+        HwKnownDeviceStorage.saveAll(current, vendor: .trezor, pendingName: pendingName)
         loadKnownDevices()
         trezorLog("Forgot hardware wallet: \(walletId)")
 

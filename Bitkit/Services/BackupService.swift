@@ -812,8 +812,8 @@ class BackupService {
     ) async throws {
         guard !additions.isEmpty else { return }
         if !additions.transfers.isEmpty {
-            let claimed = await MainActor.run { () -> Set<String> in
-                guard let balances = LightningService.shared.balances else { return [] }
+            let claimed = await MainActor.run { () -> Set<String>? in
+                guard let balances = LightningService.shared.balances else { return nil }
                 return Set(balances.lightningBalances.map(\.channelIdString))
                     .union(balances.pendingBalancesFromChannelClosures.compactMap(\.sweepChannelId))
             }
