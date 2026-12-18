@@ -1,7 +1,7 @@
 import Paykit
 import SwiftUI
 
-/// A Paykit amount: bitcoin as the user's money display, another asset as its value and code.
+/// A Paykit amount: bitcoin as the user's money display, another asset as its value and code, at the same size.
 struct PaykitAmountText: View {
     let amount: Amount
     var size: MoneySize = .bodyMSB
@@ -9,11 +9,38 @@ struct PaykitAmountText: View {
     var color: Color = .textPrimary
 
     var body: some View {
-        if let sats = PaykitBitcoin.sats(amount) {
+        // A fraction of a sat shows as the whole sats it rounds up to, as the wallet pays whole sats.
+        if let sats = PaykitBitcoin.sats(amount) ?? PaykitBitcoin.satsRoundedUp(amount) {
             MoneyText(sats: Int(clamping: sats), size: size, symbol: true,
                       prefix: prefix, color: color, symbolColor: .textSecondary, fillsWidth: false)
         } else {
-            BodyMSBText(prefix + amount.value + " " + amount.asset.uppercased(), textColor: color)
+            sized(prefix + Self.assetText(amount))
+        }
+    }
+
+    /// The value with grouped digits and no trailing zeros, then the asset's code; a malformed value is shown as sent.
+    static func assetText(_ amount: Amount, locale: Locale = .current) -> String {
+        let code = amount.asset.uppercased()
+        guard let value = Decimal(string: amount.value, locale: Locale(identifier: "en_US_POSIX")) else {
+            return amount.value + " " + code
+        }
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.locale = locale
+        formatter.maximumFractionDigits = 18
+        return (formatter.string(from: value as NSDecimalNumber) ?? amount.value) + " " + code
+    }
+
+    @ViewBuilder
+    private func sized(_ text: String) -> some View {
+        switch size {
+        case .display: DisplayText(text, textColor: color)
+        case .title: TitleText(text, textColor: color)
+        case .subtitle: SubtitleText(text, textColor: color)
+        case .bodyMSB: BodyMSBText(text, textColor: color)
+        case .bodySSB: BodySSBText(text, textColor: color)
+        case .caption: CaptionMText(text, textColor: color)
+        case .captionB: CaptionBText(text, textColor: color)
         }
     }
 }

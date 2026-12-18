@@ -1,5 +1,6 @@
 @testable import Bitkit
 import Foundation
+import Paykit
 import XCTest
 
 final class PaykitAmountTests: XCTestCase {
@@ -20,6 +21,13 @@ final class PaykitAmountTests: XCTestCase {
             XCTAssertEqual(try PaykitAmount(asset: asset, value: amount.inputValue), amount)
         }
         XCTAssertEqual(try PaykitAmount(asset: .usdt, value: "150.50").value, "150.5")
+    }
+
+    func testAnotherAssetShowsItsGroupedValueAndCode() {
+        let locale = Locale(identifier: "en_US")
+        XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: "1234.50"), locale: locale), "1,234.5 USDT")
+        XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: "0.000001"), locale: locale), "0.000001 USDT")
+        XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: "garbage"), locale: locale), "garbage USDT")
     }
 
     func testConversionPreservesValueAndRoundsPaymentUnitsUpward() throws {
