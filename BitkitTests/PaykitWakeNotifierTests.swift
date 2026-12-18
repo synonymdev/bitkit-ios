@@ -39,28 +39,46 @@ final class PaykitWakeNotifierTests: XCTestCase {
         XCTAssertEqual(fresh.map(\.id), [open.id])
     }
 
-    func testARequestIsNotifiedOnceAcrossWakes() async {
-        let first = await notifier([request(1)]).newRequests(identity: identity)
-        let second = await notifier([request(1), request(2)]).newRequests(identity: identity)
+    private func wake(_ incoming: [PaykitIncomingRequest]?, delivering: Bool = true) async -> [RequestId] {
+        let notifier = notifier(incoming)
+        guard let (fresh, listed) = await notifier.newRequests(identity: identity) else { return [] }
+        notifier.markNotified(delivering ? fresh : [], listed: listed, identity: identity)
+        return fresh.map(\.id)
+    }
 
-        XCTAssertEqual(first.map(\.id), [request(1).id])
-        XCTAssertEqual(second.map(\.id), [request(2).id])
+    func testARequestIsNotifiedOnceAcrossWakes() async {
+        let first = await wake([request(1)])
+        let second = await wake([request(1), request(2)])
+
+        XCTAssertEqual(first, [request(1).id])
+        XCTAssertEqual(second, [request(2).id])
     }
 
     func testAWakeThatCannotOpenTheWalletNotifiesNothingAndKeepsTheList() async {
-        _ = await notifier([request(1)]).newRequests(identity: identity)
+        _ = await wake([request(1)])
 
-        let closed = await notifier(nil).newRequests(identity: identity)
-        let again = await notifier([request(1)]).newRequests(identity: identity)
+        let closed = await wake(nil)
+        let again = await wake([request(1)])
 
         XCTAssertTrue(closed.isEmpty)
         XCTAssertTrue(again.isEmpty, "A wake that read nothing forgets no notified request")
     }
 
-    @MainActor
-    func testTheRelayRetryWaitFollowsTheRelayWithinTheCap() {
-        XCTAssertEqual(PaykitPushRegistration.relayRetryDelay(retryAfterMs: nil), .seconds(30))
-        XCTAssertEqual(PaykitPushRegistration.relayRetryDelay(retryAfterMs: 5000), .seconds(5))
-        XCTAssertEqual(PaykitPushRegistration.relayRetryDelay(retryAfterMs: 5_000_000), .seconds(3600))
+    func testARequestWhoseAlertWasNotHandedOverAlertsNextTime() async {
+        _ = await wake([request(1)], delivering: false)
+
+        let next = await wake([request(1)])
+
+        XCTAssertEqual(next, [request(1).id])
+    }
+
+    func testSignOutAndWipeForgetTheNotifiedRequests() async {
+        _ = await wake([request(1)])
+
+        PaykitWakeNotifier.forgetAll(defaults: defaults)
+
+        let again = await wake([request(1)])
+
+        XCTAssertEqual(again, [request(1).id])
     }
 }

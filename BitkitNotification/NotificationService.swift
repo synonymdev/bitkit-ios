@@ -46,14 +46,23 @@ class NotificationService: UNNotificationServiceExtension {
         })
         wake.identity = { identity }
         let notifier = PaykitWakeNotifier(openForWake: { await wake.openForWake() }, shown: PaykitShownRequests.keychain.load)
-        let requests = await notifier.newRequests(identity: identity)
-        guard let first = requests.first else { return }
-        delivery.replace(with: PaykitWakeNotifier.content(for: first, base: base))
-        for request in requests.dropFirst() {
-            let content = PaykitWakeNotifier.content(for: request, base: UNMutableNotificationContent())
-            let identifier = "paykit-request-\(PaykitWakeNotifier.key(request.id))"
-            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+        guard let (requests, listed) = await notifier.newRequests(identity: identity), let first = requests.first else { return }
+        var delivered: [PaykitIncomingRequest] = []
+        if delivery.replace(with: PaykitWakeNotifier.content(for: first, base: base)) {
+            delivered.append(first)
         }
+        for request in requests.dropFirst() {
+            let content = PaykitWakeNotifier.content(for: request, base: base)
+            let identifier = "paykit-request-\(PaykitWakeNotifier.key(request.id))"
+            do {
+                try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+                delivered.append(request)
+            } catch {
+                os_log("Paykit request alert not added: %{public}@", log: .default, type: .error, String(describing: error))
+            }
+        }
+        // Only what reached the user counts as notified, so a request whose alert the expiry cut off alerts next time.
+        notifier.markNotified(delivered, listed: listed, identity: identity)
     }
 
     override func serviceExtensionTimeWillExpire() {
@@ -75,11 +84,12 @@ private final class NotificationDelivery {
         }
     }
 
-    func replace(with content: UNNotificationContent) {
+    /// Puts `content` in place of the push's own, false once the content was already handed to the system.
+    func replace(with content: UNNotificationContent) -> Bool {
         lock.withLock {
-            if contentHandler != nil {
-                self.content = content
-            }
+            guard contentHandler != nil else { return false }
+            self.content = content
+            return true
         }
     }
 

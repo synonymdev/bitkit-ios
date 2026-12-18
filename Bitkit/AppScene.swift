@@ -308,6 +308,7 @@ struct AppScene: View {
             .environment(hwWalletManager)
             .environment(wallet.usdtWallet)
             .environment(calculatorInputManager)
+            .environment(PaykitPushRegistration.shared)
     }
 
     private var appEventContent: some View {

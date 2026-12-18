@@ -14,15 +14,27 @@ struct PaykitWakeNotifier {
     var shown: (_ identity: String) -> Set<RequestId>
     var defaults: UserDefaults? = UserDefaults(suiteName: "group.bitkit")
 
-    /// The payable requests neither shown in the app nor notified yet. The ones it returns count as notified from now on.
-    func newRequests(identity: String) async -> [PaykitIncomingRequest] {
-        guard let incoming = await openForWake() else { return [] }
+    /// The payable requests neither shown in the app nor notified yet, and the requests the wallet lists, nil when the
+    /// wallet could not be read. Nothing counts as notified until `markNotified` records the alerts handed over.
+    func newRequests(identity: String) async -> (fresh: [PaykitIncomingRequest], listed: Set<String>)? {
+        guard let incoming = await openForWake() else { return nil }
+        let notified = Set(defaults?.stringArray(forKey: Self.notifiedKeyPrefix + identity) ?? [])
+        return (Self.fresh(incoming, shown: shown(identity), notified: notified), Set(incoming.map { Self.key($0.id) }))
+    }
+
+    /// Records the requests whose alerts were handed over, and forgets those the wallet no longer lists.
+    func markNotified(_ delivered: [PaykitIncomingRequest], listed: Set<String>, identity: String) {
         let key = Self.notifiedKeyPrefix + identity
         let notified = Set(defaults?.stringArray(forKey: key) ?? [])
-        let fresh = Self.fresh(incoming, shown: shown(identity), notified: notified)
-        let listed = Set(incoming.map { Self.key($0.id) })
-        defaults?.set(Array(notified.intersection(listed).union(fresh.map { Self.key($0.id) })).sorted(), forKey: key)
-        return fresh
+        defaults?.set(Array(notified.intersection(listed).union(delivered.map { Self.key($0.id) })).sorted(), forKey: key)
+    }
+
+    /// Sign-out and the wipe: forgets every identity's notified requests.
+    static func forgetAll(defaults: UserDefaults? = UserDefaults(suiteName: "group.bitkit")) {
+        guard let defaults else { return }
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(notifiedKeyPrefix) {
+            defaults.removeObject(forKey: key)
+        }
     }
 
     static func fresh(_ incoming: [PaykitIncomingRequest], shown: Set<RequestId>, notified: Set<String>) -> [PaykitIncomingRequest] {
@@ -37,6 +49,7 @@ struct PaykitWakeNotifier {
             variables: ["name": PubkyPublicKeyFormat.displayTruncated(request.payee)]
         )
         content.threadIdentifier = relayWakeIdentifier
+        content.sound = .default
         return content
     }
 
