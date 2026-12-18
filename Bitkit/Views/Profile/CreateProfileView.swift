@@ -240,7 +240,7 @@ struct CreateProfileView: View {
                 avatarImage: avatarImage
             )
             if PaykitFeatureFlags.isUIEnabled {
-                navigation.navigate(.payContacts)
+                navigation.path = [.payContacts]
             } else {
                 navigation.path = [.profile]
             }
