@@ -1032,7 +1032,7 @@ class BackupService {
                 // App-owned, so it takes no part in the core field migration above and never sets
                 // needsRewrite. Restored names wait as pending ones until each wallet is paired again.
                 HwKnownDeviceStorage.restoreNames(payload.hwWalletNames ?? [:])
-                HwKnownDeviceStorage.applyRenames(payload.hwWalletRenames ?? [:])
+                await MainActor.run { _ = HwKnownDeviceStorage.applyRenames(payload.hwWalletRenames ?? [:]) }
                 HwKnownDeviceStorage.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds ?? [])
                 SparkExitEarlierAddressBackup.restore(payload.sparkExitEarlierAddresses, network: "\(Env.network)") {
                     SparkExitEarlierAddressStore(walletIndex: $0)
@@ -1881,7 +1881,7 @@ class BackupService {
         // Quiet, as the dropped Jade marks above: the caller marks the backup required when anything changed.
         HwKnownDeviceStorage.restoreNames(addedNames, notify: false)
         // A newer rename from the other device names a wallet this device already holds too.
-        let renamed = HwKnownDeviceStorage.applyRenames(merged.hwWalletRenames ?? [:], notify: false)
+        let renamed = await MainActor.run { HwKnownDeviceStorage.applyRenames(merged.hwWalletRenames ?? [:], notify: false) }
         return cacheChanged || !addedNames.isEmpty || renamed
     }
 
@@ -2136,6 +2136,16 @@ struct MetadataCacheAndNames: Codable {
     let cache: AppCacheData?
     let hwWalletNames: [String: String]?
     var hwWalletRenames: [String: HwWalletRename]?
+}
+
+extension MetadataCacheAndNames {
+    /// Renames this build can't read are left out, as the metadata decode does, so they never fail the cache and names.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        cache = try c.decodeIfPresent(AppCacheData.self, forKey: .cache)
+        hwWalletNames = try c.decodeIfPresent([String: String].self, forKey: .hwWalletNames)
+        hwWalletRenames = try? c.decodeIfPresent([String: HwWalletRename].self, forKey: .hwWalletRenames)
+    }
 }
 
 /// A failure reading this device's own state during a merge. The merge client takes a decode failure for a stored copy

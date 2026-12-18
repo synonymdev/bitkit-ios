@@ -10,6 +10,8 @@ final class HwKnownDeviceStorageTests: XCTestCase {
     private static let pendingNamesKey = "trezor.pendingWalletNames"
     private static let droppedJadeIdsKey = "jade.droppedWalletIds"
     private static let pairedDroppedJadeIdsKey = "jade.pairedDroppedWalletIds"
+    private static let nameEditsKey = "hw.walletNameEdits"
+    private var savedNameEdits: Data?
     private var savedDroppedJadeIds: [String]?
     private var savedPairedDroppedJadeIds: [String]?
     private var savedDefaults: Data?
@@ -22,6 +24,7 @@ final class HwKnownDeviceStorageTests: XCTestCase {
         savedPendingNames = UserDefaults.standard.dictionary(forKey: Self.pendingNamesKey) as? [String: String]
         savedDroppedJadeIds = UserDefaults.standard.stringArray(forKey: Self.droppedJadeIdsKey)
         savedPairedDroppedJadeIds = UserDefaults.standard.stringArray(forKey: Self.pairedDroppedJadeIdsKey)
+        savedNameEdits = UserDefaults.standard.data(forKey: Self.nameEditsKey)
         cancellables = []
         HwKnownDeviceStorage.removeAll()
     }
@@ -40,6 +43,9 @@ final class HwKnownDeviceStorageTests: XCTestCase {
         }
         if let savedPairedDroppedJadeIds {
             UserDefaults.standard.set(savedPairedDroppedJadeIds, forKey: Self.pairedDroppedJadeIdsKey)
+        }
+        if let savedNameEdits {
+            UserDefaults.standard.set(savedNameEdits, forKey: Self.nameEditsKey)
         }
         super.tearDown()
     }
@@ -292,9 +298,10 @@ final class HwKnownDeviceStorageTests: XCTestCase {
         XCTAssertEqual(entries.compactMap { $0["vendor"] as? String }, ["foundation"])
     }
 
+    @MainActor
     func testANewerRenameFromAnotherPhoneNamesThePairedWallet() {
         HwKnownDeviceStorage.save(makeDevice(xpubs: ["nativeSegwit": "zA"], customLabel: "Mine", walletId: "trezor:a"))
-        HwKnownDeviceStorage.recordRename(walletId: "trezor:a", name: "Mine", at: Date(timeIntervalSince1970: 1))
+        HwKnownDeviceStorage.recordRename(walletId: "trezor:a", from: nil, at: Date(timeIntervalSince1970: 1))
         let mine = HwKnownDeviceStorage.backupRenames()["trezor:a"]
         XCTAssertEqual(mine, HwWalletRename(name: "Mine", updatedAt: 1000))
 
@@ -304,9 +311,10 @@ final class HwKnownDeviceStorageTests: XCTestCase {
         XCTAssertEqual(HwKnownDeviceStorage.backupRenames(), ["trezor:a": HwWalletRename(name: "Theirs", updatedAt: 1001)])
     }
 
+    @MainActor
     func testAnOlderOrReplayedRenameChangesNothing() {
         HwKnownDeviceStorage.save(makeDevice(xpubs: ["nativeSegwit": "zA"], customLabel: "Mine", walletId: "trezor:a"))
-        HwKnownDeviceStorage.recordRename(walletId: "trezor:a", name: "Mine", at: Date(timeIntervalSince1970: 1))
+        HwKnownDeviceStorage.recordRename(walletId: "trezor:a", from: nil, at: Date(timeIntervalSince1970: 1))
 
         XCTAssertFalse(HwKnownDeviceStorage.applyRenames(["trezor:a": HwWalletRename(name: "Older", updatedAt: 999)]))
         XCTAssertFalse(HwKnownDeviceStorage.applyRenames(["trezor:a": HwWalletRename(name: "Same time", updatedAt: 1000)]))
@@ -314,6 +322,7 @@ final class HwKnownDeviceStorageTests: XCTestCase {
         XCTAssertEqual(HwKnownDeviceStorage.loadAll().first?.customLabel, "Mine")
     }
 
+    @MainActor
     func testARenameOfAWalletNotPairedHereWaitsAsItsPendingName() {
         HwKnownDeviceStorage.applyRenames(["jade:other": HwWalletRename(name: "Savings", updatedAt: 5)])
 
@@ -321,16 +330,41 @@ final class HwKnownDeviceStorageTests: XCTestCase {
         XCTAssertEqual(HwKnownDeviceStorage.backupRenames(), ["jade:other": HwWalletRename(name: "Savings", updatedAt: 5)])
     }
 
+    @MainActor
     func testASecondRenameIsDatedAfterTheFirstEvenWhenTheClockWentBack() {
         HwKnownDeviceStorage.save(makeDevice(xpubs: ["nativeSegwit": "zA"], walletId: "trezor:a"))
         HwKnownDeviceStorage.applyRenames(["trezor:a": HwWalletRename(name: "Theirs", updatedAt: 5000)])
 
         HwKnownDeviceStorage.save(makeDevice(xpubs: ["nativeSegwit": "zA"], customLabel: "Mine", walletId: "trezor:a"))
-        HwKnownDeviceStorage.recordRename(walletId: "trezor:a", name: "Mine", at: Date(timeIntervalSince1970: 1))
+        HwKnownDeviceStorage.recordRename(walletId: "trezor:a", from: "Theirs", at: Date(timeIntervalSince1970: 1))
 
         XCTAssertEqual(HwKnownDeviceStorage.backupRenames()["trezor:a"], HwWalletRename(name: "Mine", updatedAt: 5001))
     }
 
+    @MainActor
+    func testAnUnchangedNameDatesNothingSoTheOtherPhonesNewerRenameStillApplies() {
+        HwKnownDeviceStorage.save(makeDevice(xpubs: ["nativeSegwit": "zA"], walletId: "trezor:a"))
+        HwKnownDeviceStorage.applyRenames(["trezor:a": HwWalletRename(name: "Theirs", updatedAt: 5)])
+
+        HwKnownDeviceStorage.recordRename(walletId: "trezor:a", from: "Theirs")
+        HwKnownDeviceStorage.applyRenames(["trezor:a": HwWalletRename(name: "Newer", updatedAt: 6)])
+
+        XCTAssertEqual(HwKnownDeviceStorage.loadAll().first?.customLabel, "Newer")
+    }
+
+    @MainActor
+    func testAClearedNameKeepsItsDateSoAnOlderNameFromAMergeStaysOut() {
+        HwKnownDeviceStorage.save(makeDevice(xpubs: ["nativeSegwit": "zA"], customLabel: "Mine", walletId: "trezor:a"))
+        HwKnownDeviceStorage.recordRename(walletId: "trezor:a", from: nil, at: Date(timeIntervalSince1970: 1))
+
+        HwKnownDeviceStorage.save(makeDevice(xpubs: ["nativeSegwit": "zA"], walletId: "trezor:a"))
+        HwKnownDeviceStorage.recordRename(walletId: "trezor:a", from: "Mine", at: Date(timeIntervalSince1970: 1))
+        HwKnownDeviceStorage.applyRenames(["trezor:a": HwWalletRename(name: "Older", updatedAt: 1000)])
+
+        XCTAssertNil(HwKnownDeviceStorage.loadAll().first?.customLabel)
+    }
+
+    @MainActor
     func testAMergedRenameOfAPairedWalletLeavesNoPendingNameBehind() {
         HwKnownDeviceStorage.save(makeDevice(xpubs: ["nativeSegwit": "zA"], walletId: "trezor:a"))
         HwKnownDeviceStorage.restoreNames(["trezor:a": "Theirs"])
@@ -344,7 +378,7 @@ final class HwKnownDeviceStorageTests: XCTestCase {
 
     func testAnEditWhoseNameTheWalletNoLongerCarriesIsNotBackedUp() {
         HwKnownDeviceStorage.save(makeDevice(xpubs: ["nativeSegwit": "zA"], customLabel: "Mine", walletId: "trezor:a"))
-        HwKnownDeviceStorage.recordRename(walletId: "trezor:a", name: "Mine")
+        HwKnownDeviceStorage.recordRename(walletId: "trezor:a", from: nil)
 
         HwKnownDeviceStorage.save(makeDevice(xpubs: ["nativeSegwit": "zA"], customLabel: "Adopted", walletId: "trezor:a"))
 

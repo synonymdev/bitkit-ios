@@ -646,6 +646,18 @@ final class TrezorManager: Sendable {
         knownDevices = HwKnownDeviceStorage.loadAll(vendor: .trezor)
     }
 
+    /// Takes the stored names into the entries held here, after a merge renamed a paired wallet.
+    func loadStoredNames() {
+        let stored = HwKnownDeviceStorage.loadAll(vendor: .trezor)
+        let labels = Dictionary(stored.map { ($0.entryId, $0.customLabel) }) { first, _ in first }
+        knownDevices = knownDevices.map { device in
+            guard let label = labels[device.entryId] else { return device }
+            var renamed = device
+            renamed.customLabel = label
+            return renamed
+        }
+    }
+
     /// Display name for the currently connected device, applying any Bitkit-side custom rename (from
     /// the stored known-device record) over the device's own label/model — mirrors how watch-only
     /// tiles resolve names, so a rename shows on the connected-device screen too.

@@ -248,6 +248,9 @@ enum HwKnownDeviceStorage {
     private static let pairedDroppedJadeWalletIdsKey = "jade.pairedDroppedWalletIds"
     private static let nameEditsKey = "hw.walletNameEdits"
     private static let namesChangedSubject = PassthroughSubject<Void, Never>()
+    private static let renamesAppliedSubject = PassthroughSubject<Void, Never>()
+    /// Fires after `applyRenames` named a paired wallet, so the vendor managers take the name into the entries they hold.
+    static let renamesAppliedPublisher = renamesAppliedSubject.eraseToAnyPublisher()
 
     /// Load the known devices of `vendor`, or of every vendor when nil, most recently connected first.
     /// Entries of a vendor this build does not know are never returned.
@@ -451,19 +454,20 @@ enum HwKnownDeviceStorage {
 
     // MARK: - Dated renames
 
-    /// Dates the rename of `walletId` to `name`, after any edit of that wallet seen before, so another device's merge can
-    /// tell the newest name. A nil or blank `name` drops the wallet's edit.
-    static func recordRename(walletId: String, name: String?, at date: Date = Date()) {
-        guard !walletId.isEmpty else { return }
+    /// Dates the rename of `walletId` from `previousName` to its current name, after any edit of that wallet seen before,
+    /// so another device's merge can tell the newest name. A cleared name keeps that date as an empty name, so an older
+    /// name from a merge stays out. An unchanged name, such as a pairing's prefill, dates nothing and keeps the other
+    /// device's newer rename able to apply.
+    static func recordRename(walletId: String, from previousName: String?, at date: Date = Date()) {
+        let name = backupSnapshot()[walletId]
+        guard !walletId.isEmpty, name != previousName else { return }
         var edits = storedNameEdits()
-        if let name, !name.isEmpty {
-            let now = Int64(date.timeIntervalSince1970 * 1000)
-            let after = edits[walletId].map { $0.updatedAt == .max ? .max : $0.updatedAt + 1 } ?? 0
-            edits[walletId] = HwWalletRename(name: name, updatedAt: max(now, after))
-        } else {
-            edits[walletId] = nil
-        }
+        let now = Int64(date.timeIntervalSince1970 * 1000)
+        let after = edits[walletId].map { $0.updatedAt == .max ? .max : $0.updatedAt + 1 } ?? 0
+        edits[walletId] = HwWalletRename(name: name ?? "", updatedAt: max(now, after))
         writeNameEdits(edits)
+        // The names changed before the edit was written: the backup this marks due carries both.
+        namesChangedSubject.send()
     }
 
     /// The dated edits of the names a backup carries: only those still naming their wallet. An edit a later change
@@ -476,6 +480,7 @@ enum HwKnownDeviceStorage {
     /// Applies each edit newer than this device's edit of that wallet: the paired wallet takes the name, an unpaired one
     /// keeps it as pending. Edits from a merge or a restore, so a rename made on another device replaces an older one.
     /// Returns whether any name changed.
+    @MainActor
     @discardableResult
     static func applyRenames(_ edits: [String: HwWalletRename], notify: Bool = true) -> Bool {
         var stored = storedNameEdits()
@@ -500,6 +505,9 @@ enum HwKnownDeviceStorage {
         })
         stored.merge(newer) { _, new in new }
         writeNameEdits(stored)
+        if newer.keys.contains(where: paired.contains) {
+            renamesAppliedSubject.send()
+        }
         let changed = backupSnapshot() != previousNames
         if notify, changed {
             namesChangedSubject.send()
