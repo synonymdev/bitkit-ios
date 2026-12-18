@@ -110,6 +110,7 @@ class WalletViewModel: ObservableObject {
     private let rgsConfigService: RgsConfigService
     private let balanceManager: BalanceManager
     private let transferService: TransferService
+    private let onchainAttemptService: OnchainSendAttemptService
     private let sheetViewModel: SheetViewModel
     private let feeEstimatesManager: FeeEstimatesManager
     private let pubkyProfile: PubkyProfileManager?
@@ -191,6 +192,7 @@ class WalletViewModel: ObservableObject {
             (electrumConfigService.getCurrentServer().fullUrl, rgsConfigService.getCurrentServerUrl())
         }
         self.transferService = transferService
+        self.onchainAttemptService = onchainAttemptService
         self.sheetViewModel = sheetViewModel
         self.feeEstimatesManager = feeEstimatesManager
         self.pubkyProfile = pubkyProfile
@@ -282,6 +284,16 @@ class WalletViewModel: ObservableObject {
         guard didStart else { return }
         // A start that finished late does nothing more once a wipe is under way
         guard !isStartAdmissionClosedForWipe, !WipeCoordinator.shared.isGateUp else { return }
+        // The settle at launch ran before the node could read the send's fee; with the node up it can.
+        let attempts = onchainAttemptService
+        let walletId = OnchainSendAttemptService.walletId(index: walletIndex)
+        Task {
+            do {
+                try await attempts.resolveAcceptedRequestSend(walletId: walletId)
+            } catch {
+                Logger.warn("Accepted request send local follow-up remains guarded: \(error)", context: "WalletViewModel")
+            }
+        }
 
         do {
             try await lightningService.disconnectIdlePeers()

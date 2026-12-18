@@ -1235,11 +1235,21 @@ actor OnchainSendAttemptService {
     /// sent activity is saved, so the attempt resolves and stops sending every new send to Send Pending.
     func resolveAcceptedRequestSend(context: OnchainSendPendingContext) async throws -> OnchainSendLocalResolution? {
         guard let attempt = try pendingAttempt(context: context) else { return nil }
-        return try await resolveAcceptedRequest(attempt)
+        guard attempt.localFollowupComplete else { return try await resolveAcceptedRequest(attempt) }
+        // Resolved meanwhile, such as at startup, before this screen listened: its saved activity is the outcome.
+        guard nativeDispatchInProgress == nil, attempt.requestId != nil, attempt.orderId == nil, attempt.status == .accepted,
+              let txid = attempt.txid
+        else { return nil }
+        guard let saved = try await CoreService.shared.activity.getOnchainActivityByTxId(txid: txid),
+              saved.txId.caseInsensitiveCompare(txid) == .orderedSame, saved.txType == .sent
+        else { throw OnchainSendAttemptError.localFollowupNotSaved }
+        return OnchainSendLocalResolution(
+            attemptId: attempt.id, walletId: attempt.walletId, txid: txid, amountSats: saved.value, contact: saved.contact, activity: saved
+        )
     }
 
-    /// The same at startup and on each sync, as the v0.1 reconcile settled it: an upgraded wallet's accepted v0.1 request
-    /// payment never holds back new sends or loses its sent activity.
+    /// The same at startup, once the node has started and on each observed transaction, as the v0.1 reconcile settled it:
+    /// an upgraded wallet's accepted v0.1 request payment never holds back new sends or loses its sent activity.
     @discardableResult
     func resolveAcceptedRequestSend(walletId: String) async throws -> OnchainSendLocalResolution? {
         guard let attempt = try currentAttempt(), attempt.walletId == walletId else { return nil }
