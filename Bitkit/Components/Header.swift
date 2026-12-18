@@ -38,7 +38,9 @@ struct Header: View {
                     }
                 )
 
-                if PaykitFeatureFlags.isUIEnabled, payableRequests > 0 {
+                // The list holds sent requests and history too, so it stays reachable with nothing to pay; the count is
+                // only read out.
+                if PaykitFeatureFlags.isUIEnabled {
                     Button {
                         if dismissCalculatorIfNeeded() {
                             return
@@ -55,7 +57,11 @@ struct Header: View {
                             .shadow(color: .brandAccent.opacity(0.5), radius: 8)
                     }
                     .accessibilityLabel(t("wallet__payment_requests"))
-                    .accessibilityValue(t("wallet__payment_requests_pending_count", variables: ["count": "\(payableRequests)"]))
+                    .accessibilityValue(
+                        payableRequests > 0
+                            ? t("wallet__payment_requests_pending_count", variables: ["count": "\(payableRequests)"])
+                            : ""
+                    )
                     .accessibilityIdentifier("PaymentRequestsBell")
                 }
 
