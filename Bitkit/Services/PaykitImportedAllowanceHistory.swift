@@ -1,0 +1,114 @@
+import Foundation
+
+/// The allowance history another device's wallet backup carries for each identity: groups, journal and automatic payment
+/// totals this device has none of. It is kept apart from this device's allowance state, so nothing here is ever paid,
+/// recovered or merged as this device's own, and fills only the backup copy this device writes. Without it, a write that
+/// skips the merge for a copy already seen would upload this device's empty lists over the other device's history.
+struct PaykitImportedAllowanceHistory {
+    private static let groups = "groups"
+    private static let journal = "journal"
+    private static let paidIds = "autoPaidRequestIds"
+    private static let paidSats = "autoPaidSatsByAllowance"
+    private static let fields = [groups, journal, paidIds, paidSats]
+
+    var load: () throws -> Data? = { try Keychain.load(key: .paykitImportedAllowanceHistory) }
+    var save: (Data) throws -> Void = { try Keychain.upsert(key: .paykitImportedAllowanceHistory, data: $0) }
+
+    /// Saves, for each field this device's own copy `local` lacks, the value of the `merged` copy when it has one; an empty
+    /// one keeps the saved value, as an older app uploads empty lists. The totals then count each successful automatic
+    /// payment of the saved journal not counted yet, as an iOS copy carries a journal without totals. Throws when the
+    /// history can't be saved, so the merge fails rather than the next write dropping it.
+    func refresh(local: Data, merged: Data) throws {
+        let own = Self.allowances(in: local)
+        let saved = try loadAll()
+        var updated = saved
+        for (identity, value) in Self.allowances(in: merged) {
+            let mine = own[identity] as? [String: Any]
+            var entry = saved[identity] as? [String: Any] ?? [:]
+            for field in Self.fields where Self.isEmpty(mine?[field]) {
+                if let theirs = (value as? [String: Any])?[field], !Self.isEmpty(theirs) {
+                    entry[field] = theirs
+                }
+            }
+            let ownsTotals = !Self.isEmpty(mine?[Self.paidIds]) || !Self.isEmpty(mine?[Self.paidSats])
+            if !ownsTotals {
+                entry = Self.withJournalTotals(entry)
+            }
+            if !entry.isEmpty {
+                updated[identity] = entry
+            }
+        }
+        guard !NSDictionary(dictionary: updated).isEqual(to: saved) else { return }
+        try save(JSONSerialization.data(withJSONObject: updated, options: [.sortedKeys]))
+    }
+
+    /// `wallet`, a wallet backup this device is about to write, with each allowance field it has empty filled from the
+    /// saved history. Throws when the history can't be read, so the write never drops it.
+    func fillGaps(_ wallet: Data) throws -> Data {
+        let saved = try loadAll()
+        guard !saved.isEmpty, var root = try JSONSerialization.jsonObject(with: wallet) as? [String: Any] else { return wallet }
+        var payments = root["paykitPaymentState"] as? [String: Any] ?? [:]
+        var allowances = payments["allowances"] as? [String: Any] ?? [:]
+        for (identity, history) in saved {
+            var entry = allowances[identity] as? [String: Any] ?? [:]
+            for (field, value) in history as? [String: Any] ?? [:] where Self.isEmpty(entry[field]) {
+                entry[field] = value
+            }
+            allowances[identity] = entry
+        }
+        payments["allowances"] = allowances
+        root["paykitPaymentState"] = payments
+        return try JSONSerialization.data(withJSONObject: root)
+    }
+
+    private func loadAll() throws -> [String: Any] {
+        guard let data = try load() else { return [:] }
+        return try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+    }
+
+    private static func allowances(in wallet: Data) -> [String: Any] {
+        let root = (try? JSONSerialization.jsonObject(with: wallet)) as? [String: Any]
+        return (root?["paykitPaymentState"] as? [String: Any])?["allowances"] as? [String: Any] ?? [:]
+    }
+
+    private static func withJournalTotals(_ entry: [String: Any]) -> [String: Any] {
+        var counted = entry[paidIds] as? [[String: Any]] ?? []
+        var countedKeys = Set(counted.map(requestKey))
+        var totals = entry[paidSats] as? [String: Any] ?? [:]
+        var changed = false
+        for payment in entry[journal] as? [[String: Any]] ?? [] {
+            guard payment["isAutomatic"] as? Bool == true,
+                  (payment["stage"] as? String)?.lowercased() == "succeeded",
+                  let request = payment["requestId"] as? [String: Any],
+                  let counterparty = request["counterparty"] as? String,
+                  let amount = (payment["amountSats"] as? NSNumber)?.uint64Value,
+                  countedKeys.insert(requestKey(request)).inserted
+            else { continue }
+            counted.append(request)
+            let key = PaykitAllowance.scopedId(counterparty: counterparty, allowanceId: payment["allowanceId"] as? String ?? "null")
+            let previous = (totals[key] as? NSNumber)?.uint64Value ?? 0
+            totals[key] = NSNumber(value: previous.addingReportingOverflow(amount).overflow ? UInt64.max : previous + amount)
+            changed = true
+        }
+        guard changed else { return entry }
+        var result = entry
+        result[paidIds] = counted
+        result[paidSats] = totals
+        return result
+    }
+
+    private static func requestKey(_ request: [String: Any]) -> String {
+        [request["paymentRequestId"], request["counterparty"], request["billingPeriodStartsAt"]]
+            .map { ($0 as? String) ?? "" }
+            .joined(separator: "\u{1F}")
+    }
+
+    private static func isEmpty(_ value: Any?) -> Bool {
+        switch value {
+        case nil, is NSNull: true
+        case let array as [Any]: array.isEmpty
+        case let object as [String: Any]: object.isEmpty
+        default: false
+        }
+    }
+}
