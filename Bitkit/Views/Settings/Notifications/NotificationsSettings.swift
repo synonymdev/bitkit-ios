@@ -3,6 +3,7 @@ import SwiftUI
 struct NotificationsSettings: View {
     @EnvironmentObject var settings: SettingsViewModel
     @EnvironmentObject var notificationManager: PushNotificationManager
+    @ObservedObject private var paykitPush = PaykitPushRegistration.shared
 
     var text: String {
         if settings.enableNotifications {
@@ -42,6 +43,10 @@ struct NotificationsSettings: View {
                 } else {
                     BodyMText(text)
                         .padding(.top, 16)
+                    if paykitPush.needsAttention {
+                        BodyMBoldText(t("settings__notifications__payment_requests_paused"), textColor: .redAccent)
+                            .padding(.top, 16)
+                    }
                 }
 
                 NotificationPreview(disabled: !settings.enableNotifications)

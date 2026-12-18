@@ -1012,6 +1012,7 @@
 "settings__notifications__settings__notifications__text" = "Aby otrzymywać przypomnienia, włącz powiadomienia w ustawieniach Bitkit iOS.";
 "settings__notifications__settings__button__enabled" = "Dostosuj w ustawieniach Bitkit {platform}";
 "settings__notifications__settings__button__disabled" = "Włącz w ustawieniach Bitkit {platform}";
+"settings__notifications__payment_requests_paused" = "Bitkit nie może teraz powiadamiać Cię o nowych prośbach o płatność. Zobaczysz je po otwarciu aplikacji.";
 "settings__quickpay__nav_title" = "QuickPay";
 "settings__quickpay__intro__title" = "<accent>Bezproblemowe</accent>\npłatności";
 "settings__quickpay__intro__description" = "Bitkit QuickPay przyspiesza płatności, automatycznie opłacając zeskanowane kody QR.";
@@ -2057,6 +2058,8 @@
 "wallet__payment_request_underpaid" = "Otrzymano · Niedopłata";
 "wallet__payment_request_after_expiry" = "Otrzymano · Po terminie";
 "wallet__payment_request_before_request" = "Otrzymano · Przed żądaniem";
+"wallet__payment_request_notification_text" = "{name} prosi o płatność. Otwórz Bitkit, aby zapłacić.";
+"wallet__payment_request_notification_title" = "Nowa prośba o płatność";
 "pubky_auth__usdt_intro_description" = "Aby zarabiać, musisz udostępnić Paykit swój adres USDT. Paykit może wyświetlać aktywność sprzedaży, ale nie może wydawać środków.";
 "pubky_auth__usdt_intro_optional" = "Możesz udostępnić Paykit swój adres USDT, aby otrzymywać zarobki. Paykit może wyświetlać aktywność sprzedaży, ale nie może wydawać środków.";
 "pubky_auth__usdt_unavailable" = "Twój adres USDT jest niedostępny. Spróbuj ponownie.";

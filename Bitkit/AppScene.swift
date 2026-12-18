@@ -975,6 +975,7 @@ struct AppScene: View {
             QuickPayPaymentCoordinator.shared.reconcileAgainstLdk()
             Task.detached { await PaykitWalletService.shared.start() }
             Task.detached { await ReceiveAddressReservationStore.revealReservedForWallet() }
+            PaykitPushRegistration.shared.start()
         } else {
             BackupService.shared.requestStopObservingBackups()
         }
