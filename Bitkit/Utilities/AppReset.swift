@@ -93,6 +93,7 @@ final class AppReset: WipeStepExecutor {
             // Before the keychain wipe, which deletes the device secret it needs.
             await Self.runRemoteCleanup {
                 await WakeManager.shared.unregister()
+                await PaykitV01Endpoints.removeBeforeSessionEnds()
             }
         case .resetLocalServices:
             await VssBackupClient.shared.reset()

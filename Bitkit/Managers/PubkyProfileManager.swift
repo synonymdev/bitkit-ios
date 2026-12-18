@@ -1583,8 +1583,10 @@ class PubkyProfileManager: ObservableObject {
         try await signOut(allowDuringProfileDeletion: false)
     }
 
+    /// A profile deletion signs out here too, so both remove the v0.1 endpoints while the session still allows it.
     private func signOut(allowDuringProfileDeletion: Bool) async throws {
         try await signOutOrForget(allowDuringProfileDeletion: allowDuringProfileDeletion) {
+            await PaykitV01Endpoints.removeBeforeSessionEnds()
             try await PubkyService.signOut()
         }
     }
