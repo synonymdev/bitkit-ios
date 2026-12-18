@@ -175,15 +175,21 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     private func sendFromSavings(address: String, sats: UInt64, satsPerVbyte: UInt32, maxFeeSats: UInt64?, attemptId: String) async throws -> String {
         guard let maxFeeSats else { throw PaykitRailError.notSent("no reviewed fee") }
         let algorithm = await MainActor.run { SettingsViewModel.shared.coinSelectionAlgorithm }
+        guard !Task.isCancelled else { throw PaykitRailError.notSent("cancelled") }
         let utxos: [SpendableUtxo]
         do {
             utxos = try await lightning.selectUtxosWithAlgorithm(
                 targetAmountSats: sats, satsPerVbyte: satsPerVbyte, coinSelectionAlgorythm: algorithm, utxos: nil
             )
         } catch {
+            if error is CancellationError || Task.isCancelled {
+                throw PaykitRailError.notSent("cancelled")
+            }
             Logger.warn("No inputs selected for a Paykit savings payment: \(error)", context: "PaykitRails")
             throw PaykitRailError.notSent("no inputs selected")
         }
+        // The awaits above may outlast the payment; a cancelled one sends nothing and keeps no send record.
+        guard !Task.isCancelled else { throw PaykitRailError.notSent("cancelled") }
         try persist(attemptId, PaykitRailOnchainSend(route: .savings, address: address, sats: sats, startedAt: Self.nowSeconds()))
         let requestId = Self.requestId(attemptId)
         let result: OnchainSendResult

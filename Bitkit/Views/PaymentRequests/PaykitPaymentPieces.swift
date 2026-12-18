@@ -34,6 +34,13 @@ enum PaykitPaymentOption: String, CaseIterable {
     }
 }
 
+/// What a savings fee quote depends on, so a review quotes again when any of it changes.
+struct SavingsQuoteKey: Equatable {
+    let sats: UInt64?
+    let address: String
+    let rates: [UInt32]?
+}
+
 /// The plan a Paykit payment stages from the user's choices.
 enum PaykitPaymentChoice {
     /// What a payee's output may add over the wallet's own: a P2TR or P2WSH output (43 vbytes) over a P2WPKH one (31).
@@ -64,11 +71,25 @@ enum PaykitPaymentChoice {
         return Task.isCancelled ? [:] : fees
     }
 
-    /// The fee quoted again just before a savings payment goes out, when it is above the `reviewed` one; nil when the
-    /// reviewed fee still holds. A fee that can't be quoted again counts as above it.
-    static func increasedSavingsFee(reviewed: UInt64, now: UInt64?) -> UInt64? {
-        guard let now else { return .max }
-        return now > reviewed ? now : nil
+    /// What an authorized payment does: the plan the user reviewed is paid as it is, or, when its savings fee quoted again
+    /// is no longer the one reviewed, nothing is paid and the review shows the new fees.
+    enum Recheck: Equatable {
+        case pay(PaykitPaymentPlan)
+        /// The fee now quoted at the reviewed speed, nil when it can't be quoted, and every speed's fee.
+        case feeChanged(UInt64?, fees: [TransactionSpeed: UInt64])
+    }
+
+    /// Checks the `reviewed` plan, captured before authorization, once the user authorized it: a savings payment's fee is
+    /// quoted again at the reviewed `speed`, as the regular send does. A quote that landed meanwhile is never paid unseen.
+    static func recheck(
+        _ reviewed: PaykitPaymentPlan,
+        speed: TransactionSpeed,
+        quoteSavingsFees: () async -> [TransactionSpeed: UInt64]
+    ) async -> Recheck {
+        guard let shown = reviewed.savingsFeeCapSats else { return .pay(reviewed) }
+        let fees = await quoteSavingsFees()
+        let now = fees[speed]
+        return now == shown ? .pay(reviewed) : .feeChanged(now, fees: fees)
     }
 
     /// The live quote, with the coin selection a payment from savings uses.

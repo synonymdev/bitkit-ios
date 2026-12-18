@@ -1157,9 +1157,28 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
                 .savingsFeeCapSats,
             6120
         )
-        XCTAssertNil(PaykitPaymentChoice.increasedSavingsFee(reviewed: 6120, now: 6120))
-        XCTAssertEqual(PaykitPaymentChoice.increasedSavingsFee(reviewed: 6120, now: 7000), 7000, "A higher fee is reviewed again")
-        XCTAssertEqual(PaykitPaymentChoice.increasedSavingsFee(reviewed: 6120, now: nil), .max)
+    }
+
+    func testAnAuthorizedPaymentPaysOnlyThePlanReviewedAndAChangedSavingsFeeIsReviewedAgain() async {
+        let reviewed = PaykitPaymentPlan(rail: .onchain, amountSats: 20000, satsPerVbyte: 10, savingsFeeCapSats: 6120)
+
+        let same = await PaykitPaymentChoice.recheck(reviewed, speed: .fast) { [.fast: 6120, .slow: 1300] }
+        XCTAssertEqual(same, .pay(reviewed), "The plan captured before authorization is paid, with its rate and cap")
+
+        // A quote that landed during Face ID or the PIN is never paid unseen, higher or lower.
+        let higher = await PaykitPaymentChoice.recheck(reviewed, speed: .fast) { [.fast: 7000] }
+        XCTAssertEqual(higher, .feeChanged(7000, fees: [.fast: 7000]))
+        let lower = await PaykitPaymentChoice.recheck(reviewed, speed: .fast) { [.fast: 5000] }
+        XCTAssertEqual(lower, .feeChanged(5000, fees: [.fast: 5000]))
+        let unquoted = await PaykitPaymentChoice.recheck(reviewed, speed: .fast) { [:] }
+        XCTAssertEqual(unquoted, .feeChanged(nil, fees: [:]))
+
+        let spending = PaykitPaymentPlan.spending(sats: 20000, onchainFeeCapSats: 300)
+        let notQuoted = await PaykitPaymentChoice.recheck(spending, speed: .fast) {
+            XCTFail("Only a savings fee is quoted again")
+            return [:]
+        }
+        XCTAssertEqual(notQuoted, .pay(spending))
     }
 
     func testAnOnchainPaymentOfAFractionOfASatIsNeverSent() async throws {
