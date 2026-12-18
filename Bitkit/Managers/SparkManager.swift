@@ -1196,7 +1196,11 @@ final class SparkManager: ChannelFreeLightningRail {
         do {
             sdk = try await requireSdk()
             prepared = try await prepareSend(paymentRequest: address, amountSats: amountSats)
-            if let maxFeeSats, case let .bitcoinAddress(_, feeQuote) = prepared.paymentMethod {
+            // Only an on-chain withdrawal: anything else Spark would send another way, past the fee cap below.
+            guard case let .bitcoinAddress(_, feeQuote) = prepared.paymentMethod else {
+                throw AppError(message: "wallet__payment_failed_description", debugMessage: "Not a bitcoin address")
+            }
+            if let maxFeeSats {
                 // The fee Confirm showed caps the one sent, broadcast fee included.
                 try Self.checkWithdrawalFee(
                     Self.withdrawalDebitSats(amountSats: amountSats, fee: feeQuote.speedMedium) - amountSats,
