@@ -1100,9 +1100,18 @@ final class SparkManager: ChannelFreeLightningRail {
         try await Self.withdrawalFeeSats(prepareSend(paymentRequest: address, amountSats: amountSats))
     }
 
-    private static func withdrawalFeeSats(_ prepared: PrepareSendPaymentResponse) -> UInt64 {
-        guard case let .bitcoinAddress(_, feeQuote) = prepared.paymentMethod else { return 0 }
-        return feeQuote.speedMedium.userFeeSat + feeQuote.speedMedium.l1BroadcastFeeSat
+    private static func withdrawalFeeSats(_ prepared: PrepareSendPaymentResponse) throws -> UInt64 {
+        let fee = try withdrawalFeeQuote(prepared.paymentMethod).speedMedium
+        return fee.userFeeSat + fee.l1BroadcastFeeSat
+    }
+
+    /// The on-chain fee quote of a withdrawal; any other way Spark would send it is refused, as it is not priced by the
+    /// fee the user reviewed.
+    nonisolated static func withdrawalFeeQuote(_ method: SendPaymentMethod) throws -> SendOnchainFeeQuote {
+        guard case let .bitcoinAddress(_, feeQuote) = method else {
+            throw AppError(message: "wallet__payment_failed_description", debugMessage: "Not a bitcoin address")
+        }
+        return feeQuote
     }
 
     nonisolated static func checkWithdrawalFee(_ feeSats: UInt64, shownFeeSats: UInt64) throws {
@@ -1197,9 +1206,7 @@ final class SparkManager: ChannelFreeLightningRail {
             sdk = try await requireSdk()
             prepared = try await prepareSend(paymentRequest: address, amountSats: amountSats)
             // Only an on-chain withdrawal: anything else Spark would send another way, past the fee cap below.
-            guard case let .bitcoinAddress(_, feeQuote) = prepared.paymentMethod else {
-                throw AppError(message: "wallet__payment_failed_description", debugMessage: "Not a bitcoin address")
-            }
+            let feeQuote = try Self.withdrawalFeeQuote(prepared.paymentMethod)
             if let maxFeeSats {
                 // The fee Confirm showed caps the one sent, broadcast fee included.
                 try Self.checkWithdrawalFee(
