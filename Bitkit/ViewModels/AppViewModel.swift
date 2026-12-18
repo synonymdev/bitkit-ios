@@ -1036,7 +1036,7 @@ extension AppViewModel {
         } else {
             rawUri = uri
         }
-        let sourceURI = Self.normalizePaymentInput(rawUri, scope: scope)
+        let sourceURI = Self.normalizePaymentInput(rawUri)
         let uri = PubkyAuthRequest.normalizedProtocolURL(sourceURI)
         if let claimedContactPaymentContext, PubkyAuthRequest.isProtocolURL(sourceURI) {
             releaseContactPaymentContext(claimedContactPaymentContext)
@@ -1102,6 +1102,7 @@ extension AppViewModel {
         if let prevalidatedPaymentRequest {
             data = prevalidatedPaymentRequest
         } else {
+            guard !Self.isRefusedBeforeDecoding(uri, scope: scope) else { throw BitkitCore.DecodingError.InvalidAddress }
             data = try await scanPaymentOperations.decodeInvoice(uri)
             try ensureScannedDataHandlingOwnership(
                 handlingId,
@@ -1721,10 +1722,15 @@ extension AppViewModel {
 // MARK: Manual entry validation
 
 extension AppViewModel {
-    private static func normalizePaymentInput(_ input: String, scope: ScanHandlingScope) -> String {
-        let stripped = input.removingLightningSchemes()
-        guard scope == .onchainPayments else { return stripped }
-        return ScannedPaymentRequest.normalized(stripped, addresslessBolt11Only: true).removingLightningSchemes()
+    private static func normalizePaymentInput(_ input: String) -> String {
+        input.removingLightningSchemes()
+    }
+
+    /// Whether a hardware-wallet send refuses `uri` before decoding it: a `bitcoin:` URI without an address whose
+    /// Lightning request is not a BOLT11 invoice, which the decoder would resolve over the network although the send
+    /// cannot pay it.
+    private static func isRefusedBeforeDecoding(_ uri: String, scope: ScanHandlingScope) -> Bool {
+        scope == .onchainPayments && ScannedPaymentRequest.isAddresslessWithoutInvoice(uri)
     }
 
     private static func hardwareSendLightningError(for data: BitkitCore.Scanner) -> ScanHandlingError? {
@@ -1814,7 +1820,7 @@ extension AppViewModel {
     private func performValidation(_ rawValue: String, savingsBalanceSats: Int, spendingBalanceSats: Int, scope: ScanHandlingScope) async {
         let currentSequence = manualEntryValidationSequence
 
-        let normalized = Self.normalizePaymentInput(normalizeManualEntry(rawValue), scope: scope)
+        let normalized = Self.normalizePaymentInput(normalizeManualEntry(rawValue))
 
         guard !normalized.isEmpty else {
             manualEntryValidationResult = .empty
@@ -1845,7 +1851,9 @@ extension AppViewModel {
             return
         }
 
-        guard let decodedData = try? await scanPaymentOperations.decodeInvoice(normalized) else {
+        guard !Self.isRefusedBeforeDecoding(normalized, scope: scope),
+              let decodedData = try? await scanPaymentOperations.decodeInvoice(normalized)
+        else {
             guard currentSequence == manualEntryValidationSequence else { return }
             manualEntryValidationResult = .invalid
             isManualEntryInputValid = false

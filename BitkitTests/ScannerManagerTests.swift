@@ -100,7 +100,8 @@ final class ScannerManagerTests: XCTestCase {
         let offerOnly = "bitcoin:?lno=\(invoice.bolt11)"
         let scanner = ScannerManager(nfcReader: FakeNfcReader(.success(offerOnly))) {}
         let app = configure(scanner, decodeInvoice: { input in
-            if input == invoice.bolt11 {
+            // bitkit-core decodes a `bitcoin:` URI without an address as its invoice.
+            if input == invoice.bolt11 || input == "bitcoin:?lightning=\(invoice.bolt11)" {
                 return .lightning(invoice: invoice)
             }
             return try await decode(invoice: input)
@@ -238,7 +239,8 @@ final class ScannerManagerTests: XCTestCase {
                     metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
                 ))
             }
-            guard [bolt11, "expired-invoice", "wrong-network-invoice"].contains(input) else {
+            // bitkit-core decodes a `bitcoin:` URI without an address as its invoice.
+            guard [bolt11, "bitcoin:?lightning=\(bolt11)", "expired-invoice", "wrong-network-invoice"].contains(input) else {
                 throw DecodingError.InvalidFormat
             }
             return .lightning(invoice: LightningInvoice(
@@ -313,7 +315,8 @@ final class ScannerManagerTests: XCTestCase {
         let scanner = ScannerManager {}
         let bolt11 = PosNfcFixtures.squareInvoice
         let app = configure(scanner, decodeInvoice: { input in
-            guard input == bolt11 else { throw DecodingError.InvalidFormat }
+            // bitkit-core decodes a `bitcoin:` URI without an address as its invoice.
+            guard [bolt11, "bitcoin:?lightning=\(bolt11)"].contains(input) else { throw DecodingError.InvalidFormat }
             return .lightning(invoice: LightningInvoice(
                 bolt11: bolt11, paymentHash: Data(repeating: 1, count: 32), amountSatoshis: 1000,
                 timestampSeconds: 0, expirySeconds: 0, isExpired: false, description: nil,
@@ -332,6 +335,20 @@ final class ScannerManagerTests: XCTestCase {
             XCTAssertEqual(toasts.currentToast?.accessibilityIdentifier, "HardwareOnchainOnlyToast", input)
             XCTAssertNil(app.scannedLightningInvoice)
         }
+    }
+
+    func testHardwareSendRefusesAnAddresslessLnurlWithoutDecodingIt() async {
+        let scanner = ScannerManager {}
+        let app = configure(scanner, decodeInvoice: { input in
+            XCTFail("Decoded \(input)")
+            throw DecodingError.InvalidFormat
+        })
+
+        do {
+            try await app.handleScannedData("bitcoin:?lightning=lnurl1dp68gurn8ghj7", scope: .onchainPayments)
+            XCTFail("Expected Hardware Send to refuse an LNURL")
+        } catch {}
+        XCTAssertNil(app.scannedLightningInvoice)
     }
 
     func testHardwareSendCameraKeepsOnchainAddressInUnifiedRequest() async {
@@ -980,7 +997,7 @@ extension ScannerManagerTests {
         }
         for uri in authURIs + nearbyNetworkLookups + ["lnurlw://example.com/w", "lnurlc://example.com/c", "LNURL1DP68GURN8GHJ7",
                                                       "lightning:lno1qgsqvgnwgcg35z6ee2h3yczraddm72xrfua9uve2rlrm9deu7xyfzr",
-                                                      "bcrt1qexample",
+                                                      "bcrt1qexample", "bitcoin:?lno=lno1qgsq", "BITCOIN:?amount=0.001",
                                                       "lnbcrt10u1pjexample", "lightning:lnbcrt1", "lightning:lnsb1qqqqqq",
                                                       "lightning:\(PosNfcFixtures.squareInvoice.dropLast())x",
                                                       "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw374y",

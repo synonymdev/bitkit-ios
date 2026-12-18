@@ -238,11 +238,11 @@ final class ClipboardPromptValidatorTests: XCTestCase {
             "bitcoin:?=bc=x&lightning=\(lnurl)", ownPublicKey: nil, contacts: []
         )
         XCTAssertTrue(emptyKey)
-        // Two invoices are refused by the scanner, so nothing is offered.
-        let refused = await ClipboardPromptValidator.isSupportedURI(
+        // bitkit-core reads the first of two Lightning values, so the request is offered too.
+        let twoLnurls = await ClipboardPromptValidator.isSupportedURI(
             "bitcoin:?lightning=\(lnurl)&lightning=\(lnurl)", ownPublicKey: nil, contacts: []
         )
-        XCTAssertFalse(refused)
+        XCTAssertTrue(twoLnurls)
         XCTAssertEqual(probe.connections, 0, "An address-less LNURL request must not be resolved before consent")
     }
 
