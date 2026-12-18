@@ -1,6 +1,7 @@
 @testable import Bitkit
 import BitkitCore
 import Foundation
+import LDKNode
 import os
 import Paykit
 import XCTest
@@ -743,6 +744,34 @@ final class PaykitWalletRequestsTests: XCTestCase {
             PaykitWalletRequests.unlinkedRecord(of: first, in: [record(7)], orders: [first, order(2100)]),
             Data(repeating: 7, count: 32),
             "An order alone with its payer and amount still takes the one record"
+        )
+    }
+
+    @MainActor
+    func testALongNoteTheInvoiceCouldntCarryShowsOnTheLightningPaymentReceived() throws {
+        let invoice = ChannelFreeRailTests.invoice
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: invoice).paymentHash())
+        let note = String(repeating: "a", count: PaymentRequestEndpoints.maxInvoiceDescriptionBytes + 1)
+        let order = PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 20, note: note, createdAt: Date(), expiresAt: nil, invoice: invoice, address: nil
+        )
+        let message = { (description: String, direction: LDKNode.PaymentDirection) in
+            ActivityService.receivedMessage(
+                description, paymentHash: hash, direction: direction,
+                sentRequestNote: { PaykitSentRequest.note(forPaymentHash: $0, in: [order]) }
+            )
+        }
+
+        XCTAssertEqual(message("", .inbound), note)
+        XCTAssertEqual(message(String(repeating: "0", count: 64), .inbound), note, "A description hash is no note")
+        XCTAssertEqual(message("Coffee", .inbound), "Coffee", "The invoice's own description stays")
+        XCTAssertEqual(message("", .outbound), "")
+        XCTAssertEqual(
+            ActivityService.receivedMessage(
+                "", paymentHash: "other", direction: .inbound, sentRequestNote: { PaykitSentRequest.note(forPaymentHash: $0, in: [order]) }
+            ),
+            "",
+            "Only the request sent with that invoice gives its note"
         )
     }
 

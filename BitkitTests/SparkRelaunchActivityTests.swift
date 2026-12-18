@@ -72,6 +72,36 @@ final class SparkRelaunchActivityTests: XCTestCase {
         XCTAssertNil(ActivityService.sentPaymentContacts.contact(forPaymentHash: hash), "The remembered contact outlived its activity")
     }
 
+    func testARequestsLongNoteStaysOnThePaymentReceivedOnceTheRequestIsGone() async throws {
+        let previous = ActivityService.sentRequestNote
+        defer { ActivityService.sentRequestNote = previous }
+        let invoice = ChannelFreeRailTests.invoice
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: invoice).paymentHash())
+        _ = try? await CoreService.shared.activity.delete(id: hash)
+        let note = String(repeating: "n", count: PaymentRequestEndpoints.maxInvoiceDescriptionBytes + 1)
+        let order = PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 20, note: note, createdAt: Date(), expiresAt: nil, invoice: invoice, address: nil
+        )
+        ActivityService.sentRequestNote = { PaykitSentRequest.note(forPaymentHash: $0, in: [order]) }
+        func received(at timestamp: UInt64) -> PaymentDetails {
+            PaymentDetails(
+                id: hash,
+                kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: "", bolt11: invoice),
+                amountMsat: 20000, feePaidMsat: nil, direction: .inbound, status: .succeeded, latestUpdateTimestamp: timestamp
+            )
+        }
+
+        try await CoreService.shared.activity.recordChannelFreeRailPayment(received(at: 100))
+        // A sign-out or another identity leaves no sent request; a later sync keeps the note.
+        ActivityService.sentRequestNote = { _ in nil }
+        try await CoreService.shared.activity.recordChannelFreeRailPayment(received(at: 200))
+
+        let activity = try await CoreService.shared.activity.getActivity(id: hash)
+        guard case let .lightning(lightning)? = activity else { return XCTFail("The payment wasn't recorded") }
+        XCTAssertEqual(lightning.message, note)
+        _ = try? await CoreService.shared.activity.delete(id: hash)
+    }
+
     func testASwapHoldPaymentIsRecordedWithTheSwapsAmountFeeAndNote() async throws {
         let previous = ActivityService.swapHoldActivity
         defer { ActivityService.swapHoldActivity = previous }
