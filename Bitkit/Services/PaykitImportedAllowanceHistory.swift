@@ -9,7 +9,9 @@ struct PaykitImportedAllowanceHistory {
     private static let journal = "journal"
     private static let paidIds = "autoPaidRequestIds"
     private static let paidSats = "autoPaidSatsByAllowance"
-    private static let fields = [groups, journal, paidIds, paidSats]
+    private static let lists = [groups, journal]
+    /// The automatic payment totals and the request ids they count, always taken and written together.
+    private static let totals = [paidIds, paidSats]
     /// Every field an allowance state backup writes, empty, for an identity only the other device has.
     private static let newEntry: [String: Any] = [
         groups: [], journal: [], "presentedProposalIds": [], "unannouncedOfferIds": [], "notifiedRequestIds": [],
@@ -30,13 +32,18 @@ struct PaykitImportedAllowanceHistory {
         for (identity, value) in Self.allowances(in: merged) {
             let mine = own[identity] as? [String: Any]
             var entry = saved[identity] as? [String: Any] ?? [:]
-            for field in Self.fields where Self.isEmpty(mine?[field]) {
-                if let theirs = (value as? [String: Any])?[field], !Self.isEmpty(theirs) {
-                    entry[field] = theirs
+            let theirs = value as? [String: Any]
+            for field in Self.lists where Self.isEmpty(mine?[field]) {
+                if let list = theirs?[field], !Self.isEmpty(list) {
+                    entry[field] = list
                 }
             }
-            let ownsTotals = !Self.isEmpty(mine?[Self.paidIds]) || !Self.isEmpty(mine?[Self.paidSats])
-            if !ownsTotals {
+            if Self.hasTotals(mine) {
+                Self.totals.forEach { entry.removeValue(forKey: $0) }
+            } else {
+                if Self.hasTotals(theirs) {
+                    Self.totals.forEach { entry[$0] = theirs?[$0] }
+                }
                 entry = Self.withJournalTotals(entry)
             }
             if !entry.isEmpty {
@@ -59,14 +66,24 @@ struct PaykitImportedAllowanceHistory {
         for (identity, history) in saved {
             var entry = allowances[identity] as? [String: Any] ?? Self.newEntry
             let ownEntry = mine[identity] as? [String: Any]
-            for (field, value) in history as? [String: Any] ?? [:] where Self.isEmpty(ownEntry?[field]) {
-                entry[field] = value
+            let saved = history as? [String: Any] ?? [:]
+            for field in Self.lists where Self.isEmpty(ownEntry?[field]) {
+                if let value = saved[field] {
+                    entry[field] = value
+                }
+            }
+            if !Self.hasTotals(ownEntry), Self.hasTotals(saved) {
+                Self.totals.forEach { entry[$0] = saved[$0] }
             }
             allowances[identity] = entry
         }
         payments["allowances"] = allowances
         root["paykitPaymentState"] = payments
         return try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+
+    private static func hasTotals(_ entry: [String: Any]?) -> Bool {
+        totals.contains { !isEmpty(entry?[$0]) }
     }
 
     private func loadAll() throws -> [String: Any] {

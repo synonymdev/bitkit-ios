@@ -147,6 +147,30 @@ final class PaykitImportedAllowanceHistoryTests: XCTestCase {
         XCTAssertEqual(journalIds(entry), ["r1"])
     }
 
+    func testNewerTotalsArrivingWithoutTheirRequestIdsReplaceTheSavedIdsToo() throws {
+        let own = try wallet(nil)
+        try sut.refresh(local: own, merged: wallet(["journal": [paid("r1", 12)], "autoPaidRequestIds": [request("r1")],
+                                                    "autoPaidSatsByAllowance": [key: 12]]))
+
+        try sut.refresh(local: own, merged: wallet(["journal": [paid("r1", 12), paid("r2", 7)],
+                                                    "autoPaidSatsByAllowance": [key: 19]]))
+
+        let entry = try savedEntry()
+        XCTAssertEqual((entry["autoPaidSatsByAllowance"] as? [String: NSNumber])?[key], 19)
+        XCTAssertNil(entry["autoPaidRequestIds"])
+    }
+
+    func testAWriteNeverPutsTheOtherPhonesRequestIdsNextToThisPhonesTotals() throws {
+        try sut.refresh(local: wallet(nil), merged: wallet(["journal": [paid("r1", 12)], "autoPaidRequestIds": [request("r1")],
+                                                            "autoPaidSatsByAllowance": [key: 12]]))
+        let own = try wallet(["autoPaidSatsByAllowance": [key: 3]])
+
+        let entry = try XCTUnwrap(allowances(in: sut.fillGaps(own, own: own))[identity] as? [String: Any])
+
+        XCTAssertEqual((entry["autoPaidSatsByAllowance"] as? [String: NSNumber])?[key], 3)
+        XCTAssertNil(entry["autoPaidRequestIds"])
+    }
+
     func testAWriteWithNothingSavedStaysAsBuilt() throws {
         let own = try wallet(nil)
 
