@@ -590,6 +590,7 @@ actor OnchainSendAttemptService {
     private var nativeDispatchInProgress: UUID?
     private var requestFollowupInProgress: UUID?
     private var ordinaryFollowupInProgress: UUID?
+    private var transferFollowupInProgress: UUID?
 
     init(
         store: any OnchainSendAttemptStoring = OnchainSendAttemptStore(),
@@ -1304,9 +1305,13 @@ actor OnchainSendAttemptService {
 
     /// Blocktank no longer opens channels for paid orders, so an accepted funding keeps only its sent activity: no
     /// transfer record is created, and the attempt resolves so later sends are not blocked.
+    /// One restore runs at a time; another caller meanwhile learns the outcome from `localResolutionPublisher`.
     private func restoreAcceptedTransfer(_ attempt: OnchainSendAttempt) async throws -> Bool {
         guard attempt.orderId != nil, let txid = attempt.txid else { return false }
         guard !attempt.localFollowupComplete else { return true }
+        guard transferFollowupInProgress == nil else { return false }
+        transferFollowupInProgress = attempt.id
+        defer { transferFollowupInProgress = nil }
         let attempt = try await winningFollowupAttempt(attempt)
         guard let context = attempt.followupContext else {
             throw OnchainSendAttemptError.localFollowupNotSaved

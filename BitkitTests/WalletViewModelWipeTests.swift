@@ -85,12 +85,15 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
 private final class CountingFollowup: OnchainSendLocalFollowupHandling, @unchecked Sendable {
     private let lock = NSLock()
     private var _count = 0
+    /// Runs before the save, so a test can hold a settle in flight.
+    var gate: (@Sendable () async -> Void)?
 
     var count: Int {
         lock.withLock { _count }
     }
 
     func save(_ attempt: OnchainSendAttempt) async throws -> OnchainActivity {
+        await gate?()
         lock.withLock { _count += 1 }
         let txid = try XCTUnwrap(attempt.txid)
         return OnchainActivity(
@@ -109,7 +112,8 @@ final class WalletViewModelWipeTests: XCTestCase {
 
     private func makeWallet(
         _ node: FakeNodeLifecycle,
-        onchainAttemptService: OnchainSendAttemptService = .shared,
+        // In memory, so a start's settle never reads or writes the simulator wallet's saved sends.
+        onchainAttemptService: OnchainSendAttemptService = OnchainSendAttemptService(store: MemoryAttemptStore()),
         nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout
     ) -> WalletViewModel {
         // A start would otherwise run the one-time routing data cleanup against VSS, and one that fails forgets the
@@ -282,12 +286,53 @@ final class WalletViewModelWipeTests: XCTestCase {
     }
 
     func testAStartSettlesAnAcceptedRequestSendOnceTheNodeIsUp() async throws {
+        let (wallet, attempts, walletId, followup) = try makeWalletWithAnAcceptedRequestSend()
+
+        try await wallet.start(walletIndex: 0)
+        await wallet.acceptedSendSettle?.value
+
+        XCTAssertEqual(followup.count, 1, "Its sent activity is saved once the node is up")
+        let blocking = try await attempts.unresolvedAttempt(walletId: walletId)
+        XCTAssertNil(blocking, "A new send is no longer sent to Send Pending")
+        try await wallet.stopForWipe()
+        XCTAssertNil(wallet.acceptedSendSettle, "A wipe waits out the settle")
+    }
+
+    func testAWipeWaitsOutASettleInFlightOnlyForItsBoundedTime() async throws {
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let (entered, enter) = AsyncStream<Void>.makeStream()
+        let (wallet, _, _, followup) = try makeWalletWithAnAcceptedRequestSend(nodeLifecycleWipeTimeout: .milliseconds(200))
+        followup.gate = {
+            enter.yield()
+            for await _ in released {
+                break
+            }
+        }
+        try await wallet.start(walletIndex: 0)
+        for await _ in entered {
+            break
+        }
+
+        await assertThrowsAsync { try await wallet.stopForWipe() } _: { error in
+            XCTAssertTrue(error is WipeWaitTimeoutError, "A settle stuck in a save fails the wipe step for Retry: \(error)")
+        }
+        XCTAssertNotNil(wallet.acceptedSendSettle)
+
+        release.yield()
+        try await wallet.stopForWipe()
+        XCTAssertNil(wallet.acceptedSendSettle, "The retry waits the settle out")
+    }
+
+    /// A wallet whose launch settle looks at another wallet, so only a start settles the accepted request send it holds.
+    private func makeWalletWithAnAcceptedRequestSend(
+        nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout
+    ) throws -> (WalletViewModel, OnchainSendAttemptService, String, CountingFollowup) {
         snapshotAppDefaultsDomain()
         // The launch settle reads the wallet index lazily; pointed at another wallet, it leaves this one to the start.
         let lightning = LightningService.shared
         let index = lightning.currentWalletIndex
         lightning.currentWalletIndex = 1
-        defer { lightning.currentWalletIndex = index }
+        addTeardownBlock { @MainActor in lightning.currentWalletIndex = index }
         let walletId = OnchainSendAttemptService.walletId(index: 0)
         let txid = String(repeating: "ab", count: 32)
         let accepted = OnchainSendAttempt(
@@ -302,16 +347,8 @@ final class WalletViewModelWipeTests: XCTestCase {
         try store.save([accepted])
         let followup = CountingFollowup()
         let attempts = OnchainSendAttemptService(store: store, localFollowup: followup)
-        let wallet = makeWallet(FakeNodeLifecycle(), onchainAttemptService: attempts)
-
-        try await wallet.start(walletIndex: 0)
-        await wallet.acceptedSendSettle?.value
-
-        XCTAssertEqual(followup.count, 1, "Its sent activity is saved once the node is up")
-        let blocking = try await attempts.unresolvedAttempt(walletId: walletId)
-        XCTAssertNil(blocking, "A new send is no longer sent to Send Pending")
-        try await wallet.stopForWipe()
-        XCTAssertNil(wallet.acceptedSendSettle, "A wipe waits out the settle")
+        let wallet = makeWallet(FakeNodeLifecycle(), onchainAttemptService: attempts, nodeLifecycleWipeTimeout: nodeLifecycleWipeTimeout)
+        return (wallet, attempts, walletId, followup)
     }
 
     // MARK: Start

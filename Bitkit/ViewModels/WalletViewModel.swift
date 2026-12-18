@@ -204,15 +204,6 @@ class WalletViewModel: ObservableObject {
             transferService: transferService,
             coreService: coreService
         )
-        Task {
-            do {
-                let walletId = OnchainSendAttemptService.walletId(index: lightningService.currentWalletIndex)
-                _ = try await onchainAttemptService.resumeAcceptedTransfer(walletId: walletId)
-                try await onchainAttemptService.resolveAcceptedRequestSend(walletId: walletId)
-            } catch {
-                Logger.warn("Accepted order local follow-up remains guarded: \(error)", context: "WalletViewModel")
-            }
-        }
         let onchainObservation: @Sendable (String, Bool) async -> Void = { txid, isConfirmed in
             let walletId = OnchainSendAttemptService.walletId(index: lightningService.currentWalletIndex)
             do {
@@ -243,6 +234,28 @@ class WalletViewModel: ObservableObject {
                 }
                 await self.updateBalanceState()
                 try? await self.refreshBip21(reportsError: false)
+            }
+        }
+        settleAcceptedSends { OnchainSendAttemptService.walletId(index: lightningService.currentWalletIndex) }
+    }
+
+    /// Settles accepted sends whose follow-up is still owed, at launch and again once a start brought up the node that can
+    /// read their fees. Each settle runs after the one before it and only while no wipe is closing the wallet, and a wipe
+    /// cancels and waits out the latest, which waits for the rest.
+    private func settleAcceptedSends(walletId: @escaping @MainActor () -> String) {
+        let previous = acceptedSendSettle
+        let attempts = onchainAttemptService
+        acceptedSendSettle = Task { [weak self] in
+            await previous?.value
+            let isAdmitted = { self.map { !$0.isStartAdmissionClosedForWipe && !WipeCoordinator.shared.isGateUp } ?? false }
+            do {
+                guard isAdmitted(), !Task.isCancelled else { return }
+                let walletId = walletId()
+                _ = try await attempts.resumeAcceptedTransfer(walletId: walletId)
+                guard isAdmitted(), !Task.isCancelled else { return }
+                try await attempts.resolveAcceptedRequestSend(walletId: walletId)
+            } catch {
+                Logger.warn("Accepted send local follow-up remains guarded: \(error)", context: "WalletViewModel")
             }
         }
     }
@@ -287,20 +300,8 @@ class WalletViewModel: ObservableObject {
         // A start that finished late does nothing more once a wipe is under way
         guard !isStartAdmissionClosedForWipe, !WipeCoordinator.shared.isGateUp else { return }
         // The settle at launch ran before the node could read the sends' fees; with the node up it can.
-        let attempts = onchainAttemptService
         let walletId = OnchainSendAttemptService.walletId(index: walletIndex)
-        acceptedSendSettle?.cancel()
-        acceptedSendSettle = Task { [weak self] in
-            let isAdmitted = { self.map { !$0.isStartAdmissionClosedForWipe && !WipeCoordinator.shared.isGateUp } ?? false }
-            do {
-                guard isAdmitted(), !Task.isCancelled else { return }
-                _ = try await attempts.resumeAcceptedTransfer(walletId: walletId)
-                guard isAdmitted(), !Task.isCancelled else { return }
-                try await attempts.resolveAcceptedRequestSend(walletId: walletId)
-            } catch {
-                Logger.warn("Accepted send local follow-up remains guarded: \(error)", context: "WalletViewModel")
-            }
-        }
+        settleAcceptedSends { walletId }
 
         do {
             try await lightningService.disconnectIdlePeers()
@@ -524,9 +525,14 @@ class WalletViewModel: ObservableObject {
     /// it reports: a start that failed leaves a node that is built but not running.
     func stopForWipe() async throws {
         closeStartAdmissionForWipe()
-        acceptedSendSettle?.cancel()
-        await acceptedSendSettle?.value
-        acceptedSendSettle = nil
+        if let settle = acceptedSendSettle {
+            settle.cancel()
+            guard await withDeadline(nodeLifecycleWipeTimeout, { await settle.value }) != nil else {
+                Logger.warn("An accepted send's settle held the wipe too long", context: "WalletViewModel")
+                throw WipeWaitTimeoutError(wait: "accepted send settle")
+            }
+            acceptedSendSettle = nil
+        }
         try await withNodeLifecycleLockForWipe {
             if nodeLifecycle.hasNode {
                 try await stopNodeLocked(clearEventCallback: true)
