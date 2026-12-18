@@ -1,4 +1,5 @@
 @testable import Bitkit
+import BitkitCore
 import XCTest
 
 final class PaykitRailCancellationTests: XCTestCase {
@@ -50,6 +51,20 @@ final class PaykitRailCancellationTests: XCTestCase {
         guard case let .failure(error) = await task.value else { return XCTFail("A cancelled withdrawal went on to send") }
         XCTAssertTrue(PaykitRailCancellation.stoppedBeforeDispatch(error))
         XCTAssertTrue(closed.isSet, "The journal closes as unsent")
+    }
+
+    func testACancelledUsdtPaymentIsRefusedAsNotSentBeforeItNeedsTheWallet() async {
+        let quote = UsdtQuote(bridgeProvider: nil, id: "quote", recipient: "recipient", destination: .arbitrum,
+                              amount: 1_000_000, receivedAmount: 1_000_000, maximumFee: 20, expiresAt: UInt64.max)
+        // With no wallet, a send that went on would fail as unavailable instead.
+        let rail = PaykitUsdtLiveRail(manager: { nil })
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await outcome { try await rail.send(quote) }
+        }
+
+        guard case let .failure(error) = await task.value else { return XCTFail("A cancelled USDT payment went on") }
+        XCTAssertEqual(error as? PaykitRailError, .notSent("cancelled"))
     }
 }
 

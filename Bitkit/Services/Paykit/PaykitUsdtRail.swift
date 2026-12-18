@@ -24,6 +24,19 @@ enum PaykitUsdtRailError: Error {
     case unavailable
 }
 
+private final class SubmissionMark: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    var isSet: Bool {
+        lock.withLock { value }
+    }
+
+    func set() {
+        lock.withLock { value = true }
+    }
+}
+
 /// `PaykitUsdtRail` over the app's `UsdtWalletManager`.
 final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
     static let shared = PaykitUsdtLiveRail()
@@ -91,10 +104,20 @@ final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
     }
 
     func send(_ quote: UsdtQuote) async throws {
+        guard !Task.isCancelled else { throw PaykitRailError.notSent("cancelled") }
         let wallet = try await wallet()
+        let reachedSubmission = SubmissionMark()
         do {
-            try await wallet.send(quote)
+            try await wallet.send(quote, recheckBeforeSubmission: {
+                try PaykitRailCancellation.check()
+                reachedSubmission.set()
+            })
         } catch let sendError {
+            // Refused before the last check passed, such as by a wipe or the cancellation itself: nothing went out.
+            guard reachedSubmission.isSet else {
+                let isCancelled = PaykitRailCancellation.stoppedBeforeDispatch(sendError) || sendError is CancellationError
+                throw PaykitRailError.notSent(isCancelled ? "cancelled" : PaykitWalletService.describe(sendError))
+            }
             // Core stores a transfer before it submits it, so none stored means nothing went out.
             let stored: UsdtTransfer?
             do {
