@@ -1483,7 +1483,7 @@ class BackupService {
                     usdtSnapshot = nil
                 }
                 let activeOnchainAttempt = try await OnchainSendAttemptService.shared.backupSnapshot(wallet: attemptWallet)
-                let payload = WalletBackupV1(
+                let payload = try WalletBackupV1(
                     version: 1,
                     createdAt: UInt64(Date().timeIntervalSince1970 * 1000),
                     transfers: transfers,
@@ -1492,7 +1492,9 @@ class BackupService {
                     usdtWallet: usdtSnapshot,
                     privatePaykitHighestReservedReceiveIndexByAddressType: reservedReceiveIndexes,
                     paykitSdkBackupState: legacyPaykit.paykitSdkBackupState,
-                    paykitPaymentState: legacyPaykit.paymentState(activeOnchainAttempt: activeOnchainAttempt),
+                    paykitPaymentState: legacyPaykit.paymentState(
+                        activeOnchainAttempt: activeOnchainAttempt, localProofs: LegacyPaykitWalletBackup.localProofs()
+                    ),
                     publicPaykitLegacyAddresses: legacyPublicAddresses
                 )
                 let data = try JSONEncoder().encode(payload)

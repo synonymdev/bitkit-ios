@@ -992,11 +992,68 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         XCTAssertEqual(fetches, 1)
     }
 
+    /// The fixture's attempt as one paying a v0.1 request from `payer`.
+    private func requestAttempt(payer: String) throws -> OnchainSendAttemptBackup {
+        var attempt = try XCTUnwrap(
+            JSONDecoder().decode([String: JSONValue].self, from: masterBackup)["paykitPaymentState"].flatMap {
+                if case let .object(state) = $0, case let .object(attempt) = state["activeOnchainAttempt"] {
+                    attempt
+                } else {
+                    nil
+                }
+            }
+        )
+        attempt["requestId"] = .object(["paymentRequestId": .string("r"), "counterparty": .string("c"), "billingPeriodStartsAt": .null])
+        attempt["payerIdentity"] = .string(payer)
+        return try JSONDecoder().decode(OnchainSendAttemptBackup.self, from: JSONEncoder().encode(attempt))
+    }
+
+    /// A started on-chain proof as 3.2.0 stored it on the device.
+    private func localProof(payer: String, address: String = "bcrt1qoriginal") -> [String: JSONValue] {
+        [
+            "identity": .string(payer), "requestId": .object(["paymentRequestId": .string("r"), "counterparty": .string("c")]),
+            "paymentAppId": .string("bitkit"), "paymentEndpointIdentifier": .string("btc-regtest-p2wpkh"),
+            "kind": .string("bitcoin-onchain-txid"), "paymentStarted": .bool(true), "onchainAddress": .string(address),
+            "onchainAmountSats": .int(1000), "onchainLocalFollowupComplete": .bool(false),
+        ]
+    }
+
+    func testARequestPaymentNewerThanTheBackupGoesUpWithItsLocalProofAsThreeTwoRestoresIt() throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        let remote = try LegacyPaykitWalletBackup(JSONDecoder().decode(WalletBackupV1.self, from: masterBackup))
+        let attempt = try requestAttempt(payer: payer)
+
+        let state = try XCTUnwrap(remote.paymentState(activeOnchainAttempt: attempt, localProofs: [localProof(payer: payer)]))
+
+        guard case let .array(proofs) = state.legacyPaykitState["pendingProofs"], case let .object(added) = proofs.last else {
+            return XCTFail("The local proof is not backed up")
+        }
+        XCTAssertEqual(proofs.count, 2, "The older remote proof stays")
+        XCTAssertEqual(added["requestId"], .object([
+            "paymentRequestId": .string("r"), "counterparty": .string("c"), "billingPeriodStartsAt": .null,
+        ]))
+        XCTAssertEqual(added["onchainMatchingTransactionIdsBeforeAttempt"], .array([]), "3.2.0 requires the field")
+        XCTAssertNil(added["onchainLocalFollowupComplete"], "Device-only fields stay on the device")
+
+        let again = try XCTUnwrap(LegacyPaykitWalletBackup(paykitPaymentState: state.legacyPaykitState)
+            .paymentState(activeOnchainAttempt: attempt, localProofs: [localProof(payer: payer)]))
+        XCTAssertEqual(again.legacyPaykitState, state.legacyPaykitState, "A proof already backed up is not added twice")
+    }
+
+    func testARequestPaymentWithoutAMatchingProofDefersTheUpload() throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        let remote = try LegacyPaykitWalletBackup(JSONDecoder().decode(WalletBackupV1.self, from: masterBackup))
+
+        XCTAssertThrowsError(try remote.paymentState(
+            activeOnchainAttempt: requestAttempt(payer: payer), localProofs: [localProof(payer: payer, address: "bcrt1qother")]
+        ), "3.2.0 would refuse this backup")
+    }
+
     func testAWalletWithoutPaykitStateWritesOnlyItsAttemptInTheV01Shape() async throws {
         let storage = MemoryLegacyStorage()
         let retained = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
         XCTAssertEqual(retained, LegacyPaykitWalletBackup())
-        XCTAssertNil(retained.paymentState(activeOnchainAttempt: nil))
+        XCTAssertNil(try retained.paymentState(activeOnchainAttempt: nil))
 
         let payload = try JSONDecoder().decode(WalletBackupV1.self, from: masterBackup)
         let attempt = try XCTUnwrap(payload.paykitPaymentState?.activeOnchainAttempt)
