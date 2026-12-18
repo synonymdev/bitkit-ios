@@ -34,11 +34,14 @@ enum PaykitPaymentOption: String, CaseIterable {
     }
 }
 
-/// What a savings fee quote depends on, so a review quotes again when any of it changes.
+/// What a savings fee quote depends on, so a review quotes again when any of it changes, as when it opened before the
+/// node ran or the savings balance arrives.
 struct SavingsQuoteKey: Equatable {
     let sats: UInt64?
     let address: String
     let rates: [UInt32]?
+    let isNodeRunning: Bool
+    let savingsSats: Int
 }
 
 /// The plan a Paykit payment stages from the user's choices.
@@ -69,6 +72,15 @@ enum PaykitPaymentChoice {
             }
         }
         return Task.isCancelled ? [:] : fees
+    }
+
+    /// The speed a payment review starts at: the user's default when the fee picker offers it, otherwise normal, since the
+    /// fees are quoted only for the picker's speeds.
+    static func pickerSpeed(_ defaultSpeed: TransactionSpeed) -> TransactionSpeed {
+        switch defaultSpeed {
+        case .fast, .normal, .slow: defaultSpeed
+        case .instant, .custom: .normal
+        }
     }
 
     /// What an authorized payment does: the plan the user reviewed is paid as it is, or, when its savings fee quoted again

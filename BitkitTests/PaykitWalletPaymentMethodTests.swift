@@ -1159,6 +1159,12 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         )
     }
 
+    func testAReviewStartsAtASpeedItQuotesAFeeFor() {
+        XCTAssertEqual(PaykitPaymentChoice.pickerSpeed(.slow), .slow)
+        XCTAssertEqual(PaykitPaymentChoice.pickerSpeed(.custom(satsPerVByte: 7)), .normal, "A custom default rate has no quoted fee")
+        XCTAssertEqual(PaykitPaymentChoice.pickerSpeed(.instant), .normal)
+    }
+
     func testAnAuthorizedPaymentPaysOnlyThePlanReviewedAndAChangedSavingsFeeIsReviewedAgain() async {
         let reviewed = PaykitPaymentPlan(rail: .onchain, amountSats: 20000, satsPerVbyte: 10, savingsFeeCapSats: 6120)
 
