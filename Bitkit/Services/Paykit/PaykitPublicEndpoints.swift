@@ -26,7 +26,6 @@ actor PaykitPublicEndpoints {
 
     static let invoiceKey = "paykitPublicInvoice"
     static let v01RemovedKey = "paykitV01PublicEndpointsRemoved"
-    static let v01EndpointsPath = "/pub/paykit/v0/apps/bitkit/endpoints/"
     static let invoiceExpirySecs: UInt32 = 86400
     /// An invoice with less left is replaced, so a payer never reads one about to expire.
     static let invoiceRefreshBufferSecs: UInt64 = 30 * 60
@@ -62,7 +61,7 @@ actor PaykitPublicEndpoints {
             isInvoicePaid: { try await PaykitLivePaymentRails.shared.receivedLightning(paymentHash: $0, msats: 0) != nil },
             address: { try await ReceiveAddressReservationStore.shared.publicAddress(for: $0, isCurrent: $1) },
             usdtAddress: { try await PaykitUsdtLiveRail.shared.ownAddress() },
-            removeV01Endpoints: { try await PaykitPublicEndpoints.removeV01Endpoints(identity: $0, isCurrent: $1) },
+            removeV01Endpoints: { try await PaykitV01Endpoints.remove(identity: $0, isCurrent: $1) },
             now: { UInt64(Date().timeIntervalSince1970) }
         )
     }
@@ -495,29 +494,6 @@ actor PaykitPublicEndpoints {
             try Self.check(generation)
             isV01CleanupOwed = true
             Logger.warn("Paykit v0.1 endpoints not removed: \(error)", context: Self.context)
-        }
-    }
-
-    /// Deletes the endpoint files Paykit v0.1 published, which 3.2.0 payers still read. The registry and the profile
-    /// copy under `/pub/paykit/` stay.
-    static func removeV01Endpoints(identity: String, isCurrent: @escaping @Sendable () -> Bool) async throws {
-        func check() throws {
-            try Task.checkCancellation()
-            guard isCurrent() else { throw CancellationError() }
-        }
-        try check()
-        let secret = try await PubkySessionService.shared.requireSessionSecret(expectedIdentity: identity)
-        try check()
-        let files: [String]
-        do {
-            files = try await pubkySessionList(sessionSecret: secret, dirPath: v01EndpointsPath)
-        } catch let PubkyError.FetchFailed(reason) where reason.contains("404") {
-            return
-        }
-        for url in files {
-            guard let range = url.range(of: v01EndpointsPath), !url.hasSuffix("/") else { continue }
-            try check()
-            try await pubkySessionDelete(sessionSecret: secret, path: String(url[range.lowerBound...]))
         }
     }
 }
