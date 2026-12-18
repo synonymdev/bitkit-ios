@@ -78,6 +78,7 @@ final class ContactLinkRouter {
     }
 
     typealias Prepare = @MainActor (URL, AppViewModel, PubkyProfileManager, ContactsManager, @escaping @MainActor () -> Bool) async -> Bool
+    typealias AwaitWallet = @MainActor (_ isWanted: @escaping @MainActor () -> Bool) async throws -> ContactLinkWalletWait
 
     private let isPaykitUIEnabled: () -> Bool
     private let prepare: Prepare
@@ -85,10 +86,15 @@ final class ContactLinkRouter {
     private var isSceneActive = false
     private var preparation: Preparation?
 
-    init(isPaykitUIEnabled: @escaping () -> Bool = { PaykitFeatureFlags.isUIEnabled }, prepare: Prepare? = nil) {
+    init(
+        isPaykitUIEnabled: @escaping () -> Bool = { PaykitFeatureFlags.isUIEnabled },
+        // Before the wallet wait, so a trailing closure is the preparation.
+        prepare: Prepare? = nil,
+        awaitWallet: @escaping AwaitWallet = { try await ContactsManager.awaitWallet(isWanted: $0) }
+    ) {
         self.isPaykitUIEnabled = isPaykitUIEnabled
         self.prepare = prepare ?? { url, app, profile, contacts, isCurrent in
-            await Self.prepare(url, app: app, profile: profile, contacts: contacts, isCurrent: isCurrent)
+            await Self.prepare(url, app: app, profile: profile, contacts: contacts, isCurrent: isCurrent, awaitWallet: awaitWallet)
         }
     }
 
@@ -166,7 +172,8 @@ final class ContactLinkRouter {
         app: AppViewModel,
         profile: PubkyProfileManager,
         contacts: ContactsManager,
-        isCurrent: @escaping @MainActor () -> Bool
+        isCurrent: @escaping @MainActor () -> Bool,
+        awaitWallet: AwaitWallet
     ) async -> Bool {
         do {
             return try await preparePubkyContactLink(
@@ -176,7 +183,7 @@ final class ContactLinkRouter {
             return false
         } catch PaykitContactsError.walletUnavailable {
             // The Paykit wallet may still be opening: the link waits for it within its limit, then routes or fails.
-            return await prepareAfterWallet(url, app: app, profile: profile, contacts: contacts, isCurrent: isCurrent)
+            return await prepareAfterWallet(url, app: app, profile: profile, contacts: contacts, isCurrent: isCurrent, awaitWallet: awaitWallet)
         } catch {
             guard isCurrent() else { return false }
             Logger.warn("Failed to load contacts before routing contact link: \(error)", context: "ContactLinkRouter")
@@ -196,11 +203,12 @@ final class ContactLinkRouter {
         app: AppViewModel,
         profile: PubkyProfileManager,
         contacts: ContactsManager,
-        isCurrent: @escaping @MainActor () -> Bool
+        isCurrent: @escaping @MainActor () -> Bool,
+        awaitWallet: AwaitWallet
     ) async -> Bool {
         let wait: ContactLinkWalletWait
         do {
-            wait = try await ContactsManager.awaitWallet(isWanted: isCurrent)
+            wait = try await awaitWallet(isCurrent)
         } catch {
             return false
         }
