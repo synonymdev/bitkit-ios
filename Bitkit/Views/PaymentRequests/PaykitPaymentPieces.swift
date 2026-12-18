@@ -115,7 +115,7 @@ extension PaykitPaymentChoice {
             Logger.info("No Pubky Swaps route for \(sats) sats: \(kind)", context: "PaykitPaymentPieces")
             return nil
         }
-        return quote.debitSat - sats
+        return PubkySwapsRouteService.reviewedFeeSats(sats: sats, debitSats: quote.debitSat)
     }
 }
 
