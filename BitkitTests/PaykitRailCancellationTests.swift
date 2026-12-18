@@ -1,0 +1,76 @@
+@testable import Bitkit
+import XCTest
+
+final class PaykitRailCancellationTests: XCTestCase {
+    /// Each rail's send reports the shared check's refusal in its own shape; every one of them reads as sent nothing.
+    func testEveryRailReadsTheSharedCheckAsCancelledBeforeDispatch() {
+        let stopped = PaykitRailCancellation.Stopped()
+        let rails: [(rail: String, error: Error)] = [
+            ("lightning", stopped),
+            ("lightning through the app", Bitkit.AppError(message: "refused", debugMessage: nil, underlyingError: stopped)),
+            ("swap hold invoice", Bitkit.AppError(message: "refused", debugMessage: nil, underlyingError: stopped)),
+            ("savings", OnchainSendAttemptError.preDispatch(stopped)),
+            ("savings cancelled", OnchainSendAttemptError.preDispatch(CancellationError())),
+            ("spark", SparkWithdrawalNotSent(underlying: stopped)),
+            ("spark cancelled", SparkWithdrawalNotSent(underlying: CancellationError())),
+        ]
+
+        for (rail, error) in rails {
+            XCTAssertTrue(PaykitRailCancellation.stoppedBeforeDispatch(error), rail)
+            XCTAssertFalse(PaykitLivePaymentRails.sentNothing(error), "\(rail): the cancelled check decides, not the refusal rule")
+        }
+        XCTAssertFalse(PaykitRailCancellation.stoppedBeforeDispatch(SparkWithdrawalNotSent(underlying: URLError(.timedOut))))
+        XCTAssertFalse(PaykitRailCancellation.stoppedBeforeDispatch(OnchainSendAttemptError.preDispatch(URLError(.timedOut))))
+    }
+
+    func testTheCheckRefusesOnlyACancelledPayment() async {
+        XCTAssertNoThrow(try PaykitRailCancellation.check())
+
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return Result { try PaykitRailCancellation.check() }
+        }
+        guard case let .failure(error) = await task.value else { return XCTFail("A cancelled payment passed the check") }
+        XCTAssertTrue(error is PaykitRailCancellation.Stopped)
+    }
+
+    func testACancelledSparkWithdrawalClosesItsJournalAndSendsNothing() async {
+        let closed = LockedFlag()
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await outcome {
+                try await SparkManager.startJournaledWithdrawal(
+                    writeJournal: {},
+                    beforeSend: { try PaykitRailCancellation.check() },
+                    closeUnsent: { closed.set() }
+                )
+            }
+        }
+
+        guard case let .failure(error) = await task.value else { return XCTFail("A cancelled withdrawal went on to send") }
+        XCTAssertTrue(PaykitRailCancellation.stoppedBeforeDispatch(error))
+        XCTAssertTrue(closed.isSet, "The journal closes as unsent")
+    }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    var isSet: Bool {
+        lock.withLock { value }
+    }
+
+    func set() {
+        lock.withLock { value = true }
+    }
+}
+
+private func outcome(_ body: () async throws -> Void) async -> Result<Void, Error> {
+    do {
+        try await body()
+        return .success(())
+    } catch {
+        return .failure(error)
+    }
+}

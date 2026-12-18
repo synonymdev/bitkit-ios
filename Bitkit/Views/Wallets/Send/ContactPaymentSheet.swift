@@ -321,8 +321,9 @@ struct ContactPaymentSheet: View {
         )
     }
 
+    /// Also reached from the confirmation alert, so it checks the sheet is still the one shown too.
     private func pay(_ plan: PaykitPaymentPlan) async {
-        guard !isPaying else { return }
+        guard !isPaying, isShown, sheets.activeSheetConfiguration?.presentationID == config.presentationID else { return }
         isPaying = true
         defer { isPaying = false }
         do {
