@@ -206,6 +206,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                     feeSats: 0, feeRate: satsPerVbyte, tags: [], contact: nil, createdAt: Self.nowSeconds()
                 ),
                 approvedMiningFeeSats: maxFeeSats,
+                // A payment cancelled while its transaction was prepared stops before the broadcast.
+                beforeBroadcastAttempt: { try Task.checkCancellation() },
                 // Kept before the broadcast, so a crash after it resolves by this txid.
                 onPrepared: { [sends] txid in
                     guard sends.update(attemptId, { $0.candidateTxid = txid }) else { throw PaykitRailError.notSent("send record unavailable") }
@@ -214,6 +216,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             )
         } catch let OnchainSendAttemptError.preDispatch(error) where error is SparkFundingChanged {
             throw notSent(attemptId, Self.feeAboveReviewed)
+        } catch let OnchainSendAttemptError.preDispatch(error) where error is CancellationError {
+            throw notSent(attemptId, "cancelled")
         } catch OnchainSendAttemptError.preDispatch {
             throw notSent(attemptId, "on-chain send not prepared")
         } catch OnchainSendAttemptError.blocked {

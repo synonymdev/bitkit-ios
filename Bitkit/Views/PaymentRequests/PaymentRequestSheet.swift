@@ -186,6 +186,8 @@ struct PaymentRequestSheet: View {
     @State private var usdtFeeCap: UInt64?
     @State private var authorization = PaymentAuthorization()
     @State private var isPaying = false
+    /// False once the sheet is closed, so a payment authorized meanwhile is never sent.
+    @State private var isShown = false
     @State private var isDeclining = false
     @State private var isEnablingUsdt = false
     @State private var question: PaykitPaymentConfirmation?
@@ -267,6 +269,8 @@ struct PaymentRequestSheet: View {
         .accessibilityIdentifier("PaymentRequestSheet")
         .interactiveDismissDisabled(isPaying || isDeclining)
         .paymentAuthorization(authorization)
+        .onAppear { isShown = true }
+        .onDisappear { isShown = false }
         // Opened from the list too: a request the user saw never opens on its own afterwards.
         .task(id: request.id) {
             if let identity = PaykitWalletService.openWalletIdentity {
@@ -289,7 +293,7 @@ struct PaymentRequestSheet: View {
                 }
                 return
             }
-            speed = settings.defaultTransactionSpeed == .instant ? .normal : settings.defaultTransactionSpeed
+            speed = PaykitPaymentChoice.pickerSpeed(settings.defaultTransactionSpeed)
             option = PaykitPaymentChoice.defaultOption(sats: sats, spendingSats: UInt64(max(wallet.maxSendLightningSats, 0)))
             await feeEstimatesManager.getEstimates()
             // A sheet closed meanwhile asks for no quote and keeps none.
@@ -301,7 +305,10 @@ struct PaymentRequestSheet: View {
             spendingOnchainFee = fee
         }
         // Quoted apart from the spending quote, and again once the wallet's address or the fee estimates arrive.
-        .task(id: SavingsQuoteKey(sats: request.usdtUnits == nil ? sats : nil, address: wallet.onchainAddress, rates: feeRates)) {
+        .task(id: SavingsQuoteKey(
+            sats: request.usdtUnits == nil ? sats : nil, address: wallet.onchainAddress, rates: feeRates,
+            isNodeRunning: wallet.nodeLifecycleState == .running, savingsSats: wallet.spendableOnchainBalanceSats
+        )) {
             savingsFees = [:]
             guard request.usdtUnits == nil else { return }
             let savings = await quoteSavingsFees()
@@ -391,7 +398,8 @@ struct PaymentRequestSheet: View {
         isPaying = true
         let recheck = await PaykitPaymentChoice.recheck(reviewed, speed: reviewedSpeed, quoteSavingsFees: { await quoteSavingsFees() })
         isPaying = false
-        guard !Task.isCancelled else { return }
+        // The button's task outlives the sheet, so a sheet closed during Face ID, the PIN or the quote pays nothing.
+        guard isShown else { return }
         switch recheck {
         case let .pay(plan):
             reviewedPlan = plan

@@ -57,6 +57,8 @@ struct ContactPaymentSheet: View {
     @State private var publicEndpoints: [PaykitPublicEndpoint] = []
     @State private var isClockBehind = false
     @State private var isPaying = false
+    /// False once the sheet is closed, so a payment authorized meanwhile is never sent.
+    @State private var isShown = false
     @State private var question: PaykitPaymentConfirmation?
     @State private var confirmed: [PaymentRefusal] = []
     /// The plan the user reviewed and authorized; a confirmation pays it, not one a later fee estimate changed.
@@ -110,8 +112,10 @@ struct ContactPaymentSheet: View {
         .accessibilityIdentifier("ContactPaymentSheet")
         .interactiveDismissDisabled(isPaying)
         .paymentAuthorization(authorization)
+        .onAppear { isShown = true }
+        .onDisappear { isShown = false }
         .task {
-            speed = settings.defaultTransactionSpeed == .instant ? .normal : settings.defaultTransactionSpeed
+            speed = PaykitPaymentChoice.pickerSpeed(settings.defaultTransactionSpeed)
             await feeEstimatesManager.getEstimates()
         }
         .task(id: sats) {
@@ -124,7 +128,10 @@ struct ContactPaymentSheet: View {
             spendingOnchainFee = fee
         }
         // Quoted apart from the spending quote, and again once the wallet's address or the fee estimates arrive.
-        .task(id: SavingsQuoteKey(sats: sats, address: wallet.onchainAddress, rates: feeRates)) {
+        .task(id: SavingsQuoteKey(
+            sats: sats, address: wallet.onchainAddress, rates: feeRates,
+            isNodeRunning: wallet.nodeLifecycleState == .running, savingsSats: wallet.spendableOnchainBalanceSats
+        )) {
             savingsFees = [:]
             let savings = await quoteSavingsFees()
             guard !Task.isCancelled else { return }
@@ -291,7 +298,8 @@ struct ContactPaymentSheet: View {
         isPaying = true
         let recheck = await PaykitPaymentChoice.recheck(reviewed, speed: reviewedSpeed, quoteSavingsFees: { await quoteSavingsFees() })
         isPaying = false
-        guard !Task.isCancelled else { return }
+        // The button's task outlives the sheet, so a sheet closed during Face ID, the PIN or the quote pays nothing.
+        guard isShown else { return }
         switch recheck {
         case let .pay(plan):
             reviewedPlan = plan
