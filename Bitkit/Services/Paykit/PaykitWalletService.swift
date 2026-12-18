@@ -39,6 +39,13 @@ final class PaykitWalletStarts {
     }
 }
 
+extension PaykitHomeserver {
+    /// The homeserver on the app's own grant session.
+    static func app() -> PaykitHomeserver {
+        PaykitHomeserver(sessionSecret: { await PubkySessionService.shared.sessionSecret(for: $0) })
+    }
+}
+
 /// Paykit v0.2's wallet on this device: it enrolls the user's own identity (or reopens the installed app), resumes the
 /// payments a restart cut short and reads the feed. Off while `PaykitFeatureFlags` is off.
 final class PaykitWalletService: Sendable {
@@ -91,6 +98,18 @@ final class PaykitWalletService: Sendable {
         if feedReads.takeWake(identity: identity) {
             feedWaker.wake()
         }
+    }
+
+    /// The payable requests for a push wake, read by a wallet opened for the wake alone (`PaykitWalletWake`), which pays
+    /// nothing and shuts down before this returns. Nil while the app holds the wallet (its own feed reads them), or when
+    /// the wallet is off, not installed, in use by another process or fails to open.
+    func openForWake() async -> [PaykitIncomingRequest]? {
+        guard await lifecycle.wallet == nil, await Self.allowsOpen(), let secretKeyHex = Self.heldSecretKeyHex(),
+              let identity = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+        else { return nil }
+        var wake = PaykitWalletWake(homeserver: { PaykitHomeserver.app() })
+        wake.identity = { identity }
+        return await wake.openForWake()
     }
 
     func start() async {
@@ -264,7 +283,7 @@ final class PaykitWalletService: Sendable {
         let store = try PaykitWalletStore(directory: Env.paykitStorage)
         let host = try WalletHost(
             store: store,
-            homeserver: PaykitHomeserver(),
+            homeserver: PaykitHomeserver.app(),
             method: PaykitWalletPaymentMethod(rails: PaykitLivePaymentRails.shared),
             declaration: PaykitWalletPaymentMethod.declaration,
             endpoints: PaykitWalletPaymentMethod.endpoints
