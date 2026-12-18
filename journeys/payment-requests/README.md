@@ -33,8 +33,8 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
 - When Paykit has a question (the request may already be paid, the contact is blocked, a restore held
   it), the sheet's Pay (`PaymentRequestConfirmPay`), after authorization, first shows a system alert titled "Pay this request?" with Cancel and Pay. The alert has
   no identifiers; assert on its text.
-- The Home bell (`PaymentRequestsBell`) shows while a request can be paid, including one that may
-  already be paid. It opens the Payment Requests list, which nothing else opens, with PAYMENT
+- The Home bell (`PaymentRequestsBell`) shows whenever Paykit UI is on, so sent requests and history
+  stay reachable; its count is only read out. It opens the Payment Requests list, which nothing else opens, with PAYMENT
   REQUESTS for active requests and EARLIER for finished ones. Only a payable card has Pay and
   Dismiss; a request that may already be paid, was held by a restore or comes from a deleted contact
   is payable after the user's yes, and its card shows "Action required" above the buttons. Any other

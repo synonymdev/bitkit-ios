@@ -1,6 +1,6 @@
 <journey name="Payment Request Summary">
   <description>
-    Verifies that the Payment Request sheet shows who the request is from and what it is for, shows "Not specified" in For when the request has no note, and that the requester's Sent card follows the request's status. Requires two Bitkit instances saved as each other's contacts, built with Paykit UI enabled, with the payer funded to cover 21,000 sats plus fees. The iOS layout check uses a 375-point-wide device with enlarged Dynamic Type; Android uses 320 dp. See README.md. The requester follows its request on the Sent screen: its bell shows only while it has an incoming request to pay, so the layout check runs on the payer's list.
+    Verifies that the Payment Request sheet shows who the request is from and what it is for, shows "Not specified" in For when the request has no note, and that the requester's Sent card follows the request's status. Requires two Bitkit instances saved as each other's contacts, built with Paykit UI enabled, with the payer funded to cover 21,000 sats plus fees. The iOS layout check uses a 375-point-wide device with enlarged Dynamic Type; Android uses 320 dp. See README.md. The requester follows its request on the Sent screen, reached from its bell; the layout check runs on the payer's list.
   </description>
   <actions>
     <action>On the requester, send the payer contact a Payment Request for 21,000 sats with the note "Lunch last week"</action>
