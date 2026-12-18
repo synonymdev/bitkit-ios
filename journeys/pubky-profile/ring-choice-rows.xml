@@ -35,6 +35,6 @@
     <action>Straight away, capture a snapshot and a screenshot before adoption finishes</action>
     <action>Verify from the snapshot that every Ring row is disabled while the identity is adopted. A disabled button drops out of the snapshot's Targets list, so the signal is the "PubkyChoiceRing_" rows missing from Targets while the choice screen is still showing. If adoption finished before the capture, report "already adopted" rather than failing</action>
     <action>Verify from the screenshot that only the tapped row shows a spinner, in place of its key icon, while it keeps its avatar and every other row keeps its key icon and its name or truncated key. The key-icon spinner has no identifier, so a snapshot cannot settle this. If adoption finished before the capture, report "already adopted" rather than failing</action>
-    <action>Verify the choice screen gives way to the contact import overview (id "ContactImportOverviewProfile") or Pay Contacts (id "PayContactsContinue")</action>
+    <action>Verify the choice screen gives way to the contact import overview (id "ContactImportOverviewProfile") or Profile (id "ProfileEdit")</action>
   </actions>
 </journey>
