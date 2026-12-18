@@ -458,6 +458,8 @@ actor PubkySessionService {
 
     private let backend: Backend
     private(set) var session: PubkyGrantSession?
+    /// The secret of the last session `activate` made current, whatever a teardown did to `session` after.
+    private var lastActivatedSecret: String?
     private var configuring: Task<Void, Error>?
     /// Moves on with every sign-out, forget, wipe and profile teardown. A sign-in change is refused when called during a
     /// teardown, and keeps the value from its call: at its turn and after every await it stops once the value moved on or
@@ -730,12 +732,16 @@ actor PubkySessionService {
             throw error
         }
         await revoke(replaced, ifReplacedBy: session)
+        // A teardown during the revoke owns the state from here; the sign-in never reports done.
+        try check(epoch)
         return session
     }
 
     /// A fresh sign-in of the same identity, a Dispatch scope extension included, leaves no grant it replaced live.
+    /// Revokes the grant `newSession` took over once it took its place, also when a teardown cleared the session after. A
+    /// sign-in that failed before then leaves the old grant as it was.
     private func revoke(_ replaced: PubkyGrantSession?, ifReplacedBy newSession: PubkyGrantSession) async {
-        guard let replaced, session?.sessionSecret == newSession.sessionSecret, replaced.sessionSecret != newSession.sessionSecret,
+        guard let replaced, lastActivatedSecret == newSession.sessionSecret, replaced.sessionSecret != newSession.sessionSecret,
               PubkyPublicKeyFormat.matches(replaced.publicKey, newSession.publicKey)
         else { return }
         do {
@@ -779,6 +785,7 @@ actor PubkySessionService {
             try Keychain.upsert(key: .pubkySecretKey, data: Data(secretKeyHex.utf8))
         }
         session = newSession
+        lastActivatedSecret = newSession.sessionSecret
         if let publicKey {
             await backend.activateCachedIdentity(publicKey, previousPublicKey)
             // The hop to the main actor lets a sign-out or wipe run; one that did owns the state from here.

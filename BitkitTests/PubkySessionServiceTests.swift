@@ -279,6 +279,78 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(entries, ["signIn 0", "signIn 1", "revoke secret-0"], "The replaced grant is revoked once the new one is current")
     }
 
+    /// A service whose second sign-in replaces the first one's grant, with a hook in that sign-in and in the revoke.
+    private func replacingService(
+        calls: CallLog, revokeFails: Bool = false, onSecondSignIn: @escaping @Sendable (PubkySessionService) async -> Void = { _ in },
+        onRevoke: @escaping @Sendable (PubkySessionService) async -> Void = { _ in }
+    ) async throws -> (PubkySessionService, String) {
+        let secretKeyHex = String(repeating: "01", count: 32)
+        let ownKey = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+        let holder = ServiceHolder()
+        let service = PubkySessionService(backend: .stub(signIn: { _ in
+            let count = await calls.entries.filter { $0.hasPrefix("signIn") }.count
+            await calls.record("signIn \(count)")
+            if count == 1, let service = await holder.service {
+                await onSecondSignIn(service)
+            }
+            let capabilities = count == 0 ? "" : PubkySessionService.dispatchCapabilities
+            return PubkyGrantSession(sessionSecret: "secret-\(count)", publicKey: ownKey, clientId: "", capabilities: capabilities)
+        }, revoke: { secret in
+            await calls.record("revoke \(secret)")
+            if let service = await holder.service {
+                await onRevoke(service)
+            }
+            if revokeFails {
+                throw CancellationError()
+            }
+        }))
+        await holder.set(service)
+        return (service, secretKeyHex)
+    }
+
+    func testAFailedRevokeLeavesTheNewDispatchSessionCurrent() async throws {
+        let calls = CallLog()
+        let (service, secretKeyHex) = try await replacingService(calls: calls, revokeFails: true)
+        _ = try await service.signIn(secretKeyHex: secretKeyHex)
+
+        try await service.ensureDispatchSession(secretKeyHex: secretKeyHex)
+
+        let session = await service.session
+        XCTAssertEqual(session?.sessionSecret, "secret-1")
+        let entries = await calls.entries
+        XCTAssertEqual(entries, ["signIn 0", "signIn 1", "revoke secret-0"])
+    }
+
+    func testATeardownDuringTheRevokeFailsTheSignInButTheReplacedGrantIsStillRevoked() async throws {
+        let calls = CallLog()
+        let (service, secretKeyHex) = try await replacingService(calls: calls, onRevoke: { await $0.holdForWalletWipe() })
+        _ = try await service.signIn(secretKeyHex: secretKeyHex)
+
+        do {
+            try await service.ensureDispatchSession(secretKeyHex: secretKeyHex)
+            XCTFail("A teardown during the revoke owns the state")
+        } catch PubkyServiceError.identityChanged {}
+
+        let entries = await calls.entries
+        XCTAssertEqual(entries, ["signIn 0", "signIn 1", "revoke secret-0"])
+        await service.resetForWalletWipe()
+    }
+
+    func testASignInATeardownStopsBeforeItsSessionTakesOverRevokesNothing() async throws {
+        let calls = CallLog()
+        let (service, secretKeyHex) = try await replacingService(calls: calls, onSecondSignIn: { await $0.holdForWalletWipe() })
+        _ = try await service.signIn(secretKeyHex: secretKeyHex)
+
+        do {
+            try await service.ensureDispatchSession(secretKeyHex: secretKeyHex)
+            XCTFail("A teardown before activation stops the sign-in")
+        } catch PubkyServiceError.identityChanged {}
+
+        let entries = await calls.entries
+        XCTAssertEqual(entries, ["signIn 0", "signIn 1"], "The old grant was never replaced, so it is not revoked")
+        await service.resetForWalletWipe()
+    }
+
     func testARestoreAsksOnlyForThePaykitScopeEveryV01SessionHolds() {
         XCTAssertEqual(PubkySessionService.restoreCapabilities, "/pub/paykit/:rw")
         XCTAssertTrue(PubkySessionService.sessionCapabilities.hasPrefix("/pub/paykit/:rw,"), "Sessions Bitkit creates still restore")
@@ -655,6 +727,27 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertNil(session)
     }
 
+    @MainActor
+    func testAWalletStopThatRunsOutStillRemovesTheV01EndpointsBeforeTheSessionEnds() async throws {
+        let service = PubkySessionService(backend: .stub(signIn: { _ in Self.grantSession(secret: "session-secret") }))
+        _ = try await service.signIn(secretKeyHex: "secret-key")
+        let events = TeardownEvents()
+
+        do {
+            try await AppReset.withPubkySessionsHeld(service, removeV01Endpoints: {
+                let session = await service.session
+                events.record("remove session=\(session != nil)")
+            }, stopPaykitWallet: {
+                try? await Task.sleep(for: .seconds(60))
+            }, timeout: .milliseconds(20)) {
+                events.record("body")
+            }
+            XCTFail("A Paykit wallet that doesn't stop in time fails the attempt")
+        } catch is WipeWaitTimeoutError {}
+
+        XCTAssertEqual(events.take(), ["remove session=true"], "A retried wipe would find no session to remove them with")
+    }
+
     func testSignOutVoidsRegisteredIdentity() async throws {
         let service = PubkySessionService(backend: .stub(signUp: { _, _, _ in Self.grantSession(secret: "signup-secret") }))
         let identity = try await service.registerIdentity(secretKeyHex: "secret-key", homeserverPublicKey: Self.rawPublicKey, signupCode: nil)
@@ -870,6 +963,14 @@ private final class Gate: @unchecked Sendable {
 
     func open() {
         release.continuation.finish()
+    }
+}
+
+private actor ServiceHolder {
+    private(set) var service: PubkySessionService?
+
+    func set(_ service: PubkySessionService) {
+        self.service = service
     }
 }
 
