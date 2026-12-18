@@ -83,14 +83,14 @@ final class PaykitWalletContactsTests: XCTestCase {
         ])
     }
 
-    func testRemoveDropsKeptAndReplyThenBlocks() async throws {
+    func testRemoveDropsTheReplyThenBlocksThenDropsTheKeptPeerLast() async throws {
         let peer = try key(1)
         let wallet = FakeWallet(peers: [AllowedPeer(pubky: peer.bytes, kept: true, reply: reply)])
 
         try await contacts(wallet).removeContact(publicKey: peer.publicKey)
 
         let calls = await wallet.calls
-        XCTAssertEqual(calls, [.allowList, .removeKept(peer.bytes), .removeReply(peer.bytes), .block(peer.bytes)])
+        XCTAssertEqual(calls, [.allowList, .removeReply(peer.bytes), .block(peer.bytes), .removeKept(peer.bytes)])
     }
 
     func testRemoveCallsOnlyWhatThePeerHolds() async throws {
@@ -102,7 +102,7 @@ final class PaykitWalletContactsTests: XCTestCase {
         try await contacts(wallet).removeContact(publicKey: blocked.publicKey)
 
         let calls = await wallet.calls
-        XCTAssertEqual(calls, [.allowList, .removeKept(kept.bytes), .block(kept.bytes), .allowList])
+        XCTAssertEqual(calls, [.allowList, .block(kept.bytes), .removeKept(kept.bytes), .allowList])
     }
 
     /// Applies each write to its allow list, and fails `removeReply`, as a dropped connection would.
@@ -135,7 +135,7 @@ final class PaykitWalletContactsTests: XCTestCase {
         }
     }
 
-    func testARemovalThatFailsPartwayStillBlocksThePeerAndReportsTheFailure() async throws {
+    func testARemovalThatFailsPartwayKeepsThePeerListedForAnotherDelete() async throws {
         let peer = try key(1)
         let wallet = FailingReplyRemovalWallet(peer: AllowedPeer(pubky: peer.bytes, kept: true, reply: reply))
 
@@ -144,8 +144,8 @@ final class PaykitWalletContactsTests: XCTestCase {
             XCTFail("The failed reply removal is reported")
         } catch is FailingReplyRemovalWallet.Failed {}
 
-        let blocked = try await PaykitWalletContacts(wallet: { wallet }).blocked()
-        XCTAssertTrue(blocked.contains(peer.publicKey), "A peer no longer listed is blocked, so it loses its reply admission")
+        let listed = try await PaykitWalletContacts(wallet: { wallet }).contacts().contains { $0.publicKey == peer.publicKey }
+        XCTAssertTrue(listed, "The peer stays listed, so the delete can run again")
     }
 
     func testContactsAreKeptPeersNotDeniedInTheAllowListsOrder() async throws {

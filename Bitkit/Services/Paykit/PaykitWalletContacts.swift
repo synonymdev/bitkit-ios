@@ -45,30 +45,21 @@ struct PaykitWalletContacts: PaykitContactsHost {
         try await wallet.allowConnect(payee: peer)
     }
 
-    /// Removes only the admission reasons the peer holds, then blocks it unless it is already blocked.
+    /// Removes the reply admission, blocks the peer, and drops it from the kept peers last, each only when it applies. A
+    /// delete cut short keeps the peer listed, so it can be deleted again, as Bitkit for Android does.
     func removeContact(publicKey: String) async throws {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet()
         let list = try await wallet.allowList()
         let allowed = list.peers.first { $0.pubky == peer }
-        // The peer is blocked even when a removal write fails: one no longer kept would otherwise be neither listed, so
-        // nothing retries it, nor blocked, so it keeps its reply admission.
-        var removalError: Error?
-        do {
-            if allowed?.kept == true {
-                try await wallet.removeKeptPeer(peer: peer)
-            }
-            if allowed?.reply != nil {
-                try await wallet.removeReply(peer: peer)
-            }
-        } catch {
-            removalError = error
+        if allowed?.reply != nil {
+            try await wallet.removeReply(peer: peer)
         }
         if !list.deny.contains(peer) {
             try await wallet.block(peer: peer)
         }
-        if let removalError {
-            throw removalError
+        if allowed?.kept == true {
+            try await wallet.removeKeptPeer(peer: peer)
         }
     }
 
