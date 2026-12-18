@@ -264,13 +264,22 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 to: address, amountSats: sats, contact: nil, maxFeeSats: maxFeeSats, idempotencyKey: withdrawalKey,
                 beforeSend: { try PaykitRailCancellation.check() }
             )
-        } catch let refused as SparkWithdrawalNotSent {
-            throw notSent(attemptId, PaykitRailCancellation.stoppedBeforeDispatch(refused) ? "cancelled" : "spark withdrawal refused")
+        } catch {
+            guard let reason = Self.sparkRefusal(error) else { throw PaykitRailInDoubt() }
+            throw notSent(attemptId, reason)
         }
         // Spark returns its payment id while it gives no txid yet; the journal settles it later.
         guard Self.isTxid(sent) else { throw PaykitRailInDoubt() }
         sends.update(attemptId) { $0.txid = sent }
         return sent
+    }
+
+    /// Why a Spark withdrawal that ended in `error` paid nothing, or nil when it may still pay: Spark refuses one that
+    /// never left as `SparkWithdrawalNotSent`, while any other answer, such as one still pending, can still go out. That
+    /// one is in doubt, so the journal settles it and the same payment is never sent again.
+    static func sparkRefusal(_ error: Error) -> String? {
+        guard let refused = error as? SparkWithdrawalNotSent else { return nil }
+        return PaykitRailCancellation.stoppedBeforeDispatch(refused) ? "cancelled" : "spark withdrawal refused"
     }
 
     private func sendThroughSwap(address: String, sats: UInt64, maxFeeSats: UInt64?, attemptId: String) async throws -> String {
