@@ -703,6 +703,7 @@ class ContactsManager: ObservableObject {
 
         Logger.info("Added contact \(PubkyPublicKeyFormat.redacted(prefixedKey))", context: "ContactsManager")
         removedContactKeys.remove(prefixedKey)
+        unfinishedRemovals.remove(prefixedKey)
 
         rememberResolvedProfile(profile, for: prefixedKey)
         guard !contacts.contains(where: { $0.publicKey == prefixedKey }) else { return }
@@ -959,6 +960,10 @@ class ContactsManager: ObservableObject {
     private var runningRemovals: [String: Set<UUID>] = [:]
     /// Moves on a sign-out or a switch to another identity, never on the session's first load.
     private var removalSession = 0
+    /// Contacts whose removal failed this removal session. A removal takes the contact off the allow list before it drops
+    /// its reply grant and blocks it, so one that failed partway is no longer listed as saved, and only this set brings it
+    /// back to a later delete-all.
+    private var unfinishedRemovals: Set<String> = []
 
     func isRemoving(publicKey: String) -> Bool {
         runningRemovals.keys.contains { PubkyPublicKeyFormat.matches($0, publicKey) }
@@ -974,6 +979,7 @@ class ContactsManager: ObservableObject {
     private func endRemovalSession() {
         removalSession += 1
         runningRemovals = [:]
+        unfinishedRemovals = []
     }
 
     /// Removes the contact from the allow list and blocks it, so it does not come back on its own, then drops its
@@ -999,8 +1005,10 @@ class ContactsManager: ObservableObject {
         } catch {
             // A sign-out or reset that closed the wallet fails the removal with a wallet error; that is its cancellation.
             guard isCurrent() else { throw CancellationError() }
+            unfinishedRemovals.insert(prefixedKey)
             throw error
         }
+        unfinishedRemovals.remove(prefixedKey)
         guard isCurrent() else {
             Logger.info("Kept the contacts a reset loaded during a contact removal", context: "ContactsManager")
             throw CancellationError()
@@ -1034,14 +1042,18 @@ class ContactsManager: ObservableObject {
         }
         guard isCurrent() else { throw CancellationError() }
 
+        var keys = entries.map { Self.contactKey(for: $0.publicKey) }
+        keys += unfinishedRemovals.subtracting(keys).sorted()
         var deletedKeys = Set<String>()
         var failure: Error?
         // A reset or another identity's wallet may take over meanwhile; nothing removes that session's contacts.
-        for entry in entries where isCurrent() {
+        for key in keys where isCurrent() {
             do {
-                try await contactsHost.removeContact(publicKey: entry.publicKey)
-                deletedKeys.insert(Self.contactKey(for: entry.publicKey))
+                try await contactsHost.removeContact(publicKey: key)
+                deletedKeys.insert(key)
             } catch {
+                guard isCurrent() else { break }
+                unfinishedRemovals.insert(key)
                 failure = failure ?? error
             }
         }
@@ -1049,6 +1061,7 @@ class ContactsManager: ObservableObject {
             Logger.info("Kept the contacts a reset loaded while deleting all contacts", context: "ContactsManager")
             throw CancellationError()
         }
+        unfinishedRemovals.subtract(deletedKeys)
         for key in deletedKeys {
             tagChanges[key]?.cancel()
             tagChanges[key] = nil
