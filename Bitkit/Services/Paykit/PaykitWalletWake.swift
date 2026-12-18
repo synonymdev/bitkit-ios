@@ -53,8 +53,10 @@ struct PaykitWalletWake {
 
     /// The payable requests, nil when Paykit is off, the wallet isn't installed for the identity, another process holds
     /// it (`InUse`), or it fails to open or read. The wallet is always shut down before this returns.
-    func openForWake() async -> [PaykitIncomingRequest]? {
-        guard isEnabled(), let identity = identity(), let state = try? enrollment.load(), state.identity == identity, let appId = state.appId,
+    /// Stops early, shut down and with nil, once `isCurrent` turns false, as at a wipe or shutdown in the app.
+    func openForWake(isCurrent: @Sendable () -> Bool = { true }) async -> [PaykitIncomingRequest]? {
+        guard isCurrent(), isEnabled(),
+              let identity = identity(), let state = try? enrollment.load(), state.identity == identity, let appId = state.appId,
               FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: directory).path)
         else { return nil }
         let wallet: PaykitWakeWallet
@@ -66,7 +68,11 @@ struct PaykitWalletWake {
         }
         do {
             for _ in 0 ..< Self.maxReceives {
-                guard try await wallet.receive() else { break }
+                guard isCurrent(), try await wallet.receive() else { break }
+            }
+            guard isCurrent() else {
+                await wallet.shutdown()
+                return nil
             }
             let requests = try await wallet.requests().compactMap { request -> PaykitIncomingRequest? in
                 guard let payee = try? Self.publicKey(request.id.payee) else { return nil }

@@ -635,6 +635,50 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertNil(wallet)
     }
 
+    func testAStartAndAWipeWaitForAWakeAndTheWipeEndsIt() async throws {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+        let wake = Task {
+            await lifecycle.whileClosed { attempt -> Bool? in
+                recorder.record("wake")
+                while attempt.isCurrent, !recorder.released {
+                    try? await Task.sleep(nanoseconds: 1_000_000)
+                }
+                recorder.record(attempt.isCurrent ? "wake done" : "wake stopped")
+                return true
+            }
+        }
+        await waitUntil { recorder.events.contains("wake") }
+
+        let start = Task { await lifecycle.start() }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(recorder.events, ["wake"], "The start waits for the wake, so it never finds the store in use")
+        recorder.release()
+        _ = await wake.value
+        await start.value
+        let wakeWhileOpen = await lifecycle.whileClosed { _ -> Bool? in true }
+        XCTAssertNil(wakeWhileOpen, "No wake opens a second handle while the app holds the wallet")
+        await lifecycle.shutdown()
+
+        let recorder2 = Recorder()
+        let wiped = makeLifecycle(recorder2)
+        let wake2 = Task {
+            await wiped.whileClosed { attempt -> Bool? in
+                recorder2.record("wake")
+                while attempt.isCurrent {
+                    try? await Task.sleep(nanoseconds: 1_000_000)
+                }
+                recorder2.record("wake stopped")
+                return nil
+            }
+        }
+        await waitUntil { recorder2.events.contains("wake") }
+        try await wiped.wipe()
+        _ = await wake2.value
+
+        XCTAssertEqual(recorder2.events, ["wake", "wake stopped", "remove store"], "The wipe ends the wake and deletes the store after it")
+    }
+
     func testACloseReturnsWhileTheFeedWaits() async {
         let waker = PaykitFeedWaker<Int>()
         let waiting = expectation(description: "the feed waits")
