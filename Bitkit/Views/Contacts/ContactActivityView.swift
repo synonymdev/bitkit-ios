@@ -40,15 +40,16 @@ struct ContactActivityView: View {
         .task(id: reloads) {
             // A newer reload cancels this one, so a late answer never overwrites a newer list.
             if reloads == 0 {
-                resolveContactName()
+                resolveContactName(in: contactsManager.contacts)
             }
             await loadActivities(showLoading: reloads == 0 || activities.isEmpty)
         }
         .onReceive(activityList.activitiesChangedPublisher) { _ in
             reloads += 1
         }
-        .onReceive(contactsManager.$contacts) { _ in
-            resolveContactName()
+        // @Published sends before it stores, so the name comes from the list sent, not the one still stored.
+        .onReceive(contactsManager.$contacts) { contacts in
+            resolveContactName(in: contacts)
         }
     }
 
@@ -134,8 +135,12 @@ struct ContactActivityView: View {
         return PubkyPublicKeyFormat.displayTruncated(publicKey)
     }
 
-    private func resolveContactName() {
-        contactName = contactsManager.contacts.first(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) })?.displayName ?? ""
+    private func resolveContactName(in contacts: [PubkyContact]) {
+        contactName = Self.savedName(of: publicKey, in: contacts)
+    }
+
+    static func savedName(of publicKey: String, in contacts: [PubkyContact]) -> String {
+        contacts.first(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) })?.displayName ?? ""
     }
 
     private func loadActivities(showLoading: Bool) async {
