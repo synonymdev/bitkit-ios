@@ -58,7 +58,8 @@ final class PaykitImportedAllowanceHistoryTests: XCTestCase {
         try sut.refresh(local: own, merged: vssMergeJson(category: "WALLET", local: own, stored: wallet(["journal": [paid("r1", 12)]])))
 
         let group: [String: Any] = ["id": "mine"]
-        let filled = try sut.fillGaps(wallet(["groups": [group]]))
+        let built = try wallet(["groups": [group]])
+        let filled = try sut.fillGaps(built, own: built)
 
         let entry = try XCTUnwrap(allowances(in: filled)[identity] as? [String: Any])
         XCTAssertEqual((entry["groups"] as? [[String: Any]])?.first?["id"] as? String, "mine")
@@ -66,10 +67,62 @@ final class PaykitImportedAllowanceHistoryTests: XCTestCase {
         XCTAssertEqual((entry["autoPaidSatsByAllowance"] as? [String: NSNumber])?[key], 12)
     }
 
+    func testAWritePutsTheReconciledTotalsOverTheStaleOnesTheMergedCopyBrought() throws {
+        let own = try wallet(nil)
+        let android = try wallet(["journal": [paid("r1", 12)], "autoPaidRequestIds": [request("r1")],
+                                  "autoPaidSatsByAllowance": [key: 12]])
+        try sut.refresh(local: own, merged: vssMergeJson(category: "WALLET", local: own, stored: android))
+        try sut.refresh(
+            local: own,
+            merged: vssMergeJson(category: "WALLET", local: own, stored: wallet(["journal": [paid("r1", 12), paid("r2", 7)]]))
+        )
+
+        let filled = try sut.fillGaps(android, own: own)
+
+        let entry = try XCTUnwrap(allowances(in: filled)[identity] as? [String: Any])
+        XCTAssertEqual((entry["autoPaidSatsByAllowance"] as? [String: NSNumber])?[key], 19)
+        XCTAssertEqual(journalIds(entry), ["r1", "r2"])
+    }
+
+    func testAnIdentityOnlyTheOtherPhoneHasIsWrittenSoThisAppCanReadItBack() throws {
+        let own = try wallet(nil)
+        try sut.refresh(local: own, merged: vssMergeJson(category: "WALLET", local: own, stored: wallet(["journal": [paid("r1", 12)]])))
+
+        let written = try JSONDecoder().decode(WalletBackupV1.self, from: sut.fillGaps(own, own: own))
+
+        XCTAssertEqual(written.paykitPaymentState?.allowances?.byIdentity[identity]?.journal.count, 1)
+    }
+
+    func testAWriteThatSkipsTheMergeForASeenCopyStillCarriesTheHistory() async throws {
+        let own = try wallet(nil)
+        let stored = try wallet(["journal": [paid("r1", 12)]])
+        let writes = ImportedHistoryWrites()
+        let service = try BackupService(
+            defaults: makeIsolatedDefaults(),
+            backupData: { _ in own },
+            putMerged: { _, seen, merge, build in
+                // The client merges a copy it has not seen, and builds without merging one it has.
+                if seen.digest == nil {
+                    try await merge(stored)
+                }
+                return try await writes.add(build())
+            },
+            importedAllowanceHistory: sut
+        )
+
+        _ = await service.triggerBackup(category: .wallet)
+        _ = await service.triggerBackup(category: .wallet)
+
+        let copies = await writes.copies
+        XCTAssertEqual(copies.count, 2)
+        let entry = try XCTUnwrap(allowances(in: XCTUnwrap(copies.last))[identity] as? [String: Any])
+        XCTAssertEqual(journalIds(entry), ["r1"])
+    }
+
     func testAWriteWithNothingSavedStaysAsBuilt() throws {
         let own = try wallet(nil)
 
-        XCTAssertEqual(try sut.fillGaps(own), own)
+        XCTAssertEqual(try sut.fillGaps(own, own: own), own)
     }
 
     private var key: String {
@@ -108,5 +161,14 @@ final class PaykitImportedAllowanceHistoryTests: XCTestCase {
 
     private func journalIds(_ entry: [String: Any]) -> [String] {
         (entry["journal"] as? [[String: Any]] ?? []).compactMap { ($0["requestId"] as? [String: Any])?["paymentRequestId"] as? String }
+    }
+}
+
+private actor ImportedHistoryWrites {
+    var copies: [Data] = []
+
+    func add(_ data: Data) -> Bitkit.MergedCopy {
+        copies.append(data)
+        return Bitkit.MergedCopy.of(data, version: Int64(copies.count))
     }
 }

@@ -10,6 +10,10 @@ struct PaykitImportedAllowanceHistory {
     private static let paidIds = "autoPaidRequestIds"
     private static let paidSats = "autoPaidSatsByAllowance"
     private static let fields = [groups, journal, paidIds, paidSats]
+    /// The fields an allowance state needs to be read back, for an identity only the other device has.
+    private static let newEntry: [String: Any] = [
+        groups: [], journal: [], "presentedProposalIds": [], "unannouncedOfferIds": [], "notifiedRequestIds": [],
+    ]
 
     var load: () throws -> Data? = { try Keychain.load(key: .paykitImportedAllowanceHistory) }
     var save: (Data) throws -> Void = { try Keychain.upsert(key: .paykitImportedAllowanceHistory, data: $0) }
@@ -42,23 +46,26 @@ struct PaykitImportedAllowanceHistory {
         try save(JSONSerialization.data(withJSONObject: updated, options: [.sortedKeys]))
     }
 
-    /// `wallet`, a wallet backup this device is about to write, with each allowance field it has empty filled from the
-    /// saved history. Throws when the history can't be read, so the write never drops it.
-    func fillGaps(_ wallet: Data) throws -> Data {
+    /// `wallet`, a wallet backup this device is about to write, with each allowance field this device's own copy `own` has
+    /// empty set from the saved history, which holds the newest of what the merges brought, reconciled totals included.
+    /// Throws when the history can't be read, so the write never drops it.
+    func fillGaps(_ wallet: Data, own: Data) throws -> Data {
         let saved = try loadAll()
         guard !saved.isEmpty, var root = try JSONSerialization.jsonObject(with: wallet) as? [String: Any] else { return wallet }
+        let mine = Self.allowances(in: own)
         var payments = root["paykitPaymentState"] as? [String: Any] ?? [:]
         var allowances = payments["allowances"] as? [String: Any] ?? [:]
         for (identity, history) in saved {
-            var entry = allowances[identity] as? [String: Any] ?? [:]
-            for (field, value) in history as? [String: Any] ?? [:] where Self.isEmpty(entry[field]) {
+            var entry = allowances[identity] as? [String: Any] ?? Self.newEntry
+            let ownEntry = mine[identity] as? [String: Any]
+            for (field, value) in history as? [String: Any] ?? [:] where Self.isEmpty(ownEntry?[field]) {
                 entry[field] = value
             }
             allowances[identity] = entry
         }
         payments["allowances"] = allowances
         root["paykitPaymentState"] = payments
-        return try JSONSerialization.data(withJSONObject: root)
+        return try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes])
     }
 
     private func loadAll() throws -> [String: Any] {
@@ -98,8 +105,10 @@ struct PaykitImportedAllowanceHistory {
     }
 
     private static func requestKey(_ request: [String: Any]) -> String {
-        [request["paymentRequestId"], request["counterparty"], request["billingPeriodStartsAt"]]
-            .map { ($0 as? String) ?? "" }
+        let counterparty = request["counterparty"] as? String ?? ""
+        return [request["paymentRequestId"] as? String, PubkyPublicKeyFormat.normalized(counterparty) ?? counterparty,
+                request["billingPeriodStartsAt"] as? String]
+            .map { $0 ?? "" }
             .joined(separator: "\u{1F}")
     }
 

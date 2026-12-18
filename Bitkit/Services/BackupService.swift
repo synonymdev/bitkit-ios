@@ -176,6 +176,7 @@ class BackupService {
     private let isSparkExitActive: () async -> Bool
     private let uploadBackup: (String, Data) async throws -> Void
     private let putMerged: PutMerged?
+    private let importedAllowanceHistory: PaykitImportedAllowanceHistory
     private let mergeStoredCopy: MergeStored
     private let applyWalletAdditions: (BackupMerge.WalletAdditions) async throws -> Void
     private let waitForBackupDelay: () async throws -> Void
@@ -225,6 +226,7 @@ class BackupService {
             try await BackupService.applyMergedWallet($0)
         },
         walletRestoreGate: WalletBackupRestoreGate = .keychain,
+        importedAllowanceHistory: PaykitImportedAllowanceHistory = PaykitImportedAllowanceHistory(),
         waitForBackupDelay: @escaping () async throws -> Void = {
             try await Task.sleep(nanoseconds: 5_000_000_000)
         },
@@ -260,6 +262,7 @@ class BackupService {
         self.mergeStoredCopy = mergeStoredCopy
         self.applyWalletAdditions = applyWalletAdditions
         self.walletRestoreGate = walletRestoreGate
+        self.importedAllowanceHistory = importedAllowanceHistory
         self.fetchBackup = fetchBackup
         self.backupData = backupData
         self.usdtRecoveryBackup = usdtRecoveryBackup
@@ -783,7 +786,7 @@ class BackupService {
                 let local = try await LocalMergeStateUnavailable.wrapping(build)
                 let mergedData = try Self.mergeJson(.wallet, local: local, stored: stored)
                 // The other device's allowance history is kept apart, for this device's backup copy only.
-                try PaykitImportedAllowanceHistory().refresh(local: local, merged: mergedData)
+                try self.importedAllowanceHistory.refresh(local: local, merged: mergedData)
                 try await LocalMergeStateUnavailable.wrapping {
                     try await self.applyWalletAdditions(BackupMerge.walletAdditions(merged: mergedData, local: local, stored: stored))
                 }
@@ -792,7 +795,7 @@ class BackupService {
                 let local = try await build()
                 let copy = try BackupMerge.keepingOwnWalletState(merged: merged.applied(to: local, category: .wallet), local: local)
                 // Also when the merge was skipped for a copy already seen, so the other device's history stays.
-                return try PaykitImportedAllowanceHistory().fillGaps(copy)
+                return try self.importedAllowanceHistory.fillGaps(copy, own: local)
             })
             self.setMergedCopy(stored, category: .wallet)
         }
