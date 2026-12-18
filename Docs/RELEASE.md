@@ -58,7 +58,7 @@ Increment `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `Bitkit.xcodeproj
 
 Build numbers are kept in sync between Android and iOS. They may be incremented multiple times per release if issues are patched during testing.
 
-Using sed (only updates the app and notification extension targets; test targets use different values and are unaffected):
+Using sed, update the app, notification extension and widget. Verify Debug and Release for each shipping target and preserve the test target values.
 
 ```bash
 # Replace old build number (e.g. 180) with new (e.g. 181)
@@ -80,52 +80,23 @@ git commit -S -m "chore: version 2.0.7" &&
 
 ### Create PR
 
-Create a PR from `release-2.0.7` targeting `master` with title `chore: bump version 2.0.7`. This PR stays open during QA and is merged post-release.
+Create a PR ready for review from `release-2.0.7` targeting `master` with title `chore: bump version 2.0.7`. Verify that the new PR is ready so PR checks start. Preserve the review status of an existing PR when resuming. Keep the PR open until the release is live.
 
 ### Tag the Candidate and Create the GitHub Draft
 
-Create a signed `vX.Y.Z-rc1` tag on the candidate commit. Get `previous_release_tag` from the previous published GitHub release before generating notes. An older release may still point to its RC tag.
+Create a signed `vX.Y.Z-rc1` tag on the candidate commit:
 
 ```bash
 git tag -s v2.0.7-rc1 -m "v2.0.7-rc1" &&
   git tag -v v2.0.7-rc1 &&
-  git push origin refs/tags/v2.0.7-rc1 &&
-  gh release create v2.0.7-rc1 \
-    --title "v2.0.7" \
-    --draft \
-    --verify-tag \
-    --generate-notes \
-    --notes-start-tag "$previous_release_tag"
+  git push origin refs/tags/v2.0.7-rc1
 ```
 
-If the signed RC tag exists only locally after an interrupted push, verify its signature and commit, and push it before creating the draft. Share the draft link for release-note review.
+If the signed RC tag exists only locally after an interrupted push, verify its signature and commit, then push the same tag. Follow the [draft preparation procedure](../.agents/commands/release.md#5-tag-the-candidate-and-prepare-the-github-draft) to use the signed RC’s versioned changelog, create or update the draft, and verify its body and current URL. If the version section is missing or empty, defer the draft and store copy and continue candidate verification.
 
 ### Generate Store Release Notes
 
-Write a concise user-facing summary (2-3 sentences) based on the auto-generated changelog. Translate into English, French, Spanish, Portuguese, and German. Save to `.ai/release-notes-{version}.md`:
-
-```markdown
-# Release Notes v2.0.7
-
-## English
-Summary of changes for end users.
-
-## French
-Résumé des modifications pour les utilisateurs.
-
-## Spanish
-Resumen de cambios para los usuarios.
-
-## Portuguese
-Resumo das alterações para os utilizadores.
-
-## German
-Zusammenfassung der Änderungen für Endnutzer.
-```
-
-Share this file for review. Keep the approved English summary in the GitHub draft’s `Store Release Notes` section, replacing that section when it already exists and preserving the changelog.
-
-Apply the shared [store release-note checks](https://github.com/synonymdev/bitkit/blob/master/docs/store-release-notes.md) before generating/translating notes and again before submission. Record the guide revision, policy check date and language/sync results in `.ai/store-notes-check-{version}.md`. These translated notes are later pasted into App Store Connect when submitting for review (step 4).
+Use the [store-note procedure](../.agents/commands/release.md#6-generate-store-release-notes) to write and review the locale-labelled copy from the tagged changelog, then synchronize the approved English summary to the draft. Apply the shared [store release-note checks](https://github.com/synonymdev/bitkit/blob/master/docs/store-release-notes.md) before generating notes and again before submission. Record the guide revision, policy check date and language/sync results in `.ai/store-notes-check-{version}.md`. Verify the saved notes in each live App Store Connect locale in step 4.
 
 ---
 
@@ -156,7 +127,7 @@ Test the build on TestFlight. Follow the [automated verification step](../.agent
 
 ### Patching Issues During QA
 
-Commit the fix and the incremented `CURRENT_PROJECT_VERSION` for the new build. Verify the signed commit and push the release branch to origin so the release PR includes the fixes before you tag the candidate. Use the next unused signed RC tag for that commit, for example `v2.0.7-rc2`. Repeat only the tag creation, signature verification and tag push commands from RC1. Preserve the previous candidate tags. Edit the existing GitHub draft to use the new RC tag, keep the approved store notes and refresh the changelog. Archive in Xcode, upload to TestFlight, and record the new tag, commit and build number before testing it.
+Commit the fix and the incremented `CURRENT_PROJECT_VERSION` for the new build. Verify the signed commit and push the release branch to origin so the release PR includes the fixes before you tag the candidate. Use the next unused signed RC tag for that commit, for example `v2.0.7-rc2`. Repeat only the tag creation, signature verification and tag push commands from RC1. Preserve the previous candidate tags. Follow the [draft preparation procedure](../.agents/commands/release.md#5-tag-the-candidate-and-prepare-the-github-draft) to reuse or create the draft for the new RC and verify the tag, changelog and URL. Archive in Xcode, upload to TestFlight, and record the new tag, commit and build number before testing it.
 
 ### Promote the Approved Candidate
 
@@ -168,7 +139,7 @@ git tag -s v2.0.7 'v2.0.7-rc4^{commit}' -m "v2.0.7" &&
   git push origin refs/tags/v2.0.7
 ```
 
-If the final tag already exists, verify its signature and confirm that it points to the approved commit. Stop on a mismatch and preserve the existing tag. If the verified final tag exists only locally after an interrupted push, push it before editing the draft. Confirm the remote final tag resolves to the approved RC commit. Edit the existing GitHub release to use the final tag, clear **Set as a pre-release** if selected, and **save as a draft**. Keep the approved release notes and assets.
+If the final tag already exists, verify its signature and confirm that it points to the approved commit. Stop on a mismatch and preserve the existing tag. If the verified final tag exists only locally after an interrupted push, push it before editing the draft. Follow the [promotion procedure](../.agents/commands/release.md#8-promote-the-candidate-and-publish-after-store-rollout) to verify the final tag, reconcile the draft with the approved candidate and read it back before submission.
 
 ---
 
