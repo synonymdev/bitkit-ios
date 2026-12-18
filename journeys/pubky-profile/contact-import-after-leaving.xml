@@ -12,16 +12,16 @@
     its follows as contacts, so sign out of it in Bitkit before running the journey again. See
     README.md.
 
-    The import saves only to the device and can finish before Back is tapped; if Pay Contacts opens
+    The import saves only to the device and can finish before Back is tapped; if Profile opens
     first, report "already imported" rather than failing.
   </description>
   <actions>
     <action>Tap the header profile button (id "ProfileButton"); if the profile intro (id "ProfileIntro") shows, tap Continue (id "ProfileIntro-button")</action>
     <action>Tap the Ring row (id "PubkyChoiceRing_&lt;pubky&gt;") of the identity that follows many pubkys</action>
     <action>Wait for the contact import overview (id "ContactImportOverviewProfile", predicate exists) and note the number of friends the summary (id "ContactImportOverviewSummary") shows</action>
-    <action>Tap Import All (id "ContactImportOverviewImportAll") and straight away tap Back (id "NavigationBack"). If Pay Contacts (id "PayContactsContinue") shows instead, the import finished first: report "already imported" and stop</action>
+    <action>Tap Import All (id "ContactImportOverviewImportAll") and straight away tap Back (id "NavigationBack"). If Profile (id "ProfileEdit") shows instead, the import finished first: report "already imported" and stop</action>
     <action>Verify Home shows (id "ProfileButton", predicate exists)</action>
-    <action>Wait ten seconds and verify Home still shows and Pay Contacts (id "PayContactsContinue") has not opened</action>
+    <action>Wait ten seconds and verify Home still shows and Profile (id "ProfileEdit") has not opened</action>
     <action>Tap the menu button (id "HeaderMenu"), then Contacts (id "DrawerContacts"); if the contacts intro shows, tap its continue button</action>
     <action>Verify Contacts lists one row (id "Contact_&lt;pubky&gt;") for each of the friends the overview counted</action>
   </actions>

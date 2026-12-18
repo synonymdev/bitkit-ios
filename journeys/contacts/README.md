@@ -30,7 +30,8 @@ Contacts list. It has not yet been ported to Android.
 
 The import journeys (`import-all-contacts.xml`, `import-selected-contacts.xml`,
 `import-friend-count.xml`) cannot run on Paykit v0.2: the import is offered only after adopting a
-Ring identity, and Ring identities cannot use contacts. They are kept for when the import comes back.
+Ring identity, and Ring identities cannot use contacts. They are kept for when the import comes back, and
+already finish on Profile as the import screens now do.
 `ContactImportUITests.swift` drives the import screens through the `-contact-import-ui-test` fixture,
 whose follows are saved through a Paykit contacts host the fixture holds.
 
