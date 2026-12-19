@@ -521,6 +521,18 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(fromSavings.failures, [EndpointFailure(id: 1, error: .NotSubmitted(reason: "balance too low"))])
     }
 
+    func testOnchainFromSavingsNeedsTheAmountAndItsFeeCap() throws {
+        rails.balances = (0, 1800)
+        let candidates = [candidate(1, p2wpkh)]
+
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 300)
+        XCTAssertEqual(try method().selectEndpoints(candidates: candidates, amount: PaykitBitcoin.amount(sats: 1500)).payable, [1])
+
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 301)
+        let short = try method().selectEndpoints(candidates: candidates, amount: PaykitBitcoin.amount(sats: 1500))
+        XCTAssertEqual(short.failures, [EndpointFailure(id: 1, error: .NotSubmitted(reason: "balance too low"))])
+    }
+
     func testSelectionFailsUnknownEndpointsAndAmountsItCantRead() throws {
         rails.balances = (1_000_000, 1_000_000)
         let unsupported = MethodError.NotSubmitted(reason: "unsupported endpoint")

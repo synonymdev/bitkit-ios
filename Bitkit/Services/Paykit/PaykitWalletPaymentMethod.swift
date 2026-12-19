@@ -192,7 +192,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 continue
             }
             let fromSpending = rail == .lightning || plan?.viaSpending == true
-            let fee = rail == .onchain && fromSpending ? plan?.spendingFeeCapSats ?? 0 : 0
+            let fee = rail == .onchain ? (fromSpending ? plan?.spendingFeeCapSats : plan?.savingsFeeCapSats) ?? 0 : 0
             let (needed, overflow) = sats.addingReportingOverflow(fee)
             guard !overflow, (fromSpending ? balances.lightning : balances.onchain) >= needed else {
                 failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: "balance too low")))
