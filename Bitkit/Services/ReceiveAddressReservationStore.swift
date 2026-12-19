@@ -185,8 +185,9 @@ actor ReceiveAddressReservationStore {
         isCurrent: @escaping @Sendable () -> Bool = { true }
     ) async throws -> String {
         let addressType = addressType ?? .fromStorage(defaults.string(forKey: "selectedAddressType"))
-        let monitored = LDKNode.AddressType.parseCommaSeparated(defaults.string(forKey: "addressTypesToMonitor") ?? "nativeSegwit")
-        let isMonitored = isMonitored ?? { monitored.contains($0) }
+        // The node always monitors the selected type, also when a restore left it out of the monitored list.
+        let state = LightningService.addressTypeStateFromUserDefaults(defaults)
+        let isMonitored = isMonitored ?? { $0 == state.selectedType || state.monitoredTypes.contains($0) }
         let started = generation
         try check(started, isCurrent)
         if let assignment = ledger.publicAssignments?[publicKey],

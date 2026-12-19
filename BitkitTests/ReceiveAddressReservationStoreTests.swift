@@ -260,6 +260,20 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         XCTAssertEqual(snapshot?["nativeSegwit"], 3)
     }
 
+    func testTheSelectedTypesPublicAddressStaysThoughItIsOutOfTheMonitoredList() async throws {
+        let defaults = try makeIsolatedDefaults()
+        // As a restore can leave it: the node monitors the selected type, which the list leaves out.
+        defaults.set("taproot", forKey: "selectedAddressType")
+        defaults.set("nativeSegwit", forKey: "addressTypesToMonitor")
+        let wallet = AddressWallet()
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: wallet.operations)
+
+        let first = try await store.publicAddress(for: bob)
+        let again = try await store.publicAddress(for: bob)
+
+        XCTAssertEqual(again, first, "An unused address of the selected type is kept, not replaced at each sync")
+    }
+
     func testANewPublicAddressSkipsOneAlreadyUsed() async throws {
         let wallet = AddressWallet()
         let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: wallet.operations)
