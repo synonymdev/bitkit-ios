@@ -5014,6 +5014,7 @@ private final class LockedCalls: @unchecked Sendable {
 private enum TeardownSeams {
     typealias Seam = @MainActor () async -> Void
     private static var saved: (begin: Seam, stop: Seam, end: Seam, isNodeRunning: @MainActor () -> Bool, start: @MainActor () -> Void)?
+    private static var savedV01: (remove: @MainActor (String) -> Void, drop: @MainActor () -> Void)?
 
     static func stub() {
         saved = (
@@ -5026,6 +5027,10 @@ private enum TeardownSeams {
         // A failed sign-out starts the wallet again, which must not reach the live node or Paykit wallet.
         PubkyProfileManager.isNodeRunning = { false }
         PubkyProfileManager.startPaykitWallet = { XCTFail("A test started the live Paykit wallet") }
+        // Neither may touch the simulator's own defaults or homeserver.
+        savedV01 = (PubkyProfileManager.removeV01EndpointsOnce, PubkyProfileManager.dropUnnamedV01Removal)
+        PubkyProfileManager.removeV01EndpointsOnce = { _ in }
+        PubkyProfileManager.dropUnnamedV01Removal = {}
     }
 
     static func restore() {
@@ -5036,6 +5041,11 @@ private enum TeardownSeams {
         PubkyProfileManager.isNodeRunning = saved.isNodeRunning
         PubkyProfileManager.startPaykitWallet = saved.start
         self.saved = nil
+        if let savedV01 {
+            PubkyProfileManager.removeV01EndpointsOnce = savedV01.remove
+            PubkyProfileManager.dropUnnamedV01Removal = savedV01.drop
+            self.savedV01 = nil
+        }
     }
 }
 

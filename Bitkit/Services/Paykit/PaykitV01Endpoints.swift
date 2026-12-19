@@ -16,6 +16,8 @@ enum PaykitV01Endpoints {
     /// Set once by the update from a version that held a Pubky session, so v0.1 may have published that identity's
     /// endpoints from this device; cleared once they are removed.
     static let owedKey = "paykitV01EndpointsRemovalOwed"
+    /// The identity the first restore after the update named, which the owed removal is for from then on.
+    static let owedIdentityKey = "paykitV01EndpointsRemovalOwedIdentity"
     static let pageSize: UInt16 = 100
 
     /// The calls the removal makes, so a test can stand in for the homeserver: a page of a folder's listing after
@@ -27,24 +29,33 @@ enum PaykitV01Endpoints {
 
     /// For the session the launch restores: removes its identity's endpoints while the update still owes it, that is for
     /// the identity this device held on v0.1, and never for one signed in, created, adopted or restored from a backup since,
-    /// which may still be live on a device with v0.1. A failure only logs, so the next launch tries again.
+    /// which may still be live on a device with v0.1. The first restore after the update names that identity; a later
+    /// restore of another one removes nothing. A failure only logs, so the next launch tries again.
     static func removeOnce(
         identity: String,
         defaults: UserDefaults = .standard,
         remove: @Sendable (String) async throws -> Void = { try await PaykitV01Endpoints.remove(identity: $0, isCurrent: { true }) }
     ) async {
         guard defaults.bool(forKey: owedKey), let identity = PubkyPublicKeyFormat.normalized(identity) else { return }
+        if let owedIdentity = defaults.string(forKey: owedIdentityKey) {
+            guard owedIdentity == identity else { return }
+        } else {
+            defaults.set(identity, forKey: owedIdentityKey)
+        }
         do {
             try await remove(identity)
             defaults.removeObject(forKey: owedKey)
+            defaults.removeObject(forKey: owedIdentityKey)
         } catch {
             Logger.warn("Paykit v0.1 endpoints not removed: \(error)", context: context)
         }
     }
 
-    /// The identity changed, by a sign-out, sign-in, creation or adoption: no removal is owed any more. A sign-out removes
-    /// the endpoints itself.
-    static func dropOwedRemoval(defaults: UserDefaults = .standard) {
+    /// The session is about to change, by a sign-out, sign-in, creation, adoption or backup restore, before any restore
+    /// after the update named the v0.1 identity: no removal is owed then, as the next session may hold another identity. Once
+    /// named, the removal stays owed for that identity only, so a change that fails or keeps it does not lose it.
+    static func dropUnnamedOwedRemoval(defaults: UserDefaults = .standard) {
+        guard defaults.string(forKey: owedIdentityKey) == nil else { return }
         defaults.removeObject(forKey: owedKey)
     }
 

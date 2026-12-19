@@ -99,6 +99,7 @@ final class PaykitV01EndpointsTests: XCTestCase {
         struct Offline: Error {}
         let defaults = try makeIsolatedDefaults()
         let identity = "pubky" + String(repeating: "y", count: 52)
+        let other = "pubky" + String(repeating: "b", count: 52)
         let homeserver = Homeserver()
 
         await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { await homeserver.delete($0) }
@@ -107,16 +108,21 @@ final class PaykitV01EndpointsTests: XCTestCase {
 
         defaults.set(true, forKey: PaykitV01Endpoints.owedKey)
         await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { _ in throw Offline() }
+        PaykitV01Endpoints.dropUnnamedOwedRemoval(defaults: defaults)
+        await PaykitV01Endpoints.removeOnce(identity: other, defaults: defaults) { await homeserver.delete($0) }
         await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { await homeserver.delete($0) }
         await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { await homeserver.delete($0) }
         let removals = await homeserver.deleted
-        XCTAssertEqual(removals, [identity], "A failed removal runs again, a done one never does")
+        XCTAssertEqual(
+            removals, [identity],
+            "The first restore names the identity, whose failed removal runs again through a session change; a done one never does"
+        )
 
         defaults.set(true, forKey: PaykitV01Endpoints.owedKey)
-        PaykitV01Endpoints.dropOwedRemoval(defaults: defaults)
-        await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { await homeserver.delete($0) }
+        PaykitV01Endpoints.dropUnnamedOwedRemoval(defaults: defaults)
+        await PaykitV01Endpoints.removeOnce(identity: other, defaults: defaults) { await homeserver.delete($0) }
         let afterChange = await homeserver.deleted
-        XCTAssertEqual(afterChange, [identity], "A session change since the update drops the removal")
+        XCTAssertEqual(afterChange, [identity], "A session change before any restore named an identity drops the removal")
     }
 
     func testAPageThatFailsStillLeavesThePagesBeforeItDeleted() async throws {

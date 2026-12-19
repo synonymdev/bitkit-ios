@@ -163,8 +163,8 @@ class PubkyProfileManager: ObservableObject {
 
     private static func beginSessionMutation(allowDuringProfileDeletion: Bool = false) throws {
         guard !isProfileDeletionInFlight || allowDuringProfileDeletion else { throw PubkyServiceError.identityChanged }
-        // Whatever identity holds the session from here was not this device's on v0.1.
-        PaykitV01Endpoints.dropOwedRemoval()
+        // Unless a restore already named this device's v0.1 identity, the next session may hold another one.
+        dropUnnamedV01Removal()
         sessionRevision = UUID()
         sessionMutationCount += 1
     }
@@ -418,9 +418,9 @@ class PubkyProfileManager: ObservableObject {
             updatePromptRevision = nil
             Logger.info("Paykit session restored for \(pk)", context: "PubkyProfileManager")
             Task { await loadProfile() }
-            // Once after the update from v0.1, for the identity this device held then, with this session's secret, so a
-            // sign-out stops it. Any sign-in, creation, adoption or backup restore since drops it (`beginSessionMutation`).
-            Task.detached { await PaykitV01Endpoints.removeOnce(identity: pk) }
+            // Once after the update from v0.1, for the identity the first restore names, with this session's secret, so a
+            // sign-out stops it. A session change before that restore drops it (`beginSessionMutation`).
+            Self.removeV01EndpointsOnce(pk)
         case .restorationFailed, .restorationNeedsUpdate:
             sessionRestorationDeferred = false
             hasUnrestoredSession = true
@@ -1755,6 +1755,14 @@ class PubkyProfileManager: ObservableObject {
         UserDefaults.standard.set(profile.publicKey, forKey: Self.cachedIdentityKey)
         UserDefaults.standard.set(profile.publicKey, forKey: Self.cachedProfileOwnerKey)
     }
+
+    /// Removes the v0.1 endpoints the update owes for a restored identity, in the background; a test seam.
+    static var removeV01EndpointsOnce: @MainActor (String) -> Void = { identity in
+        Task.detached { await PaykitV01Endpoints.removeOnce(identity: identity) }
+    }
+
+    /// Drops the owed v0.1 removal before a session change, unless a restore named its identity; a test seam.
+    static var dropUnnamedV01Removal: @MainActor () -> Void = { PaykitV01Endpoints.dropUnnamedOwedRemoval() }
 
     /// Whether the node runs now; a test seam.
     static var isNodeRunning: @MainActor () -> Bool = { LightningService.shared.status?.isRunning == true }
