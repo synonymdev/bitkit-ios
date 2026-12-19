@@ -2204,3 +2204,7 @@
 "paykit__restore_registrations_text" = "Po utworzeniu tej kopii zarejestrowano urządzenia do płatności. Czy wszystkie były twoje, z urządzenia, z którego pochodzi kopia? Jeśli nie, płatności zatrzymają się tutaj, dopóki nie cofniesz dostępu.";
 "paykit__restore_registrations_title" = "Rozpoznajesz te urządzenia?";
 "wallet__payment_request_unverified_history" = "Bitkit nie może w pełni zweryfikować wcześniejszej historii płatności tego portfela.";
+"paykit__credit_title" = "Zaksięgować tę płatność?";
+"paykit__credit_confirm" = "Zaksięguj";
+"paykit__credit_maybe_credited_text" = "Inne z Twoich urządzeń mogło już zaksięgować tę płatność. Zaksięgowanie jej także tutaj może policzyć ją dwa razy.";
+"paykit__credit_unmarked_text" = "Bitkit nie może oznaczyć tej płatności jako zaksięgowanej, więc później może zostać policzona dwa razy.";

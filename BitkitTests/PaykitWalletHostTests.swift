@@ -744,6 +744,46 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertEqual(recorder.events, ["close", "outcome handled", "remove store"])
     }
 
+    func testARunWithNoWalletOpenGetsTheAttemptAShutdownCalledLaterEnds() async {
+        let lifecycle = makeLifecycle(Recorder())
+        let given = OSAllocatedUnfairLock<PaykitOpenAttempt?>(initialState: nil)
+
+        await lifecycle.runStep { _, attempt in given.withLock { $0 = attempt } }
+        let attempt = given.withLock { $0 }
+        XCTAssertEqual(attempt?.isCurrent, true)
+        await lifecycle.shutdown()
+
+        XCTAssertEqual(attempt?.isCurrent, false)
+    }
+
+    func testAShutdownWaitsForARunAndARunAfterItGetsNoWallet() async {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+        await lifecycle.start()
+        let run = Task {
+            await lifecycle.runStep { wallet, attempt in
+                recorder.record("run \(wallet ?? "none") closing \(attempt == nil)")
+                while !recorder.released {
+                    try? await Task.sleep(nanoseconds: 1_000_000)
+                }
+                recorder.record("run ended")
+            }
+        }
+        await waitUntil { recorder.events.contains("run wallet1 closing false") }
+
+        let shutdown = Task { await lifecycle.shutdown() }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        let late = Task { await lifecycle.runStep { wallet, attempt in recorder.record("late \(wallet ?? "none") closing \(attempt == nil)") } }
+        XCTAssertFalse(recorder.events.contains("close wallet1"), "The shutdown waits for the run")
+        recorder.release()
+        await run.value
+        await shutdown.value
+        await late.value
+
+        let events = recorder.events.filter { !$0.hasPrefix("feed") && $0 != "opened" && !$0.hasPrefix("marker") }
+        XCTAssertEqual(events, ["run wallet1 closing false", "run ended", "close wallet1", "late none closing false"])
+    }
+
     func testATeardownDuringOpenNeverSeesTheLateWalletAndStartsNoFeed() async {
         let recorder = Recorder()
         let lifecycle = makeLifecycle(recorder, holdOpen: true)

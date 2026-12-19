@@ -13,11 +13,11 @@ protocol PaykitRequestsWallet: Sendable {
     func payeeActivity() async throws -> [PayeeRequest]
     func cancelSentRequest(record: Data, reason: String?) async throws -> String
     func confirmPayment(record: Data, details: ReceiptDetails?) async throws -> String?
+    func messageDelivery(msgId: String) async throws -> MessageDelivery?
     func payments() async throws -> [PaymentEntry]
     func paymentOutcomes() async throws -> [PaymentOutcome]
     func acknowledgePaymentOutcome(outcome: PaymentOutcome) async throws
     func resumePayments() async throws -> [PaymentOutcome]
-    func messageDelivery(msgId: String) async throws -> MessageDelivery?
     /// Reads the feed once, so a `record_read_owed` edit can go again.
     func catchUp() async throws
 }
@@ -108,6 +108,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let usdtAddress: @Sendable () async throws -> String
     private let contactPay: @Sendable () async -> PaykitContactPayWallet?
     private let reminders: @Sendable (@escaping @Sendable () async -> [PaykitIncomingRequest]?) async -> Void
+    private let receipts: PaykitReceiptTracking
+    private let verified: PaykitVerifiedPayment
+    private let creditAsking: PaykitCreditAsking
     private let lock = NSLock()
     private var outcomesTail: Task<Void, Error>?
     /// Payments, request sends and cancels under way, which a closing wallet waits for, so none writes its journals, outcomes
@@ -119,6 +122,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var sendsInFlight: Set<UUID> = []
     /// The refusals each subscription's acceptance took, by request hash, so a later Pay of the same sheet leaves them out.
     private var acceptances: [Data: AcceptOptions] = [:]
+    private var creditTail: Task<Bool, Never>?
+    private var forgets = 0
 
     init(
         wallet: @escaping @Sendable () async -> PaykitRequestsWallet? = { await PaykitWalletService.shared.nativeWallet },
@@ -131,8 +136,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         contactPay: @escaping @Sendable () async -> PaykitContactPayWallet? = { nil },
         reminders: @escaping @Sendable (@escaping @Sendable () async -> [PaykitIncomingRequest]?) async -> Void = {
             await PaykitSubscriptionReminders.refresh(from: $0)
-        }
+        },
+        receipts: PaykitReceiptTracking = .live,
+        verified: PaykitVerifiedPayment = .shared,
+        creditAsking: PaykitCreditAsking = .live
     ) {
+        self.creditAsking = creditAsking
+        self.receipts = receipts
+        self.verified = verified
         self.contactPay = contactPay
         self.reminders = reminders
         self.wallet = wallet
@@ -229,9 +240,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return false
     }
 
-    /// The identity's acceptances go with it.
+    private func isForgotten(since started: Int) -> Bool {
+        lock.withLock { forgets } != started
+    }
+
+    /// The identity's acceptances go with it, and a credit still running keeps nothing.
     func forgetAcceptances() {
-        lock.withLock { acceptances = [:] }
+        lock.withLock {
+            acceptances = [:]
+            forgets += 1
+        }
     }
 
     /// The reminders follow a subscription accepted, paid or cancelled here at once, not at the next `receive`, which
@@ -529,6 +547,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         } catch {
             Logger.warn("Paykit sent requests not refreshed: \(PaykitWalletService.describe(error))", context: Self.context)
         }
+        await refreshReceipts(wallet)
+    }
+
+    /// Reads where each receipt's delivery stands, after a credit or a flush sent it.
+    func refreshReceipts(_ wallet: PaykitRequestsWallet) async {
+        await receipts.refresh { try await wallet.messageDelivery(msgId: $0) }
     }
 
     /// One batch at a time, so the outcome ledger never loses a rank to a batch running alongside.
@@ -619,6 +643,55 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         try await handler.handle(outcomes)
     }
 
+    /// Credits the payment `record` holds once the user accepted the risk its refusal named.
+    func creditAccepted(_ record: Data, wallet: PaykitRequestsWallet) async {
+        guard await credit(record, wallet: wallet) else { return }
+        // The sent request shows its new state at once, not at the next receive.
+        try? await followOrders(wallet)
+        await refreshReceipts(wallet)
+        notifyChanged()
+    }
+
+    /// Credits a received payment and sends its receipt, true when it did. Credits run one at a time: the payment Paykit
+    /// verified is read from one slot.
+    private func credit(_ record: Data, wallet: PaykitRequestsWallet) async -> Bool {
+        let task = lock.withLock {
+            let previous = creditTail
+            let task = Task { _ = await previous?.value; return await self.creditNow(record, wallet: wallet) }
+            creditTail = task
+            return task
+        }
+        return await task.value
+    }
+
+    /// A refusal that only the user's yes can lift is asked, never answered here.
+    private func creditNow(_ record: Data, wallet: PaykitRequestsWallet) async -> Bool {
+        _ = verified.take()
+        // A credit that outlasts a sign-out or wipe shows and asks nothing for the identity that left.
+        let started = lock.withLock { forgets }
+        // Read again where the receipt or question is shown, so a forget between this check and that one leaves nothing.
+        let isCurrent: @Sendable () -> Bool = { [self] in !isForgotten(since: started) }
+        do {
+            let messageId = try await wallet.confirmPayment(record: record, details: creditAsking.details(record))
+            guard isCurrent() else { return false }
+            if let messageId, let paymentId = verified.take() {
+                await receipts.issued(paymentId, messageId, isCurrent)
+            }
+            return true
+        } catch _ where isForgotten(since: started) {
+            return false
+        } catch let WalletError.NeedsUser(failure) {
+            if let risk = PaykitCreditQuestion.Risk(code: failure.code()) {
+                await creditAsking.ask(PaykitCreditQuestion(record: record, risk: risk), isCurrent)
+            } else {
+                Logger.warn("Paykit payment not credited: \(failure.code())", context: Self.context)
+            }
+        } catch {
+            Logger.warn("Paykit payment not credited: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+        return false
+    }
+
     func followOrders(_ wallet: PaykitRequestsWallet) async throws {
         let records = try await wallet.payeeActivity()
         var changed = false
@@ -626,13 +699,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let oneTime: [Data] = records.filter { $0.status == .proofReceived && !$0.recurring && $0.requestHash != nil }.map(\.record)
         let periods: [Data] = records.filter(\.recurring).flatMap { $0.periods.filter { $0.paid && !$0.credited }.map(\.record) }
         let credits = oneTime + periods
-        for record in credits {
-            do {
-                _ = try await wallet.confirmPayment(record: record, details: nil)
-                changed = true
-            } catch {
-                Logger.warn("Paykit payment not credited: \(PaykitWalletService.describe(error))", context: Self.context)
-            }
+        for record in credits where await credit(record, wallet: wallet) {
+            changed = true
         }
         let current = changed ? try await wallet.payeeActivity() : records
         var deliveries: [String: MessageDelivery] = [:]

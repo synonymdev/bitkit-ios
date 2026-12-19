@@ -1854,3 +1854,7 @@
 "paykit__restore_registrations_text" = "Foram registados dispositivos para pagamentos depois desta cópia de segurança. Eram todos teus, do dispositivo de onde vem a cópia? Se não, os pagamentos param aqui até revogares o acesso.";
 "paykit__restore_registrations_title" = "Reconheces estes dispositivos?";
 "wallet__payment_request_unverified_history" = "A Bitkit não consegue verificar totalmente o histórico de pagamentos anterior desta carteira.";
+"paykit__credit_title" = "Creditar este pagamento?";
+"paykit__credit_confirm" = "Creditar";
+"paykit__credit_maybe_credited_text" = "Outro dos seus dispositivos pode já ter creditado este pagamento. Creditá-lo também aqui pode contá-lo duas vezes.";
+"paykit__credit_unmarked_text" = "A Bitkit não consegue marcar este pagamento como creditado, por isso pode ser contado duas vezes mais tarde.";

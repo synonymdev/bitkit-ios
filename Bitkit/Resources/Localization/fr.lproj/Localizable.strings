@@ -2205,3 +2205,7 @@
 "paykit__restore_registrations_text" = "Des appareils ont été enregistrés pour les paiements après cette sauvegarde. Étaient-ils tous à vous, sur l'appareil d'où vient la sauvegarde ? Sinon, les paiements s'arrêtent ici jusqu'à ce que vous révoquiez l'accès.";
 "paykit__restore_registrations_title" = "Reconnaissez-vous ces appareils ?";
 "wallet__payment_request_unverified_history" = "Bitkit ne peut pas vérifier entièrement l'historique de paiements antérieur de ce portefeuille.";
+"paykit__credit_title" = "Créditer ce paiement ?";
+"paykit__credit_confirm" = "Créditer";
+"paykit__credit_maybe_credited_text" = "Un autre de vos appareils a peut-être déjà crédité ce paiement. Le créditer aussi ici pourrait le compter deux fois.";
+"paykit__credit_unmarked_text" = "Bitkit ne peut pas marquer ce paiement comme crédité, il pourrait donc être compté deux fois plus tard.";

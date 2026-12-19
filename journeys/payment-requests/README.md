@@ -63,6 +63,10 @@ at the default and accessibility-extra-extra-extra-large Dynamic Type sizes
 
 `minimum-onchain-amount.xml` checks that Savings is offered only from 547 sats.
 
+`paid-request-receipt.xml` uses the same two-instance setup as `request-summary.xml`. Its failure step installs a bitkit-docker
+`homeserver-proxy` rule that answers the requester's `PUT` requests with 503 while the payer pays, then releases it
+(bitkit-docker README, "Homeserver proxy"). Paykit resends the receipt by itself; there is no Retry.
+
 `success-dismissal.xml` matches Android's journey: after paying a Lightning request the sheet closes
 with no error toast or duplicate payment; closing a later unpaid request sends nothing.
 

@@ -2199,3 +2199,7 @@
 "paykit__restore_registrations_text" = "Na deze back-up zijn apparaten voor betalingen geregistreerd. Waren die allemaal van jou, van het apparaat waar de back-up vandaan komt? Zo niet, dan stoppen betalingen hier tot je de toegang intrekt.";
 "paykit__restore_registrations_title" = "Herken je deze apparaten?";
 "wallet__payment_request_unverified_history" = "Bitkit kan de eerdere betaalgeschiedenis van deze wallet niet volledig verifiëren.";
+"paykit__credit_title" = "Deze betaling bijschrijven?";
+"paykit__credit_confirm" = "Bijschrijven";
+"paykit__credit_maybe_credited_text" = "Een ander apparaat van je heeft deze betaling mogelijk al bijgeschreven. Ook hier bijschrijven kan hem dubbel tellen.";
+"paykit__credit_unmarked_text" = "Bitkit kan deze betaling niet als bijgeschreven markeren, dus hij kan later dubbel worden geteld.";

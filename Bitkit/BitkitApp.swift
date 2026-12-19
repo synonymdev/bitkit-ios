@@ -83,6 +83,15 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
+        // A Paykit wake carries nothing to handle here: an open app's feed reads at once. In the background it waits for
+        // the app to open, as the extension shows the relay's alert (no Paykit wallet runs outside the app yet).
+        if PaykitWakePush.isWake(identifier: nil, userInfo: userInfo) {
+            if application.applicationState == .active {
+                PaykitFeedNudge.shared.nudge()
+            }
+            completionHandler(.noData)
+            return
+        }
         let pushJson = WakePush.json(from: userInfo)
         Task { @MainActor in
             let result = await WakeManager.shared.handleBackgroundPush(pushJson: pushJson)
@@ -118,11 +127,23 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         Logger.debug("🔔 AppDelegate: UserInfo: \(userInfo)")
         Logger.debug("🔔 AppDelegate: Notification content: \(notification.request.content)")
 
-        completionHandler(Self.foregroundPresentationOptions(for: userInfo))
+        completionHandler(Self.foregroundPresentationOptions(
+            for: userInfo,
+            identifier: notification.request.identifier,
+            isRemote: notification.request.trigger is UNPushNotificationTrigger
+        ))
     }
 
-    static func foregroundPresentationOptions(for userInfo: [AnyHashable: Any]) -> UNNotificationPresentationOptions {
-        [.banner, .badge, .sound]
+    /// A Paykit wake's generic alert isn't shown in the open app: its feed reads what arrived and shows that instead.
+    static func foregroundPresentationOptions(
+        for userInfo: [AnyHashable: Any],
+        identifier: String? = nil,
+        isRemote: Bool = false
+    ) -> UNNotificationPresentationOptions {
+        if PaykitWakePush.routeInApp(identifier: identifier, userInfo: userInfo, isRemote: isRemote) {
+            return []
+        }
+        return [.banner, .badge, .sound]
     }
 
     /// Handle taps on notifications
@@ -132,8 +153,13 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let userInfo = response.notification.request.content.userInfo
+        let request = response.notification.request
 
-        if userInfo["bitkit_action"] as? String == SparkExitManager.notificationAction {
+        if PaykitWakePush.routeInApp(
+            identifier: request.identifier, userInfo: userInfo, isRemote: request.trigger is UNPushNotificationTrigger
+        ) {
+            // The app opened from the alert, so its feed reads what arrived.
+        } else if userInfo["bitkit_action"] as? String == SparkExitManager.notificationAction {
             Task { @MainActor in SparkExitManager.shared.opensProgress = true }
         } else if userInfo["bitkit_action"] as? String == PaykitSubscriptionReminders.action {
             Task { @MainActor in PaykitSubscriptionReminders.Tap.shared.opensSubscriptions = true }

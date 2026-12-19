@@ -2077,3 +2077,7 @@
 "paykit__restore_registrations_text" = "Se registraron dispositivos para pagos después de hacer esta copia de seguridad. ¿Eran todos tuyos, del dispositivo de donde viene la copia? Si no, los pagos se detienen aquí hasta que revoques el acceso.";
 "paykit__restore_registrations_title" = "¿Reconoces estos dispositivos?";
 "wallet__payment_request_unverified_history" = "Bitkit no puede verificar por completo el historial de pagos anterior de esta cartera.";
+"paykit__credit_title" = "¿Acreditar este pago?";
+"paykit__credit_confirm" = "Acreditar";
+"paykit__credit_maybe_credited_text" = "Es posible que otro de tus dispositivos ya haya acreditado este pago. Acreditarlo también aquí podría contarlo dos veces.";
+"paykit__credit_unmarked_text" = "Bitkit no puede marcar este pago como acreditado, por lo que podría contarse dos veces más adelante.";

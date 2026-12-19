@@ -438,7 +438,9 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     }
 
     private func method() -> PaykitWalletPaymentMethod {
-        PaykitWalletPaymentMethod(rails: rails, usdt: PaykitUsdtLiveRail(manager: { nil }), journal: journal, now: { 1000 })
+        PaykitWalletPaymentMethod(
+            rails: rails, usdt: PaykitUsdtLiveRail(manager: { nil }), journal: journal, verified: PaykitVerifiedPayment(), now: { 1000 }
+        )
     }
 
     /// An on-chain endpoint carries a regtest address of its kind; any other a placeholder.
@@ -1062,7 +1064,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
     func testAUsdtPaymentSendsOnlyWithinTheReviewedFeeCapAndOnce() async throws {
         let usdt = FakeUsdt()
-        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, verified: PaykitVerifiedPayment(), now: { 1000 })
         let payee = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
         func usdtPayment(_ attemptId: String) -> MethodPayment {
             MethodPayment(
@@ -1264,7 +1266,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
     func testAUsdtAttemptACrashLeftUnsentFailsWhenPaidAgain() async throws {
         let usdt = FakeUsdt()
-        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, verified: PaykitVerifiedPayment(), now: { 1000 })
         let payee = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
         let amount = PaykitUsdt.amount(units: 1_000_000)
         _ = try journal.begin(PaykitMethodAttempt(
@@ -2066,7 +2068,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
     func testALightningOrUsdtLookupThatFailsLeavesTheProofUnprovenAndCancellationIsPassedOn() async throws {
         let usdt = FakeUsdt()
-        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, verified: PaykitVerifiedPayment(), now: { 1000 })
         let lightning = MethodProof(
             endpoint: PaykitBitcoin.lightningBolt11, payload: nil, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "a",
             proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json
@@ -2162,6 +2164,22 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         await store.restoreBackup(["nativeSegwit": 2])
         let underCeiling = try await store.isPaykitAddress("bcrt1qreserved1")
         XCTAssertFalse(underCeiling, "An index known only from a restored backup's ceiling never counts")
+    }
+
+    func testVerifyRecordsThePaymentItVerifiedForTheReceipt() async throws {
+        rails.setReceivedOnchain(txid: txid, address: address, paidSats: 1500, at: 1234)
+        let verified = PaykitVerifiedPayment()
+        let subject = PaykitWalletPaymentMethod(
+            rails: rails, usdt: PaykitUsdtLiveRail(manager: { nil }), journal: journal, verified: verified, now: { 1000 }
+        )
+        let proof = MethodProof(
+            endpoint: p2wpkh, payload: address, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "a",
+            proofJson: PaykitBitcoin.Proof.onchain(txid: txid).json
+        )
+
+        _ = try await subject.verify(proof: proof)
+
+        XCTAssertEqual(verified.take(), txid.lowercased())
     }
 
     func testSettlementIdNamesTheProofsSettlement() throws {

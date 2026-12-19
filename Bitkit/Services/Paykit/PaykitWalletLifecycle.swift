@@ -22,10 +22,13 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     }
 
     private enum Step {
-        case open(PaykitOpenAttempt), close(Teardown?), wipe
+        case open(PaykitOpenAttempt), close(Teardown?), wipe, run(Run)
     }
 
     typealias Teardown = @Sendable (Wallet) async -> Void
+    /// Gets the open wallet, nil while it is closed, and the attempt it runs in: the open wallet's, else the next start's.
+    /// The attempt is nil when a shutdown or wipe was called meanwhile; both are read in one step, with no gap between.
+    typealias Run = @Sendable (_ wallet: Wallet?, _ attempt: PaykitOpenAttempt?) async -> Void
 
     private let operations: Operations
     private(set) var wallet: Wallet?
@@ -34,6 +37,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     private var feedTask: Task<Void, Never>?
     private var attempt: PaykitOpenAttempt?
     private var tail: Task<Void, Never>?
+    private var closes = 0
 
     init(operations: Operations) {
         self.operations = operations
@@ -66,12 +70,14 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     /// run one at a time, so only the first finds the wallet open and an overlapping one waits for it.
     func shutdown(teardown: Teardown? = nil) async {
         endAttempt()
+        closes += 1
         try? await run(.close(teardown))
     }
 
     /// Shuts down, then deletes the store once nothing uses it; throws when the store could not be deleted.
     func wipe() async throws {
         endAttempt()
+        closes += 1
         try await run(.wipe)
     }
 
@@ -92,6 +98,11 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
 
     private var isClosed: Bool {
         wallet == nil
+    }
+
+    /// Runs `body` as a step of its own, so a shutdown or wipe waits for it to end.
+    func runStep(_ body: @escaping Run) async {
+        try? await run(.run(body))
     }
 
     private func endAttempt() {
@@ -120,9 +131,15 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
                 await teardown(wallet)
             }
             await close()
+            // Here, not after the caller's wait, so a step queued behind it never sees it closing.
+            closes -= 1
         case .wipe:
             await close()
+            closes -= 1
             try operations.removeStore()
+        case let .run(body):
+            let attempt = closes > 0 ? nil : wallet == nil ? currentAttempt() : walletAttempt
+            await body(wallet, attempt)
         }
     }
 
