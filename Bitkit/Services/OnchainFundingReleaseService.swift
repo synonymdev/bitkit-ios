@@ -90,6 +90,10 @@ actor OnchainFundingReleaseService {
     private func finishRelease(_ attempt: OnchainSendAttempt, context: OnchainSendPendingContext) async throws {
         guard try await attemptService.pendingAttempt(context: context) == attempt else { throw OnchainSendAttemptError.unresolved }
         try await attemptService.abandonUnbroadcast(attempt)
+        if let requestId = attempt.requestId {
+            // A Paykit payment's lookup then follows the release, not the original that can no longer confirm.
+            PaykitRailOnchainSends.shared.released(requestId: requestId, releaseTxid: attempt.releaseTxid)
+        }
         Logger.info("Released funding \(attempt.txid ?? "") through \(attempt.releaseTxid ?? "")", context: "OnchainFundingRelease")
     }
 }

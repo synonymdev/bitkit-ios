@@ -901,6 +901,65 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(defaults.data(forKey: PaykitRailOnchainSends.key), Data("not json".utf8))
     }
 
+    func testASavingsSendTheAppEndedBeforeItsTransactionWasPreparedReadsAsNeverSent() async throws {
+        let suite = "PaykitRailOnchainSendsTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sends = PaykitRailOnchainSends(defaults: defaults)
+        let rails = PaykitLivePaymentRails(sends: sends)
+        let attemptId = "attempt-\(UUID().uuidString)"
+
+        // Saved before coin selection; the savings journal never held it, and no candidate was kept before a broadcast.
+        try sends.save(attemptId, PaykitRailOnchainSend(route: .savings, address: address, sats: 1500, startedAt: 100))
+        let unprepared = try await rails.onchainSend(attemptId: attemptId)
+        XCTAssertEqual(unprepared, .unsent)
+
+        let method = PaykitWalletPaymentMethod(rails: rails, usdt: FakeUsdt(), journal: journal, now: { 1000 })
+        _ = try journal.begin(PaykitMethodAttempt(
+            attemptId: attemptId, endpoint: p2wpkh, payload: address, amountValue: "0.000015", rail: .onchain, createdAtMs: 500
+        ))
+        let outcome = try await method.payment(attemptId: attemptId)
+        XCTAssertEqual(outcome, .failed, "The live lookup fails the attempt as never sent, so it can be paid again")
+    }
+
+    func testASavingsSendWhoseInputsWereReleasedEndsOnceTheReleaseConfirms() {
+        func payment(_ txid: String, confirmed: Bool) -> LDKNode.PaymentDetails {
+            LDKNode.PaymentDetails(
+                id: txid, kind: .onchain(
+                    txid: txid, status: confirmed ? .confirmed(blockHash: "00", height: 1, timestamp: 1234) : .unconfirmed
+                ),
+                amountMsat: 0, feePaidMsat: 0, direction: .outbound, status: confirmed ? .succeeded : .pending, latestUpdateTimestamp: 1234
+            )
+        }
+        let release = String(repeating: "b", count: 64)
+        var send = PaykitRailOnchainSend(route: .savings, address: address, sats: 1500, startedAt: 100)
+        send.candidateTxid = txid
+        XCTAssertFalse(PaykitLivePaymentRails.releaseEnded(send, payments: [payment(release, confirmed: true)]))
+
+        send.released = true
+        send.releaseTxid = release
+        XCTAssertFalse(PaykitLivePaymentRails.releaseEnded(send, payments: [payment(release, confirmed: false)]))
+        XCTAssertTrue(PaykitLivePaymentRails.releaseEnded(send, payments: [payment(release, confirmed: true)]))
+
+        send.releaseTxid = nil
+        XCTAssertTrue(PaykitLivePaymentRails.releaseEnded(send, payments: []), "A coin already spent elsewhere ends it at once")
+    }
+
+    func testAReleaseIsRecordedOnlyOnTheSavingsSendOfItsRequest() throws {
+        let suite = "PaykitRailOnchainSendsTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sends = PaykitRailOnchainSends(defaults: defaults)
+        try sends.save("mine", PaykitRailOnchainSend(route: .savings, address: address, sats: 1500, startedAt: 100))
+        try sends.save("other", PaykitRailOnchainSend(route: .savings, address: address, sats: 1500, startedAt: 100))
+
+        sends.released(requestId: PaykitLivePaymentRails.requestId("mine"), releaseTxid: "release")
+
+        XCTAssertEqual(sends.send("mine")?.released, true)
+        XCTAssertEqual(sends.send("mine")?.releaseTxid, "release")
+        XCTAssertNil(sends.send("other")?.released)
+    }
+
     func testASparkCloseSettlesOnlyTheSendWhoseWithdrawalItNames() async throws {
         let suite = "PaykitRailOnchainSendsTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

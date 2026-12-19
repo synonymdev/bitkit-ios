@@ -181,8 +181,10 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     /// fees: a transaction that would pay more is refused before it goes out, so the user reviews the payment again.
     private func sendFromSavings(address: String, sats: UInt64, satsPerVbyte: UInt32, maxFeeSats: UInt64?, attemptId: String) async throws -> String {
         guard let maxFeeSats else { throw PaykitRailError.notSent("no reviewed fee") }
+        // Kept before coin selection, so an app ended before the savings journal holds the send reads as never sent.
+        try persist(attemptId, PaykitRailOnchainSend(route: .savings, address: address, sats: sats, startedAt: Self.nowSeconds()))
         let algorithm = await MainActor.run { SettingsViewModel.shared.coinSelectionAlgorithm }
-        guard !Task.isCancelled else { throw PaykitRailError.notSent("cancelled") }
+        guard !Task.isCancelled else { throw notSent(attemptId, "cancelled") }
         let utxos: [SpendableUtxo]
         do {
             utxos = try await lightning.selectUtxosWithAlgorithm(
@@ -190,14 +192,13 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             )
         } catch {
             if error is CancellationError || Task.isCancelled {
-                throw PaykitRailError.notSent("cancelled")
+                throw notSent(attemptId, "cancelled")
             }
             Logger.warn("No inputs selected for a Paykit savings payment: \(error)", context: "PaykitRails")
-            throw PaykitRailError.notSent("no inputs selected")
+            throw notSent(attemptId, "no inputs selected")
         }
-        // The awaits above may outlast the payment; a cancelled one sends nothing and keeps no send record.
-        guard !Task.isCancelled else { throw PaykitRailError.notSent("cancelled") }
-        try persist(attemptId, PaykitRailOnchainSend(route: .savings, address: address, sats: sats, startedAt: Self.nowSeconds()))
+        // The awaits above may outlast the payment; a cancelled one sends nothing.
+        guard !Task.isCancelled else { throw notSent(attemptId, "cancelled") }
         let requestId = Self.requestId(attemptId)
         let result: OnchainSendResult
         do {
@@ -406,8 +407,22 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         // The journal holds one attempt; once a later send replaced this one, only its own candidate confirming proves it
         // paid. Anything else stays pending: the wallet's send history is never matched to an attempt.
         let isReplaced = try await !attempts.hasAttempt(for: requestId)
-        guard isReplaced, let candidate = send.candidateTxid, let payments = await lightning.listPayments() else { return .pending }
-        return Self.confirmedAt(payments, txid: candidate) != nil ? .sent(txid: candidate) : .pending
+        guard isReplaced else { return .pending }
+        // No candidate was kept, and one is kept before any broadcast: the app ended before the transaction was prepared.
+        guard let candidate = send.candidateTxid else { return .unsent }
+        guard let payments = await lightning.listPayments() else { return .pending }
+        if Self.confirmedAt(payments, txid: candidate) != nil {
+            return .sent(txid: candidate)
+        }
+        return Self.releaseEnded(send, payments: payments) ? .unsent : .pending
+    }
+
+    /// Whether the user released the send's inputs back to the wallet and that release confirmed, or a coin of it was
+    /// already spent elsewhere, so no candidate can confirm any more.
+    static func releaseEnded(_ send: PaykitRailOnchainSend, payments: [LDKNode.PaymentDetails]) -> Bool {
+        guard send.released == true else { return false }
+        guard let releaseTxid = send.releaseTxid else { return true }
+        return confirmedAt(payments, txid: releaseTxid) != nil
     }
 
     private func swapStatus(_ send: PaykitRailOnchainSend) async throws -> PaykitRailOnchainStatus {
@@ -656,6 +671,9 @@ struct PaykitRailOnchainSend: Codable, Equatable {
     var withdrawalKey: String?
     /// The rail refused the send before broadcasting anything: the record's proof that it never went out.
     var notSent: Bool?
+    /// The user released a savings send's inputs back to the wallet, through `releaseTxid` when one was broadcast.
+    var released: Bool?
+    var releaseTxid: String?
 
     /// Whether `other` records this same send, perhaps with more learned about it since, rather than one that replaced it.
     func isSameSend(as other: PaykitRailOnchainSend) -> Bool {
@@ -747,6 +765,21 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
             change(&send)
             sends[attemptId] = send
             return (try? store(sends)) != nil
+        }
+    }
+
+    /// Records that the savings send of `requestId` had its inputs released back to the wallet, through `releaseTxid` when
+    /// one was broadcast.
+    func released(requestId: OnchainSendRequestID, releaseTxid: String?) {
+        lock.withLock {
+            guard var sends = try? load(),
+                  let attemptId = sends.first(where: {
+                      $0.value.route == .savings && PaykitLivePaymentRails.requestId($0.key) == requestId
+                  })?.key
+            else { return }
+            sends[attemptId]?.released = true
+            sends[attemptId]?.releaseTxid = releaseTxid
+            try? store(sends)
         }
     }
 
