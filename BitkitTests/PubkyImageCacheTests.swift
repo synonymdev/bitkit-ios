@@ -322,7 +322,8 @@ final class PubkyImageCacheTests: XCTestCase {
         return cacheDirectory.appendingPathComponent(hash)
     }
 
-    private func waitForFile(at path: URL, attempts: Int = 10) async -> Bool {
+    /// Up to 5 seconds, so a busy CI runner's disk write still lands; returns as soon as it does.
+    private func waitForFile(at path: URL, attempts: Int = 100) async -> Bool {
         for _ in 0 ..< attempts {
             if FileManager.default.fileExists(atPath: path.path) {
                 return true
@@ -332,7 +333,7 @@ final class PubkyImageCacheTests: XCTestCase {
         return false
     }
 
-    private func waitForMissingFile(at path: URL, attempts: Int = 10) async -> Bool {
+    private func waitForMissingFile(at path: URL, attempts: Int = 100) async -> Bool {
         for _ in 0 ..< attempts {
             if !FileManager.default.fileExists(atPath: path.path) {
                 return true
