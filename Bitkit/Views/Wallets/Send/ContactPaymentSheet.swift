@@ -338,7 +338,10 @@ struct ContactPaymentSheet: View {
         isPaying = true
         defer { isPaying = false }
         do {
-            switch try await host.payContact(publicKey, plan: plan, publicEndpoint: publicEndpoint, confirmed: confirmed) {
+            let result = try await host.payContact(publicKey, plan: plan, publicEndpoint: publicEndpoint, confirmed: confirmed)
+            // A sheet closed meanwhile, as by a wipe or a sign-out, shows nothing more.
+            guard isShown else { return }
+            switch result {
             case let .outcome(outcome):
                 // A paid or failed outcome is shown by the app's outcome effects; one still open is on its way.
                 if PaykitOutcomeRank(outcome) == .open {
@@ -359,11 +362,10 @@ struct ContactPaymentSheet: View {
                     app.toast(type: .error, title: t("slashtags__error_pay_title"), description: t("wallet__contact_pay_refused"))
                 }
             }
-        } catch is CancellationError {
-            // A wipe or sign-out ended the payment; it has nothing to report.
-            confirmed = []
         } catch {
             confirmed = []
+            // A wipe or sign-out ended the payment, or the sheet is gone: nothing to report.
+            guard !PaykitRequestsError.isQuietEnd(error, isShown: isShown) else { return }
             app.toast(error)
         }
     }
@@ -371,6 +373,7 @@ struct ContactPaymentSheet: View {
     private func offerPublicEndpoints(isClockBehind: Bool) async {
         do {
             let endpoints = try await ContactPaymentRefusal.payable(host.publicEndpoints(of: publicKey))
+            guard isShown else { return }
             guard !endpoints.isEmpty else {
                 app.toast(
                     type: .warning,
@@ -382,9 +385,9 @@ struct ContactPaymentSheet: View {
             publicEndpoints = endpoints
             self.isClockBehind = isClockBehind
             path.append(.publicEndpoints)
-        } catch is CancellationError {
-            // A wipe or sign-out ended the lookup; it has nothing to report.
         } catch {
+            // A wipe or sign-out ended the lookup, or the sheet is gone: nothing to report.
+            guard !PaykitRequestsError.isQuietEnd(error, isShown: isShown) else { return }
             app.toast(error)
         }
     }

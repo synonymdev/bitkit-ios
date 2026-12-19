@@ -341,9 +341,9 @@ struct PaymentRequestsView: View {
     private func decline(_ request: PaykitIncomingRequest) async {
         do {
             try await model.decline(request)
-        } catch is CancellationError {
-            // A wipe or sign-out ended the decline; it has nothing to report.
         } catch {
+            // A wipe or sign-out ended the decline: nothing to report.
+            guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
             app.toast(error)
         }
     }

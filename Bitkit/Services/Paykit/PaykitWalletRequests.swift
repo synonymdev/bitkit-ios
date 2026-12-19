@@ -68,6 +68,24 @@ enum PaykitRequestsError: LocalizedError {
     }
 }
 
+@MainActor
+extension PaykitRequestsError {
+    /// Whether a request call that threw `error` ended because the wallet went away under it, as at a wipe or a sign-out,
+    /// or because its screen is gone: then it has nothing to report.
+    static func isQuietEnd(_ error: Error, isShown: Bool) -> Bool {
+        if error is CancellationError || !isShown {
+            return true
+        }
+        if case .Closed = error as? WalletError {
+            return true
+        }
+        if case .walletUnavailable = error as? PaykitRequestsError {
+            return !WipeCoordinator.shared.allowsWalletWork
+        }
+        return false
+    }
+}
+
 /// `PaykitRequestsHost` on the open Paykit wallet.
 final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     static let shared = PaykitWalletRequests()

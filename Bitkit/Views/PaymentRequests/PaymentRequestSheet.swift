@@ -391,7 +391,10 @@ struct PaymentRequestSheet: View {
         isPaying = true
         defer { isPaying = false }
         do {
-            switch try await host.pay(request.id, plan: plan, confirmed: confirmed) {
+            let result = try await host.pay(request.id, plan: plan, confirmed: confirmed)
+            // A sheet closed meanwhile, as by a wipe or a sign-out, shows nothing more.
+            guard isShown else { return }
+            switch result {
             case let .outcome(outcome):
                 // A paid or failed outcome is shown by the app's outcome effects; one still open is on its way.
                 if PaykitOutcomeRank(outcome) == .open {
@@ -408,11 +411,10 @@ struct PaymentRequestSheet: View {
                 confirmed = []
                 app.toast(type: .error, title: t("wallet__payment_request"), description: t("wallet__payment_request_refused"))
             }
-        } catch is CancellationError {
-            // A wipe or sign-out ended the payment; it has nothing to report.
-            confirmed = []
         } catch {
             confirmed = []
+            // A wipe or sign-out ended the payment, or the sheet is gone: nothing to report.
+            guard !PaykitRequestsError.isQuietEnd(error, isShown: isShown) else { return }
             app.toast(error)
         }
     }
@@ -447,9 +449,9 @@ struct PaymentRequestSheet: View {
         do {
             try await host.decline(request.id)
             sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Payment request declined")
-        } catch is CancellationError {
-            // A wipe or sign-out ended the decline; it has nothing to report.
         } catch {
+            // A wipe or sign-out ended the decline, or the sheet is gone: nothing to report.
+            guard !PaykitRequestsError.isQuietEnd(error, isShown: isShown) else { return }
             app.toast(error)
         }
     }

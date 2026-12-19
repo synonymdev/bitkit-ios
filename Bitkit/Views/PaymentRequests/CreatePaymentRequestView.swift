@@ -118,6 +118,7 @@ struct CreatePaymentRequestView: View {
     @State private var excludedRails: Set<PaymentRequestRail> = []
     @State private var isSending = false
     @State private var sent: PaykitSentRequest?
+    @State private var isShown = false
     @FocusState private var isNoteFocused: Bool
 
     private var contact: PubkyContact? {
@@ -149,6 +150,8 @@ struct CreatePaymentRequestView: View {
         }
         .navigationBarHidden(true)
         .interactiveDismissDisabled(isSending)
+        .onAppear { isShown = true }
+        .onDisappear { isShown = false }
     }
 
     // MARK: Amount
@@ -358,11 +361,13 @@ struct CreatePaymentRequestView: View {
                 return
             }
             let order = try await host.sendRequest(to: publicKey, sats: sats, note: trimmedNote, expiresAt: expiresAt, endpoints: endpoints)
+            // A screen closed meanwhile, as by a wipe or a sign-out, moves on no more.
+            guard isShown else { return }
             sent = order
             step = .sent(order.id)
-        } catch is CancellationError {
-            // A wipe or sign-out ended the send; it has nothing to report.
         } catch {
+            // A wipe or sign-out ended the send, or the screen is gone: nothing to report.
+            guard !PaykitRequestsError.isQuietEnd(error, isShown: isShown) else { return }
             Logger.error("Failed to send payment request: \(error)", context: "CreatePaymentRequestView")
             app.toast(error)
         }
@@ -410,7 +415,12 @@ struct CreatePaymentRequestView: View {
         .accessibilityIdentifier("PaymentRequestSent")
         .task(id: sent?.id) {
             guard let id = sent?.id else { return }
-            for await _ in NotificationCenter.default.notifications(named: PaykitWalletRequests.changedNotification) {
+            let changes = NotificationCenter.default.notifications(named: PaykitWalletRequests.changedNotification)
+            // Read once after subscribing too: a change posted before this task started has no notification left.
+            if let order = try? await host.sentRequests().first(where: { $0.id == id }) {
+                sent = order
+            }
+            for await _ in changes {
                 if let order = try? await host.sentRequests().first(where: { $0.id == id }) {
                     sent = order
                 }

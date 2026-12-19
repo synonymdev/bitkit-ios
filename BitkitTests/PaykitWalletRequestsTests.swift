@@ -958,6 +958,17 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(reads, 0)
     }
 
+    @MainActor func testACallTheClosingWalletEndedReportsNothingAndOtherFailuresStillDo() {
+        XCTAssertTrue(PaykitRequestsError.isQuietEnd(CancellationError(), isShown: true))
+        XCTAssertTrue(PaykitRequestsError.isQuietEnd(WalletError.Closed, isShown: true), "A wallet shut down under the call")
+        XCTAssertTrue(PaykitRequestsError.isQuietEnd(PaykitRequestsError.unknownRequest, isShown: false), "The screen is gone")
+        XCTAssertFalse(PaykitRequestsError.isQuietEnd(PaykitRequestsError.unknownRequest, isShown: true))
+        XCTAssertFalse(
+            PaykitRequestsError.isQuietEnd(PaykitRequestsError.walletUnavailable, isShown: true),
+            "With no wipe under way, an unavailable wallet is still reported"
+        )
+    }
+
     func testRequestErrorsSayWhatWentWrong() {
         for error in [PaykitRequestsError.walletUnavailable, .invalidPublicKey, .unknownRequest] {
             XCTAssertFalse(error.errorDescription?.isEmpty ?? true)
