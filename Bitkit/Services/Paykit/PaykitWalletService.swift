@@ -268,7 +268,7 @@ final class PaykitWalletService: Sendable {
                 return
             }
             let loaded = await Self.loadOnce(
-                body, attempt: attempt, open: { try await Self.openWallet($0, loadOnly: true) }, close: Self.operations.close
+                body, attempt: attempt, open: { try await Self.openWallet($0, loadOnly: true) }, close: Self.closeLoaded
             )
             result.withLock { $0 = loaded }
         }
@@ -465,16 +465,27 @@ final class PaykitWalletService: Sendable {
         await takeover.dropApproval(for: attempt)
     }
 
+    private static func shutDown(_ wallet: NativeWallet) async {
+        do {
+            try await wallet.shutdown()
+        } catch {
+            Logger.warn("Paykit wallet shutdown failed: \(describe(error))", context: context)
+        }
+    }
+
+    /// Shuts down a wallet loaded for one call. It is no close of the app's wallet: no payment waits on it, and its reads
+    /// end with it.
+    private static func closeLoaded(_ wallet: NativeWallet) async {
+        await shutDown(wallet)
+        feedReads.closed()
+    }
+
     private static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
         open: { try await PaykitWalletService.openWaitingForRelease($0) },
         close: { wallet in
             // Until the drain ends: a payment still waiting for its Lightning outcome stops waiting, so the close isn't held.
             PaykitPaymentWaits.setClosing(true)
-            do {
-                try await wallet.shutdown()
-            } catch {
-                Logger.warn("Paykit wallet shutdown failed: \(PaykitWalletService.describe(error))", context: PaykitWalletService.context)
-            }
+            await PaykitWalletService.shutDown(wallet)
         },
         feed: { await PaykitWalletService.runFeed($0, attempt: $1) },
         removeStore: {
