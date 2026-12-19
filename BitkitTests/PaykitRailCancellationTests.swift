@@ -32,6 +32,15 @@ final class PaykitRailCancellationTests: XCTestCase {
         )
     }
 
+    func testASparkWithdrawalCancelledBeforeItLeftEndsThePaymentInsteadOfASwap() {
+        let reason = PaykitLivePaymentRails.sparkRefusal(SparkWithdrawalNotSent(underlying: CancellationError()))
+        XCTAssertEqual(reason, "cancelled")
+
+        XCTAssertFalse(PaykitLivePaymentRails.fallsBackToSwap(.notSent("cancelled"), swapsEnabled: true))
+        XCTAssertTrue(PaykitLivePaymentRails.fallsBackToSwap(.notSent("spark withdrawal refused"), swapsEnabled: true))
+        XCTAssertFalse(PaykitLivePaymentRails.fallsBackToSwap(.notSent("spark withdrawal refused"), swapsEnabled: false))
+    }
+
     func testTheCheckRefusesOnlyACancelledPayment() async {
         XCTAssertNoThrow(try PaykitRailCancellation.check())
 

@@ -169,8 +169,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         if spark.isReady, spark.sendableSats >= sats {
             do {
                 return try await sendThroughSpark(address: address, sats: sats, maxFeeSats: maxFeeSats, attemptId: attemptId)
-            } catch let PaykitRailError.notSent(reason) where PubkySwapsRouteService.isEnabled && reason != "cancelled" {
-                // Spark sent nothing, so a swap can't pay twice. A cancelled payment, such as one a wipe stopped, ends here.
+            } catch let error as PaykitRailError where Self.fallsBackToSwap(error, swapsEnabled: PubkySwapsRouteService.isEnabled) {
+                // Spark sent nothing, so a swap can't pay twice.
             }
         }
         guard !Task.isCancelled else { throw PaykitRailError.notSent("cancelled") }
@@ -272,6 +272,13 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         guard Self.isTxid(sent) else { throw PaykitRailInDoubt() }
         sends.update(attemptId) { $0.txid = sent }
         return sent
+    }
+
+    /// Whether a spending payment Spark did not send goes through a swap instead: only while swaps are on, and never for a
+    /// cancelled payment, such as one a wipe stopped.
+    static func fallsBackToSwap(_ error: PaykitRailError, swapsEnabled: Bool) -> Bool {
+        guard swapsEnabled, case let .notSent(reason) = error else { return false }
+        return reason != "cancelled"
     }
 
     /// Why a Spark withdrawal that ended in `error` paid nothing, or nil when it may still pay: Spark refuses one that
