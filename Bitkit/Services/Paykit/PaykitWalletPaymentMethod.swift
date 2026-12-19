@@ -85,6 +85,9 @@ struct PaykitPaymentPlan: Equatable {
     var usdtUnits: UInt64?
     /// The most the USDT payment may pay in fees, in atomic units: the reviewed quote's maximum fee.
     var usdtFeeCap: UInt64?
+    /// The payment reference of the request the user reviewed, which Paykit copies into that request's payment: another
+    /// amount on the plan's rail under it is the reviewed payment with changed terms. Nil when paying without a request.
+    var reviewedReference: String?
 
     /// The spending balance as the source: any Lightning endpoint, or an on-chain one for at most `onchainFeeCapSats`.
     static func spending(sats: UInt64, onchainFeeCapSats: UInt64?) -> PaykitPaymentPlan {
@@ -231,8 +234,15 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         guard let rail = Self.rail(of: payment.endpoint), let msats = PaykitBitcoin.msats(payment.amount) else {
             throw MethodError.NotSubmitted(reason: "unsupported endpoint")
         }
-        // The reviewed fee rate holds only for the payment the user reviewed: its rail and amount.
-        let plan = rails.stagedPlan().flatMap { $0.covers(rail) && $0.amountSats == PaykitBitcoin.satsRoundedUp(msats: msats) ? $0 : nil }
+        // The reviewed fee rate holds only for the payment the user reviewed: its rail and amount. The reviewed request's
+        // payment at another amount, such as changed terms, sends nothing; another payment, such as an allowance's that
+        // runs while the plan is held, pays without the plan.
+        let staged = rails.stagedPlan().flatMap { $0.covers(rail) ? $0 : nil }
+        let isReviewedAmount = staged?.amountSats == PaykitBitcoin.satsRoundedUp(msats: msats)
+        if let staged, !isReviewedAmount, let reference = staged.reviewedReference, reference == payment.paymentReference {
+            throw MethodError.NotSubmitted(reason: "amount differs from the review")
+        }
+        let plan = isReviewedAmount ? staged : nil
         var fresh = PaykitMethodAttempt(
             attemptId: payment.attemptId, endpoint: payment.endpoint, payload: payment.payload, amountValue: payment.amount.value,
             rail: rail, createdAtMs: now(), satsPerVbyte: plan?.satsPerVbyte, viaSpending: rail == .onchain && plan?.viaSpending == true,

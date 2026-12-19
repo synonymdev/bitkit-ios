@@ -661,6 +661,38 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertTrue(rails.lightningSends.isEmpty)
     }
 
+    func testTheReviewedRequestsPaymentAtAnotherAmountSendsNothing() async throws {
+        rails.setHash("hash-1", for: "lnbcrt1")
+        rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, reviewedReference: "Lunch")
+        let changed = MethodPayment(
+            endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amount: PaykitBitcoin.amount(sats: 2000),
+            attemptId: "attempt-1", paymentReference: "Lunch"
+        )
+
+        do {
+            _ = try await method().pay(payment: changed)
+            XCTFail("A payment of changed terms is never sent unseen")
+        } catch let MethodError.NotSubmitted(reason) {
+            XCTAssertEqual(reason, "amount differs from the review")
+        }
+        XCTAssertTrue(rails.lightningSends.isEmpty)
+        XCTAssertNil(try journal.attempt("attempt-1"))
+    }
+
+    func testAnotherRequestsPaymentWhileAPlanIsHeldPaysWithoutThePlan() async throws {
+        rails.setHash("hash-2", for: "lnbcrt2")
+        rails.lightningSendError = PaykitRailError.notSent("no route")
+        rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, reviewedReference: "Lunch")
+        let allowance = MethodPayment(
+            endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt2", amount: PaykitBitcoin.amount(sats: 2000),
+            attemptId: "attempt-2", paymentReference: "Gym"
+        )
+
+        _ = try await method().pay(payment: allowance)
+
+        XCTAssertEqual(rails.lightningSends.count, 1, "A payment of another request is sent, as before the plan")
+    }
+
     func testALightningSendNothingLeftFailsTheAttempt() async throws {
         rails.setHash("hash-1", for: "lnbcrt1")
         rails.lightningSendError = PaykitRailError.notSent("no route")
