@@ -250,6 +250,8 @@ struct CreatePaymentRequestView: View {
         .modifier(SheetBackgroundModifier(base: .gray7, applyGradient: false))
         .preference(key: SheetBackgroundPreferenceKey.self, value: .gray7)
         .disabled(isSending)
+        // A swipe back mid-send would leave the screen while the request still goes out.
+        .allowSwipeBack(!isSending)
         .onChange(of: note) { _, value in
             if value.count > 256 {
                 note = String(value.prefix(256))
@@ -360,6 +362,8 @@ struct CreatePaymentRequestView: View {
                 app.toast(type: .error, title: t("common__error"))
                 return
             }
+            // The user left while the invoice or address was made: nothing is sent.
+            guard isShown, !Task.isCancelled else { return }
             let order = try await host.sendRequest(to: publicKey, sats: sats, note: trimmedNote, expiresAt: expiresAt, endpoints: endpoints)
             // A screen closed meanwhile, as by a wipe or a sign-out, moves on no more.
             guard isShown else { return }
