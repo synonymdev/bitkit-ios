@@ -703,6 +703,20 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         XCTAssertEqual(sets, [])
     }
 
+    func testAnAddressReadStopsOnceTheWalletsStartEnds() async {
+        let source = FakeSources(address: address)
+        let endpoints = PaykitPublicEndpoints(sources: source.sources, defaults: defaults)
+        let wallet = FakePublicWallet()
+        let attempt = PaykitOpenAttempt()
+        source.duringAddress.withLock { $0 = { attempt.end() } }
+
+        await endpoints.sync(wallet, in: attempt)
+
+        XCTAssertEqual(source.addressWasCurrent.withLock { $0 }, false, "No address is reserved for a wallet that closed")
+        let sets = await wallet.sets
+        XCTAssertEqual(sets, [])
+    }
+
     func testARefusedEditIsRetriedAfterTheNextReceive() async {
         let source = FakeSources(address: address)
         let endpoints = PaykitPublicEndpoints(sources: source.sources, defaults: defaults)
@@ -771,6 +785,8 @@ private final class FakeSources: Sendable {
     let duringInvoice = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
     /// Runs once, while the next address is read.
     let duringAddress = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
+    /// Whether the address read still counted as current once it was read.
+    let addressWasCurrent = OSAllocatedUnfairLock<Bool?>(initialState: nil)
     let address: String
 
     init(address: String) {
@@ -804,10 +820,12 @@ private final class FakeSources: Sendable {
                 }
                 return self.paidHashes.withLock { $0.contains(hash) }
             },
-            address: { _, _ in
+            address: { _, isCurrent in
                 if let during = self.duringAddress.withLock({ during in defer { during = nil }; return during }) {
                     await during()
                 }
+                let isCurrent = isCurrent()
+                self.addressWasCurrent.withLock { $0 = isCurrent }
                 return self.address
             },
             usdtAddress: {
