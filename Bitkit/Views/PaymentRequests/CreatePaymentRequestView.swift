@@ -376,6 +376,8 @@ struct CreatePaymentRequestView: View {
         do {
             if isSubscription {
                 let order = try await host.sendSubscription(to: publicKey, sats: sats, note: trimmedNote, frequency: frequency)
+                // A screen closed meanwhile, as by a wipe or a sign-out, moves on no more.
+                guard isShown else { return }
                 sent = order
                 step = .sent(order.id)
                 return

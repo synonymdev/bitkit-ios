@@ -97,6 +97,7 @@ struct SubscriptionsView: View {
     @State private var showsV01Notice = false
     @State private var payableRequests = 0
     @State private var payableRequestCounts = 0
+    @State private var isShown = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -120,6 +121,8 @@ struct SubscriptionsView: View {
         .navigationBarHidden(true)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("SubscriptionsScreen")
+        .onAppear { isShown = true }
+        .onDisappear { isShown = false }
         .task {
             showsV01Notice = PaykitV01SubscriptionsNotice.shouldShow()
             await model.load()
@@ -328,8 +331,8 @@ struct SubscriptionsView: View {
         do {
             try await model.decline(request)
         } catch {
-            // A wipe or sign-out ended the decline: nothing to report.
-            guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
+            // A wipe or sign-out ended the decline, or the screen is gone: nothing to report.
+            guard !PaykitRequestsError.isQuietEnd(error, isShown: isShown) else { return }
             app.toast(error)
         }
     }
@@ -471,7 +474,8 @@ struct SubscriptionDetailView: View {
 
     @ViewBuilder
     private func footer(_ request: PaykitIncomingRequest) -> some View {
-        let canPay = request.isPayable && !model.needsCheck(request)
+        // A build without USDT can only cancel a USDT subscription.
+        let canPay = request.isPayable && !model.needsCheck(request) && (!request.isUsdt || Env.isUsdtEnabled)
         let canCancel = isRunning(request)
         if canPay || canCancel {
             HStack(spacing: 16) {
