@@ -44,10 +44,11 @@ struct PaykitWalletContacts: PaykitContactsHost {
     func saveContact(publicKey: String) async throws {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet()
+        // A save cut short has still changed the wallet.
+        defer { PaykitWalletService.markBackupChanged() }
         try await Self.unblockIfDenied(peer, in: wallet)
         try await wallet.keepPeer(peer: peer)
         try await wallet.allowConnect(payee: peer)
-        PaykitWalletService.markBackupChanged()
     }
 
     /// Removes the reply admission, blocks the peer, and drops it from the kept peers last, each only when it applies. A
