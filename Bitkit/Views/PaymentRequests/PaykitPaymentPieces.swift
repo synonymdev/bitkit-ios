@@ -58,7 +58,8 @@ struct SpendingQuoteKey: Equatable {
         let spark = SparkManager.shared
         self.sats = sats
         address = wallet.onchainAddress
-        isSparkReady = spark.isReady
+        // An emergency exit refuses every Spark withdrawal, so a quote leaves Spark out.
+        isSparkReady = spark.isReady && !spark.isExiting
         sparkSats = spark.sendableSats
         lightningSats = wallet.maxSendLightningSats
     }
@@ -185,7 +186,8 @@ extension PaykitPaymentChoice {
         let spark = SparkManager.shared
         return await spendingOnchainFeeSats(
             sparkFee: {
-                guard spark.isReady, spark.sendableSats >= sats else { return nil }
+                // An emergency exit refuses every Spark withdrawal: the swap quotes the route instead.
+                guard spark.isReady, !spark.isExiting, spark.sendableSats >= sats else { return nil }
                 return try? await spark.withdrawalFeeSats(to: quoteAddress, amountSats: sats)
             },
             swapFee: { await swapFeeSats(sats: sats, lightningSats: lightningSats, address: quoteAddress) }

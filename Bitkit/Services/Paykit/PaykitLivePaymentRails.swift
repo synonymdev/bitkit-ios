@@ -164,7 +164,10 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         guard viaSpending else {
             return try await sendFromSavings(address: address, sats: sats, satsPerVbyte: satsPerVbyte, maxFeeSats: maxFeeSats, attemptId: attemptId)
         }
-        let spark = await MainActor.run { (isReady: SparkManager.shared.isReady, sendableSats: SparkManager.shared.sendableSats) }
+        // An emergency exit refuses every Spark withdrawal, so the payment goes through a swap.
+        let spark = await MainActor.run {
+            (isReady: SparkManager.shared.isReady && !SparkManager.shared.isExiting, sendableSats: SparkManager.shared.sendableSats)
+        }
         guard !Task.isCancelled else { throw PaykitRailError.notSent("cancelled") }
         if spark.isReady, spark.sendableSats >= sats {
             do {
