@@ -54,15 +54,21 @@ struct PaykitWalletWake {
         self.load = load
     }
 
+    /// The installed wallet's App ID: nil unless the enrollment marker names the identity (and the scopes, when given) and
+    /// its store is on disk.
+    func installedAppId() -> Data? {
+        guard let identity = identity(), let state = try? enrollment.load(), state.identity == identity,
+              scopes.map({ state.matches(identity: identity, scopes: $0) }) ?? true, let appId = state.appId,
+              FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: directory).path)
+        else { return nil }
+        return appId
+    }
+
     /// The payable requests, nil when Paykit is off, the wallet isn't installed for the identity, another process holds
     /// it (`InUse`), or it fails to open or read. The wallet is always shut down before this returns.
     /// Stops early, shut down and with nil, once `isCurrent` turns false, as at a wipe or shutdown in the app.
     func openForWake(isCurrent: @Sendable () -> Bool = { true }) async -> [PaykitIncomingRequest]? {
-        guard isCurrent(), isEnabled(),
-              let identity = identity(), let state = try? enrollment.load(), state.identity == identity,
-              scopes.map({ state.matches(identity: identity, scopes: $0) }) ?? true, let appId = state.appId,
-              FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: directory).path)
-        else { return nil }
+        guard isCurrent(), isEnabled(), let appId = installedAppId() else { return nil }
         let wallet: PaykitWakeWallet
         do {
             wallet = try await load(directory, appId)
