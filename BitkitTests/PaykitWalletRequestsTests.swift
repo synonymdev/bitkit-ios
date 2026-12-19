@@ -25,6 +25,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         private(set) var accepted: [RequestId] = []
         private(set) var periodCalls: [(id: RequestId, period: BillingPeriod, acceptedFirst: Bool)] = []
         private(set) var periodPublic: [Bool] = []
+        private(set) var periodPlans: [PaykitPaymentPlan?] = []
         var periodResults: [PaymentResult] = []
         var periodError: Error?
         var payResult = PaymentResult(decision: .outcome(outcome: .pending(attemptId: "a1")), publicFailures: [])
@@ -104,6 +105,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         func payPeriod(id: RequestId, period: BillingPeriod, options: PaymentOptions) async throws -> PaymentResult {
             periodCalls.append((id, period, accepted.contains(id)))
             periodPublic.append(options.publicEndpointsConfirmed)
+            periodPlans.append(plans.current)
             if let periodError {
                 throw periodError
             }
@@ -1121,6 +1123,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let early = try XCTUnwrap(PaykitIncomingRequest(recurring(status: .open), payee: payee, now: date(startMs - dayMs)))
         XCTAssertEqual(early.period?.startsAt, startMs, "Before it starts, accepting pays the first period")
         XCTAssertEqual(PaykitIncomingRequest(recurring(status: .ended), payee: payee, now: now)?.status, .cancelled)
+        let paidPeriod = BillingPeriod(startsAt: startMs + dayMs, endsAt: startMs + 2 * dayMs)
+        for status in [RecurringRequestStatus.held, .blocked] {
+            let paidHeld = PaykitIncomingRequest(recurring(status: status, paidPeriods: [paidPeriod]), payee: payee, now: now)
+            XCTAssertEqual(paidHeld?.status, .paid, "\(status) with its current period paid has nothing to pay")
+            XCTAssertEqual(paidHeld?.isPayable, false)
+        }
     }
 
     func testPayingAPeriodAcceptsTheSubscriptionFirstAndPaysThatPeriodByHand() async throws {
@@ -1143,6 +1151,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
         _ = try await host().payPeriod(of: subscribed, plan: lightningPlan, confirmed: [])
         let accepted = await wallet.accepted
         XCTAssertEqual(accepted.count, 2, "A subscribed request isn't accepted again")
+
+        await wallet.set(recurring: [recurring(status: .subscribed)])
+        _ = try await host().payPeriod(of: subscribed, plan: lightningPlan, confirmed: [])
+        let plans = await wallet.periodPlans
+        XCTAssertEqual(plans.last??.reviewedReference, "Gym", "A period's payment at another amount than reviewed sends nothing")
     }
 
     func testAPeriodWaitingForAPaymentListIsPaidToThePayeesPublicEndpoints() async throws {

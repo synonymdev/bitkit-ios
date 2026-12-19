@@ -114,8 +114,9 @@ struct PaykitIncomingRequest: Identifiable, Equatable {
         case .ended, .cancelled: .cancelled
         case .rejected: .declined
         case .expired: .expired
-        case .held, .divergent: .held
-        case .blocked: .blocked
+        // Held or blocked, a request still has nothing to pay once its current period is paid or it ended.
+        case .held, .divergent: hasPayablePeriod ? .held : isCurrentPaid ? .paid : .expired
+        case .blocked: hasPayablePeriod ? .blocked : isCurrentPaid ? .paid : .expired
         case .unrecorded, .other: .unavailable
         }
     }
