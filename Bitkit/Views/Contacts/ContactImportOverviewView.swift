@@ -76,6 +76,7 @@ struct ContactImportOverviewView: View {
             }
             .accessibilityHidden(true)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ContactImportOverviewProfile")
     }
 
@@ -89,6 +90,7 @@ struct ContactImportOverviewView: View {
 
             avatarStack
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ContactImportOverviewSummary")
     }
 
