@@ -188,8 +188,14 @@ struct PaykitPaymentChecks: Sendable {
     }
 
     func all() -> [PaykitPaymentCheck] {
-        guard let data = try? Data(contentsOf: url) else { return [] }
-        return (try? JSONDecoder().decode([PaykitPaymentCheck].self, from: data)) ?? []
+        (try? stored()) ?? []
+    }
+
+    /// The saved checks; none when no file was written yet. A file that can't be read throws, so a write never replaces
+    /// the checks it holds.
+    private func stored() throws -> [PaykitPaymentCheck] {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        return try JSONDecoder().decode([PaykitPaymentCheck].self, from: Data(contentsOf: url))
     }
 
     func check(requestHash: Data) -> PaykitPaymentCheck? {
@@ -201,11 +207,11 @@ struct PaykitPaymentChecks: Sendable {
     }
 
     func save(_ check: PaykitPaymentCheck) throws {
-        try write(all().filter { $0.attemptId != check.attemptId } + [check])
+        try write(stored().filter { $0.attemptId != check.attemptId } + [check])
     }
 
     func clear(attemptId: String) throws {
-        let checks = all()
+        let checks = try stored()
         guard checks.contains(where: { $0.attemptId == attemptId }) else { return }
         try write(checks.filter { $0.attemptId != attemptId })
     }

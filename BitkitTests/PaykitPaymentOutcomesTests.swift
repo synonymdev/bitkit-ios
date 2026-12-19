@@ -201,6 +201,19 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         XCTAssertEqual(notices.notices, [.needsCheck, .failed])
     }
 
+    func testAnUnreadableChecksFileIsNeverWrittenOver() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("payment-checks.json")
+        try Data("not json".utf8).write(to: url)
+        let checks = PaykitPaymentChecks(url: url)
+
+        XCTAssertThrowsError(try checks.save(PaykitPaymentCheck(attemptId: "a1", requestHash: nil, activity: .wallet(id: "abcd", isLightning: true))))
+        XCTAssertThrowsError(try checks.clear(attemptId: "a1"), "An outcome isn't acknowledged over a check it may still hold")
+        XCTAssertEqual(try Data(contentsOf: url), Data("not json".utf8))
+    }
+
     func testASwapRoutedOnchainPaymentUsesItsHoldPaymentsRow() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
