@@ -58,7 +58,12 @@ final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
     @MainActor
     func track(_ wallet: UsdtWalletManager) {
         let id = ObjectIdentifier(wallet)
-        lock.withLock { tracked = id }
+        // A wallet already tracked keeps its one observation.
+        guard lock.withLock({ () -> Bool in
+            guard tracked != id else { return false }
+            tracked = id
+            return true
+        }) else { return }
         observe(wallet, id: id)
     }
 
@@ -66,7 +71,8 @@ final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
     private func observe(_ wallet: UsdtWalletManager, id: ObjectIdentifier) {
         let current = withObservationTracking { wallet.balance } onChange: { [weak self, weak wallet] in
             Task { @MainActor in
-                guard let self, let wallet else { return }
+                // A wallet no longer tracked stops observing.
+                guard let self, let wallet, self.lock.withLock({ self.tracked == id }) else { return }
                 self.observe(wallet, id: id)
             }
         }
