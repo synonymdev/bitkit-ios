@@ -148,6 +148,10 @@ final class PaykitBitcoinTests: XCTestCase {
             "A P2WSH address is no P2WPKH one, though both start bcrt1q"
         )
         XCTAssertFalse(
+            PaykitBitcoin.isAddress("bcrt1qqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0scjhmyt", of: "btc-regtest-", network: .regtest),
+            "An address of no endpoint kind matches no identifier"
+        )
+        XCTAssertFalse(
             PaykitBitcoin.isAddress("tb1q6rhpng9evdsfnn833a4f4vej0asu6dk5j2xqd0", of: "btc-regtest-p2wpkh", network: .regtest),
             "A testnet bech32 address is not a regtest one"
         )

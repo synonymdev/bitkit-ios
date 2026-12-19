@@ -49,9 +49,11 @@ enum PaykitBitcoin {
         let addressNetwork = NetworkValidationHelper.convertNetworkType(validation.network)
         // Signet shares testnet's prefixes, so bitkit-core reads its addresses as testnet ones.
         guard !NetworkValidationHelper.isNetworkMismatch(addressNetwork: addressNetwork, currentNetwork: network) ||
-            network == .signet && addressNetwork == .testnet
+            network == .signet && addressNetwork == .testnet,
+            // An address of no kind an endpoint names, such as P2WSH, is never one.
+            let kind = kind(ofValid: payload, network: network)
         else { return false }
-        return identifier == "btc-\(networkSegment(network))-\(kind(ofValid: payload, network: network) ?? "")"
+        return identifier == "btc-\(networkSegment(network))-\(kind)"
     }
 
     /// The kind of an address already validated for `network`. A bech32 address must name that network exactly, since the
