@@ -130,7 +130,13 @@ struct CreatePaymentRequestView: View {
     }
 
     private var availableRails: [PaymentRequestRail] {
-        PaymentRequestEndpoints.available(sats: sats, canReceiveLightning: wallet.canReceiveLightning)
+        // As Receive decides: Spark makes the invoice when it can now, else the channels must take `sats` in.
+        let canReceiveLightning = wallet.canReceiveWithSpark || ReceiveLiquidityDecision.canCreateLightningInvoice(
+            hasReadyChannels: wallet.hasReadyChannels,
+            inboundCapacitySats: wallet.totalReadyInboundLightningSats,
+            invoiceAmountSats: sats > 0 ? sats : nil
+        )
+        return PaymentRequestEndpoints.available(sats: sats, canReceiveLightning: canReceiveLightning)
     }
 
     private var selectedRails: [PaymentRequestRail] {
