@@ -829,9 +829,11 @@ struct AppScene: View {
         guard PubkySwapsRouteService.isEnabled, !wipeCoordinator.isGateUp else { return }
         let identity = pubkyProfile.publicKey
         let sessionID = session.id
-        // A wipe, a new app session or another identity leaves the swaps to the wallet that is here now.
+        // A wipe, a new app session or another identity leaves the swaps to the wallet that is here now. A restore whose
+        // Pubky session isn't back yet has no identity to keep: its session restoring later is no change.
         let isCurrent = {
-            session.id == sessionID && !wipeCoordinator.isGateUp && wallet.walletExists == true && pubkyProfile.publicKey == identity
+            session.id == sessionID && !wipeCoordinator.isGateUp && wallet.walletExists == true
+                && (identity == nil || pubkyProfile.publicKey == identity)
         }
         Task {
             // Contacts load in the Paykit session's own task, and a saved provider among them recovers its swaps.
