@@ -1576,7 +1576,7 @@ class PubkyProfileManager: ObservableObject {
     }
 
     static func clearLocalAppState() async {
-        PaykitV01Endpoints.endOwedRemoval()
+        endV01Removal()
         SharedPubkyKeychain.removeAllOwn()
         AdoptedPubkyReference.current = nil
         await PubkyImageCache.shared.clear()
@@ -1765,6 +1765,9 @@ class PubkyProfileManager: ObservableObject {
 
     /// Drops the owed v0.1 removal before a session change, unless a restore named its identity; a test seam.
     static var dropUnnamedV01Removal: @MainActor () -> Void = { PaykitV01Endpoints.dropUnnamedOwedRemoval() }
+
+    /// Ends the owed v0.1 removal once the identity left the device; a test seam.
+    static var endV01Removal: @MainActor () -> Void = { PaykitV01Endpoints.endOwedRemoval() }
 
     /// Whether the node runs now; a test seam.
     static var isNodeRunning: @MainActor () -> Bool = { LightningService.shared.status?.isRunning == true }

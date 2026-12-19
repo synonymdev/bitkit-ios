@@ -5014,7 +5014,7 @@ private final class LockedCalls: @unchecked Sendable {
 private enum TeardownSeams {
     typealias Seam = @MainActor () async -> Void
     private static var saved: (begin: Seam, stop: Seam, end: Seam, isNodeRunning: @MainActor () -> Bool, start: @MainActor () -> Void)?
-    private static var savedV01: (remove: @MainActor (String) -> Void, drop: @MainActor () -> Void)?
+    private static var savedV01: (remove: @MainActor (String) -> Void, drop: @MainActor () -> Void, end: @MainActor () -> Void)?
 
     static func stub() {
         saved = (
@@ -5028,9 +5028,12 @@ private enum TeardownSeams {
         PubkyProfileManager.isNodeRunning = { false }
         PubkyProfileManager.startPaykitWallet = { XCTFail("A test started the live Paykit wallet") }
         // Neither may touch the simulator's own defaults or homeserver.
-        savedV01 = (PubkyProfileManager.removeV01EndpointsOnce, PubkyProfileManager.dropUnnamedV01Removal)
+        savedV01 = (
+            PubkyProfileManager.removeV01EndpointsOnce, PubkyProfileManager.dropUnnamedV01Removal, PubkyProfileManager.endV01Removal
+        )
         PubkyProfileManager.removeV01EndpointsOnce = { _ in }
         PubkyProfileManager.dropUnnamedV01Removal = {}
+        PubkyProfileManager.endV01Removal = {}
     }
 
     static func restore() {
@@ -5044,6 +5047,7 @@ private enum TeardownSeams {
         if let savedV01 {
             PubkyProfileManager.removeV01EndpointsOnce = savedV01.remove
             PubkyProfileManager.dropUnnamedV01Removal = savedV01.drop
+            PubkyProfileManager.endV01Removal = savedV01.end
             self.savedV01 = nil
         }
     }
