@@ -18,7 +18,7 @@
     <action>On the payee, open the payer's contact, tap Request (tag "ContactRequest"), enter 20000 and continue (tag "PaymentRequestAmountContinue")</action>
     <action>On the details step, turn off Spending (tag "PaymentRequestAccept-spending") so only Savings (tag "PaymentRequestAccept-savings") is accepted, and send the request (tag "PaymentRequestSend")</action>
     <action>On the payer, verify the savings balance (tag "ActivitySavings") shows 0 and the spending balance (tag "ActivitySpending") is above 25 000</action>
-    <action>Verify the incoming request sheet (tag "PaymentRequestSheet") opens by itself, or open it from the Home bell (tag "PaymentRequestsBell") and the request's Pay (tag "PaymentRequestPay-" followed by its request hash)</action>
+    <action>Verify the request shows on the Home bell (tag "PaymentRequestsBell") and no sheet opens over the app in use; tap the bell and the request's Pay (tag "PaymentRequestPay-" followed by its request hash), and verify the incoming request sheet (tag "PaymentRequestSheet") opens</action>
     <action>Verify Spending (tag "PaymentRequestPayFrom-spending") is selected and the Spending on-chain fee (tag "PaymentRequestSpendingOnchainFee") shows a fee</action>
     <action>Tap Pay (tag "PaymentRequestConfirmPay") and complete any PIN check; if Bitkit asks "Pay this request?", tap Pay</action>
     <action>Verify the sheet closes and the toast "Your payment went through." (tag "PaymentRequestPaidToast") appears, or "Your payment is on its way." followed by it</action>

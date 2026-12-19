@@ -282,9 +282,15 @@ class LightningService: NodeLifecycleService {
     weak var channelFreePaymentHistory: ChannelFreeLightningRail?
     /// Writes the Activity row of a rail send Spark never settled once its invoice expired: from Spark's own attempt of it
     /// when listed, otherwise by failing the stored pending row. Returns the status saved, nil when the row wasn't.
-    var railSendExpired: ((String) async -> PaymentStatus?)?
-    var onchainTransactionConfirmed: (@Sendable (String) async -> Void)?
-    var onchainTransactionReceived: (@Sendable (String) async -> Void)?
+    @LockedHook var railSendExpired: (@Sendable (String) async -> PaymentStatus?)? = nil
+    // The hooks below are set on the main actor and read where the node runs its events and starts, so each is locked.
+    @LockedHook var onchainTransactionConfirmed: (@Sendable (String) async -> Void)? = nil
+    @LockedHook var onchainTransactionReceived: (@Sendable (String) async -> Void)? = nil
+    /// Runs once an on-chain event's activity is stored.
+    @LockedHook var onchainActivityStored: (@Sendable () async -> Void)? = nil
+    /// Runs after every node start, the restarts' included, once its channels are read.
+    @LockedHook var nodeStarted: (@Sendable () async -> Void)? = nil
+
     typealias OnchainActivityCompletion = @MainActor () async -> Void
     @MainActor var onchainActivityWillPersist: (() -> OnchainActivityCompletion?)?
 
@@ -670,6 +676,7 @@ class LightningService: NodeLifecycleService {
         await listNodePaymentsKeepingAttempts()
 
         Logger.info("Node started")
+        await nodeStarted?()
     }
 
     private func refreshChannelCache() async {
@@ -1438,6 +1445,29 @@ class LightningService: NodeLifecycleService {
         return amountMsats % 1000 == 0 ? .rail(amountSats: amountMsats / 1000) : .refused
     }
 
+    /// Whether a public Paykit invoice made now goes to the channel-free rail (`paykitEndpointGoesToRail(isNodeRunning:...)`).
+    @MainActor
+    func paykitEndpointGoesToRail() -> Bool? {
+        let isNodeRunning = node != nil && status?.isRunning == true
+        let readyChannels = isNodeRunning ? (channels ?? []).filter(\.isChannelReady) : []
+        let inboundSats: UInt64? = readyChannels.isEmpty ? nil : readyChannels.map(\.inboundCapacityMsat).reduce(0, +) / 1000
+        return Self.paykitEndpointGoesToRail(
+            isNodeRunning: isNodeRunning, isRailReady: channelFreeRail?.isReady == true, readyInboundSats: inboundSats
+        )
+    }
+
+    /// Nil while it can't be judged, which keeps the published invoice: before the node runs, as its channels aren't read
+    /// yet, and while the rail isn't ready or its state isn't known, as when the node starts before Spark connects.
+    /// Channels with `paykitEndpointNodeInboundSats` of ready inbound take it whatever Spark's state.
+    static func paykitEndpointGoesToRail(isNodeRunning: Bool, isRailReady: Bool, readyInboundSats: UInt64?) -> Bool? {
+        guard isNodeRunning else { return nil }
+        if let readyInboundSats, readyInboundSats >= paykitEndpointNodeInboundSats {
+            return false
+        }
+        guard isRailReady else { return nil }
+        return receivesOnRail(amountSats: nil, readyInboundSats: readyInboundSats, isPaykitEndpoint: true)
+    }
+
     /// Receives on the channel-free rail when no ready channel has the inbound capacity for the amount.
     @MainActor
     private func shouldReceiveWithRail(_ rail: ChannelFreeLightningRail, amountSats: UInt64?, isPaykitEndpoint: Bool) -> Bool {
@@ -1735,7 +1765,7 @@ class LightningService: NodeLifecycleService {
 
     /// Whether this build runs the channel-free rail, so a rail that isn't connected may still hold payments; the app
     /// sets it, as extensions build this service without the rail.
-    var channelFreeRailSupported: () async -> Bool = { false }
+    @LockedHook var channelFreeRailSupported: @Sendable () async -> Bool = { false }
 
     /// Payment hashes sent over the rail, kept across launches: while the rail can't list its payments, only these may
     /// have an attempt there that a node payment would repeat.
@@ -3178,6 +3208,7 @@ extension LightningService {
 
     func persistOnchainActivity(completion: OnchainActivityCompletion?, operation: () async throws -> Void) async throws {
         try await operation()
+        await onchainActivityStored?()
         await completion?()
     }
 
@@ -3758,4 +3789,20 @@ struct AttemptMark {
     let records: Int
     let railInFlight: Set<String>
     let ldkInFlight: Set<String>
+}
+
+/// A hook set on one actor and read on another, behind a lock.
+@propertyWrapper
+final class LockedHook<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+
+    init(wrappedValue: Value) {
+        value = wrappedValue
+    }
+
+    var wrappedValue: Value {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
 }

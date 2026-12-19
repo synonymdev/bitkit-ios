@@ -145,7 +145,7 @@ struct GeneralSettingsView: View {
             if !enabled {
                 try await usdt.checkCanDisable()
             }
-            settings.usdtPreference = enabled ? .enabled : .disabled
+            settings.setUsdtPreference(enabled ? .enabled : .disabled)
         } catch is CancellationError {
         } catch {
             if case UsdtWalletError.cannotDisable = error {
