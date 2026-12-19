@@ -30,12 +30,18 @@ final class PaykitWalletRequestsTests: XCTestCase {
         private(set) var cancelledRecords: [Data] = []
         private(set) var confirmedRecords: [Data] = []
         private(set) var paymentsReads = 0
+        /// How long each read of the payments takes, so a test can chain outcome batches while one runs.
+        var paymentsDelay: Duration?
         private(set) var acknowledged: [PaymentOutcome] = []
         private(set) var resumes = 0
 
         init(plans: PaykitPaymentPlans, orders: PaykitMemorySentRequests) {
             self.plans = plans
             self.orders = orders
+        }
+
+        func set(paymentsDelay: Duration) {
+            self.paymentsDelay = paymentsDelay
         }
 
         func set(requests: [OneTimeRequest]) {
@@ -102,6 +108,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         func payments() async throws -> [PaymentEntry] {
             paymentsReads += 1
+            if let paymentsDelay {
+                try await Task.sleep(for: paymentsDelay)
+            }
             return paymentList
         }
 
@@ -851,6 +860,23 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
         let payCalls = await wallet.payCalls
         XCTAssertTrue(payCalls.isEmpty)
+    }
+
+    func testWaitingForTheOutcomesAlsoWaitsForABatchChainedMeanwhile() async throws {
+        await wallet.set(paymentsDelay: .milliseconds(100))
+        let host = host()
+        let wallet = try XCTUnwrap(wallet)
+        let first = Task { try await host.handleOutcomes([.failed(attemptId: "a1", reason: "no route")], wallet: wallet) }
+        try await Task.sleep(for: .milliseconds(20))
+        let drained = Task { await host.outcomesHandled() }
+        try await Task.sleep(for: .milliseconds(20))
+        let second = Task { try await host.handleOutcomes([.failed(attemptId: "a2", reason: "no route")], wallet: wallet) }
+
+        await drained.value
+        let acknowledged = await wallet.acknowledged
+
+        XCTAssertEqual(acknowledged.count, 2, "The batch chained while the wait ran is handled before it returns")
+        _ = try await (first.value, second.value)
     }
 
     func testNoOutcomesReadNoPayments() async throws {
