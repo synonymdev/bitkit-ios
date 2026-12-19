@@ -85,7 +85,10 @@ struct PubkyChoiceView: View {
         guard PubkyPublicKeyFormat.matches(pubkyProfile.publicKey, adopted.publicKey), !Task.isCancelled,
               !pubkyProfile.isProfileSetupPending
         else {
-            contactsManager.clearPendingImport()
+            // Only this identity's import goes: another identity that took over may have its own pending.
+            if contactsManager.pendingImportProfile.map({ PubkyPublicKeyFormat.matches($0.publicKey, adopted.publicKey) }) == true {
+                contactsManager.clearPendingImport()
+            }
             return nil
         }
         return hasImport ? .contactImportOverview : .profile

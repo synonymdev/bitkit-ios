@@ -335,6 +335,33 @@ final class ContactsRoutingTests: XCTestCase {
         XCTAssertFalse(contacts.hasPendingImport)
     }
 
+    func testAdoptionOvertakenByAnotherIdentityLeavesThatIdentitysImport() async {
+        let savedReference = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = savedReference }
+        AdoptedPubkyReference.current = nil
+        // The app's own setup flag, read as the manager starts: a pending setup offers no import.
+        let setupKey = "pubky_profile_setup_pending"
+        let savedSetup = UserDefaults.standard.object(forKey: setupKey)
+        defer { UserDefaults.standard.set(savedSetup, forKey: setupKey) }
+        UserDefaults.standard.set(false, forKey: setupKey)
+        let profile = PubkyProfileManager()
+        profile.publicKey = contactKey
+        let contacts = OvertakenImportContactsManager()
+        contacts.newerProfile = makeContact(contactKey).profile
+        contacts.newerContacts = [makeContact(ownKey)]
+
+        let destination = await PubkyChoiceView.destinationAfterAdoption(
+            of: makeContact(ownKey).profile,
+            pubkyProfile: profile,
+            contactsManager: contacts,
+            isContactsEnabled: true
+        )
+
+        XCTAssertNil(destination)
+        XCTAssertEqual(contacts.preparedImports, 1)
+        XCTAssertTrue(contacts.hasPendingImport, "The identity that took over keeps its import")
+    }
+
     func testAdoptionOfARingIdentityOffersNoImport() async {
         let savedReference = AdoptedPubkyReference.current
         defer { AdoptedPubkyReference.current = savedReference }
@@ -492,6 +519,21 @@ private final class DiscoveryCountingContactsManager: ContactsManager {
 
     override func prepareImport(profile: PubkyProfile?, publicKey: String) async -> Bool {
         preparedImports += 1
+        return false
+    }
+}
+
+/// Answers as an import another identity overtook: that identity's import is pending.
+private final class OvertakenImportContactsManager: ContactsManager {
+    var newerProfile: PubkyProfile?
+    var newerContacts: [PubkyContact] = []
+
+    private(set) var preparedImports = 0
+
+    override func prepareImport(profile: PubkyProfile?, publicKey: String) async -> Bool {
+        preparedImports += 1
+        pendingImportProfile = newerProfile
+        pendingImportContacts = newerContacts
         return false
     }
 }
