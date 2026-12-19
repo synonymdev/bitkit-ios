@@ -435,6 +435,8 @@ final class ContactsRoutingTests: XCTestCase {
     func testAContactLinkWhoseContactsFailToLoadIsDroppedWithoutRouting() async throws {
         let savedReference = AdoptedPubkyReference.current
         defer { AdoptedPubkyReference.current = savedReference }
+        // The router's error toast shows on the host app's window; it goes with the test.
+        addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
         AdoptedPubkyReference.current = nil
         let router = ContactLinkRouter(isPaykitUIEnabled: { true })
         router.mounted(isSceneActive: true)
