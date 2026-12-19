@@ -564,6 +564,7 @@ struct ActivityItemView: View {
                         title: assignedContact == nil ? t("wallet__activity_assign") : t("wallet__activity_detach"), size: .small,
                         icon: Image(assignedContact == nil ? "user-plus" : "user-minus")
                             .foregroundColor(accentColor),
+                        isLoading: isDetachingContact,
                         shouldExpand: true
                     ) {
                         if assignedContact == nil {
@@ -642,11 +643,14 @@ struct ActivityItemView: View {
         guard !isDetachingContact else { return }
         isDetachingContact = true
         defer { isDetachingContact = false }
+        let visit = navigation.pathGeneration
         do {
             try await activityList.setContact(nil, forPaymentId: viewModel.activityId, walletId: viewModel.activity.walletId)
             await viewModel.refreshActivity()
         } catch {
             Logger.error("Failed to detach contact from activity \(viewModel.activityId): \(error)", context: "ActivityItemView")
+            // A user who left meanwhile, or a wipe that cancelled it, sees nothing over the next screen.
+            guard !(error is CancellationError), navigation.pathGeneration == visit else { return }
             app.toast(type: .error, title: t("contacts__error_saving"), description: error.localizedDescription)
         }
     }
@@ -741,6 +745,7 @@ struct ActivityItemView_Previews: PreviewProvider {
             .previewDisplayName("Onchain Payment")
         }
         .environmentObject(AppViewModel())
+        .environmentObject(ContactsManager())
         .environmentObject(FeeEstimatesManager())
         .preferredColorScheme(.dark)
     }
