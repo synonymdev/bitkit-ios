@@ -11,17 +11,23 @@ final class ContactsRoutingTests: XCTestCase {
         let opened = try await ContactsManager.awaitWallet(limit: .seconds(5), poll: .milliseconds(1), isOpen: {
             checks += 1
             return checks >= 3
-        }, isTakeoverPending: { false })
+        }, isTakeoverPending: { false }, isRestorePending: { false })
         XCTAssertEqual(opened, .open)
 
         let held = try await ContactsManager.awaitWallet(limit: .seconds(5), isOpen: { false }, isTakeoverPending: { true })
         XCTAssertEqual(held, .takeoverPending, "A takeover question stops the wait at once")
 
+        let restoring = try await ContactsManager.awaitWallet(
+            limit: .seconds(5), isOpen: { false }, isTakeoverPending: { false }, isRestorePending: { true }
+        )
+        XCTAssertEqual(restoring, .restorePending, "The restore's device question stops the wait at once")
+
         let timedOut = try await ContactsManager.awaitWallet(
             limit: .milliseconds(20),
             poll: .milliseconds(5),
             isOpen: { false },
-            isTakeoverPending: { false }
+            isTakeoverPending: { false },
+            isRestorePending: { false }
         )
         XCTAssertEqual(timedOut, .timedOut)
 

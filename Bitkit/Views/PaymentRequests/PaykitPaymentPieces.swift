@@ -395,7 +395,7 @@ extension View {
                 onConfirm(asked.refusal)
             }
         } message: { asked in
-            Text(t(PaymentRequestConfirmationCopy.messageKey(asked.reason)))
+            Text(PaymentRequestConfirmationCopy.messageKeys(asked.reason).map { t($0) }.joined(separator: "\n\n"))
         }
     }
 }

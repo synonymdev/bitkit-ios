@@ -71,6 +71,10 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
     }
 
     func close(_ wallet: NativeWallet) async {
+        await Self.close(wallet)
+    }
+
+    static func close(_ wallet: NativeWallet) async {
         do {
             try await wallet.shutdown()
         } catch {

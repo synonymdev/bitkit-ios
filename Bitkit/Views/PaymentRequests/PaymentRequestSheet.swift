@@ -12,7 +12,7 @@ struct PaymentRequestSheetItem: SheetItem {
 enum PaymentRequestConfirmationCopy {
     static func messageKey(_ reason: PaykitPaymentConfirmation.Reason) -> String {
         switch reason {
-        case let .mayBePaid(otherAppFailed, pendingAtMethod, unknown):
+        case let .mayBePaid(otherAppFailed, pendingAtMethod, unknown, _):
             if pendingAtMethod > 0 {
                 "wallet__payment_request_still_pending"
             } else if otherAppFailed > 0, unknown == 0 {
@@ -25,6 +25,14 @@ enum PaymentRequestConfirmationCopy {
         case .transfer: "wallet__payment_request_transfer"
         case .other: "wallet__payment_request_priced_by_rate"
         }
+    }
+
+    /// The question's keys, with a line more when the wallet can't verify its earlier payment history.
+    static func messageKeys(_ reason: PaykitPaymentConfirmation.Reason) -> [String] {
+        if case .mayBePaid(_, _, _, unverifiedHistory: true) = reason {
+            return [messageKey(reason), "wallet__payment_request_unverified_history"]
+        }
+        return [messageKey(reason)]
     }
 }
 

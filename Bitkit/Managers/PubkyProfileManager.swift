@@ -1237,8 +1237,9 @@ class PubkyProfileManager: ObservableObject {
         // A teardown like the others: work started on the session before it is over.
         Self.sessionRevision = UUID()
         // Sign-up may have started the Paykit wallet on this session, so it stops before the session goes, as at sign-out.
+        // A restore that waits stays for the identity it names.
         await Self.beginProfileTeardown()
-        await Self.stopPaykitWallet()
+        await Self.stopPaykitWallet(.allButPendingRestore)
         var isCleared = false
         do {
             try await revokeSessionAccess()
@@ -1570,7 +1571,7 @@ class PubkyProfileManager: ObservableObject {
         isWalletStartOwedAfterDeletion = false
         // The Paykit wallet runs on this identity's key and session, so it stops before they go, as at sign-out.
         await beginProfileTeardown()
-        await stopPaykitWallet()
+        await stopPaykitWallet(.everything)
         do {
             try await forgetSessionAccess()
         } catch {
@@ -1688,7 +1689,7 @@ class PubkyProfileManager: ObservableObject {
         // The Paykit wallet runs on this identity's key and session, so it stops before they go, and nothing signs in or
         // opens it again until they are gone.
         await Self.beginProfileTeardown()
-        await Self.stopPaykitWallet()
+        await Self.stopPaykitWallet(.nothing)
         let clearAppState = Self.clearAppStateAfterSignOut
         do {
             try await Task.detached {
@@ -1700,8 +1701,8 @@ class PubkyProfileManager: ObservableObject {
             // A sign-in that ran meanwhile owns the identity now, and a reset or sign-out this one waited behind already
             // cleared the identity it was asked for, so either way this owes its wallet nothing.
             guard Self.sessionRevision == revision, Self.identityClears == clearsWhenAsked else { throw error }
-            // The identity stays, so the wallet stopped for it opens again, once any profile deletion around this ends, and
-            // its feed publishes the endpoints the teardown withdrew.
+            // The identity stays, so the wallet stopped for it opens again where it was, once any profile deletion around this
+            // ends, and its feed publishes the endpoints the teardown withdrew.
             if Self.isProfileDeletionInFlight {
                 Self.isWalletStartOwedAfterDeletion = true
             } else {
@@ -1709,6 +1710,8 @@ class PubkyProfileManager: ObservableObject {
             }
             throw error
         }
+        // The session is gone, so the identity's local Paykit state goes with it.
+        await Self.forgetPaykitIdentity()
         await Self.endProfileTeardown()
         // The identity is gone, so a start an earlier failed attempt owed its wallet is dropped.
         Self.isWalletStartOwedAfterDeletion = false
@@ -1801,13 +1804,17 @@ class PubkyProfileManager: ObservableObject {
     static var beginProfileTeardown: @MainActor () async -> Void = { await PubkySessionService.shared.beginProfileTeardown() }
     /// Ends it once the identity's keys, session and local state are gone; a test seam.
     static var endProfileTeardown: @MainActor () async -> Void = { await PubkySessionService.shared.endProfileTeardown() }
-    /// Voids session work in flight, then stops the Paykit wallet; a test seam.
-    static var stopPaykitWallet: @MainActor () async -> Void = {
+    /// Voids session work in flight, then stops the Paykit wallet, keeping a restore that waits when asked; a test seam.
+    static var stopPaykitWallet: @MainActor (_ forgetting: PaykitWalletService.Forgetting) async -> Void = { forgetting in
         await Task.detached {
             await PubkySessionService.shared.invalidatePendingWork()
-            await PaykitWalletService.shared.shutdown()
+            await PaykitWalletService.shared.shutdown(forgetting: forgetting)
             await PubkySwapsRouteService.stopBackgroundWork()
         }.value
+    }
+
+    static var forgetPaykitIdentity: @MainActor () async -> Void = {
+        await Task.detached { await PaykitWalletService.shared.forgetIdentity() }.value
     }
 
     static func activateCachedIdentity(publicKey: String, previousPublicKey: String?) {

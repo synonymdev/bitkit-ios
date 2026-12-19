@@ -126,6 +126,7 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
     private struct RemoteFields: Decodable {
         let paykitSdkBackupState: String?
         let paykitPaymentState: [String: JSONValue]?
+        let paykitWallet: PaykitWalletBackup?
     }
 
     init(paykitSdkBackupState: String? = nil, paykitPaymentState: [String: JSONValue]? = nil) {
@@ -272,10 +273,16 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
     /// The fields kept on this device. A wallet that never restored, as after an update from a version that still wrote
     /// them, takes them once from its remote wallet backup, so its first upload does not drop them. A failed or unreadable read
     /// throws, which defers that upload.
-    static func retained(storage: Storage = .keychain, fetchRemote: () async throws -> Data?) async throws -> Self {
+    static func retained(
+        storage: Storage = .keychain,
+        walletStorage: PaykitWalletBackupRecord.Storage = .keychain,
+        fetchRemote: () async throws -> Data?
+    ) async throws -> Self {
         if let data = try storage.load() {
             return try JSONDecoder().decode(Self.self, from: data)
         }
+        // Counted before the read, so a sign-out or restore that writes meanwhile keeps what it wrote.
+        let walletWrites = walletStorage.writeCount
         let remote = try await fetchRemote()
         // A remote backup that can't be read throws rather than counting as one without these fields.
         let fields = try remote.map { try JSONDecoder().decode(RemoteFields.self, from: $0) }
@@ -283,6 +290,11 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
             paykitSdkBackupState: fields?.paykitSdkBackupState,
             paykitPaymentState: fields?.paykitPaymentState?.filter { $0.key != "activeOnchainAttempt" }
         )
+        // The Paykit v0.2 wallet's last backup, kept the same way while no wallet has opened here to back it up. One an
+        // identity left behind at sign-out stays left.
+        if let wallet = fields?.paykitWallet, try walletStorage.load() == nil {
+            _ = try PaykitWalletBackupRecord(backup: wallet).save(to: walletStorage, ifWriteCount: walletWrites)
+        }
         try retained.save(to: storage)
         return retained
     }

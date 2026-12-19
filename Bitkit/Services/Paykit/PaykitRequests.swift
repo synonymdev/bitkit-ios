@@ -19,8 +19,9 @@ enum PaykitPayResult: Equatable {
 struct PaykitPaymentConfirmation: Equatable {
     enum Reason: Equatable {
         /// An earlier attempt may have paid it. `otherAppFailed` names attempts another wallet of the identity reported
-        /// failed, `pendingAtMethod` attempts this wallet's method still reports pending.
-        case mayBePaid(otherAppFailed: Int, pendingAtMethod: Int, unknown: Int)
+        /// failed, `pendingAtMethod` attempts this wallet's method still reports pending. `unverifiedHistory` is set when the
+        /// wallet can't verify its earlier history, as after a restore.
+        case mayBePaid(otherAppFailed: Int, pendingAtMethod: Int, unknown: Int, unverifiedHistory: Bool = false)
         case blocked
         case heldAfterRestore
         case transfer
@@ -47,7 +48,7 @@ struct PaykitPaymentConfirmation: Equatable {
             guard let doubt else { return nil }
             reason = .mayBePaid(
                 otherAppFailed: doubt.otherAppFailed.count, pendingAtMethod: doubt.pendingAtMethod.count,
-                unknown: doubt.unknown.count + doubt.orphaned.count + doubt.restored.count
+                unknown: doubt.unknown.count + doubt.orphaned.count + doubt.restored.count, unverifiedHistory: doubt.unverifiedHistory
             )
         case .blocked: reason = .blocked
         case .heldAfterRestore: reason = .heldAfterRestore

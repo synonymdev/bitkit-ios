@@ -93,7 +93,8 @@ extension PaykitRequestsError {
 final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     static let shared = PaykitWalletRequests()
 
-    /// Posted when a request or a payment changed, so screens that show them reload.
+    /// Posted when a request or a payment changed, or the wallet closed, so screens that show them reload. Only a change
+    /// also marks the wallet backup.
     static let changedNotification = Notification.Name("PaykitRequestsChanged")
 
     private static let context = "PaykitWalletRequests"
@@ -116,6 +117,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Orders whose send hasn't returned yet: only the send sets their status, from its delivery, so the feed matching
     /// the payee's record meanwhile never reads them as requested before the payer's inbox has them.
     private var sendsInFlight: Set<UUID> = []
+    /// The refusals each subscription's acceptance took, by request hash, so a later Pay of the same sheet leaves them out.
+    private var acceptances: [Data: AcceptOptions] = [:]
 
     init(
         wallet: @escaping @Sendable () async -> PaykitRequestsWallet? = { await PaykitWalletService.shared.nativeWallet },
@@ -167,10 +170,20 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard let period = request.period else { throw PaykitRequestsError.unknownRequest }
         let wallet = try await openWallet()
         if !request.isSubscribed {
+            let acceptance = Self.acceptOptions(confirmed)
             do {
                 _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
-                    try await wallet.acceptSubscription(id: request.id, options: nil)
+                    try await wallet.acceptSubscription(id: request.id, options: acceptance)
                 }
+                if let acceptance {
+                    lock.withLock { acceptances[request.id.requestHash] = acceptance }
+                }
+            } catch let WalletError.NeedsUser(failure) {
+                // A request held after a restore, or a blocked payee's, is accepted only on the user's yes to that refusal.
+                if let question = failure.refusal().flatMap(PaykitPaymentConfirmation.init) {
+                    return .needsConfirmation(question)
+                }
+                guard failure.code() == "subscribed" else { throw WalletError.NeedsUser(failure: failure) }
             } catch {
                 // An acceptance that landed earlier answers `subscribed`; the period is paid all the same.
                 guard Self.failureCode(error) == "subscribed" else { throw error }
@@ -183,6 +196,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         var plan = plan
         plan.reviewedReference = try await wallet.recurringRequests().first { $0.id == request.id }?.paymentReference
         plan.isRequestReview = true
+        // The refusals an acceptance took aren't the payment's, whichever Pay made it.
+        let accepted = lock.withLock { acceptances[request.id.requestHash] }
+        let confirmed = confirmed.filter { refusal in
+            accepted.map { $0.possiblyCancelledConfirmed !== refusal && $0.blockedConfirmed !== refusal } ?? true
+        }
         var result = try await plans.during(plan) {
             try await wallet.payPeriod(id: request.id, period: period, options: Self.periodOptions(confirmed, publicEndpoints: false))
         }
@@ -196,14 +214,48 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
         }
         let decided = try await decide(result, wallet: wallet)
+        // Kept only while the user is asked: the Pay that answers leaves those holds out.
+        if !Self.isAsking(decided) {
+            lock.withLock { acceptances[request.id.requestHash] = nil }
+        }
         await refreshReminders()
         return decided
+    }
+
+    private static func isAsking(_ result: PaykitPayResult) -> Bool {
+        if case .needsConfirmation = result {
+            return true
+        }
+        return false
+    }
+
+    /// The identity's acceptances go with it.
+    func forgetAcceptances() {
+        lock.withLock { acceptances = [:] }
     }
 
     /// The reminders follow a subscription accepted, paid or cancelled here at once, not at the next `receive`, which
     /// may never come before the app is closed.
     private func refreshReminders() async {
         await reminders { try? await self.incomingRequests() }
+    }
+
+    /// The holds the user confirmed for accepting a subscription, nil when there are none.
+    static func acceptOptions(_ confirmed: [PaymentRefusal]) -> AcceptOptions? {
+        let held = confirmed.first {
+            if case .heldAfterRestore = $0.kind() {
+                return true
+            }
+            return false
+        }
+        let blocked = confirmed.first {
+            if case .blocked = $0.kind() {
+                return true
+            }
+            return false
+        }
+        guard held != nil || blocked != nil else { return nil }
+        return AcceptOptions(possiblyCancelledConfirmed: held, blockedConfirmed: blocked)
     }
 
     private static func periodOptions(_ confirmed: [PaymentRefusal], publicEndpoints: Bool) -> PaymentOptions {
@@ -407,7 +459,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // Only a request Paykit didn't send loses its order; any other failure may still land, and the feed
             // matches the order to its record.
             if case .NotSent = error as? WalletError {
-                try? mutateOrders { orders in
+                _ = try? mutateOrders { orders in
                     orders.removeAll { $0.id == order.id }
                 }
             }
@@ -482,16 +534,30 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// One batch at a time, so the outcome ledger never loses a rank to a batch running alongside.
     func handleOutcomes(_ outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet) async throws {
         guard !outcomes.isEmpty else { return }
+        try await inLedgerOrder { try await self.handleOutcomesInOrder(outcomes, wallet: wallet) }
+    }
+
+    /// The strongest outcome handled per attempt, for the wallet backup.
+    func outcomeLedger() async throws -> [String: PaykitOutcomeRank] {
+        try await inLedgerOrder { try self.ledger.load() }
+    }
+
+    /// Puts a backup's ledger back before its wallet is restored, so outcomes the restore brings back act once.
+    func restoreOutcomeLedger(_ ranks: [String: PaykitOutcomeRank]) async throws {
+        try await inLedgerOrder { try self.ledger.save(ranks) }
+    }
+
+    private func inLedgerOrder<T: Sendable>(_ body: @escaping @Sendable () async throws -> T) async throws -> T {
         let task = lock.withLock {
             let previous = outcomesTail
             let next = Task {
                 _ = await previous?.result
-                try await self.handleOutcomesInOrder(outcomes, wallet: wallet)
+                return try await body()
             }
-            outcomesTail = next
+            outcomesTail = Task { _ = try await next.value }
             return next
         }
-        try await task.value
+        return try await task.value
     }
 
     /// Returns once no payment, request send or cancel is under way.
@@ -543,8 +609,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             },
             acknowledge: { try await wallet.acknowledgePaymentOutcome(outcome: $0) }
         )
+        // Only outcomes acted on change anything: one whose acknowledgement keeps failing comes back on every pass.
+        let before = try ledger.load()
+        defer {
+            if (try? ledger.load()) != before {
+                notifyChanged()
+            }
+        }
         try await handler.handle(outcomes)
-        notifyChanged()
     }
 
     func followOrders(_ wallet: PaykitRequestsWallet) async throws {
@@ -567,7 +639,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         for msgId in try lock.withLock({ try orders.load() }).filter({ $0.status == .sending }).compactMap(\.msgId) {
             deliveries[msgId] = try? await wallet.messageDelivery(msgId: msgId)
         }
-        try mutateOrders { orders in
+        let followed = try mutateOrders { orders in
             for index in orders.indices where !sendsInFlight.contains(orders[index].id) {
                 if orders[index].requestHash == nil, let hash = Self.unlinkedRecord(of: orders[index], in: current, orders: orders) {
                     orders[index].requestHash = hash
@@ -583,7 +655,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 }
             }
         }
-        notifyChanged()
+        // A quiet pass changes nothing, so nothing reloads or is backed up.
+        if changed || followed {
+            notifyChanged()
+        }
     }
 
     /// The record an order whose send went unanswered made: the only one to that payer for that amount that no other
@@ -656,16 +731,22 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return wallet
     }
 
-    private func mutateOrders(_ change: (inout [PaykitSentRequest]) -> Void) throws {
+    /// Whether `change` changed the orders.
+    @discardableResult
+    private func mutateOrders(_ change: (inout [PaykitSentRequest]) -> Void) throws -> Bool {
         try lock.withLock {
-            var current = try orders.load()
+            let before = try orders.load()
+            var current = before
             change(&current)
+            guard current != before else { return false }
             try orders.save(current)
+            return true
         }
     }
 
     private func notifyChanged() {
         NotificationCenter.default.post(name: Self.changedNotification, object: nil)
+        PaykitWalletService.markBackupChanged()
     }
 }
 

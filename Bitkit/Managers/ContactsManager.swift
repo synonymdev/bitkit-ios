@@ -1473,19 +1473,22 @@ enum ContactLinkWalletWait: Equatable {
     case open
     /// The wallet is held until the user answers the signer takeover question.
     case takeoverPending
+    /// The wallet is held until the user says who has the device a restored backup came from.
+    case restorePending
     case timedOut
 }
 
 extension ContactsManager {
     /// The one wait for the Paykit wallet that contacts are read from and saved to: up to `limit`, as Android does, and
-    /// stops at once when a signer takeover holds it. Throws `CancellationError` when the caller is cancelled or the link
-    /// is no longer wanted, such as after a newer link, a sign-out or a profile deletion.
+    /// stops at once when a signer takeover or a restore's device question holds it. Throws `CancellationError` when the
+    /// caller is cancelled or the link is no longer wanted, such as after a newer link, a sign-out or a profile deletion.
     nonisolated static func awaitWallet(
         limit: Duration = .seconds(30),
         poll: Duration = .milliseconds(250),
         isWanted: @MainActor () -> Bool = { true },
         isOpen: () async -> Bool = { await PaykitWalletService.shared.nativeWallet != nil },
-        isTakeoverPending: @MainActor () -> Bool = { PaykitSignerTakeover.shared.isPending }
+        isTakeoverPending: @MainActor () -> Bool = { PaykitSignerTakeover.shared.isPending },
+        isRestorePending: @MainActor () -> Bool = { PaykitWalletRestore.shared.isDeviceNeeded || PaykitWalletRestore.shared.isNamingKeyRefused }
     ) async throws -> ContactLinkWalletWait {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: limit)
@@ -1499,6 +1502,9 @@ extension ContactsManager {
             }
             if await isTakeoverPending() {
                 return .takeoverPending
+            }
+            if await isRestorePending() {
+                return .restorePending
             }
             guard clock.now < deadline else { return .timedOut }
             try await Task.sleep(for: poll)
