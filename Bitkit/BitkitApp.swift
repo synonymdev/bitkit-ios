@@ -19,6 +19,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         BackgroundTime.endTask = { UIApplication.shared.endBackgroundTask($0) }
         UNUserNotificationCenter.current().delegate = self
         SparkExitManager.registerBackgroundTask()
+        Self.removeLegacyPaykitNotifications(from: .current())
 
         // Check notification authorization status at launch and re-register with APN if granted
         UNUserNotificationCenter.current().getNotificationSettings { settings in
@@ -86,6 +87,22 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         Task { @MainActor in
             let result = await WakeManager.shared.handleBackgroundPush(pushJson: pushJson)
             completionHandler(result)
+        }
+    }
+
+    /// Notifications 3.2.0's Paykit v0.1 scheduled or showed, its subscription reminders and allowance notices: iOS keeps
+    /// them across the update, and a tap on one would open a payment that no longer exists. A v0.1 reminder's id names its
+    /// identity, counterparty and request separated by `|`; Paykit v0.2's reminders share the prefix but not that.
+    static func legacyPaykitNotificationIds(_ ids: [String]) -> [String] {
+        ids.filter { $0.hasPrefix("paykit-allowance-") || $0.hasPrefix("paykit-subscription-") && $0.contains("|") }
+    }
+
+    private static func removeLegacyPaykitNotifications(from center: UNUserNotificationCenter) {
+        center.getPendingNotificationRequests { requests in
+            center.removePendingNotificationRequests(withIdentifiers: legacyPaykitNotificationIds(requests.map(\.identifier)))
+        }
+        center.getDeliveredNotifications { notifications in
+            center.removeDeliveredNotifications(withIdentifiers: legacyPaykitNotificationIds(notifications.map(\.request.identifier)))
         }
     }
 
