@@ -134,6 +134,10 @@ final class PaykitBitcoinTests: XCTestCase {
         )
 
         XCTAssertEqual(ContactPaymentRefusal.payable([wrongKind, valid, wrongNetwork], network: .regtest), [valid])
+        let testnet = PaykitPublicEndpoint(appId: Data(), identifier: "btc-testnet-p2wpkh", payload: "tb1q6rhpng9evdsfnn833a4f4vej0asu6dk5j2xqd0")
+        XCTAssertEqual(
+            ContactPaymentRefusal.payable([valid, testnet], network: .testnet), [testnet], "The network asked for decides, not the build's"
+        )
     }
 
     func testAPayloadMustBeAnAddressOfExactlyTheKindAndNetworkItsEndpointNames() {

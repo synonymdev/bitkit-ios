@@ -22,14 +22,14 @@ enum ContactPaymentRefusal {
     /// network, as the payment checks, so none is offered only to fail after the review.
     static func payable(_ endpoints: [PaykitPublicEndpoint], network: LDKNode.Network = Env.network) -> [PaykitPublicEndpoint] {
         endpoints
-            .filter { PaykitPaymentOption(endpoint: $0.identifier) != nil }
-            .filter { hasPayableAddress($0, network: network) }
+            .filter { isPayable($0, network: network) }
             .sorted { PaykitBitcoin.isLightning($0.identifier) && !PaykitBitcoin.isLightning($1.identifier) }
     }
 
-    private static func hasPayableAddress(_ endpoint: PaykitPublicEndpoint, network: LDKNode.Network) -> Bool {
-        !PaykitBitcoin.isOnchain(endpoint.identifier, network: network)
-            || PaykitBitcoin.isAddress(endpoint.payload, of: endpoint.identifier, network: network)
+    private static func isPayable(_ endpoint: PaykitPublicEndpoint, network: LDKNode.Network) -> Bool {
+        PaykitBitcoin.isLightning(endpoint.identifier)
+            || PaykitBitcoin.isOnchain(endpoint.identifier, network: network)
+            && PaykitBitcoin.isAddress(endpoint.payload, of: endpoint.identifier, network: network)
     }
 }
 
