@@ -70,10 +70,13 @@ final class PaymentRequestsModel {
         do {
             let incoming = try await host.incomingRequests()
             let sent = try await host.sentRequests()
+            // A file read, so off the main actor, as `PaykitPaymentCheckRefresh` reads it.
+            let checks = checks
+            let checked = await Task.detached { Set(checks.all().compactMap(\.requestHash)) }.value
             guard load == loads else { return }
             self.incoming = incoming
             self.sent = sent
-            checked = Set(checks.all().compactMap(\.requestHash))
+            self.checked = checked
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             // No wallet, as after a sign-out or one that closed while this read, shows no requests; the next change
             // notification loads them once it opens.
