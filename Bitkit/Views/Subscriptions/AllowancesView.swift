@@ -22,7 +22,7 @@ final class PaykitAllowancesModel {
             let entries = try await host.allowances()
             guard load == loads else { return }
             self.entries = entries
-        } catch PaykitRequestsError.walletUnavailable {
+        } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             guard load == loads else { return }
             entries = []
         } catch {
@@ -785,7 +785,7 @@ struct AllowanceDetailSheet: View {
                 try await model.end(reviewed)
                 onDone()
             } catch {
-                if !(error is CancellationError) {
+                if !PaykitRequestsError.isQuietEnd(error, isShown: true) {
                     app.toast(error)
                 }
                 throw error

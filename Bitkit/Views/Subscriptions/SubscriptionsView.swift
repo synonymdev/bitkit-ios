@@ -46,7 +46,7 @@ final class SubscriptionsModel {
             self.incoming = incoming
             self.sent = sent
             checked = Set(checks.all().compactMap(\.requestHash))
-        } catch PaykitRequestsError.walletUnavailable {
+        } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             guard load == loads else { return }
             incoming = []
             sent = []
@@ -543,7 +543,7 @@ struct CancelSubscriptionSheet: View {
                     try await onCancel()
                 } catch {
                     // A wipe or sign-out that ended it has nothing to report.
-                    if !(error is CancellationError) {
+                    if !PaykitRequestsError.isQuietEnd(error, isShown: true) {
                         app.toast(error)
                     }
                     throw error
