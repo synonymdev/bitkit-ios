@@ -241,7 +241,7 @@ struct EditProfileView: View {
     /// or the profile publishes, it stops quietly, with no toast and no navigation.
     private func saveProfile() async {
         let trimmedName = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard PubkyAppProfileLimits.isValidName(trimmedName), linkErrors.isEmpty else { return }
+        guard !isSaving, PubkyAppProfileLimits.isValidName(trimmedName), linkErrors.isEmpty else { return }
         let savedLinks = linkData
 
         isSaving = true
