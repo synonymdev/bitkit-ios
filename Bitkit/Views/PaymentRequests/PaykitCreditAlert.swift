@@ -12,7 +12,9 @@ struct PaykitCreditAlert: ViewModifier {
             .alert(t("paykit__credit_title"), isPresented: isShown, presenting: shown) { _ in
                 Button(t("paykit__credit_confirm")) {
                     guard let record = questions.accept() else { return }
-                    Task.detached { await PaykitWalletService.shared.creditAccepted(record) }
+                    // The record is this identity's: after a sign-out or wipe, another identity's wallet never credits it.
+                    let identity = PaykitWalletService.openWalletIdentity
+                    Task.detached { await PaykitWalletService.shared.creditAccepted(record, identity: identity) }
                 }
                 Button(t("common__later"), role: .cancel) { questions.dismiss() }
             } message: { asked in

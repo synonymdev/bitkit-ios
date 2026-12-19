@@ -243,10 +243,11 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Credits a payment the user accepted the risk of, as a step of the wallet's own, so a sign-out or wipe waits for it
-    /// and one already called leaves it nothing.
-    func creditAccepted(_ record: Data) async {
+    /// and one already called leaves it nothing. Only the wallet of `identity`, open when the user answered, credits it; a
+    /// credit left undone is asked again at a later receive.
+    func creditAccepted(_ record: Data, identity: String?) async {
         await lifecycle.runStep { wallet, attempt in
-            guard let wallet, attempt != nil else { return }
+            guard let wallet, attempt != nil, let identity, Self.openWalletIdentity == identity else { return }
             await PaykitWalletRequests.shared.creditAccepted(record, wallet: wallet)
         }
     }
