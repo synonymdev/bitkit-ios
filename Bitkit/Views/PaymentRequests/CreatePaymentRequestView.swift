@@ -362,7 +362,7 @@ struct CreatePaymentRequestView: View {
                 invoice: { sats, description, expirySecs in
                     try await wallet.createInvoice(amountSats: sats, note: description, expirySecs: expirySecs)
                 },
-                address: { try await LightningService.shared.newAddress() }
+                address: { try await ReceiveAddressReservationStore.shared.nextSavingsAddress() }
             )
             guard !endpoints.isEmpty else {
                 app.toast(type: .error, title: t("common__error"))

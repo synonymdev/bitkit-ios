@@ -77,7 +77,7 @@ enum PubkySwapsRouteService {
         let (mnemonic, passphrase) = try secrets()
         // Read first: a restore Spark isn't ready for fails here, before it takes an address.
         let payments = try await sentPayments()
-        let payoutAddress = try await LightningService.shared.newAddress()
+        let payoutAddress = try await ReceiveAddressReservationStore.shared.nextSavingsAddress()
         let report = try await pubkySwapsRestore(
             providers: candidates(contacts: contacts),
             sentPayments: payments,

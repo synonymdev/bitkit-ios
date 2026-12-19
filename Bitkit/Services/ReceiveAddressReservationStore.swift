@@ -91,6 +91,14 @@ actor ReceiveAddressReservationStore {
 
     // MARK: - Reusable Receive
 
+    /// A fresh address of the selected type for the wallet's own Savings, never one a contact holds or Paykit published.
+    func nextSavingsAddress() async throws -> String {
+        let addressType = LDKNode.AddressType.fromStorage(defaults.string(forKey: "selectedAddressType"))
+        return try await nextNonReservedReceiveAddress(addressType: addressType) {
+            try await LightningService.shared.newAddressInfoForType($0, isCurrent: $1)
+        }
+    }
+
     /// Derives the next receive address past every reserved index and legacy public address.
     func nextNonReservedReceiveAddress(
         addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }, derive: Derive
