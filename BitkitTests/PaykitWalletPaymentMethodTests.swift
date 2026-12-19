@@ -693,6 +693,19 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(rails.lightningSends.count, 1, "A payment of another request is sent, as before the plan")
     }
 
+    func testAPaidRequestsNoteIsFoundByTheInvoiceItSent() async throws {
+        rails.setHash("hash-1", for: "lnbcrt1")
+        rails.lightningSendError = PaykitRailError.notSent("no route")
+        let note = String(repeating: "é", count: 400)
+        _ = try await method().pay(payment: MethodPayment(
+            endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amount: PaykitBitcoin.amount(sats: 1500),
+            attemptId: "attempt-1", paymentReference: note
+        ))
+
+        XCTAssertEqual(journal.note(forPaymentHash: "hash-1"), note, "A note too long for the invoice still shows on the payment sent")
+        XCTAssertNil(journal.note(forPaymentHash: "hash-2"))
+    }
+
     func testALightningSendNothingLeftFailsTheAttempt() async throws {
         rails.setHash("hash-1", for: "lnbcrt1")
         rails.lightningSendError = PaykitRailError.notSent("no route")

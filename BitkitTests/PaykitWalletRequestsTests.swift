@@ -757,7 +757,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
     }
 
     @MainActor
-    func testALongNoteTheInvoiceCouldntCarryShowsOnTheLightningPaymentReceived() throws {
+    func testALongNoteTheInvoiceCouldntCarryShowsOnTheLightningPaymentReceivedAndSent() throws {
         let invoice = ChannelFreeRailTests.invoice
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: invoice).paymentHash())
         let note = String(repeating: "a", count: PaymentRequestEndpoints.maxInvoiceDescriptionBytes + 1)
@@ -765,19 +765,21 @@ final class PaykitWalletRequestsTests: XCTestCase {
             id: UUID(), payer: "a", sats: 20, note: note, createdAt: Date(), expiresAt: nil, invoice: invoice, address: nil
         )
         let message = { (description: String, direction: LDKNode.PaymentDirection) in
-            ActivityService.receivedMessage(
+            ActivityService.requestMessage(
                 description, paymentHash: hash, direction: direction,
-                sentRequestNote: { PaykitSentRequest.note(forPaymentHash: $0, in: [order]) }
+                sentRequestNote: { PaykitSentRequest.note(forPaymentHash: $0, in: [order]) },
+                paidRequestNote: { _ in nil }
             )
         }
 
         XCTAssertEqual(message("", .inbound), note)
         XCTAssertEqual(message(String(repeating: "0", count: 64), .inbound), note, "A description hash is no note")
         XCTAssertEqual(message("Coffee", .inbound), "Coffee", "The invoice's own description stays")
-        XCTAssertEqual(message("", .outbound), "")
+        XCTAssertEqual(message("", .outbound), "", "A sent payment shows no note of a request this wallet sent")
         XCTAssertEqual(
-            ActivityService.receivedMessage(
-                "", paymentHash: "other", direction: .inbound, sentRequestNote: { PaykitSentRequest.note(forPaymentHash: $0, in: [order]) }
+            ActivityService.requestMessage(
+                "", paymentHash: "other", direction: .inbound, sentRequestNote: { PaykitSentRequest.note(forPaymentHash: $0, in: [order]) },
+                paidRequestNote: { _ in nil }
             ),
             "",
             "Only the request sent with that invoice gives its note"

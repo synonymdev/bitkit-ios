@@ -990,6 +990,9 @@ class ActivityService {
     /// The note of the payment request this wallet sent with the invoice of a payment hash, which a received payment of
     /// it shows; nil for others. Set at launch.
     nonisolated(unsafe) static var sentRequestNote: (String) -> String? = { _ in nil }
+    /// The note of the payment request this wallet paid with the invoice of a payment hash, which the payment sent shows;
+    /// nil for others. Set at launch.
+    nonisolated(unsafe) static var paidRequestNote: (String) -> String? = { _ in nil }
     /// The payer of the payment request this wallet sent with the invoice of a payment hash, which a received payment of it
     /// shows as its contact; nil for others. Set at launch.
     nonisolated(unsafe) static var sentRequestPayer: (String) -> String? = { _ in nil }
@@ -1097,7 +1100,7 @@ class ActivityService {
         let message = if let existingLightning, Self.takesStoredNote(existingLightning.message, over: description ?? "") {
             existingLightning.message
         } else {
-            Self.receivedMessage(description ?? "", paymentHash: payment.id, direction: payment.direction)
+            Self.requestMessage(description ?? "", paymentHash: payment.id, direction: payment.direction)
         }
         var ln = LightningActivity(
             walletId: WalletScope.default,
@@ -1497,16 +1500,18 @@ class ActivityService {
         }
     }
 
-    /// A received payment's message: the invoice's description, else the note of the payment request this wallet sent
-    /// with that invoice, which a note too long for an invoice's description reaches only this way.
-    static func receivedMessage(
+    /// A Lightning payment's message: the invoice's description, else the note of the payment request this wallet sent
+    /// with that invoice for a received payment, or paid with it for a sent one, which a note too long for an invoice's
+    /// description reaches only this way.
+    static func requestMessage(
         _ description: String,
         paymentHash: String,
         direction: LDKNode.PaymentDirection,
-        sentRequestNote: (String) -> String? = { ActivityService.sentRequestNote($0) }
+        sentRequestNote: (String) -> String? = { ActivityService.sentRequestNote($0) },
+        paidRequestNote: (String) -> String? = { ActivityService.paidRequestNote($0) }
     ) -> String {
-        guard direction == .inbound, description.isEmpty || isDescriptionHash(description),
-              let note = sentRequestNote(paymentHash)
+        guard description.isEmpty || isDescriptionHash(description),
+              let note = direction == .inbound ? sentRequestNote(paymentHash) : paidRequestNote(paymentHash)
         else { return description }
         return note
     }
