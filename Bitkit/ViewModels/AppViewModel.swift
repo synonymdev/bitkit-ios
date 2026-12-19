@@ -1347,7 +1347,8 @@ extension AppViewModel {
             return
         }
 
-        if let result = Self.pubkyManualEntryResult(normalized) {
+        // A hardware wallet Send takes on-chain payments only, so a Pubky key fails as other input does.
+        if scope != .onchainPayments, let result = Self.pubkyManualEntryResult(normalized) {
             guard currentSequence == manualEntryValidationSequence else { return }
             manualEntryValidationResult = result
             isManualEntryInputValid = result == .valid

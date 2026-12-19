@@ -286,7 +286,8 @@ class ScannerManager: ObservableObject {
                 completion(.usdtAddress(recipient: recipient, amount: amount))
                 return
             }
-            if handlePubkyRouteIfNeeded(uri, hiding: .send, reason: "Send scanner routed pubky key") {
+            // A hardware wallet Send takes on-chain payments only, so a Pubky key is rejected below as other input is.
+            if scope != .onchainPayments, handlePubkyRouteIfNeeded(uri, hiding: .send, reason: "Send scanner routed pubky key") {
                 completion(nil)
                 return
             }

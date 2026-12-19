@@ -87,7 +87,7 @@ struct SendEnterManuallyView: View {
         guard !uri.isEmpty, app.isManualEntryInputValid else { return }
         let presentationID = sheets.activeSheetConfiguration?.presentationID
 
-        if let route = resolvePubkyRoute(
+        if !hwSend.isActive, let route = resolvePubkyRoute(
             input: uri,
             ownPublicKey: pubkyProfile.publicKey,
             contacts: contactsManager.contacts
