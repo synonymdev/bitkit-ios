@@ -436,6 +436,7 @@ struct SetAllowanceView: View {
     @State private var perPaymentIndex = 1
     @State private var monthlyIndex = 2
     @State private var isSaving = false
+    @State private var isShown = false
 
     private var perPaymentUsd: Decimal {
         Self.perPaymentStopsUsd[perPaymentIndex]
@@ -496,6 +497,8 @@ struct SetAllowanceView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("SetAllowance")
         .paymentAuthorization(authorization)
+        .onAppear { isShown = true }
+        .onDisappear { isShown = false }
         .onChange(of: monthlyIndex) { _, index in
             perPaymentIndex = Self.perPaymentIndex(perPaymentIndex, withinMonthly: index)
         }
@@ -526,7 +529,10 @@ struct SetAllowanceView: View {
             app.toast(PaykitAllowanceError.unavailable)
             return
         }
+        let identity = PaykitWalletService.openWalletIdentity
         guard await authorization.authorize(settings: settings) else { return }
+        // The button's task outlives the sheet: one closed, or a wallet that changed, during Face ID or the PIN saves nothing.
+        guard isShown, PaykitWalletService.openWalletIdentity == identity else { return }
         do {
             try await model.propose(to: contact.publicKey, perPaymentSats: perPaymentSats, monthlySats: monthlySats)
             onSaved()
@@ -670,6 +676,7 @@ struct AllowanceDetailSheet: View {
     }
 
     @State private var acting: Action?
+    @State private var isShown = false
 
     private var current: PaykitAllowance {
         model.entry(id: entry.id) ?? entry
@@ -727,6 +734,8 @@ struct AllowanceDetailSheet: View {
         .accessibilityIdentifier("AllowanceDetail")
         .paymentAuthorization(authorization)
         .interactiveDismissDisabled(acting != nil)
+        .onAppear { isShown = true }
+        .onDisappear { isShown = false }
     }
 
     @ViewBuilder
@@ -779,7 +788,10 @@ struct AllowanceDetailSheet: View {
             // What the user reviewed, not a reload that landed during the PIN check.
             let reviewed = current
             if reviewed.isAllower {
+                let identity = PaykitWalletService.openWalletIdentity
                 guard await authorization.authorize(settings: settings) else { throw CancellationError() }
+                // A sheet closed, or a wallet that changed, during Face ID or the PIN ends nothing.
+                guard isShown, PaykitWalletService.openWalletIdentity == identity else { throw CancellationError() }
             }
             do {
                 try await model.end(reviewed)
@@ -822,7 +834,10 @@ struct AllowanceDetailSheet: View {
         // What the user reviewed, not a reload that landed during the PIN check.
         let reviewed = current
         if asksAuthorization {
+            let identity = PaykitWalletService.openWalletIdentity
             guard await authorization.authorize(settings: settings) else { return }
+            // A sheet closed, or a wallet that changed, during Face ID or the PIN grants nothing.
+            guard isShown, PaykitWalletService.openWalletIdentity == identity else { return }
         }
         do {
             try await action(reviewed)
