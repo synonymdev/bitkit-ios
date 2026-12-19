@@ -4,6 +4,9 @@ import Foundation
 /// Add new migrations by adding a step in `run()` and bumping the version.
 enum AppDataMigrations {
     static let versionKey = "appDataSchemaVersion"
+    /// The version the first launch that ran the migrations found, kept across the launches a locked keychain retries,
+    /// so a first install stays one after earlier steps persisted a version.
+    static let firstRunVersionKey = "appDataSchemaVersionAtFirstRun"
 
     /// Call once at app launch (before feature code loads migrated state).
     static func run(
@@ -12,6 +15,9 @@ enum AppDataMigrations {
         hasPubkySession: () throws -> Bool = { try Keychain.exists(key: .paykitSession) }
     ) {
         let current = defaults.integer(forKey: versionKey)
+        if defaults.object(forKey: firstRunVersionKey) == nil {
+            defaults.set(current, forKey: firstRunVersionKey)
+        }
 
         if current < 1 {
             migration1(defaults: defaults)
@@ -34,7 +40,7 @@ enum AppDataMigrations {
         // identity's v0.1 endpoints (`PaykitV01Endpoints.removeOnce`). A first install owes none: a keychain an earlier
         // install left is not this one's.
         if current < 6 {
-            if current > 0 {
+            if defaults.integer(forKey: firstRunVersionKey) > 0 {
                 guard let hasSession = try? hasPubkySession() else { return }
                 if hasSession {
                     defaults.set(true, forKey: PaykitV01Endpoints.owedKey)

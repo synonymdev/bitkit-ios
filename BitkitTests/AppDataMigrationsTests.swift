@@ -38,6 +38,17 @@ final class AppDataMigrationsTests: XCTestCase {
         }
     }
 
+    func testAFirstInstallWhoseKeychainWasLockedStillOwesNoV01EndpointRemoval() throws {
+        struct KeychainLocked: Error {}
+        let defaults = try makeIsolatedDefaults()
+
+        AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: { throw KeychainLocked() }, hasPubkySession: { true })
+        XCTAssertEqual(defaults.integer(forKey: AppDataMigrations.versionKey), 4)
+        AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {}, hasPubkySession: { true })
+
+        XCTAssertFalse(defaults.bool(forKey: PaykitV01Endpoints.owedKey), "A keychain an earlier install left is not this one's")
+    }
+
     func testPublicSharingUpgradeRequiresNewConsentAndQuarantinesReceiveAddress() throws {
         let publishingKey = AppDataMigrations.publicPaykitPublishingEnabledKey
         let defaults = try makeIsolatedDefaults()
