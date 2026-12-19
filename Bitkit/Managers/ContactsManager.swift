@@ -444,6 +444,9 @@ class ContactsManager: ObservableObject {
                 let keys = entries.compactMap { PubkyPublicKeyFormat.normalized($0.publicKey) }.filter { seen.insert($0).inserted }
                 let overrides = Self.loadContactProfileOverrides()
                 contacts = keys.map { savedContact(publicKey: $0, overrides: overrides) }.sorted(by: Self.isOrderedByName)
+                // A contact removed here and saved again, as from another device, is listed again and takes edits; an edit
+                // started before its removal is still refused by its removal count.
+                removedContactKeys.subtract(keys)
                 hasLoaded = true
                 let now = currentDate()
                 refreshContactProfiles(

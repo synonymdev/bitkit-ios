@@ -964,6 +964,23 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertNil(BackupService.storedContactProfileOverrides(), "A removed contact's override stays gone")
     }
 
+    func testAContactRemovedHereAndSavedAgainElsewhereTakesEditsOnceReloaded() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: "owner")
+        try await manager.removeContact(publicKey: aliceKey)
+        // Another device saves the contact again.
+        await host.resumeRead(with: [aliceKey])
+
+        try await manager.refreshContacts(for: "owner")
+        let saved = try await manager.saveContactEdit(publicKey: aliceKey, expectedIdentity: ownerKey, isSessionCurrent: { true }) {
+            ContactEdit(name: "Mine", bio: "", imageUrl: nil, links: [], tags: [])
+        }
+
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
+        XCTAssertNotNil(saved, "The contact listed again takes the edit")
+    }
+
     func testAnEditOrTagChangeFromBeforeARemovalWritesNothingOnceTheContactIsAddedBack() async throws {
         let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), lookups: HeldProfileLookups(profiles: [:]))
         try await manager.loadContacts(for: "owner")
