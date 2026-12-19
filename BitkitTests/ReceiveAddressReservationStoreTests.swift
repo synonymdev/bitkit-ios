@@ -33,6 +33,23 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         XCTAssertTrue(restoredUnavailable, "An address under a restored ceiling stays out of Receive")
     }
 
+    func testEveryMonitoredTypeIsRevealedUpToItsHighestReservedAddress() async throws {
+        let defaults = try makeIsolatedDefaults()
+        defaults.set("nativeSegwit", forKey: "selectedAddressType")
+        defaults.set("nativeSegwit,taproot", forKey: "addressTypesToMonitor")
+        let revealed = Revealed()
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: .init(
+            resolve: { addressType, index in AddressWallet.address(index, addressType: addressType) },
+            reveal: { addressType, index, _ in await revealed.add("\(addressType.stringValue) \(index)") }
+        ))
+        await store.restoreBackup(["taproot": 7, "legacy": 3, "nativeSegwit": 2])
+
+        await store.revealReserved()
+
+        let reveals = await revealed.all
+        XCTAssertEqual(reveals.sorted(), ["nativeSegwit 2", "taproot 7"], "A type the wallet doesn't monitor stays as it is")
+    }
+
     func testTheReservedCheckWalksTheRestoredCeilingAndExplicitIndexesOnceEach() async throws {
         let defaults = try makeIsolatedDefaults()
         try seedLedger(defaults, reservedIndexes: [1, 2, 4], restoredCeiling: 2)
@@ -199,6 +216,14 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
             "restoredReservedReceiveIndexCeilingsByAddressType": restoredCeiling.map { ["nativeSegwit": $0] } ?? [:],
         ]
         try defaults.set(JSONSerialization.data(withJSONObject: ledger), forKey: "privatePaykitAddressReservations")
+    }
+
+    private actor Revealed {
+        private(set) var all: [String] = []
+
+        func add(_ reveal: String) {
+            all.append(reveal)
+        }
     }
 
     private actor ResolvedIndexes {

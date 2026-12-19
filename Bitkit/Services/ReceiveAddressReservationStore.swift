@@ -117,6 +117,23 @@ actor ReceiveAddressReservationStore {
         return info.address
     }
 
+    /// Reveals each monitored address type up to its highest reserved index once the node runs, as 3.2.0 did, so a
+    /// restored wallet's scan finds a payment to a reserved address of a type Receive does not derive from.
+    func revealReserved(isCurrent: @escaping @Sendable () -> Bool = { true }) async {
+        let state = LightningService.addressTypeStateFromUserDefaults(defaults)
+        for (addressTypeString, highestReserved) in highestReservedReceiveIndexByAddressType() {
+            guard let addressType = LDKNode.AddressType.from(string: addressTypeString),
+                  addressType == state.selectedType || state.monitoredTypes.contains(addressType),
+                  isCurrent()
+            else { continue }
+            do {
+                try await operations.reveal(addressType, highestReserved, isCurrent)
+            } catch {
+                Logger.warn("Reserved receive addresses not revealed: \(error)", context: "ReceiveAddressReservationStore")
+            }
+        }
+    }
+
     func isUnavailableForReusableReceive(address: String) async -> Bool {
         guard !address.isEmpty else { return false }
         if legacyPublicAddressesSnapshot()?.contains(address) == true {
