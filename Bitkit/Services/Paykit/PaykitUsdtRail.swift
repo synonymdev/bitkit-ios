@@ -44,7 +44,8 @@ final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
     private let manager: @MainActor () -> UsdtWalletManager?
     private let lock = NSLock()
     private var balance: UInt64?
-    private var tracked: ObjectIdentifier?
+    /// Weak, so a wallet released at a wipe stops counting, and a new one, even at the same address, is tracked anew.
+    private weak var tracked: UsdtWalletManager?
 
     init(manager: @escaping @MainActor () -> UsdtWalletManager? = { BackupService.shared.usdtWallet }) {
         self.manager = manager
@@ -57,27 +58,26 @@ final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
     /// Mirrors `wallet`'s balance so selection can read it off the main thread.
     @MainActor
     func track(_ wallet: UsdtWalletManager) {
-        let id = ObjectIdentifier(wallet)
         // A wallet already tracked keeps its one observation.
         guard lock.withLock({ () -> Bool in
-            guard tracked != id else { return false }
-            tracked = id
+            guard tracked !== wallet else { return false }
+            tracked = wallet
             return true
         }) else { return }
-        observe(wallet, id: id)
+        observe(wallet)
     }
 
     @MainActor
-    private func observe(_ wallet: UsdtWalletManager, id: ObjectIdentifier) {
+    private func observe(_ wallet: UsdtWalletManager) {
         let current = withObservationTracking { wallet.balance } onChange: { [weak self, weak wallet] in
             Task { @MainActor in
                 // A wallet no longer tracked stops observing.
-                guard let self, let wallet, self.lock.withLock({ self.tracked == id }) else { return }
-                self.observe(wallet, id: id)
+                guard let self, let wallet, self.lock.withLock({ self.tracked === wallet }) else { return }
+                self.observe(wallet)
             }
         }
         lock.withLock {
-            if tracked == id {
+            if tracked === wallet {
                 balance = current
             }
         }
@@ -88,7 +88,8 @@ final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
     }
 
     func spendableUnits() -> UInt64? {
-        lock.withLock { balance }
+        // A released wallet's balance is no one's.
+        lock.withLock { tracked == nil ? nil : balance }
     }
 
     func ownAddress() async throws -> String {
