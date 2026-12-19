@@ -80,18 +80,24 @@ struct PubkyChoiceView: View {
         guard isContactsEnabled, !pubkyProfile.isProfileSetupPending, !pubkyProfile.isRingAdoptedIdentity else {
             return destinationAfterAdoption(pubkyProfile: pubkyProfile)
         }
-        let hasImport = await contactsManager.prepareImport(profile: pubkyProfile.profile, publicKey: adopted.publicKey)
-        // A sign-out, Ring removing the adopted key, or a removed profile during discovery leaves nothing to import or open.
-        guard PubkyPublicKeyFormat.matches(pubkyProfile.publicKey, adopted.publicKey), !Task.isCancelled,
+        let session = PubkyProfileManager.currentSessionRevision
+        let preparation = await contactsManager.prepareImport(profile: pubkyProfile.profile, publicKey: adopted.publicKey)
+        // A sign-out or re-adoption, Ring removing the adopted key, a removed profile or a later import during discovery
+        // leaves nothing to import or open.
+        guard preparation != .overtaken, session == PubkyProfileManager.currentSessionRevision,
+              PubkyPublicKeyFormat.matches(pubkyProfile.publicKey, adopted.publicKey), !Task.isCancelled,
               !pubkyProfile.isProfileSetupPending
         else {
-            // Only this identity's import goes: another identity that took over may have its own pending.
-            if contactsManager.pendingImportProfile.map({ PubkyPublicKeyFormat.matches($0.publicKey, adopted.publicKey) }) == true {
-                contactsManager.clearPendingImport()
+            // Only this call's own import goes: a later import, of this identity or another, keeps its own.
+            if case let .ready(token) = preparation {
+                contactsManager.clearPendingImport(token: token)
             }
             return nil
         }
-        return hasImport ? .contactImportOverview : .profile
+        if case .ready = preparation {
+            return .contactImportOverview
+        }
+        return .profile
     }
 
     var body: some View {

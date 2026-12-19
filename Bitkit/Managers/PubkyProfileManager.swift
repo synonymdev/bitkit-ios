@@ -129,6 +129,11 @@ class PubkyProfileManager: ObservableObject {
     private static var isRingAdoptionInFlight = false
     private static var sessionRevision = UUID()
     private static var sessionMutationCount = 0
+    /// Changes with every sign-in, adoption, sign-out or wipe, so work begun under one session can tell it ended.
+    static var currentSessionRevision: UUID {
+        sessionRevision
+    }
+
     /// Read by the Paykit wallet's open, which opens nothing for the identity being deleted.
     private(set) static var isProfileDeletionInFlight = false
     /// A sign-out that failed inside a profile deletion owes the wallet it stopped a start, which waits for the deletion

@@ -892,9 +892,9 @@ final class ContactsManagerTests: XCTestCase {
             shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false })
         )
 
-        let hasImport = await manager.prepareImport(profile: nil, publicKey: carolKey)
+        let preparation = await manager.prepareImport(profile: nil, publicKey: carolKey)
 
-        XCTAssertTrue(hasImport)
+        XCTAssertTrue(preparation.isReady)
         XCTAssertTrue(manager.hasPendingImport)
         XCTAssertEqual(manager.pendingImportProfile?.publicKey, carolKey)
         XCTAssertEqual(manager.pendingImportContacts.map(\.publicKey), [aliceKey, bobKey])
@@ -913,8 +913,8 @@ final class ContactsManagerTests: XCTestCase {
                     saveContacts: { _, _, _ in false }
                 )
             )
-            let hasImport = await manager.prepareImport(profile: makeProfile(publicKey: carolKey), publicKey: carolKey)
-            XCTAssertFalse(hasImport)
+            let preparation = await manager.prepareImport(profile: makeProfile(publicKey: carolKey), publicKey: carolKey)
+            XCTAssertEqual(preparation, .none, "Told apart from an overtaken import")
             XCTAssertFalse(manager.hasPendingImport)
         }
     }
@@ -935,9 +935,9 @@ final class ContactsManagerTests: XCTestCase {
         )
         box.manager = manager
 
-        let hasImport = await manager.prepareImport(profile: nil, publicKey: carolKey)
+        let preparation = await manager.prepareImport(profile: nil, publicKey: carolKey)
 
-        XCTAssertFalse(hasImport)
+        XCTAssertEqual(preparation, .overtaken)
         XCTAssertFalse(manager.hasPendingImport)
         XCTAssertTrue(manager.pendingImportContacts.isEmpty)
     }
@@ -962,12 +962,12 @@ final class ContactsManagerTests: XCTestCase {
         var startedIterator = started.makeAsyncIterator()
         _ = await startedIterator.next()
 
-        let hasImport = await manager.prepareImport(profile: nil, publicKey: aliceKey)
+        let preparation = await manager.prepareImport(profile: nil, publicKey: aliceKey)
         releaseCarol.finish()
-        let staleHasImport = await stale.value
+        let stalePreparation = await stale.value
 
-        XCTAssertTrue(hasImport)
-        XCTAssertFalse(staleHasImport)
+        XCTAssertTrue(preparation.isReady)
+        XCTAssertEqual(stalePreparation, .overtaken)
         XCTAssertTrue(manager.hasPendingImport, "The newer identity's import stays pending")
         XCTAssertEqual(manager.pendingImportContacts.map(\.publicKey), [bobKey])
     }
@@ -993,12 +993,12 @@ final class ContactsManagerTests: XCTestCase {
         var startedIterator = started.makeAsyncIterator()
         _ = await startedIterator.next()
 
-        let hasImport = await manager.prepareImport(profile: nil, publicKey: carolKey)
+        let preparation = await manager.prepareImport(profile: nil, publicKey: carolKey)
         releaseFirst.finish()
-        let earlierHasImport = await earlier.value
+        let earlierPreparation = await earlier.value
 
-        XCTAssertTrue(hasImport)
-        XCTAssertFalse(earlierHasImport)
+        XCTAssertTrue(preparation.isReady)
+        XCTAssertEqual(earlierPreparation, .overtaken)
         XCTAssertEqual(manager.pendingImportContacts.map(\.publicKey), [bobKey], "The earlier discovery writes nothing")
     }
 
@@ -2236,5 +2236,14 @@ private final class TestPubkySession {
     func check() -> @MainActor () -> Bool {
         let started = revision
         return { self.revision == started }
+    }
+}
+
+private extension ContactsManager.ImportPreparation {
+    var isReady: Bool {
+        if case .ready = self {
+            return true
+        }
+        return false
     }
 }

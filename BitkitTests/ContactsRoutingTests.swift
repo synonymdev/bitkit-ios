@@ -362,6 +362,31 @@ final class ContactsRoutingTests: XCTestCase {
         XCTAssertTrue(contacts.hasPendingImport, "The identity that took over keeps its import")
     }
 
+    func testAdoptionWhoseImportALaterOneOfTheSameIdentityOvertookLeavesTheLaterOne() async {
+        let savedReference = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = savedReference }
+        AdoptedPubkyReference.current = nil
+        let setupKey = "pubky_profile_setup_pending"
+        let savedSetup = UserDefaults.standard.object(forKey: setupKey)
+        defer { UserDefaults.standard.set(savedSetup, forKey: setupKey) }
+        UserDefaults.standard.set(false, forKey: setupKey)
+        let profile = PubkyProfileManager()
+        profile.publicKey = ownKey
+        let contacts = OvertakenImportContactsManager()
+        contacts.newerProfile = makeContact(ownKey).profile
+        contacts.newerContacts = [makeContact(contactKey)]
+
+        let destination = await PubkyChoiceView.destinationAfterAdoption(
+            of: makeContact(ownKey).profile,
+            pubkyProfile: profile,
+            contactsManager: contacts,
+            isContactsEnabled: true
+        )
+
+        XCTAssertNil(destination, "The later adoption routes, not this one")
+        XCTAssertTrue(contacts.hasPendingImport, "The later import of the same identity stays pending")
+    }
+
     func testAdoptionOfARingIdentityOffersNoImport() async {
         let savedReference = AdoptedPubkyReference.current
         defer { AdoptedPubkyReference.current = savedReference }
@@ -517,9 +542,9 @@ private final class ClosedWalletContactsManager: ContactsManager {
 private final class DiscoveryCountingContactsManager: ContactsManager {
     private(set) var preparedImports = 0
 
-    override func prepareImport(profile: PubkyProfile?, publicKey: String) async -> Bool {
+    override func prepareImport(profile: PubkyProfile?, publicKey: String) async -> ImportPreparation {
         preparedImports += 1
-        return false
+        return .none
     }
 }
 
@@ -530,11 +555,11 @@ private final class OvertakenImportContactsManager: ContactsManager {
 
     private(set) var preparedImports = 0
 
-    override func prepareImport(profile: PubkyProfile?, publicKey: String) async -> Bool {
+    override func prepareImport(profile: PubkyProfile?, publicKey: String) async -> ImportPreparation {
         preparedImports += 1
         pendingImportProfile = newerProfile
         pendingImportContacts = newerContacts
-        return false
+        return .overtaken
     }
 }
 

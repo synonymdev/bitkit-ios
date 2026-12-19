@@ -316,6 +316,22 @@ class ContactsManager: ObservableObject {
         pendingImportContacts = []
     }
 
+    /// What `prepareImport` found.
+    enum ImportPreparation: Equatable {
+        /// Follows to offer, pending under `token` until another import or a clear replaces them.
+        case ready(token: Int)
+        /// No follows, or none could be read.
+        case none
+        /// A sign-out, another identity's load, a later import or a cancellation overtook it: what is pending is not its own.
+        case overtaken
+    }
+
+    /// Clears the pending import only while it is still the one `prepareImport` left under `token`.
+    func clearPendingImport(token: Int) {
+        guard importGeneration == token else { return }
+        clearPendingImport()
+    }
+
     /// Clears the pending import once an import of it finishes and returns whether it was still pending. An import
     /// outlives its screens and leaving the import flow discards the pending import, so false means the user left and
     /// must not be taken to Pay Contacts.
@@ -1115,7 +1131,7 @@ class ContactsManager: ObservableObject {
 
     /// Stops quietly, with nothing pending, when a sign-out or another identity's load overtakes the discovery.
     @discardableResult
-    func prepareImport(profile: PubkyProfile?, publicKey: String) async -> Bool {
+    func prepareImport(profile: PubkyProfile?, publicKey: String) async -> ImportPreparation {
         clearPendingImport()
         useResolvedProfiles(of: publicKey)
         let generation = resolvedProfilesGeneration
@@ -1123,17 +1139,17 @@ class ContactsManager: ObservableObject {
         await discoverRemoteContacts(publicKey: publicKey)
 
         // A sign-out, another identity's load or a later import that overtook it owns what is pending now.
-        guard generation == resolvedProfilesGeneration, importGeneration == self.importGeneration else { return false }
+        guard generation == resolvedProfilesGeneration, importGeneration == self.importGeneration else { return .overtaken }
         guard !Task.isCancelled else {
             clearPendingImport()
-            return false
+            return .overtaken
         }
         guard !pendingImportContacts.isEmpty else {
-            return false
+            return .none
         }
 
         pendingImportProfile = profile ?? PubkyProfile.placeholder(publicKey: ensurePubkyPrefix(publicKey))
-        return true
+        return .ready(token: importGeneration)
     }
 
     /// Lists the pubky.app follows of `publicKey`, with their profiles, as contacts to import.
