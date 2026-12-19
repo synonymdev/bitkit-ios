@@ -100,9 +100,15 @@ final class PaykitMethodJournal: @unchecked Sendable {
         try lock.withLock { try store.load() }
     }
 
+    /// Payment hashes are hex, which either case spells.
+    static func isSameHash(_ hash: String?, _ other: String) -> Bool {
+        hash?.caseInsensitiveCompare(other) == .orderedSame
+    }
+
     /// The note of the latest attempt that sent the invoice of `paymentHash`; nil for none or an empty note.
     func note(forPaymentHash paymentHash: String) -> String? {
-        let attempt = (try? attempts())?.filter { $0.paymentHash == paymentHash }.max { ($0.lightningSendOrder ?? 0) < ($1.lightningSendOrder ?? 0) }
+        let senders = (try? attempts())?.filter { Self.isSameHash($0.paymentHash, paymentHash) } ?? []
+        let attempt = senders.max { ($0.lightningSendOrder ?? 0) < ($1.lightningSendOrder ?? 0) }
         return attempt?.note.flatMap { $0.isEmpty ? nil : $0 }
     }
 
@@ -119,7 +125,7 @@ final class PaykitMethodJournal: @unchecked Sendable {
             guard let index = attempts.firstIndex(where: { $0.attemptId == attemptId }) else { return nil }
             // An attempt a lookup already closed sends nothing, so it takes no place among the invoice's senders.
             guard attempts[index].state == .submitting else { return attempts[index] }
-            let latest = attempts.filter { $0.paymentHash == paymentHash }.compactMap(\.lightningSendOrder).max()
+            let latest = attempts.filter { Self.isSameHash($0.paymentHash, paymentHash) }.compactMap(\.lightningSendOrder).max()
             attempts[index].bolt11 = bolt11
             attempts[index].paymentHash = paymentHash
             attempts[index].lightningSendOrder = latest.map { $0 + 1 } ?? 0
@@ -135,7 +141,7 @@ final class PaykitMethodJournal: @unchecked Sendable {
         guard attempt.lightningSentOn != nil, let order = attempt.lightningSendOrder, let hash = attempt.paymentHash else {
             return false
         }
-        return try attempts().allSatisfy { $0.paymentHash != hash || ($0.lightningSendOrder ?? 0) <= order }
+        return try attempts().allSatisfy { !Self.isSameHash($0.paymentHash, hash) || ($0.lightningSendOrder ?? 0) <= order }
     }
 
     /// Saves `attempt` unless one with its ID is saved already; returns the saved one.

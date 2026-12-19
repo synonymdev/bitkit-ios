@@ -704,6 +704,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         XCTAssertEqual(journal.note(forPaymentHash: "hash-1"), note, "A note too long for the invoice still shows on the payment sent")
         XCTAssertNil(journal.note(forPaymentHash: "hash-2"))
+        XCTAssertEqual(journal.note(forPaymentHash: "HASH-1"), note, "A hash matches in either case")
     }
 
     func testALightningSendNothingLeftFailsTheAttempt() async throws {
