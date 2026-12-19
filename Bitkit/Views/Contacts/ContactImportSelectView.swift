@@ -81,6 +81,7 @@ struct ContactImportSelectView: View {
             }
             .padding(.vertical, 24)
         }
+        .disabled(isImporting)
         .accessibilityLabel(contact.displayName)
         .accessibilityIdentifier("ContactImportSelect_\(contact.publicKey)")
     }
@@ -110,11 +111,13 @@ struct ContactImportSelectView: View {
                     pillButton(title: t("contacts__import_select_all"), isActive: selectedKeys.count == contacts.count) {
                         selectedKeys = Set(contacts.map(\.publicKey))
                     }
+                    .disabled(isImporting)
                     .accessibilityIdentifier("ContactImportSelectAll")
 
                     pillButton(title: t("contacts__import_select_none"), isActive: selectedKeys.isEmpty) {
                         selectedKeys = []
                     }
+                    .disabled(isImporting)
                     .accessibilityIdentifier("ContactImportSelectNone")
                 }
                 .padding(.horizontal, 16)
