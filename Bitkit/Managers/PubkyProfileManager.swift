@@ -1598,13 +1598,19 @@ class PubkyProfileManager: ObservableObject {
 
     /// A profile deletion signs out here too, so both remove the v0.1 endpoints while the session still allows it.
     private func signOut(allowDuringProfileDeletion: Bool) async throws {
-        try await signOutOrForget(allowDuringProfileDeletion: allowDuringProfileDeletion) {
-            try await Self.endRestoredSession(
-                removeV01Endpoints: { await PaykitV01Endpoints.removeBeforeSessionEnds() },
-                revoke: { try await PubkyService.signOut() }
-            )
-        }
+        try await signOutOrForget(allowDuringProfileDeletion: allowDuringProfileDeletion, signOutRestored: Self.endSignedInSession)
     }
+
+    /// Ends a restored session at its homeserver for a sign-out or profile deletion; a test seam.
+    static var endSignedInSession: @Sendable () async throws -> Void = {
+        try await endRestoredSession(
+            removeV01Endpoints: { await PaykitV01Endpoints.removeBeforeSessionEnds() },
+            revoke: { try await PubkyService.signOut() }
+        )
+    }
+
+    /// Clears this app's Pubky state once a sign-out ended the session; a test seam.
+    static var clearAppStateAfterSignOut: @Sendable () async -> Void = { await PubkyProfileManager.clearLocalAppState() }
 
     /// The v0.1 endpoints go before the revoke, which ends the session their removal signs with.
     nonisolated static func endRestoredSession(
@@ -1674,10 +1680,11 @@ class PubkyProfileManager: ObservableObject {
         // opens it again until they are gone.
         await Self.beginProfileTeardown()
         await Self.stopPaykitWallet()
+        let clearAppState = Self.clearAppStateAfterSignOut
         do {
             try await Task.detached {
                 try await performSessionCleanup()
-                await Self.clearLocalAppState()
+                await clearAppState()
             }.value
         } catch {
             await Self.endProfileTeardown()

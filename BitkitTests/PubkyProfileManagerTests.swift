@@ -805,6 +805,9 @@ final class PubkyProfileManagerTests: XCTestCase {
 
     @MainActor
     func testTheContactsGoOnlyOnceTheProfileIsDeleted() async throws {
+        // The deletion signs out: neither the live session nor the simulator's own keychain and image cache are touched.
+        TeardownSeams.stubSessionEnd()
+        defer { TeardownSeams.restoreSessionEnd() }
         try await withEmptyIdentityStorage {
             for fails in [true, false] {
                 let steps = DeletionSteps()
@@ -5077,6 +5080,22 @@ enum TeardownSeams {
         PubkyProfileManager.removeV01EndpointsOnce = { _ in }
         PubkyProfileManager.dropUnnamedV01Removal = {}
         PubkyProfileManager.endV01Removal = {}
+    }
+
+    private static var savedSessionEnd: (end: @Sendable () async throws -> Void, clear: @Sendable () async -> Void)?
+
+    /// For a test whose sign-out runs to the end.
+    static func stubSessionEnd() {
+        savedSessionEnd = (PubkyProfileManager.endSignedInSession, PubkyProfileManager.clearAppStateAfterSignOut)
+        PubkyProfileManager.endSignedInSession = {}
+        PubkyProfileManager.clearAppStateAfterSignOut = {}
+    }
+
+    static func restoreSessionEnd() {
+        guard let savedSessionEnd else { return }
+        PubkyProfileManager.endSignedInSession = savedSessionEnd.end
+        PubkyProfileManager.clearAppStateAfterSignOut = savedSessionEnd.clear
+        self.savedSessionEnd = nil
     }
 
     static func restore() {
