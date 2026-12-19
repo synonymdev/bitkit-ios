@@ -189,6 +189,8 @@ final class PaykitWalletService: Sendable {
     private static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
         open: { try await PaykitWalletService.openWallet($0) },
         close: { wallet in
+            // Until the drain ends: a payment still waiting for its Lightning outcome stops waiting, so the close isn't held.
+            PaykitPaymentWaits.setClosing(true)
             do {
                 try await wallet.shutdown()
             } catch {
@@ -214,6 +216,7 @@ final class PaykitWalletService: Sendable {
         drain: {
             await PaykitWalletRequests.shared.outcomesHandled()
             await PaykitWalletRequests.shared.ordersSettled()
+            PaykitPaymentWaits.setClosing(false)
         }
     )
 

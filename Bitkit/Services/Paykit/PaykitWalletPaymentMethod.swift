@@ -1,5 +1,6 @@
 import BitkitCore
 import Foundation
+import os
 import Paykit
 
 /// The wallet's rails as the Paykit payment method uses them. The synchronous reads answer from local state only.
@@ -106,6 +107,20 @@ struct PaykitPaymentPlan: Equatable {
 
 /// The wallet's payment method: Lightning (BOLT11 and LNURL) and on-chain bitcoin, journaled per Paykit attempt ID so a
 /// payment is never submitted twice and its lookup survives a restart. Paykit calls it off the main thread.
+/// Set while the Paykit wallet closes, from its shutdown until its drain ended, so a payment's wait for its Lightning
+/// outcome ends at once rather than hold the close.
+enum PaykitPaymentWaits {
+    private static let closing = OSAllocatedUnfairLock(initialState: false)
+
+    static var isClosing: Bool {
+        closing.withLock { $0 }
+    }
+
+    static func setClosing(_ isClosing: Bool) {
+        closing.withLock { $0 = isClosing }
+    }
+}
+
 final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     /// Lightning is idempotent under the attempt's key through the journal, and the journal is the history; it lives on
     /// this device only.
@@ -321,6 +336,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         }
         let deadline = ContinuousClock.now + Self.lightningWait
         while ContinuousClock.now < deadline {
+            // A closing wallet ends the wait: the payment stays pending, never failed, and its outcome is read once the
+            // wallet opens again, so nothing pays twice.
+            guard !Task.isCancelled, !PaykitPaymentWaits.isClosing else { return .pending }
             if let outcome = try? await lookUp(attempt.attemptId, ownPays: 1), outcome != .pending {
                 return outcome
             }

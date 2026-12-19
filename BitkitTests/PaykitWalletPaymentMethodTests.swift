@@ -562,6 +562,20 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
     // MARK: Lightning
 
+    func testAClosingWalletEndsALightningPaymentsWaitAsPending() async throws {
+        rails.setHash("hash-1", for: "lnbcrt1")
+        rails.lightningPaymentStatus = PaykitRailPayment(status: .pending, preimage: nil, timestampMs: nil)
+        PaykitPaymentWaits.setClosing(true)
+        defer { PaykitPaymentWaits.setClosing(false) }
+        let started = ContinuousClock.now
+
+        let outcome = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+
+        XCTAssertEqual(outcome, .pending, "In doubt, never failed: the outcome is read once the wallet opens again")
+        XCTAssertEqual(rails.lightningSends.count, 1)
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(5), "The close isn't held for the full wait")
+    }
+
     func testLightningPaymentIsJournaledBeforeItIsSubmitted() async throws {
         rails.setHash("hash-1", for: "lnbcrt1")
         rails.lightningPaymentStatus = lightningPaid()
