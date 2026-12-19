@@ -323,16 +323,76 @@ final class ContactsRoutingTests: XCTestCase {
     }
 
     func testAdoptionOfAKeyNoLongerSignedInAfterDiscoveryOpensNothing() async {
+        clearAdoptionState()
         let profile = PubkyProfileManager()
-        let contacts = DiscoveryCountingContactsManager()
+        profile.publicKey = ownKey
+        let contacts = scriptedImport()
+        // Signed out while discovery ran.
+        contacts.onPrepare = { profile.publicKey = nil }
+
         let destination = await PubkyChoiceView.destinationAfterAdoption(
             of: makeContact(ownKey).profile,
             pubkyProfile: profile,
             contactsManager: contacts,
             isContactsEnabled: true
         )
+
+        XCTAssertEqual(contacts.preparedImports, 1, "Discovery ran")
         XCTAssertNil(destination, "No identity is signed in once discovery ends, so nothing opens")
         XCTAssertFalse(contacts.hasPendingImport)
+    }
+
+    func testAdoptionWhileTheProfileIsBeingDeletedOffersNoImport() async throws {
+        clearAdoptionState()
+        let profile = PubkyProfileManager()
+        profile.publicKey = ownKey
+        profile.authState = .authenticated
+        let contacts = scriptedImport()
+        var destination: Route? = .profile
+
+        try await profile.performProfileDeletion {
+            destination = await PubkyChoiceView.destinationAfterAdoption(
+                of: makeContact(ownKey).profile,
+                pubkyProfile: profile,
+                contactsManager: contacts,
+                isContactsEnabled: true
+            )
+        }
+
+        XCTAssertNil(destination)
+        XCTAssertEqual(contacts.preparedImports, 0, "No discovery for a profile being deleted")
+    }
+
+    func testAdoptionWhoseProfileDeletionStartedDuringDiscoveryOpensNothing() async throws {
+        clearAdoptionState()
+        let profile = PubkyProfileManager()
+        profile.publicKey = ownKey
+        profile.authState = .authenticated
+        let contacts = scriptedImport()
+        let (deleted, finishDeletion) = AsyncStream<Void>.makeStream()
+        var deletion: Task<Void, Error>?
+        // The deletion starts while discovery runs and is still under way when it ends.
+        contacts.onPrepare = {
+            deletion = Task { try await profile.performProfileDeletion { for await _ in deleted {} } }
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !profile.isDeletingProfile, ContinuousClock.now < deadline {
+                await Task.yield()
+            }
+            XCTAssertTrue(profile.isDeletingProfile, "The deletion started")
+        }
+
+        let destination = await PubkyChoiceView.destinationAfterAdoption(
+            of: makeContact(ownKey).profile,
+            pubkyProfile: profile,
+            contactsManager: contacts,
+            isContactsEnabled: true
+        )
+        finishDeletion.finish()
+        try await deletion?.value
+
+        XCTAssertEqual(contacts.preparedImports, 1)
+        XCTAssertNil(destination, "Profile isn't opened for an identity being deleted")
+        XCTAssertFalse(contacts.hasPendingImport, "Its import goes too")
     }
 
     func testAdoptionOvertakenByAnotherIdentityLeavesThatIdentitysImport() async {
@@ -388,13 +448,10 @@ final class ContactsRoutingTests: XCTestCase {
     }
 
     func testAnAdoptionWhoseSessionEndedDuringDiscoveryDropsItsImportAndOpensNothing() async {
-        let savedReference = AdoptedPubkyReference.current
-        defer { AdoptedPubkyReference.current = savedReference }
-        AdoptedPubkyReference.current = nil
-        let setupKey = "pubky_profile_setup_pending"
-        let savedSetup = UserDefaults.standard.object(forKey: setupKey)
-        defer { UserDefaults.standard.set(savedSetup, forKey: setupKey) }
-        UserDefaults.standard.set(false, forKey: setupKey)
+        clearAdoptionState()
+        // The discard below is a teardown: it must not reach the live session service or Paykit wallet.
+        TeardownSeams.stub()
+        addTeardownBlock { @MainActor in TeardownSeams.restore() }
         let profile = PubkyProfileManager()
         profile.publicKey = ownKey
         profile.authState = .authenticated
@@ -547,6 +604,25 @@ final class ContactsRoutingTests: XCTestCase {
         XCTAssertEqual(routedLinks, [nil])
     }
 
+    /// A manager whose discovery finds one follow, so an import is really pending until something clears it.
+    private func scriptedImport() -> ScriptedImportContactsManager {
+        let follow = contactKey
+        return ScriptedImportContactsManager(fetchFollows: { _ in [follow] }, fetchRemoteProfile: { _ in nil })
+    }
+
+    /// Neither the simulator's own Ring reference nor its pending setup flag may hold the adoption back.
+    private func clearAdoptionState() {
+        let savedReference = AdoptedPubkyReference.current
+        let setupKey = "pubky_profile_setup_pending"
+        let savedSetup = UserDefaults.standard.object(forKey: setupKey)
+        AdoptedPubkyReference.current = nil
+        UserDefaults.standard.set(false, forKey: setupKey)
+        addTeardownBlock { @MainActor in
+            AdoptedPubkyReference.current = savedReference
+            UserDefaults.standard.set(savedSetup, forKey: setupKey)
+        }
+    }
+
     private func makeContact(_ publicKey: String) -> PubkyContact {
         PubkyContact(
             publicKey: publicKey,
@@ -568,6 +644,19 @@ private final class ClosedWalletContactsManager: ContactsManager {
 
     override func refreshContacts(for publicKey: String, while isCurrent: @MainActor () -> Bool = { true }) async throws {
         guard isWalletOpen else { throw PaykitContactsError.walletUnavailable }
+    }
+}
+
+/// Runs `onPrepare` as discovery starts, then prepares a real import of the follows it was given.
+@MainActor
+private final class ScriptedImportContactsManager: ContactsManager {
+    var onPrepare: @MainActor () async -> Void = {}
+    private(set) var preparedImports = 0
+
+    override func prepareImport(profile: PubkyProfile?, publicKey: String) async -> ImportPreparation {
+        preparedImports += 1
+        await onPrepare()
+        return await super.prepareImport(profile: profile, publicKey: publicKey)
     }
 }
 

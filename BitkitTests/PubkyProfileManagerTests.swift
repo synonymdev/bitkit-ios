@@ -5051,9 +5051,10 @@ private final class LockedCalls: @unchecked Sendable {
     }
 }
 
-/// The teardown seams the live app uses, kept while a test runs with them stubbed.
+/// The teardown seams the live app uses, kept while a test runs with them stubbed. Shared with the other suites whose
+/// tests run a teardown.
 @MainActor
-private enum TeardownSeams {
+enum TeardownSeams {
     typealias Seam = @MainActor () async -> Void
     private static var saved: (begin: Seam, stop: Seam, end: Seam, isNodeRunning: @MainActor () -> Bool, start: @MainActor () -> Void)?
     private static var savedV01: (remove: @MainActor (String) -> Void, drop: @MainActor () -> Void, end: @MainActor () -> Void)?
