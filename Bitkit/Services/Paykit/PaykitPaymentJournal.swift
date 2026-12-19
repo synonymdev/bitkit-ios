@@ -100,6 +100,12 @@ final class PaykitMethodJournal: @unchecked Sendable {
         try lock.withLock { try store.load() }
     }
 
+    /// The note of the latest attempt that sent the invoice of `paymentHash`; nil for none or an empty note.
+    func note(forPaymentHash paymentHash: String) -> String? {
+        let attempt = (try? attempts())?.filter { $0.paymentHash == paymentHash }.max { ($0.lightningSendOrder ?? 0) < ($1.lightningSendOrder ?? 0) }
+        return attempt?.note.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
     /// Saves the invoice `attemptId` is about to send, ordered after every attempt that sent the same invoice before.
     @discardableResult
     func beginLightningSend(
