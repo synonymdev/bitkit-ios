@@ -30,14 +30,16 @@ struct PaykitWalletWake {
     /// Loads the installed wallet under its App ID; throws `StorageError.InUse` while another process holds the store.
     var load: (_ directory: URL, _ appId: Data) async throws -> PaykitWakeWallet
 
-    init(homeserver: @escaping () -> WalletHomeserver) {
+    /// `includesUsdt` is the app's own `Env.isUsdtEnabled`, passed in since a notification extension's bundle lacks the
+    /// USDT settings it reads.
+    init(homeserver: @escaping () -> WalletHomeserver, includesUsdt: Bool) {
         load = { directory, appId in
             let host = try WalletHost(
                 store: PaykitWalletStore(directory: directory),
                 homeserver: homeserver(),
                 method: PaykitWakePaymentMethod(),
                 declaration: PaykitWakePaymentMethod.declaration,
-                endpoints: PaykitWakePaymentMethod.endpoints
+                endpoints: PaykitWakePaymentMethod.endpoints(includesUsdt: includesUsdt)
             )
             return try await PaykitWakeNativeWallet(wallet: host.load(appId: appId))
         }
@@ -160,8 +162,8 @@ final class PaykitWakePaymentMethod: PaymentMethod, @unchecked Sendable {
         paymentTimeToleranceMs: 2 * 60 * 60 * 1000
     )
 
-    static var endpoints: [EndpointSupport] {
-        PaykitBitcoin.endpointSupport() + (Env.isUsdtEnabled ? [PaykitUsdt.endpointSupport] : [])
+    static func endpoints(includesUsdt: Bool) -> [EndpointSupport] {
+        PaykitBitcoin.endpointSupport() + (includesUsdt ? [PaykitUsdt.endpointSupport] : [])
     }
 
     func selectEndpoints(candidates: [EndpointCandidate], amount _: Amount?) throws -> SelectedEndpoints {

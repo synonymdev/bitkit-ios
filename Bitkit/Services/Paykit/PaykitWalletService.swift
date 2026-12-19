@@ -110,7 +110,7 @@ final class PaykitWalletService: Sendable {
             guard await Self.allowsOpen(), PaykitFeatureFlags.isUIEnabled, Env.paykitDispatchOrigin != nil,
                   let secretKeyHex = Self.heldSecretKeyHex(), let identity = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
             else { return nil }
-            var wake = PaykitWalletWake(homeserver: { PaykitHomeserver.app() })
+            var wake = PaykitWalletWake(homeserver: { PaykitHomeserver.app() }, includesUsdt: Env.isUsdtEnabled)
             wake.identity = { identity }
             wake.scopes = PaykitSdkEnrollmentSteps.scopes.recordKey
             // No sign-in in the wake's short time when no wallet is installed for the identity.
