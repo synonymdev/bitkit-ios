@@ -14,6 +14,7 @@ protocol PaykitRequestsWallet: Sendable {
     func paymentOutcomes() async throws -> [PaymentOutcome]
     func acknowledgePaymentOutcome(outcome: PaymentOutcome) async throws
     func resumePayments() async throws -> [PaymentOutcome]
+    func messageDelivery(msgId: String) async throws -> MessageDelivery?
     /// Reads the feed once, so a `record_read_owed` edit can go again.
     func catchUp() async throws
 }
@@ -261,15 +262,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
             throw error
         }
-        // Only the hash and the sending status change: the feed may have matched the order to its record meanwhile.
+        // Only the hash, the message and the sending status change: the feed may have matched the order to its record
+        // meanwhile. A request Paykit only queued stays sending until the payer's inbox accepts it.
         let requestHash = sent.request?.requestHash
         order.requestHash = requestHash
-        order.status = .requested
+        order.msgId = sent.msgId
+        order.status = Self.status(sending: sent.delivery)
         try mutateOrders { orders in
             if let index = orders.firstIndex(where: { $0.id == order.id }) {
                 orders[index].requestHash = orders[index].requestHash ?? requestHash
+                orders[index].msgId = sent.msgId
                 if orders[index].status == .sending {
-                    orders[index].status = .requested
+                    orders[index].status = Self.status(sending: sent.delivery)
                 }
                 order = orders[index]
             }
@@ -372,14 +376,24 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
         }
         let current = changed ? try await wallet.payeeActivity() : records
+        var deliveries: [String: MessageDelivery] = [:]
+        for msgId in try lock.withLock({ try orders.load() }).filter({ $0.status == .sending }).compactMap(\.msgId) {
+            deliveries[msgId] = try? await wallet.messageDelivery(msgId: msgId)
+        }
         try mutateOrders { orders in
             for index in orders.indices {
                 if orders[index].requestHash == nil, let hash = Self.unlinkedRecord(of: orders[index], in: current, orders: orders) {
                     orders[index].requestHash = hash
                 }
-                guard let hash = orders[index].requestHash, let record = current.first(where: { $0.requestHash == hash }) else { continue }
-                orders[index].record = record.record
-                orders[index].status = Self.status(record.status, current: orders[index].status)
+                let wasSending = orders[index].status == .sending
+                if let hash = orders[index].requestHash, let record = current.first(where: { $0.requestHash == hash }) {
+                    orders[index].record = record.record
+                    orders[index].status = Self.status(record.status, current: orders[index].status)
+                }
+                // The payee's own record reads requested before the payer's inbox has the request: only its delivery says.
+                if wasSending, [.sending, .requested].contains(orders[index].status), let msgId = orders[index].msgId {
+                    orders[index].status = deliveries[msgId].map(Self.status(sending:)) ?? .sending
+                }
             }
         }
         notifyChanged()
@@ -405,6 +419,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     private static func amount(of order: PaykitSentRequest) -> Amount {
         order.usdtUnits.map(PaykitUsdt.amount(units:)) ?? PaykitBitcoin.amount(sats: order.sats)
+    }
+
+    /// A sent request's status from its delivery: requested once the payer's inbox accepted it, failed once delivery
+    /// ended, else still sending.
+    static func status(sending delivery: MessageDelivery) -> PaykitSentRequest.Status {
+        switch delivery {
+        case .accepted: .requested
+        case .failed: .failed
+        default: .sending
+        }
     }
 
     static func status(_ status: PayeeStatus, current: PaykitSentRequest.Status) -> PaykitSentRequest.Status {

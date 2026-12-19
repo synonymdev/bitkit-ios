@@ -96,6 +96,16 @@ final class PaykitWalletRequestsTests: XCTestCase {
             activity.count > 1 ? activity.removeFirst() : activity.first ?? []
         }
 
+        var deliveries: [String: MessageDelivery] = [:]
+
+        func set(delivery: MessageDelivery, for msgId: String) {
+            deliveries[msgId] = delivery
+        }
+
+        func messageDelivery(msgId: String) async throws -> MessageDelivery? {
+            deliveries[msgId]
+        }
+
         func cancelSentRequest(record: Data, reason _: String?) async throws -> String {
             cancelledRecords.append(record)
             return "msg"
@@ -549,7 +559,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let payer = try key(2)
         let hash = Data(repeating: 5, count: 32)
         await wallet.set(sendResult: .success(SentRequest(
-            msgId: "m1", delivery: .kept(batchId: Data([1])), request: RequestId(payee: Data(repeating: 7, count: 32), requestHash: hash)
+            msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: RequestId(payee: Data(repeating: 7, count: 32), requestHash: hash)
         )))
         let address = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
         let endpoints = [
@@ -576,6 +586,42 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(order.invoice, "lnbcrt1")
         XCTAssertEqual(order.address, address)
         XCTAssertEqual(orders.saved, [order])
+    }
+
+    func testAQueuedRequestShowsRequestedOnlyOnceThePayersInboxAcceptsIt() async throws {
+        let payer = try key(2)
+        let hash = Data(repeating: 5, count: 32)
+        await wallet.set(sendResult: .success(SentRequest(
+            msgId: "m1", delivery: .kept(batchId: Data([1])), request: RequestId(payee: Data(repeating: 7, count: 32), requestHash: hash)
+        )))
+        let endpoints = [ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")]
+
+        let order = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "Lunch", expiresAt: nil, endpoints: endpoints)
+        XCTAssertEqual(order.status, .sending, "A kept batch hasn't reached the payer yet")
+        XCTAssertEqual(order.msgId, "m1")
+
+        // The payee's own record reads requested before delivery.
+        await wallet.set(activity: [[payee(1, hash: hash, status: .requested)]])
+        await wallet.set(delivery: .queued(tries: 1, lastError: nil), for: "m1")
+        try await host().followOrders(wallet)
+        XCTAssertEqual(orders.saved.first?.status, .sending)
+
+        await wallet.set(delivery: .accepted(acceptedAtMs: 2), for: "m1")
+        try await host().followOrders(wallet)
+        XCTAssertEqual(orders.saved.first?.status, .requested)
+        XCTAssertEqual(orders.saved.first?.record, Data([1]))
+    }
+
+    func testARequestWhoseDeliveryEndedShowsFailed() async throws {
+        let payer = try key(2)
+        await wallet.set(sendResult: .success(SentRequest(msgId: "m1", delivery: .queued(tries: 1, lastError: nil), request: nil)))
+        let endpoints = [ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")]
+        _ = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: endpoints)
+
+        await wallet.set(delivery: .failed(reason: "expired", failedAtMs: 3), for: "m1")
+        try await host().followOrders(wallet)
+
+        XCTAssertEqual(orders.saved.first?.status, .failed)
     }
 
     func testASendKeepsWhatTheFeedMatchedToTheOrderWhileItRan() async throws {
