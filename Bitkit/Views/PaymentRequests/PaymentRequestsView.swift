@@ -74,8 +74,9 @@ final class PaymentRequestsModel {
             self.incoming = incoming
             self.sent = sent
             checked = Set(checks.all().compactMap(\.requestHash))
-        } catch PaykitRequestsError.walletUnavailable {
-            // No wallet, as after a sign-out, shows no requests; the next change notification loads them once it opens.
+        } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
+            // No wallet, as after a sign-out or one that closed while this read, shows no requests; the next change
+            // notification loads them once it opens.
             guard load == loads else { return }
             incoming = []
             sent = []
@@ -238,6 +239,7 @@ struct PaymentRequestsView: View {
     @EnvironmentObject private var sheets: SheetViewModel
 
     @State private var model = PaymentRequestsModel()
+    @State private var isShown = false
 
     private var activeIncoming: [PaykitIncomingRequest] {
         model.incoming.filter { PaymentRequestDisplay.isActive($0.status) || needsCheck($0) }
@@ -286,6 +288,8 @@ struct PaymentRequestsView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("PaymentRequestsScreen")
         .task { await model.load() }
+        .onAppear { isShown = true }
+        .onDisappear { isShown = false }
         .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
             Task { await model.load() }
         }
@@ -342,8 +346,8 @@ struct PaymentRequestsView: View {
         do {
             try await model.decline(request)
         } catch {
-            // A wipe or sign-out ended the decline: nothing to report.
-            guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
+            // A wipe or sign-out ended the decline, or the user left the list: nothing to report.
+            guard !PaykitRequestsError.isQuietEnd(error, isShown: isShown) else { return }
             app.toast(error)
         }
     }
