@@ -333,10 +333,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         try await task.value
     }
 
-    /// Returns once every batch handed to `handleOutcomes` so far ended, so a closing wallet waits for a payment's outcome.
+    /// Returns once every batch handed to `handleOutcomes` ended, a batch chained while it waits included, so a closing
+    /// wallet waits for a payment's outcome.
     func outcomesHandled() async {
-        let tail = lock.withLock { outcomesTail }
-        _ = await tail?.result
+        var tail = lock.withLock { outcomesTail }
+        while let waited = tail {
+            _ = await waited.result
+            tail = lock.withLock { outcomesTail == waited ? nil : outcomesTail }
+        }
     }
 
     private func handleOutcomesInOrder(_ outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet) async throws {
