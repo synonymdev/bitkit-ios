@@ -530,9 +530,9 @@ struct SetAllowanceView: View {
         do {
             try await model.propose(to: contact.publicKey, perPaymentSats: perPaymentSats, monthlySats: monthlySats)
             onSaved()
-        } catch is CancellationError {
-            // A wipe or sign-out ended it; it has nothing to report.
         } catch {
+            // A wipe or sign-out ended it: nothing to report.
+            guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
             app.toast(error)
         }
     }
@@ -827,9 +827,9 @@ struct AllowanceDetailSheet: View {
         do {
             try await action(reviewed)
             onDone()
-        } catch is CancellationError {
-            // A wipe or sign-out ended it; it has nothing to report.
         } catch {
+            // A wipe or sign-out ended it: nothing to report.
+            guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
             app.toast(error)
         }
     }
