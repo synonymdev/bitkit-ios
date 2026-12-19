@@ -547,6 +547,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         } catch {
             Logger.warn("Paykit sent requests not refreshed: \(PaykitWalletService.describe(error))", context: Self.context)
         }
+        await refreshReceipts(wallet)
+    }
+
+    /// Reads where each receipt's delivery stands, after a credit or a flush sent it.
+    func refreshReceipts(_ wallet: PaykitRequestsWallet) async {
         await receipts.refresh { try await wallet.messageDelivery(msgId: $0) }
     }
 
@@ -643,6 +648,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard await credit(record, wallet: wallet) else { return }
         // The sent request shows its new state at once, not at the next receive.
         try? await followOrders(wallet)
+        await refreshReceipts(wallet)
         notifyChanged()
     }
 

@@ -840,6 +840,9 @@ final class PaykitWalletService: Sendable {
                 guard !Task.isCancelled else { return }
                 try await wallet.flush()
                 guard !Task.isCancelled else { return }
+                // A receipt the flush sent shows as sent now, not after the next wait.
+                await PaykitWalletRequests.shared.refreshReceipts(wallet)
+                guard !Task.isCancelled else { return }
                 let notices = try await wallet.notices()
                 guard !Task.isCancelled else { return }
                 for notice in notices {

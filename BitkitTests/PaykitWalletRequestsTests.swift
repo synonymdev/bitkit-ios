@@ -1212,6 +1212,15 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.first?.status, .paid)
     }
 
+    func testACreditTheUserAcceptedReadsItsReceiptsDeliveryAtOnce() async {
+        let refreshes = OSAllocatedUnfairLock(initialState: 0)
+        let host = host(receipts: PaykitReceiptTracking(issued: { _, _, _ in }, refresh: { _ in refreshes.withLock { $0 += 1 } }))
+
+        await host.creditAccepted(Data([1]), wallet: wallet)
+
+        XCTAssertEqual(refreshes.withLock { $0 }, 1, "Not only at the next receive, up to a minute later")
+    }
+
     func testPayeeStatusMapsOntoTheOrder() {
         let cases: [(PayeeStatus, PaykitSentRequest.Status, PaykitSentRequest.Status)] = [
             (.requested, .requested, .requested),
