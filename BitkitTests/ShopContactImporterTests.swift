@@ -114,6 +114,26 @@ final class ShopContactImporterTests: XCTestCase {
         do { _ = try await cancelled.value; XCTFail("Cancellation must stop new reads") } catch is CancellationError {}
     }
 
+    func testAnImportAfterAResetRunsWhileTheCancelledOnesReadStillWaits() async throws {
+        let started = expectation(description: "listing started")
+        var release: CheckedContinuation<[String], Never>?
+        var listings = 0
+        let importer = ShopContactImporter(listPage: { _, _, _ in
+            listings += 1
+            guard listings == 1 else { return [] }
+            return await withCheckedContinuation { release = $0; started.fulfill() }
+        }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false })
+        let stuck = Task { try await importer.importPage(publicKey: buyer) { true } }
+        await fulfillment(of: [started], timeout: 2)
+
+        importer.reset()
+        _ = try await importer.importPage(publicKey: buyer) { true }
+
+        XCTAssertEqual(listings, 2, "The next session's import isn't dropped behind the old read")
+        release?.resume(returning: [])
+        _ = try? await stuck.value
+    }
+
     func testCommittedImportRefreshRetriesBeforeDiscoveryAfterInterruption() async throws {
         for interruptedSave in [false, true] {
             var discoveryAvailable = true

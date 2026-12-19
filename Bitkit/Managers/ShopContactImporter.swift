@@ -13,7 +13,9 @@ final class ShopContactImporter {
     private var cursor: String?
     private var handled: Set<String> = []
     private var refreshPending = false
-    private var isRunning = false
+    /// The generation of the import running now; a reset starts a new generation, whose import runs even while a cancelled
+    /// one's read still waits.
+    private var runningGeneration: UUID?
     private var generation = UUID()
 
     init(
@@ -61,14 +63,18 @@ final class ShopContactImporter {
         refreshContacts: () async throws -> Void = {},
         isStillCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> Bool {
-        guard !isRunning else { return false }
-        isRunning = true
-        defer { isRunning = false }
-        if owner != publicKey {
+        if owner != publicKey, runningGeneration != generation {
             reset()
             owner = publicKey
         }
+        guard runningGeneration != generation else { return false }
         let generation = generation
+        runningGeneration = generation
+        defer {
+            if runningGeneration == generation {
+                runningGeneration = nil
+            }
+        }
         let isCurrent: @MainActor @Sendable () -> Bool = { self.generation == generation && isStillCurrent() }
         try requireCurrent(isCurrent)
         if refreshPending {
