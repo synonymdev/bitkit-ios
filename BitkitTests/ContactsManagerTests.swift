@@ -1,5 +1,6 @@
 @testable import Bitkit
 import Combine
+import os
 import XCTest
 
 @MainActor
@@ -969,6 +970,36 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertFalse(staleHasImport)
         XCTAssertTrue(manager.hasPendingImport, "The newer identity's import stays pending")
         XCTAssertEqual(manager.pendingImportContacts.map(\.publicKey), [bobKey])
+    }
+
+    func testAnEarlierImportOfTheSameIdentityLeavesTheLaterOnePending() async {
+        let (release, releaseFirst) = AsyncStream<Void>.makeStream()
+        let (started, markStarted) = AsyncStream<Void>.makeStream()
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let manager = ContactsManager(
+            contactsHost: FakeContactsHost(saved: []),
+            fetchFollows: { _ in
+                if calls.withLock({ $0 += 1; return $0 }) == 1 {
+                    markStarted.yield()
+                    for await _ in release {}
+                    return [aliceKey]
+                }
+                return [bobKey]
+            },
+            fetchRemoteProfile: { _ in nil },
+            shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false })
+        )
+        let earlier = Task { await manager.prepareImport(profile: nil, publicKey: carolKey) }
+        var startedIterator = started.makeAsyncIterator()
+        _ = await startedIterator.next()
+
+        let hasImport = await manager.prepareImport(profile: nil, publicKey: carolKey)
+        releaseFirst.finish()
+        let earlierHasImport = await earlier.value
+
+        XCTAssertTrue(hasImport)
+        XCTAssertFalse(earlierHasImport)
+        XCTAssertEqual(manager.pendingImportContacts.map(\.publicKey), [bobKey], "The earlier discovery writes nothing")
     }
 
     // MARK: - Remove

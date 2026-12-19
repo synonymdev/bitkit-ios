@@ -240,6 +240,8 @@ class ContactsManager: ObservableObject {
 
     /// Pending contacts discovered during import, such as pubky.app follows after Ring auth.
     @Published var pendingImportProfile: PubkyProfile?
+    /// Moves on with each import prepared or cleared, so an earlier discovery, also of the same identity, writes nothing.
+    private var importGeneration = 0
     @Published var pendingImportContacts: [PubkyContact] = []
 
     var hasPendingImport: Bool {
@@ -309,6 +311,7 @@ class ContactsManager: ObservableObject {
     }
 
     func clearPendingImport() {
+        importGeneration += 1
         pendingImportProfile = nil
         pendingImportContacts = []
     }
@@ -1116,10 +1119,11 @@ class ContactsManager: ObservableObject {
         clearPendingImport()
         useResolvedProfiles(of: publicKey)
         let generation = resolvedProfilesGeneration
+        let importGeneration = importGeneration
         await discoverRemoteContacts(publicKey: publicKey)
 
-        // A sign-out or another identity's load that overtook it owns what is pending now.
-        guard generation == resolvedProfilesGeneration else { return false }
+        // A sign-out, another identity's load or a later import that overtook it owns what is pending now.
+        guard generation == resolvedProfilesGeneration, importGeneration == self.importGeneration else { return false }
         guard !Task.isCancelled else {
             clearPendingImport()
             return false
@@ -1149,7 +1153,10 @@ class ContactsManager: ObservableObject {
     ) async {
         let prefixedKey = ensurePubkyPrefix(publicKey)
         let generation = resolvedProfilesGeneration
-        let isCurrent = { @MainActor [weak self] in self?.resolvedProfilesGeneration == generation && !Task.isCancelled }
+        let importGeneration = importGeneration
+        let isCurrent = { @MainActor [weak self] in
+            self?.resolvedProfilesGeneration == generation && self?.importGeneration == importGeneration && !Task.isCancelled
+        }
 
         do {
             let contactKeys = try await Task.detached {
