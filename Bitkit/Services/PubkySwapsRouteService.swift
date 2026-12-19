@@ -193,9 +193,13 @@ enum PubkySwapsRouteService {
         Task.detached {
             defer { advancing.withLock { _ = $0.remove(swapId) } }
             do {
-                let confirmed = try await pollClaim(
-                    swapId: swapId, wallet: wallet, interval: confirmationPollInterval, timeout: confirmationTimeout, untilConfirmed: true
-                )
+                // Background time lets it finish a step after the app leaves the foreground; once iOS suspends the app, the
+                // payment's next status check advances the swap again (`PaykitLivePaymentRails.swapStatus`).
+                let confirmed = try await BackgroundTime.during("pubky swap advance") {
+                    try await pollClaim(
+                        swapId: swapId, wallet: wallet, interval: confirmationPollInterval, timeout: confirmationTimeout, untilConfirmed: true
+                    )
+                }
                 Logger.info("Confirmed Pubky Swaps claim \(confirmed) for \(swapId)", context: "PubkySwapsRoute")
             } catch {
                 Logger.warn("Failed to confirm Pubky Swaps claim for \(swapId): \(error)", context: "PubkySwapsRoute")
