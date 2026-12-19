@@ -81,4 +81,12 @@ final class PaykitWakeNotifierTests: XCTestCase {
 
         XCTAssertEqual(again, [request(1).id])
     }
+
+    func testTheExtensionReadsTheUsdtSettingTheAppRecorded() {
+        XCTAssertFalse(PaykitWakeNotifier.includesUsdt(defaults: defaults))
+
+        PaykitWakeNotifier.recordIncludesUsdt(true, defaults: defaults)
+
+        XCTAssertTrue(PaykitWakeNotifier.includesUsdt(defaults: defaults))
+    }
 }

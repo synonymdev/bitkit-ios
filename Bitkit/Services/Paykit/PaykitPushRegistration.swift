@@ -35,6 +35,7 @@ final class PaykitPushRegistration {
     /// Registers each time the wallet opens, APNs hands out a token or notifications are allowed, for the whole process.
     func start() {
         guard Env.paykitPushRelayOrigin != nil, subscriptions.isEmpty else { return }
+        PaykitWakeNotifier.recordIncludesUsdt(Env.isUsdtEnabled)
         PaykitWalletService.walletOpenedPublisher
             .sink { [weak self] in self?.launchSync() }
             .store(in: &subscriptions)

@@ -9,6 +9,7 @@ struct PaykitWakeNotifier {
     static let relayWakeIdentifier = "pubky-dispatch-wake"
 
     private static let notifiedKeyPrefix = "paykitNotifiedRequests."
+    private static let includesUsdtKey = "paykitWakeIncludesUsdt"
 
     var openForWake: () async -> [PaykitIncomingRequest]?
     var shown: (_ identity: String) -> Set<RequestId>
@@ -35,6 +36,16 @@ struct PaykitWakeNotifier {
         for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(notifiedKeyPrefix) {
             defaults.removeObject(forKey: key)
         }
+    }
+
+    /// The app records its own `Env.isUsdtEnabled` for the notification extension, whose bundle lacks the USDT settings.
+    static func recordIncludesUsdt(_ includesUsdt: Bool, defaults: UserDefaults? = UserDefaults(suiteName: "group.bitkit")) {
+        defaults?.set(includesUsdt, forKey: includesUsdtKey)
+    }
+
+    /// The app's USDT setting as last recorded, false before the app first records it.
+    static func includesUsdt(defaults: UserDefaults? = UserDefaults(suiteName: "group.bitkit")) -> Bool {
+        defaults?.bool(forKey: includesUsdtKey) ?? false
     }
 
     static func fresh(_ incoming: [PaykitIncomingRequest], shown: Set<RequestId>, notified: Set<String>) -> [PaykitIncomingRequest] {

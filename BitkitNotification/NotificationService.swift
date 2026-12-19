@@ -43,7 +43,7 @@ class NotificationService: UNNotificationServiceExtension {
                 guard PubkyPublicKeyFormat.matches(publicKey, identity) else { return nil }
                 return try? Keychain.loadString(key: .paykitSession)
             })
-        })
+        }, includesUsdt: PaykitWakeNotifier.includesUsdt())
         wake.identity = { identity }
         let notifier = PaykitWakeNotifier(openForWake: { await wake.openForWake() }, shown: PaykitShownRequests.keychain.load)
         guard let (requests, listed) = await notifier.newRequests(identity: identity), let first = requests.first else { return }
