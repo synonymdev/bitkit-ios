@@ -703,6 +703,29 @@ final class PubkySessionServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testTheWipeStopsSwapWorkAfterTheWalletAndASwapThatHangsFailsTheAttempt() async throws {
+        let service = PubkySessionService(backend: .stub(signIn: { _ in Self.grantSession(secret: "session-secret") }))
+        let events = TeardownEvents()
+
+        try await AppReset.withPubkySessionsHeld(
+            service, contacts: nil, stopPaykitWallet: { events.record("stop wallet") }, stopSwapWork: { events.record("stop swaps") }
+        ) {
+            events.record("body")
+        }
+        XCTAssertEqual(events.take(), ["stop wallet", "stop swaps", "body"], "Swap work stops before any step")
+
+        do {
+            try await AppReset.withPubkySessionsHeld(service, contacts: nil, stopPaykitWallet: {}, stopSwapWork: {
+                try? await Task.sleep(for: .seconds(60))
+            }, timeout: .milliseconds(20)) {
+                events.record("body")
+            }
+            XCTFail("Swap work that doesn't stop in time fails the attempt")
+        } catch is WipeWaitTimeoutError {}
+        XCTAssertEqual(events.take(), [], "No step runs after a stop that ran out")
+    }
+
+    @MainActor
     func testTheWipeRemovesTheV01EndpointsWhileTheSessionStillExists() async throws {
         let service = PubkySessionService(backend: .stub(signIn: { _ in Self.grantSession(secret: "session-secret") }))
         _ = try await service.signIn(secretKeyHex: "secret-key")

@@ -79,6 +79,7 @@ final class AppReset: WipeStepExecutor {
         contacts: ContactsManager?,
         removeV01Endpoints: () async -> Void = {},
         stopPaykitWallet: @escaping () async -> Void = { await PaykitWalletService.shared.shutdown() },
+        stopSwapWork: @escaping () async -> Void = { await PubkySwapsRouteService.stopBackgroundWork() },
         timeout: Duration = waitTimeout,
         _ body: () async throws -> Void
     ) async throws {
@@ -97,6 +98,9 @@ final class AppReset: WipeStepExecutor {
             }
             await removeV01Endpoints()
             try stopped.get()
+            // As at a sign-out, swap work polling in the background stops with the wallet, before the node and the
+            // databases it reaches go; a swap call that hangs fails the attempt rather than hold the wipe.
+            try await bounded("swap work", timeout: timeout, stopSwapWork)
             await service.resetForWalletWipe(isWiping: true)
             try await body()
         } catch {

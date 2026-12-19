@@ -91,6 +91,14 @@ actor ReceiveAddressReservationStore {
 
     // MARK: - Reusable Receive
 
+    /// A fresh address of the selected type for the wallet's own Savings, never one a contact holds or Paykit published.
+    func nextSavingsAddress() async throws -> String {
+        let addressType = LDKNode.AddressType.fromStorage(defaults.string(forKey: "selectedAddressType"))
+        return try await nextNonReservedReceiveAddress(addressType: addressType) {
+            try await LightningService.shared.newAddressInfoForType($0, isCurrent: $1)
+        }
+    }
+
     /// Derives the next receive address past every reserved index and legacy public address.
     func nextNonReservedReceiveAddress(
         addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }, derive: Derive
@@ -185,6 +193,28 @@ actor ReceiveAddressReservationStore {
     private func isReserved(_ address: String, _ addressType: LDKNode.AddressType, _ receiveIndex: UInt32) async -> Bool {
         guard !Task.isCancelled, let resolved = try? await operations.resolve(addressType, receiveIndex) else { return true }
         return Task.isCancelled || resolved == address
+    }
+
+    /// Whether `address` was handed out as a Paykit endpoint: a receive index this install reserved, or a legacy public
+    /// address. An index known only from a restored backup's ceiling doesn't count, as on Android: below it lie ordinary
+    /// receive addresses too. A derivation that fails throws rather than reading as never handed out.
+    func isPaykitAddress(_ address: String) async throws -> Bool {
+        guard !address.isEmpty else { return false }
+        if legacyPublicAddressesSnapshot()?.contains(address) == true {
+            return true
+        }
+        for (addressTypeString, indexes) in ledger.reservedReceiveIndexesByAddressType {
+            guard let addressType = LDKNode.AddressType.from(string: addressTypeString),
+                  addressType.matchesAddressFormat(address, network: Env.network)
+            else { continue }
+            for receiveIndex in indexes.sorted() {
+                try Task.checkCancellation()
+                if try await operations.resolve(addressType, receiveIndex) == address {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private func checkAddressAllocation(isCurrent: @Sendable () -> Bool) throws {

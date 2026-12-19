@@ -1,20 +1,19 @@
 <journey name="Payment Request Summary">
   <description>
-    Verifies that the collapsed Payment Request confirmation shows who the request is from and what it is for, keeps the note in the details, and shows "Not specified" in For when the request has no note. Requires two Bitkit instances saved as each other's contacts and linked as identities, with the payer funded to cover 21,000 sats plus fees and local test USDT payments. Before starting, use the local USDT fixture to establish two completed requests in the requester's history: one USD-denominated and one BTC-denominated, each paid in USDT with a verified receipt. Record the USD request amount and each payer activity detail's rounded Payment value for comparison; the amounts need not be equal. Both instances must have USDT enabled. The iOS layout check uses a supported 375-point-wide device with enlarged Dynamic Type; Android uses 320 dp. See README.md.
+    Verifies that the Payment Request sheet shows who the request is from and what it is for, shows "Not specified" in For when the request has no note, and that the requester's Sent card follows the request's status. Requires two Bitkit instances saved as each other's contacts, built with Paykit UI enabled, with the payer funded to cover 21,000 sats plus fees. The iOS layout check uses a 375-point-wide device with enlarged Dynamic Type; Android uses 320 dp. See README.md. The requester follows its request on the Sent screen, reached from its bell; the layout check runs on the payer's list.
   </description>
   <actions>
     <action>On the requester, send the payer contact a Payment Request for 21,000 sats with the note "Lunch last week"</action>
-    <action>On the requester, verify completion (id "PaymentRequestSent") says "Sent" with "You have sent a payment request", or "Queued" with "Your payment request is queued and will send automatically"; the title and description must agree. Verify a RECIPIENT caption sits above the request card, with OK at the bottom of the sheet and the heading, description and recipient card directly above it</action>
-    <action>On the payer, verify the Payment Request confirmation screen (id "PaymentRequestConfirm") appears with 21,000 sats without opening the pending Payment Requests bell</action>
-    <action>Verify From (id "PaymentRequestFrom") shows the requester's contact name</action>
-    <action>Verify For (id "PaymentRequestFor") shows "Lunch last week"</action>
-    <action>Tap Show details (id "SendConfirmToggleDetails")</action>
-    <action>Verify From (id "PaymentRequestFrom") and For (id "PaymentRequestFor") are hidden in details, and the recipient (id "ReviewContactRecipient") under Contact is the requester's contact</action>
-    <action>Verify the invoice note (id "PaymentRequestInvoiceNote") shows "Lunch last week"</action>
-    <action>Close the Payment Request confirmation screen without paying</action>
-    <action>On the requester, send the payer contact a Payment Request for 5,000 sats with no note</action>
-    <action>On the payer, verify the Payment Request confirmation screen (id "PaymentRequestConfirm") appears automatically with 5,000 sats</action>
-    <action>Verify From (id "PaymentRequestFrom") shows the requester's contact name and For (id "PaymentRequestFor") shows "Not specified"</action>
-    <action>Open the prepared USD-denominated request in payment history. On a 375-point-wide iOS screen with enlarged text and a long translated verification status, verify a short contact name such as Maria and every status word remain complete. The amount and receipt may move below the contact when needed. Repeat at the default text size and verify short amounts and statuses remain beside the contact when they fit. For the USD request, verify the receipt equals the request amount. Repeat the layout checks for the prepared BTC-denominated request paid in USDT. Verify its receipt shows the USDT amount with up to six decimals in the selected locale's separator and rounds to the Payment value in the payer's activity detail (shown as less than 0.01 below one cent). Do not compare with the fee-inclusive activity total.</action>
+    <action>On the requester, verify the Sent screen (id "PaymentRequestSent") shows the heading "Payment Requested", the recipient card (id "PaymentRequestSentCard") under a RECIPIENT caption with the request's status (id "PaymentRequestStatus") in place of the note, and OK (id "PaymentRequestSentOk") at the bottom; close it with OK</action>
+    <action>On the payer, background and reopen the app; verify the Payment Request sheet (id "PaymentRequestSheet") appears with 21,000 sats without opening the Payment Requests bell</action>
+    <action>Verify From (id "PaymentRequestFrom") shows the requester's contact name and For (id "PaymentRequestFor") shows "Lunch last week"</action>
+    <action>Close the sheet without paying</action>
+    <action>On a 375-point-wide screen with enlarged text, open the Payment Requests bell (id "PaymentRequestsBell") on the payer while "Lunch last week" is pending and verify a short contact name such as Maria stays complete and the Pay and Dismiss labels stay readable</action>
+    <action>On the requester, send the payer contact a Payment Request for 5,000 sats with no note, and keep the Sent screen open</action>
+    <action>On the requester, verify the Sent screen opens once the request is delivered and its card's status shows "Pending"</action>
+    <action>On the payer, background and reopen the app; verify the sheet appears by itself with 5,000 sats, From shows the requester's contact name and For shows "Not specified"</action>
+    <action>On the payer, tap Pay (id "PaymentRequestConfirmPay") and complete any PIN check</action>
+    <action>On the requester, close any received-payment sheet covering the Sent screen, leaving it open underneath</action>
+    <action>Keep the requester foregrounded; after the payment proof arrives, verify the same card shows "Proof submitted", then "Paid" once the payment is credited, while its "Payment Requested" heading stays</action>
   </actions>
 </journey>

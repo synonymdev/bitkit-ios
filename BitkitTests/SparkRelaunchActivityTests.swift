@@ -56,6 +56,7 @@ final class SparkRelaunchActivityTests: XCTestCase {
         defer { ActivityService.sentPaymentContacts = previous }
         // A fresh hash per run, as the activity store outlives a test run.
         let hash = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + String(repeating: "c4", count: 16)
+        addTeardownBlock { _ = try? await CoreService.shared.activity.delete(id: hash) }
         let contact = "pk:contact"
         ActivityService.sentPaymentContacts.remember(contact, forPaymentHash: hash)
 
@@ -72,6 +73,93 @@ final class SparkRelaunchActivityTests: XCTestCase {
         XCTAssertNil(ActivityService.sentPaymentContacts.contact(forPaymentHash: hash), "The remembered contact outlived its activity")
     }
 
+    func testARequestsLongNoteStaysOnThePaymentReceivedOnceTheRequestIsGone() async throws {
+        let previous = ActivityService.sentRequestNote
+        defer { ActivityService.sentRequestNote = previous }
+        let invoice = ChannelFreeRailTests.invoice
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: invoice).paymentHash())
+        addTeardownBlock { _ = try? await CoreService.shared.activity.delete(id: hash) }
+        _ = try? await CoreService.shared.activity.delete(id: hash)
+        let note = String(repeating: "n", count: PaymentRequestEndpoints.maxInvoiceDescriptionBytes + 1)
+        let order = PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 20, note: note, createdAt: Date(), expiresAt: nil, invoice: invoice, address: nil
+        )
+        ActivityService.sentRequestNote = { PaykitSentRequest.note(forPaymentHash: $0, in: [order]) }
+        func received(at timestamp: UInt64) -> PaymentDetails {
+            PaymentDetails(
+                id: hash,
+                kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: "", bolt11: invoice),
+                amountMsat: 20000, feePaidMsat: nil, direction: .inbound, status: .succeeded, latestUpdateTimestamp: timestamp
+            )
+        }
+
+        try await CoreService.shared.activity.recordChannelFreeRailPayment(received(at: 100))
+        // A sign-out or another identity leaves no sent request; a later sync keeps the note.
+        ActivityService.sentRequestNote = { _ in nil }
+        try await CoreService.shared.activity.recordChannelFreeRailPayment(received(at: 200))
+
+        let activity = try await CoreService.shared.activity.getActivity(id: hash)
+        guard case let .lightning(lightning)? = activity else { return XCTFail("The payment wasn't recorded") }
+        XCTAssertEqual(lightning.message, note)
+    }
+
+    func testAPaymentOfARequestThisWalletSentShowsItsPayerAsTheContact() async throws {
+        let previous = ActivityService.sentRequestPayer
+        defer { ActivityService.sentRequestPayer = previous }
+        let invoice = ChannelFreeRailTests.invoice
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: invoice).paymentHash())
+        addTeardownBlock { _ = try? await CoreService.shared.activity.delete(id: hash) }
+        _ = try? await CoreService.shared.activity.delete(id: hash)
+        let payer = "pubky" + String(repeating: "y", count: 52)
+        let order = PaykitSentRequest(
+            id: UUID(), payer: payer, sats: 20, note: "Lunch", createdAt: Date(), expiresAt: nil, invoice: invoice, address: nil
+        )
+        ActivityService.sentRequestPayer = { PaykitSentRequest.payer(forPaymentHash: $0, in: [order]) }
+
+        try await CoreService.shared.activity.recordChannelFreeRailPayment(PaymentDetails(
+            id: hash,
+            kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: "Lunch", bolt11: invoice),
+            amountMsat: 20000, feePaidMsat: nil, direction: .inbound, status: .succeeded, latestUpdateTimestamp: 100
+        ))
+
+        let activity = try await CoreService.shared.activity.getActivity(id: hash)
+        guard case let .lightning(lightning)? = activity else { return XCTFail("The payment wasn't recorded") }
+        XCTAssertEqual(lightning.contact, payer)
+        XCTAssertNil(PaykitSentRequest.payer(forPaymentHash: "other", in: [order]), "Only the request sent with that invoice names its payer")
+        XCTAssertEqual(PaykitSentRequest.payer(forPaymentHash: hash.uppercased(), in: [order]), payer, "A hash matches in either case")
+    }
+
+    func testAnOnchainPaymentToARequestsAddressNamesItsPayer() {
+        let payer = "pubky" + String(repeating: "y", count: 52)
+        let address = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
+        let order = PaykitSentRequest(
+            id: UUID(), payer: payer, sats: 20, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: address
+        )
+
+        XCTAssertEqual(PaykitSentRequest.payer(forAddress: address.uppercased(), in: [order]), payer)
+        XCTAssertNil(PaykitSentRequest.payer(forAddress: "bcrt1qother", in: [order]), "Only the request sent with that address names its payer")
+    }
+
+    func testASwapHoldPaymentIsRecordedWithTheSwapsAmountFeeAndNote() async throws {
+        let previous = ActivityService.swapHoldActivity
+        defer { ActivityService.swapHoldActivity = previous }
+        let hash = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + String(repeating: "a9", count: 16)
+        addTeardownBlock { _ = try? await CoreService.shared.activity.delete(id: hash) }
+        ActivityService.swapHoldActivity = { $0.id == hash ? PaykitSwapHold(deliveredSats: 200, note: "").shown($0) : nil }
+
+        try await CoreService.shared.activity.recordChannelFreeRailPayment(PaymentDetails(
+            id: hash,
+            kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: "pubky-swap reverse 1", bolt11: "lnbcrt1"),
+            amountMsat: 300_000, feePaidMsat: 1000, direction: .outbound, status: .succeeded, latestUpdateTimestamp: 100
+        ))
+
+        let activity = try await CoreService.shared.activity.getActivity(id: hash)
+        guard case let .lightning(lightning)? = activity else { return XCTFail("The send wasn't recorded") }
+        XCTAssertEqual(lightning.value, 200)
+        XCTAssertEqual(lightning.fee, 101, "The swap's cost joins the routing fee")
+        XCTAssertEqual(lightning.message, "", "The provider's invoice text gives way to the payment's note, here none")
+    }
+
     func testASendRecordedPendingBeforeTheKillGetsItsContactWhenItSettles() async throws {
         let suite = "SparkRelaunchActivityTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -80,6 +168,7 @@ final class SparkRelaunchActivityTests: XCTestCase {
         ActivityService.sentPaymentContacts = SentPaymentContacts(defaults: defaults)
         defer { ActivityService.sentPaymentContacts = previous }
         let hash = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + String(repeating: "d5", count: 16)
+        addTeardownBlock { _ = try? await CoreService.shared.activity.delete(id: hash) }
         func send(_ status: LDKNode.PaymentStatus, at timestamp: UInt64) -> PaymentDetails {
             PaymentDetails(
                 id: hash,
@@ -100,6 +189,7 @@ final class SparkRelaunchActivityTests: XCTestCase {
 
     func testAnOlderSparkAttemptsFailureKeepsTheLaterFailedAttemptsRow() async throws {
         let hash = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + String(repeating: "e7", count: 16)
+        addTeardownBlock { _ = try? await CoreService.shared.activity.delete(id: hash) }
         func failed(at timestamp: UInt64, amountMsat: UInt64, feeMsat: UInt64) -> PaymentDetails {
             PaymentDetails(
                 id: hash,
@@ -120,6 +210,7 @@ final class SparkRelaunchActivityTests: XCTestCase {
 
     func testALaterSparkAttemptsFailureReplacesAnEarlierFailedAttemptsRow() async throws {
         let hash = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + String(repeating: "f8", count: 16)
+        addTeardownBlock { _ = try? await CoreService.shared.activity.delete(id: hash) }
         func failed(at timestamp: UInt64, amountMsat: UInt64) -> PaymentDetails {
             PaymentDetails(
                 id: hash,

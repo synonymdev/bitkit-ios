@@ -1,54 +1,5 @@
 import Foundation
 import Paykit
-import Security
-
-/// What self-enrollment keeps across a kill: the reference and the three auth values every retry must repeat, and, once
-/// installed, the App ID. It lives in the keychain as this-device-only, so it is the marker naming this installation's
-/// App ID: a store copied to another device, or restored from a backup, finds no marker there and enrolls anew.
-/// `identity` names the Pubky public key it enrolled and `scopes` the scopes it asked for (`WalletScopes.recordKey`); a
-/// marker for another identity or other scopes, or one saved before either was recorded, starts a fresh enrollment.
-struct PaykitEnrollmentState: Codable, Equatable {
-    var reference: Data
-    var clientKey: Data
-    var authSecret: Data
-    var appId: Data?
-    var identity: String?
-    var scopes: String?
-
-    static func fresh(
-        identity: String,
-        scopes: String,
-        random: (Int) throws -> Data = PaykitEnrollmentState.secureRandom
-    ) throws -> Self {
-        try Self(reference: random(16), clientKey: random(32), authSecret: random(32), appId: nil, identity: identity, scopes: scopes)
-    }
-
-    func matches(identity: String, scopes: String) -> Bool {
-        self.identity == identity && self.scopes == scopes
-    }
-
-    static func secureRandom(_ count: Int) throws -> Data {
-        var bytes = Data(count: count)
-        let status = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, count, $0.baseAddress!) }
-        guard status == errSecSuccess else { throw WalletError.RandomUnavailable }
-        return bytes
-    }
-}
-
-protocol PaykitEnrollmentStateStore {
-    func load() throws -> PaykitEnrollmentState?
-    func save(_ state: PaykitEnrollmentState) throws
-}
-
-struct KeychainPaykitEnrollmentStateStore: PaykitEnrollmentStateStore {
-    func load() throws -> PaykitEnrollmentState? {
-        try Keychain.load(key: .paykitEnrollment).map { try JSONDecoder().decode(PaykitEnrollmentState.self, from: $0) }
-    }
-
-    func save(_ state: PaykitEnrollmentState) throws {
-        try Keychain.upsert(key: .paykitEnrollment, data: JSONEncoder().encode(state))
-    }
-}
 
 /// The enrollment calls of Paykit's `WalletEnrollment` and `WalletHost`, so the resume logic can run against fakes.
 protocol PaykitEnrollmentSteps {

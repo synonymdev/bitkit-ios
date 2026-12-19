@@ -214,6 +214,35 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         XCTAssertNil(afterwards, "A new send is no longer sent to Send Pending")
     }
 
+    func testAPaykitSavingsSendWhoseFollowupFailedIsSettledAtTheNextStartup() async throws {
+        let store = MemoryAttemptStore()
+        let request = OnchainSendRequestID(paymentRequestId: "request", counterparty: "payee", billingPeriodStartsAt: nil)
+        let accepted = OnchainSendAttempt(
+            id: UUID(), walletId: walletId, requestId: request, orderId: nil, address: "bcrt1qrequest", amountSats: 1000,
+            isMaxAmount: false, status: .accepted, txid: txid,
+            followupContext: .init(feeSats: 100, feeRate: 1, tags: [], contact: nil, createdAt: 123),
+            recoveryContext: .init(inputs: [.init(txid: String(repeating: "cd", count: 32), vout: 0)],
+                                   satsPerVbyte: 1, paymentIdentity: "payer", candidateTxids: [txid])
+        )
+        try store.save([accepted])
+        let failing = OnchainSendAttemptService(store: store, localFollowup: CapturingWinningFeeFollowup())
+        do {
+            try await failing.resumeAcceptedRequestSend(requestId: request, txid: txid, onlyIfIncomplete: true)
+            XCTFail("The follow-up failed")
+        } catch {}
+        let held = try await failing.unresolvedAttempt(walletId: walletId)
+        XCTAssertEqual(held?.id, accepted.id, "A failed follow-up holds the next send")
+
+        let followup = SavingFollowup()
+        let restarted = OnchainSendAttemptService(store: store, localFollowup: followup)
+        let resolution = try await restarted.resolveAcceptedRequestSend(walletId: walletId)
+
+        XCTAssertEqual(resolution?.attemptId, accepted.id)
+        XCTAssertEqual(followup.saved.map(\.id), [accepted.id])
+        let afterwards = try await restarted.unresolvedAttempt(walletId: walletId)
+        XCTAssertNil(afterwards, "The next savings send goes ahead")
+    }
+
     func testAnAcceptedV01RequestPaymentResolvesAtStartupWithoutSendPending() async throws {
         let store = MemoryAttemptStore()
         let accepted = OnchainSendAttempt(
@@ -413,6 +442,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         _ service: OnchainSendAttemptService, sender: PreparedAttemptNodeMock, reviewedFee: UInt64,
         reapproved: String? = nil, amountSats: UInt64 = 1000, requestId: OnchainSendRequestID? = nil,
         beforeBroadcastAttempt: () async throws -> Void = {},
+        onPrepared: (String) throws -> Void = { _ in },
         onPreDispatchFailure: (Error) async throws -> Void = { _ in }
     ) async throws -> OnchainSendResult {
         try await service.send(
@@ -420,8 +450,30 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
             isMaxAmount: false, requestId: requestId, paymentIdentity: requestId == nil ? nil : "payer",
             followupContext: .init(feeSats: reviewedFee, feeRate: 1, tags: [], contact: nil, createdAt: 1),
             reviewedMiningFeeSats: reviewedFee, reapprovedCandidateTxid: reapproved,
-            beforeBroadcastAttempt: beforeBroadcastAttempt, onPreDispatchFailure: onPreDispatchFailure
+            beforeBroadcastAttempt: beforeBroadcastAttempt, onPrepared: onPrepared, onPreDispatchFailure: onPreDispatchFailure
         )
+    }
+
+    func testTheCallerGetsThePreparedTxidBeforeAnythingIsBroadcast() async throws {
+        let service = OnchainSendAttemptService(store: MemoryAttemptStore())
+        let sender = reviewedSender()
+        var kept: (txid: String, broadcastsSoFar: Int)?
+
+        let result = try await sendReviewed(service, sender: sender, reviewedFee: 212, onPrepared: { kept = ($0, sender.broadcasts) })
+
+        XCTAssertEqual(kept?.txid, sender.txid)
+        XCTAssertEqual(kept?.broadcastsSoFar, 0, "Kept before the broadcast, so a crash after it still names the transaction")
+        XCTAssertEqual(result, .accepted(txid: sender.txid))
+
+        let refused = reviewedSender()
+        do {
+            _ = try await sendReviewed(
+                OnchainSendAttemptService(store: MemoryAttemptStore()), sender: refused, reviewedFee: 212,
+                onPrepared: { _ in throw URLError(.cannotWriteToFile) }
+            )
+            XCTFail("A txid the caller couldn't keep is never broadcast")
+        } catch OnchainSendAttemptError.preDispatch {}
+        XCTAssertEqual(refused.broadcasts, 0)
     }
 
     private func reviewedSender() -> PreparedAttemptNodeMock {

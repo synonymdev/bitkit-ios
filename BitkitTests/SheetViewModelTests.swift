@@ -36,6 +36,48 @@ final class SheetViewModelTests: XCTestCase {
         XCTAssertEqual(replacement.initialRoute, .lnurlPayConfirm)
     }
 
+    func testAWipeThatStartsDuringAReplacementDropsTheScannedSheet() async throws {
+        var allowsWalletWork = true
+        let sheets = SheetViewModel(allowsWalletWork: { allowsWalletWork })
+        sheets.showSheet(.scanner)
+        sheets.showSheet(.lnurlAuth)
+        XCTAssertTrue(sheets.isReplacingSheet)
+
+        allowsWalletWork = false
+        try await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds + 0.3))
+
+        XCTAssertNil(sheets.activeSheetConfiguration, "A sheet a scan or deep link asked for never opens over a wipe")
+        XCTAssertFalse(sheets.isReplacingSheet)
+    }
+
+    func testAWipeThatStartsDuringTheCloseDropsTheActionAfterIt() async throws {
+        var allowsWalletWork = true
+        let sheets = SheetViewModel(allowsWalletWork: { allowsWalletWork })
+        sheets.showSheet(.scanner)
+        var ran = false
+        var discarded = false
+        sheets.hideSheetBeforePerforming(reason: "Scanner routed a payment", onDiscard: { discarded = true }) { ran = true }
+
+        allowsWalletWork = false
+        try await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds + 0.3))
+
+        XCTAssertFalse(ran, "Nothing a scan routed runs once a wipe has started")
+        XCTAssertTrue(discarded)
+    }
+
+    func testALatePaymentClosesOnlyItsOwnContactPaymentSheet() throws {
+        let sheets = SheetViewModel()
+        sheets.showSheet(.contactPayment, data: ContactPaymentSheetItem(publicKey: "pubky-a"))
+        let first = try XCTUnwrap(sheets.contactPaymentSheetItem)
+        XCTAssertEqual(first.presentationID, sheets.activeSheetConfiguration?.presentationID)
+        sheets.hideSheet()
+        sheets.showSheet(.contactPayment, data: ContactPaymentSheetItem(publicKey: "pubky-b"))
+
+        sheets.hideSheetIfActive(presentationID: first.presentationID, reason: "First payment ended late")
+
+        XCTAssertEqual(sheets.contactPaymentSheetItem?.publicKey, "pubky-b", "The newer contact payment stays open")
+    }
+
     func testReceivedTransactionCanReplaceOnlyReceive() {
         let sheets = SheetViewModel()
         XCTAssertTrue(sheets.canPresentReceivedTx)

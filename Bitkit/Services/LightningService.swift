@@ -89,6 +89,7 @@ struct ChannelFreeRailPayment: Equatable {
     let preimage: String?
     var timestamp: UInt64 = 0
     var feeSats: UInt64 = 0
+    var amountSats: UInt64 = 0
 
     /// The attempt that decides an outbound payment of `paymentHash`: a retried invoice is listed once per attempt,
     /// so a pending or settled one wins over failed ones, then the newest.
@@ -1475,7 +1476,8 @@ class LightningService: NodeLifecycleService {
     }
 
     /// LDK's routing fee limit when a caller sets none, 1% + 50 sats, so a send over the rail is capped the same way.
-    private static func defaultMaxFeeSats(amountSats: UInt64) -> UInt64 {
+    /// The routing fee a Lightning send may pay when its caller sets no limit: 1% of the amount plus 50 sats.
+    static func defaultMaxFeeSats(amountSats: UInt64) -> UInt64 {
         amountSats / 100 + 50
     }
 

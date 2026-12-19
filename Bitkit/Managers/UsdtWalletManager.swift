@@ -171,6 +171,17 @@ final class UsdtWalletManager {
         }
     }
 
+    /// A refresh that runs now, for a screen that needs the current balance: it waits for one already running, then
+    /// refreshes before the usual interval. A rate limit still holds it off.
+    func refreshNow() async {
+        while refreshing, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard !Task.isCancelled else { return }
+        nextRefresh = now()
+        await refresh()
+    }
+
     func refresh(includeHistory: Bool = false) async {
         guard isConfigured, !wiping else { return }
         historyRefreshRequested = historyRefreshRequested || includeHistory
@@ -345,7 +356,10 @@ final class UsdtWalletManager {
         return address
     }
 
+    /// `recheckBeforeSubmission` runs after the last await before the core queue, where the caller's task and its
+    /// cancellation are still visible; `beforeSubmission` runs on the queue, right before the submission.
     func send(_ quote: UsdtQuote,
+              recheckBeforeSubmission: @MainActor () async throws -> Void = {},
               beforeSubmission: @escaping @MainActor () async throws -> Void = {}) async throws
     {
         try beginOperation()
@@ -353,6 +367,7 @@ final class UsdtWalletManager {
         return try await withRateLimit {
             let wallet = try await wallet()
             let credentials = try await loadCredentials()
+            try await recheckBeforeSubmission()
             do {
                 let transfer = try await ServiceQueue.background(.core, wrapErrors: false) {
                     try await beforeSubmission()

@@ -82,7 +82,7 @@ final class UsdtWalletManagerTests: XCTestCase {
             XCTFail("Expected cooldown")
         } catch UsdtError.RateLimited {}
         do {
-            try await manager.send(quote) { XCTFail("Submission must not start during cooldown") }
+            try await manager.send(quote, beforeSubmission: { XCTFail("Submission must not start during cooldown") })
             XCTFail("Expected cooldown")
         } catch UsdtError.RateLimited {}
         do {

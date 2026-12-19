@@ -39,6 +39,13 @@ final class PaykitWalletStarts {
     }
 }
 
+extension PaykitHomeserver {
+    /// The homeserver on the app's own grant session.
+    static func app() -> PaykitHomeserver {
+        PaykitHomeserver(sessionSecret: { await PubkySessionService.shared.sessionSecret(for: $0) })
+    }
+}
+
 /// Paykit v0.2's wallet on this device: it enrolls the user's own identity (or reopens the installed app), resumes the
 /// payments a restart cut short and reads the feed. Off while `PaykitFeatureFlags` is off.
 final class PaykitWalletService: Sendable {
@@ -64,6 +71,62 @@ final class PaykitWalletService: Sendable {
         NotificationCenter.default.publisher(for: walletOpenedNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
     }
 
+    /// Posted after each feed read the open wallet handled to the end, with nothing more waiting to be read at once.
+    static let feedReadNotification = Notification.Name("PaykitFeedRead")
+
+    static var feedReadPublisher: AnyPublisher<Void, Never> {
+        NotificationCenter.default.publisher(for: feedReadNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
+    }
+
+    private static let feedWaker = PaykitFeedWaker<FeedWake>()
+    private static let feedReads = PaykitFeedReads()
+
+    /// The identity the open wallet made its last complete feed read under, whatever the screen showed meanwhile; nil
+    /// from a feed's start until its first.
+    static var lastFeedReadIdentity: String? {
+        feedReads.lastReadIdentity
+    }
+
+    /// The identity the open wallet opened under, whose requests it lists; nil while none is open.
+    static var openWalletIdentity: String? {
+        feedReads.openIdentity
+    }
+
+    /// A session for `identity` went active: with no read under it yet, the feed ends its wait and reads at once, once per
+    /// identity.
+    static func sessionActivated(identity: String) {
+        if feedReads.takeWake(identity: identity) {
+            feedWaker.wake()
+        }
+    }
+
+    /// The payable requests for a push wake, read by a wallet opened for the wake alone (`PaykitWalletWake`), which pays
+    /// nothing and shuts down before this returns. Nil while the app holds the wallet (its own feed reads them), or when
+    /// the wallet is off, not installed, in use by another process or fails to open.
+    /// The wake runs in turn with start, shutdown and wipe, so they wait for it.
+    func openForWake() async -> [PaykitIncomingRequest]? {
+        await lifecycle.whileClosed { attempt in
+            // Checked in turn, as `openWallet` does: a wipe or sign-out queued before the wake has ended by now.
+            guard await Self.allowsOpen(), PaykitFeatureFlags.isUIEnabled, Env.paykitDispatchOrigin != nil,
+                  let secretKeyHex = Self.heldSecretKeyHex(), let identity = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+            else { return nil }
+            var wake = PaykitWalletWake(homeserver: { PaykitHomeserver.app() }, includesUsdt: Env.isUsdtEnabled)
+            wake.identity = { identity }
+            wake.scopes = PaykitSdkEnrollmentSteps.scopes.recordKey
+            // No sign-in in the wake's short time when no wallet is installed for the identity.
+            guard wake.installedAppId() != nil else { return nil }
+            // The homeserver reads under the identity's session, which a cold launch from a push has not set up yet.
+            do {
+                try await PubkySessionService.shared.ensureDispatchSession(secretKeyHex: secretKeyHex)
+            } catch {
+                Logger.info("Paykit wake has no Pubky session: \(type(of: error))", context: "PaykitWalletService")
+                return nil
+            }
+            guard attempt.isCurrent else { return nil }
+            return await wake.openForWake(isCurrent: { attempt.isCurrent })
+        }
+    }
+
     func start() async {
         await PaykitWalletStarts.shared.begin()
         await lifecycle.start()
@@ -74,6 +137,8 @@ final class PaykitWalletService: Sendable {
     /// to the identity signing out, so it goes too.
     func shutdown() async {
         await Self.shutdown(lifecycle, takeover: PaykitSignerTakeover.shared)
+        // The requests screens and the header's count reload, and show none once the wallet is gone.
+        NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.
@@ -126,6 +191,8 @@ final class PaykitWalletService: Sendable {
     private static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
         open: { try await PaykitWalletService.openWallet($0) },
         close: { wallet in
+            // Until the drain ends: a payment still waiting for its Lightning outcome stops waiting, so the close isn't held.
+            PaykitPaymentWaits.setClosing(true)
             do {
                 try await wallet.shutdown()
             } catch {
@@ -142,6 +209,16 @@ final class PaykitWalletService: Sendable {
             // An open wallet has nothing left to take over, whatever question an earlier start left open.
             Task { @MainActor in PaykitSignerTakeover.shared.clearQuestion() }
             NotificationCenter.default.post(name: PaykitWalletService.walletOpenedNotification, object: nil)
+            // The stored requests are readable now, even before a receive brings anything new.
+            NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+        },
+        endFeedWait: { feedWaker.reset() },
+        // A closed or wiped wallet's reads count for nothing.
+        feedEnded: { feedReads.closed() },
+        drain: {
+            await PaykitWalletRequests.shared.outcomesHandled()
+            await PaykitWalletRequests.shared.ordersSettled()
+            PaykitPaymentWaits.setClosing(false)
         }
     )
 
@@ -228,13 +305,15 @@ final class PaykitWalletService: Sendable {
         let store = try PaykitWalletStore(directory: Env.paykitStorage)
         let host = try WalletHost(
             store: store,
-            homeserver: PaykitHomeserver(),
-            method: PaykitRefusingPaymentMethod(),
-            declaration: PaykitRefusingPaymentMethod.declaration,
-            endpoints: PaykitRefusingPaymentMethod.endpoints
+            homeserver: PaykitHomeserver.app(),
+            method: PaykitWalletPaymentMethod(rails: PaykitLivePaymentRails.shared),
+            declaration: PaykitWalletPaymentMethod.declaration,
+            endpoints: PaykitWalletPaymentMethod.endpoints
         )
         if let appId = state?.appId {
-            return try await host.load(appId: appId)
+            let wallet = try await host.load(appId: appId)
+            feedReads.opened(identity: identity)
+            return wallet
         }
 
         var identitySecret = secretKeyHex.hexaData
@@ -245,10 +324,14 @@ final class PaykitWalletService: Sendable {
             clientId: PubkySessionService.clientID,
             identity: identity
         )
-        return try await enroll(
+        let wallet = try await enroll(
             flow, identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, attempt: attempt, takeover: PaykitSignerTakeover.shared,
             declinesAtStart: declinesAtStart
         )
+        if wallet != nil {
+            feedReads.opened(identity: identity)
+        }
+        return wallet
     }
 
     /// `restoreOwnSigner` needs the user's yes (Paykit FFI README). Without one, enrollment stops and the takeover waits for
@@ -283,6 +366,7 @@ final class PaykitWalletService: Sendable {
         do {
             let outcomes = try await wallet.resumePayments()
             Logger.info("Resumed Paykit payments, outcomes=\(outcomes.count)", context: context)
+            try await PaykitWalletRequests.shared.handleOutcomes(outcomes, wallet: wallet)
         } catch {
             Logger.warn("Paykit payments did not resume: \(describe(error))", context: context)
         }
@@ -293,11 +377,18 @@ final class PaykitWalletService: Sendable {
                     Logger.debug("Paykit event \(eventName(event.data))", context: context)
                 }
                 try await acknowledgeHandled(wallet.unacknowledgedEvents(), wallet: wallet)
+                await PaykitWalletRequests.shared.afterReceive(wallet)
                 try await wallet.flush()
                 for notice in try await wallet.notices() {
                     Logger.info("Paykit notice \(noticeName(notice.kind)) subject=\(subjectName(notice.settlement))", context: context)
                 }
-                switch feedStep(stopped: report.stopped, more: report.more) {
+                let step = feedStep(stopped: report.stopped, more: report.more)
+                // A read with more right behind it has not caught up yet.
+                if step != .readAgain, !Task.isCancelled {
+                    feedReads.read()
+                    NotificationCenter.default.post(name: feedReadNotification, object: nil)
+                }
+                switch step {
                 case .backOff:
                     Logger.warn("Paykit feed stopped at an event it needs handled", context: context)
                     try await Task.sleep(for: retryDelay)
@@ -307,8 +398,9 @@ final class PaykitWalletService: Sendable {
                 case .waitForMore:
                     break
                 }
-                switch try await wallet.feedWait(seconds: feedWaitSeconds) {
-                case .ready, .quiet, .readNow:
+                guard !Task.isCancelled else { return }
+                switch try await feedWaker.wait({ try await wallet.feedWait(seconds: feedWaitSeconds) }) {
+                case nil, .ready, .quiet, .readNow:
                     continue
                 case .readLater, .other:
                     try await Task.sleep(for: retryDelay)
@@ -498,5 +590,187 @@ final class PaykitWalletService: Sendable {
     private static func describe(_ name: String, _ failure: WalletFailure) -> String {
         let refusal = failure.dispatchRefusal().map { " dispatch_refusal=\(refusalName($0.kind()))" } ?? ""
         return "\(name) code=\(failure.code()) context=\(failure.context())\(refusal)"
+    }
+}
+
+/// The identity the open wallet opened under, the identity of its feed's last complete read, and the identity the feed was
+/// last woken for.
+final class PaykitFeedReads: @unchecked Sendable {
+    private let lock = NSLock()
+    private var walletIdentity: String?
+    private var lastRead: String?
+    private var woken: String?
+
+    var lastReadIdentity: String? {
+        lock.withLock { lastRead }
+    }
+
+    var openIdentity: String? {
+        lock.withLock { walletIdentity }
+    }
+
+    /// A wallet opened under `identity`: an earlier wallet's reads count for nothing.
+    func opened(identity: String) {
+        lock.withLock {
+            walletIdentity = identity
+            lastRead = nil
+            woken = nil
+        }
+    }
+
+    func closed() {
+        lock.withLock {
+            walletIdentity = nil
+            lastRead = nil
+            woken = nil
+        }
+    }
+
+    /// The open wallet's feed made a complete read.
+    func read() {
+        lock.withLock { lastRead = walletIdentity }
+    }
+
+    /// True once per identity while no read under it counted.
+    func takeWake(identity: String) -> Bool {
+        lock.withLock {
+            guard !PubkyPublicKeyFormat.matches(lastRead, identity), !PubkyPublicKeyFormat.matches(woken, identity) else { return false }
+            woken = identity
+            return true
+        }
+    }
+}
+
+/// Lets the feed stop waiting early. A wallet call can't be cancelled from here, so a wake leaves the wait it ended
+/// running, and the next wait joins it rather than holding two on the feed at once; a wake with no wait running ends the
+/// next one at once.
+final class PaykitFeedWaker<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isWakePending = false
+    private var waiting: (id: UInt64, end: () -> Void)?
+    private var running: Task<T, Error>?
+    private var nextId: UInt64 = 0
+
+    /// The wallet closed: no wake is pending, the wait in progress ends, and the next wait starts its own.
+    func reset() {
+        let end: (() -> Void)? = lock.withLock {
+            isWakePending = false
+            running = nil
+            defer { waiting = nil }
+            return waiting?.end
+        }
+        end?()
+    }
+
+    func wake() {
+        let end: (() -> Void)? = lock.withLock {
+            guard let waiting else {
+                isWakePending = true
+                return nil
+            }
+            self.waiting = nil
+            return waiting.end
+        }
+        end?()
+    }
+
+    /// The result of `wait`, or of the one a wake ended that still runs; nil when a wake or the task's cancellation ended
+    /// it first.
+    func wait(_ wait: @escaping @Sendable () async throws -> T) async throws -> T? {
+        let cancellation = Cancellation()
+        return try await withTaskCancellationHandler {
+            try await start(wait, cancellation: cancellation)
+        } onCancel: {
+            cancellation.cancel()
+        }
+    }
+
+    private func start(_ wait: @escaping @Sendable () async throws -> T, cancellation: Cancellation) async throws -> T? {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T?, Error>) in
+            let finish = Once(continuation)
+            let started: (id: UInt64, task: Task<T, Error>)? = lock.withLock {
+                // Cancelled before here ends at once; after, the cancellation handler ends it.
+                guard !Task.isCancelled else { return nil }
+                guard !isWakePending else {
+                    isWakePending = false
+                    return nil
+                }
+                nextId += 1
+                waiting = (nextId, { finish.resume(.success(nil)) })
+                let task = running ?? Task { try await wait() }
+                running = task
+                return (nextId, task)
+            }
+            guard let started else {
+                finish.resume(.success(nil))
+                return
+            }
+            cancellation.install { [weak self] in
+                self?.lock.withLock {
+                    if self?.waiting?.id == started.id {
+                        self?.waiting = nil
+                    }
+                }
+                finish.resume(.success(nil))
+            }
+            Task {
+                let result = await started.task.result
+                lock.withLock {
+                    if running == started.task {
+                        running = nil
+                    }
+                    if waiting?.id == started.id {
+                        waiting = nil
+                    }
+                }
+                finish.resume(result.map { $0 })
+            }
+        }
+    }
+
+    /// Runs the handler a wait installs once its task is cancelled, at once if it already was.
+    private final class Cancellation: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isCancelled = false
+        private var handler: (() -> Void)?
+
+        func install(_ handler: @escaping () -> Void) {
+            let runNow = lock.withLock {
+                if isCancelled {
+                    return true
+                }
+                self.handler = handler
+                return false
+            }
+            if runNow {
+                handler()
+            }
+        }
+
+        func cancel() {
+            let handler: (() -> Void)? = lock.withLock {
+                isCancelled = true
+                defer { self.handler = nil }
+                return self.handler
+            }
+            handler?()
+        }
+    }
+
+    private final class Once<Value>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Value, Error>?
+
+        init(_ continuation: CheckedContinuation<Value, Error>) {
+            self.continuation = continuation
+        }
+
+        func resume(_ result: Result<Value, Error>) {
+            let continuation = lock.withLock {
+                defer { self.continuation = nil }
+                return self.continuation
+            }
+            continuation?.resume(with: result)
+        }
     }
 }

@@ -11,6 +11,13 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var removeStore: @Sendable () throws -> Void
         /// Called once a start's wallet is open and current.
         var opened: @Sendable () -> Void = {}
+        /// Ends a wait the feed is in at a close, so the close never waits it out.
+        var endFeedWait: @Sendable () -> Void = {}
+        /// Called at a close once the closed wallet's feed, if any, ended.
+        var feedEnded: @Sendable () -> Void = {}
+        /// Awaited at a close after the feed: work the wallet started outside its feed, such as a payment's outcome, ends
+        /// before the close does, so none of it writes after a wipe.
+        var drain: @Sendable () async -> Void = {}
     }
 
     private enum Step {
@@ -53,6 +60,25 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     func wipe() async throws {
         endAttempt()
         try await run(.wipe)
+    }
+
+    /// Runs `body` in turn with start, shutdown and wipe while no wallet is open, so each waits for it rather than finding
+    /// the store in use or deleting it under `body`. Nil when the wallet is open or the attempt ended; a shutdown or wipe
+    /// ends `body`'s attempt at once, so it can stop early.
+    func whileClosed<T: Sendable>(_ body: @escaping @Sendable (PaykitOpenAttempt) async -> T?) async -> T? {
+        let attempt = currentAttempt()
+        let previous = tail
+        let task = Task { () -> T? in
+            await previous?.value
+            guard attempt.isCurrent, isClosed else { return nil }
+            return await body(attempt)
+        }
+        tail = Task { _ = await task.value }
+        return await task.value
+    }
+
+    private var isClosed: Bool {
+        wallet == nil
     }
 
     private func endAttempt() {
@@ -110,7 +136,11 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             self.wallet = nil
             await operations.close(wallet)
         }
+        // Also with no feed: a wake asked for meanwhile, or reads an open counted, belong to the closed wallet.
+        operations.endFeedWait()
         await feed?.value
+        await operations.drain()
+        operations.feedEnded()
     }
 }
 

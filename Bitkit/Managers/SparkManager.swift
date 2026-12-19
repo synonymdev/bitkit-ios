@@ -948,7 +948,8 @@ final class SparkManager: ChannelFreeLightningRail {
             status: ldkStatus(payment.status),
             preimage: htlcDetails.preimage,
             timestamp: payment.timestamp,
-            feeSats: sats(payment.fees)
+            feeSats: sats(payment.fees),
+            amountSats: sats(payment.amount)
         )
     }
 
@@ -1094,9 +1095,23 @@ final class SparkManager: ChannelFreeLightningRail {
         try await Self.withdrawalFeeSats(prepareWithdrawAll(to: address))
     }
 
-    private static func withdrawalFeeSats(_ prepared: PrepareSendPaymentResponse) -> UInt64 {
-        guard case let .bitcoinAddress(_, feeQuote) = prepared.paymentMethod else { return 0 }
-        return feeQuote.speedMedium.userFeeSat + feeQuote.speedMedium.l1BroadcastFeeSat
+    /// The fee `withdraw(to:amountSats:contact:)` pays now for `amountSats`, broadcast fee included.
+    func withdrawalFeeSats(to address: String, amountSats: UInt64) async throws -> UInt64 {
+        try await Self.withdrawalFeeSats(prepareSend(paymentRequest: address, amountSats: amountSats))
+    }
+
+    private static func withdrawalFeeSats(_ prepared: PrepareSendPaymentResponse) throws -> UInt64 {
+        let fee = try withdrawalFeeQuote(prepared.paymentMethod).speedMedium
+        return fee.userFeeSat.saturatingAdd(fee.l1BroadcastFeeSat)
+    }
+
+    /// The on-chain fee quote of a withdrawal; any other way Spark would send it is refused, as it is not priced by the
+    /// fee the user reviewed.
+    nonisolated static func withdrawalFeeQuote(_ method: SendPaymentMethod) throws -> SendOnchainFeeQuote {
+        guard case let .bitcoinAddress(_, feeQuote) = method else {
+            throw AppError(message: "wallet__payment_failed_description", debugMessage: "Not a bitcoin address")
+        }
+        return feeQuote
     }
 
     nonisolated static func checkWithdrawalFee(_ feeSats: UInt64, shownFeeSats: UInt64) throws {
@@ -1170,6 +1185,7 @@ final class SparkManager: ChannelFreeLightningRail {
         contact: String?,
         tags: [String] = [],
         maxFeeSats: UInt64? = nil,
+        idempotencyKey: String? = nil,
         beforeSend: () async throws -> Void = {}
     ) async throws -> String {
         // Everything before the journal is written sends nothing, so a refusal here says so to the caller.
@@ -1189,7 +1205,9 @@ final class SparkManager: ChannelFreeLightningRail {
         do {
             sdk = try await requireSdk()
             prepared = try await prepareSend(paymentRequest: address, amountSats: amountSats)
-            if let maxFeeSats, case let .bitcoinAddress(_, feeQuote) = prepared.paymentMethod {
+            // Only an on-chain withdrawal: anything else Spark would send another way, past the fee cap below.
+            let feeQuote = try Self.withdrawalFeeQuote(prepared.paymentMethod)
+            if let maxFeeSats {
                 // The fee Confirm showed caps the one sent, broadcast fee included.
                 try Self.checkWithdrawalFee(
                     Self.withdrawalDebitSats(amountSats: amountSats, fee: feeQuote.speedMedium) - amountSats,
@@ -1209,7 +1227,7 @@ final class SparkManager: ChannelFreeLightningRail {
             startedAt: UInt64(Date().timeIntervalSince1970),
             tags: tags,
             earlierPaymentIds: Self.withdrawalIds(to: address, amountSats: amountSats, in: earlierPayments),
-            idempotencyKey: UUID().uuidString.lowercased()
+            idempotencyKey: idempotencyKey ?? UUID().uuidString.lowercased()
         )
         let journaled = pending
         try await Self.startJournaledWithdrawal(
@@ -1496,8 +1514,10 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     static func resolveContactWithdrawal(_ pending: SparkContactWithdrawal, txId: String?) {
-        let resolution = SparkContactWithdrawalResolution(attempt: pending.attempt, txId: txId)
+        let resolution = SparkContactWithdrawalResolution(attempt: pending.attempt, txId: txId, withdrawalKey: pending.idempotencyKey)
         lastContactWithdrawalResolution = resolution
+        // A Paykit send keeps how it closed, since Spark keeps no record of it, even when no Paykit wallet is open.
+        PaykitRailOnchainSends.shared.settle(resolution)
         contactWithdrawalResolutionSubject.send(resolution)
     }
 
@@ -2912,6 +2932,11 @@ struct SparkWithdrawalAttempt: Hashable {
 struct SparkContactWithdrawalResolution: Equatable {
     let attempt: SparkWithdrawalAttempt
     let txId: String?
+    /// The closed withdrawal's own key, which Spark keeps as its id.
+    var withdrawalKey: String?
+    /// When the journal closed, in Unix seconds, so a later withdrawal of the same amount to the same address isn't read
+    /// as this one.
+    var resolvedAt = UInt64(Date().timeIntervalSince1970)
 }
 
 extension SparkContactWithdrawal {

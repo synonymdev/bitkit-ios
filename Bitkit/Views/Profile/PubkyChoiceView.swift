@@ -98,7 +98,7 @@ struct PubkyChoiceView: View {
         if case .ready = preparation {
             return .contactImportOverview
         }
-        return .profile
+        return .payContacts
     }
 
     var body: some View {

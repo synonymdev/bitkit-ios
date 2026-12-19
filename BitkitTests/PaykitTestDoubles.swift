@@ -1,0 +1,220 @@
+@testable import Bitkit
+import Foundation
+import Paykit
+
+/// In-memory stores and pointer-free FFI fakes shared by the Paykit request and payment tests.
+final class PaykitMemoryJournalStore: PaykitMethodJournalStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var attempts: [PaykitMethodAttempt]
+    private var failing = false
+    private var laterLoads: (change: LaterLoads, after: Int)?
+
+    /// What the store holds for every load after the next few: nothing it can read, or no attempts.
+    enum LaterLoads {
+        case fail
+        case empty
+    }
+
+    init(_ attempts: [PaykitMethodAttempt] = []) {
+        self.attempts = attempts
+    }
+
+    /// Changes every load after the next `count` to `change`.
+    func makeLoads(_ change: LaterLoads, after count: Int) {
+        lock.withLock { laterLoads = (change, count) }
+    }
+
+    private var writes: [[PaykitMethodAttempt]] = []
+
+    var saved: [PaykitMethodAttempt] {
+        lock.withLock { attempts }
+    }
+
+    /// Every state the store held after a save, in order.
+    var history: [[PaykitMethodAttempt]] {
+        lock.withLock { writes }
+    }
+
+    func breakStore() {
+        lock.withLock { failing = true }
+    }
+
+    func load() throws -> [PaykitMethodAttempt] {
+        try lock.withLock {
+            if failing {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            if let later = laterLoads {
+                guard later.after == 0 else {
+                    laterLoads = (later.change, later.after - 1)
+                    return attempts
+                }
+                switch later.change {
+                case .fail: throw CocoaError(.fileReadCorruptFile)
+                case .empty: return []
+                }
+            }
+            return attempts
+        }
+    }
+
+    func save(_ attempts: [PaykitMethodAttempt]) throws {
+        try lock.withLock {
+            if failing {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            self.attempts = attempts
+            writes.append(attempts)
+        }
+    }
+}
+
+final class PaykitMemoryLedger: PaykitOutcomeLedgerStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var ranks: [String: PaykitOutcomeRank]
+
+    init(_ ranks: [String: PaykitOutcomeRank] = [:]) {
+        self.ranks = ranks
+    }
+
+    var saved: [String: PaykitOutcomeRank] {
+        lock.withLock { ranks }
+    }
+
+    func load() throws -> [String: PaykitOutcomeRank] {
+        lock.withLock { ranks }
+    }
+
+    func save(_ ranks: [String: PaykitOutcomeRank]) throws {
+        lock.withLock { self.ranks = ranks }
+    }
+}
+
+final class PaykitMemorySentRequests: PaykitSentRequestStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var requests: [PaykitSentRequest]
+
+    init(_ requests: [PaykitSentRequest] = []) {
+        self.requests = requests
+    }
+
+    var saved: [PaykitSentRequest] {
+        lock.withLock { requests }
+    }
+
+    func load() throws -> [PaykitSentRequest] {
+        lock.withLock { requests }
+    }
+
+    func save(_ requests: [PaykitSentRequest]) throws {
+        lock.withLock { self.requests = requests }
+    }
+}
+
+/// A refusal with no Rust object behind it: every method is overridden, so none reaches the FFI.
+final class PaykitFakeRefusal: PaymentRefusal, @unchecked Sendable {
+    private let fakeKind: RefusalKind
+    private let underlying: PaymentRefusal?
+
+    init(_ kind: RefusalKind, underlying: PaymentRefusal? = nil) {
+        fakeKind = kind
+        self.underlying = underlying
+        super.init(noPointer: NoPointer())
+    }
+
+    required init(unsafeFromRawPointer _: UnsafeMutableRawPointer) {
+        fatalError("fakes have no pointer")
+    }
+
+    override func attemptedFailure() -> PaymentRefusal? {
+        underlying
+    }
+
+    override func kind() -> RefusalKind {
+        fakeKind
+    }
+
+    override func reason() -> String {
+        "fake refusal"
+    }
+}
+
+/// A wallet failure with no Rust object behind it: every method is overridden, so none reaches the FFI.
+final class PaykitFakeFailure: WalletFailure, @unchecked Sendable {
+    private let fakeCode: String
+    private let fakeRefusal: PaymentRefusal?
+
+    init(code: String, refusal: PaymentRefusal? = nil) {
+        fakeCode = code
+        fakeRefusal = refusal
+        super.init(noPointer: NoPointer())
+    }
+
+    required init(unsafeFromRawPointer _: UnsafeMutableRawPointer) {
+        fatalError("fakes have no pointer")
+    }
+
+    override func code() -> String {
+        fakeCode
+    }
+
+    override func context() -> String {
+        "fake \(fakeCode)"
+    }
+
+    override func dispatchRefusal() -> DispatchRefusal? {
+        nil
+    }
+
+    override func keptBatch() -> Data? {
+        nil
+    }
+
+    override func quotaLimit() -> String? {
+        nil
+    }
+
+    override func refusal() -> PaymentRefusal? {
+        fakeRefusal
+    }
+
+    override func retryAfterMs() -> UInt64? {
+        nil
+    }
+
+    override func serviceCode() -> String? {
+        nil
+    }
+
+    override func settlementBucket() -> UInt16? {
+        nil
+    }
+
+    override func settlementWarningOutcome() -> SettlementWarningOutcome? {
+        nil
+    }
+}
+
+/// A doubtful attempt handle with no Rust object behind it.
+final class PaykitFakeDoubtfulAttempt: DoubtfulAttempt, @unchecked Sendable {
+    private let id: String
+
+    init(_ id: String) {
+        self.id = id
+        super.init(noPointer: NoPointer())
+    }
+
+    required init(unsafeFromRawPointer _: UnsafeMutableRawPointer) {
+        fatalError("fakes have no pointer")
+    }
+
+    override func attemptId() -> String {
+        id
+    }
+}
+
+enum PaykitTestHex {
+    static func string(_ data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
+    }
+}

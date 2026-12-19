@@ -7,6 +7,9 @@ struct Header: View {
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
 
+    @State private var payableRequests = 0
+    @State private var payableRequestCounts = 0
+
     /// When true, shows the widget edit button (only on the widgets tab).
     var showWidgetEditButton: Bool = false
     /// Binding to widgets edit state; used when showWidgetEditButton is true.
@@ -34,6 +37,33 @@ struct Header: View {
                         navigation.navigate(.appStatus)
                     }
                 )
+
+                // The list holds sent requests and history too, so it stays reachable with nothing to pay; the count is
+                // only read out.
+                if PaykitFeatureFlags.isUIEnabled {
+                    Button {
+                        if dismissCalculatorIfNeeded() {
+                            return
+                        }
+                        navigation.navigate(.paymentRequests)
+                    } label: {
+                        Image("bell")
+                            .resizable()
+                            .scaledToFit()
+                            .foregroundColor(.brandAccent)
+                            .frame(width: 24, height: 24)
+                            .frame(width: 32, height: ScreenLayout.headerHeight)
+                            .contentShape(Rectangle())
+                            .shadow(color: .brandAccent.opacity(0.5), radius: 8)
+                    }
+                    .accessibilityLabel(t("wallet__payment_requests"))
+                    .accessibilityValue(
+                        payableRequests > 0
+                            ? t("wallet__payment_requests_pending_count", variables: ["count": "\(payableRequests)"])
+                            : ""
+                    )
+                    .accessibilityIdentifier("PaymentRequestsBell")
+                }
 
                 if showWidgetEditButton {
                     Button(action: {
@@ -79,6 +109,20 @@ struct Header: View {
         .onTapGesture {
             _ = dismissCalculatorIfNeeded()
         }
+        .task { await countPayableRequests() }
+        .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: RunLoop.main)) { _ in
+            Task { await countPayableRequests() }
+        }
+    }
+
+    private func countPayableRequests() async {
+        guard PaykitFeatureFlags.isUIEnabled else { return }
+        payableRequestCounts += 1
+        let count = payableRequestCounts
+        let requests = await (try? PaykitWalletRequests.shared.incomingRequests()) ?? []
+        // An older count that ends later leaves the newer one.
+        guard count == payableRequestCounts else { return }
+        payableRequests = requests.filter(\.isPayable).count
     }
 
     private var profileButton: some View {

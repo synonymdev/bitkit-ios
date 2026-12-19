@@ -671,11 +671,14 @@ class ActivityService {
                 } else {
                     await fetchTransactionDetails(txid: txid)
                 }
-                if let details {
-                    resolvedContact = await privateOnchainAddressContactResolver?(
-                        resolvedAddress ?? snapshot?.address ?? "Loading...",
-                        details.outputs.compactMap(\.scriptpubkeyAddress)
-                    )
+                let outputs = details?.outputs.compactMap(\.scriptpubkeyAddress) ?? []
+                if details != nil {
+                    resolvedContact = await privateOnchainAddressContactResolver?(resolvedAddress ?? snapshot?.address ?? "Loading...", outputs)
+                }
+                // Any output of the transaction may be a sent request's address, as one paying several of this wallet's.
+                if resolvedContact == nil {
+                    let addresses = [resolvedAddress ?? snapshot?.address].compactMap { $0 } + outputs
+                    resolvedContact = addresses.lazy.compactMap { Self.sentRequestPayerForAddress($0) }.first
                 }
             }
         }
@@ -982,6 +985,20 @@ class ActivityService {
     /// Contacts of Lightning sends, by payment hash, kept from before the payment goes out until its activity is saved,
     /// so a send recorded after the app was killed mid-payment still names its contact.
     nonisolated(unsafe) static var sentPaymentContacts = SentPaymentContacts(defaults: .standard)
+    /// How a sent Lightning payment shows when it is a Paykit payment's Pubky Swap hold payment; nil for others. Set at launch.
+    nonisolated(unsafe) static var swapHoldActivity: (LightningActivity) -> LightningActivity? = { _ in nil }
+    /// The note of the payment request this wallet sent with the invoice of a payment hash, which a received payment of
+    /// it shows; nil for others. Set at launch.
+    nonisolated(unsafe) static var sentRequestNote: (String) -> String? = { _ in nil }
+    /// The note of the payment request this wallet paid with the invoice of a payment hash, which the payment sent shows;
+    /// nil for others. Set at launch.
+    nonisolated(unsafe) static var paidRequestNote: (String) -> String? = { _ in nil }
+    /// The payer of the payment request this wallet sent with the invoice of a payment hash, which a received payment of it
+    /// shows as its contact; nil for others. Set at launch.
+    nonisolated(unsafe) static var sentRequestPayer: (String) -> String? = { _ in nil }
+    /// The payer of the payment request this wallet sent with an on-chain address, which a payment received there shows as
+    /// its contact; nil for others. Set at launch.
+    nonisolated(unsafe) static var sentRequestPayerForAddress: (String) -> String? = { _ in nil }
 
     /// Whether a Lightning activity keeps its status against an update: a settled payment stays settled, and a failure
     /// from the rail that didn't carry the latest attempt is stale.
@@ -1079,6 +1096,12 @@ class ActivityService {
             )
         }
 
+        // A note already on the row, one from a request this wallet sent or another device's, stays once its source is gone.
+        let message = if let existingLightning, Self.takesStoredNote(existingLightning.message, over: description ?? "") {
+            existingLightning.message
+        } else {
+            Self.requestMessage(description ?? "", paymentHash: payment.id, direction: payment.direction)
+        }
         var ln = LightningActivity(
             walletId: WalletScope.default,
             id: payment.id,
@@ -1087,7 +1110,7 @@ class ActivityService {
             value: UInt64(payment.amountSats ?? 0),
             fee: (payment.feePaidMsat ?? 0) / 1000,
             invoice: bolt11 ?? "No invoice",
-            message: description ?? "",
+            message: message,
             timestamp: paymentTimestamp,
             preimage: preimage,
             contact: contact,
@@ -1096,6 +1119,9 @@ class ActivityService {
             seenAt: existingLightning?.seenAt
         )
         ln.crossChain = Self.storedCrossChain(crossChain, over: existingLightning?.crossChain)
+        if payment.direction == .outbound, let shown = Self.swapHoldActivity(ln) {
+            ln = shown
+        }
 
         try await ServiceQueue.background(.core) {
             let latestActivity = try getActivityById(walletId: ln.walletId, activityId: payment.id)
@@ -1114,6 +1140,9 @@ class ActivityService {
             var updated = ln
             if case let .lightning(latest) = latestActivity {
                 updated.crossChain = Self.storedCrossChain(crossChain, over: latest.crossChain)
+                if Self.takesStoredNote(latest.message, over: updated.message) {
+                    updated.message = latest.message
+                }
             }
             if case let .lightning(latest) = latestActivity, latest.contact != existingLightning?.contact {
                 updated.contact = latest.contact
@@ -1131,6 +1160,9 @@ class ActivityService {
 
     private func privatePaykitContactPublicKey(forReceivedInvoicePaymentHash paymentHash: String, direction: PaymentDirection) async -> String? {
         guard direction == .inbound, !isContactDetached(activityId: paymentHash, walletId: WalletScope.default) else { return nil }
+        if let payer = Self.sentRequestPayer(paymentHash) {
+            return payer
+        }
         return await privateInvoiceContactResolver?(paymentHash)
     }
 
@@ -1466,6 +1498,22 @@ class ActivityService {
             self.updateBoostTxIdsCache(for: activity)
             self.activitiesChangedSubject.send()
         }
+    }
+
+    /// A Lightning payment's message: the invoice's description, else the note of the payment request this wallet sent
+    /// with that invoice for a received payment, or paid with it for a sent one, which a note too long for an invoice's
+    /// description reaches only this way.
+    static func requestMessage(
+        _ description: String,
+        paymentHash: String,
+        direction: LDKNode.PaymentDirection,
+        sentRequestNote: (String) -> String? = { ActivityService.sentRequestNote($0) },
+        paidRequestNote: (String) -> String? = { ActivityService.paidRequestNote($0) }
+    ) -> String {
+        guard description.isEmpty || isDescriptionHash(description),
+              let note = direction == .inbound ? sentRequestNote(paymentHash) : paidRequestNote(paymentHash)
+        else { return description }
+        return note
     }
 
     /// A stored note replaces only an empty message or the description hash LDK reports as a description-hash invoice's

@@ -5,14 +5,19 @@ struct AddContactView: View {
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var contactsManager: ContactsManager
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
+    @EnvironmentObject var sheets: SheetViewModel
 
     let publicKey: String
+    var loadPayableEndpoint: (String) async throws -> Bool = { publicKey in
+        try await !ContactPaymentRefusal.payable(PaykitWalletRequests.shared.publicEndpoints(of: publicKey)).isEmpty
+    }
 
     @State private var fetchedProfile: PubkyProfile?
     @State private var isLoading = true
     @State private var isSaving = false
     @State private var errorMessage: String?
     @State private var canRetryError = true
+    @State private var hasPayableEndpoint = false
 
     private var truncatedPublicKey: String {
         PubkyPublicKeyFormat.displayTruncated(normalizedPublicKey ?? publicKey)
@@ -48,6 +53,12 @@ struct AddContactView: View {
         .navigationBarHidden(true)
         .task {
             await loadProfile()
+        }
+        .task(id: fetchedProfile?.publicKey) { [profileKey = fetchedProfile?.publicKey] in
+            guard PaykitFeatureFlags.isUIEnabled, PaykitFeatureFlags.canPayWithoutRequest, let profileKey else { return }
+            let hasEndpoint = await (try? loadPayableEndpoint(profileKey)) == true
+            guard !Task.isCancelled, fetchedProfile?.publicKey == profileKey else { return }
+            hasPayableEndpoint = hasEndpoint
         }
     }
 
@@ -136,11 +147,20 @@ struct AddContactView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    CustomButton(title: t("common__save"), isLoading: isSaving) {
-                        await saveContact()
+                    HStack(spacing: 16) {
+                        if hasPayableEndpoint, let normalizedPublicKey {
+                            CustomButton(title: t("common__pay"), variant: .secondary) {
+                                sheets.showSheet(.contactPayment, data: ContactPaymentSheetItem(publicKey: normalizedPublicKey))
+                            }
+                            .accessibilityIdentifier("AddContactPay")
+                        }
+
+                        CustomButton(title: t("common__save"), isLoading: isSaving) {
+                            await saveContact()
+                        }
+                        .disabled(isSaving)
+                        .accessibilityIdentifier("AddContactSave")
                     }
-                    .disabled(isSaving)
-                    .accessibilityIdentifier("AddContactSave")
                 }
             }
         }
@@ -179,6 +199,7 @@ struct AddContactView: View {
         fetchedProfile = nil
         errorMessage = nil
         canRetryError = true
+        hasPayableEndpoint = false
 
         switch resolveAddContactValidation(
             input: publicKey,
@@ -262,6 +283,7 @@ struct AddContactView: View {
             .environmentObject(NavigationViewModel())
             .environmentObject(ContactsManager())
             .environmentObject(PubkyProfileManager())
+            .environmentObject(SheetViewModel())
     }
     .preferredColorScheme(.dark)
 }

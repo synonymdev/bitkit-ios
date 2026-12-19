@@ -1,5 +1,6 @@
 @testable import Bitkit
 import Foundation
+import Paykit
 import XCTest
 
 final class PaykitAmountTests: XCTestCase {
@@ -20,6 +21,22 @@ final class PaykitAmountTests: XCTestCase {
             XCTAssertEqual(try PaykitAmount(asset: asset, value: amount.inputValue), amount)
         }
         XCTAssertEqual(try PaykitAmount(asset: .usdt, value: "150.50").value, "150.5")
+    }
+
+    func testAnotherAssetShowsItsGroupedValueAndCode() {
+        let locale = Locale(identifier: "en_US")
+        XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: "1234.50"), locale: locale), "1,234.5 USDT")
+        XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: "0.000001"), locale: locale), "0.000001 USDT")
+        XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: "garbage"), locale: locale), "garbage USDT")
+        XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: "100abc"), locale: locale), "100abc USDT")
+        XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: "1,234.50"), locale: locale), "1,234.50 USDT")
+        let tiny = "0." + String(repeating: "0", count: 20) + "1"
+        XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: tiny), locale: locale), tiny + " USDT")
+        XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: "1234.5"), locale: Locale(identifier: "de_DE")), "1.234,5 USDT")
+        let arabic = PaykitAmountText.assetText(Amount(asset: "usdt", value: "1234.5"), locale: Locale(identifier: "ar_EG"))
+        XCTAssertFalse(arabic.contains { $0.isASCII && $0.isNumber }, "One numbering system for the whole value: \(arabic)")
+        let huge = String(repeating: "9", count: 39)
+        XCTAssertEqual(PaykitAmountText.assetText(Amount(asset: "usdt", value: huge), locale: locale), huge + " USDT")
     }
 
     func testConversionPreservesValueAndRoundsPaymentUnitsUpward() throws {
