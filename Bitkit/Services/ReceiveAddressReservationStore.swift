@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import LDKNode
+import os
 
 /// Receive addresses that Paykit v0.1 handed to contacts or published as public endpoints, which stay published on
 /// homeservers, so ordinary Receive must never offer them. Reads the ledger and legacy list Paykit v0.1 wrote.
@@ -31,6 +32,8 @@ actor ReceiveAddressReservationStore {
 
     private let defaults: UserDefaults
     private let operations: AddressOperations
+    /// Moves on with each `clear()`, so a reveal the wiped wallet started stops before the next wallet's node.
+    private nonisolated let revealEpoch = OSAllocatedUnfairLock(initialState: 0)
     private var ledger: Ledger
 
     init(defaults: UserDefaults = .standard, operations: AddressOperations = .live) {
@@ -79,6 +82,7 @@ actor ReceiveAddressReservationStore {
     }
 
     func clear() {
+        revealEpoch.withLock { $0 += 1 }
         defaults.removeObject(forKey: Self.legacyPublicAddressesKey)
         ledger = .empty
         defaults.removeObject(forKey: Self.defaultsKey)
@@ -117,18 +121,28 @@ actor ReceiveAddressReservationStore {
         return info.address
     }
 
+    /// Reveals the app wallet's reserved addresses while no wipe holds wallet work: once the node runs, and once the user
+    /// monitors another address type.
+    static func revealReservedForWallet() async {
+        let wipe = await MainActor.run { WipeCoordinator.shared }
+        await shared.revealReserved(isCurrent: { wipe.allowsWalletWork })
+    }
+
     /// Reveals each monitored address type up to its highest reserved index once the node runs, as 3.2.0 did, so a
     /// restored wallet's scan finds a payment to a reserved address of a type Receive does not derive from.
     func revealReserved(isCurrent: @escaping @Sendable () -> Bool = { true }) async {
+        let started = revealEpoch.withLock { $0 }
+        let current: @Sendable () -> Bool = { [revealEpoch] in !Task.isCancelled && revealEpoch.withLock { $0 } == started && isCurrent() }
         let state = LightningService.addressTypeStateFromUserDefaults(defaults)
         for (addressTypeString, highestReserved) in highestReservedReceiveIndexByAddressType() {
+            guard current() else { return }
             guard let addressType = LDKNode.AddressType.from(string: addressTypeString),
-                  addressType == state.selectedType || state.monitoredTypes.contains(addressType),
-                  isCurrent()
+                  addressType == state.selectedType || state.monitoredTypes.contains(addressType)
             else { continue }
             do {
-                try await operations.reveal(addressType, highestReserved, isCurrent)
+                try await operations.reveal(addressType, highestReserved, current)
             } catch {
+                guard current(), !(error is CancellationError) else { return }
                 Logger.warn("Reserved receive addresses not revealed: \(error)", context: "ReceiveAddressReservationStore")
             }
         }

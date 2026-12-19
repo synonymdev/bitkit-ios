@@ -523,6 +523,8 @@ class SettingsViewModel: NSObject, ObservableObject {
                 } catch {
                     Logger.warn("Added \(addressType) to monitoring but sync failed: \(error)")
                 }
+                // A newly monitored type's reserved addresses may lie past its gap limit, as after a restore.
+                await ReceiveAddressReservationStore.revealReservedForWallet()
             }
         } else {
             if addressType == selectedAddressType {

@@ -2,6 +2,10 @@
 import LDKNode
 import XCTest
 
+private final class StoreHolder: @unchecked Sendable {
+    var store: ReceiveAddressReservationStore?
+}
+
 final class ReceiveAddressReservationStoreTests: XCTestCase {
     private let bob = "pubky7don8zi885feihpjsyx7t53srod6z1n4xjiyaaxucpqarm6sh85o"
 
@@ -48,6 +52,29 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
 
         let reveals = await revealed.all
         XCTAssertEqual(reveals.sorted(), ["nativeSegwit 2", "taproot 7"], "A type the wallet doesn't monitor stays as it is")
+    }
+
+    func testAWipeDuringTheRevealStopsItBeforeTheNextType() async throws {
+        let defaults = try makeIsolatedDefaults()
+        defaults.set("nativeSegwit", forKey: "selectedAddressType")
+        defaults.set("nativeSegwit,taproot", forKey: "addressTypesToMonitor")
+        let revealed = Revealed()
+        let holder = StoreHolder()
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: .init(
+            resolve: { addressType, index in AddressWallet.address(index, addressType: addressType) },
+            reveal: { addressType, index, isCurrent in
+                await revealed.add("\(addressType.stringValue) \(index)")
+                await holder.store?.clear()
+                XCTAssertFalse(isCurrent(), "The wiped wallet's reveal is no longer current")
+            }
+        ))
+        holder.store = store
+        await store.restoreBackup(["taproot": 7, "nativeSegwit": 2])
+
+        await store.revealReserved()
+
+        let reveals = await revealed.all
+        XCTAssertEqual(reveals.count, 1, "Nothing more is revealed once the wallet was wiped")
     }
 
     func testTheReservedCheckWalksTheRestoredCeilingAndExplicitIndexesOnceEach() async throws {
