@@ -87,8 +87,12 @@ struct PaykitPaymentPlan: Equatable {
     /// The most the USDT payment may pay in fees, in atomic units: the reviewed quote's maximum fee.
     var usdtFeeCap: UInt64?
     /// The payment reference of the request the user reviewed, which Paykit copies into that request's payment: another
-    /// amount on the plan's rail under it is the reviewed payment with changed terms. Nil when paying without a request.
+    /// amount on the plan's rail under it is the reviewed payment with changed terms. Nil when paying without a request,
+    /// or for a request that carries none.
     var reviewedReference: String?
+    /// The plan pays a request the user reviewed. With a request that carries no payment reference, any other amount on
+    /// the plan's rail with none may be its changed terms, so it is not paid either.
+    var isRequestReview = false
 
     /// The spending balance as the source: any Lightning endpoint, or an on-chain one for at most `onchainFeeCapSats`.
     static func spending(sats: UInt64, onchainFeeCapSats: UInt64?) -> PaykitPaymentPlan {
@@ -198,6 +202,11 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: "unsupported endpoint")))
                 continue
             }
+            // An on-chain payment sends whole sats only.
+            if rail == .onchain, amount.flatMap(PaykitBitcoin.sats) == nil {
+                failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: "fraction of a sat")))
+                continue
+            }
             if let plan, !plan.covers(rail) {
                 failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: "not the rail chosen")))
                 continue
@@ -234,7 +243,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             guard PaykitUsdt.units(amount) != nil else { throw MethodError.NotSubmitted(reason: "unsupported amount") }
             return try MethodTransfer(amount: amount)
         }
-        guard Self.rail(of: endpoint) != nil, PaykitBitcoin.msats(amount) != nil else {
+        guard let rail = Self.rail(of: endpoint), PaykitBitcoin.msats(amount) != nil,
+              rail != .onchain || PaykitBitcoin.sats(amount) != nil
+        else {
             throw MethodError.NotSubmitted(reason: "unsupported amount")
         }
         return try MethodTransfer(amount: amount)
@@ -254,7 +265,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         // runs while the plan is held, pays without the plan.
         let staged = rails.stagedPlan().flatMap { $0.covers(rail) ? $0 : nil }
         let isReviewedAmount = staged?.amountSats == PaykitBitcoin.satsRoundedUp(msats: msats)
-        if let staged, !isReviewedAmount, let reference = staged.reviewedReference, reference == payment.paymentReference {
+        if let staged, !isReviewedAmount, staged.isRequestReview, staged.reviewedReference == payment.paymentReference {
             throw MethodError.NotSubmitted(reason: "amount differs from the review")
         }
         let plan = isReviewedAmount ? staged : nil
@@ -356,8 +367,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         guard msats % 1000 == 0 else { return try markFailed(attempt, reason: "fraction of a sat") }
         guard PaykitBitcoin.isAddress(attempt.payload, of: attempt.endpoint) else { return try markFailed(attempt, reason: "invalid address") }
         // Only the user picks an on-chain fee, so an on-chain payment nobody reviewed is not made.
+        // Each source needs the fee cap the user reviewed, so a send never goes out without one.
         let isReviewed = attempt.viaSpending
-            ? attempt.spendingFeeCapSats != nil || attempt.satsPerVbyte != nil
+            ? attempt.spendingFeeCapSats != nil
             : attempt.satsPerVbyte != nil && attempt.savingsFeeCapSats != nil
         guard isReviewed else { return try markFailed(attempt, reason: "needs the user") }
         let txid: String

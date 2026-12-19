@@ -343,7 +343,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let calls = await wallet.payCalls
         let call = try XCTUnwrap(calls.first)
         XCTAssertEqual(call.id, requestId)
-        XCTAssertEqual(call.stagedPlan, lightningPlan)
+        var reviewed = lightningPlan
+        reviewed.isRequestReview = true
+        XCTAssertEqual(call.stagedPlan, reviewed, "The plan is the request's review")
         XCTAssertNil(plans.current, "the plan is cleared once Paykit answers")
         let applied = await effects.applied
         XCTAssertEqual(applied, [FakeEffects.Applied(outcome: outcome, paymentAttemptId: "a1", attempt: attempt)])
