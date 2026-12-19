@@ -1156,6 +1156,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         _ = try await host().payPeriod(of: subscribed, plan: lightningPlan, confirmed: [])
         let plans = await wallet.periodPlans
         XCTAssertEqual(plans.last??.reviewedReference, "Gym", "A period's payment at another amount than reviewed sends nothing")
+        XCTAssertEqual(plans.last??.isRequestReview, true, "Also when its request carries no reference")
     }
 
     func testAPeriodWaitingForAPaymentListIsPaidToThePayeesPublicEndpoints() async throws {

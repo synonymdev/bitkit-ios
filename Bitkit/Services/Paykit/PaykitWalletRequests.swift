@@ -182,6 +182,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         // As for a one-time request: a period's payment at another amount than the one reviewed sends nothing.
         var plan = plan
         plan.reviewedReference = try await wallet.recurringRequests().first { $0.id == request.id }?.paymentReference
+        plan.isRequestReview = true
         var result = try await plans.during(plan) {
             try await wallet.payPeriod(id: request.id, period: period, options: Self.periodOptions(confirmed, publicEndpoints: false))
         }
