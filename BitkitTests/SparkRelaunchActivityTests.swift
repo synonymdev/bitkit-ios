@@ -56,6 +56,7 @@ final class SparkRelaunchActivityTests: XCTestCase {
         defer { ActivityService.sentPaymentContacts = previous }
         // A fresh hash per run, as the activity store outlives a test run.
         let hash = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + String(repeating: "c4", count: 16)
+        addTeardownBlock { _ = try? await CoreService.shared.activity.delete(id: hash) }
         let contact = "pk:contact"
         ActivityService.sentPaymentContacts.remember(contact, forPaymentHash: hash)
 
@@ -77,6 +78,7 @@ final class SparkRelaunchActivityTests: XCTestCase {
         defer { ActivityService.sentRequestNote = previous }
         let invoice = ChannelFreeRailTests.invoice
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: invoice).paymentHash())
+        addTeardownBlock { _ = try? await CoreService.shared.activity.delete(id: hash) }
         _ = try? await CoreService.shared.activity.delete(id: hash)
         let note = String(repeating: "n", count: PaymentRequestEndpoints.maxInvoiceDescriptionBytes + 1)
         let order = PaykitSentRequest(
@@ -99,7 +101,6 @@ final class SparkRelaunchActivityTests: XCTestCase {
         let activity = try await CoreService.shared.activity.getActivity(id: hash)
         guard case let .lightning(lightning)? = activity else { return XCTFail("The payment wasn't recorded") }
         XCTAssertEqual(lightning.message, note)
-        _ = try? await CoreService.shared.activity.delete(id: hash)
     }
 
     func testAPaymentOfARequestThisWalletSentShowsItsPayerAsTheContact() async throws {
@@ -107,6 +108,7 @@ final class SparkRelaunchActivityTests: XCTestCase {
         defer { ActivityService.sentRequestPayer = previous }
         let invoice = ChannelFreeRailTests.invoice
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: invoice).paymentHash())
+        addTeardownBlock { _ = try? await CoreService.shared.activity.delete(id: hash) }
         _ = try? await CoreService.shared.activity.delete(id: hash)
         let payer = "pubky" + String(repeating: "y", count: 52)
         let order = PaykitSentRequest(
@@ -125,7 +127,6 @@ final class SparkRelaunchActivityTests: XCTestCase {
         XCTAssertEqual(lightning.contact, payer)
         XCTAssertNil(PaykitSentRequest.payer(forPaymentHash: "other", in: [order]), "Only the request sent with that invoice names its payer")
         XCTAssertEqual(PaykitSentRequest.payer(forPaymentHash: hash.uppercased(), in: [order]), payer, "A hash matches in either case")
-        _ = try? await CoreService.shared.activity.delete(id: hash)
     }
 
     func testAnOnchainPaymentToARequestsAddressNamesItsPayer() {
@@ -143,6 +144,7 @@ final class SparkRelaunchActivityTests: XCTestCase {
         let previous = ActivityService.swapHoldActivity
         defer { ActivityService.swapHoldActivity = previous }
         let hash = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + String(repeating: "a9", count: 16)
+        addTeardownBlock { _ = try? await CoreService.shared.activity.delete(id: hash) }
         ActivityService.swapHoldActivity = { $0.id == hash ? PaykitSwapHold(deliveredSats: 200, note: "").shown($0) : nil }
 
         try await CoreService.shared.activity.recordChannelFreeRailPayment(PaymentDetails(
@@ -166,6 +168,7 @@ final class SparkRelaunchActivityTests: XCTestCase {
         ActivityService.sentPaymentContacts = SentPaymentContacts(defaults: defaults)
         defer { ActivityService.sentPaymentContacts = previous }
         let hash = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + String(repeating: "d5", count: 16)
+        addTeardownBlock { _ = try? await CoreService.shared.activity.delete(id: hash) }
         func send(_ status: LDKNode.PaymentStatus, at timestamp: UInt64) -> PaymentDetails {
             PaymentDetails(
                 id: hash,
@@ -186,6 +189,7 @@ final class SparkRelaunchActivityTests: XCTestCase {
 
     func testAnOlderSparkAttemptsFailureKeepsTheLaterFailedAttemptsRow() async throws {
         let hash = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + String(repeating: "e7", count: 16)
+        addTeardownBlock { _ = try? await CoreService.shared.activity.delete(id: hash) }
         func failed(at timestamp: UInt64, amountMsat: UInt64, feeMsat: UInt64) -> PaymentDetails {
             PaymentDetails(
                 id: hash,
@@ -206,6 +210,7 @@ final class SparkRelaunchActivityTests: XCTestCase {
 
     func testALaterSparkAttemptsFailureReplacesAnEarlierFailedAttemptsRow() async throws {
         let hash = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + String(repeating: "f8", count: 16)
+        addTeardownBlock { _ = try? await CoreService.shared.activity.delete(id: hash) }
         func failed(at timestamp: UInt64, amountMsat: UInt64) -> PaymentDetails {
             PaymentDetails(
                 id: hash,
