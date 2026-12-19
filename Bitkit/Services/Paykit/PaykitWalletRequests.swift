@@ -156,6 +156,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func payPeriod(of request: PaykitIncomingRequest, plan: PaykitPaymentPlan, confirmed: [PaymentRefusal]) async throws -> PaykitPayResult {
+        try await orderWork { try await payPeriodNow(of: request, plan: plan, confirmed: confirmed) }
+    }
+
+    private func payPeriodNow(
+        of request: PaykitIncomingRequest,
+        plan: PaykitPaymentPlan,
+        confirmed: [PaymentRefusal]
+    ) async throws -> PaykitPayResult {
         guard let period = request.period else { throw PaykitRequestsError.unknownRequest }
         let wallet = try await openWallet()
         if !request.isSubscribed {
