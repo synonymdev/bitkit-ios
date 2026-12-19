@@ -868,6 +868,17 @@ final class ContactsManagerTests: XCTestCase {
         }
     }
 
+    func testDiscoveryListsAFollowListedTwiceOnce() async {
+        let friend = makeContact(publicKey: bobKey)
+        let manager = makeManager(host: FakeContactsHost(saved: []), lookups: HeldProfileLookups(profiles: [:]))
+
+        await manager.discoverRemoteContacts(
+            publicKey: aliceKey, fetchContactKeys: { _ in [friend.publicKey, friend.publicKey] }, resolveProfile: { _ in friend.profile }
+        )
+
+        XCTAssertEqual(manager.pendingImportContacts, [friend])
+    }
+
     func testPreparingAnImportReadsFollowsAndShowsAPlaceholderForAMissingProfile() async throws {
         let lookups = HeldProfileLookups(publishedProfiles: [publishedContactProfile])
         let manager = ContactsManager(

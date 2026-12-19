@@ -1156,9 +1156,11 @@ class ContactsManager: ObservableObject {
 
             Logger.info("Discovered \(contactKeys.count) contacts from pubky.app", context: "ContactsManager")
 
+            // A key listed twice, in either form or case, is one contact.
+            var seen = Set<String>()
             let discoveryResult: (contacts: [PubkyContact], failures: Int) = await withTaskGroup(of: Result<PubkyContact, Error>.self) { group in
                 for key in contactKeys {
-                    guard let pk = PubkyPublicKeyFormat.normalized(key), !PubkyPublicKeyFormat.matches(pk, prefixedKey),
+                    guard let pk = PubkyPublicKeyFormat.normalized(key), seen.insert(pk).inserted, !PubkyPublicKeyFormat.matches(pk, prefixedKey),
                           !PubkyModerationBot.matches(pk)
                     else { continue }
                     group.addTask {
