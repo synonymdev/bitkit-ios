@@ -174,8 +174,8 @@ final class UsdtWalletManagerTests: XCTestCase {
         let restored = try await manager.backupSnapshot()
         XCTAssertNotNil(restored)
         XCTAssertTrue(try manager.hasStoredWallet)
-        let endpoint = try await manager.paymentEndpoint()
-        XCTAssertEqual(endpoint.value, address)
+        let receiveAddress = try await manager.receiveAddress()
+        XCTAssertEqual(receiveAddress, address)
         do {
             _ = try await manager.quote(recipient: "0x1111111111111111111111111111111111111111", amount: "1", destination: .arbitrum)
             XCTFail("Local backup access must not enable network operations")
@@ -186,13 +186,13 @@ final class UsdtWalletManagerTests: XCTestCase {
         try XCTSkipUnless(Env.isUsdtEnabled)
         let unavailable = UsdtWalletManager(loadCredentials: { throw UsdtError.InvalidCredentials })
         do {
-            _ = try await unavailable.paymentEndpoint()
+            _ = try await unavailable.receiveAddress()
             XCTFail("Credentials are required to establish ownership")
         } catch UsdtError.InvalidCredentials {}
         let cancelled = UsdtWalletManager(loadCredentials: { throw CancellationError() })
         do {
-            _ = try await cancelled.paymentEndpoint()
-            XCTFail("Cancelled endpoint publication must stop")
+            _ = try await cancelled.receiveAddress()
+            XCTFail("A cancelled address request must stop")
         } catch is CancellationError {}
     }
 
@@ -226,13 +226,6 @@ final class UsdtWalletManagerTests: XCTestCase {
         XCTAssertEqual("1000000".formattedUsdCents(locale: Locale(identifier: "de_DE")), "$10,000.00")
         XCTAssertEqual("5".formattedUsdCents(locale: Locale(identifier: "de_DE")), "$0.05")
         XCTAssertEqual("invalid".formattedUsdCents(locale: Locale(identifier: "en_US")), "—")
-    }
-
-    func testUsdtEndpointPayloadUsesCanonicalKeyOrder() throws {
-        let address = "0x18503bD685aF84E6A7bC289898bAa1C3f5d8527E"
-        let endpoint = try PaykitUsdt.endpoint(address: address)
-        XCTAssertEqual(endpoint.rawPayload, "{\"chain_id\":\"42161\",\"token\":\"\(PaykitUsdt.token)\",\"value\":\"\(address)\"}")
-        XCTAssertEqual(PaykitUsdt.address(from: endpoint.rawPayload), address)
     }
 
     func testChangingUsdtPreferencePublishesForOpenPaymentAndAuthorizationViews() {
@@ -279,7 +272,6 @@ final class UsdtWalletManagerTests: XCTestCase {
         for balance: UInt64? in [nil, 0] {
             settings.protectUsdtFunds(UsdtPreference.hasFundsOrPendingTransfers(balance: balance, transfers: history))
             XCTAssertEqual(settings.usdtPreference, .disabled)
-            XCTAssertFalse(PublicPaykitService.isUsdtPaymentOptionEnabled())
         }
     }
 
@@ -305,7 +297,6 @@ final class UsdtWalletManagerTests: XCTestCase {
     func testUsdtOptInDoesNotImplicitlyPublishOrHideExistingFunds() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
         XCTAssertFalse(UsdtPreference.isEnabled(defaults: defaults))
-        XCTAssertFalse(PublicPaykitService.isUsdtPaymentOptionEnabled(defaults: defaults))
         defaults.set(UsdtPreference.disabled.rawValue, forKey: UsdtPreference.key)
         XCTAssertFalse(UsdtPreference.isEnabled(defaults: defaults))
         XCTAssertTrue(UsdtPreference.protectsFunds(balance: 1, transfers: []))
@@ -317,9 +308,6 @@ final class UsdtWalletManagerTests: XCTestCase {
         XCTAssertFalse(UsdtPreference.isEnabled(defaults: defaults))
         defaults.set(UsdtPreference.enabled.rawValue, forKey: UsdtPreference.key)
         XCTAssertTrue(UsdtPreference.isEnabled(defaults: defaults))
-        XCTAssertEqual(PublicPaykitService.isUsdtPaymentOptionEnabled(defaults: defaults), Env.isUsdtEnabled)
-        defaults.set(false, forKey: PublicPaykitService.usdtPaymentOptionEnabledKey)
-        XCTAssertFalse(PublicPaykitService.isUsdtPaymentOptionEnabled(defaults: defaults))
     }
 
     func testUnresolvedBridgeDepositsPreventDisablingUsdt() {
@@ -351,8 +339,8 @@ final class UsdtWalletManagerTests: XCTestCase {
         let manager = UsdtWalletManager(storageDirectory: directory, loadCredentials: {
             ("test test test test test test test test test test test junk", nil)
         })
-        let endpoint = try await manager.paymentEndpoint()
-        let recipient = " \(endpoint.value.lowercased()) "
+        let address = try await manager.receiveAddress()
+        let recipient = " \(address.lowercased()) "
         do {
             _ = try await manager.quote(recipient: recipient, amount: "1", destination: .arbitrum)
             XCTFail("Self-send must be rejected before requesting a quote")
@@ -379,11 +367,10 @@ final class UsdtWalletManagerTests: XCTestCase {
             rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", bridgeUrl: nil,
             backup: UnavailableUsdtBackup()
         )
-        let deadline = try XCTUnwrap(PaykitPreciseInstant(timestamp: "2020-01-01T00:00:00.123456789Z"))
         do {
             _ = try await wallet.sendWithDeadline(
                 quoteId: "expired-request", mnemonic: "test test test test test test test test test test test junk",
-                passphrase: nil, submissionDeadline: deadline.timestamp
+                passphrase: nil, submissionDeadline: "2020-01-01T00:00:00.123456789Z"
             )
             XCTFail("An expired payment must not be submitted")
         } catch {
@@ -740,10 +727,10 @@ final class UsdtWalletManagerTests: XCTestCase {
             credentialReads += 1
             return (mnemonic, nil)
         })
-        async let first = manager.paymentEndpoint()
-        async let second = manager.paymentEndpoint()
-        let (firstEndpoint, secondEndpoint) = try await (first, second)
-        XCTAssertEqual(firstEndpoint.value, secondEndpoint.value)
+        async let first = manager.receiveAddress()
+        async let second = manager.receiveAddress()
+        let (firstAddress, secondAddress) = try await (first, second)
+        XCTAssertEqual(firstAddress, secondAddress)
         _ = try await manager.storedTransfer("missing")
         let snapshot = try await manager.backupSnapshot()
         let backup = try XCTUnwrap(snapshot)
@@ -758,7 +745,7 @@ final class UsdtWalletManagerTests: XCTestCase {
         manager.recordDepositStatus(id: "late-response", status: "funded")
         XCTAssertFalse(manager.hasProtectedFunds)
         do {
-            _ = try await manager.paymentEndpoint()
+            _ = try await manager.receiveAddress()
             XCTFail("A wiped session must not read credentials or reopen its wallet")
         } catch is CancellationError {}
         XCTAssertEqual(credentialReads, 3)
@@ -767,8 +754,8 @@ final class UsdtWalletManagerTests: XCTestCase {
             credentialReads += 1
             return (mnemonic, "restored passphrase")
         })
-        let restoredEndpoint = try await restored.paymentEndpoint()
-        XCTAssertNotEqual(restoredEndpoint.value, firstEndpoint.value)
+        let restoredAddress = try await restored.receiveAddress()
+        XCTAssertNotEqual(restoredAddress, firstAddress)
         XCTAssertEqual(credentialReads, 4)
         try await restored.wipe()
     }
@@ -797,7 +784,7 @@ final class UsdtWalletManagerTests: XCTestCase {
             }
             return ("test test test test test test test test test test test junk", nil)
         })
-        let endpoint = Task { try await manager.paymentEndpoint() }
+        let addressTask = Task { try await manager.receiveAddress() }
         await fulfillment(of: [initializationStarted], timeout: 2)
         let wipeStarted = expectation(description: "wipe started during initialization")
         let first = Task {
@@ -806,12 +793,12 @@ final class UsdtWalletManagerTests: XCTestCase {
         }
         await fulfillment(of: [wipeStarted], timeout: 2)
         do {
-            _ = try await manager.paymentEndpoint()
+            _ = try await manager.receiveAddress()
             XCTFail("A wipe must block further wallet operations")
         } catch is CancellationError {}
         let second = Task { try await manager.wipe() }
         resumeInitialization?.resume()
-        _ = try await endpoint.value
+        _ = try await addressTask.value
         _ = try await (first.value, second.value)
         for file in usdtFiles {
             XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))

@@ -54,12 +54,48 @@ final class AppReset: WipeStepExecutor {
             TrezorUiHandler.shared.allowPinRequests()
             TrezorTransport.shared.allowPairingCodeRequests()
         }
-        try await PaykitSdkService.shared.withWalletWipe(acquireTimeout: Self.waitTimeout) {
+        try await Self.withPubkySessionsHeld(
+            PubkySessionService.shared, removeV01Endpoints: { await PaykitV01Endpoints.removeBeforeSessionEnds() }
+        ) {
             // A server switch restarts the node, so one under way finishes first, and no new one starts until the wipe ends.
             defer { SettingsViewModel.shared.endServerSettingsWipe() }
             try await Self.bounded("server settings") { await SettingsViewModel.shared.beginServerSettingsWipe() }
             try await steps()
         }
+    }
+
+    /// No Pubky session activates while `body` runs, and the hold ends before this returns, so a sign-in right after the
+    /// wipe, or the next attempt's hold, never races it. As at a sign-out, the Paykit wallet stops first, so an open already
+    /// under way ends too; one that doesn't stop in time fails the attempt. Once it stopped, the Paykit v0.1 endpoints go
+    /// under their own deadline, while the session that may delete them still exists; only the wipe passes that removal, so
+    /// no test reaches a homeserver.
+    static func withPubkySessionsHeld(
+        _ service: PubkySessionService,
+        removeV01Endpoints: () async -> Void = {},
+        stopPaykitWallet: @escaping () async -> Void = { await PaykitWalletService.shared.shutdown() },
+        timeout: Duration = waitTimeout,
+        _ body: () async throws -> Void
+    ) async throws {
+        await service.holdForWalletWipe()
+        do {
+            // The v0.1 endpoints go while the session is still held, even when the wallet stop times out: the reset the
+            // failure runs ends the session, so a retried wipe could no longer remove them.
+            let stopped: Result<Void, Error>
+            do {
+                try await bounded("paykit wallet", timeout: timeout, stopPaykitWallet)
+                stopped = .success(())
+            } catch {
+                stopped = .failure(error)
+            }
+            await removeV01Endpoints()
+            try stopped.get()
+            await service.resetForWalletWipe(isWiping: true)
+            try await body()
+        } catch {
+            await service.resetForWalletWipe()
+            throw error
+        }
+        await service.resetForWalletWipe()
     }
 
     func run(_ step: WipeStep) async throws {
@@ -70,12 +106,6 @@ final class AppReset: WipeStepExecutor {
         case .stopNode:
             try await wallet.stopForWipe()
         case .removeRemoteEndpoints:
-            await Self.runRemoteCleanup {
-                await PubkyProfileManager.removePublicPaykitEndpointsForWipe(context: "AppReset.wipe")
-            }
-            await Self.runRemoteCleanup {
-                await PubkyProfileManager.removePrivatePaykitEndpointsForWipe(context: "AppReset.wipe")
-            }
             // Before the keychain wipe, which deletes the device secret it needs.
             await Self.runRemoteCleanup {
                 await WakeManager.shared.unregister()
@@ -100,13 +130,13 @@ final class AppReset: WipeStepExecutor {
             let coreWipeResult = try await BackgroundTime.during("wipeAllDatabases") { try await wipeAllDatabases() }
             Logger.info("Core DB wipe: \(coreWipeResult)")
         case .clearPubkyState:
-            // Clear any live Pubky runtime state and cached profile images.
-            await PubkyProfileManager.clearLocalState()
-            await PrivatePaykitAddressReservationStore.shared.clear()
+            // Clear any live Pubky runtime state and cached profile images. The reset waits for a running sign-out, whose
+            // remote revoke may stall, so the wait is bounded.
+            try await Self.bounded("Pubky teardown") { await PubkyProfileManager.clearLocalState() }
+            await ReceiveAddressReservationStore.shared.clear()
+            try await PaykitWalletService.shared.wipe()
         case .wipeKeychain:
             try await Self.wipeKeychainAndResetVssClient()
-            PaykitUsdtPaymentService.shared.resetForWipe()
-            PaykitReceiptService.shared.resetForWipe()
         case .resetSettings:
             if let bundleID = Bundle.main.bundleIdentifier {
                 UserDefaults.standard.removePersistentDomain(forName: bundleID)

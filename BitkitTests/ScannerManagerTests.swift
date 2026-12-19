@@ -590,10 +590,6 @@ final class ScannerManagerTests: XCTestCase {
     }
 
     func testSetupSheetQueuedBeforeALockDoesNotOpenAfterIt() async throws {
-        let defaults = UserDefaults.standard
-        let previousEnabled = defaults.object(forKey: PaykitFeatureFlags.uiEnabledKey)
-        defer { defaults.set(previousEnabled, forKey: PaykitFeatureFlags.uiEnabledKey) }
-        defaults.set(true, forKey: PaykitFeatureFlags.uiEnabledKey)
         let previousAdopted = AdoptedPubkyReference.current
         defer { AdoptedPubkyReference.current = previousAdopted }
         AdoptedPubkyReference.current = nil

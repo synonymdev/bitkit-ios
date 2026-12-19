@@ -2,19 +2,13 @@ import SwiftUI
 import UIKit
 
 struct DevSettingsView: View {
-    @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
-    @AppStorage(PaykitFeatureFlags.allowancesEnabledKey) private var allowancesOverride: Bool?
     @AppStorage(ToastWindowManager.disableAllToastsKey) private var disableAllToasts = false
-    @AppStorage(SubscriptionClock.offsetDaysKey) private var subscriptionClockOffsetDays = 0
 
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var activity: ActivityListViewModel
     @EnvironmentObject var feeEstimatesManager: FeeEstimatesManager
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
     @EnvironmentObject var wallet: WalletViewModel
-    @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
-
-    @State private var showPaykitWarning = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -70,43 +64,6 @@ struct DevSettingsView: View {
                     NavigationLink(value: Route.legacyRnRecovery) {
                         SettingsRow(title: "Legacy Close Recovery")
                             .accessibilityIdentifier("LegacyRnRecovery")
-                    }
-
-                    if PaykitFeatureFlags.isUIAvailable {
-                        SettingsSectionHeader("PAYKIT")
-                            .padding(.top, 16)
-
-                        SettingsRow(
-                            title: "Enable Paykit UI",
-                            rightIcon: nil,
-                            toggle: Binding(
-                                get: { isPaykitUIEnabled },
-                                set: { enabled in
-                                    if enabled {
-                                        showPaykitWarning = true
-                                    } else {
-                                        Task {
-                                            await disablePaykitUI()
-                                        }
-                                    }
-                                }
-                            ),
-                            testIdentifier: "PaykitUiToggle"
-                        )
-
-                        SettingsRow(
-                            title: "Enable Allowances",
-                            rightIcon: nil,
-                            toggle: Binding(
-                                get: { allowancesOverride ?? PaykitFeatureFlags.allowancesEnabledByDefault },
-                                set: { allowancesOverride = $0 }
-                            ),
-                            testIdentifier: "AllowancesToggle"
-                        )
-
-                        if SubscriptionClock.isAvailable {
-                            subscriptionClockOffsetMenu
-                        }
                     }
 
                     Button {
@@ -166,60 +123,6 @@ struct DevSettingsView: View {
             }
         }
         .navigationBarHidden(true)
-        .alert("Enable Paykit UI?", isPresented: $showPaykitWarning) {
-            Button("Cancel", role: .cancel) {}
-            Button("Enable") {
-                if PaykitFeatureFlags.isUIAvailable {
-                    isPaykitUIEnabled = true
-                    app.toast(type: .success, title: "Paykit UI enabled", accessibilityIdentifier: "PaykitUiEnabledToast")
-                }
-            }
-        } message: {
-            Text("Paykit features are experimental and may not work reliably.")
-        }
-    }
-
-    private var subscriptionClockOffsetMenu: some View {
-        Menu {
-            ForEach(SubscriptionClock.offsetDaysPresets, id: \.self) { days in
-                Button(Self.subscriptionClockOffsetLabel(days)) {
-                    subscriptionClockOffsetDays = days
-                    Task { await paymentRequests.refreshAfterSubscriptionClockChange() }
-                }
-                .accessibilityIdentifier("SubscriptionClockOffset-\(days)")
-            }
-        } label: {
-            SettingsRow(
-                title: "Subscription clock offset (days)",
-                rightText: Self.subscriptionClockOffsetLabel(SubscriptionClock.clampedOffsetDays(subscriptionClockOffsetDays)),
-                rightIcon: nil
-            )
-        }
-        .accessibilityIdentifier("SubscriptionClockOffset")
-    }
-
-    private static func subscriptionClockOffsetLabel(_ days: Int) -> String {
-        days == 0 ? "Off" : "\(days)"
-    }
-
-    @MainActor
-    private func disablePaykitUI() async {
-        do {
-            guard try await ContactPaymentsService.disablePaykitUI(pubkyProfile: pubkyProfile, operations: .live(wallet: wallet)) else { return }
-        } catch is CancellationError {
-            return
-        } catch {
-            Logger.warn("Failed to remove Paykit endpoints after disabling Paykit UI: \(error)", context: "DevSettingsView")
-            app.toast(
-                type: .error,
-                title: "Paykit UI disabled",
-                description: error.localizedDescription,
-                accessibilityIdentifier: "PaykitUiDisabledToast"
-            )
-            return
-        }
-
-        app.toast(type: .success, title: "Paykit UI disabled", accessibilityIdentifier: "PaykitUiDisabledToast")
     }
 }
 
@@ -232,6 +135,5 @@ struct DevSettingsView: View {
         .environmentObject(NavigationViewModel())
         .environmentObject(WalletViewModel())
         .environmentObject(WidgetsViewModel())
-        .environment(PaykitPaymentRequestManager())
         .preferredColorScheme(.dark)
 }

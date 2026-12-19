@@ -23,19 +23,6 @@ final class AppResetTests: XCTestCase {
         XCTAssertTrue(didRun)
     }
 
-    func testPrivateEndpointRemovalTheWipeStoppedWaitingForRecordsNoPendingCleanup() async {
-        snapshotAppDefaults(PublicPaykitService.cleanupPendingKey, PrivatePaykitService.cleanupPendingKey)
-        PublicPaykitService.setCleanupPending(false)
-        PrivatePaykitService.setContactSharingCleanupPending(false)
-
-        let removal = Task { await PubkyProfileManager.removePrivatePaykitEndpointsForWipe(context: "AppResetTests") }
-        removal.cancel()
-        await removal.value
-
-        XCTAssertFalse(PublicPaykitService.isCleanupPending)
-        XCTAssertFalse(UserDefaults.standard.bool(forKey: PrivatePaykitService.cleanupPendingKey))
-    }
-
     func testABoundedWaitThatRunsOverFailsTheStep() async {
         let started = ContinuousClock.now
 

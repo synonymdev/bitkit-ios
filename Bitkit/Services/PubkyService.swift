@@ -1,14 +1,11 @@
 import BitkitCore
-import Combine
 import Foundation
-import Paykit
 
 enum PubkyServiceError: LocalizedError {
     case invalidAuthUrl
     case sessionNotActive
     case authFailed(String)
     case profileNotFound
-    case activeSubscription(endsAt: Date?)
     /// A write was for an identity that is no longer the signed-in one, so it wrote nothing.
     case identityChanged
 
@@ -22,92 +19,69 @@ enum PubkyServiceError: LocalizedError {
             return "Authentication failed: \(reason)"
         case .profileNotFound:
             return "Profile not found"
-        case .activeSubscription:
-            return "Contact has an active subscription"
         case .identityChanged:
             return "The Pubky identity changed"
         }
     }
 }
 
+/// A sign-up that is not active yet, tied to the teardown epoch it was made in: a sign-out, forget or wipe since voids it.
+/// It carries the key it signed up with: until it activates, nothing has stored that key.
 struct PubkyRegisteredIdentity {
-    let result: PubkySessionBootstrapResult
-    let walletGeneration: Int
+    let session: PubkyGrantSession
+    let secretKeyHex: String
+    let teardownEpoch: Int
 }
 
-/// Which public read slots a read may use. Background work that reads for many contacts at once is `bulk`, so it can
-/// never take every read slot from reads for what the user is looking at, and a freed read slot goes to those reads
-/// first. Reads the user is waiting on are `interactive` even when there are many of them, such as the follow lookups
-/// that prepare a contact import.
-enum PaykitPublicReadPriority {
-    case interactive
-    case bulk
-}
-
-/// Service layer for Pubky sessions, profiles, contacts, and Paykit SDK workflows.
+/// Pubky identity, sessions, auth approval and profiles, all on bitkit-core.
 enum PubkyService {
-    static func initialize() async throws {
-        try await PaykitSdkService.shared.initialize()
+    /// Sets up bitkit-core's Pubky client, once; every Pubky call waits for it, so none runs on a default client that a
+    /// later setup would replace.
+    static func configureClient() async throws {
+        try await PubkySessionService.shared.configureClient()
     }
 
-    static func republishIdentityIfNeeded(publicKey: String? = nil) async {
-        await PaykitSdkService.shared.republishIdentityIfNeeded(publicKey: publicKey)
-    }
-
+    /// Rebroadcasts the identity record when one exists. Returns false only when the network reports none.
     static func hasIdentityRecord(publicKey: String) async throws -> Bool {
-        try await PaykitSdkService.shared.hasIdentityRecord(publicKey: publicKey)
+        try await configureClient()
+        return try await BitkitCore.pubkyRepublishIdentity(publicKey: BitkitCore.rawPubkyPublicKey(value: publicKey))
     }
 
     // MARK: - Session Management
 
-    /// Import a session secret into paykit and return the public key.
-    static func importSession(secret: String) async throws -> String {
-        let result = try await PaykitSdkService.shared.importSession(secret: secret)
-        return result.publicKey
-    }
-
     static func currentPublicKey() async -> String? {
-        try? await PaykitSdkService.shared.currentPublicKey()
-    }
-
-    static func currentPublicKey(priority: PaykitSdkOperationLock.Priority) async throws -> String? {
-        do {
-            return try await PaykitSdkService.shared.currentPublicKey(priority: priority)
-        } catch PaykitPaymentRequestError.operationInProgress {
-            throw PaykitPaymentRequestError.operationInProgress
-        } catch {
-            return nil
-        }
+        await PubkySessionService.shared.publicKey
     }
 
     // MARK: - Auth Approval (Bitkit as authenticator)
 
-    /// Parse a pubkyauth:// URL to extract details for UI display.
-    static func parseAuthUrl(_ authUrl: String) throws -> Paykit.PubkyAuthDetails {
-        try Paykit.parsePubkyAuthUrl(authUrl: authUrl)
+    static func parseAuthUrl(_ authUrl: String) throws -> PubkyAuthDetails {
+        try BitkitCore.parsePubkyAuthUrl(authUrl: authUrl)
     }
 
-    /// Approve a pubkyauth:// request using the local secret key.
+    /// Approve a grant `pubkyauth://` request after bitkit-core checks its capabilities and client ID.
     static func approveAuth(
         authUrl: String,
         expectedCapabilities: String,
         approvedClientID: String,
         secretKeyHex: String,
-        sdkService: PaykitSdkService = .shared
+        republisher: PubkyIdentityRepublisher = .shared
     ) async throws {
         try PubkyAuthRequest.requireExpectedSigner(authUrl: authUrl) { try pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex) }
-        try await sdkService.republishIdentityBeforeApproval(publicKey: pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex))
+        try await configureClient()
+        try await republisher.republishBeforeApproval(publicKey: pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex))
         try Task.checkCancellation()
-        try await sdkService.approveAuth(
+        try await BitkitCore.pubkyApproveGrantAuth(
             authUrl: authUrl,
             expectedCapabilities: expectedCapabilities,
-            approvedClientID: approvedClientID,
+            clientId: approvedClientID,
             secretKeyHex: secretKeyHex
         )
     }
 
-    static func approveRingAuth(authUrl: String, secretKeyHex: String, sdkService: PaykitSdkService = .shared) async throws {
-        try await sdkService.republishIdentityBeforeApproval(publicKey: pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex))
+    static func approveRingAuth(authUrl: String, secretKeyHex: String, republisher: PubkyIdentityRepublisher = .shared) async throws {
+        try await configureClient()
+        try await republisher.republishBeforeApproval(publicKey: pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex))
         try Task.checkCancellation()
         try await ServiceQueue.background(.core) {
             try await BitkitCore.approvePubkyAuth(authUrl: authUrl, secretKeyHex: secretKeyHex)
@@ -120,32 +94,28 @@ enum PubkyService {
         claim: PubkyAuthClaim,
         accountPayload: Data?,
         secretKeyHex: String,
-        sdkService: PaykitSdkService = .shared
+        republisher: PubkyIdentityRepublisher = .shared
     ) async throws {
         try PubkyAuthRequest.requireExpectedSigner(authUrl: authUrl) { try pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex) }
-        try await sdkService.republishIdentityBeforeApproval(publicKey: pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex))
+        try await configureClient()
+        try await republisher.republishBeforeApproval(publicKey: pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex))
         try Task.checkCancellation()
-        let paykitKey = claim.includesPaykitAccess
-            ? try await sdkService.paykitKeyForAuthorization(secretKeyHex: secretKeyHex)
-            : nil
-        let payload = try claim.encode(accountPayload: accountPayload, paykitKey: paykitKey)
-        try await sdkService.approveAuthWithCompanionClaim(
+        try await BitkitCore.pubkyApproveAuthWithCompanionClaim(
             authUrl: authUrl,
             expectedCapabilities: PubkyAuthClaim.requiredCapabilities,
-            approvedClientID: approvedClientID,
+            clientId: approvedClientID,
             secretKeyHex: secretKeyHex,
-            claim: Paykit.PubkyAuthCompanionClaim(
+            claim: PubkyAuthCompanionClaim(
                 queryParameter: PubkyAuthClaim.queryParameter,
                 claimType: claim.rawValue,
-                unsignedPayload: payload
+                unsignedPayload: claim.encode(accountPayload: accountPayload)
             )
         )
     }
 
     static func didDeliverCompanionClaim(error: Error) -> Bool {
-        guard let approvalError = error as? Paykit.PubkyAuthCompanionClaimApprovalError else { return false }
-        // Paykit documents AuthorizationFailure as the post-delivery case; unknown errors do not imply delivery.
-        if case .AuthorizationFailure = approvalError {
+        // bitkit-core documents AuthorizationFailure as the post-delivery case; other errors do not imply delivery.
+        if case .AuthorizationFailure = error as? PubkyCompanionClaimError {
             return true
         }
         return false
@@ -185,9 +155,6 @@ enum PubkyService {
         reusedAccountId: UUID? = nil,
         secretKeyHex: String,
         accountManager: WatchOnlyAccountManager? = nil,
-        approvedUsdtAddress: String? = nil,
-        usdtEndpoint: (() async throws -> PublicPaykitService.Endpoint)? = nil,
-        isUsdtEnabled: () -> Bool = { Env.isUsdtEnabled && UsdtPreference.isEnabled() },
         signerPublicKey: (String) throws -> String = { try pubkyPublicKeyFromSecret(secretKeyHex: $0) },
         ordinaryApproval: @escaping OrdinaryAuthApproval = { authUrl, capabilities, clientID, secretKeyHex in
             try await approveAuth(
@@ -209,74 +176,45 @@ enum PubkyService {
     ) async throws {
         guard authUrl == request.rawUrl else { throw PubkyServiceError.invalidAuthUrl }
         try PubkyAuthRequest.requireExpectedSigner(authUrl: authUrl) { try signerPublicKey(secretKeyHex) }
-        if request.bitkitClaim?.requiresUsdtAddress == true, !isUsdtEnabled() {
-            throw PubkyAuthRequestError.invalidPaymentDetails
-        }
-        let endpoint: PublicPaykitService.Endpoint?
-        if request.bitkitClaim?.sharesUsdt == true, isUsdtEnabled(), let approvedUsdtAddress {
-            guard let usdtEndpoint else { throw PubkyAuthRequestError.invalidPaymentDetails }
-            endpoint = try await usdtEndpoint()
-            guard endpoint?.value == approvedUsdtAddress else { throw PubkyAuthRequestError.invalidPaymentDetails }
-        } else {
-            endpoint = nil
-        }
-        func approvedEndpoint() throws -> PublicPaykitService.Endpoint? {
-            let currentEndpoint = isUsdtEnabled() ? endpoint : nil
-            if request.bitkitClaim?.requiresUsdtAddress == true, currentEndpoint == nil {
-                throw PubkyAuthRequestError.invalidPaymentDetails
-            }
-            return currentEndpoint
-        }
-        if let claim = request.bitkitClaim, claim.includesWatchOnlyAccount {
-            let accountManager = accountManager ?? .shared
-            // An unfinished setup for this request is resumed; otherwise a chosen active account only needs tracking on.
-            if let reusedAccountId, !accountManager.hasIncompleteSetup(authUrl: authUrl) {
-                let authorizationAttempt = try accountManager.acquireSetupAuthorizationAttempt(id: reusedAccountId)
-                defer { accountManager.finishSetupAuthorizationAttempt(authorizationAttempt) }
-                let account = try await accountManager.reusableAccount(id: reusedAccountId)
-                let payload = try claim.unsignedPayload(account: account, usdtEndpoint: approvedEndpoint())
-                // The server can hold the claim as soon as it is sent, so the account is tracked before delivery and
-                // stays tracked whatever the outcome.
-                try await accountManager.trackReusedAccount(id: account.id)
-                try await companionApproval(authUrl, request.clientID, claim, payload, secretKeyHex)
-                return
-            }
-            let preparedClaim = try await accountManager.prepareUnsignedClaim(
-                authUrl: authUrl, name: accountName
-            )
-            let authorizationAttempt = try accountManager.acquireSetupAuthorizationAttempt(id: preparedClaim.0.id)
-            defer { accountManager.finishSetupAuthorizationAttempt(authorizationAttempt) }
-
-            do {
-                try await accountManager.beginSetupAuthorization(attempt: authorizationAttempt)
-            } catch {
-                await cancelIncompleteAuthorization(
-                    accountManager: accountManager,
-                    authorizationAttempt: authorizationAttempt
-                )
-                throw error
-            }
-
-            do {
-                let payload = try claim.unsignedPayload(account: preparedClaim.0, usdtEndpoint: approvedEndpoint())
-                try await companionApproval(authUrl, request.clientID, claim, payload, secretKeyHex)
-            } catch {
-                if !didDeliverCompanionClaim(error: error) {
-                    await cancelIncompleteAuthorization(
-                        accountManager: accountManager,
-                        authorizationAttempt: authorizationAttempt
-                    )
-                }
-                throw error
-            }
-
-            try await accountManager.markSetupActive(attempt: authorizationAttempt)
-        } else if let claim = request.bitkitClaim {
-            let payload = try claim.unsignedPayload(account: nil, usdtEndpoint: approvedEndpoint())
-            try await companionApproval(authUrl, request.clientID, claim, payload, secretKeyHex)
-        } else {
+        guard let claim = request.bitkitClaim else {
             try await ordinaryApproval(authUrl, request.capabilities, request.clientID, secretKeyHex)
+            return
         }
+        let accountManager = accountManager ?? .shared
+        // An unfinished setup for this request is resumed; otherwise a chosen active account only needs tracking on.
+        if let reusedAccountId, !accountManager.hasIncompleteSetup(authUrl: authUrl) {
+            let authorizationAttempt = try accountManager.acquireSetupAuthorizationAttempt(id: reusedAccountId)
+            defer { accountManager.finishSetupAuthorizationAttempt(authorizationAttempt) }
+            let account = try await accountManager.reusableAccount(id: reusedAccountId)
+            let payload = try claim.unsignedPayload(account: account)
+            // The server can hold the claim as soon as it is sent, so the account is tracked before delivery and
+            // stays tracked whatever the outcome.
+            try await accountManager.trackReusedAccount(id: account.id)
+            try await companionApproval(authUrl, request.clientID, claim, payload, secretKeyHex)
+            return
+        }
+        let preparedClaim = try await accountManager.prepareUnsignedClaim(authUrl: authUrl, name: accountName)
+        let authorizationAttempt = try accountManager.acquireSetupAuthorizationAttempt(id: preparedClaim.0.id)
+        defer { accountManager.finishSetupAuthorizationAttempt(authorizationAttempt) }
+
+        do {
+            try await accountManager.beginSetupAuthorization(attempt: authorizationAttempt)
+        } catch {
+            await cancelIncompleteAuthorization(accountManager: accountManager, authorizationAttempt: authorizationAttempt)
+            throw error
+        }
+
+        do {
+            let payload = try claim.unsignedPayload(account: preparedClaim.0)
+            try await companionApproval(authUrl, request.clientID, claim, payload, secretKeyHex)
+        } catch {
+            if !didDeliverCompanionClaim(error: error) {
+                await cancelIncompleteAuthorization(accountManager: accountManager, authorizationAttempt: authorizationAttempt)
+            }
+            throw error
+        }
+
+        try await accountManager.markSetupActive(attempt: authorizationAttempt)
     }
 
     @MainActor
@@ -293,27 +231,27 @@ enum PubkyService {
 
     // MARK: - Key Derivation
 
-    /// Derive an Ed25519 secret key from a BIP39 mnemonic. Returns hex-encoded 32-byte key.
+    /// The wallet's Pubky identity secret key (hex): the first 32 bytes of the BIP39 seed with an empty passphrase, as
+    /// Pubky Ring and Paykit v0.1 derive it. Never `derivePubkySecretKey`, which gives another key.
     static func derivePubkySecretKey(mnemonic: String) throws -> String {
-        let secretKey = try Paykit.pubkySecretKeyFromBip39Mnemonic(mnemonicPhrase: mnemonic)
-        return PaykitSdkService.secretKeyHex(from: secretKey)
+        try BitkitCore.pubkySecretKeyFromMnemonic(mnemonicPhrase: mnemonic)
     }
 
-    /// Derive the z32-encoded public key from a hex-encoded secret key.
+    /// The `pubky`-prefixed public key of a hex-encoded secret key.
     static func pubkyPublicKeyFromSecret(secretKeyHex: String) throws -> String {
-        try Paykit.pubkyPublicKeyFromSecret(localSecretKey: PaykitSdkService.localSecretKey(fromHex: secretKeyHex))
+        try BitkitCore.normalizePubkyPublicKey(value: BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex))
     }
 
     // MARK: - Homeserver Auth
 
-    /// Sign up on a homeserver. Returns session secret for persistence.
+    /// Sign up on a homeserver and make it the active session. Returns the session secret.
     static func signUp(secretKeyHex: String, homeserverZ32: String, signupCode: String? = nil) async throws -> String {
-        let result = try await PaykitSdkService.shared.signUp(
+        let session = try await PubkySessionService.shared.signUp(
             secretKeyHex: secretKeyHex,
             homeserverPublicKey: homeserverZ32,
             signupCode: signupCode
         )
-        return result.sessionAccess.exportSessionSecret()
+        return session.sessionSecret
     }
 
     static func registerIdentity(
@@ -321,7 +259,7 @@ enum PubkyService {
         homeserverZ32: String,
         signupCode: String? = nil
     ) async throws -> PubkyRegisteredIdentity {
-        try await PaykitSdkService.shared.registerIdentity(
+        try await PubkySessionService.shared.registerIdentity(
             secretKeyHex: secretKeyHex,
             homeserverPublicKey: homeserverZ32,
             signupCode: signupCode
@@ -329,1884 +267,134 @@ enum PubkyService {
     }
 
     static func activateRegisteredIdentity(_ identity: PubkyRegisteredIdentity) async throws {
-        try await PaykitSdkService.shared.activateRegisteredIdentity(identity)
+        try await PubkySessionService.shared.activateRegisteredIdentity(identity)
     }
 
-    /// Sign in with an existing secret key. Returns new session secret.
+    /// Sign in with an existing secret key and make it the active session. Returns the session secret.
     static func signIn(secretKeyHex: String) async throws -> String {
-        let result = try await PaykitSdkService.shared.signIn(secretKeyHex: secretKeyHex)
-        return result.sessionAccess.exportSessionSecret()
+        try await PubkySessionService.shared.signIn(secretKeyHex: secretKeyHex).sessionSecret
     }
 
     /// Signs in again with the stored key, to gain a scope an older session lacks, only while `expectedIdentity` is signed in
-    /// and the key is its own. See `PaykitSdkService.reauthenticate(expectedIdentity:)`.
+    /// and the key is its own.
     static func reauthenticate(expectedIdentity: String) async throws {
-        _ = try await PaykitSdkService.shared.reauthenticate(expectedIdentity: expectedIdentity)
+        _ = try await PubkySessionService.shared.reauthenticate(expectedIdentity: expectedIdentity)
     }
 
     // MARK: - File Fetching
 
-    /// Fetch raw bytes from a `pubky://` URI via PKDNS resolution.
+    /// Fetch at most `maxBytes` of a public `pubky://` file.
     static func fetchFile(uri: String, maxBytes: UInt64) async throws -> Data {
-        try await PaykitSdkService.shared.fetchFile(uri: uri, maxBytes: maxBytes)
+        try await configureClient()
+        guard let data = try await BitkitCore.fetchPubkyFileBounded(uri: uri, maxBytes: maxBytes) else {
+            throw PubkyServiceError.profileNotFound
+        }
+        return data
     }
 
     static func listPublicDirectoryPage(uri: String, cursor: String?, limit: UInt16) async throws -> [String] {
-        try await PaykitSdkService.shared.listPublicDirectoryPage(uri: uri, cursor: cursor, limit: limit)
-    }
-
-    static func fetchPublicFile(uri: String, maxBytes: UInt64) async throws -> Data {
-        try await PaykitSdkService.shared.fetchPublicFile(uri: uri, maxBytes: maxBytes)
-    }
-
-    static func importShopContacts(
-        publicKeys: [String],
-        expectedIdentity: String,
-        isStillCurrent: @escaping @Sendable () async -> Bool
-    ) async throws -> Bool {
-        try await PaykitSdkService.shared.importShopContacts(
-            publicKeys: publicKeys, expectedIdentity: expectedIdentity, isStillCurrent: isStillCurrent
-        )
+        try await configureClient()
+        return try await BitkitCore.listPubkyDirectoryPage(uri: uri, cursor: cursor, limit: limit)
     }
 
     // MARK: - Profile
 
-    static func publishPaykitProfile(_ profile: Paykit.PaykitProfile, expectedIdentity: String? = nil) async throws {
-        _ = try await PaykitSdkService.shared.publishPaykitProfile(profile, expectedIdentity: expectedIdentity)
+    static func fetchPubkyProfileWithRevision(publicKey: String) async throws -> PubkyProfileSnapshot? {
+        try await configureClient()
+        let rawKey = try BitkitCore.rawPubkyPublicKey(value: publicKey)
+        let sessionSecret = await PubkySessionService.shared.sessionSecret(for: rawKey)
+        return try await BitkitCore.fetchPubkyProfileWithRevision(publicKey: rawKey, sessionSecret: sessionSecret)
     }
 
-    static func uploadProfileAvatar(bytes: Data, contentType: String, expectedIdentity: String? = nil) async throws -> String {
-        try await PaykitSdkService.shared.uploadAvatar(bytes: bytes, contentType: contentType, expectedIdentity: expectedIdentity)
+    /// Bitkit's own profile copy, which Paykit v0.1 wrote and a profile created there before pubky.app may be held in only.
+    static let bitkitProfileCopyPath = "/pub/paykit/profile.json"
+    private static let bitkitProfileCopyMaxBytes: UInt64 = 256 * 1024
+
+    /// The raw Bitkit profile copy of `publicKey`, or nil when it has none.
+    static func fetchBitkitProfileCopy(publicKey: String) async throws -> Data? {
+        try await configureClient()
+        let rawKey = try BitkitCore.rawPubkyPublicKey(value: publicKey)
+        if let sessionSecret = await PubkySessionService.shared.sessionSecret(for: rawKey) {
+            return try await BitkitCore.pubkySessionGet(
+                sessionSecret: sessionSecret, path: bitkitProfileCopyPath, maxBytes: bitkitProfileCopyMaxBytes
+            )
+        }
+        return try await BitkitCore.fetchPubkyFileBounded(
+            uri: "pubky://\(rawKey)\(bitkitProfileCopyPath)", maxBytes: bitkitProfileCopyMaxBytes
+        )
     }
 
-    static func deletePaykitProfile(expectedIdentity: String? = nil) async throws {
-        try await PaykitSdkService.shared.deletePaykitProfile(expectedIdentity: expectedIdentity)
+    /// Deletes the Bitkit profile copy, if any, only while `expectedIdentity` is signed in.
+    static func deleteBitkitProfileCopy(expectedIdentity: String) async throws {
+        let sessionSecret = try await PubkySessionService.shared.requireSessionSecret(expectedIdentity: expectedIdentity)
+        guard try await BitkitCore.pubkySessionGet(sessionSecret: sessionSecret, path: bitkitProfileCopyPath, maxBytes: bitkitProfileCopyMaxBytes)
+            != nil
+        else { return }
+        try await BitkitCore.pubkySessionDelete(sessionSecret: sessionSecret, path: bitkitProfileCopyPath)
     }
 
-    static func fetchPubkyProfileWithRevision(publicKey: String) async throws -> Paykit.PubkyProfileSnapshot? {
-        try await PaykitSdkService.shared.fetchPubkyProfileWithRevision(publicKey: publicKey)
-    }
-
-    static func fetchPaykitProfile(publicKey: String) async throws -> Paykit.PaykitProfileRecord? {
-        try await PaykitSdkService.shared.fetchPaykitProfile(publicKey: publicKey)
+    /// Writes the Bitkit profile copy, only while `expectedIdentity` is signed in.
+    static func publishBitkitProfileCopy(_ content: Data, expectedIdentity: String) async throws {
+        let sessionSecret = try await PubkySessionService.shared.requireSessionSecret(expectedIdentity: expectedIdentity)
+        try await BitkitCore.pubkySessionPut(sessionSecret: sessionSecret, path: bitkitProfileCopyPath, content: content)
     }
 
     static func publishPubkyProfile(
-        _ update: Paykit.PubkyProfileUpdate,
+        _ update: PubkyProfileUpdate,
         expectedRevision: String?,
         expectedIdentity: String
-    ) async throws -> Paykit.PubkyProfileSnapshot {
-        try await PaykitSdkService.shared.publishPubkyProfile(
-            update,
-            expectedRevision: expectedRevision,
-            expectedIdentity: expectedIdentity
-        )
+    ) async throws -> PubkyProfileSnapshot {
+        let sessionSecret = try await PubkySessionService.shared.requireSessionSecret(expectedIdentity: expectedIdentity)
+        return try await BitkitCore.publishPubkyProfile(sessionSecret: sessionSecret, update: update, expectedRevision: expectedRevision)
     }
 
     static func deletePubkyProfile(expectedRevision: String, expectedIdentity: String) async throws {
-        try await PaykitSdkService.shared.deletePubkyProfile(expectedRevision: expectedRevision, expectedIdentity: expectedIdentity)
+        let sessionSecret = try await PubkySessionService.shared.requireSessionSecret(expectedIdentity: expectedIdentity)
+        try await BitkitCore.deletePubkyProfile(sessionSecret: sessionSecret, expectedRevision: expectedRevision)
     }
 
     static func uploadPubkyAppAvatar(bytes: Data, contentType: String, expectedIdentity: String) async throws -> String {
-        try await PaykitSdkService.shared.uploadPubkyAppAvatar(
-            bytes: bytes,
-            contentType: contentType,
-            expectedIdentity: expectedIdentity
-        )
+        let sessionSecret = try await PubkySessionService.shared.requireSessionSecret(expectedIdentity: expectedIdentity)
+        return try await BitkitCore.uploadPubkyAppAvatar(sessionSecret: sessionSecret, bytes: bytes, contentType: contentType)
     }
 
-    // MARK: - Contacts
-
+    /// The public keys `publicKey` follows.
     static func getContacts(publicKey: String) async throws -> [String] {
-        try await PaykitSdkService.shared.fetchPubkyFollows(publicKey: publicKey)
-    }
-
-    static func contactRecords() async throws -> [Paykit.ContactRecord] {
-        try await PaykitSdkService.shared.contactRecords()
-    }
-
-    static func observedContactRecords(expectedIdentity: String) async throws -> [Paykit.ContactRecord] {
-        try await PaykitSdkService.shared.observeState(priority: .background, expectedIdentity: expectedIdentity).contacts
-    }
-
-    static func saveContact(publicKey: String, label: String?,
-                            restorePrivateConnection: Bool = false, expectedIdentity: String? = nil) async throws -> Paykit.ContactRecord
-    {
-        try await PaykitSdkService.shared.saveContact(
-            publicKey: publicKey,
-            label: label,
-            restorePrivateConnection: restorePrivateConnection,
-            expectedIdentity: expectedIdentity
-        )
-    }
-
-    static func saveContacts(updates: [Paykit.ContactUpdate], expectedIdentity: String? = nil) async throws -> [Paykit.ContactRecord] {
-        try await PaykitSdkService.shared.saveContacts(updates: updates, expectedIdentity: expectedIdentity)
-    }
-
-    static func removeContact(publicKey: String) async throws -> Paykit.ContactRecord? {
-        try await PaykitSdkService.shared.removeContact(publicKey: publicKey)
-    }
-
-    static func removeContacts(publicKeys: [String]) async throws -> [Paykit.ContactRecord] {
-        try await PaykitSdkService.shared.removeContacts(publicKeys: publicKeys)
-    }
-
-    static func resolveContactProfile(
-        publicKey: String,
-        allowPubkyProfileFallback: Bool,
-        priority: PaykitPublicReadPriority = .interactive
-    ) async throws -> Paykit.ProfileResolution? {
-        try await PaykitSdkService.shared.resolveContactProfile(
-            publicKey: publicKey,
-            allowPubkyProfileFallback: allowPubkyProfileFallback,
-            priority: priority
-        )
+        try await configureClient()
+        let rawKey = try BitkitCore.rawPubkyPublicKey(value: publicKey)
+        let sessionSecret = await PubkySessionService.shared.sessionSecret(for: rawKey)
+        return try await BitkitCore.fetchPubkyFollows(publicKey: rawKey, maxEntries: 10000, sessionSecret: sessionSecret)
     }
 
     // MARK: - Sign Out
 
+    /// Revokes the grant and forgets the session.
     static func signOut() async throws {
-        try await PaykitSdkService.shared.signOut()
+        try await PubkySessionService.shared.signOut()
     }
 
+    /// Forgets the session on this device without revoking it.
     static func forgetSessionAccess() async throws {
-        try await PaykitSdkService.shared.forgetSessionAccess()
+        try await PubkySessionService.shared.forgetSessionAccess()
     }
 }
 
-// MARK: - Paykit SDK Runtime
-
-actor PaykitSdkService {
-    typealias BootstrapFactory = (String, PubkyClientConfig) throws -> PubkySessionBootstrap
-
-    private enum OperationDeferral: Error {
-        case paymentActive
-    }
-
-    struct BackupStateSnapshot {
-        let stateRevision: String
-        let backupRevision: String
-    }
-
-    struct BackupExport {
-        let state: String
-        let version: UInt64
-    }
-
-    struct BackupIdentity: Equatable {
-        let runtimeGeneration: UInt64
-        let walletGeneration: Int
-    }
-
-    static let shared = PaykitSdkService()
-    /// Maximum plaintext size accepted by Paykit's pubky-noise transport.
-    static let maximumMessageBytes = 1000
-    /// The Paykit App ID this SDK sends from.
-    static let appId = "bitkit"
-    private static let walletBackupDataChangedSubject = PassthroughSubject<Void, Never>()
-
-    nonisolated static var walletBackupDataChangedPublisher: AnyPublisher<Void, Never> {
-        walletBackupDataChangedSubject.eraseToAnyPublisher()
-    }
-
-    private let sessionProvider = PaykitSdkSessionProvider()
-    private let paymentAdapter = PaykitSdkPaymentAdapter()
-    private let operationLock: PaykitSdkOperationLock
-    private let publicReadSlots = PaykitPublicReadSlots()
-    private let pubkyClientConfig = PaykitSdkService.makePubkyClientConfig(localTestnetHost: Env.pubkyLocalTestnetHost)
-    private let sdkFactory: (() throws -> PaykitSdk)?
-    private let bootstrapFactory: BootstrapFactory
-    private var cachedBootstrap: PubkySessionBootstrap?
-    private var isRepublishingIdentity = false
-    /// The normalized identity the running publication is for, so an approval signing with it can wait for it.
-    private var republishingIdentity: String?
-    private var republishWaiters: [AsyncStream<Void>.Continuation] = []
-    private var republishPublicKey: String?
-    private var nextIdentityRepublishAt = Date.distantPast
-    private var lastIdentityRepublishAt = Date.distantPast
-    private var sdk: PaykitSdk?
-    private var cachedPaykitKey: (publicKey: String, generation: UInt64)?
-    private var cachedBackupState: BackupStateSnapshot?
-    private(set) var backupStateVersion: UInt64 = 0
-    private var runtimeGeneration: UInt64 = 0
-
-    init(
-        operationLock: PaykitSdkOperationLock = PaykitSdkOperationLock(),
-        sdkFactory: (() throws -> PaykitSdk)? = nil,
-        bootstrapFactory: @escaping BootstrapFactory = PubkySessionBootstrap.withPubkyClientConfig(clientId:pubkyClient:)
-    ) {
-        self.operationLock = operationLock
-        self.sdkFactory = sdkFactory
-        self.bootstrapFactory = bootstrapFactory
-    }
-
-    func initialize() async throws {
-        startIdentityRepublish()
-        try await operationLock.withLock {
-            try await initializeLocked()
-        }
-    }
-
-    private func initializeLocked() async throws {
-        try await refreshPaykitKey(force: true)
-        var sdk = try handle()
-        let status: IdentityStatus
-        do {
-            status = try await sdk.initialize()
-        } catch {
-            invalidatePaykitKeyIfNeeded(after: error)
-            guard try sessionProvider.canDeferStaleSession(error: error) else { throw error }
-
-            Logger.warn("Deferring stale Paykit session restoration until SDK setup completes", context: "PaykitSdkService")
-            sessionProvider.suspendStoredSessionAccess()
-            resetRuntime()
-            do {
-                sdk = try handle()
-                status = try await sdk.initialize()
-            } catch {
-                sessionProvider.resumeStoredSessionAccess()
-                throw error
-            }
-            sessionProvider.resumeStoredSessionAccess()
-        }
-        await publishAppIfLiveSessionAvailable(using: sdk, status: status)
-    }
-
-    /// Keep credential reads and fallback activation atomic with sign-out and identity changes.
-    func restorePersistedSession() async throws -> PubkyProfileManager.SessionInitializationResult {
-        Task { await republishIdentityIfNeeded() }
-        return try await operationLock.withLock {
-            let savedSessionSecret = try Keychain.loadString(key: .paykitSession)
-            let storedSecretKeyHex = PubkyProfileManager.activeSecretKeyHex()
-            if savedSessionSecret == nil, storedSecretKeyHex == nil {
-                try await initializeLocked()
-            }
-            return await PubkyProfileManager.resolveSessionInitialization(
-                savedSessionSecret: savedSessionSecret,
-                storedSecretKeyHex: storedSecretKeyHex,
-                importSession: { try await self.importSessionLocked(secret: $0).publicKey },
-                signInWithSecretKey: { try await self.signInLocked(secretKeyHex: $0).publicKey }
-            )
-        }
-    }
-
-    /// Republishes without making the caller wait on the DHT. Only the public key string reaches the task, so it never
-    /// keeps session access alive.
-    func startIdentityRepublish(publicKey: String? = nil) {
-        Task { await republishIdentityIfNeeded(publicKey: publicKey) }
-    }
-
-    func republishIdentityIfNeeded(publicKey: String? = nil, now: Date = Date(), timeout: Duration = .seconds(5)) async {
-        guard !Task.isCancelled else { return }
-        // Swift FFI may ignore cancellation; keep the in-flight guard until publication actually finishes.
-        let (stream, continuation) = AsyncStream<Void>.makeStream()
-        let publication = Task {
-            await republishIdentity(publicKey: publicKey, now: now)
-            continuation.finish()
-        }
-        defer { publication.cancel() }
-        await waitForRepublish(stream, finishedBy: continuation, timeout: timeout)
-    }
-
-    /// For auth approvals. Background triggers skip a publication that is already running, but an approval must still
-    /// follow its signing identity's publication, such as the one sign-in starts without waiting, so it waits for that
-    /// one under the same cap instead.
-    func republishIdentityBeforeApproval(publicKey: String, timeout: Duration = .seconds(5)) async {
-        guard !Task.isCancelled else { return }
-        guard let runningIdentity = republishingIdentity, runningIdentity == PubkyPublicKeyFormat.normalized(publicKey) else {
-            await republishIdentityIfNeeded(publicKey: publicKey, timeout: timeout)
-            return
-        }
-        let (stream, continuation) = AsyncStream<Void>.makeStream()
-        republishWaiters.append(continuation)
-        await waitForRepublish(stream, finishedBy: continuation, timeout: timeout)
-    }
-
-    private func waitForRepublish(
-        _ stream: AsyncStream<Void>,
-        finishedBy continuation: AsyncStream<Void>.Continuation,
-        timeout: Duration
-    ) async {
-        let deadline = Task {
-            do {
-                try await Task.sleep(for: timeout)
-            } catch {
-                return
-            }
-            Logger.warn("Stopped waiting for Pubky identity republishing", context: "PaykitSdkService")
-            continuation.finish()
-        }
-        defer {
-            deadline.cancel()
-            continuation.finish()
-        }
-        for await _ in stream {}
-    }
-
-    /// Rebroadcasts the identity record when one exists. Returns false only when the network reports none.
-    func hasIdentityRecord(publicKey: String) async throws -> Bool {
-        try await bootstrap().republishIdentity(publicKey: publicKey)
-    }
-
-    private func republishIdentity(publicKey: String?, now: Date) async {
-        guard !Task.isCancelled, !isRepublishingIdentity else { return }
-        isRepublishingIdentity = true
-        defer {
-            isRepublishingIdentity = false
-            republishingIdentity = nil
-            republishWaiters.forEach { $0.finish() }
-            republishWaiters.removeAll()
-        }
-
-        do {
-            let identity = try publicKey ?? sessionProvider.loadLocalSecretKey().map {
-                try Paykit.pubkyPublicKeyFromSecret(localSecretKey: $0)
-            }
-            guard let identity = identity.flatMap(PubkyPublicKeyFormat.normalized),
-                  identity != republishPublicKey || now < lastIdentityRepublishAt || now >= nextIdentityRepublishAt
-            else { return }
-
-            republishPublicKey = identity
-            lastIdentityRepublishAt = now
-            nextIdentityRepublishAt = now.addingTimeInterval(60)
-            republishingIdentity = identity
-            if try await bootstrap().republishIdentity(publicKey: identity) {
-                nextIdentityRepublishAt = now.addingTimeInterval(30 * 60)
-                Logger.debug("Republished Pubky identity", context: "PaykitSdkService")
-            } else {
-                Logger.debug("Found no Pubky identity record to republish", context: "PaykitSdkService")
-            }
-        } catch is CancellationError {
-        } catch {
-            Logger.warn("Failed to republish Pubky identity: \(error)", context: "PaykitSdkService")
-        }
-    }
-
-    func currentPublicKey(priority: PaykitSdkOperationLock.Priority = .ordered) async throws -> String? {
-        try await withSdk(priority: priority, beforeOperation: { try await self.checkRefreshAdmission(priority) }) { sdk in
-            if let status = try await sdk.identityStatus(), let publicKey = status.publicKey {
-                return publicKey
-            }
-
-            try await checkRefreshAdmission(priority)
-            guard let publicKey = try await sdk.initialize().publicKey else {
-                return nil
-            }
-
-            return publicKey
-        }
-    }
-
-    func identityStatus() async throws -> IdentityStatus? {
-        try await identityStatus(priority: .ordered)
-    }
-
-    func identityStatus(priority: PaykitSdkOperationLock.Priority) async throws -> IdentityStatus? {
-        try await withSdk(priority: priority, beforeOperation: { try await self.checkRefreshAdmission(priority) }) { sdk in
-            try await readRetryingSharedStateBusy {
-                try await self.checkRefreshAdmission(priority)
-                return try await sdk.identityStatus()
-            }
-        }
-    }
-
-    func importSession(secret: String) async throws -> PubkySessionBootstrapResult {
-        try await operationLock.withLock {
-            try await importSessionLocked(secret: secret)
-        }
-    }
-
-    private func importSessionLocked(secret: String) async throws -> PubkySessionBootstrapResult {
-        let previousPublicKey = try await cachedIdentityPublicKey()
-        let localSecret = try sessionProvider.loadLocalSecretKey()
-        let result = try await bootstrap().importSession(
-            sessionSecret: secret,
-            localSecretKey: localSecret,
-            requiredCapabilities: Self.requiredCapabilities()
-        )
-        try await activateBootstrapResult(result, previousPublicKey: previousPublicKey)
-        markWalletBackupDataChanged()
-        return result
-    }
-
-    func signUp(secretKeyHex: String, homeserverPublicKey: String, signupCode: String?) async throws -> PubkySessionBootstrapResult {
-        try await operationLock.withLock {
-            let previousPublicKey = try await cachedIdentityPublicKey()
-            let result = try await bootstrap().signUp(
-                localSecretKey: Self.localSecretKey(fromHex: secretKeyHex),
-                homeserverPublicKey: homeserverPublicKey,
-                signupCode: signupCode,
-                requiredCapabilities: Self.sessionCapabilities()
-            )
-            try await activateBootstrapResult(result, previousPublicKey: previousPublicKey)
-            markWalletBackupDataChanged()
-            return result
-        }
-    }
-
-    func registerIdentity(
-        secretKeyHex: String,
-        homeserverPublicKey: String,
-        signupCode: String?
-    ) async throws -> PubkyRegisteredIdentity {
-        try await operationLock.withLock {
-            let generation = try operationLock.walletGeneration()
-            let result = try await bootstrap().signUp(
-                localSecretKey: Self.localSecretKey(fromHex: secretKeyHex),
-                homeserverPublicKey: homeserverPublicKey,
-                signupCode: signupCode,
-                requiredCapabilities: Self.sessionCapabilities()
-            )
-            return PubkyRegisteredIdentity(result: result, walletGeneration: generation)
-        }
-    }
-
-    func activateRegisteredIdentity(_ identity: PubkyRegisteredIdentity) async throws {
-        try await operationLock.withLock(generation: identity.walletGeneration) {
-            let previousPublicKey = try await cachedIdentityPublicKey()
-            try await activateBootstrapResult(identity.result, previousPublicKey: previousPublicKey)
-            markWalletBackupDataChanged()
-        }
-    }
-
-    func signIn(secretKeyHex: String) async throws -> PubkySessionBootstrapResult {
-        try await operationLock.withLock {
-            try await signInLocked(secretKeyHex: secretKeyHex)
-        }
-    }
-
-    /// Signs in again with the stored key only while `expectedIdentity` is signed in and the key is its own, both checked in
-    /// the same locked operation as the sign-in, so a sign-out or another identity's sign-in that lands first is never
-    /// undone and throws `identityChanged`.
-    func reauthenticate(
-        expectedIdentity: String,
-        secretKeyHex: () -> String? = { PubkyProfileManager.activeSecretKeyHex() }
-    ) async throws -> PubkySessionBootstrapResult {
-        try await operationLock.withLock {
-            try await Self.requireSignedInIdentity(expectedIdentity, in: handle())
-            guard let secretKeyHex = secretKeyHex(),
-                  PubkyPublicKeyFormat.matches(try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex), expectedIdentity)
-            else { throw PubkyServiceError.identityChanged }
-            return try await signInLocked(secretKeyHex: secretKeyHex)
-        }
-    }
-
-    private func signInLocked(secretKeyHex: String) async throws -> PubkySessionBootstrapResult {
-        let previousPublicKey = try await cachedIdentityPublicKey()
-        let result = try await bootstrap().signIn(
-            localSecretKey: Self.localSecretKey(fromHex: secretKeyHex),
-            requiredCapabilities: Self.sessionCapabilities()
-        )
-        try await activateBootstrapResult(result, previousPublicKey: previousPublicKey)
-        markWalletBackupDataChanged()
-        return result
-    }
-
-    func approveAuth(authUrl: String, expectedCapabilities: String, approvedClientID: String, secretKeyHex: String) async throws {
-        try await operationLock.withLock {
-            try await approvalBootstrap(authUrl: authUrl, approvedClientID: approvedClientID).approveAuth(
-                authUrl: authUrl,
-                expectedCapabilities: expectedCapabilities,
-                localSecretKey: Self.localSecretKey(fromHex: secretKeyHex)
-            )
-        }
-    }
-
-    func approveAuthWithCompanionClaim(
-        authUrl: String,
-        expectedCapabilities: String,
-        approvedClientID: String,
-        secretKeyHex: String,
-        claim: Paykit.PubkyAuthCompanionClaim
-    ) async throws {
-        try await operationLock.withLock {
-            try await approvalBootstrap(authUrl: authUrl, approvedClientID: approvedClientID).approveAuthWithCompanionClaim(
-                authUrl: authUrl,
-                expectedCapabilities: expectedCapabilities,
-                localSecretKey: Self.localSecretKey(fromHex: secretKeyHex),
-                claim: claim
-            )
-        }
-    }
-
-    func fetchFile(uri: String, maxBytes: UInt64) async throws -> Data {
-        guard let data = try await withPublicRead({ try await $0.fetchPubkyFileBounded(uri: uri, maxBytes: maxBytes) }) else {
-            throw PubkyServiceError.profileNotFound
-        }
-        return data
-    }
-
-    func listPublicDirectoryPage(uri: String, cursor: String?, limit: UInt16) async throws -> [String] {
-        try await withPublicRead(priority: .bulk) {
-            try await $0.listPubkyDirectoryPage(uri: uri, cursor: cursor, limit: limit)
-        }
-    }
-
-    func fetchPublicFile(uri: String, maxBytes: UInt64) async throws -> Data {
-        guard let data = try await withPublicRead(priority: .bulk, { try await $0.fetchPubkyFileBounded(uri: uri, maxBytes: maxBytes) }) else {
-            throw PubkyServiceError.profileNotFound
-        }
-        return data
-    }
-
-    /// With `expectedIdentity`, it publishes only while that identity is signed in, checked in the same locked operation as
-    /// the publication, so one that a sign-out or another identity's sign-in overtakes writes nothing and throws
-    /// `identityChanged`.
-    func publishPaykitProfile(_ profile: Paykit.PaykitProfile, expectedIdentity: String? = nil) async throws -> Paykit.PaykitProfileRecord {
-        try await withStateRevisionTracking { sdk in
-            if let expectedIdentity {
-                try await Self.requireSignedInIdentity(expectedIdentity, in: sdk)
-            }
-            guard let publicKey = try await sdk.identityStatus()?.publicKey else { throw PubkyServiceError.sessionNotActive }
-            let current = try await sdk.fetchPaykitProfile(publicKey: publicKey)
-            return try await sdk.publishPaykitProfile(profile: profile, expectedRevision: current?.revision)
-        }
-    }
-
-    /// The upload for payment requests, such as a subscription icon. With `expectedIdentity`, it throws
-    /// `requestUnavailable` unless that identity is signed in with a live session.
-    func uploadProfileAvatar(bytes: Data, contentType: String, expectedIdentity: String? = nil) async throws -> String {
-        let record = try await withStateRevisionTracking { sdk in
-            if let expectedIdentity {
-                guard let identity = try await sdk.identityStatus(),
-                      identity.capability == .publicOnly || identity.capability == .privateLinkCapable,
-                      PubkyPublicKeyFormat.matches(identity.publicKey, expectedIdentity)
-                else { throw PaykitPaymentRequestError.requestUnavailable }
-            }
-            return try await sdk.uploadProfileAvatar(bytes: bytes, contentType: contentType)
-        }
-        return record.uri
-    }
-
-    /// The upload for profile and contact avatars. With `expectedIdentity`, it uploads only while that identity is signed
-    /// in, checked in the same locked operation as the upload, so one that a sign-out or another identity's sign-in
-    /// overtakes writes nothing and throws `identityChanged`. Any other failure, such as having no live session, is the
-    /// SDK's own error.
-    func uploadAvatar(bytes: Data, contentType: String, expectedIdentity: String?) async throws -> String {
-        let record = try await withStateRevisionTracking { sdk in
-            if let expectedIdentity {
-                try await Self.requireSignedInIdentity(expectedIdentity, in: sdk)
-            }
-            return try await sdk.uploadProfileAvatar(bytes: bytes, contentType: contentType)
-        }
-        return record.uri
-    }
-
-    func deletePaykitProfile(expectedIdentity: String? = nil) async throws {
-        try await withStateRevisionTracking { sdk in
-            if let expectedIdentity {
-                try await Self.requireSignedInIdentity(expectedIdentity, in: sdk)
-            }
-            guard let publicKey = try await sdk.identityStatus()?.publicKey else { throw PubkyServiceError.sessionNotActive }
-            guard let current = try await sdk.fetchPaykitProfile(publicKey: publicKey) else { return }
-            try await sdk.deletePaykitProfile(expectedRevision: current.revision)
-        }
-    }
-
-    func fetchPubkyProfileWithRevision(publicKey: String) async throws -> Paykit.PubkyProfileSnapshot? {
-        try await withPublicRead { try await $0.fetchPubkyProfileWithRevision(publicKey: publicKey) }
-    }
-
-    func fetchPaykitProfile(publicKey: String) async throws -> Paykit.PaykitProfileRecord? {
-        try await withPublicRead { try await $0.fetchPaykitProfile(publicKey: publicKey) }
-    }
-
-    /// Writes only while `expectedIdentity` is signed in, checked in the same locked operation as the write.
-    func publishPubkyProfile(
-        _ update: Paykit.PubkyProfileUpdate,
-        expectedRevision: String?,
-        expectedIdentity: String
-    ) async throws -> Paykit.PubkyProfileSnapshot {
-        try await withStateRevisionTracking { sdk in
-            try await Self.requireSignedInIdentity(expectedIdentity, in: sdk)
-            return try await sdk.publishPubkyProfile(update: update, expectedRevision: expectedRevision)
-        }
-    }
-
-    /// Deletes the pubky.app profile only while `expectedIdentity` is signed in.
-    func deletePubkyProfile(expectedRevision: String, expectedIdentity: String) async throws {
-        try await withStateRevisionTracking { sdk in
-            try await Self.requireSignedInIdentity(expectedIdentity, in: sdk)
-            try await sdk.deletePubkyProfile(expectedRevision: expectedRevision)
-        }
-    }
-
-    /// Uploads a pubky.app avatar blob and file only while `expectedIdentity` is signed in, and returns the file URI.
-    func uploadPubkyAppAvatar(bytes: Data, contentType: String, expectedIdentity: String) async throws -> String {
-        try await withStateRevisionTracking { sdk in
-            try await Self.requireSignedInIdentity(expectedIdentity, in: sdk)
-            return try await sdk.uploadPubkyAppAvatar(bytes: bytes, contentType: contentType)
-        }
-    }
-
-    func fetchPubkyFollows(publicKey: String) async throws -> [String] {
-        try await withPublicRead { try await $0.fetchPubkyFollows(publicKey: publicKey, maxEntries: 10000) }
-    }
-
-    func contactRecords() async throws -> [Paykit.ContactRecord] {
-        try await withSdk { sdk in
-            try await sdk.contactRecords()
-        }
-    }
-
-    /// Refreshes display data under the native operation lock; views keep using their current projections.
-    func observeState(priority: PaykitSdkOperationLock.Priority, expectedIdentity: String? = nil) async throws -> Paykit.PaykitStateObservation {
-        try await withSdk(priority: priority, beforeOperation: { try await self.checkRefreshAdmission(priority) }) { sdk in
-            let observation = try await sdk.observeState()
-            try Task.checkCancellation()
-            if let expectedIdentity {
-                guard PubkyPublicKeyFormat.matches(observation.publicKey, expectedIdentity) else { throw PubkyServiceError.identityChanged }
-            }
-            if let cachedPaykitKey {
-                guard PubkyPublicKeyFormat.matches(observation.publicKey, cachedPaykitKey.publicKey),
-                      observation.keyGeneration == cachedPaykitKey.generation
-                else { throw PubkyServiceError.identityChanged }
-            }
-            return observation
-        }
-    }
-
-    func contactRecord(publicKey: String) async throws -> Paykit.ContactRecord? {
-        try await withSdk { sdk in
-            try await sdk.contactRecord(publicKey: publicKey)
-        }
-    }
-
-    /// With `expectedIdentity`, it saves only while that identity is signed in, checked in the same locked operation as the
-    /// save, so a save that a sign-out or another identity's sign-in overtakes writes nothing and throws `identityChanged`.
-    func saveContact(
-        publicKey: String,
-        label: String?,
-        restorePrivateConnection: Bool = false,
-        expectedIdentity: String? = nil
-    ) async throws -> Paykit.ContactRecord {
-        try await withStateRevisionTracking { sdk in
-            if let expectedIdentity {
-                try await Self.requireSignedInIdentity(expectedIdentity, in: sdk)
-            }
-            let update = Paykit.ContactUpdate(publicKey: publicKey, label: label)
-            if restorePrivateConnection {
-                let saved = try await sdk.saveContactsAndUnblockPeers(updates: [update])
-                return saved[0]
-            }
-            guard try await sdk.contactRecord(publicKey: publicKey) != nil else { throw PubkyServiceError.profileNotFound }
-            return try await sdk.saveContact(update: update)
-        }
-    }
-
-    func saveContacts(updates: [Paykit.ContactUpdate], expectedIdentity: String? = nil) async throws -> [Paykit.ContactRecord] {
-        guard !updates.isEmpty else { return [] }
-        return try await withStateRevisionTracking { sdk in
-            if let expectedIdentity {
-                try await Self.requireSignedInIdentity(expectedIdentity, in: sdk)
-            }
-            return try await sdk.saveContactsAndUnblockPeers(updates: updates)
-        }
-    }
-
-    func importShopContacts(
-        publicKeys: [String],
-        expectedIdentity: String,
-        isStillCurrent: @escaping @Sendable () async -> Bool
-    ) async throws -> Bool {
-        guard !publicKeys.isEmpty else { return false }
-        return try await withStateRevisionTracking(priority: .background, deferDuringPayment: true) { sdk in
-            try Task.checkCancellation()
-            guard await isStillCurrent() else { throw PubkyServiceError.identityChanged }
-            return try await !sdk.importContacts(expectedIdentity: expectedIdentity, publicKeys: publicKeys).isEmpty
-        }
-    }
-
-    func removeContact(publicKey: String) async throws -> Paykit.ContactRecord? {
-        try await withStateRevisionTracking { sdk in
-            let peers = try await sdk.linkedPeers().filter { PubkyPublicKeyFormat.matches($0.counterparty, publicKey) }
-            let now = Date()
-            let activeSubscriptions = try await sdk.paymentRequests().filter {
-                PubkyPublicKeyFormat.matches($0.counterparty, publicKey) &&
-                    $0.state == .activeRecurring &&
-                    ($0.terms?.recurrence?.endsAt.flatMap(PaykitPaymentRequest.parseDate).map { $0 > now } ?? true)
-            }
-            guard activeSubscriptions.isEmpty else {
-                let endDates = activeSubscriptions.compactMap {
-                    $0.terms?.recurrence?.endsAt.flatMap(PaykitPaymentRequest.parseDate)
-                }
-                let latestEndDate = endDates.count == activeSubscriptions.count ? endDates.max() : nil
-                throw PubkyServiceError.activeSubscription(endsAt: latestEndDate)
-            }
-            if peers.contains(where: { $0.state == .linked }) {
-                do {
-                    let report = try await sdk.clearPrivatePaymentListAndProcessOutbound(
-                        counterparty: publicKey
-                    )
-                    if !report.failedToQueue.isEmpty || !report.failedToDeliver.isEmpty {
-                        Logger.warn("Failed to withdraw private endpoints before contact deletion", context: "PaykitSdkService")
-                    }
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    invalidatePaykitKeyIfNeeded(after: error)
-                    Logger.warn("Failed to withdraw private endpoints before contact deletion: \(error)", context: "PaykitSdkService")
-                }
-            }
-            _ = try await sdk.blockPeer(counterparty: publicKey)
-            return try await sdk.removeContact(publicKey: publicKey)
-        }
-    }
-
-    func removeContacts(publicKeys: [String]) async throws -> [Paykit.ContactRecord] {
-        guard !publicKeys.isEmpty else { return [] }
-        return try await withStateRevisionTracking { sdk in
-            let now = Date()
-            let subscribedKeys = try await Set(sdk.paymentRequests().filter {
-                $0.state == .activeRecurring &&
-                    ($0.terms?.recurrence?.endsAt.flatMap(PaykitPaymentRequest.parseDate).map { $0 > now } ?? true)
-            }.compactMap { PubkyPublicKeyFormat.normalized($0.counterparty) })
-            let removableKeys = publicKeys.filter {
-                PubkyPublicKeyFormat.normalized($0).map { !subscribedKeys.contains($0) } == true
-            }
-            guard !removableKeys.isEmpty else { return [] }
-            return try await sdk.removeContactsAndBlockPeers(publicKeys: removableKeys)
-        }
-    }
-
-    func resolveContactProfile(
-        publicKey: String,
-        allowPubkyProfileFallback: Bool,
-        priority: PaykitPublicReadPriority = .interactive
-    ) async throws -> Paykit.ProfileResolution? {
-        try await withPublicRead(priority: priority) {
-            try await $0.resolveProfile(
-                publicKey: publicKey,
-                allowPubkyProfileFallback: allowPubkyProfileFallback
-            )
-        }
-    }
-
-    func canReceivePaymentRequests(publicKey: String, priority: PaykitPublicReadPriority = .interactive) async throws -> Bool {
-        // The public registry read does not touch the session or shared state.
-        try await withPublicRead(priority: priority) { sdk in
-            try await sdk.paykitAppRegistry(publicKey: publicKey)?.apps.contains {
-                $0.capabilities.paymentRequests && $0.capabilities.outgoingPayments
-            } == true
-        }
-    }
-
-    /// Fetches the identity's verified Paykit Noise key authorization. A missing one throws `PaykitError.NotFound`.
-    func paykitNoiseKeyAuthorization(
-        publicKey: String,
-        priority: PaykitPublicReadPriority = .interactive
-    ) async throws -> Paykit.PaykitNoiseKeyAuthorization {
-        try await withPublicRead(priority: priority) { sdk in
-            try await sdk.paykitNoiseKeyAuthorization(publicKey: publicKey)
-        }
-    }
-
-    func syncPaykitApp(
-        privatePaymentsEnabled: Bool?,
-        priority: PaykitSdkOperationLock.Priority = .ordered,
-        isSessionCurrent: (@MainActor () -> Bool)? = nil
-    ) async throws {
-        try await withStateRevisionTracking(priority: priority) { sdk in
-            var capabilities = try await appCapabilities(for: sdk.identityStatus())
-            let privateSharing = privatePaymentsEnabled ?? UserDefaults.standard.bool(forKey: PrivatePaykitService.publishingEnabledKey)
-            capabilities.privatePayments = capabilities.privatePayments && privateSharing
-            if let isSessionCurrent {
-                guard await isSessionCurrent() else { throw PubkyServiceError.sessionNotActive }
-            }
-            try checkMutationAdmission()
-            _ = try await sdk.publishPaykitApp(displayName: "Bitkit", capabilities: capabilities)
-        }
-    }
-
-    func syncPublicEndpoints(
-        _ endpoints: [PublicPaykitService.Endpoint], isSessionCurrent: (@MainActor () -> Bool)? = nil
-    ) async throws -> EndpointSyncReport {
-        try await withStateRevisionTracking(priority: endpoints.isEmpty ? .ordered : .background) { sdk in
-            if let isSessionCurrent {
-                guard await isSessionCurrent() else { throw PubkyServiceError.sessionNotActive }
-            }
-            try checkMutationAdmission()
-            return try await sdk.syncPublicEndpointsWithReceivingDetails(receivingDetails: endpoints.map(\.paykitPublicReceivingDetail))
-        }
-    }
-
-    func syncPrivatePaymentListsWithReservations(
-        _ updates: [PrivatePaymentListReservationUpdateInput],
-        clearUnlistedLinkedPeers: Bool,
-        isBackgroundWork: Bool = false
-    ) async throws -> PrivatePaymentListDeliveryReport {
-        let withdraws = clearUnlistedLinkedPeers || updates.contains { $0.reservations.isEmpty }
-        return try await withStateRevisionTracking(
-            priority: withdraws ? .ordered : .background,
-            beforeOperation: {
-                if isBackgroundWork, !withdraws {
-                    try await self.checkRefreshAdmission(.background)
-                }
-            }
-        ) { sdk in
-            return try await sdk.syncPrivatePaymentListsWithReservationsAndProcessOutbound(
-                updates: updates,
-                clearUnlistedLinkedPeers: clearUnlistedLinkedPeers
-            )
-        }
-    }
-
-    func ensureLinkWithPeer(
-        _ counterparty: String,
-        maxAdvanceSteps: UInt32 = 1,
-        priority: PaykitSdkOperationLock.Priority = .ordered
-    ) async throws -> LinkedPeerHandshakeReport {
-        try await withStateRevisionTracking(priority: priority, beforeOperation: { try await self.checkRefreshAdmission(priority) }) { sdk in
-            try await sdk.ensureLinkWithPeer(counterparty: counterparty, maxAdvanceSteps: maxAdvanceSteps)
-        }
-    }
-
-    func clearPrivatePaymentLists(
-        to counterparties: [String], isSessionCurrent: (@MainActor () -> Bool)? = nil
-    ) async throws -> PrivatePaymentListDeliveryReport? {
-        guard !counterparties.isEmpty else { return nil }
-        return try await withStateRevisionTracking { sdk in
-            let peers = try await sdk.linkedPeers()
-            let blockedPeers = peers.filter { $0.state == .blocked }
-            let updates = counterparties.filter { counterparty in
-                !blockedPeers.contains { PubkyPublicKeyFormat.matches($0.counterparty, counterparty) }
-            }.map { PrivatePaymentListReservationUpdateInput(counterparty: $0, reservations: []) }
-            guard !updates.isEmpty else { return nil }
-            if let publicKey = try await sdk.identityStatus()?.publicKey,
-               let app = try await sdk.paykitAppRegistry(publicKey: publicKey)?.apps.first(where: { $0.appId == "bitkit" }),
-               !app.capabilities.privatePayments
-            {
-                return nil
-            }
-            for update in updates where peers.contains(where: {
-                $0.state == .recoveryRequired && PubkyPublicKeyFormat.matches($0.counterparty, update.counterparty)
-            }) {
-                if let isSessionCurrent, await !isSessionCurrent() {
-                    throw PubkyServiceError.sessionNotActive
-                }
-                try checkMutationAdmission()
-                do {
-                    _ = try await sdk.ensureLinkWithPeer(counterparty: update.counterparty, maxAdvanceSteps: 1)
-                } catch {
-                    try Task.checkCancellation()
-                    if error is CancellationError {
-                        throw error
-                    }
-                    Logger.warn(
-                        "Failed to recover private Paykit link before withdrawal: \(PaykitResolutionFailureDiagnostics.reason(for: error))",
-                        context: "PaykitSdkService"
-                    )
-                }
-            }
-            if let isSessionCurrent, await !isSessionCurrent() {
-                throw PubkyServiceError.sessionNotActive
-            }
-            try checkMutationAdmission()
-            return try await sdk.syncPrivatePaymentListsWithReservationsAndProcessOutbound(
-                updates: updates,
-                clearUnlistedLinkedPeers: false
-            )
-        }
-    }
-
-    @discardableResult
-    func receivePrivateMessagesFromLinkedPeers() async throws -> [PrivateStreamCounterpartyIntakeReport] {
-        try await receivePrivateMessagesFromLinkedPeers(priority: .ordered)
-    }
-
-    func receivePrivateMessagesFromLinkedPeers(priority: PaykitSdkOperationLock.Priority) async throws -> [PrivateStreamCounterpartyIntakeReport] {
-        try await withStateRevisionTracking(priority: priority, beforeOperation: { try await self.checkRefreshAdmission(priority) }) { sdk in
-            try await sdk.receivePrivateMessagesFromLinkedPeers()
-        }
-    }
-
-    func receiveAndObserveState(
-        expectedIdentity: String,
-        onReceive: @Sendable ([PrivateStreamCounterpartyIntakeReport]) -> Date
-    ) async throws -> (observation: Paykit.PaykitStateObservation, synchronizationDate: Date) {
-        let generation = runtimeGeneration
-        let walletGeneration = try operationLock.walletGeneration()
-        let checkAdmission = {
-            try Task.checkCancellation()
-            guard self.runtimeGeneration == generation, try self.operationLock.walletGeneration() == walletGeneration else {
-                throw PubkyServiceError.identityChanged
-            }
-            try await self.checkRefreshAdmission(.background)
-            try Task.checkCancellation()
-            guard self.runtimeGeneration == generation, try self.operationLock.walletGeneration() == walletGeneration else {
-                throw PubkyServiceError.identityChanged
-            }
-        }
-        return try await withSdk(priority: .background, beforeOperation: checkAdmission) { sdk in
-            let key = self.cachedPaykitKey
-            if let key {
-                guard PubkyPublicKeyFormat.matches(key.publicKey, expectedIdentity) else { throw PubkyServiceError.identityChanged }
-            }
-            let reports = try await self.withStateRevisionTracking(sdk: sdk, beforeOperation: checkAdmission) {
-                try await sdk.receivePrivateMessagesFromLinkedPeers()
-            }
-            let synchronizationDate = onReceive(reports)
-            return try await self.operationLock.withoutLock {
-                try await checkAdmission()
-                guard self.sdk === sdk, self.cachedPaykitKey?.publicKey == key?.publicKey,
-                      self.cachedPaykitKey?.generation == key?.generation
-                else { throw PubkyServiceError.identityChanged }
-                try Task.checkCancellation()
-                let observation = try await sdk.observeState()
-                try Task.checkCancellation()
-                guard PubkyPublicKeyFormat.matches(observation.publicKey, expectedIdentity),
-                      key == nil || observation.keyGeneration == key?.generation
-                else { throw PubkyServiceError.identityChanged }
-                return (observation, synchronizationDate)
-            }
-        }
-    }
-
-    @discardableResult
-    func receivePrivateMessages(counterparty: String) async throws -> PrivateStreamIntakeReport {
-        try await receivePrivateMessages(counterparty: counterparty, priority: .ordered)
-    }
-
-    func receivePrivateMessages(counterparty: String, priority: PaykitSdkOperationLock.Priority) async throws -> PrivateStreamIntakeReport {
-        try await withStateRevisionTracking(priority: priority) { sdk in
-            try await sdk.receivePrivateMessages(counterparty: counterparty)
-        }
-    }
-
-    @discardableResult
-    func processOutboundPrivateMessages(counterparty: String) async throws -> OutboundPrivateSendReport {
-        try await processOutboundPrivateMessages(counterparty: counterparty, priority: .ordered)
-    }
-
-    func processOutboundPrivateMessages(
-        counterparty: String,
-        priority: PaykitSdkOperationLock.Priority
-    ) async throws -> OutboundPrivateSendReport {
-        try await processOutboundPrivateMessages(counterparty: counterparty, priority: priority, expectedIdentity: nil)
-    }
-
-    func processOutboundPrivateMessages(
-        counterparty: String,
-        priority: PaykitSdkOperationLock.Priority,
-        expectedIdentity: String?
-    ) async throws -> OutboundPrivateSendReport {
-        try await withStateRevisionTracking(priority: priority, deferDuringPayment: priority == .background) { sdk in
-            if let expectedIdentity {
-                guard try await PubkyPublicKeyFormat.matches(sdk.identityStatus()?.publicKey, expectedIdentity) else {
-                    throw PubkyServiceError.identityChanged
-                }
-            }
-            if priority == .background {
-                guard await !PaykitPaymentActivity.shared.isActive else { throw OperationDeferral.paymentActive }
-                try Task.checkCancellation()
-            }
-            return try await sdk.processOutboundPrivateMessages(counterparty: counterparty)
-        }
-    }
-
-    @discardableResult
-    func processPendingPrivateMessages() async throws -> [OutboundPrivateCounterpartySendReport] {
-        try await processPendingPrivateMessages(priority: .ordered)
-    }
-
-    func processPendingPrivateMessages(priority: PaykitSdkOperationLock.Priority) async throws -> [OutboundPrivateCounterpartySendReport] {
-        try await withStateRevisionTracking(priority: priority, beforeOperation: { try await self.checkRefreshAdmission(priority) }) { sdk in
-            try await sdk.processPendingPrivateMessages()
-        }
-    }
-
-    /// Prepares, stores and queues a receipt; repeating it with the same Receipt ID resumes the same issuance. Fails when
-    /// the SDK no longer holds `expectedIdentity`, the identity whose requests and payments produced the draft.
-    func issueReceipt(
-        counterparty: String,
-        draft: Paykit.ReceiptDraft,
-        expectedIdentity: String,
-        priority: PaykitSdkOperationLock.Priority
-    ) async throws -> Paykit.ReceiptIssuanceView {
-        try await withStateRevisionTracking(priority: priority) { sdk in
-            guard try await PubkyPublicKeyFormat.matches(sdk.identityStatus()?.publicKey, expectedIdentity) else {
-                throw PubkyServiceError.identityChanged
-            }
-            return try await sdk.issueReceipt(counterparty: counterparty, draft: draft)
-        }
-    }
-
-    func issuedReceipts(priority: PaykitSdkOperationLock.Priority) async throws -> [Paykit.ReceiptIssuanceView] {
-        try await withSdk(priority: priority) { sdk in
-            try await sdk.issuedReceipts()
-        }
-    }
-
-    func paymentRequests() async throws -> [Paykit.PaymentRequestRecord] {
-        try await sharedPaymentRequests().filter(Self.isBitkitPaymentRequest)
-    }
-
-    func readPaymentRequests(counterparty: String, expectedIdentity: String?) async throws -> Paykit.PaymentRequestRead {
-        try await withSdk { sdk in
-            let read = try await readRetryingSharedStateBusy {
-                try await sdk.readPaymentRequests(counterparty: counterparty, expectedIdentity: expectedIdentity)
-            }
-            return Paykit.PaymentRequestRead(
-                identityStatus: read.identityStatus,
-                paymentRequests: read.paymentRequests.filter(Self.isBitkitPaymentRequest)
-            )
-        }
-    }
-
-    func sharedPaymentRequests() async throws -> [Paykit.PaymentRequestRecord] {
-        try await sharedPaymentRequests(priority: .ordered)
-    }
-
-    func sharedPaymentRequests(priority: PaykitSdkOperationLock.Priority) async throws -> [Paykit.PaymentRequestRecord] {
-        try await withSdk(priority: priority) { sdk in
-            try await sdk.paymentRequests()
-        }
-    }
-
-    func sharedPaymentRequests(expectedIdentity: String) async throws -> [Paykit.PaymentRequestRecord] {
-        try await withSdk(priority: .interactive) { sdk in
-            try await Self.requireSignedInIdentity(expectedIdentity, in: sdk)
-            return try await sdk.paymentRequests()
-        }
-    }
-
-    nonisolated static func isBitkitPaymentRequest(_ record: Paykit.PaymentRequestRecord) -> Bool {
-        switch record.localRole {
-        case .payee:
-            return record.proposalAppId == "bitkit"
-        case .payer:
-            if let appId = record.executionClaimAppId {
-                return appId == "bitkit"
-            }
-            // Acceptance history does not retain execution ownership after a claim is released.
-            if record.state == .activeRecurring || (record.state == .accepted && record.paymentProofs.isEmpty) {
-                return true
-            }
-            return record.payerAppId == nil || record.payerAppId == "bitkit"
-        case .none, .unknown:
-            return false
-        }
-    }
-
-    func submitPaymentProof(
-        counterparty: String,
-        paymentRequestId: String,
-        proof: Paykit.PaymentProofSubmission,
-        priority: PaykitSdkOperationLock.Priority = .ordered
-    ) async throws -> Paykit.PaymentRequestRecord {
-        try await withStateRevisionTracking(priority: priority) { sdk in
-            try await sdk.submitPaymentProof(
-                counterparty: counterparty,
-                paymentRequestId: paymentRequestId,
-                proof: proof
-            )
-        }
-    }
-
-    func proposePaymentRequest(
-        counterparty: String,
-        terms: Paykit.PaymentRequestTerms,
-        expectedIdentity: String
-    ) async throws -> Paykit.PaymentRequestRecord {
-        try await withStateRevisionTracking(priority: .interactive) { sdk in
-            guard let identityStatus = try await sdk.identityStatus(),
-                  identityStatus.capability == .privateLinkCapable,
-                  PubkyPublicKeyFormat.matches(identityStatus.publicKey, expectedIdentity)
-            else {
-                throw PaykitPaymentRequestError.requestUnavailable
-            }
-            return try await sdk.proposePaymentRequest(
-                counterparty: counterparty,
-                terms: terms
-            )
-        }
-    }
-
-    func acceptPaymentRequest(
-        counterparty: String,
-        paymentRequestId: String,
-        expectedProposalStreamItemId: UInt64
-    ) async throws -> Paykit.PaymentRequestRecord {
-        try await withStateRevisionTracking(priority: .interactive) { sdk in
-            try await sdk.claimAndAcceptPaymentRequest(
-                counterparty: counterparty,
-                paymentRequestId: paymentRequestId,
-                expectedProposalStreamItemId: expectedProposalStreamItemId
-            )
-        }
-    }
-
-    func claimPaymentRequestForExecution(counterparty: String, paymentRequestId: String) async throws -> Paykit.PaymentRequestRecord {
-        try await withStateRevisionTracking(priority: .interactive) { sdk in
-            try await sdk.claimPaymentRequestForExecution(counterparty: counterparty, paymentRequestId: paymentRequestId)
-        }
-    }
-
-    func rejectPaymentRequest(
-        counterparty: String,
-        paymentRequestId: String,
-        reason: String? = nil
-    ) async throws -> Paykit.PaymentRequestRecord {
-        try await withStateRevisionTracking { sdk in
-            try await sdk.rejectPaymentRequest(
-                counterparty: counterparty,
-                paymentRequestId: paymentRequestId,
-                reason: reason
-            )
-        }
-    }
-
-    func cancelPaymentRequest(
-        counterparty: String,
-        paymentRequestId: String,
-        reason: String? = nil
-    ) async throws -> Paykit.PaymentRequestRecord {
-        try await withStateRevisionTracking { sdk in
-            try await sdk.cancelPaymentRequest(
-                counterparty: counterparty,
-                paymentRequestId: paymentRequestId,
-                reason: reason
-            )
-        }
-    }
-
-    func listAllowances(filter: Paykit.AllowanceFilter) async throws -> [Paykit.AllowanceRecord] {
-        try await operationLock.withLock {
-            try await handle().listAllowances(filter: filter)
-        }
-    }
-
-    func proposeAllowance(
-        counterparty: String,
-        localRole: Paykit.AllowanceLocalRole,
-        terms: Paykit.AllowanceTerms
-    ) async throws -> Paykit.AllowanceRecord {
-        try await withStateRevisionTracking { sdk in
-            try await sdk.proposeAllowance(
-                counterparty: counterparty,
-                localRole: localRole,
-                terms: terms
-            )
-        }
-    }
-
-    func acceptAllowance(
-        counterparty: String,
-        allowanceId: String,
-        expectedProposalStreamItemId: UInt64,
-        admit: @Sendable () async throws -> Void
-    ) async throws -> Paykit.AllowanceRecord {
-        // Checked under the SDK lock, right before the write: profile deletion sets the flag before its own SDK work.
-        try await withStateRevisionTracking(priority: .interactive, admit: {
-            guard await !PrivatePaykitService.shared.isDeletingProfile else { throw PubkyServiceError.sessionNotActive }
-            try await admit()
-        }) { sdk in
-            try await sdk.acceptAllowance(
-                counterparty: counterparty,
-                allowanceId: allowanceId,
-                expectedProposalStreamItemId: expectedProposalStreamItemId
-            )
-        }
-    }
-
-    func rejectAllowance(counterparty: String, allowanceId: String) async throws -> Paykit.AllowanceRecord {
-        try await withStateRevisionTracking { sdk in
-            try await sdk.rejectAllowance(counterparty: counterparty, allowanceId: allowanceId)
-        }
-    }
-
-    func endAllowance(counterparty: String, allowanceId: String) async throws -> Paykit.AllowanceRecord {
-        try await withStateRevisionTracking { sdk in
-            try await sdk.endAllowance(counterparty: counterparty, allowanceId: allowanceId)
-        }
-    }
-
-    func allowanceAccountingState() async throws -> Paykit.AllowanceAccountingState? {
-        try await operationLock.withLock {
-            try await handle().allowanceAccountingState()
-        }
-    }
-
-    func reconcileAllowanceAccounting(
-        _ reconciliation: Paykit.AllowanceAccountingReconciliation
-    ) async throws -> Paykit.AllowanceAccountingState {
-        try await withStateRevisionTracking { sdk in
-            try await sdk.reconcileAllowanceAccounting(reconciliation: reconciliation)
-        }
-    }
-
-    func evaluateAllowanceCandidates(scope: Paykit.PaymentRequestScope, trustedTime: String) async throws -> [Paykit.AllowanceCandidate] {
-        try await withStateRevisionTracking { sdk in
-            try await sdk.evaluateAllowanceCandidates(scope: scope, trustedTime: trustedTime)
-        }
-    }
-
-    func acceptPaymentRequestAutomatically(
-        scope: Paykit.PaymentRequestScope,
-        selection: Paykit.AllowanceSelectionInput,
-        checks: Paykit.PaymentExecutionChecks,
-        admit: @Sendable () async throws -> Void
-    ) async throws -> Paykit.AllowanceAssociationRecord {
-        try await withStateRevisionTracking(admit: admit) { sdk in
-            try await sdk.acceptPaymentRequestAutomatically(scope: scope, selection: selection, checks: checks)
-        }
-    }
-
-    func reserveAutomaticPayment(
-        occurrence: Paykit.PaymentOccurrence,
-        expectedAssociationRevision: UInt64,
-        checks: Paykit.PaymentExecutionChecks
-    ) async throws -> Paykit.PaymentAttemptDecision {
-        try await withStateRevisionTracking { sdk in
-            try await sdk.reserveAutomaticPayment(
-                occurrence: occurrence,
-                expectedAssociationRevision: expectedAssociationRevision,
-                checks: checks
-            )
-        }
-    }
-
-    func reserveManualPayment(
-        occurrence: Paykit.PaymentOccurrence,
-        checks: Paykit.PaymentExecutionChecks
-    ) async throws -> Paykit.PaymentAttemptDecision {
-        try await withStateRevisionTracking { sdk in
-            try await sdk.reserveManualPayment(occurrence: occurrence, checks: checks)
-        }
-    }
-
-    func beginPaymentExecution(attemptId: String, checks: Paykit.PaymentExecutionChecks) async throws -> Paykit.PaymentAttemptDecision {
-        try await withStateRevisionTracking { sdk in
-            try await sdk.beginPaymentExecution(attemptId: attemptId, checks: checks)
-        }
-    }
-
-    @discardableResult
-    func recordPaymentOutcome(_ report: Paykit.PaymentOutcomeReport) async throws -> Paykit.PaymentAttemptRecord {
-        try await withStateRevisionTracking { sdk in
-            try await sdk.recordPaymentOutcome(report: report)
-        }
-    }
-
-    @discardableResult
-    func markPaymentManualOnly(occurrence: Paykit.PaymentOccurrence) async throws -> Paykit.PaymentOccurrenceRecord {
-        try await withStateRevisionTracking { sdk in
-            try await sdk.markPaymentManualOnly(occurrence: occurrence)
-        }
-    }
-
-    func linkedPeers() async throws -> [LinkedPeerRecord] {
-        try await linkedPeers(priority: .ordered)
-    }
-
-    func linkedPeers(priority: PaykitSdkOperationLock.Priority) async throws -> [LinkedPeerRecord] {
-        try await withSdk(priority: priority, beforeOperation: { try await self.checkRefreshAdmission(priority) }) { sdk in
-            try await readRetryingSharedStateBusy {
-                try await self.checkRefreshAdmission(priority)
-                return try await sdk.linkedPeers()
-            }
-        }
-    }
-
-    func privateMessageSchedulingSnapshot(
-        priority: PaykitSdkOperationLock.Priority = .ordered
-    ) async throws -> Paykit.PrivateMessageSchedulingSnapshot {
-        try await withSdk(priority: priority, beforeOperation: { try await self.checkRefreshAdmission(priority) }) { sdk in
-            try await readRetryingSharedStateBusy {
-                try await self.checkRefreshAdmission(priority)
-                return try await sdk.privateMessageSchedulingSnapshot()
-            }
-        }
-    }
-
-    func pendingOutboundPrivateCounterparties(priority: PaykitSdkOperationLock.Priority = .ordered) async throws -> [String] {
-        try await withSdk(priority: priority, beforeOperation: { try await self.checkRefreshAdmission(priority) }) { sdk in
-            try await sdk.pendingOutboundPrivateCounterparties()
-        }
-    }
-
-    func prepareAndResolvePrivateContactPayment(
-        counterparty: String,
-        amount: PaymentAmountContext? = nil,
-        afterPrivatePaymentListVersion: UInt64?
-    ) async throws -> PreparedPrivateContactPayment {
-        try await withStateRevisionTracking(priority: .interactive) { sdk in
-            try await sdk.prepareAndResolvePrivateContactPayment(
-                counterparty: counterparty,
-                amount: amount,
-                afterPrivatePaymentListVersion: afterPrivatePaymentListVersion,
-                maxAdvanceSteps: 1
-            )
-        }
-    }
-
-    func prepareAndResolvePrivatePaymentRequest(
-        counterparty: String,
-        paymentRequestId: String,
-        afterPrivatePaymentListVersion: UInt64?
-    ) async throws -> PreparedPrivateContactPayment {
-        try await withStateRevisionTracking(priority: .interactive) { sdk in
-            try await sdk.prepareAndResolvePrivatePaymentRequest(
-                counterparty: counterparty,
-                paymentRequestId: paymentRequestId,
-                afterPrivatePaymentListVersion: afterPrivatePaymentListVersion,
-                maxAdvanceSteps: 1
-            )
-        }
-    }
-
-    func resolvePublicContactPayment(counterparty: String) async throws -> PublicContactPaymentResolution {
-        try await withPublicRead { sdk in
-            let result = try await sdk.resolvePublicContactPayment(counterparty: counterparty, amount: nil)
-            guard self.sdk === sdk else { throw PubkyServiceError.identityChanged }
-            return result
-        }
-    }
-
-    func exportBackupState(priority: PaykitSdkOperationLock.Priority = .background) async throws -> String {
-        try await exportBackupSnapshot(priority: priority).state
-    }
-
-    func backupIdentity() throws -> BackupIdentity {
-        try BackupIdentity(runtimeGeneration: runtimeGeneration, walletGeneration: operationLock.walletGeneration())
-    }
-
-    func validateBackupSnapshot(version: UInt64, identity: BackupIdentity) async throws {
-        try await operationLock.withLock(priority: .interactive) {
-            guard try backupIdentity() == identity else { throw PubkyServiceError.identityChanged }
-            guard backupStateVersion == version else { throw WalletBackupSnapshotError.changed }
-        }
-    }
-
-    func exportBackupSnapshot(priority: PaykitSdkOperationLock.Priority = .background) async throws -> BackupExport {
-        let generation = try operationLock.walletGeneration()
-        let instance = try handle()
-        while true {
-            if priority == .background {
-                try await PaykitPaymentActivity.shared.waitUntilIdle()
-            }
-            let exported: BackupExport? = try await withSdk(priority: priority) { sdk in
-                guard sdk === instance, try operationLock.walletGeneration() == generation else {
-                    throw PubkyServiceError.identityChanged
-                }
-                // Payment may have started while this export waited for the SDK lock.
-                if priority == .background, await PaykitPaymentActivity.shared.isActive {
-                    return nil
-                }
-                let state = try await sdk.exportBackupString()
-                return BackupExport(state: state, version: backupStateVersion)
-            }
-            if let exported {
-                return exported
-            }
-        }
-    }
-
-    func signOut() async throws {
-        try await withStateRevisionTracking { sdk in
-            _ = try await sdk.signOut()
-        }
-        resetRuntime()
-    }
-
-    func forgetSessionAccess() async throws {
-        try await operationLock.withLock {
-            defer { resetRuntime() }
-            _ = try await handle().forgetSessionAccess()
-            markWalletBackupDataChanged()
-        }
-    }
-
-    func withWalletWipe<T>(acquireTimeout: Duration? = nil, _ operation: () async throws -> T) async throws -> T {
-        try await operationLock.withWalletWipe(acquireTimeout: acquireTimeout) {
-            resetRuntime()
-            defer {
-                sessionProvider.clearLiveSessionAccess()
-                resetRuntime()
-            }
-            return try await operation()
-        }
-    }
-
-    func clearState() async {
-        do {
-            try await operationLock.withLock {
-                resetRuntime()
-                markWalletBackupDataChanged()
-            }
-        } catch {
-            Logger.warn("Skipped Paykit state cleanup during wallet wipe", context: "PaykitSdkService")
-        }
-    }
-
-    nonisolated static func localSecretKey(fromHex secretKeyHex: String) throws -> PubkyLocalSecretKey {
-        let hex = secretKeyHex.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard hex.count.isMultiple(of: 2) else {
-            throw PaykitError.Identity(code: "invalid_secret_key", context: "Secret key hex has odd length")
-        }
-        let bytes = hex.hexaData
-        guard bytes.count == hex.count / 2 else {
-            throw PaykitError.Identity(code: "invalid_secret_key", context: "Secret key hex is invalid")
-        }
-        return PubkyLocalSecretKey(bytes: bytes)
-    }
-
-    nonisolated static func secretKeyHex(from secretKey: PubkyLocalSecretKey) -> String {
-        secretKey.exportBytes().hex
-    }
-
-    /// Scope a restored session must hold. Sessions from builds before pubky.app profile writes have only this.
-    nonisolated static func requiredCapabilities() throws -> String {
-        Paykit.paykitAuthorizerSessionCapabilities()
-    }
-
-    /// Scope for sessions Bitkit creates: Paykit plus the shared pubky.app profile and its avatar.
-    nonisolated static func sessionCapabilities() throws -> String {
-        try "\(requiredCapabilities()),\(Paykit.pubkyAppProfileSessionCapabilities())"
-    }
-
-    private func handle() throws -> PaykitSdk {
-        if let sdk {
-            return sdk
-        }
-
-        let created = try sdkFactory?() ?? PaykitSdk.withPaymentAdapterAndPubkySharedStateAndClientConfig(
-            sessionProvider: sessionProvider,
-            paymentAdapter: paymentAdapter,
-            config: Self.config(),
-            pubkyClient: pubkyClientConfig
-        )
-        sdk = created
-        return created
-    }
-
-    private func withPublicRead<T>(
-        priority: PaykitPublicReadPriority = .interactive,
-        _ read: (PaykitSdk) async throws -> T
-    ) async throws -> T {
-        try await operationLock.withoutLock {
-            let instance: PaykitSdk = if let sdk {
-                sdk
-            } else {
-                try await operationLock.withCancellableLock { try handle() }
-            }
-            return try await publicReadSlots.withSlot(priority) { try await read(instance) }
-        }
-    }
-
-    private func withSdk<T>(
-        priority: PaykitSdkOperationLock.Priority = .ordered,
-        deferDuringPayment: Bool = false,
-        operationName: StaticString = #function,
-        beforeOperation: () async throws -> Void = {},
-        _ operation: (PaykitSdk) async throws -> T
-    ) async throws -> T {
-        #if DEBUG
-            let trace = UUID().uuidString
-            let clock = ContinuousClock()
-            let started = clock.now
-        #endif
-        let generation = deferDuringPayment ? try operationLock.walletGeneration() : nil
-        let instance = deferDuringPayment ? try handle() : nil
-        while true {
-            if deferDuringPayment {
-                try await PaykitPaymentActivity.shared.waitUntilIdle()
-            }
-            let result: T? = try await operationLock.withLock(priority: priority) {
-                #if DEBUG
-                    let admitted = clock.now
-                    defer {
-                        Logger.debug(
-                            "Finished Paykit operation \(operationName) trace=\(trace) queue=\(started.duration(to: admitted)) work=\(admitted.duration(to: clock.now))",
-                            context: "PaykitSdkService"
-                        )
-                    }
-                #endif
-                if let instance {
-                    guard sdk === instance, try operationLock.walletGeneration() == generation else {
-                        throw PubkyServiceError.identityChanged
-                    }
-                    // Release the SDK lock before waiting if payment started while this operation was queued.
-                    guard await !PaykitPaymentActivity.shared.isActive else { return nil }
-                }
-                try await beforeOperation()
-                do {
-                    return try await withSdkErrorHandling {
-                        #if DEBUG
-                            let keyStarted = clock.now
-                        #endif
-                        try await refreshPaykitKey()
-                        #if DEBUG
-                            Logger.debug(
-                                "Prepared Paykit key trace=\(trace) duration=\(keyStarted.duration(to: clock.now))",
-                                context: "PaykitSdkService"
-                            )
-                        #endif
-                        try await beforeOperation()
-                        try operationLock.checkWipeOwnership()
-                        return try await .some(operation(handle()))
-                    }
-                } catch OperationDeferral.paymentActive {
-                    return nil
-                }
-            }
-            if let result {
-                return result
-            }
-        }
-    }
-
-    private func readRetryingSharedStateBusy<T>(_ read: () async throws -> T) async throws -> T {
-        do {
-            return try await read()
-        } catch PaykitError.SharedStateBusy {
-            // Acquisition failed before the read ran. Retry only this read, never a payment or uncertain write.
-            try await Task.sleep(for: .milliseconds(250))
-            return try await read()
-        }
-    }
-
-    private func withSdkErrorHandling<T>(_ operation: () async throws -> T) async throws -> T {
-        do {
-            return try await operation()
-        } catch {
-            invalidatePaykitKeyIfNeeded(after: error)
-            throw error
-        }
-    }
-
-    private func invalidatePaykitKeyIfNeeded(after error: Error) {
-        guard case PaykitError.Identity = error else { return }
-        // Refresh on the next authenticated operation; never replay a possibly completed write or lower the generation floor.
-        cachedPaykitKey = nil
-        cachedBackupState = nil
-    }
-
-    private func checkMutationAdmission() throws {
-        try Task.checkCancellation()
-        try operationLock.checkWipeOwnership()
-    }
-
-    private func checkRefreshAdmission(_ priority: PaykitSdkOperationLock.Priority) async throws {
-        if priority == .background, await PaykitPaymentActivity.shared.shouldDeferRefresh {
-            throw PaykitPaymentRequestError.operationInProgress
-        }
-    }
-
-    private func withStateRevisionTracking<T>(
-        priority: PaykitSdkOperationLock.Priority = .ordered,
-        deferDuringPayment: Bool = false,
-        operationName: StaticString = #function,
-        beforeOperation: () async throws -> Void = {},
-        admit: () async throws -> Void = {},
-        _ operation: (PaykitSdk) async throws -> T
-    ) async throws -> T {
-        try await withSdk(
-            priority: priority, deferDuringPayment: deferDuringPayment, operationName: operationName, beforeOperation: beforeOperation
-        ) { sdk in
-            try await self.withStateRevisionTracking(sdk: sdk, beforeOperation: {
-                try await beforeOperation()
-                if deferDuringPayment {
-                    guard await !PaykitPaymentActivity.shared.isActive else { throw OperationDeferral.paymentActive }
-                    try Task.checkCancellation()
-                }
-                try await admit()
-            }) { try await operation(sdk) }
-        }
-    }
-
-    private func withStateRevisionTracking<T>(
-        sdk: PaykitSdk,
-        beforeOperation: () async throws -> Void,
-        _ operation: () async throws -> T
-    ) async throws -> T {
-        return try await Self.withBackupStateRevisionTracking(
-            readRevision: {
-                #if DEBUG
-                    let clock = ContinuousClock()
-                    let started = clock.now
-                    defer {
-                        Logger.debug("Read Paykit backup revision duration=\(started.duration(to: clock.now))", context: "PaykitSdkService")
-                    }
-                #endif
-                return try await self.withSdkErrorHandling { try await sdk.backupStateRevision() }
-            },
-            readStateRevision: { try sdk.stateRevision() },
-            readObservedSnapshot: {
-                try sdk.observedBackupStateRevision().map {
-                    BackupStateSnapshot(stateRevision: $0.stateRevision, backupRevision: $0.backupRevision)
-                }
-            },
-            cachedSnapshot: cachedBackupState,
-            onSnapshot: { self.cachedBackupState = $0 },
-            onChange: { self.markWalletBackupDataChanged() },
-            beforeOperation: {
-                try await beforeOperation()
-                try self.checkMutationAdmission()
-            },
-            operation: operation
-        )
-    }
-
-    static func withBackupStateRevisionTracking<T>(
-        readRevision: () async throws -> String,
-        readStateRevision: () throws -> String? = { nil },
-        readObservedSnapshot: () throws -> BackupStateSnapshot? = { nil },
-        cachedSnapshot: BackupStateSnapshot? = nil,
-        onSnapshot: (BackupStateSnapshot?) -> Void = { _ in },
-        onChange: () async -> Void,
-        beforeOperation: () async throws -> Void = {},
-        operation: () async throws -> T
-    ) async throws -> T {
-        // An intervening SDK read must not replace the last backup comparison baseline.
-        let previousRevision: String? = if let cachedSnapshot {
-            cachedSnapshot.backupRevision
-        } else {
-            try? await readRevision()
-        }
-        // Admission can be deferred after the revision read without marking an unattempted write as uncertain.
-        try await beforeOperation()
-        let result: T
-        do {
-            result = try await operation()
-        } catch OperationDeferral.paymentActive {
-            throw OperationDeferral.paymentActive
-        } catch {
-            // A failed write can change remote state without advancing the local revision.
-            onSnapshot(nil)
-            await onChange()
-            throw error
-        }
-        let nextRevision: String?
-        let nextSnapshot: BackupStateSnapshot?
-        if Task.isCancelled {
-            nextRevision = nil
-            nextSnapshot = nil
-        } else if let observed = try? readObservedSnapshot(),
-                  observed.stateRevision == (try? readStateRevision())
-        {
-            nextRevision = observed.backupRevision
-            nextSnapshot = observed
-        } else {
-            nextRevision = try? await readRevision()
-            if let stateRevision = try? readStateRevision(), let nextRevision {
-                nextSnapshot = BackupStateSnapshot(stateRevision: stateRevision, backupRevision: nextRevision)
-            } else {
-                nextSnapshot = nil
-            }
-        }
-        onSnapshot(Task.isCancelled ? nil : nextSnapshot)
-        if Task.isCancelled || previousRevision == nil || nextRevision == nil || previousRevision != nextRevision {
-            await onChange()
-        }
-        return result
-    }
-
-    private func markWalletBackupDataChanged() {
-        backupStateVersion &+= 1
-        Self.walletBackupDataChangedSubject.send()
-    }
-
-    private func resetRuntime() {
-        runtimeGeneration &+= 1
-        sdk = nil
-        cachedPaykitKey = nil
-        cachedBackupState = nil
-    }
-
-    private func refreshPaykitKey(force: Bool = false) async throws {
-        if force {
-            cachedPaykitKey = nil
-            cachedBackupState = nil
-        }
-        guard let root = try sessionProvider.loadLocalSecretKey() else {
-            if cachedPaykitKey != nil {
-                cachedBackupState = nil
-            }
-            cachedPaykitKey = nil
-            return
-        }
-        let publicKey = try Paykit.pubkyPublicKeyFromSecret(localSecretKey: root)
-        let savedGeneration = try Keychain.load(key: .paykitKeyGeneration(publicKey: publicKey))
-            .map { try JSONDecoder().decode(UInt64.self, from: $0) }
-        if let cachedPaykitKey, cachedPaykitKey.publicKey == publicKey, cachedPaykitKey.generation == savedGeneration {
-            return
-        }
-        cachedPaykitKey = nil
-        cachedBackupState = nil
-        let key = try await paykitKey(for: root)
-        sessionProvider.setPaykitIdentitySecretKey(key)
-        cachedPaykitKey = (publicKey, key.keyGeneration())
-    }
-
-    func paykitKeyForAuthorization(secretKeyHex: String) async throws -> PaykitIdentitySecretKey {
-        try await operationLock.withLock {
-            try await withSdkErrorHandling {
-                try await paykitKey(for: Self.localSecretKey(fromHex: secretKeyHex))
-            }
-        }
-    }
-
-    private func paykitKey(for root: PubkyLocalSecretKey) async throws -> PaykitIdentitySecretKey {
-        let publicKey = try Paykit.pubkyPublicKeyFromSecret(localSecretKey: root)
-        let registry = try await handle().paykitAppRegistry(publicKey: publicKey)
-        // The registry call ignores cancellation, so a wipe may have stopped waiting for it meanwhile.
-        try Task.checkCancellation()
-        try operationLock.checkWipeOwnership()
-        let generation = registry?.keyGeneration ?? 1
-        let saved = try Keychain.load(key: .paykitKeyGeneration(publicKey: publicKey))
-            .map { try JSONDecoder().decode(UInt64.self, from: $0) }
-        guard generation >= (saved ?? 1) else {
-            throw PaykitError.Identity(code: "stale_paykit_key_generation", context: "The Paykit App Registry has an older key generation")
-        }
-        if saved != generation {
-            try Keychain.upsert(key: .paykitKeyGeneration(publicKey: publicKey), data: JSONEncoder().encode(generation))
-        }
-        return try root.derivePaykitIdentitySecretKey(keyGeneration: generation)
-    }
-
-    private func persistSessionAccess(_ access: PubkySessionAccess) throws {
-        guard let sessionData = access.exportSessionSecret().data(using: .utf8) else {
-            throw KeychainError.failedToSave
-        }
-        try Keychain.upsert(key: .paykitSession, data: sessionData)
-
-        guard AdoptedPubkyReference.current == nil, let localSecret = access.exportLocalSecretKey() else {
-            try Keychain.delete(key: .pubkySecretKey)
-            return
-        }
-
-        guard let secretData = Self.secretKeyHex(from: localSecret).data(using: .utf8) else {
-            throw KeychainError.failedToSave
-        }
-        try Keychain.upsert(key: .pubkySecretKey, data: secretData)
-    }
-
-    private func activateBootstrapResult(
-        _ result: PubkySessionBootstrapResult,
-        previousPublicKey: String?
-    ) async throws {
-        let keys: [KeychainEntryType] = [.paykitSession, .pubkySecretKey]
-        let previousValues = try keys.map { try Keychain.load(key: $0) }
-        let sdk: PaykitSdk
-        let status: IdentityStatus
-        do {
-            try persistSessionAccess(result.sessionAccess)
-            sessionProvider.setLiveSessionAccess(result.sessionAccess)
-            resetRuntime()
-            try await refreshPaykitKey()
-            sdk = try handle()
-            status = try await sdk.initialize()
-            if result.sessionAccess.exportLocalSecretKey() != nil {
-                _ = try await sdk.publishPaykitNoiseKeyAuthorization()
-            }
-        } catch {
-            var rollbackError: Error?
-            for (key, value) in zip(keys, previousValues) {
-                do {
-                    if let value {
-                        try Keychain.upsert(key: key, data: value)
-                    } else {
-                        try Keychain.delete(key: key)
-                    }
-                } catch {
-                    rollbackError = rollbackError ?? error
-                }
-            }
-            sessionProvider.clearLiveSessionAccess()
-            resetRuntime()
-            throw rollbackError ?? error
-        }
-        await PubkyProfileManager.activateCachedIdentity(publicKey: result.publicKey, previousPublicKey: previousPublicKey)
-        if AdoptedPubkyReference.current != nil || result.sessionAccess.exportLocalSecretKey() == nil {
-            SharedPubkyKeychain.removeAllOwn()
-        }
-        await publishAppIfLiveSessionAvailable(using: sdk, status: status)
-        startIdentityRepublish(publicKey: result.publicKey)
-    }
-
-    private func publishAppIfLiveSessionAvailable(using sdk: PaykitSdk, status: IdentityStatus) async {
-        do {
-            var capabilities = appCapabilities(for: status)
-            guard capabilities.privatePayments else { return }
-            capabilities.privatePayments = UserDefaults.standard.bool(forKey: PrivatePaykitService.publishingEnabledKey)
-            _ = try await sdk.publishPaykitApp(displayName: "Bitkit", capabilities: capabilities)
-        } catch {
-            invalidatePaykitKeyIfNeeded(after: error)
-            Logger.warn("Failed to publish Paykit app: \(error)", context: "PaykitSdkService")
-        }
-    }
-
-    private func appCapabilities(for status: IdentityStatus?) -> Paykit.PaykitAppCapabilities {
-        Paykit.PaykitAppCapabilities(
-            privatePayments: status?.capability == .privateLinkCapable,
-            paymentRequests: status?.capability == .privateLinkCapable,
-            receipts: status?.capability == .privateLinkCapable,
-            outgoingPayments: true
-        )
-    }
-
-    private func cachedIdentityPublicKey() async throws -> String? {
-        // Read cached identity metadata without restoring the grant we are about to replace.
-        sessionProvider.suspendStoredSessionAccess()
-        defer { sessionProvider.resumeStoredSessionAccess() }
-        if sdk == nil {
-            sdk = try sdkFactory?()
-        }
-        return try await sdk?.identityStatus()?.publicKey
-    }
-
-    /// Throws `identityChanged` unless `expectedIdentity` is the identity `sdk` is signed in as. Run it inside the locked
-    /// operation it guards: sign-in and sign-out also take `operationLock`, so neither can land between this
-    /// check and the guarded read or write.
-    private nonisolated static func requireSignedInIdentity(_ expectedIdentity: String, in sdk: PaykitSdk) async throws {
-        let signedInIdentity = try await sdk.identityStatus()?.publicKey
-        guard PubkyPublicKeyFormat.matches(signedInIdentity, expectedIdentity) else {
-            throw PubkyServiceError.identityChanged
-        }
-    }
-
-    nonisolated static func shouldDeferStaleSession(error: Error, hasStoredSession: Bool) -> Bool {
-        guard hasStoredSession,
-              case let PaykitError.Identity(_, context) = error
-        else {
-            return false
-        }
-
-        return context == "restore Pubky grant session from platform provider"
-    }
-
-    private func bootstrap() throws -> PubkySessionBootstrap {
-        if let cachedBootstrap {
-            return cachedBootstrap
-        }
-        let bootstrap = try bootstrapFactory(Self.clientID, pubkyClientConfig)
-        cachedBootstrap = bootstrap
-        return bootstrap
-    }
-
-    func approvalBootstrap(authUrl: String, approvedClientID: String) throws -> PubkySessionBootstrap {
-        let requestClientID = try Paykit.parsePubkyAuthUrl(authUrl: authUrl).clientId
-        guard !approvedClientID.isEmpty, approvedClientID == requestClientID else {
-            throw AppError(
-                message: "pubky_auth__invalid_request",
-                debugMessage: "Approved Pubky client ID does not match auth request"
-            )
-        }
-        return try bootstrapFactory(requestClientID, pubkyClientConfig)
-    }
-
-    nonisolated static func makePubkyClientConfig(localTestnetHost: String?) -> PubkyClientConfig {
-        var config = Paykit.defaultPubkyClientConfig()
-        config.localTestnetHost = localTestnetHost
-        return config
-    }
-
-    private nonisolated static func config() throws -> PaykitSdkConfig {
-        var config = try Paykit.defaultConfig(appId: appId)
-        config.publicContactSharing = .privateOnly
-        return config
+/// The one Pubky grant session the app holds. It is restored once per launch; later readers use the restored copy.
+actor PubkySessionService {
+    static let shared = PubkySessionService()
+
+    /// Every Paykit v0.1 session holds this scope, a Ring-approved one included, so a restore asks for it alone; the session
+    /// still reports all it holds.
+    nonisolated static let restoreCapabilities = "/pub/paykit/:rw"
+    /// The identity-signed Noise key authorization, which Bitkit as the identity's own authorizer may publish.
+    nonisolated static let authorityCapabilities = "/pub/paykit-authority/v0/current-key.json:rw"
+    /// What Paykit v0.2 self-enrollment needs: the Dispatch paths of the identity's own session (Dispatch spec 3.4).
+    nonisolated static let dispatchCapabilities = "/pub/pubky-dispatch/v1/:rw,/priv/pubky-dispatch/v1/signer-backup.json:rw"
+
+    /// Scope for sessions Bitkit creates: the restore scope, the key authorization, the shared pubky.app profile and the
+    /// Dispatch paths.
+    nonisolated static var sessionCapabilities: String {
+        "\(restoreCapabilities),\(authorityCapabilities),\(BitkitCore.pubkyAppProfileSessionCapabilities()),\(dispatchCapabilities)"
     }
 
     nonisolated static var clientID: String {
@@ -2215,469 +403,403 @@ actor PaykitSdkService {
         default: "staging.bitkit.to"
         }
     }
-}
 
-final class PaykitSdkOperationLock: @unchecked Sendable {
-    enum Priority {
-        case ordered
-        case interactive
-        case background
-    }
+    /// The bitkit-core calls the service makes, replaceable in tests.
+    struct Backend: Sendable {
+        var configureClient: @Sendable () async throws -> Void
+        var importSession: @Sendable (_ sessionSecret: String, _ secretKeyHex: String?) async throws -> PubkyGrantSession
+        var signIn: @Sendable (_ secretKeyHex: String) async throws -> PubkyGrantSession
+        var signUp: @Sendable (_ secretKeyHex: String, _ homeserverPublicKey: String, _ signupCode: String?) async throws -> PubkyGrantSession
+        var revoke: @Sendable (_ sessionSecret: String) async throws -> Void
+        var startRepublish: @Sendable (_ publicKey: String?) -> Void
+        var activateCachedIdentity: @Sendable (_ publicKey: String, _ previousPublicKey: String?) async -> Void
+        var startPaykitWalletIfNodeRunning: @Sendable () async -> Void
+        /// Called when a caller joins a client setup already under way rather than starting one; a test seam.
+        var joinedClientSetup: @Sendable () -> Void = {}
+        /// Called when a sign-in change waits for an earlier one to end; a test seam.
+        var queuedSignInChange: @Sendable () -> Void = {}
 
-    private enum Waiter {
-        case uncancellable(Priority, CheckedContinuation<Void, Never>)
-        case cancellable(UUID, Priority, CheckedContinuation<Void, Error>)
-
-        var priority: Priority {
-            switch self {
-            case let .uncancellable(priority, _), let .cancellable(_, priority, _): priority
-            }
-        }
-    }
-
-    private let maxInteractiveBypasses = 3
-    private let lock = NSLock()
-    private var isLocked = false
-    private var waiters: [Waiter] = []
-    private var interactiveBypasses = 0
-    private var generation = 0
-    private var isWiping = false
-    private var activeWipeID: UUID?
-    @TaskLocal private static var walletWipeOwner: UUID?
-
-    func withLock<T>(
-        priority: Priority = .ordered,
-        generation expectedGeneration: Int? = nil,
-        _ operation: () async throws -> T
-    ) async throws -> T {
-        if try isWipeOwned() {
-            return try await operation()
-        }
-        let admittedGeneration = try admit()
-        await acquire(priority: priority)
-        defer { release() }
-        try validate(expectedGeneration ?? admittedGeneration)
-        try Task.checkCancellation()
-        return try await operation()
-    }
-
-    func walletGeneration() throws -> Int {
-        try admit()
-    }
-
-    /// Runs `operation` without the lock but under the wallet wipe admission of `withLock`: it is rejected while a wipe
-    /// is in progress. A wipe cannot drain work that does not hold the lock, so a result that a wipe overtakes is
-    /// discarded and the caller gets the wipe error instead.
-    func withoutLock<T>(_ operation: () async throws -> T) async throws -> T {
-        if try isWipeOwned() {
-            return try await operation()
-        }
-        let admittedGeneration = try admit()
-        try Task.checkCancellation()
-        let result = try await operation()
-        try validate(admittedGeneration)
-        try Task.checkCancellation()
-        return result
-    }
-
-    /// With `acquireTimeout`, throws `WipeWaitTimeoutError` without running `operation` when Paykit work already holding the
-    /// lock has not drained by then.
-    func withWalletWipe<T>(acquireTimeout: Duration? = nil, _ operation: () async throws -> T) async throws -> T {
-        let wipeID = try beginWipe()
-        defer { endWipe() }
-        if let acquireTimeout {
-            try await acquire(within: acquireTimeout)
-        } else {
-            await acquire(priority: .ordered)
-        }
-        defer { release() }
-        try Task.checkCancellation()
-        return try await Self.$walletWipeOwner.withValue(wipeID) {
-            try await operation()
-        }
-    }
-
-    /// Throws once the wipe that started this work has ended or given up on it, so work a wipe abandoned at a deadline
-    /// cannot write state or reach the next wallet's runtime when it resumes.
-    func checkWipeOwnership() throws {
-        _ = try isWipeOwned()
-    }
-
-    private func isWipeOwned() throws -> Bool {
-        guard let owner = Self.walletWipeOwner else { return false }
-        lock.lock()
-        defer { lock.unlock() }
-        guard isWiping, activeWipeID == owner else { throw wipeError() }
-        return true
-    }
-
-    private func admit() throws -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !isWiping else { throw wipeError() }
-        return generation
-    }
-
-    private func validate(_ admittedGeneration: Int) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !isWiping, generation == admittedGeneration else { throw wipeError() }
-    }
-
-    private func beginWipe() throws -> UUID {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !isWiping else { throw wipeError() }
-        isWiping = true
-        generation += 1
-        let wipeID = UUID()
-        activeWipeID = wipeID
-        return wipeID
-    }
-
-    private func endWipe() {
-        lock.lock()
-        isWiping = false
-        activeWipeID = nil
-        lock.unlock()
-    }
-
-    private func wipeError() -> PaykitError {
-        .Storage(code: "wallet_wipe_in_progress", context: "Paykit operation interrupted by wallet wipe")
-    }
-
-    /// Leaves the queue as soon as the caller is cancelled and never runs `operation` for a cancelled caller,
-    /// so an abandoned read cannot take the lock ahead of work queued after it.
-    func withCancellableLock<T>(_ operation: () async throws -> T) async throws -> T {
-        if try isWipeOwned() {
-            return try await operation()
-        }
-        let admittedGeneration = try admit()
-        try await acquireCancellable()
-        defer { release() }
-        try validate(admittedGeneration)
-        try Task.checkCancellation()
-        return try await operation()
-    }
-
-    private func acquire(priority: Priority) async {
-        await withCheckedContinuation { continuation in
-            lock.lock()
-            if isLocked {
-                waiters.append(.uncancellable(priority, continuation))
-                lock.unlock()
-            } else {
-                isLocked = true
-                lock.unlock()
-                continuation.resume()
-            }
-        }
-    }
-
-    private func acquire(within timeout: Duration) async throws {
-        let id = UUID()
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            lock.lock()
-            if isLocked {
-                waiters.append(.cancellable(id, .ordered, continuation))
-                lock.unlock()
-                Task { [self] in
-                    try? await Task.sleep(for: timeout)
-                    removeWaiter(id: id)?.resume(throwing: WipeWaitTimeoutError(wait: "Paykit"))
-                }
-            } else {
-                isLocked = true
-                lock.unlock()
-                continuation.resume()
-            }
-        }
-    }
-
-    private func acquireCancellable() async throws {
-        let id = UUID()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                lock.lock()
-                if Task.isCancelled {
-                    lock.unlock()
-                    continuation.resume(throwing: CancellationError())
-                } else if isLocked {
-                    waiters.append(.cancellable(id, .ordered, continuation))
-                    lock.unlock()
-                } else {
-                    isLocked = true
-                    lock.unlock()
-                    continuation.resume()
-                }
-            }
-        } onCancel: {
-            removeWaiter(id: id)?.resume(throwing: CancellationError())
-        }
-    }
-
-    private func removeWaiter(id: UUID) -> CheckedContinuation<Void, Error>? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let index = waiters.firstIndex(where: {
-                  if case let .cancellable(waiterID, _, _) = $0 {
-                      return waiterID == id
-                  }
-                  return false
-              }),
-              case let .cancellable(_, _, continuation) = waiters.remove(at: index)
-        else { return nil }
-        return continuation
-    }
-
-    private func release() {
-        let nextWaiter: Waiter?
-        lock.lock()
-        if waiters.isEmpty {
-            isLocked = false
-            interactiveBypasses = 0
-            nextWaiter = nil
-        } else {
-            // Ordered work is a barrier: priority must not cross identity changes, cleanup, or other mutations.
-            let interactiveIndex = waiters.prefix { $0.priority != .ordered }.firstIndex { $0.priority == .interactive }
-            let index = interactiveBypasses < maxInteractiveBypasses ? (interactiveIndex ?? waiters.startIndex) : waiters.startIndex
-            interactiveBypasses = index == waiters.startIndex ? 0 : interactiveBypasses + 1
-            nextWaiter = waiters.remove(at: index)
-        }
-        lock.unlock()
-        switch nextWaiter {
-        case let .uncancellable(_, continuation):
-            continuation.resume()
-        case let .cancellable(_, _, continuation):
-            continuation.resume()
-        case nil:
-            break
-        }
-    }
-
-    #if DEBUG
-        var waiterCountForTesting: Int {
-            lock.lock()
-            defer { lock.unlock() }
-            return waiters.count
-        }
-    #endif
-}
-
-/// Caps concurrent operations. A freed slot goes to the oldest interactive waiter, or to the oldest bulk waiter when no
-/// interactive one is queued, so bulk work already waiting never delays an interactive read that arrives after it.
-/// Waiters leave the queue as soon as their task is cancelled, without taking a slot, so an abandoned read never runs
-/// ahead of work queued after it.
-final class PaykitSdkReadLimiter: @unchecked Sendable {
-    private let lock = NSLock()
-    private let maxConcurrent: Int
-    private var inFlight = 0
-    private var waiters: [(id: UUID, priority: PaykitPublicReadPriority, continuation: CheckedContinuation<Void, Error>)] = []
-
-    init(maxConcurrent: Int) {
-        self.maxConcurrent = maxConcurrent
-    }
-
-    func withSlot<T>(priority: PaykitPublicReadPriority = .interactive, _ operation: () async throws -> T) async throws -> T {
-        try await acquire(priority: priority)
-        defer { release() }
-        try Task.checkCancellation()
-        return try await operation()
-    }
-
-    private func acquire(priority: PaykitPublicReadPriority) async throws {
-        let id = UUID()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                lock.lock()
-                if Task.isCancelled {
-                    lock.unlock()
-                    continuation.resume(throwing: CancellationError())
-                } else if inFlight < maxConcurrent {
-                    inFlight += 1
-                    lock.unlock()
-                    continuation.resume()
-                } else {
-                    waiters.append((id, priority, continuation))
-                    lock.unlock()
-                }
-            }
-        } onCancel: {
-            removeWaiter(id: id)?.resume(throwing: CancellationError())
-        }
-    }
-
-    private func removeWaiter(id: UUID) -> CheckedContinuation<Void, Error>? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return nil }
-        return waiters.remove(at: index).continuation
-    }
-
-    /// Hands the slot straight to the next waiter instead of freeing it, so a newcomer cannot take it first.
-    private func release() {
-        lock.lock()
-        guard !waiters.isEmpty else {
-            inFlight -= 1
-            lock.unlock()
-            return
-        }
-        let index = waiters.firstIndex { $0.priority == .interactive } ?? waiters.startIndex
-        let next = waiters.remove(at: index)
-        lock.unlock()
-        next.continuation.resume()
-    }
-
-    #if DEBUG
-        var waiterCountForTesting: Int {
-            lock.lock()
-            defer { lock.unlock() }
-            return waiters.count
-        }
-    #endif
-}
-
-/// Slots for the public read lane. Every read holds one of `readCap` read slots while it runs. A bulk read first takes
-/// one of `bulkCap` bulk slots, so bulk work holds at most `bulkCap` read slots and the rest stay free for interactive
-/// reads. A freed read slot goes to a queued interactive read before any bulk read queued for one, so bulk reads wait
-/// while interactive reads keep every read slot busy. A bulk read takes its bulk slot before its read slot and never
-/// waits for a bulk slot while holding a read slot, so the two limiters cannot deadlock. Each limiter keeps arrival
-/// order within a priority and leaves the queue on cancellation.
-final class PaykitPublicReadSlots: Sendable {
-    private let readSlots: PaykitSdkReadLimiter
-    private let bulkSlots: PaykitSdkReadLimiter
-
-    init(readCap: Int = 6, bulkCap: Int = 4) {
-        readSlots = PaykitSdkReadLimiter(maxConcurrent: readCap)
-        bulkSlots = PaykitSdkReadLimiter(maxConcurrent: bulkCap)
-    }
-
-    func withSlot<T>(_ priority: PaykitPublicReadPriority, _ operation: () async throws -> T) async throws -> T {
-        switch priority {
-        case .interactive:
-            return try await readSlots.withSlot(operation)
-        case .bulk:
-            return try await bulkSlots.withSlot {
-                try await readSlots.withSlot(priority: .bulk, operation)
-            }
-        }
-    }
-
-    #if DEBUG
-        var readWaiterCountForTesting: Int {
-            readSlots.waiterCountForTesting
-        }
-    #endif
-}
-
-extension PublicPaykitService.Endpoint {
-    var paykitPublicReceivingDetail: PublicReceivingDetail {
-        PublicReceivingDetail(
-            identifier: methodId.rawValue,
-            payload: PaymentPayload(text: rawPayload)
+        static let live = Backend(
+            configureClient: {
+                var config = BitkitCore.defaultPubkyClientConfig()
+                config.localTestnetHost = Env.pubkyLocalTestnetHost
+                try await BitkitCore.pubkyConfigureClient(config: config)
+            },
+            importSession: { sessionSecret, secretKeyHex in
+                try await BitkitCore.pubkyImportGrantSession(
+                    sessionSecret: sessionSecret,
+                    clientId: PubkySessionService.clientID,
+                    capabilities: PubkySessionService.restoreCapabilities,
+                    secretKeyHex: secretKeyHex
+                )
+            },
+            signIn: { secretKeyHex in
+                try await BitkitCore.pubkyGrantSignIn(
+                    secretKeyHex: secretKeyHex,
+                    clientId: PubkySessionService.clientID,
+                    capabilities: PubkySessionService.sessionCapabilities
+                )
+            },
+            signUp: { secretKeyHex, homeserverPublicKey, signupCode in
+                try await BitkitCore.pubkyGrantSignUp(
+                    secretKeyHex: secretKeyHex,
+                    homeserverPublicKey: homeserverPublicKey,
+                    signupCode: signupCode,
+                    clientId: PubkySessionService.clientID,
+                    capabilities: PubkySessionService.sessionCapabilities
+                )
+            },
+            revoke: { try await BitkitCore.pubkyRevokeGrantSession(sessionSecret: $0, clientId: PubkySessionService.clientID) },
+            startRepublish: { PubkyIdentityRepublisher.shared.startRepublish(publicKey: $0) },
+            activateCachedIdentity: { await PubkyProfileManager.activateCachedIdentity(publicKey: $0, previousPublicKey: $1) },
+            startPaykitWalletIfNodeRunning: { await PubkyProfileManager.startPaykitWalletIfNodeRunning() }
         )
     }
-}
 
-final class PaykitSdkSessionProvider: SdkPubkySessionProvider, @unchecked Sendable {
-    private let lock = NSLock()
-    private let loadSessionSecret: () throws -> String?
-    private let deleteKeychainValue: (KeychainEntryType) throws -> Void
-    private var liveSessionAccess: PubkySessionAccess?
-    private var paykitIdentitySecretKey: PaykitIdentitySecretKey?
-    private var isStoredSessionAccessSuspended = false
+    private let backend: Backend
+    private(set) var session: PubkyGrantSession?
+    /// The secret of the last session `activate` made current, whatever a teardown did to `session` after.
+    private var lastActivatedSecret: String?
+    private var configuring: Task<Void, Error>?
+    /// Moves on with every sign-out, forget, wipe and profile teardown. A sign-in change is refused when called during a
+    /// teardown, and keeps the value from its call: at its turn and after every await it stops once the value moved on or
+    /// a teardown runs, calling no backend and persisting nothing. Activations never void each other: they run one at a
+    /// time and the last one wins.
+    private var teardownEpoch = 0
+    /// The last sign-in change. Restores, sign-ins, sign-ups, activations, sign-outs and forgets run one at a time in call
+    /// order, each reading the session the one before left.
+    private var signInChanges: Task<Void, Never>?
+    private var isWalletWipeRunning = false
+    /// Sign-outs, discards and local resets in progress. While one runs nothing signs in, persists a session or opens the
+    /// Paykit wallet, so a start that races the teardown cannot bring the identity back.
+    private var profileTeardowns = 0
 
-    init(
-        loadSessionSecret: @escaping () throws -> String? = { try Keychain.loadString(key: .paykitSession) },
-        deleteKeychainValue: @escaping (KeychainEntryType) throws -> Void = { try Keychain.delete(key: $0) }
-    ) {
-        self.loadSessionSecret = loadSessionSecret
-        self.deleteKeychainValue = deleteKeychainValue
+    /// Whether a profile teardown or a wallet wipe runs now; the Paykit wallet opens nothing meanwhile.
+    var isTeardownRunning: Bool {
+        isProfileTeardownRunning || isWalletWipeRunning
     }
 
-    func setLiveSessionAccess(_ access: PubkySessionAccess) {
-        lock.lock()
-        liveSessionAccess = access
-        paykitIdentitySecretKey = access.exportPaykitIdentitySecretKey()
-        lock.unlock()
+    /// Whether a profile teardown runs now.
+    var isProfileTeardownRunning: Bool {
+        profileTeardowns > 0
     }
 
-    func clearLiveSessionAccess() {
-        lock.lock()
-        liveSessionAccess = nil
-        paykitIdentitySecretKey = nil
-        lock.unlock()
+    init(backend: Backend = .live) {
+        self.backend = backend
     }
 
-    func loadSessionAccess() throws -> PubkySessionAccess? {
-        try paykitStorageCallback(code: "session_load_failed") {
-            lock.lock()
-            defer { lock.unlock() }
+    var publicKey: String? {
+        session.flatMap { PubkyPublicKeyFormat.normalized($0.publicKey) }
+    }
 
-            guard !isStoredSessionAccessSuspended, let sessionSecret = try loadSessionSecret(), !sessionSecret.isEmpty else {
-                return nil
+    /// Sets up the client once. Callers that come while it is being set up wait for that one setup, so a second one
+    /// never replaces the client and the sessions restored on it; a failed setup is tried again by the next caller.
+    func configureClient() async throws {
+        let configuring: Task<Void, Error>
+        if let running = self.configuring {
+            configuring = running
+            backend.joinedClientSetup()
+        } else {
+            configuring = Task { [backend] in try await backend.configureClient() }
+            self.configuring = configuring
+        }
+        do {
+            try await configuring.value
+        } catch {
+            // Whichever caller sees the failure first clears it, so the next caller sets up again.
+            if self.configuring == configuring {
+                self.configuring = nil
             }
+            throw error
+        }
+    }
 
-            let liveAccess = liveSessionAccess
+    /// The session secret when `rawPublicKey` is the signed-in identity, for reads of its own files.
+    func sessionSecret(for rawPublicKey: String) -> String? {
+        guard let session, session.publicKey == rawPublicKey else { return nil }
+        return session.sessionSecret
+    }
 
-            if liveAccess?.exportSessionSecret() == sessionSecret {
-                return liveAccess
-            }
+    func requireSessionSecret(expectedIdentity: String) throws -> String {
+        guard let session else { throw PubkyServiceError.sessionNotActive }
+        guard PubkyPublicKeyFormat.matches(session.publicKey, expectedIdentity) else { throw PubkyServiceError.identityChanged }
+        return session.sessionSecret
+    }
 
-            let access = try PubkySessionAccess(
-                clientId: PaykitSdkService.clientID,
-                sessionSecret: sessionSecret,
-                localSecretKey: loadLocalSecretKey(),
-                paykitIdentitySecretKey: paykitIdentitySecretKey
+    /// Restores the stored session, or signs in again with the stored key. Called once per launch.
+    func restorePersistedSession() async throws -> PubkyProfileManager.SessionInitializationResult {
+        let epoch = try admit()
+        return try await oneAtATime {
+            try self.check(epoch)
+            try await self.configureClient()
+            try self.check(epoch)
+            self.backend.startRepublish(nil)
+            // Read inside the change: a session another change activated first is the one stored now, and restores as is.
+            let savedSessionSecret = try Keychain.loadString(key: .paykitSession)
+            let storedSecretKeyHex = PubkyProfileManager.activeSecretKeyHex()
+            return await PubkyProfileManager.resolveSessionInitialization(
+                savedSessionSecret: savedSessionSecret,
+                storedSecretKeyHex: storedSecretKeyHex,
+                importSession: { try await self.importSession(secret: $0, secretKeyHex: storedSecretKeyHex, epoch: epoch) },
+                signInWithSecretKey: { try await self.signInNow(secretKeyHex: $0, epoch: epoch).sessionSecret }
             )
-            liveSessionAccess = access
-            return access
         }
     }
 
-    func publicStorageAvailable() throws -> Bool {
-        true
+    /// Returns the `pubky`-prefixed public key of the imported session.
+    private func importSession(secret: String, secretKeyHex: String?, epoch: Int) async throws -> String {
+        try check(epoch)
+        if let session, session.sessionSecret == secret {
+            return try Self.normalizedPublicKey(session.publicKey)
+        }
+        let restored = try await backend.importSession(secret, secretKeyHex)
+        let publicKey = try Self.normalizedPublicKey(restored.publicKey)
+        try await activate(restored, epoch: epoch)
+        return publicKey
     }
 
-    func canDeferStaleSession(error: Error) throws -> Bool {
-        let hasStoredSession = try loadSessionSecret()?.isEmpty == false
-        return PaykitSdkService.shouldDeferStaleSession(error: error, hasStoredSession: hasStoredSession)
-    }
-
-    func suspendStoredSessionAccess() {
-        lock.lock()
-        liveSessionAccess = nil
-        isStoredSessionAccessSuspended = true
-        lock.unlock()
-    }
-
-    func resumeStoredSessionAccess() {
-        lock.lock()
-        isStoredSessionAccessSuspended = false
-        lock.unlock()
-    }
-
-    func clearSessionAccess() throws {
-        try paykitStorageCallback(code: "session_clear_failed") {
-            clearLiveSessionAccess()
-            try PubkySessionAccessTeardown.clear(deleteKeychainValue: deleteKeychainValue)
+    func signUp(secretKeyHex: String, homeserverPublicKey: String, signupCode: String?) async throws -> PubkyGrantSession {
+        let epoch = try admit()
+        return try await oneAtATime {
+            try self.check(epoch)
+            try await self.configureClient()
+            // A grant issued now could never activate, and nothing would revoke it; a signup code would be spent on it.
+            try self.check(epoch)
+            let session = try await self.backend.signUp(secretKeyHex, homeserverPublicKey, signupCode)
+            try await self.activate(session, epoch: epoch, secretKeyHex: secretKeyHex)
+            return session
         }
     }
 
-    func loadLocalSecretKey() throws -> PubkyLocalSecretKey? {
-        guard let secretKeyHex = PubkyProfileManager.activeSecretKeyHex() else {
-            return nil
-        }
-
-        return try PaykitSdkService.localSecretKey(fromHex: secretKeyHex)
+    func registerIdentity(secretKeyHex: String, homeserverPublicKey: String, signupCode: String?) async throws -> PubkyRegisteredIdentity {
+        let epoch = try admit()
+        try await configureClient()
+        try check(epoch)
+        let session = try await backend.signUp(secretKeyHex, homeserverPublicKey, signupCode)
+        // A teardown during the sign-up voids it before anyone approves anything on it.
+        try check(epoch)
+        return PubkyRegisteredIdentity(session: session, secretKeyHex: secretKeyHex, teardownEpoch: epoch)
     }
 
-    func setPaykitIdentitySecretKey(_ key: PaykitIdentitySecretKey) {
-        lock.lock()
-        defer { lock.unlock() }
-        if paykitIdentitySecretKey?.keyGeneration() != key.keyGeneration() {
-            liveSessionAccess = nil
+    func activateRegisteredIdentity(_ identity: PubkyRegisteredIdentity) async throws {
+        // An identity a teardown voided since it registered is refused here, not after the queue.
+        try check(identity.teardownEpoch)
+        try await oneAtATime {
+            try await self.activate(identity.session, epoch: identity.teardownEpoch, secretKeyHex: identity.secretKeyHex)
         }
-        paykitIdentitySecretKey = key
+    }
+
+    func signIn(secretKeyHex: String) async throws -> PubkyGrantSession {
+        let epoch = try admit()
+        return try await oneAtATime { try await self.signInNow(secretKeyHex: secretKeyHex, epoch: epoch) }
+    }
+
+    func reauthenticate(
+        expectedIdentity: String,
+        secretKeyHex: () -> String? = { PubkyProfileManager.activeSecretKeyHex() }
+    ) async throws -> PubkyGrantSession {
+        guard let secretKeyHex = secretKeyHex(),
+              PubkyPublicKeyFormat.matches(try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex), expectedIdentity)
+        else { throw PubkyServiceError.identityChanged }
+        let epoch = try admit()
+        return try await oneAtATime {
+            try self.check(epoch)
+            // Only for the identity current now: another identity's activation while this one waited voids it.
+            guard let session = self.session, PubkyPublicKeyFormat.matches(session.publicKey, expectedIdentity) else {
+                throw PubkyServiceError.identityChanged
+            }
+            return try await self.signInNow(secretKeyHex: secretKeyHex, epoch: epoch)
+        }
+    }
+
+    /// Voids session work in flight without dropping the session. A sign-out calls it before it stops the Paykit wallet, so a
+    /// sign-in already running cannot activate while the wallet shuts down.
+    func invalidatePendingWork() {
+        voidPendingWork()
+    }
+
+    /// Self-enrollment writes the Dispatch paths through the identity's own session. A session restored with the older
+    /// scope lacks them, so it is replaced by a fresh sign-in, never kept beside a second one. The Paykit open that calls
+    /// this is what starts the wallet, so the sign-in does not start it again.
+    func ensureDispatchSession(secretKeyHex: String) async throws {
+        let epoch = try admit()
+        try await oneAtATime {
+            // Checked inside the change, so a restore that ran first is replaced, never left to replace this sign-in.
+            try self.check(epoch)
+            let identity = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+            if let session = self.session {
+                // Only for the identity current now: another identity's activation while this one waited voids it.
+                guard PubkyPublicKeyFormat.matches(session.publicKey, identity) else { throw PubkyServiceError.identityChanged }
+                if Self.holdsEach(of: Self.dispatchCapabilities, in: session.capabilities) {
+                    return
+                }
+            } else {
+                // With no session, only the identity whose key Bitkit holds now, never a Ring identity or a removed key.
+                guard AdoptedPubkyReference.current == nil, let stored = try? Keychain.loadString(key: .pubkySecretKey),
+                      !stored.isEmpty, stored == secretKeyHex
+                else { throw PubkyServiceError.identityChanged }
+            }
+            _ = try await self.signInNow(secretKeyHex: secretKeyHex, epoch: epoch, startsPaykitWallet: false)
+        }
+    }
+
+    private static func holdsEach(of required: String, in capabilities: String) -> Bool {
+        let held = Set(capabilities.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+        return required.split(separator: ",").allSatisfy { held.contains($0.trimmingCharacters(in: .whitespaces)) }
+    }
+
+    /// Starts a profile teardown: work already running is voided, and until `endProfileTeardown` nothing new signs in or
+    /// persists a session.
+    func beginProfileTeardown() {
+        voidPendingWork()
+        profileTeardowns += 1
+    }
+
+    /// Ends a teardown once its keys, session and local identity state are gone.
+    func endProfileTeardown() {
+        profileTeardowns = max(profileTeardowns - 1, 0)
+    }
+
+    /// Voids the change running now at once, then waits its turn; a change asked before it finds the teardown running and
+    /// does nothing.
+    func signOut() async throws {
+        try await tearDown {
+            if let session = self.session {
+                try await self.backend.revoke(session.sessionSecret)
+            }
+            try self.forgetSessionAccessNow()
+        }
+    }
+
+    func forgetSessionAccess() async throws {
+        try await tearDown { try self.forgetSessionAccessNow() }
+    }
+
+    private func tearDown(_ body: @escaping () async throws -> Void) async throws {
+        voidPendingWork()
+        profileTeardowns += 1
+        defer { profileTeardowns = max(profileTeardowns - 1, 0) }
+        try await oneAtATime {
+            self.voidPendingWork()
+            try await body()
+        }
+    }
+
+    private func forgetSessionAccessNow() throws {
+        voidPendingWork()
+        session = nil
+        try PubkySessionAccessTeardown.clear { try Keychain.delete(key: $0) }
+    }
+
+    /// A wipe begins: nothing signs in or persists a session from now, and the current session stays until the wallet stopped.
+    func holdForWalletWipe() {
+        voidPendingWork()
+        isWalletWipeRunning = true
+    }
+
+    /// Drops the session in memory and voids session work that started before; while a wipe runs nothing is persisted.
+    func resetForWalletWipe(isWiping: Bool = false) {
+        voidPendingWork()
+        isWalletWipeRunning = isWiping
+        session = nil
+    }
+
+    /// Runs `change` after every sign-in change asked before it has ended.
+    private func oneAtATime<T: Sendable>(_ change: @escaping () async throws -> T) async throws -> T {
+        let previous = signInChanges
+        if previous != nil {
+            backend.queuedSignInChange()
+        }
+        let step = Task {
+            await previous?.value
+            return try await change()
+        }
+        signInChanges = Task { _ = await step.result }
+        return try await step.value
+    }
+
+    private func signInNow(secretKeyHex: String, epoch: Int, startsPaykitWallet: Bool = true) async throws -> PubkyGrantSession {
+        // A grant issued now could never activate, and nothing would revoke it.
+        try check(epoch)
+        try await configureClient()
+        try check(epoch)
+        let replaced = session
+        let session = try await backend.signIn(secretKeyHex)
+        do {
+            try await activate(session, epoch: epoch, secretKeyHex: secretKeyHex, startsPaykitWallet: startsPaykitWallet)
+        } catch {
+            await revoke(replaced, ifReplacedBy: session)
+            throw error
+        }
+        await revoke(replaced, ifReplacedBy: session)
+        // A teardown during the revoke owns the state from here; the sign-in never reports done.
+        try check(epoch)
+        return session
+    }
+
+    /// A fresh sign-in of the same identity, a Dispatch scope extension included, leaves no grant it replaced live.
+    /// Revokes the grant `newSession` took over once it took its place, also when a teardown cleared the session after. A
+    /// sign-in that failed before then leaves the old grant as it was.
+    private func revoke(_ replaced: PubkyGrantSession?, ifReplacedBy newSession: PubkyGrantSession) async {
+        guard let replaced, lastActivatedSecret == newSession.sessionSecret, replaced.sessionSecret != newSession.sessionSecret,
+              PubkyPublicKeyFormat.matches(replaced.publicKey, newSession.publicKey)
+        else { return }
+        do {
+            try await backend.revoke(replaced.sessionSecret)
+        } catch {
+            Logger.warn("Failed to revoke the replaced Pubky grant: \(error)", context: "PubkySessionService")
+        }
+    }
+
+    private func voidPendingWork() {
+        teardownEpoch += 1
+    }
+
+    /// The epoch a change keeps from its call; one called during a teardown is refused at once.
+    private func admit() throws -> Int {
+        guard !isTeardownRunning else { throw PubkyServiceError.identityChanged }
+        return teardownEpoch
+    }
+
+    /// Throws once a teardown ran since `epoch`, or one runs now: a change voided since it was called stops here.
+    private func check(_ epoch: Int) throws {
+        guard epoch == teardownEpoch, !isTeardownRunning else { throw PubkyServiceError.identityChanged }
+    }
+
+    private static func normalizedPublicKey(_ publicKey: String) throws -> String {
+        guard let normalized = PubkyPublicKeyFormat.normalized(publicKey) else {
+            throw PubkyServiceError.authFailed("Invalid Pubky public key")
+        }
+        return normalized
+    }
+
+    /// Throws `identityChanged` when a sign-out, forget or wipe ran since `epoch`: without persisting anything, or, when it
+    /// ran during the hop to the main actor, leaving what was persisted to it.
+    private func activate(
+        _ newSession: PubkyGrantSession, epoch: Int, secretKeyHex: String? = nil, startsPaykitWallet: Bool = true
+    ) async throws {
+        try check(epoch)
+        let previousPublicKey = publicKey
+        try Keychain.upsert(key: .paykitSession, data: Data(newSession.sessionSecret.utf8))
+        if AdoptedPubkyReference.current == nil, let secretKeyHex {
+            try Keychain.upsert(key: .pubkySecretKey, data: Data(secretKeyHex.utf8))
+        }
+        session = newSession
+        lastActivatedSecret = newSession.sessionSecret
+        if let publicKey {
+            await backend.activateCachedIdentity(publicKey, previousPublicKey)
+            // The hop to the main actor lets a sign-out or wipe run; one that did owns the state from here.
+            try check(epoch)
+        }
+        if AdoptedPubkyReference.current != nil {
+            SharedPubkyKeychain.removeAllOwn()
+        }
+        backend.startRepublish(publicKey ?? newSession.publicKey)
+        if startsPaykitWallet {
+            await backend.startPaykitWalletIfNodeRunning()
+            // A teardown during the start owns the state from here; the sign-in never reports done.
+            try check(epoch)
+        }
     }
 }
 
@@ -2694,69 +816,5 @@ enum PubkySessionAccessTeardown {
         if let firstError {
             throw firstError
         }
-    }
-}
-
-private final class PaykitSdkPaymentAdapter: SdkPaymentAdapter, @unchecked Sendable {
-    func currentPublicReceivingDetails() throws -> [PublicReceivingDetail] {
-        []
-    }
-
-    func currentPrivateReceivingDetails(counterparty _: String) throws -> [PrivateReceivingDetail] {
-        []
-    }
-
-    func reservePrivateReceivingDetails(
-        counterparty _: String
-    ) throws -> PrivateReceivingDetailReservationResponse {
-        PrivateReceivingDetailReservationResponse(kind: .useCurrentReceivingDetails, reservations: [])
-    }
-
-    func cancelPrivateReceivingDetailReservation(cancellation _: PrivatePaymentEndpointReservationCancellation) throws {
-        // Keeping unused reserved addresses/invoices out of reusable receive pools is safer than reusing leaked details.
-    }
-
-    func selectPublicPaymentEndpointIds(request: PublicPaymentEndpointSelectionRequest) throws -> [String] {
-        let parsed = request.candidates.compactMap { candidate -> (id: String, endpoint: PublicPaykitService.Endpoint)? in
-            guard let endpoint = PublicPaykitService.parseEndpoint(candidate: candidate) else {
-                return nil
-            }
-            return (candidate.candidateId, endpoint)
-        }
-
-        return PublicPaykitService.MethodId.payablePreferenceOrder.flatMap { methodId in
-            parsed.compactMap { $0.endpoint.methodId == methodId ? $0.id : nil }
-        }
-    }
-
-    func buildPublicPaymentTarget(endpoint: PublicPaymentEndpointCandidate) throws -> PaymentTarget {
-        PaymentTarget(payload: endpoint.payload)
-    }
-
-    func selectPrivatePaymentEndpointIds(request: PrivatePaymentEndpointSelectionRequest) throws -> [String] {
-        let parsed = request.candidates.compactMap { candidate -> (id: String, endpoint: PublicPaykitService.Endpoint)? in
-            guard let endpoint = PublicPaykitService.parseEndpoint(candidate: candidate) else {
-                return nil
-            }
-            return (candidate.candidateId, endpoint)
-        }
-
-        return PublicPaykitService.MethodId.payablePreferenceOrder.flatMap { methodId in
-            parsed.compactMap { $0.endpoint.methodId == methodId ? $0.id : nil }
-        }
-    }
-
-    func buildPrivatePaymentTarget(endpoint: PrivatePaymentEndpointCandidate) throws -> PaymentTarget {
-        PaymentTarget(payload: endpoint.payload)
-    }
-}
-
-func paykitStorageCallback<T>(code: String, operation: () throws -> T) throws -> T {
-    do {
-        return try operation()
-    } catch let error as PaykitError {
-        throw error
-    } catch {
-        throw PaykitError.Storage(code: code, context: "Platform Paykit storage operation failed")
     }
 }

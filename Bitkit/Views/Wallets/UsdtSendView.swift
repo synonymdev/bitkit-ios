@@ -10,16 +10,12 @@ struct UsdtSendView: View {
     var embedded = false
     /// Shown inside the send sheet's navigation stack: back from the amount step returns to the address step.
     var hosted = false
-    var paymentContext: ContactPaymentContext?
     var quotePayment: ((String, String, UsdtDestination) async throws -> UsdtQuote)?
     var authenticatePayment: (() async -> Bool)?
-    var sendPayment: ((UsdtQuote) async throws -> Void)?
-    var onReviewChange: ((Bool) -> Void)?
     var onBack: (() -> Void)?
     var onClose: (() -> Void)?
     @Environment(UsdtWalletManager.self) private var usdt
     @EnvironmentObject private var app: AppViewModel
-    @EnvironmentObject private var contactsManager: ContactsManager
     @EnvironmentObject private var currency: CurrencyViewModel
     @EnvironmentObject private var settings: SettingsViewModel
     @EnvironmentObject private var navigation: NavigationViewModel
@@ -45,8 +41,6 @@ struct UsdtSendView: View {
     @State private var retryingRecovery = false
     @State private var pin = false
     @State private var submitted = false
-    @State private var hasStartedInitialPayment = false
-    @State private var automaticPayment = false
     @State private var paymentComplete = false
     @State private var showDetails = false
     @State private var showFullRecipient = false
@@ -77,11 +71,8 @@ struct UsdtSendView: View {
         initialAmount: String = "",
         embedded: Bool = false,
         hosted: Bool = false,
-        paymentContext: ContactPaymentContext? = nil,
         quotePayment: ((String, String, UsdtDestination) async throws -> UsdtQuote)? = nil,
         authenticatePayment: (() async -> Bool)? = nil,
-        sendPayment: ((UsdtQuote) async throws -> Void)? = nil,
-        onReviewChange: ((Bool) -> Void)? = nil,
         onBack: (() -> Void)? = nil,
         onClose: (() -> Void)? = nil
     ) {
@@ -90,11 +81,8 @@ struct UsdtSendView: View {
         self.initialAmount = initialAmount
         self.embedded = embedded
         self.hosted = hosted
-        self.paymentContext = paymentContext
         self.quotePayment = quotePayment
         self.authenticatePayment = authenticatePayment
-        self.sendPayment = sendPayment
-        self.onReviewChange = onReviewChange
         self.onBack = onBack
         self.onClose = onClose
         _recipient = State(initialValue: initialRecipient)
@@ -103,24 +91,6 @@ struct UsdtSendView: View {
         _fixedAmountRecipient = State(
             initialValue: (try? usdtParseAmount(value: initialAmount)).map { $0 > 0 } == true ? initialRecipient : nil
         )
-    }
-
-    private var paymentRequest: PaykitPaymentRequest? {
-        paymentContext?.incomingPaymentRequest
-    }
-
-    private var requestNote: String? {
-        guard let note = paymentRequest?.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty else { return nil }
-        return note
-    }
-
-    private var contact: PubkyContact? {
-        guard let key = paymentContext?.publicKey else { return nil }
-        return contactsManager.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, key) }
-    }
-
-    private var contactName: String {
-        contact?.displayName ?? PubkyPublicKeyFormat.displayTruncated(paymentContext?.publicKey ?? "")
     }
 
     private var submittedStatus: UsdtTransferStatus? {
@@ -143,10 +113,10 @@ struct UsdtSendView: View {
         }
     }
 
-    /// Spending can pay this sheet's USDT address; never a contact payment, which settles with a USDT payment proof, nor
-    /// a request that fixes the amount, which Orchestra's quote would deliver less its fee.
+    /// Spending can pay this sheet's USDT address; never a request that fixes the amount, which Orchestra's quote would
+    /// deliver less its fee.
     private var canPayFromSpending: Bool {
-        paymentContext == nil && !embedded && quotePayment == nil && sendPayment == nil && !isAmountFixed
+        !embedded && quotePayment == nil && !isAmountFixed
     }
 
     private var fundingSources: [SendFundingSource] {
@@ -222,13 +192,9 @@ struct UsdtSendView: View {
             return t(submissionFailed ? "wallet__send_error_tx_failed" : "usdt__submitted")
         }
         if hasReview || (editingAmount && isAmountFixed) {
-            return t(paymentRequest == nil ? "wallet__send_review" : "wallet__payment_request")
+            return t("wallet__send_review")
         }
         return t(editingAmount ? "usdt__amount" : "usdt__send_title")
-    }
-
-    private var isReviewingPayment: Bool {
-        paymentContext != nil && settings.isUsdtEnabled && quote != nil && !submitted
     }
 
     var body: some View {
@@ -241,16 +207,6 @@ struct UsdtSendView: View {
                         dismiss()
                     }
                 }, onEnable: { settings.usdtPreference = .enabled })
-            } else if paymentContext?.isInitialSubscriptionPayment == true, submitted, !busy, submittedStatus == .confirmed {
-                SubscriptionSuccessView(paymentProofKind: .usdt) {
-                    if let onClose {
-                        onClose()
-                    } else {
-                        dismiss()
-                    }
-                }
-                .navigationBarHidden(true)
-                .allowSwipeBack(false)
             } else if embedded || hosted {
                 content
             } else {
@@ -268,7 +224,6 @@ struct UsdtSendView: View {
                     await usdt.waitForTransfer(quote.id)
                 }
                 if submittedStatus == .confirmed {
-                    Task { await PaykitUsdtPaymentService.shared.reconcile(wallet: usdt) }
                     paymentComplete = true
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 }
@@ -278,12 +233,6 @@ struct UsdtSendView: View {
                 await usdt.refresh()
                 guard [.pending, .bridging, .bridgeNeedsAttention].contains(submittedStatus) else { break }
                 do { try await Task.sleep(for: .seconds(10)) } catch { return }
-            }
-            await PaykitUsdtPaymentService.shared.reconcile(wallet: usdt)
-        }
-        .overlay {
-            if automaticPayment, busy {
-                InitialSubscriptionPaymentProgress()
             }
         }
         .preference(key: SheetBackgroundPreferenceKey.self, value: .gray7)
@@ -297,9 +246,6 @@ struct UsdtSendView: View {
             if submissionError?.canRetryRecovery == true {
                 submissionError = nil
             }
-        }
-        .onChange(of: isReviewingPayment, initial: true) { _, reviewing in
-            onReviewChange?(reviewing)
         }
         .onChange(of: busy) { _, isBusy in
             guard !isBusy, fallsBackToUsdt else { return }
@@ -318,24 +264,17 @@ struct UsdtSendView: View {
             guard !Task.isCancelled, settings.isUsdtEnabled, !busy, !submitted, !hasReview, maximumQuote == nil, !paysFromSpending,
                   editingAmount, !showingNetworks,
                   !initialRecipient.isEmpty, recipient == initialRecipient, amount == initialAmount, destination == .arbitrum,
-                  (try? parsePaykitAmountInput(asset: .usdt, value: amount)) != nil else { return }
-            automaticPayment = !hasStartedInitialPayment && paymentContext?.initialUsdtSubscriptionPayment()?.amount.value == amount
-            hasStartedInitialPayment = true
+                  UsdtAmountInput.atomic(amount) != nil else { return }
             busy = true
             do { quote = try await prepareQuote() }
             catch { self.error = UsdtWalletManager.message(for: error) }
             busy = false
-            if automaticPayment, !Task.isCancelled, quote != nil {
-                // PIN navigation can cancel the view task while authorization is awaiting its result.
-                Task { @MainActor in try? await confirmPayment() }
-            }
         }
     }
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
             SheetHeader(title: title, showBackButton: !submitted,
-                        action: paymentContext == nil ? nil : AnyView(SendContactHeaderAvatar(publicKey: paymentContext?.publicKey)),
                         topPadding: 28, bottomPadding: 22, dragIndicatorTopPadding: 8, onBack: goBack)
                 .disabled(busy)
             if showingNetworks {
@@ -560,11 +499,11 @@ struct UsdtSendView: View {
                 onPress: enterAmount
             )
             CustomButton(title: t("common__continue"),
-                         isDisabled: busy || awaitsSpendingRoute || (try? parsePaykitAmountInput(asset: .usdt, value: amount)) == nil,
+                         isDisabled: busy || awaitsSpendingRoute || UsdtAmountInput.atomic(amount) == nil,
                          isLoading: busy && !preparingMaximum, titleKerning: 0, titleLineHeight: 20)
             {
-                guard !busy, !hasReview else { return }
-                automaticPayment = false
+                guard !busy, !hasReview, let normalized = UsdtAmountInput.normalized(amount) else { return }
+                amount = normalized
                 busy = true
                 error = nil
                 defer { busy = false }
@@ -671,13 +610,7 @@ struct UsdtSendView: View {
                         Spacer().frame(height: 24)
                         if showDetails {
                             details()
-                            if let requestNote {
-                                PaymentRequestInvoiceNote(note: requestNote).padding(.top, 16)
-                            }
                         } else {
-                            if paymentRequest != nil {
-                                PaymentRequestSummary(contactName: contactName, note: requestNote, accentColor: .usdtAccent).padding(.bottom, 16)
-                            }
                             Spacer(minLength: 0)
                             PaymentReviewIllustration(
                                 swipeProgress: busy || paymentComplete ? 1 : swipeProgress,
@@ -703,7 +636,6 @@ struct UsdtSendView: View {
                 title: t("wallet__send_swipe"), accentColor: .usdtAccent, isDisabled: busy,
                 isLoading: busy, isSubmitted: submitted, isComplete: paymentComplete, swipeProgress: $swipeProgress
             ) {
-                automaticPayment = false
                 try await confirmPayment()
                 if !submitted {
                     throw CancellationError()
@@ -740,16 +672,6 @@ struct UsdtSendView: View {
                     )
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("UsdtMaximumTotal")
-                }
-            }
-            if paymentContext != nil {
-                SendSectionView(t(paymentRequest?.isMerchantRequest == true ? "wallet__send_to" : "wallet__payment_request_contact")) {
-                    HStack(spacing: 4) {
-                        if let contact {
-                            PubkyContactAvatar(contact: contact, size: 20)
-                        }
-                        BodySSBText(contactName).lineLimit(1)
-                    }
                 }
             }
             HStack(alignment: .top, spacing: 16) {
@@ -1250,8 +1172,6 @@ struct UsdtSendView: View {
             return
         }
         guard let quote, !busy else { return }
-        let paymentActivity = PaykitPaymentActivity.shared.begin()
-        defer { PaykitPaymentActivity.shared.end(paymentActivity) }
         busy = true
         error = nil
         submissionError = nil
@@ -1269,13 +1189,8 @@ struct UsdtSendView: View {
             return
         }
         do {
-            if let sendPayment {
-                try await sendPayment(quote)
-            } else {
-                try await usdt.send(quote)
-            }
+            try await usdt.send(quote)
             submitted = true
-            Task { await PaykitUsdtPaymentService.shared.reconcile(wallet: usdt) }
         } catch is CancellationError {} catch {
             if let transfer = usdt.transfers.first(where: { $0.id == quote.id }) {
                 submitted = true
@@ -1410,7 +1325,7 @@ struct UsdtSendView: View {
                 recipient: recipient, route: route, destination: destination, usdtAmount: nil, amountSats: nil
             )
         } else {
-            let usdtAmount = try usdtParseAmount(value: amount.replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: "."))
+            let usdtAmount = try UsdtAmountInput.parse(amount)
             guard let sats = SparkCrossChain.sats(usdtAtomic: usdtAmount, rate: currency.paykitRate) else {
                 throw PaykitAmountError.rateUnavailable
             }
@@ -1424,8 +1339,6 @@ struct UsdtSendView: View {
 
     private func sendFromSpending() async {
         guard let spendingQuote, !busy else { return }
-        let paymentActivity = PaykitPaymentActivity.shared.begin()
-        defer { PaykitPaymentActivity.shared.end(paymentActivity) }
         busy = true
         error = nil
         spendingMaximumQuote = nil

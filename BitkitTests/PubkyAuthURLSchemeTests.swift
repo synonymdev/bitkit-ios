@@ -14,15 +14,12 @@ final class PubkyAuthURLSchemeTests: XCTestCase {
 
     @MainActor
     func testAppDefersGatedPubkyAuthURLAndRoutesWatchOnlyConsentExactlyOnce() async throws {
-        let hadPreviousPaykitUIValue = UserDefaults.standard.object(forKey: PaykitFeatureFlags.uiEnabledKey) != nil
-        let previousPaykitUIValue = UserDefaults.standard.bool(forKey: PaykitFeatureFlags.uiEnabledKey)
         let previousSession = try? Keychain.loadString(key: .paykitSession)
         let previousSecretKey = try? Keychain.loadString(key: .pubkySecretKey)
         try Keychain.delete(key: .paykitSession)
         try Keychain.delete(key: .pubkySecretKey)
         try Keychain.saveString(key: .paykitSession, str: "test-session")
         try Keychain.saveString(key: .pubkySecretKey, str: "test-secret-key")
-        UserDefaults.standard.set(true, forKey: PaykitFeatureFlags.uiEnabledKey)
         addTeardownBlock {
             try? Keychain.delete(key: .paykitSession)
             try? Keychain.delete(key: .pubkySecretKey)
@@ -31,11 +28,6 @@ final class PubkyAuthURLSchemeTests: XCTestCase {
             }
             if let previousSecretKey {
                 try? Keychain.saveString(key: .pubkySecretKey, str: previousSecretKey)
-            }
-            if hadPreviousPaykitUIValue {
-                UserDefaults.standard.set(previousPaykitUIValue, forKey: PaykitFeatureFlags.uiEnabledKey)
-            } else {
-                UserDefaults.standard.removeObject(forKey: PaykitFeatureFlags.uiEnabledKey)
             }
         }
 
@@ -200,8 +192,8 @@ final class PubkyAuthURLSchemeTests: XCTestCase {
         }
         XCTAssertNil(app.pendingDeepLinkURL)
 
-        let usdtURL =
-            try XCTUnwrap(URL(string: "ethereum:\(PaykitUsdt.token)@42161/transfer?address=0x18503bD685aF84E6A7bC289898bAa1C3f5d8527E&uint256=10001"))
+        let usdtURL = try XCTUnwrap(URL(string: "ethereum:0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9@42161/transfer" +
+                "?address=0x18503bD685aF84E6A7bC289898bAa1C3f5d8527E&uint256=10001"))
         app.retainDeepLink(usdtURL)
         await app.routePendingDeepLinkIfReady(false, nodeIsRunning: false) { _ in
             XCTFail("USDT links must respect wallet startup gates")

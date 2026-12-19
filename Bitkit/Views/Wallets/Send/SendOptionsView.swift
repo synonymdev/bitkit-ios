@@ -2,10 +2,7 @@ import PhotosUI
 import SwiftUI
 
 struct SendOptionsView: View {
-    @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
-
     @EnvironmentObject var app: AppViewModel
-    @EnvironmentObject var contactsManager: ContactsManager
     @EnvironmentObject var currency: CurrencyViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
@@ -25,10 +22,6 @@ struct SendOptionsView: View {
 
     private var scanScope: ScanHandlingScope {
         hwSend.isActive ? .onchainPayments : .unrestricted
-    }
-
-    private var isPaykitUIActive: Bool {
-        PaykitFeatureFlags.isUIAvailable && isPaykitUIEnabled
     }
 
     var body: some View {
@@ -121,7 +114,6 @@ struct SendOptionsView: View {
             wallet.syncState()
             scanner.configure(
                 app: app,
-                contactsManager: contactsManager,
                 currency: currency,
                 settings: settings,
                 navigation: navigation,
@@ -174,7 +166,7 @@ struct SendOptionsView: View {
     }
 
     func handleContact() {
-        navigationPath.append(isPaykitUIActive ? .contact : .comingSoon)
+        navigationPath.append(.comingSoon)
     }
 
     private func handleRoute(_ route: SendRoute) {
@@ -190,7 +182,6 @@ struct SendOptionsView: View {
                 NavigationStack {
                     SendOptionsView(navigationPath: .constant([]), hwSend: HwSendCoordinator())
                         .environmentObject(AppViewModel())
-                        .environmentObject(ContactsManager())
                         .environmentObject(CurrencyViewModel())
                         .environmentObject(NavigationViewModel())
                         .environmentObject(PubkyProfileManager())

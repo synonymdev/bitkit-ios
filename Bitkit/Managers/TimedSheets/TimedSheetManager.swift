@@ -45,8 +45,7 @@ class TimedSheetManager: ObservableObject {
         appViewModel: AppViewModel,
         settingsViewModel: SettingsViewModel,
         walletViewModel: WalletViewModel,
-        currencyViewModel: CurrencyViewModel,
-        paykitPaymentRequestManager: PaykitPaymentRequestManager
+        currencyViewModel: CurrencyViewModel
     ) {
         // Configure the manager
         self.sheetViewModel = sheetViewModel
@@ -64,15 +63,6 @@ class TimedSheetManager: ObservableObject {
             currencyViewModel: currencyViewModel
         )
         registerSheet(highBalanceSheet)
-
-        let notificationsSheet = NotificationsTimedSheet(
-            appViewModel: appViewModel,
-            settingsViewModel: settingsViewModel,
-            hasActiveSubscription: {
-                paykitPaymentRequestManager.subscriptions.contains { $0.isActive(at: Date()) }
-            }
-        )
-        registerSheet(notificationsSheet)
 
         registerSheet(UsdtIntroTimedSheet(wallet: walletViewModel, settings: settingsViewModel))
         registerSheet(NfcIntroTimedSheet(appViewModel: appViewModel, walletViewModel: walletViewModel))

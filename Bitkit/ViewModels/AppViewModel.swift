@@ -2,7 +2,6 @@ import BitkitCore
 import Combine
 import LDKNode
 import os
-import enum Paykit.PaykitError
 import SwiftUI
 
 /// Published when a payment shown on the pending screen succeeds or fails.
@@ -23,78 +22,6 @@ struct SendSheetPendingResolution: Equatable {
         self.success = success
         self.failureReason = failureReason
         self.feePaidSats = feePaidSats
-    }
-}
-
-struct ContactPaymentContext: Equatable {
-    let id: UUID
-    let publicKey: String
-    let privatePaymentContext: PrivatePaykitPaymentContext?
-    var incomingPaymentRequest: PaykitPaymentRequest?
-    let isInitialSubscriptionPayment: Bool
-    let endpoints: [PublicPaykitService.Endpoint]
-
-    var requiresAssetSelection: Bool {
-        endpoints.contains { $0.methodId == .usdtArbitrum } ||
-            incomingPaymentRequest.map { $0.amount.asset != .btc || $0.pricing.conversion != nil } == true
-    }
-
-    /// An on-chain and a Lightning endpoint, between which the router picks, Spark's leg to the on-chain one included.
-    var hasMixedBitcoinEndpoints: Bool {
-        endpoints.contains { $0.methodId.onchainNetwork != nil } &&
-            endpoints.contains { $0.methodId == .bitcoinLightningLnurl || $0.methodId == .bitcoinLightningBolt11 }
-    }
-
-    func initialUsdtSubscriptionPayment(at date: Date = Date()) -> PaykitRequestPricing.Payment? {
-        guard isInitialSubscriptionPayment, let request = incomingPaymentRequest, request.billingPeriod != nil,
-              Set(request.acceptedPaymentEndpointIdentifiers) == [PublicPaykitService.MethodId.usdtArbitrum.rawValue],
-              !endpoints.isEmpty, endpoints.allSatisfy({ $0.methodId == .usdtArbitrum }),
-              !request.isExpired(at: date)
-        else { return nil }
-        switch (request.amount.asset, request.pricing.conversion) {
-        case (.usdt, nil): break
-        case let (.usd, .fixed(rates)):
-            let rate = rates.first { $0.asset == "usdt-arbitrum" } ?? rates.first { $0.asset == "usdt" }
-            guard let rate, Decimal(string: rate.value, locale: Locale(identifier: "en_US_POSIX")) == 1 else { return nil }
-        default: return nil
-        }
-        guard let payment = try? request.payment(using: .usdtArbitrum, at: date), payment.isValid(at: date) else { return nil }
-        return payment
-    }
-
-    func prefersUsdt(
-        onchainBalanceSats: UInt64,
-        canSendLightning: Bool = false,
-        usdtBalance: UInt64 = 0,
-        isUsdtEnabled: Bool = true
-    ) -> Bool {
-        guard endpoints.contains(where: { $0.methodId == .usdtArbitrum }) else { return false }
-        if !endpoints.contains(where: { $0.methodId != .usdtArbitrum }) {
-            return true
-        }
-        guard isUsdtEnabled else { return false }
-        if let request = incomingPaymentRequest, request.amount.asset != .btc {
-            let now = Date()
-            guard let payment = try? request.payment(using: .usdtArbitrum, at: now), payment.isValid(at: now) else { return false }
-            return usdtBalance >= payment.amount.atomic
-        }
-        return onchainBalanceSats == 0 && !canSendLightning && usdtBalance > 0
-    }
-
-    init(
-        id: UUID = UUID(),
-        publicKey: String,
-        privatePaymentContext: PrivatePaykitPaymentContext? = nil,
-        incomingPaymentRequest: PaykitPaymentRequest? = nil,
-        isInitialSubscriptionPayment: Bool = false,
-        endpoints: [PublicPaykitService.Endpoint] = []
-    ) {
-        self.id = id
-        self.publicKey = publicKey
-        self.privatePaymentContext = privatePaymentContext
-        self.incomingPaymentRequest = incomingPaymentRequest
-        self.isInitialSubscriptionPayment = isInitialSubscriptionPayment
-        self.endpoints = endpoints
     }
 }
 
@@ -125,7 +52,6 @@ struct ScanPaymentOperations {
     let state: () -> ScanPaymentState
     let canSendLightning: (_ amountSats: UInt64) -> Bool
     var decodeInvoice: (String) async throws -> BitkitCore.Scanner = decodeScanned
-    var canRouteThroughSpark: @MainActor () -> Bool = { PaykitRouteService.canRouteThroughSpark }
 
     /// Decodes scanned or pasted text, refusing a request `ScannedPaymentRequest.isRefused` names.
     static func decodeScanned(_ text: String) async throws -> BitkitCore.Scanner {
@@ -183,18 +109,10 @@ class AppViewModel: ObservableObject {
     @Published var manualEntryInput: String = ""
     @Published var isManualEntryInputValid: Bool = false
     @Published var manualEntryValidationResult: ManualEntryValidationResult = .empty
-    @Published var contactPaymentContext: ContactPaymentContext?
     private(set) var didRejectScannedPayment = false
-    @Published var paykitUsesUsdt = false
-    @Published var paykitSwapRoute: PaykitSwapRoute?
-    @Published var paykitRoute: PaykitRouteUi?
-    /// Bumped by each routing request, so only the latest one's answer lands.
-    var paykitRoutingGeneration = 0
-    @Published var paykitReviewedAmount: PaykitAmount?
-    @Published var paykitPaymentTerms: PaykitRequestPricing.Payment?
 
     var fixedLightningAmountSats: UInt64? {
-        guard !paykitUsesUsdt, selectedWalletToPayFrom == .lightning else { return nil }
+        guard selectedWalletToPayFrom == .lightning else { return nil }
         if let amount = scannedLightningInvoice?.amountSatoshis, amount > 0 {
             return amount
         }
@@ -320,7 +238,6 @@ class AppViewModel: ObservableObject {
     /// Payment hashes for which we navigated to the pending screen.
     /// When payment succeeds/fails, we show toast and publish resolution so SendPendingScreen can navigate.
     private var pendingPaymentHashes: Set<String> = []
-    private var pendingContactPaymentContexts: [String: ContactPaymentContext] = [:]
     private(set) var isQuickPayActive = false
     private var quickPayPaymentHash: String?
 
@@ -345,8 +262,6 @@ class AppViewModel: ObservableObject {
     /// When a payment that was shown on the pending screen succeeds or fails, this is set so SendPendingScreen can navigate.
     /// Consumed by SendPendingScreen via consumeSendSheetPendingResolution.
     @Published var sendSheetPendingResolution: SendSheetPendingResolution?
-    @Published private(set) var paykitOnchainPaymentResolution: PaykitOnchainPaymentResolution?
-    private var handlingPaykitOnchainResolutions: Set<PaykitOnchainPaymentResolution> = []
 
     /// App status init - shows "ready" until node is actually running
     /// This prevents flashing error status during startup/background transitions
@@ -390,7 +305,6 @@ class AppViewModel: ObservableObject {
     func routePendingDeepLinkIfReady(
         _ isReady: Bool,
         nodeIsRunning: Bool = false,
-        pubkyContactsAreReady: Bool = true,
         handler: (URL) async -> Void
     ) async {
         guard isReady else { return }
@@ -399,9 +313,6 @@ class AppViewModel: ObservableObject {
         // restore or a deletion.
         guard !promoteDeepLinkAfterPubkyAuthIfIdle(), let url = pendingDeepLinkURL else { return }
         if sheetViewModel.isPubkyAuthApprovalShownOrPending, !Self.isPubkyAuthDeepLink(url) {
-            return
-        }
-        if PubkyContactLink.publicKey(from: url) != nil, !pubkyContactsAreReady {
             return
         }
         if Self.requiresLightningNode(url), !nodeIsRunning {
@@ -477,7 +388,6 @@ class AppViewModel: ObservableObject {
     private let navigationViewModel: NavigationViewModel
     private let scanPaymentOperations: ScanPaymentOperations
     private let usdtBalance: () -> UInt64?
-    private var contactPaymentPreparation: (id: UUID, isCurrent: () -> Bool)?
     @Published private var scannedDataHandlingId: UUID?
     var isHandlingScannedData: Bool {
         scannedDataHandlingId != nil
@@ -552,8 +462,7 @@ class AppViewModel: ObservableObject {
 
     /// A scanned amount below the on-chain minimum cannot be paid, and Amount does not open to change it.
     private func validateIncomingOnchainPaymentRequestAmount(_ amount: UInt64) -> Bool {
-        let isPaymentRequest = contactPaymentContext?.incomingPaymentRequest != nil
-        guard amount < Env.dustLimit, isPaymentRequest || amount > 0 else { return true }
+        guard amount < Env.dustLimit, amount > 0 else { return true }
         didRejectScannedPayment = true
         toast(
             type: .error,
@@ -562,7 +471,7 @@ class AppViewModel: ObservableObject {
                 "wallet__lnurl_pay__error_min__description",
                 variables: ["amount": CurrencyFormatter.formatSats(UInt64(Env.dustLimit))]
             ),
-            accessibilityIdentifier: isPaymentRequest ? "PaymentRequestAmountTooLowToast" : "AmountTooLowToast"
+            accessibilityIdentifier: "AmountTooLowToast"
         )
         return false
     }
@@ -730,15 +639,15 @@ extension AppViewModel {
         return true
     }
 
-    /// Paykit errors describe themselves as the raw Swift enum (`Paykit.PaykitError.Transport(code: ..., context: ...)`),
-    /// so they are logged and shown as a retry hint instead.
-    static func toastDescription(for error: Error) -> String {
+    /// Pubky errors describe themselves as the raw Swift enum (`BitkitCore.PubkyError.Transport(reason: ...)`), so they
+    /// are logged and shown as a retry hint instead.
+    nonisolated static func toastDescription(for error: Error) -> String {
         if let jadeMessage = HwErrorPresenter.jadeMessage(from: error) {
             return jadeMessage
         }
         let underlyingError = (error as? AppError)?.underlyingError ?? error
-        if underlyingError is PaykitError {
-            Logger.error("Paykit error shown as toast: \(underlyingError)", context: "AppViewModel")
+        if underlyingError is PubkyError {
+            Logger.error("Pubky error shown as toast: \(underlyingError)", context: "AppViewModel")
             return t("other__try_again")
         }
         return error.localizedDescription
@@ -803,12 +712,8 @@ extension AppViewModel {
 // MARK: Pending payment tracking
 
 extension AppViewModel {
-    func addPendingPaymentHash(_ hash: String, contactPaymentContext: ContactPaymentContext? = nil) {
+    func addPendingPaymentHash(_ hash: String) {
         pendingPaymentHashes.insert(hash)
-
-        if let contactPaymentContext {
-            pendingContactPaymentContexts[hash] = contactPaymentContext
-        }
     }
 
     /// Fails a pending send whose payment can no longer settle, as the payment's own failure event would.
@@ -823,53 +728,10 @@ extension AppViewModel {
         )
     }
 
-    func addPendingContactPaymentContext(_ hash: String, context: ContactPaymentContext?) {
-        guard let context else { return }
-        pendingContactPaymentContexts[hash] = context
-    }
-
-    func prepareResolvedOnchainContactContext(_ resolution: PaykitOnchainPaymentResolution, isHardware: Bool) {
-        if isHardware {
-            // Verified hardware activity already owns its contact, including later user edits.
-            consumeContactPaymentContext(forPendingPaymentHash: resolution.transactionId)
-        } else {
-            addPendingContactPaymentContext(
-                resolution.transactionId, context: ContactPaymentContext(publicKey: resolution.requestId.counterparty)
-            )
-        }
-    }
-
-    func contactPaymentContext(forPendingPaymentHash hash: String) -> ContactPaymentContext? {
-        pendingContactPaymentContexts[hash]
-    }
-
-    func consumeContactPaymentContext(forPendingPaymentHash hash: String) {
-        pendingContactPaymentContexts.removeValue(forKey: hash)
-    }
-
     /// Called by SendPendingScreen when it consumes a resolution. Clears the published value.
     func consumeSendSheetPendingResolution(paymentHash hash: String) {
         guard sendSheetPendingResolution?.paymentHash == hash else { return }
         sendSheetPendingResolution = nil
-    }
-
-    func retainPaykitOnchainPaymentResolution(_ resolution: PaykitOnchainPaymentResolution, identity: String?) {
-        guard PubkyPublicKeyFormat.matches(resolution.identity, identity),
-              contactPaymentContext?.incomingPaymentRequest?.id == resolution.requestId,
-              paykitOnchainPaymentResolution != resolution
-        else { return }
-        paykitOnchainPaymentResolution = resolution
-    }
-
-    func withPaykitOnchainPaymentResolution(_ resolution: PaykitOnchainPaymentResolution, operation: () async -> Void) async {
-        guard handlingPaykitOnchainResolutions.insert(resolution).inserted else { return }
-        defer { handlingPaykitOnchainResolutions.remove(resolution) }
-        await operation()
-    }
-
-    func consumePaykitOnchainPaymentResolution(_ resolution: PaykitOnchainPaymentResolution) {
-        guard paykitOnchainPaymentResolution == resolution else { return }
-        paykitOnchainPaymentResolution = nil
     }
 
     func beginQuickPay(paymentHash: String) {
@@ -887,47 +749,11 @@ extension AppViewModel {
     }
 }
 
-extension AppViewModel {
-    var paykitPaymentMethod: PublicPaykitService.MethodId {
-        if paykitUsesUsdt {
-            return .usdtArbitrum
-        }
-        return paykitBitcoinMethod(for: selectedWalletToPayFrom)
-    }
-
-    /// The method a send prices with. Spending with no Lightning payment to make funds the Spark leg to the on-chain
-    /// endpoint, so it takes that endpoint's price, the one the leg and its proof pay.
-    /// Amount picks the source and the asset: for a contact that lists USDT or is priced in another asset, and for a mixed
-    /// Bitcoin contact while Spark can carry a leg, so an amount no Lightning endpoint takes still reaches the router.
-    var contactPaymentPicksSource: Bool {
-        guard let context = contactPaymentContext else { return false }
-        return context.requiresAssetSelection || (context.hasMixedBitcoinEndpoints && paykitRoute?.offersSparkLeg == true)
-    }
-
-    func paykitBitcoinMethod(for wallet: WalletType) -> PublicPaykitService.MethodId {
-        if wallet == .lightning {
-            // A routed Spark leg pays its on-chain endpoint, whatever Lightning endpoint the contact also has.
-            if let leg = paykitRoute?.serviceLeg, let method = PublicPaykitService.MethodId(rawValue: leg.endpoint.methodId) {
-                return method
-            }
-            if lnurlPayData != nil {
-                return .bitcoinLightningLnurl
-            }
-            if scannedLightningInvoice == nil, let address = scannedOnchainInvoice?.address {
-                return PublicPaykitService.onchainMethodId(for: address)
-            }
-            return .bitcoinLightningBolt11
-        }
-        return PublicPaykitService.onchainMethodId(for: scannedOnchainInvoice?.address ?? "")
-    }
-}
-
 // MARK: Scanning/pasting handling
 
 extension AppViewModel {
     func handleScannedData(
         _ uri: String,
-        claimedContactPaymentContext: ContactPaymentContext? = nil,
         scope: ScanHandlingScope = .unrestricted,
         alternativeOnchainBalanceSats: UInt64 = 0,
         sendPresentationID: UUID? = nil,
@@ -938,12 +764,7 @@ extension AppViewModel {
         func isCurrentScanGeneration() -> Bool {
             isCurrentScan() && sendStateGeneration == expectedGeneration
         }
-        let handlingId = claimedContactPaymentContext?.id ?? UUID()
-        if let claimedContactPaymentContext {
-            guard ownsContactPaymentContext(claimedContactPaymentContext), scannedDataHandlingId == nil else {
-                throw CancellationError()
-            }
-        }
+        let handlingId = UUID()
         scannedDataHandlingId = handlingId
         didRejectScannedPayment = false
         defer {
@@ -952,78 +773,9 @@ extension AppViewModel {
             }
         }
 
-        if let context = claimedContactPaymentContext, scope != .onchainPayments,
-           context.requiresAssetSelection || context.hasMixedBitcoinEndpoints && scanPaymentOperations.canRouteThroughSpark()
-        {
-            resetSendState(preservingContactPaymentContext: true, ownerID: sendPresentationID)
-            expectedGeneration = sendStateGeneration
-            for endpoint in context.endpoints where endpoint.methodId != .usdtArbitrum {
-                let data = try await scanPaymentOperations.decodeInvoice(endpoint.paymentRequest)
-                try ensureScannedDataHandlingOwnership(handlingId, claimedContactPaymentContext: context, isCurrentScan: isCurrentScanGeneration)
-                switch data {
-                case let .onChain(invoice): scannedOnchainInvoice = invoice
-                case let .lightning(invoice): scannedLightningInvoice = invoice
-                case let .lnurlPay(data): lnurlPayData = data
-                default: break
-                }
-            }
-            let state = scanPaymentOperations.state()
-            let lightningMethod: PublicPaykitService.MethodId = lnurlPayData == nil ? .bitcoinLightningBolt11 : .bitcoinLightningLnurl
-            let lightningAmount = (try? context.incomingPaymentRequest?.payment(using: lightningMethod).amount.atomic) ??
-                scannedLightningInvoice?.amountSatoshis ?? lnurlPayData?.minSendableSat ?? 0
-            let hasLightning = scannedLightningInvoice != nil || lnurlPayData != nil
-            let canUseLightning = hasLightning && scanPaymentOperations.canSendLightning(max(1, lightningAmount))
-            paykitUsesUsdt = context.prefersUsdt(
-                onchainBalanceSats: max(state.spendableOnchainBalanceSats, alternativeOnchainBalanceSats),
-                canSendLightning: canUseLightning,
-                usdtBalance: usdtBalance() ?? 0,
-                isUsdtEnabled: SettingsViewModel.shared.isUsdtEnabled
-            ) || context.incomingPaymentRequest.map { PaykitUsdtPaymentService.shared.hasBinding(for: $0.id) } == true
-            selectedWalletToPayFrom = canUseLightning || (hasLightning && scannedOnchainInvoice == nil) ? .lightning : .onchain
-            // A Spark leg can pay the on-chain endpoint from Spending here too, whatever Lightning can pay now: an amount
-            // entered later can pass Lightning's limit, and the router still picks a direct payment that works.
-            if scannedOnchainInvoice != nil,
-               let route = PaykitRouteService.routeUi(for: context, canRouteThroughSpark: scanPaymentOperations.canRouteThroughSpark()),
-               route.offersSparkLeg
-            {
-                paykitRoute = route
-                // A request keeps its source here; its Confirm asks the router.
-                if !hasLightning, context.incomingPaymentRequest == nil,
-                   max(state.spendableOnchainBalanceSats, alternativeOnchainBalanceSats) <= UInt64(Env.dustLimit)
-                {
-                    selectedWalletToPayFrom = .lightning
-                }
-            }
-            let canSelectUsdt = SettingsViewModel.shared.isUsdtEnabled && context.endpoints.contains { $0.methodId == .usdtArbitrum }
-            if !paykitUsesUsdt, !canSelectUsdt, let request = context.incomingPaymentRequest {
-                do {
-                    let terms = try request.payment(using: paykitPaymentMethod)
-                    let minimumAmount = selectedWalletToPayFrom == .lightning ? max(1, lnurlPayData?.minSendableSat ?? 1) : UInt64(Env.dustLimit)
-                    guard terms.isValid(at: Date()), terms.amount.atomic >= minimumAmount else { return }
-                    paykitPaymentTerms = terms
-                    paykitReviewedAmount = terms.amount
-                } catch PaykitAmountError.rateUnavailable {
-                    return
-                }
-            }
-            return
-        }
-
-        let rawUri: String
-        if scope == .onchainPayments, let context = claimedContactPaymentContext, !context.endpoints.isEmpty {
-            guard let endpoint = context.endpoints.first(where: { $0.methodId.onchainNetwork != nil }) else {
-                throw ScanHandlingError.unsupportedRequest
-            }
-            rawUri = endpoint.paymentRequest
-        } else {
-            rawUri = uri
-        }
+        let rawUri = uri
         let sourceURI = Self.normalizePaymentInput(rawUri, scope: scope)
         let uri = PubkyAuthRequest.normalizedProtocolURL(sourceURI)
-        if let claimedContactPaymentContext, PubkyAuthRequest.isProtocolURL(sourceURI) {
-            releaseContactPaymentContext(claimedContactPaymentContext)
-            throw ScanHandlingError.pubkyAuthRequest
-        }
         if PubkyAuthRequest.isProtocolURL(uri), !PubkyAuthRequest.isProtocolURL(rawUri) {
             throw ScanHandlingError.pubkyAuthRequest
         }
@@ -1038,11 +790,7 @@ extension AppViewModel {
                 throw ScanHandlingError.unsupportedRequest
             }
             let data = try await scanPaymentOperations.decodeInvoice(uri)
-            try ensureScannedDataHandlingOwnership(
-                handlingId,
-                claimedContactPaymentContext: claimedContactPaymentContext,
-                isCurrentScan: isCurrentScanGeneration
-            )
+            try ensureScannedDataHandlingOwnership(handlingId, isCurrentScan: isCurrentScanGeneration)
             guard ShopPaymentRequest.isSupported(data) else { throw ScanHandlingError.unsupportedRequest }
             prevalidatedPaymentRequest = data
         } else {
@@ -1050,7 +798,7 @@ extension AppViewModel {
         }
 
         // Reset send state before handling new data
-        resetSendState(preservingContactPaymentContext: claimedContactPaymentContext != nil, ownerID: sendPresentationID)
+        resetSendState(ownerID: sendPresentationID)
         expectedGeneration = sendStateGeneration
 
         if scope == .unrestricted, let samRockSetup = SamRockSetupRequest.parse(uri) {
@@ -1067,15 +815,6 @@ extension AppViewModel {
             guard scope == .unrestricted else {
                 throw ScanHandlingError.pubkyAuthRequest
             }
-            guard PaykitFeatureFlags.isUIEnabled else {
-                toast(
-                    type: .error,
-                    title: t("other__scan_err_decoding"),
-                    description: t("other__scan__error__generic"),
-                    accessibilityIdentifier: "InvalidAddressToast"
-                )
-                return
-            }
             await handlePubkyAuthApproval(sourceURI)
             return
         }
@@ -1085,11 +824,7 @@ extension AppViewModel {
             data = prevalidatedPaymentRequest
         } else {
             data = try await scanPaymentOperations.decodeInvoice(uri)
-            try ensureScannedDataHandlingOwnership(
-                handlingId,
-                claimedContactPaymentContext: claimedContactPaymentContext,
-                isCurrentScan: isCurrentScanGeneration
-            )
+            try ensureScannedDataHandlingOwnership(handlingId, isCurrentScan: isCurrentScanGeneration)
         }
         let paymentState = scanPaymentOperations.state()
 
@@ -1100,9 +835,6 @@ extension AppViewModel {
         switch data {
         // BIP21 (Unified) invoice handling
         case let .onChain(invoice):
-            let requestedAmount = try contactPaymentContext?.incomingPaymentRequest?.payment(
-                using: PublicPaykitService.onchainMethodId(for: invoice.address)
-            ).amount.atomic
             // Check network first - treat wrong network as decoding error
             let addressValidation = try? validateBitcoinAddress(address: invoice.address)
             let addressNetwork: LDKNode.Network? = addressValidation.map { NetworkValidationHelper.convertNetworkType($0.network) }
@@ -1119,27 +851,19 @@ extension AppViewModel {
             if scope != .onchainPayments, let lnInvoice = invoice.params?["lightning"] {
                 // Lightning invoice param found, prefer lightning payment if invoice is valid
                 let lightningData = try await scanPaymentOperations.decodeInvoice(lnInvoice)
-                try ensureScannedDataHandlingOwnership(
-                    handlingId,
-                    claimedContactPaymentContext: claimedContactPaymentContext,
-                    isCurrentScan: isCurrentScanGeneration
-                )
+                try ensureScannedDataHandlingOwnership(handlingId, isCurrentScan: isCurrentScanGeneration)
                 if case let .lightning(lightningInvoice) = lightningData {
                     // Check lightning invoice network
                     let lnNetwork = NetworkValidationHelper.convertNetworkType(lightningInvoice.networkType)
                     let lnNetworkMatch = !NetworkValidationHelper.isNetworkMismatch(addressNetwork: lnNetwork, currentNetwork: Env.network)
 
-                    if lnNetworkMatch, !lightningInvoice.isExpired,
-                       contactPaymentContext?.incomingPaymentRequest?
-                           .acceptsLightningInvoiceAmount(satoshis: lightningInvoice.amountSatoshis) != false
-                    {
+                    if lnNetworkMatch, !lightningInvoice.isExpired {
                         let nodeIsRunning = paymentState.isNodeRunning
 
                         if nodeIsRunning {
                             // Node is running → we have fresh balances; validate immediately.
                             // Prefer lightning; if insufficient or no channels/capacity, fall back to onchain.
-                            let lightningAmount = try contactPaymentContext?.incomingPaymentRequest?
-                                .payment(using: .bitcoinLightningBolt11).amount.atomic ?? lightningInvoice.amountSatoshis
+                            let lightningAmount = lightningInvoice.amountSatoshis
                             let canSendLightning = scanPaymentOperations.canSendLightning(lightningAmount)
 
                             if canSendLightning {
@@ -1165,7 +889,7 @@ extension AppViewModel {
                                 alternativeOnchainBalanceSats
                             )
                             guard validateOnchainBalance(
-                                invoiceAmount: requestedAmount ?? invoice.amountSatoshis,
+                                invoiceAmount: invoice.amountSatoshis,
                                 onchainBalance: onchainBalance
                             ) else {
                                 return
@@ -1186,34 +910,7 @@ extension AppViewModel {
             }
 
             // Fallback to on-chain if address is available
-            guard !invoice.address.isEmpty, validateIncomingOnchainPaymentRequestAmount(requestedAmount ?? invoice.amountSatoshis) else { return }
-
-            // An on-chain contact payment opens with Spending as a source while Spark can carry it there, whether or
-            // not Savings covers it; Spending is the default when Savings holds no more than dust.
-            if let context = contactPaymentContext, scope != .onchainPayments,
-               let route = PaykitRouteService.routeUi(for: context, canRouteThroughSpark: scanPaymentOperations.canRouteThroughSpark()),
-               route.offersSparkLeg
-            {
-                handleScannedOnchainInvoice(invoice)
-                paykitRoute = route
-                if max(paymentState.spendableOnchainBalanceSats, alternativeOnchainBalanceSats) <= UInt64(Env.dustLimit) {
-                    selectedWalletToPayFrom = .lightning
-                }
-                return
-            }
-
-            // Without a Spark leg, a Pubky Swaps provider can pay it from Spending: the router weighs swaps after service legs.
-            if let context = contactPaymentContext, let route = PubkySwapsRouteService.route(
-                for: context,
-                address: invoice.address,
-                onchainBalanceSats: max(paymentState.spendableOnchainBalanceSats, alternativeOnchainBalanceSats),
-                lightningBalanceSats: paymentState.totalLightningBalanceSats
-            ) {
-                handleScannedOnchainInvoice(invoice)
-                paykitSwapRoute = route
-                selectedWalletToPayFrom = .lightning
-                return
-            }
+            guard !invoice.address.isEmpty, validateIncomingOnchainPaymentRequestAmount(invoice.amountSatoshis) else { return }
 
             // If node is running, validate balance immediately
             if paymentState.isNodeRunning {
@@ -1222,7 +919,7 @@ extension AppViewModel {
                     alternativeOnchainBalanceSats
                 )
                 guard validateOnchainBalance(
-                    invoiceAmount: requestedAmount ?? invoice.amountSatoshis,
+                    invoiceAmount: invoice.amountSatoshis,
                     onchainBalance: onchainBalance
                 ) else {
                     return
@@ -1231,7 +928,6 @@ extension AppViewModel {
 
             handleScannedOnchainInvoice(invoice)
         case let .lightning(invoice):
-            let requestedAmount = try contactPaymentContext?.incomingPaymentRequest?.payment(using: .bitcoinLightningBolt11).amount.atomic
             // Check network first - treat wrong network as decoding error
             let invoiceNetwork = NetworkValidationHelper.convertNetworkType(invoice.networkType)
             if NetworkValidationHelper.isNetworkMismatch(addressNetwork: invoiceNetwork, currentNetwork: Env.network) {
@@ -1254,13 +950,9 @@ extension AppViewModel {
                 return
             }
 
-            guard contactPaymentContext?.incomingPaymentRequest?.acceptsLightningInvoiceAmount(satoshis: invoice.amountSatoshis) != false else {
-                throw PaykitPaymentRequestError.amountMismatch
-            }
-
             // If node is running, we can check for channels and validate immediately
             if paymentState.isNodeRunning {
-                let paymentAmount = requestedAmount ?? invoice.amountSatoshis
+                let paymentAmount = invoice.amountSatoshis
                 // If user has no channels at all, they can never pay a pure lightning invoice.
                 // Show insufficient spending toast and do not navigate to the send flow.
                 if !paymentState.hasChannels, !paymentState.hasChannelFreeRail {
@@ -1300,19 +992,7 @@ extension AppViewModel {
             handleNodeUri(url)
         case .pubkyAuth:
             guard PubkyAuthRequest.isProtocolURL(rawUri) else {
-                if let claimedContactPaymentContext {
-                    releaseContactPaymentContext(claimedContactPaymentContext)
-                }
                 throw ScanHandlingError.pubkyAuthRequest
-            }
-            guard PaykitFeatureFlags.isUIEnabled else {
-                toast(
-                    type: .error,
-                    title: t("other__scan_err_decoding"),
-                    description: t("other__scan__error__generic"),
-                    accessibilityIdentifier: "InvalidAddressToast"
-                )
-                return
             }
             await handlePubkyAuthApproval(sourceURI)
         default:
@@ -1333,15 +1013,8 @@ extension AppViewModel {
         }
     }
 
-    private func ensureScannedDataHandlingOwnership(
-        _ handlingId: UUID,
-        claimedContactPaymentContext: ContactPaymentContext?,
-        isCurrentScan: () -> Bool
-    ) throws {
+    private func ensureScannedDataHandlingOwnership(_ handlingId: UUID, isCurrentScan: () -> Bool) throws {
         guard scannedDataHandlingId == handlingId, isCurrentScan(), !Task.isCancelled else { throw CancellationError() }
-        if let claimedContactPaymentContext {
-            guard ownsContactPaymentContext(claimedContactPaymentContext) else { throw CancellationError() }
-        }
     }
 
     private func handleBTCPayConnection(_ setup: SamRockSetupRequest) {
@@ -1383,23 +1056,6 @@ extension AppViewModel {
         }
     }
 
-    func handleRetainedHardwarePayment(_ proof: PendingPaykitPaymentProof, context: ContactPaymentContext) throws {
-        guard ownsContactPaymentContext(context), let request = context.incomingPaymentRequest,
-              context.publicKey == request.counterparty,
-              PrivatePaykitService.retainedHardwarePaymentLaunchResult(proof: proof, request: request) != nil,
-              let address = proof.onchainAddress, let amount = proof.onchainAmountSats,
-              let method = PublicPaykitService.MethodId(rawValue: proof.paymentEndpointIdentifier)
-        else {
-            throw PaykitPaymentRequestError.requestUnavailable
-        }
-        paykitPaymentTerms = try request.payment(using: method, quoteId: proof.conversionQuoteId)
-        paykitReviewedAmount = paykitPaymentTerms?.amount
-        // This route submits an existing transaction, so it never admits fresh inputs against a balance.
-        handleScannedOnchainInvoice(OnChainInvoice(
-            address: address, amountSatoshis: amount, label: nil, message: nil, params: nil
-        ))
-    }
-
     private func handleScannedOnchainInvoice(_ invoice: OnChainInvoice) {
         selectedWalletToPayFrom = .onchain
         scannedOnchainInvoice = invoice
@@ -1407,13 +1063,6 @@ extension AppViewModel {
     }
 
     func handleLnurlPayInvoice(_ data: LnurlPayData) throws {
-        let requestedAmount = try contactPaymentContext?.incomingPaymentRequest?.payment(using: .bitcoinLightningLnurl, at: Date()).amount.atomic
-        if let requestedAmount,
-           requestedAmount < data.minSendableSat || requestedAmount > data.maxSendableSat
-        {
-            throw PaykitPaymentRequestError.amountMismatch
-        }
-
         let paymentState = scanPaymentOperations.state()
         guard paymentState.isNodeRunning else {
             toast(type: .error, title: "Lightning not running", description: "Please try again later.")
@@ -1421,10 +1070,6 @@ extension AppViewModel {
         }
 
         let lightningBalance = paymentState.totalLightningBalanceSats
-        if let requestedAmount, !scanPaymentOperations.canSendLightning(requestedAmount) {
-            showInsufficientSpendingToast(invoiceAmount: requestedAmount, spendingBalance: lightningBalance)
-            return
-        }
         if lightningBalance < max(1, data.minSendableSat) {
             toast(
                 type: .warning,
@@ -1574,73 +1219,18 @@ extension AppViewModel {
         navigationViewModel.navigate(.fundManual(nodeUri: url))
     }
 
-    func claimContactPaymentContext(_ context: ContactPaymentContext, isPreparationCurrent: (() -> Bool)? = nil) -> Bool {
-        if let preparation = contactPaymentPreparation, !preparation.isCurrent() {
-            discardContactPaymentPreparation(id: preparation.id)
-        }
-        guard contactPaymentContext == nil, scannedDataHandlingId == nil else { return false }
-        contactPaymentContext = context
-        contactPaymentPreparation = isPreparationCurrent.map { (context.id, $0) }
-        return true
-    }
-
-    func finishContactPaymentPreparation(id: UUID) {
-        if contactPaymentPreparation?.id == id {
-            contactPaymentPreparation = nil
-        }
-    }
-
-    /// Reclaims a dismissed contact's scan even if its decoder has not responded to task cancellation.
-    func discardContactPaymentPreparation(id: UUID) {
-        guard contactPaymentContext?.id == id, scannedDataHandlingId == nil || scannedDataHandlingId == id else { return }
-        resetSendState()
-        if scannedDataHandlingId == id {
-            scannedDataHandlingId = nil
-        }
-    }
-
-    func ownsContactPaymentContext(_ context: ContactPaymentContext) -> Bool {
-        contactPaymentContext?.id == context.id
-    }
-
-    private func releaseContactPaymentContext(_ context: ContactPaymentContext) {
-        guard ownsContactPaymentContext(context) else { return }
-        finishContactPaymentPreparation(id: context.id)
-        contactPaymentContext = nil
-    }
-
-    /// Drops the context and decoded payment a contact selection left behind once the user is back on the contact picker.
-    /// A scan in flight, a payment request, another send's state and a replacement context are kept.
-    @discardableResult
-    func releaseAbandonedContactSelection(contextID: UUID, ownerID: UUID?) -> Bool {
-        guard let context = contactPaymentContext, context.id == contextID, context.incomingPaymentRequest == nil,
-              scannedDataHandlingId == nil, let ownerID, sendStateOwnerID == ownerID else { return false }
-        resetSendState(ownerID: ownerID)
-        return true
-    }
-
     var hasSendPaymentTarget: Bool {
-        paykitUsesUsdt || scannedLightningInvoice != nil || scannedOnchainInvoice != nil || lnurlPayData != nil
+        scannedLightningInvoice != nil || scannedOnchainInvoice != nil || lnurlPayData != nil
     }
 
-    func resetSendState(preservingContactPaymentContext: Bool = false, ownerID: UUID? = nil) {
+    func resetSendState(ownerID: UUID? = nil) {
         sendStateOwnerID = ownerID
         sendStateGeneration = UUID()
-        paykitUsesUsdt = false
-        paykitSwapRoute = nil
-        paykitRoute = nil
-        paykitReviewedAmount = nil
-        paykitPaymentTerms = nil
         scannedLightningInvoice = nil
         scannedOnchainInvoice = nil
         selectedWalletToPayFrom = .onchain // Reset to default
         lnurlPayData = nil
         lnurlWithdrawData = nil
-        if !preservingContactPaymentContext {
-            contactPaymentPreparation = nil
-            contactPaymentContext = nil
-            paykitOnchainPaymentResolution = nil
-        }
         resetQuickPay()
     }
 }
@@ -2018,10 +1608,7 @@ extension AppViewModel {
             await CoreService.shared.activity.markOnchainActivityAsSeen(txid: txid)
 
             await MainActor.run {
-                sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: sats, paymentId: txid))
-            }
-            if PaykitFeatureFlags.isUIEnabled {
-                await PaykitReceiptService.shared.reconcile()
+                sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: sats))
             }
         }
     }
@@ -2086,7 +1673,7 @@ extension AppViewModel {
 
     func handleLdkNodeEvent(_ event: Event) {
         switch event {
-        case let .paymentReceived(paymentId, paymentHash, amountMsat, _):
+        case let .paymentReceived(paymentId, _, amountMsat, _):
             Task {
                 if let paymentId {
                     if await CoreService.shared.activity.isActivitySeen(id: paymentId) {
@@ -2099,12 +1686,8 @@ extension AppViewModel {
                     let sats = LightningAmountConversion.satsCeil(fromMsats: amountMsat)
                     sheetViewModel.showSheet(
                         .receivedTx,
-                        data: ReceivedTxSheetDetails(type: .lightning, sats: sats, paymentId: paymentHash)
+                        data: ReceivedTxSheetDetails(type: .lightning, sats: sats)
                     )
-                }
-                if PaykitFeatureFlags.isUIEnabled {
-                    try? await CoreService.shared.activity.syncLdkNodePayments(LightningService.shared.listPayments() ?? [])
-                    await PaykitReceiptService.shared.reconcile()
                 }
             }
         case .channelPending(channelId: _, userChannelId: _, formerTemporaryChannelId: _, counterpartyNodeId: _, fundingTxo: _):
@@ -2124,15 +1707,7 @@ extension AppViewModel {
             }
         case .channelClosed(channelId: _, userChannelId: _, counterpartyNodeId: _, reason: _):
             break
-        case let .paymentSuccessful(paymentId, paymentHash, paymentPreimage, feePaidMsat):
-            Task {
-                await PaykitPaymentProofService.shared.completeLightningPayment(
-                    paymentHash: paymentHash,
-                    preimage: paymentPreimage,
-                    priority: .interactive
-                )
-                await PaykitAllowanceExecutor.shared.lightningPaymentSettled(paymentHash: paymentHash, succeeded: true)
-            }
+        case let .paymentSuccessful(paymentId, paymentHash, _, feePaidMsat):
             let outcome = QuickPayPaymentCoordinator.shared.complete(
                 paymentId: paymentId,
                 paymentHash: paymentHash,
@@ -2164,12 +1739,6 @@ extension AppViewModel {
                 success: false
             )
             let hash = paymentHash ?? outcome.invoicePaymentHash ?? paymentId
-            if let paymentHash = paymentHash ?? paymentId {
-                Task {
-                    await PaykitPaymentProofService.shared.failLightningPayment(paymentHash: paymentHash)
-                    await PaykitAllowanceExecutor.shared.lightningPaymentSettled(paymentHash: paymentHash, succeeded: false)
-                }
-            }
             let awaitingSheet = hash.map { pendingPaymentHashes.contains($0) } ?? false
             if let hash, awaitingSheet {
                 pendingPaymentHashes.remove(hash)

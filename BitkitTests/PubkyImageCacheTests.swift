@@ -1,6 +1,6 @@
 @testable import Bitkit
+import BitkitCore
 import CryptoKit
-import Paykit
 import UIKit
 import XCTest
 
@@ -225,12 +225,9 @@ final class PubkyImageCacheTests: XCTestCase {
 
     /// Contacts refetched each avatar that cannot load every time it appeared: 4 failing URIs, 5 times each, 2 reads a time.
     func testPermanentFailureSkipsTheNetworkUntilTheCacheIsCleared() async throws {
-        // `PaykitError.Protocol` would name the metatype, so the case is spelled with a contextual type.
-        let oversize: PaykitError = .Protocol(code: "protocol_error", context: "fetch Pubky file: resource exceeds maximum size of 1048576 bytes")
         let permanentErrors: [Error] = [
             PubkyServiceError.profileNotFound,
-            PaykitError.NotFound(code: "not_found", context: "fetch Pubky file"),
-            oversize,
+            PubkyError.InvalidInput(reason: "fetch Pubky file: resource exceeds maximum size of 1048576 bytes"),
         ]
         for error in permanentErrors {
             let directory = try temporaryDirectory()
@@ -259,7 +256,7 @@ final class PubkyImageCacheTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let clock = TestClock()
         let cache = PubkyImageCache(diskDirectory: directory, currentDate: { clock.now() })
-        let fetches = FileFetchStub(failingWith: PaykitError.Transport(code: "transport_error", context: "fetch Pubky file"))
+        let fetches = FileFetchStub(failingWith: PubkyError.FetchFailed(reason: "fetch Pubky file"))
         let load = { try await PubkyImage.loadImageOffMain(uri: self.avatarURI, cache: cache, fetchFile: { try await fetches.fetch($0, $1) }) }
 
         _ = try? await load()
@@ -325,7 +322,8 @@ final class PubkyImageCacheTests: XCTestCase {
         return cacheDirectory.appendingPathComponent(hash)
     }
 
-    private func waitForFile(at path: URL, attempts: Int = 10) async -> Bool {
+    /// Up to 5 seconds, so a busy CI runner's disk write still lands; returns as soon as it does.
+    private func waitForFile(at path: URL, attempts: Int = 100) async -> Bool {
         for _ in 0 ..< attempts {
             if FileManager.default.fileExists(atPath: path.path) {
                 return true
@@ -335,7 +333,7 @@ final class PubkyImageCacheTests: XCTestCase {
         return false
     }
 
-    private func waitForMissingFile(at path: URL, attempts: Int = 10) async -> Bool {
+    private func waitForMissingFile(at path: URL, attempts: Int = 100) async -> Bool {
         for _ in 0 ..< attempts {
             if !FileManager.default.fileExists(atPath: path.path) {
                 return true

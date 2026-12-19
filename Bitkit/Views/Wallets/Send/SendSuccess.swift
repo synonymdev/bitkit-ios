@@ -10,26 +10,15 @@ struct SendSuccess: View {
 
     let paymentId: String // The payment hash or txid from the successful payment
     let walletId: String
-    let isInitialSubscriptionPayment: Bool
     let isRecoveredPayment: Bool
 
-    init(
-        paymentId: String,
-        walletId: String = WalletScope.default,
-        isInitialSubscriptionPayment: Bool = false,
-        isRecoveredPayment: Bool = false
-    ) {
+    init(paymentId: String, walletId: String = WalletScope.default, isRecoveredPayment: Bool = false) {
         self.paymentId = paymentId
         self.walletId = walletId
-        self.isInitialSubscriptionPayment = isInitialSubscriptionPayment
         self.isRecoveredPayment = isRecoveredPayment
     }
 
     @State private var foundActivity: Activity?
-
-    private var paymentProofKind: PaykitPaymentProofKind {
-        app.selectedWalletToPayFrom == .onchain ? .onchain : .lightning
-    }
 
     private var successDisplaySats: Int? {
         Self.displayAmountSats(isRecoveredPayment: isRecoveredPayment, activity: foundActivity, draftAmount: draftAmountSats)
@@ -60,19 +49,11 @@ struct SendSuccess: View {
     }
 
     var body: some View {
-        Group {
-            if isInitialSubscriptionPayment {
-                SubscriptionSuccessView(paymentProofKind: paymentProofKind) {
-                    sheets.hideSheet(reason: "Initial subscription payment completed")
-                }
-            } else {
-                standardSuccess
-            }
-        }
-        .navigationBarHidden(true)
-        .allowSwipeBack(false)
-        .sheetBackground()
-        .task { await searchForActivity() }
+        standardSuccess
+            .navigationBarHidden(true)
+            .allowSwipeBack(false)
+            .sheetBackground()
+            .task { await searchForActivity() }
     }
 
     private var standardSuccess: some View {
@@ -125,17 +106,13 @@ struct SendSuccess: View {
 
     private func searchForActivity() async {
         do {
-            let activity = try await tryNTimes(
+            foundActivity = try await tryNTimes(
                 toTry: {
                     try await findActivity()
                 },
                 times: 12,
                 interval: 5
             )
-
-            await applyPendingContactContextIfNeeded()
-            let updatedActivity = try? await findActivity()
-            foundActivity = updatedActivity ?? activity
         } catch {
             Logger.warn("Could not find activity for payment ID: \(paymentId) after 12 attempts")
         }
@@ -153,23 +130,5 @@ struct SendSuccess: View {
             throw AppError(message: "Activity not found", debugMessage: "Could not find recovered activity for payment ID: \(paymentId)")
         }
         return .onchain(activity)
-    }
-
-    private func applyPendingContactContextIfNeeded() async {
-        guard let contactPublicKey = app.contactPaymentContext(forPendingPaymentHash: paymentId)?.publicKey else {
-            return
-        }
-
-        do {
-            try await activityListViewModel.setContact(
-                contactPublicKey,
-                forPaymentId: paymentId,
-                walletId: walletId,
-                syncLdkPayments: false
-            )
-            app.consumeContactPaymentContext(forPendingPaymentHash: paymentId)
-        } catch {
-            Logger.warn("Failed to set pending contact for payment \(paymentId): \(error)", context: "SendSuccess")
-        }
     }
 }

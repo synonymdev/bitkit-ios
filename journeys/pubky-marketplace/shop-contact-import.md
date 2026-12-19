@@ -7,6 +7,10 @@ Run the same cases on iOS and Android. Record the app commit, SDK version, buyer
 seller public keys, marker publication time, request id and lifecycle transitions.
 Never record credentials or Paykit secrets.
 
+Contacts and the Shop contact import are not on this branch: Paykit UI is off and Contacts
+shows Coming Soon, so these cases can't run here. They return with contacts on
+`paykit-v02/contacts-local`, and the contract below describes them there.
+
 ## Contract
 
 Shop writes a permanent marker at
@@ -16,12 +20,19 @@ matching `seller` and positive `completedAt` fields. The seller must publish
 `recordType: "shop"` and matching `ownerPubky`. Any app with the buyer's pubky.app
 write capability can create a marker; a storefront is not proof that Shop wrote it.
 
-Bitkit processes up to ten markers per existing request poll or foreground trigger.
-An empty page restarts discovery; a short page does not end it. Large histories and
-failed reads can take several polls. This is not a fixed checkout-latency guarantee.
-Only missing, unblocked contacts are imported. Existing labels and records remain
-unchanged, and contact deletion's persisted peer block prevents automatic re-addition.
-The normal contact-change observer starts linking; importing never authorizes payment.
+On Paykit v0.2 Bitkit processes one page of up to ten markers each time the Paykit
+wallet opens, the signed-in session settles, or the app returns to the foreground
+with Paykit UI enabled. An empty page restarts discovery; a short page does not end it.
+Large histories and failed reads can take several of these triggers. This is not a
+fixed checkout-latency guarantee. Only missing, unblocked contacts are imported: an
+import keeps the peer and allows it to connect in the open wallet. Existing labels
+and records remain unchanged, and a deleted contact stays blocked in the wallet, so
+it is not added again. A pubky linked from Pubky Ring has no contacts, so nothing is
+imported for it. Importing never authorizes payment.
+
+The cases below were written for Paykit v0.1, where imports ran on each request poll
+and started linking; on v0.2 read "poll" as one of the triggers above and drop the
+linking checks.
 
 ## Cases
 

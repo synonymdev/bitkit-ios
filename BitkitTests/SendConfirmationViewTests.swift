@@ -68,23 +68,18 @@ final class SendConfirmationViewTests: XCTestCase {
         XCTAssertFalse(review.covers(address: "bcrt1qexample", amountSats: 19788, feeRate: 1, utxos: nil))
     }
 
-    func testLightningPaymentRejectsAmountsThatDifferFromTheFixedInvoice() async throws {
+    func testLightningPaymentRejectsAmountsThatDifferFromTheFixedInvoice() {
         for (invoiceAmount, reviewedAmount, expectedSend) in [(10000, 1000, false), (10000, 10000, true), (0, 1000, true)] {
-            var sent = false
             do {
-                try await SendConfirmationView.sendLightningPayment(
+                try SendConfirmationView.checkLightningAmount(
                     invoiceAmountSats: UInt64(invoiceAmount),
-                    reviewedAmountSats: UInt64(reviewedAmount),
-                    request: nil,
-                    authorize: { _ in },
-                    onAuthorizationFailure: { _ in }
-                ) { _ in sent = true }
+                    reviewedAmountSats: UInt64(reviewedAmount)
+                )
                 XCTAssertTrue(expectedSend)
             } catch {
                 XCTAssertFalse(expectedSend)
-                XCTAssertEqual(error as? PaykitPaymentRequestError, .amountMismatch)
+                XCTAssertEqual((error as? Bitkit.AppError)?.debugMessage, "The send amount differs from the invoice amount")
             }
-            XCTAssertEqual(sent, expectedSend)
         }
     }
 
@@ -161,72 +156,6 @@ final class SendConfirmationViewTests: XCTestCase {
         XCTAssertNil(SendAmountView.amountInputCap(availableSats: 0, retainedRetrySats: nil))
     }
 
-    func testAutomaticPaymentRequiresManualConfirmationOnlyForHardwareFunding() {
-        for isHardwarePayment in [false, true] {
-            XCTAssertEqual(
-                SendConfirmationView.requiresManualConfirmation(
-                    isAutomatic: true,
-                    isHardwarePayment: isHardwarePayment
-                ),
-                isHardwarePayment
-            )
-            XCTAssertFalse(SendConfirmationView.requiresManualConfirmation(
-                isAutomatic: false,
-                isHardwarePayment: isHardwarePayment
-            ))
-        }
-    }
-
-    func testAutomaticPaymentStartsOnlyAfterSetupAndWalletSwitchFinish() {
-        XCTAssertTrue(SendConfirmationView.canStartAutomaticPayment(
-            shouldAutomaticallyPay: true, hasStartedAutomaticPayment: false, isSetupPending: false, isPreparingWallet: false
-        ))
-        XCTAssertFalse(SendConfirmationView.canStartAutomaticPayment(
-            shouldAutomaticallyPay: true, hasStartedAutomaticPayment: false, isSetupPending: false, isPreparingWallet: true
-        ))
-        XCTAssertFalse(SendConfirmationView.canStartAutomaticPayment(
-            shouldAutomaticallyPay: true, hasStartedAutomaticPayment: false, isSetupPending: true, isPreparingWallet: false
-        ))
-        XCTAssertFalse(SendConfirmationView.canStartAutomaticPayment(
-            shouldAutomaticallyPay: true, hasStartedAutomaticPayment: true, isSetupPending: false, isPreparingWallet: false
-        ))
-        XCTAssertFalse(SendConfirmationView.canStartAutomaticPayment(
-            shouldAutomaticallyPay: false, hasStartedAutomaticPayment: false, isSetupPending: false, isPreparingWallet: false
-        ))
-    }
-
-    func testARouteRefusedWhenConfirmOpensKeepsTheSwipeAndTheAutomaticPaymentOff() {
-        // Confirm's first routing call keeps a refusal the way a source switch does.
-        let refused = SendConfirmationView.refusedRouteSource(after: .refused, on: .lightning, previous: nil)
-
-        XCTAssertFalse(SendConfirmationView.canStartAutomaticPayment(
-            shouldAutomaticallyPay: true,
-            hasStartedAutomaticPayment: false,
-            isSetupPending: false,
-            isPreparingWallet: false,
-            isRouteRefused: refused == .lightning
-        ), "an automatic attempt must not pay a source the router refused")
-        XCTAssertTrue(SendConfirmationView.isSwipeDisabled(
-            walletType: .lightning,
-            isHardwarePayment: false,
-            isHardwareConfirmationUnavailable: false,
-            feeRate: 5,
-            isRouteRefused: refused == .lightning
-        ))
-    }
-
-    func testAutomaticPaymentAwaitsFeeRateOnlyWhileItIsLoading() {
-        XCTAssertTrue(SendConfirmationView.automaticPaymentAwaitsFeeRate(isFeeRateMissing: true, feeRateLoadFailed: false))
-        XCTAssertFalse(SendConfirmationView.automaticPaymentAwaitsFeeRate(isFeeRateMissing: true, feeRateLoadFailed: true))
-        XCTAssertFalse(SendConfirmationView.automaticPaymentAwaitsFeeRate(isFeeRateMissing: false, feeRateLoadFailed: false))
-    }
-
-    func testAutomaticPaymentLacksFeeOnlyForOnchainWithoutCalculatedFee() {
-        XCTAssertTrue(SendConfirmationView.automaticPaymentLacksFee(walletType: .onchain, transactionFee: 0))
-        XCTAssertFalse(SendConfirmationView.automaticPaymentLacksFee(walletType: .onchain, transactionFee: 143))
-        XCTAssertFalse(SendConfirmationView.automaticPaymentLacksFee(walletType: .lightning, transactionFee: 0))
-    }
-
     func testManualCoinSelectionIsNeededOnlyForOnchainSavingsWithoutSelectedCoins() {
         func needs(_ walletType: WalletType, hardware: Bool = false, method: CoinSelectionMethod = .manual) -> Bool {
             SendConfirmationView.needsManualCoinSelection(
@@ -246,160 +175,6 @@ final class SendConfirmationViewTests: XCTestCase {
             coinSelectionMethod: .manual,
             selectedUtxos: []
         ))
-    }
-
-    func testManuallyChosenCoinsAreDetectedOnlyForOnchainSavingsWithManualSelection() {
-        func hasChosen(
-            _ walletType: WalletType = .onchain, hardware: Bool = false, method: CoinSelectionMethod = .manual,
-            utxos: [SpendableUtxo]?
-        ) -> Bool {
-            SendConfirmationView.hasManuallyChosenCoins(
-                walletType: walletType,
-                isHardwarePayment: hardware,
-                coinSelectionMethod: method,
-                selectedUtxos: utxos
-            )
-        }
-        let utxo = SpendableUtxo(outpoint: OutPoint(txid: "00", vout: 0), valueSats: 1000)
-        XCTAssertTrue(hasChosen(utxos: [utxo]))
-        XCTAssertFalse(hasChosen(utxos: nil))
-        XCTAssertFalse(hasChosen(utxos: []))
-        XCTAssertFalse(hasChosen(.lightning, utxos: [utxo]))
-        XCTAssertFalse(hasChosen(hardware: true, utxos: [utxo]))
-        XCTAssertFalse(hasChosen(method: .autopilot, utxos: [utxo]))
-    }
-
-    func testLightningFailureReleasesOnlyDefinitePreSubmissionAttempts() {
-        XCTAssertEqual(
-            SendConfirmationView.privatePaymentListOutcomeForLightningFailure(
-                paymentSubmitted: false,
-                proofFailureWasDefinite: true
-            ),
-            .definitePreBroadcastFailure
-        )
-        XCTAssertEqual(
-            SendConfirmationView.privatePaymentListOutcomeForLightningFailure(
-                paymentSubmitted: false,
-                proofFailureWasDefinite: false
-            ),
-            .uncertain
-        )
-        XCTAssertEqual(
-            SendConfirmationView.privatePaymentListOutcomeForLightningFailure(
-                paymentSubmitted: true,
-                proofFailureWasDefinite: true
-            ),
-            .uncertain
-        )
-    }
-
-    func testFinalFailureClassificationPreservesLightningOutcome() {
-        XCTAssertEqual(
-            SendConfirmationView.privatePaymentListOutcomeAfterFailure(
-                currentOutcome: .uncertain,
-                walletType: .lightning,
-                onchainPaymentStarted: false,
-                error: NSError(domain: "payment", code: 1)
-            ),
-            .uncertain
-        )
-    }
-
-    func testOnchainFailureReleasesOnlyDefinitePreBroadcastAttempts() {
-        let uncertainError = NSError(domain: "payment", code: 1)
-
-        XCTAssertEqual(
-            SendConfirmationView.privatePaymentListOutcomeAfterFailure(
-                currentOutcome: .uncertain,
-                walletType: .onchain,
-                onchainPaymentStarted: false,
-                error: uncertainError
-            ),
-            .definitePreBroadcastFailure
-        )
-        XCTAssertEqual(
-            SendConfirmationView.privatePaymentListOutcomeAfterFailure(
-                currentOutcome: .uncertain,
-                walletType: .onchain,
-                onchainPaymentStarted: true,
-                error: OnchainSendAttemptError.preDispatch(NodeError.InsufficientFunds(message: "insufficient funds"))
-            ),
-            .definitePreBroadcastFailure
-        )
-        XCTAssertEqual(
-            SendConfirmationView.privatePaymentListOutcomeAfterFailure(
-                currentOutcome: .definitePreBroadcastFailure,
-                walletType: .onchain,
-                onchainPaymentStarted: true,
-                error: uncertainError
-            ),
-            .uncertain
-        )
-    }
-
-    func testSwapRouteWarningsReadTheQuoteDebitPaidFromSpending() {
-        let endpoint = PaykitEndpoint(methodId: "bitcoin", value: "bcrt1qcontact")
-        var route = PaykitSwapRoute(endpoint: endpoint)
-        XCTAssertEqual(SendConfirmationView.swapRouteWarningAmountSats(route, sendAmountSats: 50000), 50000)
-        XCTAssertEqual(SendConfirmationView.swapRouteWarningAmountSats(route, sendAmountSats: nil), 0)
-        route.quote = PubkySwapRouteQuote(
-            providerPubky: "provider", quoteId: "quote", endpoint: endpoint, deliveredSat: 50000, lockSat: 50300, debitSat: 51200,
-            serviceFeeSat: 500, providerOnchainFeeSat: 400, claimFeeSat: 300, totalFeeSat: 1200, atomicity: "hold_invoice",
-            validUntilUnix: 0, providersQuoted: 1
-        )
-        XCTAssertEqual(SendConfirmationView.swapRouteWarningAmountSats(route, sendAmountSats: 50000), 51200)
-    }
-
-    func testSwapRouteResultReachesOnlyTheSheetThatStartedIt() {
-        let started = UUID()
-        func isCurrent(_ start: UUID?, _ active: UUID?) -> Bool {
-            SendConfirmationView.isSwapRouteResultCurrent(startedIn: start, active: active, quoteId: "quote", activeQuoteId: "quote")
-        }
-        XCTAssertTrue(isCurrent(started, started))
-        XCTAssertFalse(isCurrent(started, UUID()))
-        XCTAssertFalse(isCurrent(started, nil))
-        XCTAssertFalse(isCurrent(nil, nil))
-    }
-
-    func testSwapRouteResultSkipsAPaymentEditedInTheSameSheet() {
-        let sheet = UUID()
-        func isCurrent(_ activeQuoteId: String?) -> Bool {
-            SendConfirmationView.isSwapRouteResultCurrent(startedIn: sheet, active: sheet, quoteId: "quote", activeQuoteId: activeQuoteId)
-        }
-        XCTAssertFalse(isCurrent("edited-quote"))
-        XCTAssertFalse(isCurrent(nil))
-    }
-
-    func testOnlyAFailedSwapEndsASentHoldPayment() {
-        let electrumError = AppError(message: "electrum", debugMessage: nil)
-        XCTAssertTrue(SendConfirmationView.isDefiniteSwapFailure(PubkySwapClaimError.failed("lockup expired")))
-        XCTAssertFalse(SendConfirmationView.isDefiniteSwapFailure(PubkySwapClaimError.timedOut(electrumError)))
-        XCTAssertFalse(SendConfirmationView.isDefiniteSwapFailure(CancellationError()))
-        XCTAssertFalse(SendConfirmationView.isDefiniteSwapFailure(electrumError))
-    }
-
-    func testASparkLegThatMayHaveSentStaysPendingInsteadOfOfferingTryAgain() {
-        struct Refused: Error {}
-        struct Lost: Error {}
-        let attempt = SparkWithdrawalAttempt(
-            address: "bcrt1qcontact",
-            amountSats: 20000,
-            requestId: PaykitPaymentRequest.ID(paymentRequestId: "request", counterparty: "payee")
-        )
-
-        let unresolved = SendConfirmationView.serviceLegFailureRoute(Lost(), attempt: attempt, routingCacheResetAttempted: false)
-        XCTAssertEqual(
-            unresolved,
-            .sparkWithdrawalPending(attempt),
-            "Spark may have sent it, so the screen follows its journal until it settles"
-        )
-
-        let refused = SendConfirmationView.serviceLegFailureRoute(
-            SparkWithdrawalNotSent(underlying: Refused()),
-            attempt: attempt,
-            routingCacheResetAttempted: false
-        )
-        guard case .failure = refused else { return XCTFail("A leg Spark refused before sending can be tried again") }
     }
 
     func testRepayingAnInvoiceShowsTheAmountItsEarlierSendPaid() throws {
@@ -455,10 +230,10 @@ final class SendConfirmationViewTests: XCTestCase {
         XCTAssertTrue(visit.isLeft, "Leaving the screen ends its swipe even when the next stay shows an equal payment")
 
         let swipe = SwipedPayment(
-            walletType: .lightning, bolt11: "lnbc1", onchainAddress: nil, amountSats: 1000, hasServiceLeg: false, hasSwapRoute: false
+            walletType: .lightning, bolt11: "lnbc1", onchainAddress: nil, amountSats: 1000
         )
         XCTAssertNotEqual(swipe, SwipedPayment(
-            walletType: .onchain, bolt11: "lnbc1", onchainAddress: nil, amountSats: 1000, hasServiceLeg: false, hasSwapRoute: false
+            walletType: .onchain, bolt11: "lnbc1", onchainAddress: nil, amountSats: 1000
         ))
     }
 }

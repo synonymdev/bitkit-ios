@@ -14,8 +14,6 @@ import Observation
 @Observable @MainActor
 final class SparkManager: ChannelFreeLightningRail {
     static let shared = SparkManager()
-    nonisolated static let routeService = "spark"
-    private nonisolated static let routeAtomicity = "trusted"
     private nonisolated(unsafe) static let exitStateChanged = PassthroughSubject<Void, Never>()
     private nonisolated static let exitStateLock = NSLock()
     private nonisolated(unsafe) static var exitStateGenerationValue = 0
@@ -1157,47 +1155,6 @@ final class SparkManager: ChannelFreeLightningRail {
         return response
     }
 
-    /// A Paykit route that withdraws exactly `amountSats` to the contact's on-chain `endpoint` at medium speed, with
-    /// Spark's fee on top, or nil while Spark cannot send it. bitkit-core's Paykit router weighs it against the contact's
-    /// other endpoints. Throws `SparkLegUnaffordable` when the balance can't cover the amount and its fee.
-    func withdrawalRouteLeg(endpoint: PaykitEndpoint, amountSats: UInt64) async throws -> ServiceRouteLeg? {
-        guard isReady else { return nil }
-        guard balanceSats >= amountSats else { throw SparkLegUnaffordable(debitSats: amountSats, balanceSats: balanceSats) }
-        let prepared = try await prepareSend(paymentRequest: endpoint.value, amountSats: amountSats)
-        guard case let .bitcoinAddress(_, feeQuote) = prepared.paymentMethod else {
-            throw AppError(message: "Unexpected Spark payment method", debugMessage: "\(prepared.paymentMethod)")
-        }
-        guard !feeQuote.isEstimate else { return nil }
-        return try Self.withdrawalRouteLeg(
-            endpoint: endpoint,
-            amountSats: amountSats,
-            fee: feeQuote.speedMedium,
-            validUntilUnix: feeQuote.expiresAt,
-            balanceSats: balanceSats
-        )
-    }
-
-    /// The leg that withdraws `amountSats` to `endpoint` with `fee` on top. Throws `SparkLegUnaffordable` when
-    /// `balanceSats` can't cover both.
-    nonisolated static func withdrawalRouteLeg(
-        endpoint: PaykitEndpoint,
-        amountSats: UInt64,
-        fee: SendOnchainSpeedFeeQuote,
-        validUntilUnix: UInt64,
-        balanceSats: UInt64
-    ) throws -> ServiceRouteLeg {
-        let debitSats = withdrawalDebitSats(amountSats: amountSats, fee: fee)
-        guard balanceSats >= debitSats else { throw SparkLegUnaffordable(debitSats: debitSats, balanceSats: balanceSats) }
-        return ServiceRouteLeg(
-            service: routeService,
-            endpoint: endpoint,
-            delivered: .sats(amountSats),
-            debit: .sats(debitSats),
-            atomicity: routeAtomicity,
-            validUntilUnix: validUntilUnix
-        )
-    }
-
     /// What a withdrawal of `amountSats` takes from the balance: the amount, Spark's fee and the L1 broadcast fee.
     nonisolated static func withdrawalDebitSats(amountSats: UInt64, fee: SendOnchainSpeedFeeQuote) -> UInt64 {
         amountSats.saturatingAdd(fee.userFeeSat).saturatingAdd(fee.l1BroadcastFeeSat)
@@ -1206,16 +1163,13 @@ final class SparkManager: ChannelFreeLightningRail {
     /// Withdraws exactly `amountSats` to a contact's on-chain `address` at medium speed and returns its txid. The
     /// withdrawal is written to a journal before it is sent, so one interrupted mid-send settles from Spark's payment
     /// list; a second one is refused while it is open. It is recorded as a sent on-chain activity for the contact.
-    /// A withdrawal that pays a Paykit request (`request`) completes the request's on-chain proof with its txid, also when
-    /// it settles from the journal. `beforeSend` runs right before Spark sends, after the quote.
+    /// `beforeSend` runs right before Spark sends, after the quote.
     func withdraw(
         to address: String,
         amountSats: UInt64,
         contact: String?,
-        request: SparkContactWithdrawal.PaykitRequest? = nil,
         tags: [String] = [],
         maxFeeSats: UInt64? = nil,
-        paymentDeadline: PaykitPreciseInstant? = nil,
         beforeSend: () async throws -> Void = {}
     ) async throws -> String {
         // Everything before the journal is written sends nothing, so a refusal here says so to the caller.
@@ -1253,7 +1207,6 @@ final class SparkManager: ChannelFreeLightningRail {
             amountSats: amountSats,
             contact: contact,
             startedAt: UInt64(Date().timeIntervalSince1970),
-            request: request,
             tags: tags,
             earlierPaymentIds: Self.withdrawalIds(to: address, amountSats: amountSats, in: earlierPayments),
             idempotencyKey: UUID().uuidString.lowercased()
@@ -1266,9 +1219,8 @@ final class SparkManager: ChannelFreeLightningRail {
             },
             beforeSend: beforeSend,
             closeUnsent: {
-                await Self.closeUnsentWithdrawal(journaled, releaseProof: Self.releaseUnsentProof, failAllowance: Self.failAllowance)
-            },
-            paymentDeadline: paymentDeadline
+                Self.closeUnsentWithdrawal(journaled)
+            }
         )
         let idempotencyKey = pending.idempotencyKey
         let response = try await Self.sendJournaledWithdrawal(
@@ -1281,7 +1233,7 @@ final class SparkManager: ChannelFreeLightningRail {
                 ))
             },
             closeUnsent: {
-                await Self.closeUnsentWithdrawal(journaled, releaseProof: Self.releaseUnsentProof, failAllowance: Self.failAllowance)
+                Self.closeUnsentWithdrawal(journaled)
             },
             settleLater: {
                 let failedAt = UInt64(Date().timeIntervalSince1970)
@@ -1395,7 +1347,7 @@ final class SparkManager: ChannelFreeLightningRail {
             await recordContactWithdrawal(payment, txId: txId, pending: pending)
         } else if allowClear, Self.canCloseUnlisted(pending, listed: payment, now: now) {
             Logger.info("Closed a Spark contact withdrawal Spark never listed", context: "SparkManager")
-            await Self.closeUnsentWithdrawal(pending, releaseProof: Self.releaseUnsentProof, failAllowance: Self.failAllowance)
+            Self.closeUnsentWithdrawal(pending)
         }
     }
 
@@ -1423,20 +1375,18 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     /// Writes the attempt's journal before `beforeSend` starts the request's proof, so a kill between the two leaves a
-    /// journal that recovery closes as unsent once it expires, releasing the proof; a refusal in `beforeSend`, or a
-    /// `paymentDeadline` passed by then, closes it at once, releasing what it started.
+    /// journal that recovery closes as unsent once it expires, releasing the proof; a refusal in `beforeSend` closes it at
+    /// once, releasing what it started.
     static func startJournaledWithdrawal(
         writeJournal: () -> Void,
         beforeSend: () async throws -> Void,
         closeUnsent: () async -> Void,
-        paymentDeadline: PaykitPreciseInstant? = nil,
         now: () -> Date = Date.init
     ) async throws {
         writeJournal()
         do {
             try await beforeSend()
             // A quote can expire while the request and its allowance are checked, so it is checked last.
-            try PaykitPaymentRequest.checkPaymentDeadline(paymentDeadline, at: now())
         } catch {
             await closeUnsent()
             throw SparkWithdrawalNotSent(underlying: error)
@@ -1486,27 +1436,19 @@ final class SparkManager: ChannelFreeLightningRail {
     /// Writes the withdrawal's sent activity, tags and request proof, and closes the journal only once all of them are
     /// saved, so a failed or interrupted write is retried from the journal.
     private func recordContactWithdrawal(_ payment: Payment, txId: String, pending: SparkContactWithdrawal) async {
-        // A settle that raced this one already saved everything; its request's proof and allowance may be a retry's now.
+        // A settle that raced this one already saved everything.
         guard Self.isOpenJournal(pending) else { return }
         switch Self.settlement(of: payment.status) {
         case .wait:
             return
         case .closeUnsent:
-            await Self.closeUnsentWithdrawal(pending, releaseProof: Self.releaseUnsentProof, failAllowance: Self.failAllowance)
+            Self.closeUnsentWithdrawal(pending)
             return
         case .record:
             break
         }
         Self.contactWithdrawalTxIds.insert(txId)
         let isDurable = await Self.recordWithdrawalLocally(
-            saveProof: {
-                guard let request = pending.request else { return true }
-                return await PaykitPaymentProofService.shared.completeSparkOnchainPayment(
-                    requestId: request.id,
-                    identity: request.identity,
-                    txid: txId
-                )
-            },
             saveActivity: {
                 await CoreService.shared.activity.createSentOnchainActivityFromSendResult(
                     txid: txId,
@@ -1525,9 +1467,6 @@ final class SparkManager: ChannelFreeLightningRail {
         )
         Self.confirmMinedContactPayouts(Self.completedContactPayouts([payment], contactWithdrawals: [txId]))
         if isDurable {
-            if let request = pending.request {
-                await PaykitAllowanceExecutor.shared.settleManualPayment(requestId: request.id, outcome: .succeeded, transactionId: txId)
-            }
             if Self.clearJournal(pending) {
                 Self.resolveContactWithdrawal(pending, txId: txId)
             }
@@ -1536,22 +1475,8 @@ final class SparkManager: ChannelFreeLightningRail {
         }
     }
 
-    /// Closes the journal of a withdrawal that never went out, but only once its request's started proof is released:
-    /// a proof left behind would block the request, so the journal stays for the next sync to retry. The request's
-    /// allowance attempt, left unknown when the send's outcome was, then fails, so the ledger lets it be paid again.
-    static func closeUnsentWithdrawal(
-        _ pending: SparkContactWithdrawal,
-        releaseProof: (SparkContactWithdrawal.PaykitRequest, _ failAllowance: () async -> Bool) async -> SparkProofRelease,
-        failAllowance: @escaping (SparkContactWithdrawal.PaykitRequest) async -> Bool
-    ) async {
-        // The proof and allowance attempt match by request, so a stale close would release a retry's.
-        guard isOpenJournal(pending) else { return }
-        // The allowance attempt begins only once the proof started, so only a started proof fails one, and it fails
-        // before that proof goes, so a restart in between still finds the proof to settle it from.
-        if let request = pending.request, await releaseProof(request, { await failAllowance(request) }) == .failed {
-            Logger.warn("Kept the Spark contact withdrawal journal: its unsent proof is not released yet", context: "SparkManager")
-            return
-        }
+    /// Closes the journal of a withdrawal that never went out.
+    static func closeUnsentWithdrawal(_ pending: SparkContactWithdrawal) {
         if clearJournal(pending) {
             resolveContactWithdrawal(pending, txId: nil)
         }
@@ -1576,32 +1501,14 @@ final class SparkManager: ChannelFreeLightningRail {
         contactWithdrawalResolutionSubject.send(resolution)
     }
 
-    private static func releaseUnsentProof(
-        _ request: SparkContactWithdrawal.PaykitRequest,
-        failAllowance: () async -> Bool
-    ) async -> SparkProofRelease {
-        await PaykitPaymentProofService.shared.failSparkOnchainPayment(
-            requestId: request.id,
-            identity: request.identity,
-            unstartedPaymentList: request.paymentList,
-            settleAllowance: failAllowance
-        )
-    }
-
-    private static func failAllowance(_ request: SparkContactWithdrawal.PaykitRequest) async -> Bool {
-        await PaykitAllowanceExecutor.shared.settleManualPayment(requestId: request.id, outcome: .failed)
-    }
-
-    /// Saves the proof, then the activity, then its tags; true only when every write succeeded.
+    /// Saves the activity, then its tags; true only when both writes succeeded.
     static func recordWithdrawalLocally(
-        saveProof: () async -> Bool,
         saveActivity: () async -> Bool,
         saveTags: () async -> Bool
     ) async -> Bool {
-        let proofSaved = await saveProof()
         let activitySaved = await saveActivity()
         let tagsSaved = activitySaved ? await saveTags() : false
-        return proofSaved && activitySaved && tagsSaved
+        return activitySaved && tagsSaved
     }
 
     private nonisolated static let pendingContactWithdrawalKey = "sparkPendingContactWithdrawal"
@@ -2980,32 +2887,11 @@ struct SparkWithdrawalNotSent: Error {
     let underlying: Error
 }
 
-/// Spark's balance can't cover a contact withdrawal's amount and fee, so the route offers no Spark leg.
-struct SparkLegUnaffordable: Error {
-    let debitSats: UInt64
-    let balanceSats: UInt64
-}
-
 struct SparkContactWithdrawal: Codable, Equatable {
-    /// The Paykit request a withdrawal pays, and the identity its proof belongs to.
-    struct PaykitRequest: Codable, Equatable {
-        let id: PaykitPaymentRequest.ID
-        let identity: String
-        /// The contact's private list the request consumed, given back when the withdrawal never started its proof.
-        var paymentList: PaymentList?
-    }
-
-    /// A private payment list version a send consumed, and the one before it.
-    struct PaymentList: Codable, Equatable {
-        let version: UInt64
-        let previousVersion: UInt64?
-    }
-
     let address: String
     let amountSats: UInt64
     let contact: String?
     let startedAt: UInt64
-    var request: PaykitRequest?
     /// Tags picked on Confirm, saved on the sent activity.
     var tags: [String]?
     /// Withdrawals to the same address and amount Spark listed before this attempt; recovery skips them.
@@ -3020,7 +2906,6 @@ struct SparkContactWithdrawal: Codable, Equatable {
 struct SparkWithdrawalAttempt: Hashable {
     let address: String
     let amountSats: UInt64
-    let requestId: PaykitPaymentRequest.ID?
 }
 
 /// How a contact withdrawal's journal closed: sent with its txid, or never sent when `txId` is nil.
@@ -3031,7 +2916,7 @@ struct SparkContactWithdrawalResolution: Equatable {
 
 extension SparkContactWithdrawal {
     var attempt: SparkWithdrawalAttempt {
-        SparkWithdrawalAttempt(address: address, amountSats: amountSats, requestId: request?.id)
+        SparkWithdrawalAttempt(address: address, amountSats: amountSats)
     }
 }
 

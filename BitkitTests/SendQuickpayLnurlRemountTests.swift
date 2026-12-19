@@ -218,7 +218,6 @@ final class SendQuickpayLnurlRemountTests: XCTestCase {
         wallet.nodeLifecycleState = .running
         let mount = MountState()
         let root = RemountHarness(sheets: sheets, mount: mount)
-            .environment(PaykitPaymentRequestManager())
             .environment(HwWalletManager())
             .environment(TrezorManager())
             .environment(camera)
@@ -229,7 +228,6 @@ final class SendQuickpayLnurlRemountTests: XCTestCase {
             .environmentObject(TagManager())
             .environmentObject(PubkyProfileManager())
             .environmentObject(ActivityListViewModel())
-            .environmentObject(ContactsManager())
             .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
             .environmentObject(FeeEstimatesManager())
             .environmentObject(ScannerManager())

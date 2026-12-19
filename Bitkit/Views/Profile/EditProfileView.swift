@@ -5,7 +5,6 @@ struct EditProfileView: View {
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
-    @EnvironmentObject var contactsManager: ContactsManager
 
     @State private var username: String = ""
     @State private var bio: String = ""
@@ -216,15 +215,7 @@ struct EditProfileView: View {
     }
 
     private func performDeleteProfile(session: PubkyProfileManager.SignedInSession) async throws {
-        try pubkyProfile.requireCurrentSession(session)
-        await PubkyProfileManager.removePrivatePaykitEndpointsBestEffort(
-            context: "EditProfileView.deleteProfile", deferAppSync: true,
-            isSessionCurrent: { pubkyProfile.currentSession == session }
-        )
-        try pubkyProfile.requireCurrentSession(session)
-        await contactsManager.deleteAllContactsBestEffort()
-        try pubkyProfile.requireCurrentSession(session)
-        try await pubkyProfile.deleteProfile(cleanPrivatePaykitEndpoints: false, expectedSession: session)
+        try await pubkyProfile.deleteProfile(expectedSession: session)
         navigation.path = [app.hasSeenProfileIntro ? .pubkyChoice : .profileIntro]
     }
 
@@ -233,7 +224,7 @@ struct EditProfileView: View {
             try await pubkyProfile.signOut()
             navigation.path = [app.hasSeenProfileIntro ? .pubkyChoice : .profileIntro]
         } catch {
-            app.toast(type: .error, title: t("profile__sign_out_title"), description: error.profileErrorDescription)
+            app.toast(type: .error, title: t("profile__sign_out_title"), description: AppViewModel.toastDescription(for: error))
         }
     }
 
@@ -266,7 +257,7 @@ struct EditProfileView: View {
             Logger.error("Failed to save profile: \(error)", context: "EditProfileView")
             let rejected = PubkyAppProfileStore.rejectedLink(for: error, links: savedLinks)
             let description = rejected.map { t("profile__edit_link_error", variables: ["label": $0.label]) }
-            app.toast(type: .error, title: t("profile__edit_error_title"), description: description ?? error.localizedDescription)
+            app.toast(type: .error, title: t("profile__edit_error_title"), description: description ?? AppViewModel.toastDescription(for: error))
             if linkData == savedLinks {
                 rejectedLink = rejected
             }
@@ -328,7 +319,6 @@ private struct RemovalCopy {
             .environmentObject(AppViewModel())
             .environmentObject(NavigationViewModel())
             .environmentObject(PubkyProfileManager())
-            .environmentObject(ContactsManager())
             .environment(KeyboardManager())
     }
     .preferredColorScheme(.dark)

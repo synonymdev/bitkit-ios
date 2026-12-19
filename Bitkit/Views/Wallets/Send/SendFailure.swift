@@ -23,10 +23,6 @@ func sendFailureMessage(for error: Error) -> String {
         return PaymentFailureReason.userMessage(for: reason)
     }
 
-    if let requestError = error as? PaykitPaymentRequestError {
-        return requestError.localizedDescription
-    }
-
     return fallbackMessage
 }
 
@@ -58,10 +54,6 @@ func shouldResetRoutingCachesOnRetry(for error: Error) -> Bool {
 func sendFailureType(for error: Error) -> String {
     if let reason = (error as? AppError)?.paymentFailureReason {
         return compactFailureType(String(describing: reason))
-    }
-
-    if let requestError = error as? PaykitPaymentRequestError {
-        return compactFailureType(String(describing: requestError))
     }
 
     if let appError = error as? AppError, let underlyingError = appError.underlyingError {
@@ -97,12 +89,8 @@ struct SendFailure: View {
 
     let context: SendFailureContext
     let onRetryReady: (Bool) async -> Void
-    let onSecondaryAction: (() -> Void)?
 
     private var title: String {
-        if context.isInitialSubscriptionPayment {
-            return t("subscriptions__first_payment_failed")
-        }
         switch context.retryRoute {
         case .confirm:
             return app.selectedWalletToPayFrom == .lightning ? t("wallet__send_instant_failed") : t("wallet__send_error_tx_failed")
@@ -135,20 +123,16 @@ struct SendFailure: View {
 
                     VStack(spacing: 16) {
                         CustomButton(
-                            title: context.isInitialSubscriptionPayment ? t("wallet__payment_requests_not_now") : t("wallet__send_error_support"),
+                            title: t("wallet__send_error_support"),
                             variant: .secondary,
                             isDisabled: wallet.isRetryingLightningPayment
                         ) {
-                            if let onSecondaryAction {
-                                onSecondaryAction()
-                            } else {
-                                contactSupport()
-                            }
+                            contactSupport()
                         }
-                        .accessibilityIdentifier(context.isInitialSubscriptionPayment ? "NotNow" : "Support")
+                        .accessibilityIdentifier("Support")
 
                         CustomButton(
-                            title: context.isInitialSubscriptionPayment ? t("subscriptions__retry_payment") : t("common__try_again"),
+                            title: t("common__try_again"),
                             isLoading: wallet.isRetryingLightningPayment
                         ) {
                             retryPayment()

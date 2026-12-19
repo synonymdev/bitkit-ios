@@ -1,37 +1,23 @@
 @testable import Bitkit
-import Paykit
+import BitkitCore
 import XCTest
 
 final class PubkyAppProfileStoreTests: XCTestCase {
     func testSavingOriginalRestoreFormAfterRefreshPublishesExistingAndNewTags() async throws {
-        let ownersKey = "pubky_app_profile_owners"
-        let avatarPendingKey = "pubky_app_avatar_pending"
-        let defaults = UserDefaults.standard
-        let previousOwners = defaults.object(forKey: ownersKey)
-        let previousPendingAvatars = defaults.object(forKey: avatarPendingKey)
-        defer {
-            defaults.set(previousOwners, forKey: ownersKey)
-            defaults.set(previousPendingAvatars, forKey: avatarPendingKey)
-        }
+        snapshotAppDefaults(PubkyAppProfileStore.pubkyAppProfileOwnersKey, PubkyAppProfileStore.pubkyAppAvatarPendingKey)
 
         let publicKey = String(repeating: "b", count: 52)
         let existingTags = ["friend", "work"]
-        let paykitCopy = PubkyProfileData(name: "Alice", bio: "", image: nil, links: [], tags: existingTags)
-        let profile = Paykit.PubkyProfile(name: "Alice", bio: nil, image: nil, links: [], status: nil)
-        let snapshot = Paykit.PubkyProfileSnapshot(publicKey: publicKey, profile: profile, revision: "original", fetchedAt: "")
-        let paykit = try RestoreProfileCopyStub(record: .init(
-            publicKey: publicKey,
-            profile: paykitCopy.toPaykitProfile(),
-            path: "/pub/paykit/profile.json",
-            revision: "copy",
-            updatedAt: ""
-        ))
+        let bitkitCopy = PubkyProfileData(name: "Alice", bio: "", image: nil, links: [], tags: existingTags)
+        let profile = BitkitCore.PubkyProfile(name: "Alice", bio: nil, image: nil, links: [], status: nil)
+        let snapshot = PubkyProfileSnapshot(publicKey: publicKey, profile: profile, revision: "original", fetchedAt: "")
+        let copyStore = RestoreProfileCopyStub(copy: bitkitCopy)
         let store = PubkyAppProfileStore(profileIO: .init(
             currentPublicKey: { publicKey },
-            fetchPaykitProfile: { _ in try await paykit.fetch() },
             fetchPubkyProfile: { _ in snapshot },
             publishPubkyProfile: { _, _, _ in snapshot },
-            publishPaykitProfile: { profile, _ in await paykit.publish(profile) }
+            fetchBitkitProfile: { _ in try await copyStore.fetch() },
+            publishBitkitProfile: { data, _ in await copyStore.publish(data) }
         ))
 
         let original = try await store.load(publicKey: publicKey)
@@ -42,7 +28,7 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         let refreshed = try await store.load(publicKey: publicKey)
         XCTAssertFalse(refreshed.tagsUnread)
         XCTAssertEqual(refreshed.tags, existingTags)
-        let writesBeforeSave = await paykit.publishedTags.count
+        let writesBeforeSave = await copyStore.publishedTags.count
 
         var form = PubkyProfileData.from(profile: original)
         form.baseRevision = revision
@@ -50,16 +36,16 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         form.tags.append("vip")
         try await store.save(form, expectedIdentity: publicKey)
 
-        let writesFromSave = await paykit.publishedTags.dropFirst(writesBeforeSave)
+        let writesFromSave = await copyStore.publishedTags.dropFirst(writesBeforeSave)
         XCTAssertEqual(Array(writesFromSave), [existingTags + ["vip"]])
     }
 
-    private let base = PubkyProfile(
+    private let base = Bitkit.PubkyProfile(
         publicKey: "pubkytest",
         name: "Alice",
         bio: "Bio",
         imageUrl: "pubky://test/pub/pubky.app/files/0000000000000",
-        links: [PubkyProfileLink(label: "X", url: "https://x.com/alice")],
+        links: [Bitkit.PubkyProfileLink(label: "X", url: "https://x.com/alice")],
         status: "away"
     )
 
@@ -176,24 +162,24 @@ final class PubkyAppProfileStoreTests: XCTestCase {
 }
 
 private actor RestoreProfileCopyStub {
-    let record: Paykit.PaykitProfileRecord
+    let copy: PubkyProfileData
     private var isFirstRead = true
     private(set) var publishedTags: [[String]] = []
 
-    init(record: Paykit.PaykitProfileRecord) {
-        self.record = record
+    init(copy: PubkyProfileData) {
+        self.copy = copy
     }
 
-    func fetch() throws -> Paykit.PaykitProfileRecord {
+    func fetch() throws -> PubkyProfileData? {
         if isFirstRead {
             isFirstRead = false
             throw URLError(.notConnectedToInternet)
         }
-        return record
+        return copy
     }
 
-    func publish(_ profile: Paykit.PaykitProfile) {
-        publishedTags.append(PubkyProfileData.from(paykitProfile: profile).tags)
+    func publish(_ data: PubkyProfileData) {
+        publishedTags.append(data.tags)
     }
 }
 

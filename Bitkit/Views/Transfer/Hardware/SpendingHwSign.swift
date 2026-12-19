@@ -244,7 +244,7 @@ struct SpendingHwSign: View {
         signingTask = Task { @MainActor in
             defer { signingTask = nil }
             guard let quote = await quoteToSign() else { return }
-            let status = await hwSend.retainedSendStatus(address: quote.address, sats: quote.depositSats, hasIncomingRequest: false)
+            let status = await hwSend.retainedSendStatus(address: quote.address, sats: quote.depositSats)
             let isRetryOnThisScreen = hasSignedOnThisScreen && hwSend.hasPendingBroadcast
             switch Self.signingStep(retainedStatus: status, isRetryOnThisScreen: isRetryOnThisScreen) {
             case .sign:
@@ -269,7 +269,7 @@ struct SpendingHwSign: View {
     private func sign(_ quote: SparkTransferQuote) async {
         hasSignedOnThisScreen = true
         do {
-            let result = try await PaykitPaymentProofService.shared.withHardwarePaymentOwnership(walletId: walletId) {
+            let result = try await HardwarePaymentOwnership.shared.withHardwarePaymentOwnership(walletId: walletId) {
                 try await hwSend.signAndBroadcast(
                     manager: hwWalletManager,
                     address: quote.address,
@@ -310,7 +310,7 @@ struct SpendingHwSign: View {
             return shown
         }
         // A retained transaction's fee is fixed in its bytes, so today's fee must not hold up its Retry after a reopen.
-        if await hwSend.retainedSendStatus(address: shown.address, sats: shown.depositSats, hasIncomingRequest: false).retrySignedTx != nil {
+        if await hwSend.retainedSendStatus(address: shown.address, sats: shown.depositSats).retrySignedTx != nil {
             return shown
         }
         guard let fresh = await flow.refreshQuote(wallet: wallet, feeEstimatesManager: feeEstimatesManager, hwWalletManager: hwWalletManager)

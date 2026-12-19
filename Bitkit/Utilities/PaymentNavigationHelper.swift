@@ -1,6 +1,5 @@
 import BitkitCore
 import Foundation
-import Paykit
 
 @MainActor
 struct PaymentNavigationHelper {
@@ -50,17 +49,6 @@ struct PaymentNavigationHelper {
         spendStore: QuickPaySpendStore = .shared,
         coordinator: QuickPayPaymentCoordinator? = nil
     ) {
-        if app.contactPaymentContext?.incomingPaymentRequest != nil,
-           let route = contactPaymentRoute(app: app, currency: currency, settings: settings, spendStore: spendStore, coordinator: coordinator)
-        {
-            sheetViewModel.showSheet(.send, data: SendConfig(view: route))
-            return
-        }
-        if app.contactPaymentPicksSource {
-            sheetViewModel.showSheet(.send, data: SendConfig(view: .amount))
-            return
-        }
-
         // Handle LNURL withdraw
         if let lnurlWithdrawData = app.lnurlWithdrawData {
             Logger.info("LNURL withdraw data: \(lnurlWithdrawData)")
@@ -123,9 +111,6 @@ struct PaymentNavigationHelper {
         spendStore: QuickPaySpendStore = .shared,
         coordinator: QuickPayPaymentCoordinator? = nil
     ) -> SendRoute? {
-        if app.contactPaymentPicksSource, app.paykitPaymentTerms == nil {
-            return .amount
-        }
         if let lnurlWithdrawData = app.lnurlWithdrawData {
             if lnurlWithdrawData.isFixedAmount {
                 return .lnurlWithdrawConfirm
@@ -176,12 +161,9 @@ struct PaymentNavigationHelper {
     }
 
     /// A BIP21 request with an amount skips Amount; the balance was already checked when it was scanned.
-    /// Contact payments keep Amount because it records the reviewed amount for the payment.
     static func onchainInvoiceRoute(app: AppViewModel) -> SendRoute {
         // Below the on-chain minimum, Amount shows why it cannot be sent.
-        guard let invoice = app.scannedOnchainInvoice, invoice.amountSatoshis >= UInt64(Env.dustLimit),
-              app.contactPaymentContext == nil
-        else {
+        guard let invoice = app.scannedOnchainInvoice, invoice.amountSatoshis >= UInt64(Env.dustLimit) else {
             return .amount
         }
         return .confirm
@@ -215,134 +197,5 @@ struct PaymentNavigationHelper {
         }
 
         return (root, path + [route])
-    }
-
-    static func contactPaymentRoute(
-        app: AppViewModel,
-        currency: CurrencyViewModel,
-        settings: SettingsViewModel,
-        spendStore: QuickPaySpendStore = .shared,
-        coordinator: QuickPayPaymentCoordinator? = nil
-    ) -> SendRoute? {
-        if app.contactPaymentPicksSource {
-            if app.paykitPaymentTerms == nil {
-                return .amount
-            }
-            // LNURL confirmation has no funding selector, so keep both Bitcoin methods reachable here.
-            if app.lnurlPayData != nil, app.scannedOnchainInvoice != nil {
-                return .amount
-            }
-        }
-        guard let route = appropriateSendRoute(
-            app: app,
-            currency: currency,
-            settings: settings,
-            spendStore: spendStore,
-            coordinator: coordinator
-        ) else {
-            return nil
-        }
-
-        if app.contactPaymentContext?.incomingPaymentRequest != nil {
-            switch route {
-            case .quickpay, .amount:
-                return app.lnurlPayData == nil ? .confirm : .lnurlPayConfirm
-            case .lnurlPayAmount:
-                return .lnurlPayConfirm
-            default:
-                return route
-            }
-        }
-
-        switch route {
-        case .quickpay:
-            return confirmRouteAfterQuickPayCap(app: app)
-        default:
-            return route
-        }
-    }
-
-    static func openPrivateContactPayment(
-        publicKey: String,
-        app: AppViewModel,
-        currency: CurrencyViewModel,
-        settings: SettingsViewModel,
-        alternativeOnchainBalanceSats: UInt64,
-        isCurrent: @escaping () -> Bool = { true },
-        resolvePayment: () async throws -> PublicPaykitPaymentLaunchResult,
-        present: (SendRoute, ContactPaymentContext) -> Void
-    ) async {
-        func canContinue() -> Bool {
-            !Task.isCancelled && isCurrent()
-        }
-        guard canContinue() else { return }
-
-        do {
-            let result = try await resolvePayment()
-            guard canContinue() else { return }
-            switch result {
-            case let .opened(paymentRequest, privatePaymentContext, endpoints):
-                let context = ContactPaymentContext(publicKey: publicKey, privatePaymentContext: privatePaymentContext, endpoints: endpoints)
-                guard app.claimContactPaymentContext(context, isPreparationCurrent: isCurrent) else { return }
-                var didHandOff = false
-                defer {
-                    if !didHandOff {
-                        app.discardContactPaymentPreparation(id: context.id)
-                    }
-                }
-
-                do {
-                    try await app.handleScannedData(
-                        paymentRequest,
-                        claimedContactPaymentContext: context,
-                        alternativeOnchainBalanceSats: alternativeOnchainBalanceSats,
-                        isCurrentScan: canContinue
-                    )
-                } catch is CancellationError {
-                    return
-                } catch {
-                    guard canContinue(), app.ownsContactPaymentContext(context) else { return }
-                    Logger.warn("Failed to decode private contact payment request", context: "PaymentNavigationHelper")
-                    app.toast(
-                        type: .warning,
-                        title: t("slashtags__error_pay_title"),
-                        description: t("slashtags__error_pay_not_opened_msg")
-                    )
-                    return
-                }
-
-                guard canContinue(),
-                      app.ownsContactPaymentContext(context),
-                      let route = contactPaymentRoute(app: app, currency: currency, settings: settings)
-                else { return }
-                app.finishContactPaymentPreparation(id: context.id)
-                didHandOff = true
-                present(route, context)
-
-            case .noEndpoint, .notOpened, .privateLinkPending, .waitingForUpdatedPaymentList:
-                if let messageKey = result.contactPaymentFailureMessageKey {
-                    app.toast(type: .warning, title: t("slashtags__error_pay_title"), description: t(messageKey))
-                }
-            }
-        } catch is CancellationError {
-            return
-        } catch {
-            guard canContinue() else { return }
-            Logger.error(
-                "Failed to pay contact \(PubkyPublicKeyFormat.redacted(publicKey)): \(error)",
-                context: "PaymentNavigationHelper"
-            )
-            if let description = contactPaymentErrorDescription(error) {
-                app.toast(type: .error, title: t("slashtags__error_pay_title"), description: description)
-            }
-        }
-    }
-
-    static func contactPaymentErrorDescription(_ error: Error) -> String? {
-        let underlyingError = (error as? AppError)?.underlyingError ?? error
-        if underlyingError is CancellationError {
-            return nil
-        }
-        return underlyingError is PaykitError ? t("other__try_again") : error.localizedDescription
     }
 }

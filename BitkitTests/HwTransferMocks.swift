@@ -23,8 +23,9 @@ final class MockHwFunding: HwTransferFunding {
     var broadcastError: Error?
     /// One outcome per broadcast, used before `broadcastError`; nil means that broadcast succeeds.
     var broadcastErrors: [Error?] = []
+    /// One error per broadcast, thrown after `beforeDispatch` and before the native call, so that broadcast is never submitted.
+    var beforeDispatchErrors: [Error] = []
     var broadcastDelay: Double = 0
-    var broadcastNow: () -> Date = Date.init
     /// Holds every broadcast until opened, so a test can act while its outcome is unknown.
     var broadcastGate: AsyncGate?
     var funding = HwFundingTransaction(psbt: "psbt", miningFeeSats: 141, feeRate: 1, totalSpent: 43186, satsPerVByte: 1)
@@ -118,14 +119,14 @@ final class MockHwFunding: HwTransferFunding {
 
     func broadcastFunding(
         serializedTx: String,
-        paymentDeadline: PaykitPreciseInstant? = nil,
         beforeDispatch: @escaping @MainActor @Sendable () async throws -> Void = {}
     ) async throws -> String {
         do {
-            try PaykitPaymentRequest.checkPaymentDeadline(paymentDeadline, at: broadcastNow())
             try Task.checkCancellation()
             try await beforeDispatch()
-            try PaykitPaymentRequest.checkPaymentDeadline(paymentDeadline, at: broadcastNow())
+            if !beforeDispatchErrors.isEmpty {
+                throw beforeDispatchErrors.removeFirst()
+            }
             try Task.checkCancellation()
         } catch {
             throw PreparedOnchainSendNotSubmitted(underlying: error)

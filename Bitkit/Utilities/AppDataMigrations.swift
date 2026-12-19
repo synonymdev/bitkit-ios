@@ -4,30 +4,27 @@ import Foundation
 /// Add new migrations by adding a step in `run()` and bumping the version.
 enum AppDataMigrations {
     static let versionKey = "appDataSchemaVersion"
+    /// The version the first launch that ran the migrations found, kept across the launches a locked keychain retries,
+    /// so a first install stays one after earlier steps persisted a version.
+    static let firstRunVersionKey = "appDataSchemaVersionAtFirstRun"
 
     /// Call once at app launch (before feature code loads migrated state).
     static func run(
         defaults: UserDefaults = .standard,
-        hasStoredPubkyIdentity: () -> Bool = hasStoredPubkyIdentity,
-        deleteLegacyKeychainEntries: () throws -> Void = Keychain.deleteLegacyEntries
+        deleteLegacyKeychainEntries: () throws -> Void = Keychain.deleteLegacyEntries,
+        hasPubkySession: () throws -> Bool = { try Keychain.exists(key: .paykitSession) }
     ) {
         let current = defaults.integer(forKey: versionKey)
+        if defaults.object(forKey: firstRunVersionKey) == nil {
+            defaults.set(current, forKey: firstRunVersionKey)
+        }
 
         if current < 1 {
             migration1(defaults: defaults)
             defaults.set(1, forKey: versionKey)
         }
 
-        if current < 2 {
-            migration2(defaults: defaults, hasStoredPubkyIdentity: hasStoredPubkyIdentity)
-            defaults.set(2, forKey: versionKey)
-        }
-
-        if current < 3 {
-            migration3(defaults: defaults)
-            defaults.set(3, forKey: versionKey)
-        }
-
+        // Migrations 2 and 3 moved Paykit v0.1 settings, which Paykit v0.2 does not read.
         if current < 4 {
             migration4(defaults: defaults)
             defaults.set(4, forKey: versionKey)
@@ -37,6 +34,21 @@ enum AppDataMigrations {
             // A keychain that cannot be read yet (before the first unlock) is tried again on the next launch.
             guard (try? deleteLegacyKeychainEntries()) != nil else { return }
             defaults.set(5, forKey: versionKey)
+        }
+
+        // Migration 6: an update from a version with Paykit v0.1 whose Pubky session is still here owes the removal of that
+        // identity's v0.1 endpoints (`PaykitV01Endpoints.removeOnce`). A first install owes none: a keychain an earlier
+        // install left is not this one's.
+        if current < 6 {
+            if defaults.integer(forKey: firstRunVersionKey) > 0 {
+                guard let hasSession = try? hasPubkySession() else { return }
+                if hasSession {
+                    defaults.set(true, forKey: PaykitV01Endpoints.owedKey)
+                }
+            }
+            // 3.2.0's own pending removal: migration 6's mark, or a sign-out or wipe, removes the endpoints now.
+            defaults.removeObject(forKey: publicPaykitCleanupPendingKey)
+            defaults.set(6, forKey: versionKey)
         }
     }
 
@@ -54,55 +66,29 @@ enum AppDataMigrations {
         }
     }
 
-    /// Migration 2: Restore the Paykit-on default for wallets that never set Paykit up.
-    /// Wallet wipes on 2.3.0 to 2.5.1 stored Paykit off; an off with any Paykit footprint is kept as an opt-out.
-    private static func migration2(defaults: UserDefaults, hasStoredPubkyIdentity: () -> Bool) {
-        guard defaults.object(forKey: PaykitFeatureFlags.uiEnabledKey) as? Bool == false else { return }
+    static let publicPaykitPublishingEnabledKey = "sharesPublicPaykitEndpoints"
+    static let publicPaykitConfirmedKey = "hasConfirmedPublicPaykitEndpoints"
+    static let publicPaykitCleanupPendingKey = "publicPaykitCleanupPending"
 
-        let hasPaykitFootprint = PaykitFeatureFlags.hasPublicPublishedState(defaults: defaults) ||
-            PaykitFeatureFlags.hasPrivatePublishedState(defaults: defaults) ||
-            defaults.bool(forKey: ContactPaymentsService.confirmedPreferenceKey) ||
-            defaults.bool(forKey: PublicPaykitService.cleanupPendingKey) ||
-            defaults.bool(forKey: PrivatePaykitService.cleanupPendingKey) ||
-            hasStoredPubkyIdentity()
-        guard !hasPaykitFootprint else { return }
-
-        defaults.removeObject(forKey: PaykitFeatureFlags.uiEnabledKey)
-    }
-
-    /// Migration 3: Show Paykit to every wallet once, now that it is public.
-    /// A stored off came from 2.x wipes or the Dev Settings switch; migration 2 kept it for wallets with a Pubky identity,
-    /// which hid their profile. Like the Dev Settings "Enable", this only clears the flag. Later Dev Settings changes stay.
-    private static func migration3(defaults: UserDefaults) {
-        defaults.removeObject(forKey: PaykitFeatureFlags.uiEnabledKey)
-    }
-
+    /// Migration 4: Paykit v0.1 public sharing may have published the cached receive address, so Receive must not offer it again.
     private static func migration4(defaults: UserDefaults) {
-        if PaykitFeatureFlags.hasPublicPublishedState(defaults: defaults) ||
-            defaults.bool(forKey: ContactPaymentsService.confirmedPreferenceKey) ||
-            defaults.bool(forKey: PublicPaykitService.cleanupPendingKey)
+        let hasPublicPublishedState = defaults.bool(forKey: publicPaykitPublishingEnabledKey) ||
+            !(defaults.string(forKey: "publicPaykitBolt11") ?? "").isEmpty
+        if hasPublicPublishedState ||
+            defaults.bool(forKey: publicPaykitConfirmedKey) ||
+            defaults.bool(forKey: publicPaykitCleanupPendingKey),
+           let address = defaults.string(forKey: "onchainAddress"), !address.isEmpty
         {
-            defaults.set(true, forKey: PublicPaykitService.cleanupPendingKey)
-            if let address = defaults.string(forKey: "onchainAddress"), !address.isEmpty {
-                var addresses = Set(defaults.stringArray(forKey: PrivatePaykitAddressReservationStore.legacyPublicAddressesKey) ?? [])
-                addresses.insert(address)
-                defaults.set(addresses.sorted(), forKey: PrivatePaykitAddressReservationStore.legacyPublicAddressesKey)
-                BackupService.markWalletBackupRequiredBeforeObservation(defaults: defaults)
-                defaults.removeObject(forKey: "onchainAddress")
-            }
+            var addresses = Set(defaults.stringArray(forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey) ?? [])
+            addresses.insert(address)
+            defaults.set(addresses.sorted(), forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey)
+            BackupService.markWalletBackupRequiredBeforeObservation(defaults: defaults)
+            defaults.removeObject(forKey: "onchainAddress")
         }
         // The combined contact setting did not express consent to public publication.
-        defaults.set(false, forKey: PublicPaykitService.publishingEnabledKey)
+        defaults.set(false, forKey: publicPaykitPublishingEnabledKey)
         defaults.removeObject(forKey: "publicPaykitBolt11")
         defaults.removeObject(forKey: "publicPaykitBolt11PaymentHash")
         defaults.removeObject(forKey: "publicPaykitBolt11ExpiresAt")
-    }
-
-    private static func hasStoredPubkyIdentity() -> Bool {
-        do {
-            return try Keychain.load(key: .pubkySecretKey) != nil || Keychain.load(key: .paykitSession) != nil
-        } catch {
-            return true
-        }
     }
 }
