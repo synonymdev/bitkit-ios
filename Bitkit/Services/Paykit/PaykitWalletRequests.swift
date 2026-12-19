@@ -87,6 +87,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let contactPay: @Sendable () async -> PaykitContactPayWallet?
     private let lock = NSLock()
     private var outcomesTail: Task<Void, Error>?
+    /// Request sends and cancels under way, which a closing wallet waits for, so none writes the orders after a wipe.
+    private var orderWorkCount = 0
+    private var orderWorkWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(
         wallet: @escaping @Sendable () async -> PaykitRequestsWallet? = { await PaykitWalletService.shared.nativeWallet },
@@ -222,6 +225,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     private func send(_ order: PaykitSentRequest, amount: Amount, endpoints: [ListEndpoint]) async throws -> PaykitSentRequest {
+        try await orderWork { try await sendNow(order, amount: amount, endpoints: endpoints) }
+    }
+
+    private func sendNow(_ order: PaykitSentRequest, amount: Amount, endpoints: [ListEndpoint]) async throws -> PaykitSentRequest {
         var order = order
         let peer: Data
         do {
@@ -287,6 +294,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func cancelSentRequest(_ id: UUID) async throws {
+        try await orderWork { try await cancelSentRequestNow(id) }
+    }
+
+    private func cancelSentRequestNow(_ id: UUID) async throws {
         let wallet = try await openWallet()
         if try order(id)?.record == nil {
             try await followOrders(wallet)
@@ -337,6 +348,34 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             return next
         }
         try await task.value
+    }
+
+    /// Returns once no request send or cancel is under way.
+    func ordersSettled() async {
+        await withCheckedContinuation { (settled: CheckedContinuation<Void, Never>) in
+            let isIdle = lock.withLock {
+                guard orderWorkCount > 0 else { return true }
+                orderWorkWaiters.append(settled)
+                return false
+            }
+            if isIdle {
+                settled.resume()
+            }
+        }
+    }
+
+    private func orderWork<T>(_ body: () async throws -> T) async throws -> T {
+        lock.withLock { orderWorkCount += 1 }
+        defer {
+            let waiters: [CheckedContinuation<Void, Never>] = lock.withLock {
+                orderWorkCount -= 1
+                guard orderWorkCount == 0 else { return [] }
+                defer { orderWorkWaiters = [] }
+                return orderWorkWaiters
+            }
+            waiters.forEach { $0.resume() }
+        }
+        return try await body()
     }
 
     /// Returns once every batch handed to `handleOutcomes` ended, a batch chained while it waits included, so a closing

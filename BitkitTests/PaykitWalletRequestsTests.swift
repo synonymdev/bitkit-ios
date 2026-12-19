@@ -86,8 +86,17 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return "msg"
         }
 
+        var sendDelay: Duration?
+
+        func set(sendDelay: Duration) {
+            self.sendDelay = sendDelay
+        }
+
         func sendRequest(to: Data, draft: RequestDraft) async throws -> SentRequest {
             drafts.append((to, draft, orders.saved))
+            if let sendDelay {
+                try await Task.sleep(for: sendDelay)
+            }
             duringSend?()
             return try sendResult.get()
         }
@@ -622,6 +631,21 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await host().followOrders(wallet)
 
         XCTAssertEqual(orders.saved.first?.status, .failed)
+    }
+
+    func testAClosingWalletWaitsForARequestSendUnderWay() async throws {
+        let payer = try key(2)
+        await wallet.set(sendResult: .success(SentRequest(msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: nil)))
+        await wallet.set(sendDelay: .milliseconds(100))
+        let host = host()
+        let endpoints = [ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")]
+        let sending = Task { try await host.sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: endpoints) }
+        try await Task.sleep(for: .milliseconds(20))
+
+        await host.ordersSettled()
+
+        XCTAssertEqual(orders.saved.first?.status, .requested, "The send wrote its order before the close went on")
+        _ = try await sending.value
     }
 
     func testASendKeepsWhatTheFeedMatchedToTheOrderWhileItRan() async throws {
