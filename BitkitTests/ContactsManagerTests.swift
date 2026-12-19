@@ -901,6 +901,29 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(manager.pendingImportContacts.last).profile.isPlaceholder)
     }
 
+    func testAPreparedImportIsClearedOnlyByItsOwnToken() async {
+        let manager = ContactsManager(
+            contactsHost: FakeContactsHost(saved: []),
+            fetchFollows: { _ in [aliceKey] },
+            fetchRemoteProfile: { _ in nil },
+            shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false })
+        )
+
+        guard case let .ready(first) = await manager.prepareImport(profile: nil, publicKey: carolKey) else {
+            return XCTFail("Follows to import")
+        }
+        manager.clearPendingImport(token: first)
+        XCTAssertFalse(manager.hasPendingImport, "Its own token clears it")
+
+        guard case let .ready(second) = await manager.prepareImport(profile: nil, publicKey: carolKey) else {
+            return XCTFail("Follows to import")
+        }
+        manager.clearPendingImport(token: first)
+        XCTAssertTrue(manager.hasPendingImport, "An earlier import's token leaves the later one")
+        manager.clearPendingImport(token: second)
+        XCTAssertFalse(manager.hasPendingImport)
+    }
+
     func testPreparingAnImportWithoutFollowsHasNothingToImport() async {
         for follows in [Result<[String], Error>.success([]), .failure(PubkyServiceError.profileNotFound)] {
             let manager = ContactsManager(

@@ -80,11 +80,12 @@ struct PubkyChoiceView: View {
         guard isContactsEnabled, !pubkyProfile.isProfileSetupPending, !pubkyProfile.isRingAdoptedIdentity else {
             return destinationAfterAdoption(pubkyProfile: pubkyProfile)
         }
-        let session = PubkyProfileManager.currentSessionRevision
+        // The adoption's own session: a sign-out or re-adoption of the same key during discovery replaces it.
+        guard let session = pubkyProfile.currentSession, !pubkyProfile.isDeletingProfile else { return nil }
         let preparation = await contactsManager.prepareImport(profile: pubkyProfile.profile, publicKey: adopted.publicKey)
-        // A sign-out or re-adoption, Ring removing the adopted key, a removed profile or a later import during discovery
-        // leaves nothing to import or open.
-        guard preparation != .overtaken, session == PubkyProfileManager.currentSessionRevision,
+        // A new session, a profile deletion, Ring removing the adopted key, a removed profile or a later import during
+        // discovery leaves nothing to import or open.
+        guard preparation != .overtaken, pubkyProfile.isCurrent(session), !pubkyProfile.isDeletingProfile,
               PubkyPublicKeyFormat.matches(pubkyProfile.publicKey, adopted.publicKey), !Task.isCancelled,
               !pubkyProfile.isProfileSetupPending
         else {

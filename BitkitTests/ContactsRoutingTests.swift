@@ -387,6 +387,39 @@ final class ContactsRoutingTests: XCTestCase {
         XCTAssertTrue(contacts.hasPendingImport, "The later import of the same identity stays pending")
     }
 
+    func testAnAdoptionWhoseSessionEndedDuringDiscoveryDropsItsImportAndOpensNothing() async {
+        let savedReference = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = savedReference }
+        AdoptedPubkyReference.current = nil
+        let setupKey = "pubky_profile_setup_pending"
+        let savedSetup = UserDefaults.standard.object(forKey: setupKey)
+        defer { UserDefaults.standard.set(savedSetup, forKey: setupKey) }
+        UserDefaults.standard.set(false, forKey: setupKey)
+        let profile = PubkyProfileManager()
+        profile.publicKey = ownKey
+        profile.authState = .authenticated
+        let (ownKey, contactKey) = (ownKey, contactKey)
+        let contacts = ContactsManager(
+            fetchFollows: { _ in
+                // The same key signs in again while discovery runs: a new session.
+                await profile.discardAbandonedSessionForTesting(revokeSessionAccess: {}, forgetSessionAccess: {})
+                await MainActor.run { profile.publicKey = ownKey }
+                return [contactKey]
+            },
+            fetchRemoteProfile: { _ in nil }
+        )
+
+        let destination = await PubkyChoiceView.destinationAfterAdoption(
+            of: makeContact(ownKey).profile,
+            pubkyProfile: profile,
+            contactsManager: contacts,
+            isContactsEnabled: true
+        )
+
+        XCTAssertNil(destination, "The new session's own adoption routes")
+        XCTAssertFalse(contacts.hasPendingImport, "The import this adoption prepared goes with it")
+    }
+
     func testAdoptionOfARingIdentityOffersNoImport() async {
         let savedReference = AdoptedPubkyReference.current
         defer { AdoptedPubkyReference.current = savedReference }
