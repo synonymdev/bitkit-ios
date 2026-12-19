@@ -831,11 +831,12 @@ struct AppScene: View {
         let sessionID = session.id
         // A wipe, a new app session or another identity leaves the swaps to the wallet that is here now. A restore whose
         // Pubky session isn't back yet has no identity to keep: its session restoring later is no change.
-        let isCurrent = {
-            session.id == sessionID && !wipeCoordinator.isGateUp && wallet.walletExists == true
+        let isCurrent = { @MainActor in
+            !Task.isCancelled && session.id == sessionID && !wipeCoordinator.isGateUp && wallet.walletExists == true
                 && (identity == nil || pubkyProfile.publicKey == identity)
         }
-        Task {
+        // Tracked with the swaps' other background work, which a wipe or sign-out cancels and waits for.
+        PubkySwapsRouteService.inBackground { @MainActor in
             // Contacts load in the Paykit session's own task, and a saved provider among them recovers its swaps.
             await contactsManager.waitUntilLoaded(timeout: .seconds(15))
             guard isCurrent() else { return }
@@ -860,10 +861,10 @@ struct AppScene: View {
             guard isCurrent() else { return }
             // A known swap keeps the destination it was committed with, such as the payee, so it is driven silently.
             for swapId in swaps.known {
-                Task { _ = try? await PubkySwapsRouteService.awaitClaim(swapId: swapId) }
+                PubkySwapsRouteService.inBackground { _ = try? await PubkySwapsRouteService.awaitClaim(swapId: swapId) }
             }
             for swapId in swaps.restored {
-                Task {
+                PubkySwapsRouteService.inBackground { @MainActor in
                     guard await (try? PubkySwapsRouteService.awaitClaim(swapId: swapId)) != nil, isCurrent() else { return }
                     app.toast(type: .info, title: t("wallet__swap_route_restored_title"), description: t("wallet__swap_route_restored_text"))
                 }
