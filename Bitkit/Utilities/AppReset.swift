@@ -133,6 +133,8 @@ final class AppReset: WipeStepExecutor {
         case .wipeLightningStorage:
             try await wallet.wipe()
         case .wipeDatabases:
+            // A swap still polling would advance it across the wipe, with the keychain still holding the wallet's secrets.
+            await PubkySwapsRouteService.stopBackgroundWork()
             // bitkit-core wipes only databases it has opened, which `CoreService` does when it is created.
             _ = CoreService.shared
             let coreWipeResult = try await BackgroundTime.during("wipeAllDatabases") { try await wipeAllDatabases() }

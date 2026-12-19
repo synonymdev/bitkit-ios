@@ -187,10 +187,33 @@ enum PubkySwapsRouteService {
 
     /// The swaps advancing in the background in this process, each once.
     private static let advancing = OSAllocatedUnfairLock<Set<String>>(initialState: [])
+    /// Swap work polling in the background, which a wipe or sign-out cancels and waits for.
+    private static let backgroundWork = OSAllocatedUnfairLock<[UUID: Task<Void, Never>]>(initialState: [:])
+
+    /// Runs `body` in the background until it ends or `stopBackgroundWork` cancels it.
+    static func inBackground(_ body: @escaping @Sendable () async -> Void) {
+        let id = UUID()
+        backgroundWork.withLock { work in
+            work[id] = Task.detached {
+                await body()
+                backgroundWork.withLock { _ = $0.removeValue(forKey: id) }
+            }
+        }
+    }
+
+    /// Cancels the swap work polling in the background and waits for it, so none advances a swap across a wipe or a
+    /// sign-out. The next payment status check, or the restore of a wallet, advances a swap still in flight again.
+    static func stopBackgroundWork() async {
+        let work = backgroundWork.withLock { $0.values }
+        work.forEach { $0.cancel() }
+        for task in work {
+            await task.value
+        }
+    }
 
     private static func advanceInBackground(swapId: String, wallet: Int) {
         guard advancing.withLock({ $0.insert(swapId).inserted }) else { return }
-        Task.detached {
+        inBackground {
             defer { advancing.withLock { _ = $0.remove(swapId) } }
             do {
                 // Background time lets it finish a step after the app leaves the foreground; once iOS suspends the app, the

@@ -21,4 +21,17 @@ final class PubkySwapsRouteServiceTests: XCTestCase {
         XCTAssertEqual(PubkySwapsRouteService.routeParameters(maxFeeSats: reviewed - 100).maxTotalRoutingFeeMsat, 61000)
         XCTAssertEqual(PubkySwapsRouteService.routeParameters(maxFeeSats: .max).maxTotalRoutingFeeMsat, UInt64.max / 1000 * 1000)
     }
+
+    func testAWipeOrSignOutCancelsTheSwapPollingAndWaitsForIt() async {
+        let ended = expectation(description: "the polling ended")
+        PubkySwapsRouteService.inBackground {
+            try? await Task.sleep(for: .seconds(3600))
+            XCTAssertTrue(Task.isCancelled)
+            ended.fulfill()
+        }
+
+        await PubkySwapsRouteService.stopBackgroundWork()
+
+        await fulfillment(of: [ended], timeout: 0)
+    }
 }

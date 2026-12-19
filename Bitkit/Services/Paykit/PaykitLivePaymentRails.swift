@@ -343,7 +343,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         }
         // The claim can take minutes, so the payment answers pending and a later look-up reads the claim's txid.
         let sends = sends
-        Task.detached {
+        PubkySwapsRouteService.inBackground {
             guard let txid = try? await PubkySwapsRouteService.awaitClaim(swapId: payment.swapId) else { return }
             sends.update(attemptId) { $0.txid = txid }
         }
