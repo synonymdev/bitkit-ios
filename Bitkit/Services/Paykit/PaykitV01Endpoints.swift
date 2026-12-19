@@ -74,6 +74,13 @@ enum PaykitV01Endpoints {
         defaults.removeObject(forKey: owedIdentityKey)
     }
 
+    /// The identity left this device, by a sign-out, a disconnect or a cleared adoption, whether or not its removal ran: a
+    /// removal still owed ends, so signing it in again later, maybe live on a v0.1 device by then, deletes nothing.
+    static func endOwedRemoval(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: owedKey)
+        defaults.removeObject(forKey: owedIdentityKey)
+    }
+
     /// The session is about to change, by a sign-out, sign-in, creation, adoption or backup restore, before any restore
     /// after the update named the v0.1 identity: no removal is owed then, as the next session may hold another identity. Once
     /// named, the removal stays owed for that identity only, so a change that fails or keeps it does not lose it.

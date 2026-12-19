@@ -144,6 +144,17 @@ final class PaykitV01EndpointsTests: XCTestCase {
         XCTAssertNil(PaykitV01Endpoints.claimOwedRemoval(identity: identity, defaults: defaults), "A later session of it removes nothing")
     }
 
+    func testAnIdentityThatLeftWithItsRemovalFailedIsOwedNothingWhenItSignsInAgain() throws {
+        let defaults = try makeIsolatedDefaults()
+        let identity = "pubky" + String(repeating: "y", count: 52)
+        defaults.set(true, forKey: PaykitV01Endpoints.owedKey)
+        XCTAssertEqual(PaykitV01Endpoints.claimOwedRemoval(identity: identity, defaults: defaults), identity)
+
+        PaykitV01Endpoints.endOwedRemoval(defaults: defaults)
+
+        XCTAssertNil(PaykitV01Endpoints.claimOwedRemoval(identity: identity, defaults: defaults))
+    }
+
     func testAPageThatFailsStillLeavesThePagesBeforeItDeleted() async throws {
         struct Dropped: Error {}
         for failure in [PubkyError.FetchFailed(reason: "404 Not Found") as Error, Dropped()] {

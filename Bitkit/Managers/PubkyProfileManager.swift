@@ -1576,6 +1576,7 @@ class PubkyProfileManager: ObservableObject {
     }
 
     static func clearLocalAppState() async {
+        PaykitV01Endpoints.endOwedRemoval()
         SharedPubkyKeychain.removeAllOwn()
         AdoptedPubkyReference.current = nil
         await PubkyImageCache.shared.clear()
