@@ -1284,6 +1284,7 @@
 "contacts__intro_title" = "Dynamische\n<accent>contacten</accent>";
 "contacts__my_profile" = "MIJN PROFIEL";
 "contacts__error_loading" = "Contacten laden mislukt";
+"contacts__error_unavailable" = "Contacten zijn op dit moment niet beschikbaar. Probeer het later opnieuw.";
 "contacts__nav_title" = "Contacten";
 "contacts__add_title" = "Contact toevoegen";
 "contacts__add_description" = "Voeg een nieuw contact toe door hun QR te scannen of hun pubky hieronder te plakken.";
@@ -2145,3 +2146,7 @@
 "subscriptions__allowance_auto_paid" = "Automatisch betaald";
 
 "wallet__balance_updating" = "Saldo bijwerken…";
+"contacts__signer_takeover_title" = "Dit apparaat gebruiken voor betalingen?";
+"contacts__signer_takeover_text" = "Je betalingsidentiteit is ingesteld op een ander apparaat. Bitkit kan het ondertekenen hier overnemen; het andere apparaat doet dan geen betalingen meer voor deze identiteit.";
+"contacts__signer_takeover_confirm" = "Dit apparaat gebruiken";
+"contacts__unavailable_ring" = "Contacten zijn nog niet beschikbaar voor een pubky die via Pubky Ring is gekoppeld.";

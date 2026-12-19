@@ -1,0 +1,143 @@
+import Foundation
+
+@MainActor
+final class ShopContactImporter {
+    static let markerPath = "/pub/pubky.app/migrations/seller-auto-follow/v1/"
+    static let shopPath = "/pub/pubky.app/marketplace/v1/shop.json"
+    static let pageSize: UInt16 = 10
+
+    private let listPage: (String, String?, UInt16) async throws -> [String]
+    private let fetchFile: (String, UInt64) async throws -> Data
+    private let saveContacts: ([String], String, @escaping @Sendable () async -> Bool) async throws -> Bool
+    private var owner: String?
+    private var cursor: String?
+    private var handled: Set<String> = []
+    private var refreshPending = false
+    /// The generation of the import running now; a reset starts a new generation, whose import runs even while a cancelled
+    /// one's read still waits.
+    private var runningGeneration: UUID?
+    private var generation = UUID()
+
+    init(
+        listPage: @escaping (String, String?, UInt16) async throws -> [String] = PubkyService.listPublicDirectoryPage,
+        fetchFile: @escaping (String, UInt64) async throws -> Data = PubkyService.fetchFile,
+        saveContacts: @escaping ([String], String, @escaping @Sendable () async -> Bool) async throws -> Bool = ShopContactImporter
+            .saveContacts(to: PaykitWalletContacts.shared)
+    ) {
+        self.listPage = listPage
+        self.fetchFile = fetchFile
+        self.saveContacts = saveContacts
+    }
+
+    /// Saves the sellers that are neither contacts already nor blocked, and returns whether it saved any. Removing a
+    /// contact blocks it, so a seller the user removed is not brought back by a later poll.
+    nonisolated static func saveContacts(
+        to host: any PaykitContactsHost
+    ) -> ([String], String, @escaping @Sendable () async -> Bool) async throws -> Bool {
+        { publicKeys, _, isStillCurrent in
+            guard !publicKeys.isEmpty else { return false }
+            let saved = try await host.contacts().map(\.publicKey)
+            let blocked = try await host.blocked()
+            let known = Set((saved + blocked).map { PubkyPublicKeyFormat.normalized($0) ?? $0 })
+            var changed = false
+            for publicKey in publicKeys where !known.contains(PubkyPublicKeyFormat.normalized(publicKey) ?? publicKey) {
+                try Task.checkCancellation()
+                guard await isStillCurrent() else { throw PubkyServiceError.identityChanged }
+                try await host.saveContact(publicKey: publicKey)
+                changed = true
+            }
+            return changed
+        }
+    }
+
+    func reset() {
+        owner = nil
+        cursor = nil
+        handled = []
+        refreshPending = false
+        generation = UUID()
+    }
+
+    func importPage(
+        publicKey: String,
+        refreshContacts: () async throws -> Void = {},
+        isStillCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async throws -> Bool {
+        if owner != publicKey, runningGeneration != generation {
+            reset()
+            owner = publicKey
+        }
+        guard runningGeneration != generation else { return false }
+        let generation = generation
+        runningGeneration = generation
+        defer {
+            if runningGeneration == generation {
+                runningGeneration = nil
+            }
+        }
+        let isCurrent: @MainActor @Sendable () -> Bool = { self.generation == generation && isStillCurrent() }
+        try requireCurrent(isCurrent)
+        if refreshPending {
+            try await refreshContacts()
+            try requireCurrent(isCurrent)
+            refreshPending = false
+        }
+        guard let normalized = PubkyPublicKeyFormat.normalized(publicKey) else { throw PubkyServiceError.identityChanged }
+        let buyer = String(normalized.dropFirst(5))
+        let root = "pubky://\(buyer)\(Self.markerPath)"
+        let page = try await listPage(root, cursor, Self.pageSize)
+        try requireCurrent(isCurrent)
+        var sellers: [String] = []
+        for uri in page {
+            try requireCurrent(isCurrent)
+            guard uri.hasPrefix(root), uri.hasSuffix(".json") else { continue }
+            let seller = String(uri.dropFirst(root.count).dropLast(5))
+            guard seller.count == 52, PubkyPublicKeyFormat.normalized(seller) == "pubky\(seller)",
+                  seller != buyer, !handled.contains(seller), !sellers.contains(seller)
+            else { continue }
+            do {
+                let marker = try await JSONDecoder().decode(SellerMarker.self, from: fetchFile(uri, 4096))
+                try requireCurrent(isCurrent)
+                guard marker.seller == seller, marker.completedAt > 0 else { continue }
+                let shop = try await JSONDecoder().decode(Storefront.self, from: fetchFile("pubky://\(seller)\(Self.shopPath)", 65536))
+                // A storefront identifies a seller, not the app that wrote the buyer's marker.
+                if shop.schemaVersion == 1, shop.recordType == "shop", shop.ownerPubky == seller {
+                    sellers.append(seller)
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                continue
+            }
+        }
+        try requireCurrent(isCurrent)
+        // A cancelled write may have committed; refresh before further discovery on retry.
+        refreshPending = !sellers.isEmpty
+        let changed = try await saveContacts(sellers.map { "pubky\($0)" }, publicKey, { await isCurrent() })
+        try requireCurrent(isCurrent)
+        if refreshPending {
+            try await refreshContacts()
+            try requireCurrent(isCurrent)
+            refreshPending = false
+        }
+        handled.formUnion(sellers)
+        cursor = page.last
+        return changed
+    }
+
+    private func requireCurrent(_ isStillCurrent: () -> Bool) throws {
+        try Task.checkCancellation()
+        guard isStillCurrent() else { throw PubkyServiceError.identityChanged }
+    }
+}
+
+private struct SellerMarker: Decodable {
+    let seller: String
+    let completedAt: Int64
+}
+
+private struct Storefront: Decodable {
+    let schemaVersion: Int
+    let recordType: String
+    let ownerPubky: String
+}

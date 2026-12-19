@@ -9,6 +9,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var close: @Sendable (Wallet) async -> Void
         var feed: @Sendable (Wallet) async -> Void
         var removeStore: @Sendable () throws -> Void
+        /// Called once a start's wallet is open and current.
+        var opened: @Sendable () -> Void = {}
     }
 
     private enum Step {
@@ -26,9 +28,19 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     }
 
     func start() async {
+        try? await run(.open(currentAttempt()))
+    }
+
+    /// Starts within `attempt` only, so a start for an attempt shutdown or wipe ended opens nothing.
+    func start(in attempt: PaykitOpenAttempt) async {
+        try? await run(.open(attempt))
+    }
+
+    /// The attempt the next start runs in, until shutdown or wipe ends it.
+    func currentAttempt() -> PaykitOpenAttempt {
         let current = attempt ?? PaykitOpenAttempt()
         attempt = current
-        try? await run(.open(current))
+        return current
     }
 
     /// Ends the feed and releases the store's writer, so another handle can open it.
@@ -81,6 +93,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             wallet = opened
             let feed = operations.feed
             feedTask = Task.detached { await feed(opened) }
+            operations.opened()
         } catch {
             guard attempt.isCurrent else { return }
             Logger.error("Paykit wallet did not open: \(PaykitWalletService.describe(error))", context: "PaykitWalletService")

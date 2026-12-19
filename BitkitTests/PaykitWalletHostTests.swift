@@ -370,6 +370,175 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertNotEqual(stateStore.state?.reference, decoded.reference)
         XCTAssertEqual(stateStore.state?.identity, "pubkyA")
     }
+
+    func testAPendingMarkerForOtherScopesStartsAFreshEnrollmentWithTheCurrentScopes() async throws {
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        var payOnly = flow(steps, stateStore)
+        payOnly.scopes = WalletScopes(pay: true).recordKey
+        _ = try await enroll(payOnly)
+        let firstReference = try XCTUnwrap(stateStore.state?.reference)
+        XCTAssertEqual(stateStore.state?.scopes, "pay")
+        stateStore.state?.appId = nil
+
+        var counter: UInt8 = 100
+        let current = PaykitEnrollmentFlow(steps: steps, stateStore: stateStore, clientId: "bitkit.to", identity: "pubkyA", random: { count in
+            counter += 1
+            return Data(repeating: counter, count: count)
+        })
+        _ = try await enroll(current)
+
+        XCTAssertNotEqual(stateStore.state?.reference, firstReference)
+        XCTAssertEqual(stateStore.state?.scopes, PaykitSdkEnrollmentSteps.scopes.recordKey)
+        XCTAssertEqual(
+            PaykitSdkEnrollmentSteps.scopes.recordKey,
+            "pay,request,allowance,allowanceExecute,contacts,manageContacts,recovery"
+        )
+    }
+
+    func testAMarkerSavedWithoutScopesStillDecodesAndEnrollsAfresh() async throws {
+        let legacy = Data(#"{"reference":"AQ==","clientKey":"Ag==","authSecret":"Aw==","identity":"pubkyA"}"#.utf8)
+        let decoded = try JSONDecoder().decode(PaykitEnrollmentState.self, from: legacy)
+        XCTAssertNil(decoded.scopes)
+
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        stateStore.state = decoded
+        _ = try await enroll(flow(steps, stateStore))
+
+        XCTAssertNotEqual(stateStore.state?.reference, decoded.reference)
+        XCTAssertEqual(stateStore.state?.scopes, PaykitSdkEnrollmentSteps.scopes.recordKey)
+    }
+
+    // MARK: - Signer takeover
+
+    private func enroll(
+        _ flow: PaykitEnrollmentFlow<FakeSteps>,
+        takeover: PaykitSignerTakeover,
+        attempt: PaykitOpenAttempt = PaykitOpenAttempt()
+    ) async throws -> String? {
+        try await PaykitWalletService.enroll(
+            flow, identitySecret: Data([9]), dispatchOrigin: "https://dispatch.example", attempt: attempt, takeover: takeover
+        )
+    }
+
+    @MainActor
+    func testANoGivenBeforeTheEnrollmentStartedAnswersItsQuestion() async throws {
+        let steps = FakeSteps()
+        steps.signerRestoreRequired = true
+        let takeover = PaykitSignerTakeover()
+        let declinesAtStart = takeover.declines
+        takeover.decline()
+
+        let wallet = try await PaykitWalletService.enroll(
+            flow(steps, MemoryStateStore()), identitySecret: Data([9]), dispatchOrigin: "https://dispatch.example",
+            attempt: PaykitOpenAttempt(), takeover: takeover, declinesAtStart: declinesAtStart
+        )
+
+        XCTAssertNil(wallet)
+        XCTAssertFalse(takeover.isPending, "A no given while the open signed in answers it too")
+    }
+
+    @MainActor
+    func testWithoutAYesTheTakeoverWaitsAndRestoresNoSigner() async throws {
+        let steps = FakeSteps()
+        steps.signerRestoreRequired = true
+        let takeover = PaykitSignerTakeover()
+
+        let wallet = try await enroll(flow(steps, MemoryStateStore()), takeover: takeover)
+
+        XCTAssertNil(wallet)
+        XCTAssertTrue(takeover.isPending)
+        XCTAssertFalse(steps.calls.contains(.restoreSigner))
+    }
+
+    @MainActor
+    func testAYesRestoresTheSignerExactlyOnce() async throws {
+        let steps = FakeSteps()
+        steps.signerRestoreRequired = true
+        let stateStore = MemoryStateStore()
+        let takeover = PaykitSignerTakeover()
+        let attempt = PaykitOpenAttempt()
+        _ = try await enroll(flow(steps, stateStore), takeover: takeover, attempt: attempt)
+
+        takeover.approve(attempt: attempt)
+        XCTAssertFalse(takeover.isPending)
+        let wallet = try await enroll(flow(steps, stateStore), takeover: takeover, attempt: attempt)
+
+        XCTAssertEqual(wallet, "wallet")
+        XCTAssertEqual(steps.calls.filter { $0 == .restoreSigner }.count, 1)
+
+        steps.signerRestoreRequired = true
+        let again = try await enroll(flow(steps, stateStore), takeover: takeover, attempt: attempt)
+
+        XCTAssertNil(again)
+        XCTAssertTrue(takeover.isPending)
+        XCTAssertEqual(steps.calls.filter { $0 == .restoreSigner }.count, 1)
+    }
+
+    @MainActor
+    func testDeclineClearsTheTakeover() async throws {
+        let steps = FakeSteps()
+        steps.signerRestoreRequired = true
+        let takeover = PaykitSignerTakeover()
+        let attempt = PaykitOpenAttempt()
+        _ = try await enroll(flow(steps, MemoryStateStore()), takeover: takeover, attempt: attempt)
+        XCTAssertTrue(takeover.isPending)
+
+        takeover.approve(attempt: attempt)
+        takeover.decline()
+
+        XCTAssertFalse(takeover.isPending)
+        XCTAssertFalse(takeover.takeApproval(identity: "pubkyA", attempt: attempt))
+    }
+
+    @MainActor
+    func testAYesForOneIdentityIsNotUsedByAnother() async throws {
+        let steps = FakeSteps()
+        steps.signerRestoreRequired = true
+        let takeover = PaykitSignerTakeover()
+        let attempt = PaykitOpenAttempt()
+        _ = try await enroll(flow(steps, MemoryStateStore(), identity: "pubkyA"), takeover: takeover, attempt: attempt)
+        takeover.approve(attempt: attempt)
+
+        let other = try await enroll(flow(steps, MemoryStateStore(), identity: "pubkyB"), takeover: takeover, attempt: attempt)
+
+        XCTAssertNil(other)
+        XCTAssertFalse(steps.calls.contains(.restoreSigner))
+        XCTAssertFalse(takeover.takeApproval(identity: "pubkyA", attempt: attempt))
+    }
+
+    @MainActor
+    func testAYesIsNotUsedByAnotherAttempt() async throws {
+        let steps = FakeSteps()
+        steps.signerRestoreRequired = true
+        let takeover = PaykitSignerTakeover()
+        let attempt = PaykitOpenAttempt()
+        _ = try await enroll(flow(steps, MemoryStateStore()), takeover: takeover, attempt: attempt)
+        takeover.approve(attempt: attempt)
+        attempt.end()
+
+        let later = try await enroll(flow(steps, MemoryStateStore()), takeover: takeover)
+
+        XCTAssertNil(later)
+        XCTAssertFalse(steps.calls.contains(.restoreSigner))
+    }
+
+    @MainActor
+    func testAnEndedAttemptRaisesNoTakeover() async throws {
+        let steps = FakeSteps()
+        steps.signerRestoreRequired = true
+        let takeover = PaykitSignerTakeover()
+        let attempt = PaykitOpenAttempt()
+        attempt.end()
+
+        do {
+            _ = try await enroll(flow(steps, MemoryStateStore()), takeover: takeover, attempt: attempt)
+            XCTFail("expected the ended attempt to stop enrollment")
+        } catch is CancellationError {}
+
+        XCTAssertFalse(takeover.isPending)
+    }
 }
 
 final class PaykitWalletLifecycleTests: XCTestCase {
@@ -434,7 +603,8 @@ final class PaykitWalletLifecycleTests: XCTestCase {
                 if failRemoval {
                     throw CocoaError(.fileWriteNoPermission)
                 }
-            }
+            },
+            opened: { recorder.record("opened") }
         ))
     }
 
@@ -460,6 +630,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         try await wipe.value
 
         XCTAssertEqual(recorder.events, ["marker refused", "close wallet1", "remove store"])
+        XCTAssertFalse(recorder.events.contains("opened"))
         let wallet = await lifecycle.wallet
         XCTAssertNil(wallet)
     }
@@ -474,7 +645,9 @@ final class PaykitWalletLifecycleTests: XCTestCase {
 
         // The feed may end before or after the wallet's close returns, but always before the store goes.
         XCTAssertEqual(recorder.events.last, "remove store")
-        XCTAssertEqual(Set(recorder.events.dropLast()), ["marker wallet1", "feed wallet1", "close wallet1", "feed ended wallet1"])
+        XCTAssertEqual(
+            Set(recorder.events.dropLast()), ["marker wallet1", "feed wallet1", "opened", "close wallet1", "feed ended wallet1"]
+        )
     }
 
     func testAWipeThatCannotDeleteTheStoreFails() async throws {
@@ -501,6 +674,174 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         ])
         await lifecycle.shutdown()
     }
+
+    func testOpeningSignalsOnceAndAStartWithNothingToOpenDoesNot() async {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+        await lifecycle.start()
+        await lifecycle.start()
+        XCTAssertEqual(recorder.events.filter { $0 == "opened" }.count, 1)
+        await lifecycle.shutdown()
+
+        let empty = Recorder()
+        let nothing = PaykitWalletLifecycle<String>(operations: .init(
+            open: { _ in nil },
+            close: { _ in },
+            feed: { _ in },
+            removeStore: {},
+            opened: { empty.record("opened") }
+        ))
+        await nothing.start()
+        XCTAssertEqual(empty.events, [])
+    }
+
+    // MARK: - Signer takeover
+
+    private struct OpenFailed: Error {}
+
+    @MainActor
+    func testShutdownClearsThePendingTakeover() async {
+        let lifecycle = makeLifecycle(Recorder())
+        let takeover = PaykitSignerTakeover()
+        takeover.ask(identity: "pubkyA")
+
+        await PaykitWalletService.shutdown(lifecycle, takeover: takeover)
+
+        XCTAssertFalse(takeover.isPending)
+        let next = await lifecycle.currentAttempt()
+        takeover.approve(attempt: next)
+        XCTAssertFalse(takeover.takeApproval(identity: "pubkyA", attempt: next))
+    }
+
+    @MainActor
+    func testAWipeClearsATakeoverAnOpenUnderWayAsked() async throws {
+        let takeover = PaykitSignerTakeover()
+        let (opened, openStarted) = AsyncStream.makeStream(of: Void.self)
+        let (release, releaseOpen) = AsyncStream.makeStream(of: Void.self)
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { _ in
+                openStarted.yield()
+                for await _ in release {
+                    break
+                }
+                await takeover.ask(identity: "pubkyA")
+                return nil
+            },
+            close: { _ in },
+            feed: { _ in },
+            removeStore: {}
+        ))
+        let opening = Task { await lifecycle.start() }
+        for await _ in opened {
+            break
+        }
+
+        let wiping = Task { try await PaykitWalletService.wipe(lifecycle, takeover: takeover) }
+        while takeover.declines == 0 {
+            await Task.yield()
+        }
+        releaseOpen.yield()
+        try await wiping.value
+        await opening.value
+
+        XCTAssertFalse(takeover.isPending, "The question the open asked during the wipe goes too")
+    }
+
+    @MainActor
+    func testShutdownDropsAYesGivenBeforeIt() async {
+        let lifecycle = makeLifecycle(Recorder())
+        let takeover = PaykitSignerTakeover()
+        let attempt = await lifecycle.currentAttempt()
+        takeover.ask(identity: "pubkyA")
+        takeover.approve(attempt: attempt)
+
+        await PaykitWalletService.shutdown(lifecycle, takeover: takeover)
+
+        XCTAssertFalse(takeover.isPending)
+        XCTAssertFalse(takeover.takeApproval(identity: "pubkyA", attempt: attempt))
+    }
+
+    @MainActor
+    func testAnOpenThatFailsBeforeEnrollingLeavesNoYes() async {
+        let opens = Recorder()
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { attempt in
+                _ = opens.opening(attempt)
+                throw OpenFailed()
+            },
+            close: { _ in },
+            feed: { _ in },
+            removeStore: {}
+        ))
+        let takeover = PaykitSignerTakeover()
+        takeover.ask(identity: "pubkyA")
+
+        await PaykitWalletService.confirmSignerTakeover(lifecycle, takeover: takeover)
+
+        let attempt = await lifecycle.currentAttempt()
+        XCTAssertTrue(opens.attempt === attempt)
+        XCTAssertFalse(takeover.isPending)
+        XCTAssertFalse(takeover.takeApproval(identity: "pubkyA", attempt: attempt))
+    }
+
+    @MainActor
+    func testAYesWithNoQuestionOpenStartsNothing() async {
+        let opens = Recorder()
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { attempt in
+                _ = opens.opening(attempt)
+                return "wallet"
+            },
+            close: { _ in },
+            feed: { _ in },
+            removeStore: {}
+        ))
+        let takeover = PaykitSignerTakeover()
+        takeover.ask(identity: "pubkyA")
+        await PaykitWalletService.shutdown(lifecycle, takeover: takeover)
+
+        await PaykitWalletService.confirmSignerTakeover(lifecycle, takeover: takeover)
+
+        XCTAssertNil(opens.attempt, "A yes after the shutdown cleared the question opens nothing")
+        let wallet = await lifecycle.wallet
+        XCTAssertNil(wallet)
+    }
+
+    @MainActor
+    func testAnEnrollmentThatRanAcrossANoDoesntAskAgain() {
+        let takeover = PaykitSignerTakeover()
+        let declines = takeover.declines
+        takeover.decline()
+
+        takeover.ask(identity: "pubkyA", unlessDeclinedSince: declines)
+        XCTAssertFalse(takeover.isPending)
+
+        takeover.ask(identity: "pubkyA", unlessDeclinedSince: takeover.declines)
+        XCTAssertTrue(takeover.isPending)
+        takeover.clearQuestion()
+        XCTAssertFalse(takeover.isPending)
+    }
+
+    func testAStartInAnAttemptAShutdownEndedOpensNothing() async {
+        let opens = Recorder()
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { attempt in
+                _ = opens.opening(attempt)
+                return "wallet"
+            },
+            close: { _ in },
+            feed: { _ in },
+            removeStore: {}
+        ))
+        let attempt = await lifecycle.currentAttempt()
+
+        await lifecycle.shutdown()
+        await lifecycle.start(in: attempt)
+
+        XCTAssertNil(opens.attempt)
+        let wallet = await lifecycle.wallet
+        XCTAssertNil(wallet)
+    }
 }
 
 final class PaykitWalletServiceTests: XCTestCase {
@@ -523,7 +864,8 @@ final class PaykitWalletServiceTests: XCTestCase {
 
     func testOpeningClearsAStoreThatIsNotThisIdentitysLiveWallet() {
         let marker = PaykitEnrollmentState(
-            reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: "pubkyA"
+            reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: "pubkyA",
+            scopes: PaykitSdkEnrollmentSteps.scopes.recordKey
         )
         typealias Reset = PaykitWalletService.StoreReset
         func reset(_ state: PaykitEnrollmentState?, _ identity: String = "pubkyA", store: Bool = true, database: Bool = true) -> Reset {
@@ -537,6 +879,12 @@ final class PaykitWalletServiceTests: XCTestCase {
         var legacy = marker
         legacy.identity = nil
         XCTAssertEqual(reset(legacy), Reset(removeStore: true, dropMarker: true))
+        var payOnly = marker
+        payOnly.scopes = WalletScopes(pay: true).recordKey
+        XCTAssertEqual(reset(payOnly), Reset(removeStore: true, dropMarker: true))
+        var withoutScopes = marker
+        withoutScopes.scopes = nil
+        XCTAssertEqual(reset(withoutScopes), Reset(removeStore: true, dropMarker: true))
         XCTAssertEqual(reset(marker, database: false), Reset(removeStore: true, dropMarker: true))
         XCTAssertEqual(reset(marker, store: false, database: false), Reset(dropMarker: true))
     }

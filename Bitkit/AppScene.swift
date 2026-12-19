@@ -65,6 +65,7 @@ struct AppScene: View {
     @StateObject private var wipeCoordinator = WipeCoordinator.shared
     @StateObject private var languageManager = LanguageManager.shared
     @StateObject private var pubkyProfile: PubkyProfileManager
+    @StateObject private var contactsManager: ContactsManager
     @State private var keyboardManager = KeyboardManager()
     @State private var trezorManager: TrezorManager
     @State private var trezorViewModel: TrezorViewModel
@@ -85,6 +86,8 @@ struct AppScene: View {
     /// What waits for the app to be active, after a background push launched it or a start came while in the background.
     @State private var deferredWalletStart: DeferredWalletStart?
     @State private var failedStartRetry = FailedStartRetry()
+    @State private var isContactRefreshForeground = false
+    @State private var shopContactImport: (id: UUID, task: Task<Void, Never>)?
 
     private var nodeRestarter: NodeRestarter {
         NodeRestarter(
@@ -118,6 +121,10 @@ struct AppScene: View {
         let feeEstimatesManager = FeeEstimatesManager()
         let pubkyProfile = PubkyProfileManager()
         _pubkyProfile = StateObject(wrappedValue: pubkyProfile)
+        // Contacts load only while the sign-in they were asked for is still the current one.
+        _contactsManager = StateObject(wrappedValue: ContactsManager(
+            currentSignIn: { [weak pubkyProfile] in pubkyProfile?.currentSession.map(AnyHashable.init) }
+        ))
         let walletVm = WalletViewModel(
             transferService: transferService,
             sheetViewModel: sheetViewModel,
@@ -223,6 +230,12 @@ struct AppScene: View {
                 }
             }
             .task(id: wakeRegistrationInputs) { await WakeManager.shared.registerIfAllowed(wakeRegistrationInputs) }
+            // The allow list is local, so contacts load offline too; going online again reads pubky.app.
+            .task(id: [localContactSession, foregroundContactSession]) {
+                shopContactImport?.task.cancel()
+                shopContactImport = nil
+                await refreshForegroundContacts()
+            }
             .onChange(of: currency.hasStaleData) { _, newValue in handleCurrencyStaleData(newValue) }
             .onChange(of: wallet.walletExists) { _, newValue in handleWalletExistsChange(newValue) }
             .onChange(of: wallet.nodeLifecycleState) { _, newValue in handleNodeLifecycleChange(newValue) }
@@ -280,6 +293,7 @@ struct AppScene: View {
             .environmentObject(transferTracking)
             .environmentObject(channelDetails)
             .environmentObject(pubkyProfile)
+            .environmentObject(contactsManager)
             .environment(keyboardManager)
             .environment(trezorManager)
             .environment(trezorViewModel)
@@ -304,6 +318,30 @@ struct AppScene: View {
                 }
             }
             .onChange(of: pubkyProfile.sessionRestorationNeedsUpdate) { showPendingProfileUpdateToast() }
+            .onChange(of: pubkyProfile.authState) { _, authState in
+                if authState == .idle {
+                    contactsManager.reset()
+                }
+            }
+            .onReceive(PubkyProfileManager.sessionSettledPublisher) {
+                Task { await refreshForegroundContacts() }
+            }
+            // The one reload an opened wallet starts, under the foreground refresh's guards; every screen reads its contacts
+            // from the manager it fills.
+            .onReceive(PaykitWalletService.walletOpenedPublisher) {
+                guard let session = localContactSession, pubkyProfile.automaticPaykitSession == session,
+                      let check = pubkyProfile.sessionCheck(), check.session == session
+                else { return }
+                startShopContactImport()
+                // Tied to the sign-in alone: a read the app's going to the background interrupts still applies.
+                contactsManager.reloadAfterWalletOpened(for: session.publicKey) {
+                    check.isCurrent() && pubkyProfile.automaticPaykitSession == session
+                }
+            }
+            .onChange(of: navigation.currentRoute) { oldRoute, newRoute in
+                guard shouldDiscardPendingImport(currentRoute: oldRoute, destination: newRoute) else { return }
+                contactsManager.clearPendingImport()
+            }
             .onChange(of: pubkyProfile.adoptedSourceLost) { _, lost in
                 if lost {
                     pubkyProfile.adoptedSourceLost = false
@@ -638,7 +676,7 @@ struct AppScene: View {
 
     @Sendable
     private func setupTask() async {
-        AppReset.register(app: app, wallet: wallet, session: session, hardwareWallets: hwWalletManager)
+        AppReset.register(app: app, wallet: wallet, session: session, hardwareWallets: hwWalletManager, contacts: contactsManager)
 
         // Ahead of the orphaned keychain check, migration and wallet state: a pending wipe resumes here, even after a
         // reinstall, and a lockout state that cannot be read holds the launch.
@@ -858,7 +896,60 @@ struct AppScene: View {
         }
     }
 
+    /// The signed-in session whose saved contacts the foreground reads, while contacts are on. The wallet's allow list
+    /// is local, so this needs no network. A Ring identity has no contacts here, and nothing reads while a wipe runs.
+    private var localContactSession: PubkyProfileManager.SignedInSession? {
+        guard isContactRefreshForeground, PaykitFeatureFlags.isUIEnabled, wallet.walletExists == true, !wipeCoordinator.isGateUp,
+              pubkyProfile.authState == .authenticated, !pubkyProfile.isRingAdoptedIdentity
+        else { return nil }
+        return pubkyProfile.currentSession
+    }
+
+    /// `localContactSession` while online, for the refreshes and imports that reach pubky.app.
+    private var foregroundContactSession: PubkyProfileManager.SignedInSession? {
+        network.isConnected ? localContactSession : nil
+    }
+
+    private func refreshForegroundContacts() async {
+        guard let session = localContactSession, pubkyProfile.automaticPaykitSession == session else { return }
+        startShopContactImport()
+        do {
+            try await contactsManager.refreshContacts(for: session.publicKey) { pubkyProfile.isCurrent(session) }
+        } catch is CancellationError {
+            return
+        } catch {
+            Logger.warn("Failed to refresh contacts: \(error)", context: "AppScene")
+        }
+    }
+
+    private func startShopContactImport() {
+        guard shopContactImport == nil, let session = foregroundContactSession,
+              pubkyProfile.automaticPaykitSession == session
+        else { return }
+        let id = UUID()
+        let task = Task {
+            defer {
+                if shopContactImport?.id == id {
+                    shopContactImport = nil
+                }
+            }
+            do {
+                try await contactsManager.importShopContacts(for: session.publicKey) {
+                    foregroundContactSession == session && pubkyProfile.automaticPaykitSession == session
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                Logger.warn("Failed to import Shop contacts: \(error)", context: "AppScene")
+            }
+        }
+        shopContactImport = (id, task)
+    }
+
     private func handleScenePhaseChange(_ newPhase: ScenePhase) {
+        if newPhase != .inactive {
+            isContactRefreshForeground = newPhase == .active
+        }
         Logger.info("Scene phase changed: \(newPhase)", context: "AppScene")
         BackupService.shared.setAppActive(newPhase == .active)
 

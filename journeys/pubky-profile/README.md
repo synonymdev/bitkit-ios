@@ -113,7 +113,7 @@ Contacts, so wait for the list before evaluating contact rows.
   journeys use, so once it merges the two platforms share the journeys and that identifier. Android
   master has neither until then. On iOS, `ContactImportUITests` also leaves an import while its save
   is held, so that check does not depend on the import being slow.
-  `Contact_<pubky>`, `HeaderMenu`, `DrawerContacts`, `PayContactsContinue`, `ContactViewNotes`,
+  `Contact_<pubky>`, `HeaderMenu`, `DrawerContacts`, `ContactViewNotes`,
   `ContactEdit`, `ProfileEditCancel` and `NavigationBack` already match Android. Android has no
   identifier for the overview profile and summary (`ContactImportOverviewProfile`,
   `ContactImportOverviewSummary`) and names the Ring rows differently; see
@@ -134,8 +134,8 @@ Contacts, so wait for the list before evaluating contact rows.
   `ProfileAddTag`; read-only recovery `ProfileRetry` and Disconnect `ProfileSignOut`.
 - Choice screen: Ring rows `PubkyChoiceRing_<pubky>`, a row's lookup spinner
   `PubkyChoiceRingLookup_<pubky>`, and the create option `PubkyChoiceCreate`.
-- After adopting: the contact import overview `ContactImportOverviewProfile`, or Pay Contacts
-  `PayContactsContinue`.
+- After adopting: the contact import overview `ContactImportOverviewProfile`, or Profile (`ProfileEdit`).
+  A finished import also lands on Profile.
 - Contact import: overview summary `ContactImportOverviewSummary`, Import All
   `ContactImportOverviewImportAll` and Back `NavigationBack`.
 - Contacts: the menu button `HeaderMenu` and drawer item `DrawerContacts`; contact rows

@@ -5,6 +5,7 @@ struct EditProfileView: View {
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
+    @EnvironmentObject private var contactsManager: ContactsManager
 
     @State private var username: String = ""
     @State private var bio: String = ""
@@ -110,8 +111,9 @@ struct EditProfileView: View {
         }
         .accessibilityIdentifier("EditProfileAvatar")
         .accessibilityLabel(t("profile__create_avatar_label"))
-        .onChange(of: selectedPhotoItem) { _, newItem in
-            Task { await loadSelectedImage(newItem) }
+        // A newer pick cancels the load of the one before, so a slower earlier load never replaces it.
+        .task(id: selectedPhotoItem) {
+            await loadSelectedImage(selectedPhotoItem)
         }
         .frame(maxWidth: .infinity)
     }
@@ -145,12 +147,13 @@ struct EditProfileView: View {
     private func loadSelectedImage(_ item: PhotosPickerItem?) async {
         guard let item else { return }
         do {
-            if let data = try await item.loadTransferable(type: Data.self),
-               let uiImage = UIImage(data: data)
-            {
+            let data = try await item.loadTransferable(type: Data.self)
+            guard !Task.isCancelled else { return }
+            if let data, let uiImage = UIImage(data: data) {
                 avatarImage = uiImage
             }
         } catch {
+            guard !Task.isCancelled else { return }
             Logger.error("Failed to load selected image: \(error)", context: "EditProfileView")
         }
         selectedPhotoItem = nil
@@ -187,7 +190,7 @@ struct EditProfileView: View {
                 await deleteProfileWithSessionRetry(session: session)
             }
         } catch {
-            guard !Task.isCancelled, pubkyProfile.currentSession == session else { return }
+            guard !Task.isCancelled, pubkyProfile.isCurrent(session) else { return }
             showDeleteFailureOptions = true
         }
     }
@@ -197,7 +200,7 @@ struct EditProfileView: View {
             try await performDeleteProfile(session: session)
         } catch {
             guard !Task.isCancelled, pubkyProfile.publicKey == session.publicKey else { return }
-            if pubkyProfile.currentSession == session, await pubkyProfile.refreshSessionIfPossible(after: error) {
+            if pubkyProfile.isCurrent(session), await pubkyProfile.refreshSessionIfPossible(after: error) {
                 do {
                     try await performDeleteProfile(session: session)
                     return
@@ -214,8 +217,12 @@ struct EditProfileView: View {
         }
     }
 
+    /// The contacts go once the profile is, while the session is current and the Paykit wallet open, so the same identity
+    /// created again starts with none, and a failed profile delete keeps them. A failed contact delete doesn't stop the sign-out.
     private func performDeleteProfile(session: PubkyProfileManager.SignedInSession) async throws {
-        try await pubkyProfile.deleteProfile(expectedSession: session)
+        try await pubkyProfile.deleteProfile(expectedSession: session) {
+            await contactsManager.deleteAllContactsBestEffort()
+        }
         navigation.path = [app.hasSeenProfileIntro ? .pubkyChoice : .profileIntro]
     }
 
@@ -234,7 +241,7 @@ struct EditProfileView: View {
     /// or the profile publishes, it stops quietly, with no toast and no navigation.
     private func saveProfile() async {
         let trimmedName = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard PubkyAppProfileLimits.isValidName(trimmedName), linkErrors.isEmpty else { return }
+        guard !isSaving, PubkyAppProfileLimits.isValidName(trimmedName), linkErrors.isEmpty else { return }
         let savedLinks = linkData
 
         isSaving = true
@@ -319,6 +326,7 @@ private struct RemovalCopy {
             .environmentObject(AppViewModel())
             .environmentObject(NavigationViewModel())
             .environmentObject(PubkyProfileManager())
+            .environmentObject(ContactsManager())
             .environment(KeyboardManager())
     }
     .preferredColorScheme(.dark)

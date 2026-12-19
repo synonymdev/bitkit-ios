@@ -4,14 +4,73 @@ import SwiftUI
 struct ActivityRow: View {
     let item: Activity
     let feeEstimates: FeeRates?
+    let contact: PubkyContact?
+    /// Redraws the row when the contact's name or avatar changes, which `contact`'s equality doesn't see.
+    private let contactLook: PubkyContact.Look?
+    let titleOverride: String?
+    let showContactAvatar: Bool
+
+    init(item: Activity, feeEstimates: FeeRates?, contact: PubkyContact? = nil, titleOverride: String? = nil, showContactAvatar: Bool = true) {
+        self.item = item
+        self.feeEstimates = feeEstimates
+        self.contact = contact
+        contactLook = contact?.look
+        self.titleOverride = titleOverride
+        self.showContactAvatar = showContactAvatar
+    }
+
+    private var rowTitleOverride: String? {
+        if let titleOverride {
+            return titleOverride
+        }
+
+        return contactTitle
+    }
+
+    private var contactTitle: String? {
+        guard let contact else { return nil }
+
+        let txType: PaymentType
+        switch item {
+        case let .lightning(lightning):
+            guard lightning.status == .succeeded else {
+                return nil
+            }
+            txType = lightning.txType
+
+        case let .onchain(onchain):
+            guard onchain.doesExist,
+                  !onchain.isTransfer,
+                  !(onchain.isBoosted && !onchain.confirmed)
+            else {
+                return nil
+            }
+            txType = onchain.txType
+        }
+
+        switch txType {
+        case .sent:
+            return t("contacts__activity_sent_to", variables: ["name": contact.displayName])
+        case .received:
+            return t("contacts__activity_received_from", variables: ["name": contact.displayName])
+        }
+    }
+
+    private var rowContactAvatar: PubkyContact? {
+        guard showContactAvatar, contactTitle != nil else {
+            return nil
+        }
+
+        return contact
+    }
 
     var body: some View {
         ActivityRowContainer {
             switch item {
             case let .lightning(activity):
-                ActivityRowLightning(item: activity)
+                ActivityRowLightning(item: activity, contact: rowContactAvatar, titleOverride: rowTitleOverride)
             case let .onchain(activity):
-                ActivityRowOnchain(item: activity, feeEstimates: feeEstimates)
+                ActivityRowOnchain(item: activity, feeEstimates: feeEstimates, contact: rowContactAvatar, titleOverride: rowTitleOverride)
             }
         }
     }
@@ -104,13 +163,15 @@ enum WalletActivity: Hashable {
 struct WalletActivityRow: View {
     let item: WalletActivity
     @EnvironmentObject private var feeEstimatesManager: FeeEstimatesManager
+    @EnvironmentObject private var contactsManager: ContactsManager
     @EnvironmentObject private var settings: SettingsViewModel
 
     var body: some View {
         switch item {
         case let .bitcoin(activity):
             NavigationLink(value: Route.activityDetail(activity)) {
-                ActivityRow(item: activity, feeEstimates: feeEstimatesManager.estimates)
+                ActivityRow(item: activity, feeEstimates: feeEstimatesManager.estimates,
+                            contact: PaykitFeatureFlags.isUIEnabled ? activity.contact(in: contactsManager.contacts) : nil)
             }
         case let .usdt(transfer):
             NavigationLink(value: Route.usdtActivity(transferId: transfer.id)) {

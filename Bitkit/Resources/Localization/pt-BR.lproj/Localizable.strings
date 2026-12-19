@@ -1289,6 +1289,7 @@
 "contacts__intro_title" = "Contatos\n<accent>dinâmicos</accent>";
 "contacts__my_profile" = "MEU PERFIL";
 "contacts__error_loading" = "Falha ao carregar contatos";
+"contacts__error_unavailable" = "Os contatos não estão disponíveis no momento. Tente novamente mais tarde.";
 "contacts__nav_title" = "Contatos";
 "contacts__add_title" = "Adicionar Contato";
 "contacts__add_description" = "Adicione um novo contato escaneando o QR dele ou colando a pubky dele abaixo.";
@@ -2151,3 +2152,7 @@
 "subscriptions__allowance_auto_paid" = "Pago automaticamente";
 
 "wallet__balance_updating" = "Atualizando saldo…";
+"contacts__signer_takeover_title" = "Usar este dispositivo para pagamentos?";
+"contacts__signer_takeover_text" = "Sua identidade de pagamentos está configurada em outro dispositivo. O Bitkit pode assumir a assinatura aqui; o outro dispositivo então deixa de fazer pagamentos para essa identidade.";
+"contacts__signer_takeover_confirm" = "Usar este dispositivo";
+"contacts__unavailable_ring" = "Os contatos ainda não estão disponíveis para um pubky vinculado pelo Pubky Ring.";

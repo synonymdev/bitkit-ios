@@ -1,6 +1,43 @@
 import BitkitCore
+import Combine
 import Foundation
 import Paykit
+
+/// How many starts are opening the Paykit wallet; while any is, its contacts are not read yet.
+@MainActor
+@Observable
+final class PaykitWalletStarts {
+    static let shared = PaykitWalletStarts()
+
+    private var count = 0
+
+    var isOpening: Bool {
+        count >= 1
+    }
+
+    func begin() {
+        count += 1
+    }
+
+    /// Ends a start after the main run loop has delivered what it already queued, such as the wallet-opened notification,
+    /// so a screen waiting on it starts its reload before the start counts as over.
+    nonisolated func end() {
+        Self.endAfterQueuedWork { self }
+    }
+
+    /// `end()` of the app's one counter, for callers off the main actor, through the same one run-loop hop.
+    nonisolated static func end() {
+        endAfterQueuedWork { shared }
+    }
+
+    private nonisolated static func endAfterQueuedWork(of starts: @escaping @MainActor () -> PaykitWalletStarts) {
+        RunLoop.main.perform {
+            MainActor.assumeIsolated {
+                starts().count -= 1
+            }
+        }
+    }
+}
 
 /// Paykit v0.2's wallet on this device: it enrolls the user's own identity (or reopens the installed app), resumes the
 /// payments a restart cut short and reads the feed. Off while `PaykitFeatureFlags` is off.
@@ -20,18 +57,70 @@ final class PaykitWalletService: Sendable {
         get async { await lifecycle.wallet }
     }
 
-    func start() async {
-        await lifecycle.start()
+    /// Posted when a start opens the wallet, so screens that needed it load again.
+    static let walletOpenedNotification = Notification.Name("PaykitWalletOpened")
+
+    static var walletOpenedPublisher: AnyPublisher<Void, Never> {
+        NotificationCenter.default.publisher(for: walletOpenedNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
     }
 
-    /// Ends the feed and releases the store's writer, so another handle can open it.
+    func start() async {
+        await PaykitWalletStarts.shared.begin()
+        await lifecycle.start()
+        PaykitWalletStarts.end()
+    }
+
+    /// Ends the feed and releases the store's writer, so another handle can open it. A takeover question or yes belongs
+    /// to the identity signing out, so it goes too.
     func shutdown() async {
-        await lifecycle.shutdown()
+        await Self.shutdown(lifecycle, takeover: PaykitSignerTakeover.shared)
     }
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.
     func wipe() async throws {
-        try await lifecycle.wipe()
+        try await Self.wipe(lifecycle, takeover: PaykitSignerTakeover.shared)
+    }
+
+    /// The user agreed that this device takes over signing from the identity's other signer: enrollment runs again with
+    /// that yes, once.
+    func confirmSignerTakeover() async {
+        await PaykitWalletStarts.shared.begin()
+        await Self.confirmSignerTakeover(lifecycle, takeover: PaykitSignerTakeover.shared)
+        PaykitWalletStarts.end()
+    }
+
+    func declineSignerTakeover() async {
+        await PaykitSignerTakeover.shared.decline()
+    }
+
+    static func shutdown(_ lifecycle: PaykitWalletLifecycle<some Sendable>, takeover: PaykitSignerTakeover) async {
+        // The question goes first, so a yes given while the shutdown runs starts nothing.
+        await takeover.decline()
+        await lifecycle.shutdown()
+        await takeover.decline()
+    }
+
+    static func wipe(_ lifecycle: PaykitWalletLifecycle<some Sendable>, takeover: PaykitSignerTakeover) async throws {
+        // The question goes first, so a yes given while the wipe runs starts nothing.
+        await takeover.decline()
+        do {
+            try await lifecycle.wipe()
+        } catch {
+            await takeover.decline()
+            throw error
+        }
+        // As at a shutdown, a question an open already under way asked goes too.
+        await takeover.decline()
+    }
+
+    /// The yes holds for the asking identity within the start it triggers; a yes that start did not use is dropped. A
+    /// shutdown or wipe before that start ends its attempt, so the yes opens nothing after them, and a yes with no
+    /// question open, as after either, starts nothing.
+    static func confirmSignerTakeover(_ lifecycle: PaykitWalletLifecycle<some Sendable>, takeover: PaykitSignerTakeover) async {
+        let attempt = await lifecycle.currentAttempt()
+        guard await takeover.approve(attempt: attempt) else { return }
+        await lifecycle.start(in: attempt)
+        await takeover.dropApproval(for: attempt)
     }
 
     private static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
@@ -48,6 +137,11 @@ final class PaykitWalletService: Sendable {
             if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
                 try FileManager.default.removeItem(at: Env.paykitStorage)
             }
+        },
+        opened: {
+            // An open wallet has nothing left to take over, whatever question an earlier start left open.
+            Task { @MainActor in PaykitSignerTakeover.shared.clearQuestion() }
+            NotificationCenter.default.post(name: PaykitWalletService.walletOpenedNotification, object: nil)
         }
     )
 
@@ -57,13 +151,19 @@ final class PaykitWalletService: Sendable {
         var dropMarker = false
     }
 
-    static func storeReset(state: PaykitEnrollmentState?, identity: String, storeExists: Bool, databaseExists: Bool) -> StoreReset {
+    static func storeReset(
+        state: PaykitEnrollmentState?,
+        identity: String,
+        scopes: String = PaykitSdkEnrollmentSteps.scopes.recordKey,
+        storeExists: Bool,
+        databaseExists: Bool
+    ) -> StoreReset {
         guard let state else {
             // No marker on this device: the store was copied or restored, so it never goes live.
             return StoreReset(removeStore: storeExists)
         }
-        if state.identity != identity {
-            // Another identity's wallet, or a marker saved before identities were recorded.
+        if !state.matches(identity: identity, scopes: scopes) {
+            // Another identity's wallet, one enrolled with other scopes, or a marker saved before either was recorded.
             return StoreReset(removeStore: storeExists, dropMarker: true)
         }
         if state.appId != nil, !databaseExists {
@@ -93,6 +193,8 @@ final class PaykitWalletService: Sendable {
     }
 
     private static func openWallet(_ attempt: PaykitOpenAttempt) async throws -> NativeWallet? {
+        // Read before the session check, so a no the user gives meanwhile answers this open too.
+        let declinesAtStart = await MainActor.run { PaykitSignerTakeover.shared.declines }
         guard await allowsOpen(),
               PaykitFeatureFlags.isUIEnabled,
               let dispatchOrigin = Env.paykitDispatchOrigin,
@@ -143,8 +245,36 @@ final class PaykitWalletService: Sendable {
             clientId: PubkySessionService.clientID,
             identity: identity
         )
-        // `restoreOwnSigner` needs the user's confirmation (Paykit FFI README); the contacts flow asks for it.
-        return try await flow.enroll(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, confirmSignerTakeover: { false })
+        return try await enroll(
+            flow, identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, attempt: attempt, takeover: PaykitSignerTakeover.shared,
+            declinesAtStart: declinesAtStart
+        )
+    }
+
+    /// `restoreOwnSigner` needs the user's yes (Paykit FFI README). Without one, enrollment stops and the takeover waits for
+    /// the user's answer; a yes counts for one enrollment of the identity and attempt it was given for.
+    static func enroll<Steps: PaykitEnrollmentSteps>(
+        _ flow: PaykitEnrollmentFlow<Steps>,
+        identitySecret: Data,
+        dispatchOrigin: String,
+        attempt: PaykitOpenAttempt,
+        takeover: PaykitSignerTakeover,
+        declinesAtStart: Int? = nil
+    ) async throws -> Steps.Wallet? {
+        let approved = await takeover.takeApproval(identity: flow.identity, attempt: attempt)
+        var declines = declinesAtStart
+        if declines == nil {
+            declines = await takeover.declines
+        }
+        do {
+            return try await flow.enroll(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, confirmSignerTakeover: { approved })
+        } catch WalletError.SignerRestoreRequired {
+            try attempt.check()
+            Logger.info("Paykit enrollment waits for the user to confirm the signer takeover", context: context)
+            // A no given while this enrollment ran answers it too, so the question doesn't come back at once.
+            await takeover.ask(identity: flow.identity, unlessDeclinedSince: declines)
+            return nil
+        }
     }
 
     // MARK: - Feed

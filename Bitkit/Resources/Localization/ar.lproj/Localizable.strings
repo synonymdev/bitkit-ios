@@ -1088,6 +1088,7 @@
 "contacts__intro_title" = "جهات اتصال\n<accent>ديناميكية</accent>";
 "contacts__my_profile" = "ملفي الشخصي";
 "contacts__error_loading" = "فشل تحميل جهات الاتصال";
+"contacts__error_unavailable" = "جهات الاتصال غير متاحة حاليًا. يُرجى المحاولة مرة أخرى لاحقًا.";
 "contacts__nav_title" = "جهات الاتصال";
 "contacts__add_title" = "إضافة جهة اتصال";
 "contacts__add_description" = "أضف جهة اتصال جديدة بمسح رمز QR الخاص بها أو بلصق pubky الخاص بها أدناه.";
@@ -1820,3 +1821,7 @@
 "wallet__balance_updating" = "جارٍ تحديث الرصيد…";
 "other__error_keychain" = "مشكلة في الاتصال بالبيانات";
 "other__error_keychain_msg" = "تعذر تحميل المفتاح الأساسي من سلسلة المفاتيح.";
+"contacts__signer_takeover_title" = "استخدام هذا الجهاز للمدفوعات؟";
+"contacts__signer_takeover_text" = "تم إعداد هوية المدفوعات الخاصة بك على جهاز آخر. يمكن لـ Bitkit تولي التوقيع هنا، وعندها يتوقف الجهاز الآخر عن إجراء المدفوعات لهذه الهوية.";
+"contacts__signer_takeover_confirm" = "استخدام هذا الجهاز";
+"contacts__unavailable_ring" = "جهات الاتصال غير متاحة بعد لمعرّف pubky المرتبط من Pubky Ring.";

@@ -804,6 +804,32 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testTheContactsGoOnlyOnceTheProfileIsDeleted() async throws {
+        try await withEmptyIdentityStorage {
+            for fails in [true, false] {
+                let steps = DeletionSteps()
+                let manager = PubkyProfileManager(profileDeleter: { _ in
+                    if fails {
+                        throw URLError(.notConnectedToInternet)
+                    }
+                    await MainActor.run { steps.all.append("profile") }
+                })
+                manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+                manager.authState = .authenticated
+
+                do {
+                    try await manager.deleteProfile { steps.all.append("contacts") }
+                    XCTAssertFalse(fails, "A failed profile delete throws")
+                } catch {
+                    XCTAssertTrue(fails, "A deleted profile signs out without an error: \(error)")
+                }
+
+                XCTAssertEqual(steps.all, fails ? [] : ["profile", "contacts"], "A failed profile delete keeps the contacts")
+            }
+        }
+    }
+
+    @MainActor
     func testDeletionSessionRejectsAReplacementAndANewSessionForTheSameKey() async throws {
         try await withEmptyIdentityStorage {
             let secret = String(repeating: "01", count: 32)
@@ -1660,6 +1686,27 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertTrue(manager.isInitialized)
         XCTAssertNil(manager.initializationErrorMessage)
         XCTAssertFalse(manager.sessionRestorationFailed)
+    }
+
+    @MainActor
+    func testTheSessionCheckEndsWithASessionChange() throws {
+        let manager = PubkyProfileManager()
+        XCTAssertNil(manager.sessionCheck(), "Signed out, there is no session to hand off")
+        manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+        manager.authState = .authenticated
+        let check = try XCTUnwrap(manager.sessionCheck())
+        XCTAssertTrue(check.isCurrent())
+        XCTAssertTrue(manager.isCurrent(check.session))
+
+        manager.publicKey = "pubky" + String(repeating: "z", count: 52)
+
+        XCTAssertFalse(check.isCurrent(), "Another identity ends the check every screen was handed")
+        XCTAssertFalse(manager.isCurrent(check.session))
+
+        manager.publicKey = nil
+        XCTAssertFalse(manager.isCurrent(nil), "No session is ever current, signed out or mid-change")
+        XCTAssertTrue(manager.isUnchanged(since: nil), "Work started signed out still holds while signed out")
+        XCTAssertFalse(manager.isUnchanged(since: check.session))
     }
 
     @MainActor
@@ -5009,9 +5056,10 @@ private final class LockedCalls: @unchecked Sendable {
     }
 }
 
-/// The teardown seams the live app uses, kept while a test runs with them stubbed.
+/// The teardown seams the live app uses, kept while a test runs with them stubbed. Shared with the other suites whose
+/// tests run a teardown.
 @MainActor
-private enum TeardownSeams {
+enum TeardownSeams {
     typealias Seam = @MainActor () async -> Void
     private static var saved: (begin: Seam, stop: Seam, end: Seam, isNodeRunning: @MainActor () -> Bool, start: @MainActor () -> Void)?
     private static var savedV01: (remove: @MainActor (String) -> Void, drop: @MainActor () -> Void, end: @MainActor () -> Void)?
@@ -5034,7 +5082,19 @@ private enum TeardownSeams {
         PubkyProfileManager.removeV01EndpointsOnce = { _ in }
         PubkyProfileManager.dropUnnamedV01Removal = {}
         PubkyProfileManager.endV01Removal = {}
+        // A sign-out that runs to the end leaves the live session, the simulator's keychain and its image cache alone.
+        savedSessionEnd = (
+            PubkyProfileManager.endSignedInSession, PubkyProfileManager.forgetUnrestoredSession,
+            PubkyProfileManager.clearAppStateAfterSignOut
+        )
+        PubkyProfileManager.endSignedInSession = {}
+        PubkyProfileManager.forgetUnrestoredSession = {}
+        PubkyProfileManager.clearAppStateAfterSignOut = {}
     }
+
+    private static var savedSessionEnd: (
+        end: @Sendable () async throws -> Void, forget: @Sendable () async throws -> Void, clear: @Sendable () async -> Void
+    )?
 
     static func restore() {
         guard let saved else { return }
@@ -5049,6 +5109,12 @@ private enum TeardownSeams {
             PubkyProfileManager.dropUnnamedV01Removal = savedV01.drop
             PubkyProfileManager.endV01Removal = savedV01.end
             self.savedV01 = nil
+        }
+        if let savedSessionEnd {
+            PubkyProfileManager.endSignedInSession = savedSessionEnd.end
+            PubkyProfileManager.forgetUnrestoredSession = savedSessionEnd.forget
+            PubkyProfileManager.clearAppStateAfterSignOut = savedSessionEnd.clear
+            self.savedSessionEnd = nil
         }
     }
 }
@@ -5068,4 +5134,10 @@ final class TeardownEvents: @unchecked Sendable {
             return events
         }
     }
+}
+
+/// What a profile deletion did, in order.
+@MainActor
+private final class DeletionSteps {
+    var all: [String] = []
 }

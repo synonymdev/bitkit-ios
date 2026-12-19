@@ -275,6 +275,24 @@ class ActivityListViewModel: ObservableObject {
         return activity
     }
 
+    func contactActivities(publicKey: String) async throws -> [Activity] {
+        try await coreService.activity.get(contact: publicKey, sortDirection: .desc)
+    }
+
+    func setContact(
+        _ contactPublicKey: String?,
+        forPaymentId paymentId: String,
+        walletId: String = WalletScope.default,
+        syncLdkPayments: Bool = true
+    ) async throws {
+        if syncLdkPayments {
+            try? await syncLdkNodePayments()
+        }
+
+        try await coreService.activity.setContact(contactPublicKey, forActivity: paymentId, walletId: walletId)
+        await syncState()
+    }
+
     func getAllPossibleTags() async throws -> [String] {
         try await coreService.activity.allPossibleTags()
     }

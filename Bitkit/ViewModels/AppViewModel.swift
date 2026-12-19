@@ -127,6 +127,8 @@ class AppViewModel: ObservableObject {
     private(set) var sendStateOwnerID: UUID?
 
     @Published private(set) var pendingDeepLinkURL: URL?
+    /// Prepares a pending contact link; it outlives the main view, which the app lock takes away.
+    let contactLinks = ContactLinkRouter()
     /// The next link, held while a Pubky sign-in link waits or its approval sheet is open, so it cannot drop the sign-in.
     private var deepLinkAfterPubkyAuth: URL?
     private var deepLinksRetainedWhileLocked: Set<URL> = []
@@ -302,9 +304,17 @@ class AppViewModel: ObservableObject {
         pendingDeepLinkURL = url
     }
 
+    /// Drops a held link that can't be routed, so it isn't tried again.
+    func dropPendingDeepLink(_ url: URL) {
+        guard pendingDeepLinkURL == url else { return }
+        pendingDeepLinkURL = nil
+        deepLinksRetainedWhileLocked.remove(url)
+    }
+
     func routePendingDeepLinkIfReady(
         _ isReady: Bool,
         nodeIsRunning: Bool = false,
+        pubkyContactsAreReady: Bool = true,
         handler: (URL) async -> Void
     ) async {
         guard isReady else { return }
@@ -313,6 +323,9 @@ class AppViewModel: ObservableObject {
         // restore or a deletion.
         guard !promoteDeepLinkAfterPubkyAuthIfIdle(), let url = pendingDeepLinkURL else { return }
         if sheetViewModel.isPubkyAuthApprovalShownOrPending, !Self.isPubkyAuthDeepLink(url) {
+            return
+        }
+        if PubkyContactLink.publicKey(from: url) != nil, !pubkyContactsAreReady {
             return
         }
         if Self.requiresLightningNode(url), !nodeIsRunning {
@@ -1315,6 +1328,13 @@ extension AppViewModel {
         manualEntryValidationSubject.send((rawValue, savingsBalanceSats, spendingBalanceSats, scope, currentSequence))
     }
 
+    /// A Pubky key or contact link typed into Send, which routes to contacts while Paykit's UI is on; nil for other input.
+    static func pubkyManualEntryResult(_ input: String, isPaykitUIEnabled: Bool = PaykitFeatureFlags.isUIEnabled) -> ManualEntryValidationResult? {
+        let isPubky = PubkyPublicKeyFormat.normalized(input) != nil || URL(string: input).flatMap(PubkyContactLink.publicKey(from:)) != nil
+        guard isPubky else { return nil }
+        return isPaykitUIEnabled ? .valid : .invalid
+    }
+
     /// Perform the actual validation
     private func performValidation(_ rawValue: String, savingsBalanceSats: Int, spendingBalanceSats: Int, scope: ScanHandlingScope) async {
         let currentSequence = manualEntryValidationSequence
@@ -1327,15 +1347,13 @@ extension AppViewModel {
             return
         }
 
-        if PubkyPublicKeyFormat.normalized(normalized) != nil {
+        // A hardware wallet Send takes on-chain payments only, so a Pubky key fails as other input does.
+        if scope != .onchainPayments, let result = Self.pubkyManualEntryResult(normalized) {
             guard currentSequence == manualEntryValidationSequence else { return }
-            if PaykitFeatureFlags.isUIEnabled {
-                manualEntryValidationResult = .valid
-                isManualEntryInputValid = true
-            } else {
-                manualEntryValidationResult = .invalid
-                isManualEntryInputValid = false
-                showValidationErrorToast(for: .invalid)
+            manualEntryValidationResult = result
+            isManualEntryInputValid = result == .valid
+            if result != .valid {
+                showValidationErrorToast(for: result)
             }
             return
         }

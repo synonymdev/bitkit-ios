@@ -5,6 +5,7 @@
         @StateObject private var profile = ProfileRecoveryTestManager()
         @StateObject private var app = AppViewModel()
         @StateObject private var navigation = NavigationViewModel()
+        @StateObject private var contacts = ContactsManager()
         @State private var clipboard = ""
 
         var body: some View {
@@ -43,6 +44,7 @@
             .environmentObject(profile as PubkyProfileManager)
             .environmentObject(app)
             .environmentObject(navigation)
+            .environmentObject(contacts)
             .preferredColorScheme(.dark)
         }
     }
