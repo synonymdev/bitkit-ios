@@ -109,6 +109,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// or orders after a wipe.
     private var orderWorkCount = 0
     private var orderWorkWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Orders whose send hasn't returned yet: only the send sets their status, from its delivery, so the feed matching
+    /// the payee's record meanwhile never reads them as requested before the payer's inbox has them.
+    private var sendsInFlight: Set<UUID> = []
 
     init(
         wallet: @escaping @Sendable () async -> PaykitRequestsWallet? = { await PaykitWalletService.shared.nativeWallet },
@@ -271,7 +274,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let wallet = try await openWallet()
         // The order is kept before the request goes out, so a crash in between can still be matched (host guide,
         // "Selling with a request").
-        try mutateOrders { $0.append(order) }
+        try mutateOrders {
+            $0.append(order)
+            sendsInFlight.insert(order.id)
+        }
+        defer { lock.withLock { _ = sendsInFlight.remove(order.id) } }
         let draft = RequestDraft(
             amount: amount,
             destination: .endpoints(endpoints: endpoints),
@@ -452,7 +459,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             deliveries[msgId] = try? await wallet.messageDelivery(msgId: msgId)
         }
         try mutateOrders { orders in
-            for index in orders.indices {
+            for index in orders.indices where !sendsInFlight.contains(orders[index].id) {
                 if orders[index].requestHash == nil, let hash = Self.unlinkedRecord(of: orders[index], in: current, orders: orders) {
                     orders[index].requestHash = hash
                 }

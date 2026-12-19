@@ -624,6 +624,30 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.first?.record, Data([1]))
     }
 
+    func testTheFeedLeavesARequestWhoseSendIsUnderWaySending() async throws {
+        let payer = try key(2)
+        let hash = Data(repeating: 5, count: 32)
+        await wallet.set(sendResult: .success(SentRequest(
+            msgId: "m1", delivery: .queued(tries: 1, lastError: nil), request: RequestId(payee: Data(repeating: 7, count: 32), requestHash: hash)
+        )))
+        await wallet.set(sendDelay: .milliseconds(100))
+        // The payee's own record, which reads requested before the payer's inbox has the request.
+        await wallet.set(activity: [[PayeeRequest(
+            record: Data([1]), payer: payer.bytes, requestHash: hash, amount: PaykitBitcoin.amount(sats: 1500), label: nil, attemptId: nil,
+            status: .requested, divergent: false, recurring: false, periods: []
+        )]])
+        let host = host()
+        let endpoints = [ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")]
+        let sending = Task { try await host.sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: endpoints) }
+        try await Task.sleep(for: .milliseconds(20))
+
+        try await host.followOrders(wallet)
+        let order = try await sending.value
+
+        XCTAssertEqual(order.status, .sending, "Only the send's delivery says the payer has it")
+        XCTAssertEqual(orders.saved.first?.msgId, "m1")
+    }
+
     func testARequestWhoseDeliveryEndedShowsFailed() async throws {
         let payer = try key(2)
         await wallet.set(sendResult: .success(SentRequest(msgId: "m1", delivery: .queued(tries: 1, lastError: nil), request: nil)))
