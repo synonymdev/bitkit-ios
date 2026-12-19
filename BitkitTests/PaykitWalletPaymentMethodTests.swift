@@ -296,6 +296,27 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _quoteGate: (@Sendable () async -> Void)?
         private var _quoteError: Error?
         private var _transferGate: (@Sendable () async -> Void)?
+        private var _storedTransfer: UsdtTransfer??
+        private var _paymentProof: UsdtPaymentProof?
+        private var _verifiedPayment: UsdtVerifiedPayment?
+
+        /// When set, `transfer(id:)` answers it: `.some(nil)` as a transfer the wallet never stored.
+        var storedTransfer: UsdtTransfer?? {
+            get { lock.withLock { _storedTransfer } }
+            set { lock.withLock { _storedTransfer = newValue } }
+        }
+
+        /// Answered by `proof`.
+        var paymentProof: UsdtPaymentProof? {
+            get { lock.withLock { _paymentProof } }
+            set { lock.withLock { _paymentProof = newValue } }
+        }
+
+        /// Answered by `verify`.
+        var verifiedPayment: UsdtVerifiedPayment? {
+            get { lock.withLock { _verifiedPayment } }
+            set { lock.withLock { _verifiedPayment = newValue } }
+        }
 
         /// Thrown by `quote` when set.
         var quoteError: Error? {
@@ -374,20 +395,23 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
 
         func transfer(id _: String) async throws -> UsdtTransfer? {
+            if let storedTransfer {
+                return storedTransfer
+            }
             guard let gate = transferGate else { throw Unanswered() }
             await gate()
             return nil
         }
 
         func proof(transferId _: String, binding _: UsdtPaymentProofBinding) async throws -> UsdtPaymentProof? {
-            nil
+            paymentProof
         }
 
         func verify(binding _: UsdtPaymentProofBinding, proof _: UsdtPaymentProof) async throws -> UsdtVerifiedPayment? {
             if let error = lock.withLock({ _verifyError }) {
                 throw error
             }
-            return nil
+            return verifiedPayment
         }
     }
 
@@ -1254,6 +1278,120 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         XCTAssertEqual(outcome, .failed, "Only this call's own mark was open, and it sends nothing")
         XCTAssertTrue(usdt.sent.isEmpty)
+    }
+
+    func testAUsdtLookupFollowsItsTransfersState() async throws {
+        let usdt = FakeUsdt()
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let payee = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
+        func sentAttempt(_ attemptId: String) throws {
+            _ = try journal.begin(PaykitMethodAttempt(
+                attemptId: attemptId, endpoint: PaykitUsdt.identifier, payload: payee,
+                amountValue: PaykitUsdt.amount(units: 1_000_000).value, rail: .usdt, createdAtMs: 500, usdtFeeCap: 20
+            ))
+            try journal.update(attemptId) { $0.usdtQuoteId = "quote" }
+        }
+        func transfer(_ status: UsdtTransferStatus) -> UsdtTransfer {
+            UsdtTransfer(
+                sender: nil, id: "quote", txHash: nil, userOperationHash: nil, bridgeGuid: nil, orchestra: nil, recipient: payee,
+                destination: .arbitrum, amount: 1_000_000, receivedAmount: 1_000_000, fee: 20, isIncoming: false, status: status,
+                timestamp: 1700
+            )
+        }
+
+        for (index, status) in [UsdtTransferStatus.pending, .bridging, .bridgeNeedsAttention, .bridgeFailed].enumerated() {
+            try sentAttempt("open-\(index)")
+            usdt.storedTransfer = .some(transfer(status))
+            let outcome = try await subject.payment(attemptId: "open-\(index)")
+            XCTAssertEqual(outcome, .pending, "A transfer still \(status) is pending")
+            XCTAssertEqual(try journal.attempt("open-\(index)")?.state, .submitting)
+        }
+
+        for (index, status) in [UsdtTransferStatus.failed, .replaced, .bridgeRefunded].enumerated() {
+            try sentAttempt("closed-\(index)")
+            usdt.storedTransfer = .some(transfer(status))
+            let outcome = try await subject.payment(attemptId: "closed-\(index)")
+            XCTAssertEqual(outcome, .failed, "A transfer that ended \(status) fails the attempt")
+            XCTAssertEqual(try journal.attempt("closed-\(index)")?.state, .failed)
+        }
+
+        try sentAttempt("unstored")
+        usdt.storedTransfer = .some(nil)
+        let unstored = try await subject.payment(attemptId: "unstored")
+        XCTAssertEqual(unstored, .failed, "A quote the wallet never stored was never sent")
+
+        try sentAttempt("unread")
+        usdt.storedTransfer = nil
+        let unread = try await subject.payment(attemptId: "unread")
+        XCTAssertEqual(unread, .pending, "A transfer that can't be read stays pending")
+
+        try sentAttempt("confirmed")
+        usdt.storedTransfer = .some(transfer(.confirmed))
+        let unproven = try await subject.payment(attemptId: "confirmed")
+        XCTAssertEqual(unproven, .pending, "A confirmed transfer is paid only with its proof")
+        XCTAssertEqual(try journal.attempt("confirmed")?.state, .submitting)
+
+        let proof = UsdtPaymentProof(chainId: PaykitUsdt.chainId, transactionHash: "0x" + txid, receiptLogIndex: "3", signature: "0xsig")
+        usdt.paymentProof = proof
+        let paid = try await subject.payment(attemptId: "confirmed")
+        XCTAssertEqual(paid, .paid(proofJson: PaykitUsdt.Proof(proof).json, paidAtMs: 1_700_000))
+        XCTAssertEqual(try journal.attempt("confirmed")?.state, .paid)
+        XCTAssertEqual(try journal.attempt("confirmed")?.usdtProof, PaykitUsdt.Proof(proof))
+    }
+
+    func testAUsdtProofVerifiesOnlyAPaymentToThisWalletOfTheFullAmount() async throws {
+        let usdt = FakeUsdt()
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let own = try await usdt.ownAddress()
+        let core = UsdtPaymentProof(chainId: PaykitUsdt.chainId, transactionHash: "0x" + txid, receiptLogIndex: "3", signature: "0xsig")
+        func proof(payload: String? = nil, json: Data = PaykitUsdt.Proof(core).json) -> MethodProof {
+            MethodProof(
+                endpoint: PaykitUsdt.identifier, payload: payload, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "a",
+                proofJson: json
+            )
+        }
+        func verified(recipient: String, amount: UInt64) -> UsdtVerifiedPayment {
+            UsdtVerifiedPayment(
+                paymentId: "payment",
+                transferId: "transfer",
+                sender: "0xpayer",
+                recipient: recipient,
+                amount: amount,
+                timestamp: 1700
+            )
+        }
+
+        let unverified = try await subject.verify(proof: proof())
+        XCTAssertNil(unverified, "A proof the wallet can't verify is refused")
+
+        usdt.verifiedPayment = verified(recipient: own.uppercased(), amount: 1_000_000)
+        let accepted = try await subject.verify(proof: proof())
+        XCTAssertEqual(accepted, 1_700_000, "The recipient matches in any case")
+
+        let toAnotherEndpoint = try await subject.verify(proof: proof(payload: "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"))
+        XCTAssertNil(toAnotherEndpoint, "A proof for an endpoint that isn't this wallet's is refused")
+
+        let malformed = try await subject.verify(proof: proof(json: Data("{}".utf8)))
+        XCTAssertNil(malformed)
+
+        usdt.verifiedPayment = verified(recipient: own, amount: 999_999)
+        let short = try await subject.verify(proof: proof())
+        XCTAssertNil(short, "A payment below the proof's amount is refused")
+
+        usdt.verifiedPayment = verified(recipient: "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed", amount: 1_000_000)
+        let elsewhere = try await subject.verify(proof: proof())
+        XCTAssertNil(elsewhere, "A payment to another address is refused")
+
+        usdt.verifiedPayment = verified(recipient: own, amount: 1_000_000)
+        usdt.failVerifies(with: Unanswered())
+        let failed = try await subject.verify(proof: proof())
+        XCTAssertNil(failed, "A verification that fails is no proof")
+
+        usdt.failVerifies(with: CancellationError())
+        do {
+            _ = try await subject.verify(proof: proof())
+            XCTFail("A cancelled verification is rethrown")
+        } catch is CancellationError {}
     }
 
     // MARK: On-chain
