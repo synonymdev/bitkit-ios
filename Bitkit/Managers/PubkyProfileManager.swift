@@ -1598,8 +1598,15 @@ class PubkyProfileManager: ObservableObject {
 
     /// A profile deletion signs out here too, so both remove the v0.1 endpoints while the session still allows it.
     private func signOut(allowDuringProfileDeletion: Bool) async throws {
-        try await signOutOrForget(allowDuringProfileDeletion: allowDuringProfileDeletion, signOutRestored: Self.endSignedInSession)
+        try await signOutOrForget(
+            allowDuringProfileDeletion: allowDuringProfileDeletion,
+            forgetSessionAccess: Self.forgetUnrestoredSession,
+            signOutRestored: Self.endSignedInSession
+        )
     }
+
+    /// Forgets on this device a session that never restored, which can't be ended at its homeserver; a test seam.
+    static var forgetUnrestoredSession: @Sendable () async throws -> Void = { try await PubkyService.forgetSessionAccess() }
 
     /// Ends a restored session at its homeserver for a sign-out or profile deletion; a test seam.
     static var endSignedInSession: @Sendable () async throws -> Void = {
