@@ -79,6 +79,8 @@ struct PaykitSentRequest: Codable, Identifiable, Equatable {
     var status: Status = .sending
     /// A USDT request's amount in atomic units; `sats` is then 0.
     var usdtUnits: UInt64?
+    /// The sent request's message ID, whose delivery moves the order on from `sending`.
+    var msgId: String?
 
     /// The note of the sent request whose invoice has `paymentHash`, nil when none has or its note is empty.
     static func note(forPaymentHash paymentHash: String, in orders: [PaykitSentRequest]) -> String? {
