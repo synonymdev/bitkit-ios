@@ -517,14 +517,15 @@ class SettingsViewModel: NSObject, ObservableObject {
                     Logger.info("Node already monitors \(addressType); keeping it in the persisted list")
                 }
 
+                // A newly monitored type's reserved addresses may lie past its gap limit, as after a restore: revealed first,
+                // the sync below sees their funds.
+                await ReceiveAddressReservationStore.revealReservedForWallet()
                 // The type is monitored at this point, so a failed sync only delays balances.
                 do {
                     try await lightningService.sync()
                 } catch {
                     Logger.warn("Added \(addressType) to monitoring but sync failed: \(error)")
                 }
-                // A newly monitored type's reserved addresses may lie past its gap limit, as after a restore.
-                await ReceiveAddressReservationStore.revealReservedForWallet()
             }
         } else {
             if addressType == selectedAddressType {
@@ -734,6 +735,8 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
 
         syncMonitoredTypesFromNode()
+        // A type monitored only now may hold reserved addresses past its gap limit; revealed first, the sync sees them.
+        await ReceiveAddressReservationStore.revealReservedForWallet()
 
         // The node's primary type is already changed, so a failed sync only delays balances.
         do {
