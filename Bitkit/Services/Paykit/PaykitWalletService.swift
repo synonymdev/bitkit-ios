@@ -122,6 +122,11 @@ final class PaykitWalletService: Sendable {
         feedReads.openIdentity
     }
 
+    /// A wake push the open app got: the feed's wait for new events ends, and the feed reads at once.
+    static func wakeFeed() {
+        feedWaker.wake()
+    }
+
     /// A session for `identity` went active: with no read under it yet, the feed ends its wait and reads at once, once per
     /// identity.
     static func sessionActivated(identity: String) {

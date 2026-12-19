@@ -33,7 +33,7 @@ enum PaykitWakePush {
 /// Cuts the feed's wait short for its next receive, when a Paykit wake push arrives while the app is open. A nudge
 /// while no wait runs ends the next one at once; each receive clears it, as that receive reads what the push announced.
 final class PaykitFeedNudge: Sendable {
-    static let shared = PaykitFeedNudge()
+    static let shared = PaykitFeedNudge(wakeFeed: { PaykitWalletService.wakeFeed() })
 
     private struct State {
         var isPending = false
@@ -41,8 +41,15 @@ final class PaykitFeedNudge: Sendable {
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
+    /// Ends the feed's wait for new events too, so the push's read doesn't wait out its 60 seconds.
+    private let wakeFeed: @Sendable () -> Void
+
+    init(wakeFeed: @escaping @Sendable () -> Void = {}) {
+        self.wakeFeed = wakeFeed
+    }
 
     func nudge() {
+        wakeFeed()
         let waiters = state.withLock { state in
             defer { state.waiters = [:] }
             state.isPending = state.waiters.isEmpty

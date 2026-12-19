@@ -38,6 +38,15 @@ final class PaykitWakeTests: XCTestCase {
         XCTAssertEqual(AppDelegate.foregroundPresentationOptions(for: relayAlert, identifier: "local", isRemote: false), [.banner, .badge, .sound])
     }
 
+    func testANudgeAlsoEndsTheFeedsWaitForNewEvents() {
+        let wakes = OSAllocatedUnfairLock(initialState: 0)
+        let nudge = PaykitFeedNudge(wakeFeed: { wakes.withLock { $0 += 1 } })
+
+        nudge.nudge()
+
+        XCTAssertEqual(wakes.withLock { $0 }, 1)
+    }
+
     func testANudgeEndsAWaitUnderWayOrTheNextOne() async throws {
         let nudge = PaykitFeedNudge()
         let waiting = Task { try await nudge.wait(upTo: .seconds(60)) }
