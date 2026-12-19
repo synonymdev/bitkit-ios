@@ -121,6 +121,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let options = PaymentOptions(
             endpoint: nil, listApp: nil, publicEndpointsConfirmed: false, unconfirmedIdentityConfirmed: false, confirmedRefusals: confirmed
         )
+        var plan = plan
+        plan.reviewedReference = try await wallet.requests().first { $0.id == id }?.paymentReference
         let result = try await plans.during(plan) { try await wallet.payRequest(id: id, options: options) }
         return try await decide(result, wallet: wallet)
     }
