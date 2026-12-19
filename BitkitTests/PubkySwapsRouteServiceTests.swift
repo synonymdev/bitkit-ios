@@ -34,4 +34,21 @@ final class PubkySwapsRouteServiceTests: XCTestCase {
 
         await fulfillment(of: [ended], timeout: 0)
     }
+
+    func testAStopAlsoEndsWorkStartedWhileItRanAndRefusesNewWorkUntilItEnds() async {
+        let ended = expectation(description: "the follow-up ended")
+        PubkySwapsRouteService.inBackground {
+            try? await Task.sleep(for: .seconds(3600))
+            // Started as the first work ends, as a claim wait's background advance is.
+            let started = PubkySwapsRouteService.inBackground { ended.fulfill() }
+            XCTAssertFalse(started, "No work starts while a stop is under way")
+            ended.fulfill()
+        }
+
+        await PubkySwapsRouteService.stopBackgroundWork()
+
+        await fulfillment(of: [ended], timeout: 0)
+        let startedAfter = PubkySwapsRouteService.inBackground {}
+        XCTAssertTrue(startedAfter, "Work starts again once the stop ended")
+    }
 }

@@ -153,10 +153,15 @@ enum PubkySwapsRouteService {
         let wallet = try walletFingerprint()
         do {
             let txid = try await pollClaim(swapId: swapId, wallet: wallet, interval: pollInterval, timeout: claimTimeout, untilConfirmed: false)
-            advanceInBackground(swapId: swapId, wallet: wallet)
+            // A wait a wipe or sign-out cancelled leaves the swap to the next status check.
+            if !Task.isCancelled {
+                advanceInBackground(swapId: swapId, wallet: wallet)
+            }
             return txid
         } catch let PubkySwapClaimError.timedOut(lastFailure) {
-            advanceInBackground(swapId: swapId, wallet: wallet)
+            if !Task.isCancelled {
+                advanceInBackground(swapId: swapId, wallet: wallet)
+            }
             throw PubkySwapClaimError.timedOut(lastFailure)
         }
     }
@@ -187,33 +192,47 @@ enum PubkySwapsRouteService {
 
     /// The swaps advancing in the background in this process, each once.
     private static let advancing = OSAllocatedUnfairLock<Set<String>>(initialState: [])
-    /// Swap work polling in the background, which a wipe or sign-out cancels and waits for.
-    private static let backgroundWork = OSAllocatedUnfairLock<[UUID: Task<Void, Never>]>(initialState: [:])
+    /// Swap work polling in the background, which a wipe or sign-out cancels and waits for, and the stops under way, during
+    /// which no new work starts.
+    private struct BackgroundWork {
+        var tasks: [UUID: Task<Void, Never>] = [:]
+        var stops = 0
+    }
 
-    /// Runs `body` in the background until it ends or `stopBackgroundWork` cancels it.
-    static func inBackground(_ body: @escaping @Sendable () async -> Void) {
+    private static let backgroundWork = OSAllocatedUnfairLock(initialState: BackgroundWork())
+
+    /// Runs `body` in the background until it ends or `stopBackgroundWork` cancels it; refused, returning false, while a
+    /// stop is under way.
+    @discardableResult
+    static func inBackground(_ body: @escaping @Sendable () async -> Void) -> Bool {
         let id = UUID()
-        backgroundWork.withLock { work in
-            work[id] = Task.detached {
+        return backgroundWork.withLock { work in
+            guard work.stops == 0 else { return false }
+            work.tasks[id] = Task.detached {
                 await body()
-                backgroundWork.withLock { _ = $0.removeValue(forKey: id) }
+                backgroundWork.withLock { _ = $0.tasks.removeValue(forKey: id) }
             }
+            return true
         }
     }
 
-    /// Cancels the swap work polling in the background and waits for it, so none advances a swap across a wipe or a
-    /// sign-out. The next payment status check, or the restore of a wallet, advances a swap still in flight again.
+    /// Cancels the swap work polling in the background and waits for it, also for work it started meanwhile, so none
+    /// advances a swap across a wipe or a sign-out. The next payment status check, or the restore of a wallet, advances a
+    /// swap still in flight again.
     static func stopBackgroundWork() async {
-        let work = backgroundWork.withLock { $0.values }
-        work.forEach { $0.cancel() }
-        for task in work {
-            await task.value
+        backgroundWork.withLock { $0.stops += 1 }
+        defer { backgroundWork.withLock { $0.stops -= 1 } }
+        while let work = backgroundWork.withLock({ $0.tasks.isEmpty ? nil : Array($0.tasks.values) }) {
+            work.forEach { $0.cancel() }
+            for task in work {
+                await task.value
+            }
         }
     }
 
     private static func advanceInBackground(swapId: String, wallet: Int) {
         guard advancing.withLock({ $0.insert(swapId).inserted }) else { return }
-        inBackground {
+        let started = inBackground {
             defer { advancing.withLock { _ = $0.remove(swapId) } }
             do {
                 // Background time lets it finish a step after the app leaves the foreground; once iOS suspends the app, the
@@ -227,6 +246,9 @@ enum PubkySwapsRouteService {
             } catch {
                 Logger.warn("Failed to confirm Pubky Swaps claim for \(swapId): \(error)", context: "PubkySwapsRoute")
             }
+        }
+        if !started {
+            advancing.withLock { _ = $0.remove(swapId) }
         }
     }
 
