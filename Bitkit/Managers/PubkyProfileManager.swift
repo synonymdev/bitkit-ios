@@ -1758,7 +1758,8 @@ class PubkyProfileManager: ObservableObject {
 
     /// Removes the v0.1 endpoints the update owes for a restored identity, in the background; a test seam.
     static var removeV01EndpointsOnce: @MainActor (String) -> Void = { identity in
-        Task.detached { await PaykitV01Endpoints.removeOnce(identity: identity) }
+        guard let owed = PaykitV01Endpoints.claimOwedRemoval(identity: identity) else { return }
+        Task.detached { await PaykitV01Endpoints.removeClaimed(identity: owed) }
     }
 
     /// Drops the owed v0.1 removal before a session change, unless a restore named its identity; a test seam.

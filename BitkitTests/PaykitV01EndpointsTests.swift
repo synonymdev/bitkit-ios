@@ -125,6 +125,25 @@ final class PaykitV01EndpointsTests: XCTestCase {
         XCTAssertEqual(afterChange, [identity], "A session change before any restore named an identity drops the removal")
     }
 
+    func testARestoreNamesTheOwedIdentityAtOnceAndARemovalBeforeASignOutSettlesIt() throws {
+        let defaults = try makeIsolatedDefaults()
+        let identity = "pubky" + String(repeating: "y", count: 52)
+        let other = "pubky" + String(repeating: "b", count: 52)
+        defaults.set(true, forKey: PaykitV01Endpoints.owedKey)
+
+        XCTAssertEqual(PaykitV01Endpoints.claimOwedRemoval(identity: identity, defaults: defaults), identity)
+        // A sign-out right after the restore, before the removal ran, keeps it owed for that identity.
+        PaykitV01Endpoints.dropUnnamedOwedRemoval(defaults: defaults)
+        XCTAssertTrue(defaults.bool(forKey: PaykitV01Endpoints.owedKey))
+        XCTAssertNil(PaykitV01Endpoints.claimOwedRemoval(identity: other, defaults: defaults))
+
+        PaykitV01Endpoints.settleOwedRemoval(removedFor: other, defaults: defaults)
+        XCTAssertTrue(defaults.bool(forKey: PaykitV01Endpoints.owedKey), "Another identity's removal settles nothing")
+        PaykitV01Endpoints.settleOwedRemoval(removedFor: identity, defaults: defaults)
+        XCTAssertFalse(defaults.bool(forKey: PaykitV01Endpoints.owedKey))
+        XCTAssertNil(PaykitV01Endpoints.claimOwedRemoval(identity: identity, defaults: defaults), "A later session of it removes nothing")
+    }
+
     func testAPageThatFailsStillLeavesThePagesBeforeItDeleted() async throws {
         struct Dropped: Error {}
         for failure in [PubkyError.FetchFailed(reason: "404 Not Found") as Error, Dropped()] {

@@ -36,12 +36,27 @@ enum PaykitV01Endpoints {
         defaults: UserDefaults = .standard,
         remove: @Sendable (String) async throws -> Void = { try await PaykitV01Endpoints.remove(identity: $0, isCurrent: { true }) }
     ) async {
-        guard defaults.bool(forKey: owedKey), let identity = PubkyPublicKeyFormat.normalized(identity) else { return }
+        guard let identity = claimOwedRemoval(identity: identity, defaults: defaults) else { return }
+        await removeClaimed(identity: identity, defaults: defaults, remove: remove)
+    }
+
+    /// Names `identity` as the one the owed removal is for, when no restore named one yet; returns it while the removal is
+    /// owed for it, else nil. Synchronous, so the restore names it before any session change can drop the owed removal.
+    static func claimOwedRemoval(identity: String, defaults: UserDefaults = .standard) -> String? {
+        guard defaults.bool(forKey: owedKey), let identity = PubkyPublicKeyFormat.normalized(identity) else { return nil }
         if let owedIdentity = defaults.string(forKey: owedIdentityKey) {
-            guard owedIdentity == identity else { return }
-        } else {
-            defaults.set(identity, forKey: owedIdentityKey)
+            return owedIdentity == identity ? identity : nil
         }
+        defaults.set(identity, forKey: owedIdentityKey)
+        return identity
+    }
+
+    /// Removes the endpoints of the identity `claimOwedRemoval` named; the owed removal ends once they are gone.
+    static func removeClaimed(
+        identity: String,
+        defaults: UserDefaults = .standard,
+        remove: @Sendable (String) async throws -> Void = { try await PaykitV01Endpoints.remove(identity: $0, isCurrent: { true }) }
+    ) async {
         do {
             try await remove(identity)
             defaults.removeObject(forKey: owedKey)
@@ -49,6 +64,14 @@ enum PaykitV01Endpoints {
         } catch {
             Logger.warn("Paykit v0.1 endpoints not removed: \(error)", context: context)
         }
+    }
+
+    /// Ends the owed removal once `identity`'s endpoints are gone some other way, such as before a sign-out, so a later
+    /// session of the same identity, perhaps live on a device with v0.1 by then, removes nothing.
+    static func settleOwedRemoval(removedFor identity: String, defaults: UserDefaults = .standard) {
+        guard let owed = defaults.string(forKey: owedIdentityKey), owed == PubkyPublicKeyFormat.normalized(identity) else { return }
+        defaults.removeObject(forKey: owedKey)
+        defaults.removeObject(forKey: owedIdentityKey)
     }
 
     /// The session is about to change, by a sign-out, sign-in, creation, adoption or backup restore, before any restore
@@ -132,6 +155,7 @@ enum PaykitV01Endpoints {
         let removed = await withDeadline(timeout) { () -> Bool in
             do {
                 try await remove(identity: identity, isCurrent: { true })
+                settleOwedRemoval(removedFor: identity)
                 return true
             } catch {
                 Logger.warn("Paykit v0.1 endpoints not removed: \(error)", context: context)
