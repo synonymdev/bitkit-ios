@@ -245,9 +245,11 @@ final class PaykitWalletService: Sendable {
     /// The user's answer to who has the device a restored backup came from. A device lost, stolen or not known to be
     /// wiped can't have its wallet restored here (Dispatch spec 12.4): the backup is dropped and this device enrolls anew.
     /// `generation` is the restore questions' when the user answered: a sign-out or wipe since leaves the answer nothing.
-    func answerRestoreDevice(_ device: BackupDevice, generation: Int) async {
+    /// Returns false when the answer's open failed, so the question is asked again.
+    @discardableResult
+    func answerRestoreDevice(_ device: BackupDevice, generation: Int) async -> Bool {
         let attempt = await lifecycle.currentAttempt()
-        guard await PaykitWalletRestore.shared.answer(device, attempt: attempt, generation: generation) else { return }
+        guard await PaykitWalletRestore.shared.answer(device, attempt: attempt, generation: generation) else { return true }
         // A start like any other, so screens show the wallet opening rather than its load error.
         let counts = await Self.beginCountingAnswers()
         await Self.$answerCountsAtStart.withValue(counts) { await lifecycle.start(in: attempt) }
@@ -256,7 +258,9 @@ final class PaykitWalletService: Sendable {
         // An open that failed, offline or refused, leaves the restore waiting: its question comes back to try again.
         if await lifecycle.openWallet() == nil, attempt.isCurrent, (try? PaykitWalletBackupRecord.load())?.restorePending == true {
             await PaykitWalletRestore.shared.askDeviceAgain(generation: generation)
+            return false
         }
+        return true
     }
 
     /// Runs a restore question's answer on the open wallet; the resolved outcomes it brings go through the ledger.

@@ -25,7 +25,14 @@ struct PaykitRestoreAlert: ViewModifier {
             .onChange(of: restore.question) { present() }
             // A contacts list opened while an answer ran shows the next question once it ends.
             .onChange(of: restore.isAnswering) { present() }
-            .onChange(of: isHeld) { present() }
+            // Once whatever covered the screen went, after its slide-out; a change before then cancels the wait.
+            .task(id: isHeld) {
+                if !isHeld {
+                    try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
+                    guard !Task.isCancelled else { return }
+                }
+                present()
+            }
     }
 
     private var isShown: Binding<Bool> {
@@ -37,8 +44,9 @@ struct PaykitRestoreAlert: ViewModifier {
     }
 
     private func present() {
-        // A sign-out or wipe took the question away.
-        if restore.question == nil {
+        // A sign-out or wipe took the question away, or something covered the screen, which UIKit drops an alert under:
+        // it is shown again once the screen is uncovered.
+        if restore.question == nil || isHeld {
             shown = nil
         }
         guard shown == nil, !restore.isAnswering, !isHeld else { return }
@@ -47,8 +55,11 @@ struct PaykitRestoreAlert: ViewModifier {
 
     private func dismissed() {
         shown = nil
-        // The next alert waits until this one has left.
-        Task { @MainActor in present() }
+        // The next alert waits until this one has slid out, as UIKit drops one raised while the last one leaves.
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
+            present()
+        }
     }
 
     @ViewBuilder
@@ -58,6 +69,7 @@ struct PaykitRestoreAlert: ViewModifier {
             Button(t("paykit__restore_device_in_possession")) { answer(.inPossession) }
             Button(t("paykit__restore_device_wiped")) { answer(.knownWiped) }
             Button(t("paykit__restore_device_unaccounted")) { answer(.unaccountedFor) }
+            Button(t("common__later"), role: .cancel) { restore.dismissDevice() }
         case .namingKey:
             Button(t("paykit__restore_naming_key_confirm")) { answer(.unaccountedFor) }
             Button(t("common__later"), role: .cancel) { restore.dismissNamingKey() }
@@ -110,7 +122,12 @@ struct PaykitRestoreAlert: ViewModifier {
         guard restore.beginAnswering() else { return }
         let started = restore.generation
         Task { @MainActor in
-            await Task.detached { await PaykitWalletService.shared.answerRestoreDevice(device, generation: started) }.value
+            let opened = await Task.detached { await PaykitWalletService.shared.answerRestoreDevice(device, generation: started) }.value
+            // An open that failed, as offline, asks again on the next visit, not over the error at once.
+            if !opened, restore.generation == started, let question = restore.question {
+                restore.putOff(question)
+                app.toast(type: .error, title: t("common__error"))
+            }
             answered()
         }
     }

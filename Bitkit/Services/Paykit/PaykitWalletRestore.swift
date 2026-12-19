@@ -48,6 +48,8 @@ final class PaykitWalletRestore {
     /// Two records of this app share one update time, so the earlier one stays until a later one ends it.
     private(set) var hasOwnRecordConflict = false
     private var isNamingKeyDismissed = false
+    /// The device question put off by Later or a failed answer, asked again on the next visit.
+    private var isDeviceDismissed = false
     /// Counts Later on the naming key question, so a start asks it again only when no Later came since it began.
     @ObservationIgnored private(set) var namingKeyDismissals = 0
     /// Held lists put off by message ID, asked again on the next visit.
@@ -68,7 +70,7 @@ final class PaykitWalletRestore {
     /// The question to show now, in the order the restore needs the answers.
     var question: Question? {
         if isDeviceNeeded {
-            return .device
+            return isDeviceDismissed ? nil : .device
         }
         if isNamingKeyRefused, !isNamingKeyDismissed {
             return .namingKey
@@ -149,6 +151,7 @@ final class PaykitWalletRestore {
 
     /// A visit to the contacts list asks again what Later put off.
     func clearDismissals() {
+        isDeviceDismissed = false
         isNamingKeyDismissed = false
         dismissedLists = []
         isAnswerPutOff = false
@@ -160,8 +163,13 @@ final class PaykitWalletRestore {
         switch question {
         case .registrations, .reconciled: isAnswerPutOff = true
         case let .held(list): dismissedLists.insert(list.msgId)
+        case .device: isDeviceDismissed = true
         default: break
         }
+    }
+
+    func dismissDevice() {
+        isDeviceDismissed = true
     }
 
     func dismissNamingKey() {
@@ -187,6 +195,7 @@ final class PaykitWalletRestore {
     /// A stop or an identity change: nothing is left to ask.
     func reset() {
         isDeviceNeeded = false
+        isDeviceDismissed = false
         isNamingKeyRefused = false
         isNamingKeyDismissed = false
         registrations = []

@@ -58,8 +58,8 @@ struct ContactsListView: View {
                 }
             }
             // Apart from the takeover's alert: one view presents one alert reliably.
-            // UIKit drops an alert raised over the add sheet, so the restore's questions wait for it to close too.
-            .modifier(PaykitRestoreAlert(isHeld: showAddContactSheet || isAddContactSheetUp))
+            // UIKit drops an alert raised over a sheet or a pushed screen, so the restore's questions wait as the takeover's do.
+            .modifier(PaykitRestoreAlert(isHeld: isSignerTakeoverCovered))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.customBlack)
