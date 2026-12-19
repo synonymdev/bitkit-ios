@@ -225,7 +225,8 @@ struct ContactPaymentSheet: View {
                 if option == .savings {
                     PaykitFeeRow(speed: speed, fee: estimatedFee(speed), identifier: "ContactPaymentFee") { path.append(.fee) }
                         .disabled(isPaying)
-                } else if option == .spending, let spendingOnchainFee {
+                } else if option == .spending, let spendingOnchainFee, !(publicEndpoint.map { PaykitBitcoin.isLightning($0.identifier) } ?? false) {
+                    // A Lightning endpoint picked from the public list is paid over Lightning only, with no on-chain fee.
                     PaykitSpendingOnchainFeeRow(fee: spendingOnchainFee, identifier: "ContactPaymentSpendingOnchainFee")
                 }
             }
