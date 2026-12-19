@@ -512,7 +512,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     static func status(_ status: PayeeStatus, current: PaykitSentRequest.Status) -> PaykitSentRequest.Status {
         switch status {
-        case .requested: current == .cancelled ? .cancelled : .requested
+        // The payee's own record reads requested whatever the delivery did, so it never undoes a cancel or a failed delivery.
+        case .requested: [.cancelled, .failed].contains(current) ? current : .requested
         case .accepted: .accepted
         case .rejected: .declined
         case .cancelled: .cancelled

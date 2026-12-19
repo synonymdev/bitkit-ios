@@ -662,6 +662,24 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.first?.status, .failed)
     }
 
+    func testAFailedDeliveryStaysFailedThoughThePayeesOwnRecordReadsRequested() async throws {
+        let payer = try key(2)
+        let hash = Data(repeating: 5, count: 32)
+        await wallet.set(sendResult: .success(SentRequest(
+            msgId: "m1", delivery: .queued(tries: 1, lastError: nil), request: RequestId(payee: Data(repeating: 7, count: 32), requestHash: hash)
+        )))
+        let endpoints = [ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")]
+        _ = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: endpoints)
+        await wallet.set(activity: [[payee(1, hash: hash, status: .requested)]])
+        await wallet.set(delivery: .failed(reason: "expired", failedAtMs: 3), for: "m1")
+
+        try await host().followOrders(wallet)
+        XCTAssertEqual(orders.saved.first?.status, .failed)
+        try await host().followOrders(wallet)
+
+        XCTAssertEqual(orders.saved.first?.status, .failed, "A later read of the same record never undoes the failure")
+    }
+
     func testAClosingWalletWaitsForARequestSendUnderWay() async throws {
         let payer = try key(2)
         await wallet.set(sendResult: .success(SentRequest(msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: nil)))
@@ -929,6 +947,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let cases: [(PayeeStatus, PaykitSentRequest.Status, PaykitSentRequest.Status)] = [
             (.requested, .requested, .requested),
             (.requested, .cancelled, .cancelled),
+            (.requested, .failed, .failed),
             (.accepted, .requested, .accepted),
             (.rejected, .requested, .declined),
             (.cancelled, .requested, .cancelled),
