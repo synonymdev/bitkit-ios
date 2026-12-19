@@ -864,6 +864,7 @@
 "settings__notifications__settings__notifications__text" = "لتلقي التذكيرات، يرجى تمكين الإشعارات في إعدادات Bitkit على iOS.";
 "settings__notifications__settings__button__enabled" = "تخصيص في إعدادات Bitkit على {platform}";
 "settings__notifications__settings__button__disabled" = "تمكين في إعدادات Bitkit على {platform}";
+"settings__notifications__payment_requests_paused" = "لا يستطيع Bitkit تنبيهك بطلبات الدفع الجديدة الآن. ستراها عند فتح التطبيق.";
 "settings__quickpay__nav_title" = "QuickPay";
 "settings__quickpay__intro__title" = "مدفوعات\n<accent>بدون احتكاك</accent>";
 "settings__quickpay__intro__description" = "يجعل Bitkit QuickPay عملية الدفع أسرع عن طريق الدفع تلقائيًا لرموز QR عند مسحها.";
@@ -1594,6 +1595,8 @@
 "wallet__payment_request_spending_onchain_fee" = "الرسوم إذا دُفعت على السلسلة";
 "wallet__payment_request_paid" = "اكتملت دفعتك.";
 "wallet__payment_request_failed" = "لم تكتمل دفعتك. لم يتم إرسال أي شيء.";
+"wallet__payment_request_notification_text" = "{name} يطلب دفعة. افتح Bitkit لدفعها.";
+"wallet__payment_request_notification_title" = "طلب دفع جديد";
 "wallet__contact_pay_public_title" = "عنوان عام";
 "wallet__contact_pay_public_description" = "لا يمكن الدفع إلى {name} بشكل خاص الآن. يمكنك بدلًا من ذلك الدفع إلى أحد عناوينه العامة، التي يمكن لأي شخص رؤيتها.";
 "wallet__contact_pay_clock_behind" = "ساعة جهازك متأخرة. صحّحها ثم حاول مرة أخرى.";

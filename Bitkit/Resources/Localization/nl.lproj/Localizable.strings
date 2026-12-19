@@ -1010,6 +1010,7 @@
 "settings__notifications__settings__notifications__text" = "Om herinneringen te ontvangen, schakel meldingen in via iOS Bitkit Instellingen.";
 "settings__notifications__settings__button__enabled" = "Aanpassen in {platform} Bitkit Instellingen";
 "settings__notifications__settings__button__disabled" = "Inschakelen in {platform} Bitkit Instellingen";
+"settings__notifications__payment_requests_paused" = "Bitkit kan je nu niet waarschuwen voor nieuwe betaalverzoeken. Je ziet ze wanneer je de app opent.";
 "settings__quickpay__nav_title" = "QuickPay";
 "settings__quickpay__intro__title" = "<accent>Wrijvingsloze</accent>\nbetalingen";
 "settings__quickpay__intro__description" = "Bitkit QuickPay maakt afrekenen sneller door automatisch QR codes te betalen bij het scannen.";
@@ -2052,6 +2053,8 @@
 "wallet__payment_request_underpaid" = "Ontvangen · Onderbetaald";
 "wallet__payment_request_after_expiry" = "Ontvangen · Na vervaldatum";
 "wallet__payment_request_before_request" = "Ontvangen · Vóór het verzoek";
+"wallet__payment_request_notification_text" = "{name} vraagt om een betaling. Open Bitkit om te betalen.";
+"wallet__payment_request_notification_title" = "Nieuw betaalverzoek";
 "pubky_auth__usdt_intro_description" = "Om te verdienen, moet u uw USDT-adres delen met Paykit. Dit kan verkoopactiviteit zien, maar kan geen geld uitgeven.";
 "pubky_auth__usdt_intro_optional" = "U kunt uw USDT-adres delen met Paykit om inkomsten te ontvangen. Dit kan verkoopactiviteit zien, maar kan geen geld uitgeven.";
 "pubky_auth__usdt_unavailable" = "Uw USDT-adres is niet beschikbaar. Probeer het opnieuw.";

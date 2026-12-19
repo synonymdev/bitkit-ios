@@ -900,6 +900,7 @@
 "settings__notifications__settings__notifications__text" = "Για να λαμβάνετε υπενθυμίσεις, ενεργοποιήστε τις ειδοποιήσεις στις Ρυθμίσεις iOS του Bitkit.";
 "settings__notifications__settings__button__enabled" = "Προσαρμογή στις Ρυθμίσεις Bitkit {platform}";
 "settings__notifications__settings__button__disabled" = "Ενεργοποίηση στις Ρυθμίσεις Bitkit {platform}";
+"settings__notifications__payment_requests_paused" = "Το Bitkit δεν μπορεί να σε ειδοποιήσει για νέα αιτήματα πληρωμής αυτή τη στιγμή. Θα τα δεις όταν ανοίξεις την εφαρμογή.";
 "settings__quickpay__nav_title" = "QuickPay";
 "settings__quickpay__intro__title" = "<accent>Πληρωμές</accent>\nχωρίς τριβές";
 "settings__quickpay__intro__description" = "Το Bitkit QuickPay κάνει την ολοκλήρωση αγοράς πιο γρήγορη πληρώνοντας αυτόματα τους κωδικούς QR όταν σαρώνονται.";
@@ -1779,6 +1780,8 @@
 "wallet__payment_request_underpaid" = "Ελήφθη · Ελλιπής πληρωμή";
 "wallet__payment_request_after_expiry" = "Ελήφθη · Μετά τη λήξη";
 "wallet__payment_request_before_request" = "Ελήφθη · Πριν από το αίτημα";
+"wallet__payment_request_notification_text" = "{name} ζητά πληρωμή. Άνοιξε το Bitkit για να την πληρώσεις.";
+"wallet__payment_request_notification_title" = "Νέο αίτημα πληρωμής";
 "pubky_auth__usdt_intro_description" = "Για να κερδίζετε, πρέπει να μοιραστείτε τη διεύθυνση USDT σας με το Paykit. Μπορεί να βλέπει τη δραστηριότητα πωλήσεων, αλλά δεν μπορεί να ξοδέψει κεφάλαια.";
 "pubky_auth__usdt_intro_optional" = "Μπορείτε να μοιραστείτε τη διεύθυνση USDT σας με το Paykit για να λαμβάνετε τα κέρδη σας. Μπορεί να βλέπει τη δραστηριότητα πωλήσεων, αλλά δεν μπορεί να ξοδέψει κεφάλαια.";
 "pubky_auth__usdt_unavailable" = "Η διεύθυνση USDT σας δεν είναι διαθέσιμη. Δοκιμάστε ξανά.";

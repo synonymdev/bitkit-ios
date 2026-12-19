@@ -953,6 +953,7 @@
 "settings__notifications__settings__notifications__text" = "Per rebre recordatoris, si us plau, activa les notificacions a la configuració de Bitkit d\'iOS.";
 "settings__notifications__settings__button__enabled" = "Personalitza a la configuració de Bitkit de {platform}";
 "settings__notifications__settings__button__disabled" = "Activa a la configuració de Bitkit de {platform}";
+"settings__notifications__payment_requests_paused" = "Bitkit no et pot avisar de noves sol·licituds de pagament ara mateix. Les veuràs quan obris l'app.";
 "settings__quickpay__nav_title" = "QuickPay";
 "settings__quickpay__intro__title" = "Pagaments\n<accent>sense friccions</accent>";
 "settings__quickpay__intro__description" = "Bitkit QuickPay fa que el pagament sigui més ràpid pagant automàticament els codis QR quan s\'escanegen.";
@@ -1908,6 +1909,8 @@
 "wallet__payment_request_underpaid" = "Rebut · Pagament insuficient";
 "wallet__payment_request_after_expiry" = "Rebut · Després del venciment";
 "wallet__payment_request_before_request" = "Rebut · Abans de la sol·licitud";
+"wallet__payment_request_notification_text" = "{name} sol·licita un pagament. Obre Bitkit per pagar-lo.";
+"wallet__payment_request_notification_title" = "Nova sol·licitud de pagament";
 "pubky_auth__usdt_intro_description" = "Per guanyar, has de compartir amb Paykit la teva adreça USDT. Pot veure l'activitat de vendes, però no pot gastar fons.";
 "pubky_auth__usdt_intro_optional" = "Pots compartir amb Paykit la teva adreça USDT per rebre guanys. Pot veure l'activitat de vendes, però no pot gastar fons.";
 "pubky_auth__usdt_unavailable" = "La teva adreça USDT no està disponible. Torna-ho a provar.";

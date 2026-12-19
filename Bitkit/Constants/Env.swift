@@ -335,6 +335,9 @@ enum Env {
         network == .bitcoin ? nil : "https://dispatch.staging.pubky.app"
     }
 
+    /// The Paykit push relay whose wakes reach this device, or nil while none is deployed: push stays off then.
+    static let paykitPushRelayOrigin: String? = nil
+
     static func sparkStorage(walletIndex: Int) -> URL {
         appStorageUrl
             .appendingPathComponent(networkName)
