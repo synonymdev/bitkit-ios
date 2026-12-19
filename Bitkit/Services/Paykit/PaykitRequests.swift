@@ -81,6 +81,8 @@ struct PaykitSentRequest: Codable, Identifiable, Equatable {
     var usdtUnits: UInt64?
     /// The sent request's message ID, whose delivery moves the order on from `sending`.
     var msgId: String?
+    /// A subscription's frequency; nil for a one-time request.
+    var frequency: SubscriptionFrequency?
 
     /// The note of the sent request whose invoice has `paymentHash`, nil when none has or its note is empty.
     static func note(forPaymentHash paymentHash: String, in orders: [PaykitSentRequest]) -> String? {
@@ -142,6 +144,10 @@ protocol PaykitRequestsHost: Sendable {
     func sendRequest(to payer: String, usdtUnits: UInt64, note: String, expiresAt: Date?) async throws -> PaykitSentRequest
     func sentRequests() async throws -> [PaykitSentRequest]
     func cancelSentRequest(_ id: UUID) async throws
+    /// Pays `request`'s current Billing Period, accepting the subscription first while it isn't.
+    func payPeriod(of request: PaykitIncomingRequest, plan: PaykitPaymentPlan, confirmed: [PaymentRefusal]) async throws -> PaykitPayResult
+    /// Proposes a subscription of `sats` a period to `payer`, paid to this wallet's public endpoints, and keeps the order.
+    func sendSubscription(to payer: String, sats: UInt64, note: String, frequency: SubscriptionFrequency) async throws -> PaykitSentRequest
     /// Pays a contact the plan's amount without a request: to its private list, or to `publicEndpoint` when the user
     /// chose one of its public endpoints.
     func payContact(
@@ -155,6 +161,14 @@ protocol PaykitRequestsHost: Sendable {
 }
 
 extension PaykitRequestsHost {
+    func payPeriod(of _: PaykitIncomingRequest, plan _: PaykitPaymentPlan, confirmed _: [PaymentRefusal]) async throws -> PaykitPayResult {
+        throw PaykitRequestsError.walletUnavailable
+    }
+
+    func sendSubscription(to _: String, sats _: UInt64, note _: String, frequency _: SubscriptionFrequency) async throws -> PaykitSentRequest {
+        throw PaykitRequestsError.walletUnavailable
+    }
+
     func payContact(
         _: String,
         plan _: PaykitPaymentPlan,

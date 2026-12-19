@@ -135,6 +135,8 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
 
         if userInfo["bitkit_action"] as? String == SparkExitManager.notificationAction {
             Task { @MainActor in SparkExitManager.shared.opensProgress = true }
+        } else if userInfo["bitkit_action"] as? String == PaykitSubscriptionReminders.action {
+            Task { @MainActor in PaykitSubscriptionReminders.Tap.shared.opensSubscriptions = true }
         } else {
             PushNotificationManager.shared.handleNotification(userInfo)
         }
@@ -169,6 +171,8 @@ struct BitkitApp: App {
             #if DEBUG
                 if ProcessInfo.processInfo.arguments.contains("-contact-import-ui-test") {
                     ContactImportUITestFixture()
+                } else if ProcessInfo.processInfo.arguments.contains("-allowances-ui-test") {
+                    AllowancesUITestFixture()
                 } else if ProcessInfo.processInfo.arguments.contains("-profile-recovery-ui-test") {
                     ProfileRecoveryUITestFixture()
                 } else {

@@ -1,26 +1,36 @@
 <journey name="Set And Accept Allowance">
   <description>
-    The payer sets an allowance for a contact from the Allowances tab, and the payee's wallet accepts
-    the offer by itself: no review sheet opens and the payee taps nothing. The payee gets a "&lt;payer&gt;
-    set up an allowance for you" notification, and both sides show the allowance as Active. Until the
-    payee's wallet has received the offer, the payer's row reads "Waiting for an answer". The other
-    allowance journeys start from the Active state this one ends in.
+    The payer sets an allowance for a contact from the Allowances tab. It reaches the payee as a
+    proposal, which the payee accepts in the allowance detail sheet, and both sides then show the
+    allowance as Active. Until the payee answers, the payer's row reads "Waiting for an answer". The
+    other allowance journeys start from the Active state this one ends in.
+
+    iOS on Paykit v0.2 differs from the Android original. The payee's wallet does not accept the offer
+    by itself and posts no "Allowance Added" notification: the payee sees "Waiting for your answer" and
+    taps Accept (or Decline). Automatic payment is held on v0.2: the payer's Allowances tab shows the
+    "Automatic payments paused" notice as soon as it pays under an allowance, its detail shows PAID
+    AUTOMATICALLY as "Unknown", and every request still asks.
   </description>
   <actions>
-    <action>Launch the E2E Bitkit app with Paykit UI enabled on both instances, each with the other saved as a linked contact, the payer holding a spendable balance above 50,000 sats with a usable Lightning channel</action>
-    <action>On the payer instance, open the drawer menu and tap Subscriptions</action>
+    <action>Launch the E2E Bitkit app with Paykit UI enabled on both instances, each with the other saved as a contact, and no allowance between them</action>
+    <action>On the payer instance, open the drawer menu and tap Subscriptions (id "DrawerSubscriptions")</action>
     <action>Tap the Allowances tab (id "Tab-allowances")</action>
     <action>Verify the empty state (id "AllowancesEmpty") reads "Set up allowances" over the group illustration, with the footer button "Add Allowance"</action>
     <action>Tap Add Allowance (id "AllowanceAdd")</action>
     <action>Verify the Choose Contact sheet lists the payee and tap it (id "AllowanceContact-&lt;displayName&gt;")</action>
-    <action>Verify the Set Allowance sheet (id "SetAllowance") shows the payee's card, a PAYMENT LIMIT slider (id "AllowancePerPayment") and a MONTHLY ALLOWANCE slider (id "AllowanceMonthly")</action>
+    <action>Verify the Set Allowance sheet (id "SetAllowance") shows the payee's card (id "AllowanceCounterparty"), a PAYMENT LIMIT slider (id "AllowancePerPayment") and a MONTHLY ALLOWANCE slider (id "AllowanceMonthly")</action>
     <action>Tap the $5 stop of the payment limit slider (id "AllowancePerPaymentStop-1") and the $50 stop of the monthly slider (id "AllowanceMonthlyStop-1")</action>
     <action>Verify the summary (id "AllowanceSummary") reads "Requests up to $5 will be paid automatically, up to $50 a month, without asking you each time."</action>
     <action>Tap Save Allowance (id "AllowanceSave")</action>
-    <action>Verify the sheet dismisses and the list shows one row for the payee (id "AllowanceRow-&lt;entryId&gt;") whose status line (id "AllowanceRowStatus") reads "Waiting for an answer", with "$ 50.00" over "Monthly limit" on the right</action>
-    <action>Switch to the payee instance and bring Bitkit to the foreground</action>
-    <action>Verify no Allowance review sheet (id "AllowanceReview") opens on the payee and that a notification "Allowance Added" reading "&lt;payer&gt; set up an allowance for you" arrives (or, with notifications off, the toast with id "AllowanceOfferAcceptedToast")</action>
-    <action>On the payee, open the drawer menu, tap Subscriptions, tap the Allowances tab and verify the payer's row reads "Active" followed by the per-payment limit, with no Accept or Decline step</action>
-    <action>Switch back to the payer instance and verify its row now reads "Active · $5 a payment"</action>
+    <action>Verify the sheet dismisses and the list shows one row for the payee (id "AllowanceRow-&lt;record&gt;") whose status line (id "AllowanceRowStatus") reads "Waiting for an answer", with "$ 50.00" over "Monthly limit" on the right</action>
+    <action>Verify the notice (id "AllowancesPaused") above the list reads "Automatic payments paused" and "Bitkit can't yet check every payment made from your wallet, so allowances don't pay automatically. Pay each request yourself."</action>
+    <action>Switch to the payee instance, open the drawer menu, tap Subscriptions and tap the Allowances tab</action>
+    <action>Verify the payer's row (id "AllowanceRow-&lt;record&gt;") status line reads "Waiting for your answer", and that no allowance notification was posted</action>
+    <action>Tap the payer's row</action>
+    <action>Verify the detail sheet (id "AllowanceDetail") reads "&lt;payer&gt; offers an allowance", shows the payer's card (id "AllowanceCounterparty"), PER PAYMENT "Up to $5.00" (id "AllowancePerPaymentValue") and EACH MONTH "Up to $50.00" (id "AllowanceMonthlyValue"), and Decline (id "AllowanceDecline") and Accept (id "AllowanceAccept") buttons</action>
+    <action>Tap Accept (id "AllowanceAccept") and verify no PIN pad shows</action>
+    <action>Verify the sheet dismisses and the payer's row reads "Active · $5.00 a payment"</action>
+    <action>Switch back to the payer instance and verify its row now reads "Active · $5.00 a payment"</action>
+    <action>Tap the payee's row and verify the detail sheet (id "AllowanceDetail") shows PAID AUTOMATICALLY "Unknown" (id "AllowancePaidSoFar"), the explanation (id "AllowanceDetailStatus") "Bitkit can't yet check every payment made from your wallet, so allowances don't pay automatically. Pay each request yourself." and a swipe control reading "Swipe To End Allowance"</action>
   </actions>
 </journey>

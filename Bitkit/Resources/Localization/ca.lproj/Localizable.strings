@@ -2030,3 +2030,11 @@
 "contacts__signer_takeover_text" = "La teva identitat de pagaments està configurada en un altre dispositiu. Bitkit pot assumir la signatura aquí; llavors l'altre dispositiu deixa de fer pagaments per a aquesta identitat.";
 "contacts__signer_takeover_confirm" = "Fes servir aquest dispositiu";
 "contacts__unavailable_ring" = "Els contactes encara no estan disponibles per a un pubky enllaçat des de Pubky Ring.";
+"subscriptions__allowances_paused_history_description" = "Bitkit encara no pot comprovar tots els pagaments fets des del teu moneder, així que les assignacions no paguen automàticament. Paga tu mateix cada sol·licitud.";
+"subscriptions__allowance_usage_unknown" = "Desconegut";
+"subscriptions__v01_notice_title" = "Subscripcions i assignacions restablertes";
+"subscriptions__v01_notice_description" = "Les subscripcions i assignacions de la versió anterior de Bitkit no es conserven. Torna-les a configurar amb els teus contactes.";
+"paykit__ledger_alarm_title" = "Pagaments en pausa";
+"paykit__ledger_alarm_description" = "El teu servidor Pubky ha informat d'un problema, així que els pagaments estan en pausa. Mou el teu perfil a un altre servidor per tornar a pagar.";
+"subscriptions__allowance_unsupported_terms" = "Aquesta assignació té límits que Bitkit no pot mostrar, així que no es pot acceptar ni confirmar aquí. Demana un límit per pagament i un límit mensual en bitcoin.";
+"subscriptions__no_contacts" = "Afegeix primer un contacte. Les subscripcions es proposen als teus contactes.";

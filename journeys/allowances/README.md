@@ -1,78 +1,61 @@
 # Allowances journeys
 
-Cover the Paykit allowance lifecycle between two Bitkit instances: the payer sets an allowance for a
-contact, the payee's wallet accepts it by itself, requests within the limits are paid without asking, a request above a
-limit falls back to the normal Payment Request sheet, and either side ends it. The restart journey
-pins the one rule that must never break: a payment interrupted mid-flight is never paid twice.
-The PIN journey checks that the payer's grant, accept and end ask for the payment PIN when the
-user requires one, while automatic payments never prompt.
-The restore journey checks that a payer restored from its recovery phrase keeps its allowance history.
-`allowance-paused-after-restore.xml` checks that the restored payer pays nothing automatically until it
-taps Resume, also after a relaunch. `restore-counts-stopped-payment.xml` checks that a payer stopped
-right after handing a payment to the node, then wiped and restored, still counts that payment.
+Cover the Paykit v0.2 allowance lifecycle between two Bitkit instances: the payer sets an allowance
+for a contact, it reaches the payee as a proposal that the payee accepts or declines, and either side
+ends it. The PIN journey checks that the payer's grant and end ask for the payment PIN when the user
+requires one, while the payee's Accept never does.
+
+On v0.2 automatic payment under an allowance is held: Bitkit can't yet give Paykit the full payment
+history it needs to check usage, so nothing pays by itself and every request asks as an ordinary
+Payment Request. The payer's Allowances tab says so in the "Automatic payments paused" notice, and
+its detail shows PAID AUTOMATICALLY as "Unknown". After each Paykit receive the wallet resumes the
+executor of each accepted allowance it pays under (`PaykitWalletAllowances.afterReceive`), which only
+records the grant; it pays nothing.
+
+## Platform differences from Android
+
+The file names and journey names match
+[`bitkit-android/journeys/allowances`](https://github.com/synonymdev/bitkit-android/tree/master/journeys/allowances),
+which still describes the v0.1 flows. On iOS v0.2:
+
+- The payee's wallet does not accept an offer by itself and posts no "Allowance Added"
+  notification. The offer shows as "Waiting for your answer", and the payee taps Accept or Decline
+  in the detail sheet.
+- No request is paid automatically, so the auto-pay, above-limit, monthly-cap, restart, restore and
+  turned-off journeys are not ported; see "Not ported" in [`../README.md`](../README.md).
+- There is no Resume button and no "Enable Allowances" Dev Settings toggle.
 
 ## Setup
 
-Allowances are on by default and can be turned off from Dev Settings ("Enable Allowances"). With them
-off the Allowances tab is hidden and every request opens as an ordinary Payment Request;
-`allowances-turned-off.xml` covers it.
-
 Run Bitkit against regtest with Paykit UI enabled on two instances that have each other saved as
-contacts and linked, exactly as for [`../subscriptions/README.md`](../subscriptions/README.md). One
-instance plays the payer (the one that sets the allowance), the other the payee (the one that sends
-requests). Automatic payments pay only the payee's private Lightning invoice; a request the payee
-can take only on-chain asks as an ordinary Payment Request. The payer needs a spending balance
-above 50,000 sats with a usable channel, and the payee needs receiving capacity; fund both through
-the staging LSP.
+contacts. One instance plays the payer (the one that sets the allowance), the other the payee (the
+one that is paid under it).
 
-Allow notifications for Bitkit on both instances when it asks: the payer's "Payment Executed" and
-"Limit Reached" events and the payee's "Allowance Added" event post a local notification when they can, and fall back to an in-app toast that the
-UI snapshot cannot see.
-
-"Limit Reached" posts nothing while Bitkit is in the foreground and unlocked, because the Payment
-Request sheet for the same request opens at the same time; behind the PIN screen the sheet waits, so
-the notification is posted.
-
-A wallet restore leaves automatic payments paused until Resume. Journeys that restore, such as `restore-keeps-history.xml`, end with automatic payments paused, so tap Resume in Allowances before running an automatic payment journey on the same instance.
-
-The journeys set $5 a payment and $50 a month, the second stop on each slider, and the cap journey
-sets $5 a payment and $10 a month, the first monthly stop. Requests are one-time Payment Requests
-created from the Payments tab of the payee, priced in bitcoin. On Android, enter the amount in sats:
-a request entered in the fiat unit is priced in USD, and allowances pay only bitcoin-priced requests, so it
-stays manual. iOS converts a dollar entry to a bitcoin amount when it creates the request, so the fiat unit
-works there. Dollar amounts on screen are converted
-at the current rate, so a sats amount next to them will differ between runs.
+The journeys set $5 a payment and $50 a month, the second stop on each slider. The Set Allowance
+sheet opens on $5 and $100, so tap the $50 monthly stop. Limits are set in dollars and stored in
+bitcoin at the current rate, so they show back rounded to the dollar.
 
 ## Reference evidence
 
-The source run drove every journey on 2026-09-24 across two Android 16 emulators against the
-staging regtest LSP, with Paykit built from pubky/paykit-rs#161, and the set, accept, auto-pay,
-ask-above-limit and end flows again on two iOS simulators. A $2 and a $4 request were paid
-about two seconds after arriving, a $20 request asked, the third $4 request on a $10 monthly cap
-raised Limit Reached, ending the allowance from either side stopped automatic payments, and a payer
-killed right after handing the payment to the node never paid twice after relaunch.
+The run on 2026-09-24 across two Android 16 emulators and two iOS simulators covered the v0.1
+flows, including automatic payment. It is not evidence for v0.2, and these journeys have not been run
+end to end on v0.2 yet.
 
 ## Identifiers used
 
-- Tab: `Tab-allowances`; empty state `AllowancesEmpty`; footer button `AllowanceAdd`
+- Tab: `Tab-allowances`; empty state `AllowancesEmpty`; footer button `AllowanceAdd`; the payer's
+  notice `AllowancesPaused`
 - Contact picker: `AllowanceContact-<displayName>`
 - Set sheet: `SetAllowance`, sliders `AllowancePerPayment` and `AllowanceMonthly` with stops
-  `AllowancePerPaymentStop-<index>` and `AllowanceMonthlyStop-<index>`, `AllowanceSummary`,
-  `AllowanceSave`
-- List row: `AllowanceRow-<entryId>` with its status line `AllowanceRowStatus`; the entry id is the payer's grant id, or the contact key and allowance id on the payee
-- Offer notification (payee): the toast `AllowanceOfferAcceptedToast` when notifications are off
-- Review sheet: `AllowanceReview`, `AllowanceCounterparty`, `AllowancePerPaymentValue`,
-  `AllowanceMonthlyValue`, `AllowanceAccept`, `AllowanceDecline`; it opens only on the allower's wallet
-  for an allowance the payee asked for, never for the payer's own offer
-- Detail sheet: `AllowanceDetail`, `AllowancePaidSoFar`, `AllowanceDetailStatus`
-- Payments tab: `Tab-payments`, `PaymentRequestRequestPayment`,
-  `PaymentRequestRow-<paymentRequestId>-one-time` whose subtitle ends with "· Auto-paid" for an
-  automatic payment
-- Incoming request: `PaymentRequestsBell`, `PaymentRequestsSheet`, or `PaymentRequestConfirm`
-  when the request opens straight on its confirm screen
-
-The payee's wallet accepts the payer's offer by itself once the offer has arrived, which can take a
-while between contacts that have never exchanged a private message, and posts "<payer> set up an
-allowance for you"; no review sheet opens and no tap is needed. The file names, journey names and step prose match
-[`bitkit-android/journeys/allowances`](https://github.com/synonymdev/bitkit-android/tree/master/journeys/allowances);
-only the identifier annotations and the kill, relaunch and notification mechanics differ.
+  `AllowancePerPaymentStop-<index>` and `AllowanceMonthlyStop-<index>`, `AllowanceCounterparty`,
+  `AllowanceSummary`, `AllowanceSave`
+- List row: `AllowanceRow-<record>` with its status line `AllowanceRowStatus`; the record is the
+  allowance's Paykit record in hex, the same on both sides
+- Detail sheet: `AllowanceDetail`, `AllowanceCounterparty`, `AllowancePerPaymentValue`,
+  `AllowanceMonthlyValue`, `AllowancePaidSoFar` (payer, Active only), `AllowanceDetailStatus`
+- Answering a proposal in the detail sheet: `AllowanceAccept`, `AllowanceDecline`. Accept shows
+  only for terms Bitkit can show (bitcoin, a per-payment maximum and one monthly limit)
+- Re-confirming as the payer: `AllowanceConfirm`, shown on an Active allowance whose executor Paykit
+  asks the user to confirm again, as after a restore or a missed item; the row then reads
+  "Waiting for your answer"
+- Ledger alarm: the toast `PaykitLedgerAlarmToast`

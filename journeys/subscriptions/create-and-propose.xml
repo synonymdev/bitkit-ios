@@ -1,39 +1,30 @@
 <journey name="Create And Propose Subscription">
   <description>
-    Creator side. Builds a subscription from the Subscriptions overview and proposes it to a saved,
-    linked contact, ending on the sent confirmation and the new row in the CREATED section. Requires
-    the two linked Bitkit instances described in README.md. Also checks rejection of a proposal
-    that exceeds the transport message limit before sending a shorter proposal.
+    Creator side. Builds a subscription from the Subscriptions overview and proposes it to a saved
+    contact, ending on the sent confirmation and the new card in the CREATED section. Requires two
+    Bitkit instances with Paykit UI enabled that have each other saved as contacts.
 
-    iOS differs from the Android original in two places. The description field is a text editor rather
-    than a text field, so `ui-automation type-text --element-ref` refuses it; tap the field and type
-    with `ui-automation type-text --text` instead, or skip the description and take the More Info step
-    of review-and-subscribe.xml as absent. The sent confirmation headline wraps as "Sent" over
-    "Proposal" rather than reading on one line.
+    iOS on Paykit v0.2 differs from the Android original. Create opens the Choose Contact picker
+    first, then the shared Payment Request amount and details steps titled "Create Subscription". There
+    is no Choose Recipient step, no separate name or description field (the note is the subscription's
+    name, capped at 256 characters), no accepted-methods chips and no USDT option: a subscription is
+    priced in bitcoin and paid to the creator's public endpoints. The cards carry no SubscriptionRow
+    id; they are PaymentRequestRow cards.
   </description>
   <actions>
-    <action>Launch the E2E Bitkit app with Paykit UI enabled and the payer instance saved as a contact linked as identities</action>
-    <action>With no USDT funds or pending transfers, decline the USDT introduction or disable USDT in Settings, General, Payments</action>
-    <action>Open the drawer menu and tap Subscriptions</action>
+    <action>Launch the E2E Bitkit app with Paykit UI enabled and the payer instance saved as a contact</action>
+    <action>Open the drawer menu and tap Subscriptions (id "DrawerSubscriptions")</action>
     <action>Verify the Subscriptions screen (id "SubscriptionsScreen") appears with the Overview tab (id "Tab-overview") selected</action>
+    <action>If the one-time notice (id "SubscriptionsV01Notice") reads "Subscriptions and allowances reset", tap OK (id "SubscriptionsV01NoticeDismiss") and verify it is gone</action>
     <action>Tap Create (id "SubscriptionCreate")</action>
-    <action>Verify the create sheet (id "CreateSubscription") appears with Choose Recipient disabled</action>
-    <action>With the keyboard closed, scroll the form and verify Choose Recipient (id "SubscriptionChooseRecipient") stays pinned while the fields scroll behind it. Scroll to the end and verify Description and Custom icon clear the button. Repeat with large text. Focus Name and Description and verify the focused field and Choose Recipient remain reachable above the keyboard, then dismiss the keyboard.</action>
-    <action>Tap the amount pencil (id "SubscriptionEditAmount") and verify the denomination control (id "PaymentRequestDenominationToggle") shows BTC without a swap icon. Tap it and verify it stays BTC; USD is not offered while USDT is disabled</action>
-    <action>Tap the Bitcoin/fiat unit control (id "PaymentRequestAmountUnit") twice and verify both input units remain available for the BTC denomination. Select Bitcoin units, enter "5000" on the keypad, and tap Continue (id "PaymentRequestAmountContinue")</action>
-    <action>Verify the amount reads 5,000 sats and the accepted methods show separate selected Savings and Spending chips for enabled rails, each with a trailing X, and no USDT. A removed method retains its asset color at 50% opacity with a trailing +; tap it to restore it. If both rails are available, remove one and verify the other remains selected. Remove all selected rails and verify Choose Recipient stays disabled; restore the available Bitcoin rails before continuing.</action>
-    <action>Type "Journey Sub" into the subscription name field (id "SubscriptionName")</action>
-    <action>Enter 600 ASCII letters in the description field (id "SubscriptionDescription")</action>
-    <action>Verify the frequency selector has "Monthly" selected (id "Tab-month")</action>
-    <action>Tap Choose Recipient (id "SubscriptionChooseRecipient"), now enabled</action>
-    <action>Verify the recipient step lists the linked contact under CONTACTS and that Propose Subscription (id "SubscriptionPropose") is disabled</action>
-    <action>Tap the linked contact row and verify it shows the selected checkmark</action>
-    <action>Tap Propose Subscription (id "SubscriptionPropose")</action>
-    <action>Verify an error asks to shorten the subscription content and no sent confirmation appears</action>
-    <action>Tap Back to return to the subscription details and replace the description with "Monthly support"</action>
-    <action>Tap Choose Recipient, select the linked contact if needed, and tap Propose Subscription again</action>
-    <action>Verify the sent confirmation (id "SubscriptionProposalSent") shows headline "Sent Proposal", the recipient contact, and the subscription name with 5,000 sats</action>
-    <action>Tap OK</action>
-    <action>Verify a row for "Journey Sub" appears in the CREATED section with subtitle "Proposal sent", not "Proposal queued"</action>
+    <action>Verify the Choose Contact sheet lists the payer and tap it (id "AllowanceContact-&lt;displayName&gt;")</action>
+    <action>Verify the amount step (id "PaymentRequestAmount") appears</action>
+    <action>Tap the Bitcoin/fiat unit control (id "PaymentRequestAmountUnit") until it reads Bitcoin, enter "5000" on the keypad, and tap Continue (id "PaymentRequestAmountContinue")</action>
+    <action>Verify the details step is titled "Create Subscription", shows 5,000 sats with the amount pencil (id "PaymentRequestEditAmount"), the payer under RECIPIENT, and a FREQUENCY selector with "Monthly" selected (id "Tab-monthly")</action>
+    <action>Type "Journey Sub" into the note field (id "PaymentRequestNote")</action>
+    <action>Tap Propose Subscription (id "PaymentRequestSend")</action>
+    <action>Verify the sent confirmation (id "PaymentRequestSent") shows headline "Sent Proposal", and its recipient card (id "PaymentRequestSentCard") shows the payer and 5,000 sats</action>
+    <action>Tap OK (id "PaymentRequestSentOk")</action>
+    <action>Verify the Subscriptions overview shows a card for the payer in the CREATED section (id "PaymentRequestRow-&lt;id&gt;") with "Monthly" as its subtitle, 5,000 sats, and the status "Waiting for payment"</action>
   </actions>
 </journey>

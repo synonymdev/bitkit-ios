@@ -13,7 +13,12 @@ struct SendContactSelectView: View {
         VStack(spacing: 0) {
             SheetHeader(title: t("wallet__recipient_contact"), showBackButton: true)
 
-            if contacts.isEmpty {
+            if contactsManager.isAwaitingFirstLoad {
+                Spacer()
+                ActivityIndicator(size: 32)
+                    .frame(maxWidth: .infinity)
+                Spacer()
+            } else if contacts.isEmpty {
                 Spacer()
                 BodyMText(t("slashtags__contacts_no_found"), textColor: .white64)
                 Spacer()

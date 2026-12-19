@@ -1,42 +1,35 @@
 <journey name="Review And Subscribe">
   <description>
-    Payer side of create-and-propose.xml. The proposed subscription arrives, surfaces under PROPOSALS,
-    and opens the Review and Subscribe sheet where the payer swipes to accept. Accepting does not
-    return to the list on its own: when the first period is due on acceptance the first payment starts
-    by itself, from Lightning, on-chain savings or an eligible USDT-only payment, with no second swipe; otherwise the Subscribed
-    confirmation opens directly. Both paths end on Close. A hardware wallet still shows the send
-    confirmation for the first payment.
-    Run this on the payer instance immediately after the creator sends the proposal. For the USDT
-    steps, configure both apps for the local USDT testing stack and use local test funds only.
+    Payer side of create-and-propose.xml. The proposed subscription arrives under PROPOSALS as a
+    Payment Request card with Dismiss and Pay. Pay opens the Payment Request sheet, which says it is a
+    subscription and how often it pays; paying it accepts the subscription and pays its current
+    period. The subscription then moves to ACTIVE, and its detail screen lists the paid period.
+    Run this on the payer instance right after the creator sends the proposal. The payer needs a
+    spendable bitcoin balance above 5,000 sats plus fees.
 
-    The handoff's "Automatically pay this subscription" toggle is unbuilt on both platforms.
-
-    The swipe knob is USDT teal when USDT is the only accepted payment method, otherwise brand orange.
+    iOS on Paykit v0.2 differs from the Android original. There is no Review and Subscribe sheet and
+    no "Swipe To Subscribe" control: the payer taps Pay on the card, then Pay on the sheet. There is
+    no Subscribed confirmation; the sheet closes once the payment is handed off. Nothing pays a later
+    period by itself: each period is paid by hand from the subscription's detail (id "SubscriptionPay"),
+    and a local "Subscription Payment Due" notification marks when the next one starts. A subscription
+    Bitkit creates is priced in bitcoin, so the USDT steps, the payment-deadline steps and the Monthly
+    Cost total of the Android original do not apply.
   </description>
   <actions>
-    <action>Launch the E2E Bitkit app with Paykit UI enabled on the payer instance, with the creator saved as a linked contact, on-chain savings above 5,000 sats plus the network fee, and no usable Lightning balance, so a first payment is sent on-chain</action>
+    <action>Launch the E2E Bitkit app with Paykit UI enabled on the payer instance, with the creator saved as a contact and a spendable balance above 5,000 sats plus fees</action>
     <action>Have the creator instance send the "Journey Sub" proposal as described in create-and-propose.xml</action>
-    <action>Open the drawer menu and tap Subscriptions</action>
-    <action>Verify a row for "Journey Sub" appears under the PROPOSALS section</action>
-    <action>Tap the "Journey Sub" row (id "SubscriptionRow-&lt;paymentRequestId&gt;")</action>
-    <action>Verify the Review and Subscribe sheet appears with 5,000 sats and the subscription card showing its name and cadence</action>
-    <action>Verify the swipe control reads "Swipe To Subscribe", whether or not the first period is due on acceptance</action>
-    <action>Verify the swipe knob is USDT teal when USDT is the only accepted payment method, otherwise brand orange</action>
-    <action>Swipe the confirm control to the end</action>
-    <action>If the first period was due on acceptance: verify the Review and Subscribe layout stays on screen with the swipe control in its loading state and no second swipe is asked for, wait for the payment to send, then verify the Subscribed confirmation appears</action>
-    <action>If no payment was due: verify the Subscribed confirmation appears directly, with no send flow</action>
-    <action>Tap Close on the Subscribed confirmation</action>
-    <action>If a payment was made: verify its billing period is no longer offered with Pay or Dismiss, no Payment Requests sheet opens for it, and the home payment-request bell is absent when no other requests are pending</action>
-    <action>Verify the sheet dismisses and "Journey Sub" moves from PROPOSALS into the ACTIVE section</action>
-    <action>Tap the "Journey Sub" row and verify the detail shows STATUS "Active" and a RENEWS date one month ahead, with no year</action>
-    <action>Only when a payment was made: verify the PAYMENTS section lists it titled "Journey Sub" with the payment date as its subtitle. With no payment yet, the section is absent.</action>
-    <action>Have the creator send a second proposal for 2 USD monthly, accepting only USDT, with its first period due on acceptance; open its Review and Subscribe sheet on the payer with USDT enabled and enough USDT for 2 USDT plus the payment fee</action>
-    <action>Verify the requested amount is $2, USDT is the only payment method and the swipe knob is USDT teal; swipe to subscribe</action>
-    <action>Verify the Review and Subscribe layout shows payment preparation without another amount-entry step or payment swipe. Complete any enabled PIN or biometric authentication and required safety warnings. Wait for Subscribed and verify no Back button or swipe-back returns to the paid period; then tap Close.</action>
-    <action>Verify the first period has only one payment in activity and is no longer offered for payment. Reopen the subscription and verify its next billing period remains scheduled.</action>
-    <action>Have the creator send another USDT-only proposal. Enable PIN for payments before accepting it. Swipe to subscribe, cancel authentication, and verify no payment was sent. Tap the locked amount and verify the payment review stays open. Use Back to close the payment sheet. Reopen the unpaid period from Payments and verify its detail shows Waiting for payment. Tap Pay, verify the fixed Amount screen, then tap Continue to reach payment review. Verify no completed Subscribe swipe or automatic-payment progress appears. Explicitly authorize payment and verify one payment, not two.</action>
-    <action>Repeat with a USDT-only proposal whose amount exceeds the payer's balance including fees. Swipe to subscribe and verify an insufficient-funds or fee-collection error prevents payment. Close and reopen the unpaid period; verify it remains payable and no payment was recorded.</action>
-    <action>With an unpaid subscription period whose signed payment deadline is shortly ahead, open its detail and wait past the deadline. Verify it changes from Waiting for payment to Expired with no Pay action, and its row remains in Payments. Refresh and relaunch, then verify the same expired period remains visible once and cannot be paid. Open the subscription detail and verify the unpaid expired period is absent from its Payments section while previously paid periods remain. When the next billing period starts, verify only the new period offers Pay, the old period remains Expired in payment-request history, and the subscription detail still lists only paid periods.</action>
-    <action>Return to the Overview tab with both the Bitcoin and USD subscriptions active. Verify Monthly Cost shows one total in the selected display currency, using Bitkit's exchange rate, aligned with Active and Created rather than separate stacked amounts.</action>
+    <action>Open the drawer menu and tap Subscriptions (id "DrawerSubscriptions")</action>
+    <action>Verify a card for the creator appears under the PROPOSALS section (id "PaymentRequestRow-&lt;requestHash&gt;") with "Monthly" as its subtitle, 5,000 sats, and Dismiss (id "PaymentRequestDismiss-&lt;requestHash&gt;") and Pay (id "PaymentRequestPay-&lt;requestHash&gt;") actions</action>
+    <action>Tap Pay (id "PaymentRequestPay-&lt;requestHash&gt;")</action>
+    <action>Verify the Payment Request sheet (id "PaymentRequestSheet") is titled "Monthly Subscription", shows 5,000 sats (id "PaymentRequestAmount") over "per month" (id "PaymentRequestFrequency"), names the creator and the note "Journey Sub", and shows Pay (id "PaymentRequestConfirmPay") with no Dismiss button</action>
+    <action>Tap Pay (id "PaymentRequestConfirmPay"), complete any PIN or biometric check and confirm any payment question that appears</action>
+    <action>Verify the sheet closes and "Journey Sub" leaves PROPOSALS and appears in the ACTIVE section</action>
+    <action>Tap the "Journey Sub" card in ACTIVE</action>
+    <action>Verify the subscription detail (id "SubscriptionDetail") is titled "Journey Sub", shows SUBSCRIPTION "Journey Sub", FREQUENCY "Monthly", STATUS "Active" and a RENEWS date one month ahead with no year</action>
+    <action>Verify the PAYMENTS section lists the paid period (id "PaymentRequestRow-&lt;requestHash&gt;-&lt;periodStart&gt;") with its date as the subtitle</action>
+    <action>Verify the footer shows Cancel (id "SubscriptionCancel") and no Pay button (id "SubscriptionPay"), since the current period is paid</action>
+    <action>Tap the back arrow (id "NavigationBack") and verify the Subscriptions overview shows "Journey Sub" under ACTIVE</action>
+    <action>Have the creator send a second proposal, "Journey Sub Two". Enable PIN for payments on the payer, tap Pay on its card, tap Pay on the sheet and cancel the PIN check. Verify the sheet stays open, nothing was paid, and the proposal is still under PROPOSALS after closing the sheet</action>
+    <action>Tap Dismiss (id "PaymentRequestDismiss-&lt;requestHash&gt;") on "Journey Sub Two" and verify it leaves PROPOSALS and is listed under EXPIRED</action>
   </actions>
 </journey>

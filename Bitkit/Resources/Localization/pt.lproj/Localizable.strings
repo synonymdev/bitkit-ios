@@ -1826,3 +1826,11 @@
 "contacts__signer_takeover_text" = "A sua identidade de pagamentos está configurada noutro dispositivo. O Bitkit pode assumir a assinatura aqui; o outro dispositivo deixa então de fazer pagamentos para esta identidade.";
 "contacts__signer_takeover_confirm" = "Usar este dispositivo";
 "contacts__unavailable_ring" = "Os contactos ainda não estão disponíveis para um pubky ligado a partir do Pubky Ring.";
+"subscriptions__allowances_paused_history_description" = "A Bitkit ainda não consegue verificar todos os pagamentos feitos a partir da sua carteira, por isso as mesadas não pagam automaticamente. Pague cada pedido você mesmo.";
+"subscriptions__allowance_usage_unknown" = "Desconhecido";
+"subscriptions__v01_notice_title" = "Subscrições e mesadas repostas";
+"subscriptions__v01_notice_description" = "As subscrições e mesadas da versão anterior da Bitkit não são mantidas. Configure-as novamente com os seus contactos.";
+"paykit__ledger_alarm_title" = "Pagamentos em pausa";
+"paykit__ledger_alarm_description" = "O seu servidor Pubky reportou um problema, por isso os pagamentos estão em pausa. Mova o seu perfil para outro servidor para voltar a pagar.";
+"subscriptions__allowance_unsupported_terms" = "Esta permissão tem limites que a Bitkit não consegue mostrar, por isso não pode ser aceite nem confirmada aqui. Pede um limite por pagamento e um mensal em bitcoin.";
+"subscriptions__no_contacts" = "Adiciona primeiro um contacto. As subscrições são propostas aos teus contactos.";

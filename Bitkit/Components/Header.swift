@@ -110,6 +110,9 @@ struct Header: View {
             _ = dismissCalculatorIfNeeded()
         }
         .task { await countPayableRequests() }
+        .onReceive(PaykitWalletService.walletOpenedPublisher) {
+            Task { await countPayableRequests() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: RunLoop.main)) { _ in
             Task { await countPayableRequests() }
         }

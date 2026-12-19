@@ -1,21 +1,24 @@
 <journey name="subscription cancellation during confirmation">
   <description>
-    Requires a linked regtest issuer and a payer funded for two 5,000-sat on-chain payments.
-    The issuer can cancel an accepted recurring request with a fixed P2WPKH endpoint and no
-    payment deadline. Verifies cancellation while confirmation is open. The first period is paid by
-    the acceptance swipe itself, so the open confirmation is reached on the next period by advancing
-    the subscription clock offset. Cancellation after payment preparation or during an authorization
-    lookup is covered by unit tests.
+    Requires a linked regtest issuer and a payer funded for a 5,000-sat on-chain payment. The issuer
+    can cancel a recurring request with a fixed P2WPKH endpoint and no payment deadline. Verifies
+    cancellation while the payer's Payment Request sheet is open. Cancellation after payment
+    preparation or during an authorization lookup is covered by unit tests.
+
+    iOS on Paykit v0.2 differs from the Android original. There is no subscription clock offset in
+    Dev Settings, and accepting no longer pays the first period by a swipe: the first period is paid
+    from the proposal's Pay sheet, which also accepts the subscription. So the open confirmation is
+    reached on the first period's sheet rather than the next period's. Bitkit refuses nothing itself
+    here: Paykit refuses to accept or pay a request the issuer cancelled, and the sheet shows the
+    resulting error.
   </description>
   <actions>
     <action>Have the issuer propose a monthly subscription for 5,000 sats with no payment deadline and an explicit regtest P2WPKH endpoint</action>
-    <action>Accept the proposal in Bitkit and wait for the first period's payment to send and the Subscribed confirmation to appear, then close it</action>
-    <action>Advance the subscription clock offset to the next monthly period in Dev Settings, then refresh Subscriptions</action>
-    <action>Open the next unpaid period to the send confirmation screen without confirming payment</action>
+    <action>In Bitkit, open the drawer menu, tap Subscriptions, and tap Pay (id "PaymentRequestPay-&lt;requestHash&gt;") on the proposal's card under PROPOSALS</action>
+    <action>Verify the Payment Request sheet (id "PaymentRequestSheet") is open, choose Savings, and do not tap Pay</action>
     <action>Have the issuer cancel the subscription and keep Bitkit foregrounded until the payer's request state or logs confirm receipt of the cancellation</action>
-    <action>If the send confirmation is still open, try to confirm payment and verify it is refused</action>
-    <action>Verify no transaction for that period was broadcast to the request's receiving address and no payment proof was created for the period</action>
-    <action>Return to Subscriptions and verify the canceled subscription offers no action to pay its unpaid period</action>
-    <action>Reset the subscription clock offset in Dev Settings</action>
+    <action>If the sheet is still open, tap Pay (id "PaymentRequestConfirmPay") and verify the payment is refused with an error</action>
+    <action>Verify no transaction was broadcast to the request's receiving address and no payment proof was created for the period</action>
+    <action>Return to Subscriptions and verify the subscription is listed under EXPIRED with no Pay action, and its detail (id "SubscriptionDetail") shows STATUS "Canceled" with no Pay button (id "SubscriptionPay")</action>
   </actions>
 </journey>

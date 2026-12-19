@@ -1,33 +1,23 @@
 <journey name="Cancel And Delete Subscription">
   <description>
-    Terminal actions on both sides. The payer cancels an active subscription from its detail screen and
-    the creator deletes a still-pending proposal. Both confirmations are swipe controls with a brand
-    orange knob; the payer sees the cross illustration and the creator the trash illustration.
+    The payer cancels an active subscription from its detail screen. The confirmation is a swipe
+    control with a brand orange knob over the cross illustration. Once cancelled, the subscription
+    stops: its detail shows STATUS "Canceled" with no Pay or Cancel, and it moves to EXPIRED.
 
-    Deletion needs its own subscription rather than the one just cancelled: the creator's Delete button
-    is gated on the subscription still being proposed or active, so a cancellation reaching the creator
-    removes it. A proposal with no paid periods also leaves CREATED once deleted, whereas one that has
-    taken a payment stays there to retain its history, and once canceled keeps its place until the paid
-    period ends, then moves to EXPIRED.
+    iOS on Paykit v0.2 differs from the Android original. Only the payer's cancel half is ported. The
+    creator's CREATED card opens nothing, so there is no creator detail and no Delete control, and the
+    "Swipe To Delete" half is not ported (see "Not ported" in ../README.md). A cancelled subscription
+    does not stay Active until its paid period ends: it reads Canceled at once.
   </description>
   <actions>
     <action>Launch the E2E Bitkit app with an active subscription the payer accepted, per review-and-subscribe.xml</action>
-    <action>Have the creator send a second proposal, "Journey Sub Two", and leave it unaccepted so it stays pending with no paid periods</action>
-    <action>On the payer instance, open the drawer menu, tap Subscriptions, and tap the active "Journey Sub" row</action>
-    <action>Verify the detail footer shows Cancel carrying the cross icon, alongside More Info when the subscription has a description</action>
+    <action>On the payer instance, open the drawer menu, tap Subscriptions, and tap the "Journey Sub" card in the ACTIVE section</action>
+    <action>Verify the subscription detail (id "SubscriptionDetail") footer shows Cancel (id "SubscriptionCancel") carrying the cross icon</action>
     <action>Tap Cancel</action>
-    <action>Verify the sheet title reads "Cancel Subscription", the cross illustration is shown, and the swipe control reads "Swipe To Cancel"</action>
+    <action>Verify the sheet (id "CancelSubscriptionSheet") title reads "Cancel Subscription", shows the amount and the creator, the cross illustration, and a swipe control reading "Swipe To Cancel"</action>
     <action>Swipe the confirm control to the end</action>
-    <action>Verify the sheet dismisses and the "Journey Sub" detail shows STATUS "Active", the timing cell "EXPIRES" with the end date of the paid period, and the footer shows no Cancel button, with More Info when the subscription has a description</action>
-    <action>Navigate back and verify the Subscriptions list shows "Journey Sub" in the ACTIVE section with "Expires" and the end date of the paid period as its subtitle</action>
-    <action>Tap the "Journey Sub" row and verify its detail opens again</action>
-    <action>Switch to the creator instance and open Subscriptions</action>
-    <action>Verify "Journey Sub" is still listed under CREATED with "Expires" and the end date of the paid period as its subtitle, because its paid periods are retained as history until that period ends, when it moves to EXPIRED</action>
-    <action>Tap the pending "Journey Sub Two" row in the CREATED section</action>
-    <action>Verify the detail shows SUBSCRIBERS and PAYMENTS cells, that PAYMENTS uses the coins icon, and that the footer Delete button carries the trash icon</action>
-    <action>Tap Delete</action>
-    <action>Verify the sheet title reads "Delete Subscription?", the trash illustration is shown, and the swipe control reads "Swipe To Delete"</action>
-    <action>Swipe the confirm control to the end</action>
-    <action>Verify the sheet dismisses and "Journey Sub Two", having taken no payment, leaves the CREATED section</action>
+    <action>Verify the sheet dismisses and the "Journey Sub" detail shows STATUS "Canceled", no RENEWS cell, dimmed content, and no Cancel (id "SubscriptionCancel") or Pay (id "SubscriptionPay") button</action>
+    <action>Tap the back arrow (id "NavigationBack") and verify "Journey Sub" is listed under EXPIRED, not ACTIVE</action>
+    <action>Switch to the creator instance, open Subscriptions and verify the "Journey Sub" card under CREATED reads "Canceled" once the cancellation arrives</action>
   </actions>
 </journey>

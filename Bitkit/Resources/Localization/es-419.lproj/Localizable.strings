@@ -2169,3 +2169,11 @@
 "contacts__signer_takeover_text" = "Tu identidad de pagos está configurada en otro dispositivo. Bitkit puede encargarse de firmar aquí; el otro dispositivo dejará de hacer pagos para esta identidad.";
 "contacts__signer_takeover_confirm" = "Usar este dispositivo";
 "contacts__unavailable_ring" = "Los contactos aún no están disponibles para un pubky vinculado desde Pubky Ring.";
+"subscriptions__allowances_paused_history_description" = "Bitkit aún no puede verificar todos los pagos hechos desde tu billetera, así que las asignaciones no pagan automáticamente. Paga cada solicitud tú mismo.";
+"subscriptions__allowance_usage_unknown" = "Desconocido";
+"subscriptions__v01_notice_title" = "Suscripciones y asignaciones restablecidas";
+"subscriptions__v01_notice_description" = "Las suscripciones y asignaciones de la versión anterior de Bitkit no se conservan. Vuelve a configurarlas con tus contactos.";
+"paykit__ledger_alarm_title" = "Pagos en pausa";
+"paykit__ledger_alarm_description" = "Tu servidor Pubky reportó un problema, así que los pagos están en pausa. Mueve tu perfil a otro servidor para volver a pagar.";
+"subscriptions__allowance_unsupported_terms" = "Esta asignación tiene límites que Bitkit no puede mostrar, así que no se puede aceptar ni confirmar aquí. Pide un límite por pago y uno mensual en bitcoin.";
+"subscriptions__no_contacts" = "Agrega primero un contacto. Las suscripciones se proponen a tus contactos.";

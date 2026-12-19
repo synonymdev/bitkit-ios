@@ -209,6 +209,14 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertFalse(manager.isLoading)
     }
 
+    func testACounterpartyKeyDoesNotStandInWhileTheWalletOpens() {
+        let opening = PaykitWalletStarts()
+        opening.begin()
+        let manager = makeManager(host: FakeContactsHost(saved: []), fetch: { _ in nil }, walletStarts: opening)
+
+        XCTAssertEqual(manager.shownName(bobKey), "", "The first load is still to come once the wallet opens")
+    }
+
     func testAManagerReadsOnlyItsOwnWalletStarts() {
         let opening = PaykitWalletStarts()
         opening.begin()
@@ -1288,6 +1296,24 @@ final class ContactsManagerTests: XCTestCase {
 
         XCTAssertEqual(manager.contacts.first { $0.publicKey == aliceKey }?.displayName, "Added back", "A removed contact's lookup never lands")
         XCTAssertEqual(manager.contacts.first { $0.publicKey == bobKey }?.displayName, "Bob")
+    }
+
+    func testACounterpartyShowsAsItsContactNameOrItsShortKey() {
+        // Its own wallet starts, so a start of the app's Paykit wallet meanwhile can't hold the names back.
+        let manager = ContactsManager(walletStarts: PaykitWalletStarts())
+        let short = PubkyPublicKeyFormat.displayTruncated(bobKey)
+
+        XCTAssertEqual(manager.shownName(bobKey), short, "Offline no load runs, so the key shows")
+        manager.isLoading = true
+        XCTAssertEqual(manager.shownName(bobKey), "", "A saved contact's key doesn't stand in while the first load runs")
+        XCTAssertEqual(manager.nameInText(bobKey), short, "A sentence is never left blank")
+
+        manager.contacts = [Bitkit.PubkyContact(publicKey: bobKey, profile: .forDisplay(publicKey: bobKey, name: "Bob", imageUrl: nil))]
+        XCTAssertEqual(manager.shownName(bobKey), "Bob")
+        XCTAssertEqual(manager.nameInText(bobKey), "Bob")
+        manager.isLoading = false
+        manager.hasLoaded = true
+        XCTAssertEqual(manager.shownName(aliceKey), PubkyPublicKeyFormat.displayTruncated(aliceKey))
     }
 
     func testDeleteAllContactsRemovesEveryContactAndItsLocalData() async throws {
