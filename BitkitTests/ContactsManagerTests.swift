@@ -941,6 +941,36 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertTrue(manager.pendingImportContacts.isEmpty)
     }
 
+    func testAnOvertakenImportLeavesTheNewerIdentitysImportPending() async {
+        let (release, releaseCarol) = AsyncStream<Void>.makeStream()
+        let (started, markStarted) = AsyncStream<Void>.makeStream()
+        let manager = ContactsManager(
+            contactsHost: FakeContactsHost(saved: []),
+            fetchFollows: { owner in
+                if PubkyPublicKeyFormat.matches(owner, carolKey) {
+                    markStarted.yield()
+                    for await _ in release {}
+                    return [bobKey]
+                }
+                return [bobKey]
+            },
+            fetchRemoteProfile: { _ in nil },
+            shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false })
+        )
+        let stale = Task { await manager.prepareImport(profile: nil, publicKey: carolKey) }
+        var startedIterator = started.makeAsyncIterator()
+        _ = await startedIterator.next()
+
+        let hasImport = await manager.prepareImport(profile: nil, publicKey: aliceKey)
+        releaseCarol.finish()
+        let staleHasImport = await stale.value
+
+        XCTAssertTrue(hasImport)
+        XCTAssertFalse(staleHasImport)
+        XCTAssertTrue(manager.hasPendingImport, "The newer identity's import stays pending")
+        XCTAssertEqual(manager.pendingImportContacts.map(\.publicKey), [bobKey])
+    }
+
     // MARK: - Remove
 
     func testRemovingAndImportingTakeKeysInAnyCase() async throws {

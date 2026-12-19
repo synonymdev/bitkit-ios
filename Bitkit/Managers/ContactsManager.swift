@@ -1118,7 +1118,9 @@ class ContactsManager: ObservableObject {
         let generation = resolvedProfilesGeneration
         await discoverRemoteContacts(publicKey: publicKey)
 
-        guard generation == resolvedProfilesGeneration, !Task.isCancelled else {
+        // A sign-out or another identity's load that overtook it owns what is pending now.
+        guard generation == resolvedProfilesGeneration else { return false }
+        guard !Task.isCancelled else {
             clearPendingImport()
             return false
         }
