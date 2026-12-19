@@ -241,6 +241,8 @@ struct ContactPaymentSheet: View {
         .padding(.horizontal, 16)
         .navigationBarHidden(true)
         .sheetBackground()
+        // A swipe back mid-payment would leave the screen while the payment still goes out.
+        .allowSwipeBack(!isPaying)
     }
 
     // MARK: Public endpoints
