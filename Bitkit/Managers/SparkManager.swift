@@ -1102,7 +1102,7 @@ final class SparkManager: ChannelFreeLightningRail {
 
     private static func withdrawalFeeSats(_ prepared: PrepareSendPaymentResponse) throws -> UInt64 {
         let fee = try withdrawalFeeQuote(prepared.paymentMethod).speedMedium
-        return fee.userFeeSat + fee.l1BroadcastFeeSat
+        return fee.userFeeSat.saturatingAdd(fee.l1BroadcastFeeSat)
     }
 
     /// The on-chain fee quote of a withdrawal; any other way Spark would send it is refused, as it is not priced by the
