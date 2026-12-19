@@ -128,12 +128,17 @@ final class PaykitWalletWakeTests: XCTestCase {
         var other = off
         other.isEnabled = { true }
         other.identity = { "pubky" + String(repeating: "z", count: 52) }
+        var otherScopes = off
+        otherScopes.isEnabled = { true }
+        otherScopes.scopes = "other"
 
         let offRequests = await off.openForWake()
         let otherRequests = await other.openForWake()
+        let otherScopesRequests = await otherScopes.openForWake()
 
         XCTAssertNil(offRequests)
         XCTAssertNil(otherRequests)
+        XCTAssertNil(otherScopesRequests, "A wallet enrolled with other scopes is not woken")
         XCTAssertEqual(loads, 0)
     }
 

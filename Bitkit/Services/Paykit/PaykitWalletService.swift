@@ -110,8 +110,17 @@ final class PaykitWalletService: Sendable {
             guard await Self.allowsOpen(), let secretKeyHex = Self.heldSecretKeyHex(),
                   let identity = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
             else { return nil }
+            // The homeserver reads under the identity's session, which a cold launch from a push has not set up yet.
+            do {
+                try await PubkySessionService.shared.ensureDispatchSession(secretKeyHex: secretKeyHex)
+            } catch {
+                Logger.info("Paykit wake has no Pubky session: \(type(of: error))", context: "PaykitWalletService")
+                return nil
+            }
+            guard attempt.isCurrent else { return nil }
             var wake = PaykitWalletWake(homeserver: { PaykitHomeserver.app() })
             wake.identity = { identity }
+            wake.scopes = PaykitSdkEnrollmentSteps.scopes.recordKey
             return await wake.openForWake(isCurrent: { attempt.isCurrent })
         }
     }

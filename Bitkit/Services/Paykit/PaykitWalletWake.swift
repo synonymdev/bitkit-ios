@@ -22,6 +22,9 @@ struct PaykitWalletWake {
     var isEnabled: () -> Bool = { PaykitFeatureFlags.isUIEnabled && Env.paykitDispatchOrigin != nil }
     /// The public key of the identity whose wallet is installed on this device, nil when none is.
     var identity: () -> String? = Self.storedIdentity
+    /// The scopes the installed wallet must have been enrolled with, when the caller knows them: a wallet enrolled with
+    /// others is not woken.
+    var scopes: String?
     var directory: URL = Env.paykitStorage
     var enrollment: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
     /// Loads the installed wallet under its App ID; throws `StorageError.InUse` while another process holds the store.
@@ -56,7 +59,8 @@ struct PaykitWalletWake {
     /// Stops early, shut down and with nil, once `isCurrent` turns false, as at a wipe or shutdown in the app.
     func openForWake(isCurrent: @Sendable () -> Bool = { true }) async -> [PaykitIncomingRequest]? {
         guard isCurrent(), isEnabled(),
-              let identity = identity(), let state = try? enrollment.load(), state.identity == identity, let appId = state.appId,
+              let identity = identity(), let state = try? enrollment.load(), state.identity == identity,
+              scopes.map({ state.matches(identity: identity, scopes: $0) }) ?? true, let appId = state.appId,
               FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: directory).path)
         else { return nil }
         let wallet: PaykitWakeWallet
@@ -68,9 +72,9 @@ struct PaykitWalletWake {
         }
         do {
             for _ in 0 ..< Self.maxReceives {
-                guard isCurrent(), try await wallet.receive() else { break }
+                guard isCurrent(), !Task.isCancelled, try await wallet.receive() else { break }
             }
-            guard isCurrent() else {
+            guard isCurrent(), !Task.isCancelled else {
                 await wallet.shutdown()
                 return nil
             }
