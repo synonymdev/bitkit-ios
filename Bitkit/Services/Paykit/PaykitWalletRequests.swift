@@ -105,7 +105,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let contactPay: @Sendable () async -> PaykitContactPayWallet?
     private let lock = NSLock()
     private var outcomesTail: Task<Void, Error>?
-    /// Request sends and cancels under way, which a closing wallet waits for, so none writes the orders after a wipe.
+    /// Payments, request sends and cancels under way, which a closing wallet waits for, so none writes its journals, outcomes
+    /// or orders after a wipe.
     private var orderWorkCount = 0
     private var orderWorkWaiters: [CheckedContinuation<Void, Never>] = []
 
@@ -139,6 +140,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func pay(_ id: RequestId, plan: PaykitPaymentPlan, confirmed: [PaymentRefusal]) async throws -> PaykitPayResult {
+        try await orderWork { try await payNow(id, plan: plan, confirmed: confirmed) }
+    }
+
+    private func payNow(_ id: RequestId, plan: PaykitPaymentPlan, confirmed: [PaymentRefusal]) async throws -> PaykitPayResult {
         let wallet = try await openWallet()
         let options = PaymentOptions(
             endpoint: nil, listApp: nil, publicEndpointsConfirmed: false, unconfirmedIdentityConfirmed: false, confirmedRefusals: confirmed
@@ -150,6 +155,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func payContact(
+        _ publicKey: String,
+        plan: PaykitPaymentPlan,
+        publicEndpoint: PaykitPublicEndpoint?,
+        confirmed: [PaymentRefusal]
+    ) async throws -> PaykitPayResult {
+        try await orderWork { try await payContactNow(publicKey, plan: plan, publicEndpoint: publicEndpoint, confirmed: confirmed) }
+    }
+
+    private func payContactNow(
         _ publicKey: String,
         plan: PaykitPaymentPlan,
         publicEndpoint: PaykitPublicEndpoint?,
@@ -368,7 +382,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         try await task.value
     }
 
-    /// Returns once no request send or cancel is under way.
+    /// Returns once no payment, request send or cancel is under way.
     func ordersSettled() async {
         await withCheckedContinuation { (settled: CheckedContinuation<Void, Never>) in
             let isIdle = lock.withLock {

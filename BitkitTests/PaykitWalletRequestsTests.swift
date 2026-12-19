@@ -78,6 +78,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         func payRequest(id: RequestId, options: PaymentOptions) async throws -> PaymentResult {
             payCalls.append(PayCall(id: id, options: options, stagedPlan: plans.current))
+            if let sendDelay {
+                try await Task.sleep(for: sendDelay)
+            }
             return payResult
         }
 
@@ -646,6 +649,22 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         XCTAssertEqual(orders.saved.first?.status, .requested, "The send wrote its order before the close went on")
         _ = try await sending.value
+    }
+
+    func testAClosingWalletWaitsForAPaymentUnderWay() async throws {
+        let outcome = PaymentOutcome.paid(attemptId: "a1", proofMessageId: nil)
+        await wallet.set(payResult: PaymentResult(decision: .outcome(outcome: outcome), publicFailures: []))
+        await wallet.set(payments: [paymentEntry("a1")], outcomes: [])
+        await wallet.set(sendDelay: .milliseconds(100))
+        let host = host()
+        let paying = Task { try await host.pay(requestId, plan: lightningPlan, confirmed: []) }
+        try await Task.sleep(for: .milliseconds(20))
+
+        await host.ordersSettled()
+
+        let applied = await effects.applied
+        XCTAssertFalse(applied.isEmpty, "The payment acted on its outcome before the close went on")
+        _ = try await paying.value
     }
 
     func testASendKeepsWhatTheFeedMatchedToTheOrderWhileItRan() async throws {
