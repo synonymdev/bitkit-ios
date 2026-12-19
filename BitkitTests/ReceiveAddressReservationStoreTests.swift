@@ -3,7 +3,7 @@ import LDKNode
 import XCTest
 
 private final class StoreHolder: @unchecked Sendable {
-    var store: ReceiveAddressReservationStore?
+    weak var store: ReceiveAddressReservationStore?
 }
 
 final class ReceiveAddressReservationStoreTests: XCTestCase {
