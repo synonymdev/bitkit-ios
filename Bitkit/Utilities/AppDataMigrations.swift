@@ -46,6 +46,8 @@ enum AppDataMigrations {
                     defaults.set(true, forKey: PaykitV01Endpoints.owedKey)
                 }
             }
+            // 3.2.0's own pending removal: migration 6's mark, or a sign-out or wipe, removes the endpoints now.
+            defaults.removeObject(forKey: publicPaykitCleanupPendingKey)
             defaults.set(6, forKey: versionKey)
         }
     }
@@ -74,16 +76,14 @@ enum AppDataMigrations {
             !(defaults.string(forKey: "publicPaykitBolt11") ?? "").isEmpty
         if hasPublicPublishedState ||
             defaults.bool(forKey: publicPaykitConfirmedKey) ||
-            defaults.bool(forKey: publicPaykitCleanupPendingKey)
+            defaults.bool(forKey: publicPaykitCleanupPendingKey),
+           let address = defaults.string(forKey: "onchainAddress"), !address.isEmpty
         {
-            defaults.set(true, forKey: publicPaykitCleanupPendingKey)
-            if let address = defaults.string(forKey: "onchainAddress"), !address.isEmpty {
-                var addresses = Set(defaults.stringArray(forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey) ?? [])
-                addresses.insert(address)
-                defaults.set(addresses.sorted(), forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey)
-                BackupService.markWalletBackupRequiredBeforeObservation(defaults: defaults)
-                defaults.removeObject(forKey: "onchainAddress")
-            }
+            var addresses = Set(defaults.stringArray(forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey) ?? [])
+            addresses.insert(address)
+            defaults.set(addresses.sorted(), forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey)
+            BackupService.markWalletBackupRequiredBeforeObservation(defaults: defaults)
+            defaults.removeObject(forKey: "onchainAddress")
         }
         // The combined contact setting did not express consent to public publication.
         defaults.set(false, forKey: publicPaykitPublishingEnabledKey)

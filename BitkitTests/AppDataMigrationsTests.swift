@@ -61,7 +61,7 @@ final class AppDataMigrationsTests: XCTestCase {
         AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {}, hasPubkySession: { false })
 
         XCTAssertFalse(defaults.bool(forKey: publishingKey))
-        XCTAssertTrue(defaults.bool(forKey: AppDataMigrations.publicPaykitCleanupPendingKey))
+        XCTAssertNil(defaults.object(forKey: AppDataMigrations.publicPaykitCleanupPendingKey), "Migration 6 owes the removal instead")
         XCTAssertTrue(defaults.bool(forKey: AppDataMigrations.publicPaykitConfirmedKey))
         XCTAssertNil(defaults.string(forKey: "onchainAddress"))
         XCTAssertNil(defaults.string(forKey: "publicPaykitBolt11"))
@@ -94,7 +94,7 @@ final class AppDataMigrationsTests: XCTestCase {
             defaults.set("legacy-public-address", forKey: "onchainAddress")
             AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {}, hasPubkySession: { false })
             XCTAssertFalse(defaults.bool(forKey: AppDataMigrations.publicPaykitPublishingEnabledKey))
-            XCTAssertTrue(defaults.bool(forKey: AppDataMigrations.publicPaykitCleanupPendingKey))
+            XCTAssertNil(defaults.object(forKey: AppDataMigrations.publicPaykitCleanupPendingKey), "Migration 6 owes the removal instead")
             XCTAssertNil(defaults.string(forKey: "onchainAddress"))
             XCTAssertEqual(defaults.stringArray(forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey), ["legacy-public-address"])
         }
