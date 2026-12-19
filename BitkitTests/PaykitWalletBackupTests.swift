@@ -249,6 +249,19 @@ final class PaykitWalletRestoreTests: XCTestCase {
         XCTAssertNil(restore.question, "An answer whose open failed isn't asked over its error at once")
     }
 
+    func testSetUpAsNewWhoseOpenFailedAsksTheNamingKeyQuestionAgain() {
+        let restore = PaykitWalletRestore()
+        restore.refuseNamingKey()
+
+        XCTAssertTrue(restore.answer(.unaccountedFor, attempt: PaykitOpenAttempt(), generation: restore.generation))
+        restore.askDeviceAgain(generation: restore.generation)
+        XCTAssertEqual(restore.question, .namingKey, "The question answered comes back, not the device one")
+        restore.putOff(.namingKey)
+        XCTAssertNil(restore.question, "Not over the error at once")
+        restore.clearDismissals()
+        XCTAssertEqual(restore.question, .namingKey, "The next visit asks again")
+    }
+
     func testADeviceAnswerRestoresOnlyWithinItsAttemptAndOnce() {
         let restore = PaykitWalletRestore()
         let attempt = PaykitOpenAttempt()

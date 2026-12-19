@@ -57,6 +57,8 @@ final class PaykitWalletRestore {
     /// The registrations or reconciliation question whose answer failed, asked again on the next visit.
     private var isAnswerPutOff = false
     @ObservationIgnored private var answer: Answer?
+    /// The last device answer was "Set Up as New" on the naming key question, which an open that fails asks again.
+    @ObservationIgnored private var isNamingKeyAnswered = false
     /// Own record conflicts already raised, by event ID, so one the feed can't acknowledge yet isn't asked again.
     @ObservationIgnored private var raisedConflicts: Set<Data> = []
     /// Counts the resets, so a call that began before a sign-out or wipe writes nothing after it.
@@ -112,17 +114,23 @@ final class PaykitWalletRestore {
         isDeviceNeeded = true
     }
 
-    /// The start the device answer was for didn't open the wallet: the question comes back, unless a sign-out or wipe
-    /// came since or the start raised another one, such as the naming key's.
+    /// The start the device answer was for didn't open the wallet: the question it answered comes back, unless a sign-out
+    /// or wipe came since or the start raised another one, such as the naming key's.
     func askDeviceAgain(generation: Int) {
         guard generation == self.generation, !isNamingKeyRefused else { return }
-        isDeviceNeeded = true
+        if isNamingKeyAnswered {
+            refuseNamingKey()
+        } else {
+            isDeviceNeeded = true
+        }
     }
 
     /// The answer holds only within `attempt`, so a shutdown or wipe before its start restores nothing. Returns whether
     /// the device or naming key question was still open.
     func answer(_ device: BackupDevice, attempt: PaykitOpenAttempt, generation: Int) -> Bool {
         guard generation == self.generation, isDeviceNeeded || isNamingKeyRefused else { return false }
+        // The device question comes first, so with both open the answer was the device's.
+        isNamingKeyAnswered = !isDeviceNeeded
         isDeviceNeeded = false
         isNamingKeyRefused = false
         isNamingKeyDismissed = false
@@ -164,6 +172,7 @@ final class PaykitWalletRestore {
         case .registrations, .reconciled: isAnswerPutOff = true
         case let .held(list): dismissedLists.insert(list.msgId)
         case .device: isDeviceDismissed = true
+        case .namingKey: isNamingKeyDismissed = true
         default: break
         }
     }
@@ -205,6 +214,7 @@ final class PaykitWalletRestore {
         dismissedLists = []
         isAnswerPutOff = false
         answer = nil
+        isNamingKeyAnswered = false
         raisedConflicts = []
         generation += 1
         isReconciling = false
