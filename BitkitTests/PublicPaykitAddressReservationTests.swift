@@ -146,6 +146,38 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
         XCTAssertEqual(privateContact, bob)
     }
 
+    func testUnsupportedLedgerIsKeptAndRefusesNewReservations() async throws {
+        let defaults = try makeIsolatedDefaults()
+        let wallet = AddressWallet()
+        let unsupported: [String: Any] = [
+            "version": 2,
+            "reservedReceiveIndexesByAddressType": ["nativeSegwit": [3]],
+            "contactAssignments": [:],
+            "contactAssignmentHistory": [:],
+            "restoredReservedReceiveIndexCeilingsByAddressType": [:],
+        ]
+        let original = try JSONSerialization.data(withJSONObject: unsupported)
+        defaults.set(original, forKey: "privatePaykitAddressReservations")
+        let store = PrivatePaykitAddressReservationStore(defaults: defaults, operations: wallet.operations)
+
+        await store.mergeBackup(["nativeSegwit": 9], legacyPublicAddresses: [])
+        let reservations: [() async throws -> String] = [
+            { try await store.currentOrRotatedPublicAddress(for: self.alice) },
+            { try await store.currentOrRotatedAddress(for: self.bob) },
+        ]
+        for reserve in reservations {
+            do {
+                _ = try await reserve()
+                XCTFail("An unreadable ledger's reserved indexes are unknown, so no new reservation may be made")
+            } catch ProfileRemovalStore.StoreError.unavailable {}
+        }
+        do {
+            try await store.requireReadableForBackup()
+            XCTFail("A wallet backup would carry none of the unreadable ledger's ceilings")
+        } catch ProfileRemovalStore.StoreError.unavailable {}
+        XCTAssertEqual(defaults.data(forKey: "privatePaykitAddressReservations"), original)
+    }
+
     func testPublicReservationPersistsBeforePublicationAndSurvivesContactCleanup() async throws {
         let defaults = try makeIsolatedDefaults()
         let wallet = AddressWallet()

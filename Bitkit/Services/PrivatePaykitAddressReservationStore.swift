@@ -135,6 +135,10 @@ actor PrivatePaykitAddressReservationStore {
     /// Raises the reserved index ceilings and adds the legacy public addresses another device on this wallet backed up,
     /// keeping this device's own reservations and assignments.
     func mergeBackup(_ highestReservedReceiveIndexByAddressType: [String: UInt32], legacyPublicAddresses: [String]) {
+        guard !storedLedgerWasUnreadable else {
+            Logger.warn("Skipped merging reserved index ceilings into an unreadable reservation ledger", context: "PrivatePaykit")
+            return
+        }
         let currentAddresses = Set(legacyPublicAddressesSnapshot() ?? [])
         let addresses = currentAddresses.union(legacyPublicAddresses)
         let highest = ledger.restoredReservedReceiveIndexCeilingsByAddressType
@@ -261,6 +265,8 @@ actor PrivatePaykitAddressReservationStore {
 
     func currentOrRotatedPublicAddressSnapshot(for publicKey: String) async throws -> PublicAddressSnapshot {
         try await ProfileOperationAdmission.shared.withOperation {
+            // Its reserved indexes are unknown, so a new reservation could reuse one.
+            try requireReadableLedger()
             let key = try Self.normalizedPublicKey(publicKey)
             let revision = publicAssignmentRevision.withLock { $0 }
             if let assignment = ledger.publicAssignments?[key],
@@ -557,6 +563,7 @@ actor PrivatePaykitAddressReservationStore {
     // MARK: - Private Address Allocation
 
     private func allocateAddress(forAssignmentKey assignmentKey: String) async throws -> String {
+        try requireReadableLedger()
         let addressType = LDKNode.AddressType.fromStorage(defaults.string(forKey: "selectedAddressType"))
         let addressTypeKey = addressType.stringValue
 
@@ -682,7 +689,21 @@ actor PrivatePaykitAddressReservationStore {
     // MARK: - Persistence
 
     private func persist() {
+        // A stored ledger this version cannot read keeps its reservations: only a restore or a wipe may replace it.
+        guard !storedLedgerWasUnreadable else {
+            Logger.warn("Kept the unreadable private Paykit reservation ledger instead of replacing it", context: "PrivatePaykit")
+            return
+        }
         Self.persist(ledger: ledger, defaults: defaults)
+    }
+
+    /// A wallet backup taken now would carry none of the unreadable ledger's reserved index ceilings.
+    func requireReadableForBackup() throws {
+        try requireReadableLedger()
+    }
+
+    private func requireReadableLedger() throws {
+        guard !storedLedgerWasUnreadable else { throw ProfileRemovalStore.StoreError.unavailable }
     }
 
     private static func persist(ledger: Ledger, defaults: UserDefaults) {

@@ -1774,6 +1774,7 @@ class BackupService {
                 try walletRestoreGate.requireReplacementBackupAllowed()
                 let paykitBackup = try await PrivatePaykitService.shared.backupSnapshot(storedState: storedPaykitBackupState)
                 let transfers = try TransferStorage.shared.getAll()
+                try await PrivatePaykitAddressReservationStore.shared.requireReadableForBackup()
                 let privatePaykitHighestReservedReceiveIndexByAddressType = await PrivatePaykitAddressReservationStore.shared.backupSnapshot()
                 let watchOnlyAccountSnapshot = try WatchOnlyAccountStore.backupSnapshot()
                 let usdtSnapshot: String?
