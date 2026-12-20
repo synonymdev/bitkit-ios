@@ -167,7 +167,7 @@ final class BackupWalletMergeTests: XCTestCase {
         let reservations = PrivatePaykitAddressReservationStore(defaults: defaults)
         let service = makeStartupService(defaults: defaults, local: local, stored: stored, reservations: reservations, writes: WrittenCopies())
 
-        service.recordRestoredCopy(stored, version: 1, category: .wallet)
+        try await service.recordRestoredCopy(stored, version: 1, category: .wallet)
         let merged = await service.mergeStoredCopies(generation: 0)
 
         XCTAssertTrue(merged)
@@ -429,6 +429,79 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertEqual(snapshot, ["nativeSegwit": 0])
     }
 
+    func testATransferTheOtherPhoneSettledSettlesThePendingOneHeldHere() throws {
+        let local = try wallet(transfer: "a", spend: "spend-a", sdkState: "sdk-mine")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: local) as? [String: Any])
+        let pending = try XCTUnwrap(JSONDecoder().decode(WalletBackupV1.self, from: local).transfers.first)
+        let settled = Bitkit.Transfer(
+            id: pending.id, type: pending.type, amountSats: pending.amountSats, isSettled: true, createdAt: pending.createdAt, settledAt: 9
+        )
+        json["transfers"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode([settled]))
+        let stored = try JSONSerialization.data(withJSONObject: json)
+
+        let merged = try vssMergeJson(category: "WALLET", local: local, stored: stored)
+        let additions = try BackupMerge.walletAdditions(merged: merged, local: local, stored: stored)
+
+        XCTAssertEqual(additions.transfers.map(\.isSettled), [true])
+        let transfers = try Bitkit.TransferStorage(defaults: makeIsolatedDefaults())
+        let detailed = Bitkit.Transfer(
+            id: pending.id, type: pending.type, amountSats: pending.amountSats, channelId: "mine", createdAt: pending.createdAt
+        )
+        try transfers.insert(detailed)
+        try transfers.insertMissingOrSettled(additions.transfers)
+        XCTAssertEqual(try transfers.getAll().map(\.isSettled), [true])
+        // Only the settled fields change: this phone's details stay.
+        XCTAssertEqual(try transfers.getAll().first?.channelId, "mine")
+        XCTAssertEqual(try transfers.getAll().first?.settledAt, 9)
+        // A replay, or the pending copy coming back, leaves the settled one.
+        try transfers.insertMissingOrSettled([pending, settled])
+        XCTAssertEqual(try transfers.getAll().map(\.isSettled), [true])
+    }
+
+    func testAForceCloseThisNodeStillSweepsStaysPendingWhenTheOtherPhoneCallsItSettled() throws {
+        let transfers = try Bitkit.TransferStorage(defaults: makeIsolatedDefaults())
+        let mine = Bitkit.Transfer(id: "fc", type: .forceClose, amountSats: 75000, channelId: "chan-x", createdAt: 1)
+        try transfers.insert(mine)
+        // The other phone's node has no balance for chan-x, so its sync settled the imported row.
+        let theirs = Bitkit.Transfer(
+            id: "fc", type: .forceClose, amountSats: 75000, channelId: "chan-x", isSettled: true, createdAt: 1, settledAt: 9
+        )
+
+        // This node still holds chan-x's pending sweep.
+        try transfers.insertMissingOrSettled([theirs], claimedChannelIds: ["chan-x"])
+
+        XCTAssertEqual(try transfers.getAll().map(\.isSettled), [false])
+    }
+
+    func testAChannelTransferStaysPendingWhileThisNodesBalancesAreUnknown() throws {
+        let transfers = try Bitkit.TransferStorage(defaults: makeIsolatedDefaults())
+        let mine = Bitkit.Transfer(id: "cc", type: .coopClose, amountSats: 50000, channelId: "chan-y", createdAt: 1)
+        try transfers.insert(mine)
+        let theirs = Bitkit.Transfer(
+            id: "cc", type: .coopClose, amountSats: 50000, channelId: "chan-y", isSettled: true, createdAt: 1, settledAt: 9
+        )
+
+        try transfers.insertMissingOrSettled([theirs], claimedChannelIds: nil)
+
+        XCTAssertEqual(try transfers.getAll().map(\.isSettled), [false])
+    }
+
+    func testASparkExitRunningHereStaysPendingWhenTheOtherPhoneCallsItSettled() throws {
+        let local = try wallet(transfer: "a", spend: "spend-a", sdkState: "sdk-mine")
+        var localJson = try XCTUnwrap(JSONSerialization.jsonObject(with: local) as? [String: Any])
+        let exit = Bitkit.Transfer(id: "exit", type: .sparkExit, amountSats: 1000, createdAt: 1)
+        localJson["transfers"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode([exit]))
+        let mine = try JSONSerialization.data(withJSONObject: localJson)
+        let settled = Bitkit.Transfer(id: "exit", type: .sparkExit, amountSats: 1000, isSettled: true, createdAt: 1, settledAt: 9)
+        localJson["transfers"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode([settled]))
+        let stored = try JSONSerialization.data(withJSONObject: localJson)
+
+        let merged = try vssMergeJson(category: "WALLET", local: mine, stored: stored)
+        let additions = try BackupMerge.walletAdditions(merged: merged, local: mine, stored: stored)
+
+        XCTAssertEqual(additions.transfers.map(\.id), [])
+    }
+
     func testAppliedWalletAdditionsInsertOnlyMissingTransfersAndMergeChecksThroughTheExecutor() async throws {
         let defaults = try makeIsolatedDefaults()
         let transfers = Bitkit.TransferStorage(defaults: defaults)
@@ -501,6 +574,22 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertEqual(mergedCache.backupIgnoreTimestamp, 20)
         XCTAssertEqual(Set(mergedCache.dismissedSuggestions), ["backup", "pin"])
         XCTAssertEqual(merged.hwWalletNames, ["jade-1": "Mine", "jade-2": "Other"])
+    }
+
+    func testTheNewestRenameOfAWalletBothPhonesHoldWinsTheMerge() throws {
+        let local = try JSONSerialization.data(withJSONObject: [
+            "hwWalletNames": ["jade-1": "Mine"],
+            "hwWalletRenames": ["jade-1": ["name": "Mine", "updatedAt": 10]],
+        ])
+        let stored = try JSONSerialization.data(withJSONObject: [
+            "hwWalletNames": ["jade-1": "Theirs"],
+            "hwWalletRenames": ["jade-1": ["name": "Theirs", "updatedAt": 20]],
+        ])
+
+        let merged = try BackupService.mergedCacheAndNames(local: local, stored: stored)
+
+        XCTAssertEqual(merged.hwWalletRenames, ["jade-1": HwWalletRename(name: "Theirs", updatedAt: 20)])
+        XCTAssertEqual(merged.hwWalletNames, ["jade-1": "Theirs"])
     }
 
     @MainActor
@@ -581,7 +670,7 @@ final class BackupWalletMergeTests: XCTestCase {
             return try await seen.add(build())
         })
 
-        service.recordRestoredCopy(restored, version: nil, category: .wallet)
+        try await service.recordRestoredCopy(restored, version: nil, category: .wallet)
         let outcome = await service.triggerBackup(category: .wallet)
 
         XCTAssertTrue(outcome == .completed)

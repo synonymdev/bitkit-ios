@@ -131,6 +131,17 @@ final class JadeManager {
         knownDevices = store.loadAll()
     }
 
+    /// Takes the stored names into the entries held here, after a merge renamed a paired wallet.
+    func loadStoredNames() {
+        let labels = Dictionary(store.loadAll().map { ($0.entryId, $0.customLabel) }) { first, _ in first }
+        knownDevices = knownDevices.map { device in
+            guard let label = labels[device.entryId] else { return device }
+            var renamed = device
+            renamed.customLabel = label
+            return renamed
+        }
+    }
+
     /// Whether `deviceId` names a paired Jade. `advertisedName` is the name a scan reported for it: a
     /// rebooted Jade advertises under a new Bluetooth identifier, so matching on the id alone would
     /// treat a paired device as a stranger.
@@ -582,8 +593,11 @@ final class JadeManager {
     }
 
     private func refreshKnownDevice(_ entry: HwKnownDevice, path: String) -> HwKnownDevice {
-        let refreshed = entry.refreshed(path: path, at: now())
-        let updated = allKnownDevices().map { $0.id == entry.id && $0.walletKey == entry.walletKey ? refreshed : $0 }
+        let devices = allKnownDevices()
+        // The stored entry, read now: one captured before the device answered misses a name a backup merge applied since.
+        let current = devices.first { $0.id == entry.id && $0.walletKey == entry.walletKey } ?? entry
+        let refreshed = current.refreshed(path: path, at: now())
+        let updated = devices.map { $0.id == entry.id && $0.walletKey == entry.walletKey ? refreshed : $0 }
         store.saveAll(updated, pendingName: nil)
         setKnownDevices(updated)
         return refreshed

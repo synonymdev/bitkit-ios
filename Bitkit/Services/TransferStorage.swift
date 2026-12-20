@@ -45,17 +45,44 @@ class TransferStorage {
         }
     }
 
-    /// Inserts the transfers whose id isn't stored yet, leaving every stored one as it is.
-    func insertMissing(_ transfers: [Transfer]) throws {
+    /// Inserts the transfers whose id isn't stored yet, and settles a stored pending one that a transfer comes settled
+    /// for, keeping the stored one's details; every other stored transfer stays as it is.
+    /// A transfer on a channel in `claimedChannelIds`, which this node still holds a balance for, stays pending: the other
+    /// device's node may not hold the channel and settles it early. With `nil` (this node's balances are unknown), every
+    /// transfer on a channel stays pending.
+    func insertMissingOrSettled(_ transfers: [Transfer], claimedChannelIds: Set<String>? = []) throws {
         lock.lock()
         defer { lock.unlock() }
         var allTransfers = try getAll()
-        let knownIds = Set(allTransfers.map(\.id))
-        let missing = transfers.filter { !knownIds.contains($0.id) }
-        guard !missing.isEmpty else { return }
-        allTransfers += missing
+        var changed = 0
+        for transfer in transfers {
+            if let index = allTransfers.firstIndex(where: { $0.id == transfer.id }) {
+                let own = allTransfers[index]
+                let heldHere = own.channelId.map { claimedChannelIds?.contains($0) ?? true } ?? false
+                guard transfer.isSettled, !own.isSettled, !heldHere else { continue }
+                allTransfers[index] = Transfer(
+                    id: own.id,
+                    type: own.type,
+                    amountSats: own.amountSats,
+                    channelId: own.channelId,
+                    fundingTxId: own.fundingTxId,
+                    lspOrderId: own.lspOrderId,
+                    isSettled: true,
+                    createdAt: own.createdAt,
+                    settledAt: transfer.settledAt ?? own.settledAt,
+                    claimableAtHeight: own.claimableAtHeight,
+                    txTotalSats: own.txTotalSats,
+                    preTransferOnchainSats: own.preTransferOnchainSats,
+                    sweepShares: own.sweepShares
+                )
+            } else {
+                allTransfers.append(transfer)
+            }
+            changed += 1
+        }
+        guard changed > 0 else { return }
         try save(allTransfers)
-        Logger.info("Inserted \(missing.count) missing transfers", context: "TransferStorage")
+        Logger.info("Inserted or settled \(changed) transfers", context: "TransferStorage")
         transfersChangedSubject.send()
     }
 
