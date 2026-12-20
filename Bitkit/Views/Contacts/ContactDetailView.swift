@@ -167,7 +167,7 @@ struct ContactDetailView: View {
                 if showsDeleteAction {
                     prepareDelete()
                 } else {
-                    guard screenSession?.current(in: pubkyProfile, onSignedOut: app.showContactSignInRequired) != nil else { return }
+                    guard screenSession?.current(in: pubkyProfile, app: app) != nil else { return }
                     navigation.navigate(.editContact(publicKey: publicKey))
                 }
             }
@@ -251,8 +251,11 @@ struct ContactDetailView: View {
     /// lookup of a profile the row is still waiting for. The save is dropped quietly once this Pubky session ends.
     private func updateTags(_ transform: @escaping ([String]) -> [String]) {
         let pubkyProfile = pubkyProfile
-        guard let current = profile, let generation = try? ProfileOperationAdmission.shared.snapshot(),
-              let session = screenSession?.current(in: pubkyProfile, onSignedOut: app.showContactSignInRequired) else { return }
+        guard let current = profile, let session = screenSession?.current(in: pubkyProfile, app: app) else { return }
+        guard let generation = try? ProfileOperationAdmission.shared.snapshot() else {
+            app.showContactChangeRefused(pubkyProfile)
+            return
+        }
         profile = current.withTags(transform(current.tags))
         let change = contactsManager.updateContactTags(
             publicKey: publicKey,
@@ -276,8 +279,11 @@ struct ContactDetailView: View {
 
     private func prepareDelete() {
         guard !isDeleting,
-              let generation = try? ProfileOperationAdmission.shared.snapshot(),
-              let session = screenSession?.current(in: pubkyProfile, onSignedOut: app.showContactSignInRequired) else { return }
+              let session = screenSession?.current(in: pubkyProfile, app: app) else { return }
+        guard let generation = try? ProfileOperationAdmission.shared.snapshot() else {
+            app.showContactChangeRefused(pubkyProfile)
+            return
+        }
         deleteSession = session
         deleteGeneration = generation
         showDeleteConfirmation = true
@@ -285,7 +291,10 @@ struct ContactDetailView: View {
 
     private func deleteContact(session: PubkyProfileManager.SignedInSession, generation: ProfileOperationAdmission.Generation) async {
         let admission = ProfileOperationAdmission.shared
-        guard let scope = try? admission.capture() else { return }
+        guard let scope = try? admission.capture() else {
+            app.showContactChangeRefused(pubkyProfile)
+            return
+        }
         defer { admission.release(scope) }
         guard screenSession?.owns(session, in: pubkyProfile) == true, (try? admission.validate(generation)) != nil, !isDeleting else { return }
         payTask?.cancel()

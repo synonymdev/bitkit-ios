@@ -254,9 +254,12 @@ struct AddContactView: View {
     private func saveContact() async {
         guard !isSaving else { return }
         let admission = ProfileOperationAdmission.shared
-        guard let scope = try? admission.capture() else { return }
+        guard let scope = try? admission.capture() else {
+            app.showContactChangeRefused(pubkyProfile)
+            return
+        }
         defer { admission.release(scope) }
-        guard let session = screenSession?.current(in: pubkyProfile, onSignedOut: app.showContactSignInRequired) else { return }
+        guard let session = screenSession?.current(in: pubkyProfile, app: app) else { return }
         isSaving = true
         defer { isSaving = false }
 

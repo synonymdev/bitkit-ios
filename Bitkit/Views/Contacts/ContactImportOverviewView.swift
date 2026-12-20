@@ -176,7 +176,11 @@ struct ContactImportOverviewView: View {
     private func importAllContacts() async {
         let admission = ProfileOperationAdmission.shared
         guard !isImporting, contactsManager.importGeneration == importGeneration,
-              pubkyProfile.ownsRemovalPresentation(owner), let scope = try? admission.capture() else { return }
+              pubkyProfile.ownsRemovalPresentation(owner) else { return }
+        guard let scope = try? admission.capture() else {
+            app.showContactChangeRefused(pubkyProfile)
+            return
+        }
         defer { admission.release(scope) }
         isImporting = true
         defer { isImporting = false }

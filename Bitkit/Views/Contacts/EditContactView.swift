@@ -135,8 +135,11 @@ struct EditContactView: View {
 
     private func prepareDelete() {
         guard !isDeleting, !isSaving,
-              let generation = try? ProfileOperationAdmission.shared.snapshot(),
-              let session = screenSession?.current(in: pubkyProfile, onSignedOut: app.showContactSignInRequired) else { return }
+              let session = screenSession?.current(in: pubkyProfile, app: app) else { return }
+        guard let generation = try? ProfileOperationAdmission.shared.snapshot() else {
+            app.showContactChangeRefused(pubkyProfile)
+            return
+        }
         deleteSession = session
         deleteGeneration = generation
         showDeleteConfirmation = true
@@ -144,7 +147,10 @@ struct EditContactView: View {
 
     private func deleteContact(session: PubkyProfileManager.SignedInSession, generation: ProfileOperationAdmission.Generation) async {
         let admission = ProfileOperationAdmission.shared
-        guard let scope = try? admission.capture() else { return }
+        guard let scope = try? admission.capture() else {
+            app.showContactChangeRefused(pubkyProfile)
+            return
+        }
         defer { admission.release(scope) }
         guard screenSession?.owns(session, in: pubkyProfile) == true, (try? admission.validate(generation)) != nil, !isDeleting,
               !isSaving else { return }
@@ -189,9 +195,12 @@ struct EditContactView: View {
         guard !isDeleting, !form.trimmedName.isEmpty else { return }
 
         let admission = ProfileOperationAdmission.shared
-        guard let scope = try? admission.capture() else { return }
+        guard let scope = try? admission.capture() else {
+            app.showContactChangeRefused(pubkyProfile)
+            return
+        }
         defer { admission.release(scope) }
-        guard let session = screenSession?.current(in: pubkyProfile, onSignedOut: app.showContactSignInRequired) else { return }
+        guard let session = screenSession?.current(in: pubkyProfile, app: app) else { return }
         isSaving = true
         defer { isSaving = false }
 

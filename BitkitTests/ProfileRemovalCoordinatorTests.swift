@@ -474,6 +474,22 @@ final class ProfileRemovalCoordinatorTests: XCTestCase {
         XCTAssertFalse(manager.ownsRemovalPresentation(restoredOwner))
     }
 
+    func testRefusedContactChangeNamesTheCleanupThatBlocksIt() throws {
+        let manager = makeManager()
+        XCTAssertNil(manager.contactChangeRefusal)
+
+        let id = UUID()
+        try store.begin(id: id, scope: .profile)
+        manager.refreshRemovalRecovery()
+        XCTAssertEqual(manager.contactChangeRefusal?.description, t("profile__recovery_pending"))
+        try store.complete(id: id, scope: .profile)
+
+        try store.begin(id: UUID(), scope: .walletWipe)
+        manager.refreshRemovalRecovery()
+        XCTAssertEqual(manager.contactChangeRefusal?.title, t("profile__recovery_title"))
+        XCTAssertEqual(manager.contactChangeRefusal?.description, t("profile__recovery_wipe"))
+    }
+
     func testSignedOutContactOffersFeedbackThenUsesTheRestoredSession() async throws {
         let manager = makeManager()
         manager.publicKey = nil
