@@ -161,7 +161,7 @@ final class BackupWalletMergeTests: XCTestCase {
         let reservations = PrivatePaykitAddressReservationStore(defaults: defaults)
         let service = makeStartupService(defaults: defaults, local: local, stored: stored, reservations: reservations, writes: WrittenCopies())
 
-        service.recordRestoredCopy(stored, version: 1, category: .wallet)
+        try await service.recordRestoredCopy(stored, version: 1, category: .wallet)
         let merged = await service.mergeStoredCopies(generation: 0)
 
         XCTAssertTrue(merged)
@@ -626,7 +626,7 @@ final class BackupWalletMergeTests: XCTestCase {
             return try await seen.add(build())
         })
 
-        service.recordRestoredCopy(restored, version: nil, category: .wallet)
+        try await service.recordRestoredCopy(restored, version: nil, category: .wallet)
         let outcome = await service.triggerBackup(category: .wallet)
 
         XCTAssertTrue(outcome == .completed)
