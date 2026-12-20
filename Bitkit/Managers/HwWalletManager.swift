@@ -373,12 +373,14 @@ final class HwWalletManager: Sendable {
 
     /// Sets the Bitkit-side name of `walletId` on the entries of its vendor.
     func renameWallet(walletId: String, newName: String) {
+        let previousName = HwKnownDeviceStorage.backupSnapshot()[walletId]
         switch vendor(walletId: walletId) {
         case .trezor:
             trezorSession?.renameWallet(walletId: walletId, newName: newName)
         case .blockstream:
             jadeSession?.renameWallet(walletId: walletId, newName: newName)
         }
+        HwKnownDeviceStorage.recordRename(walletId: walletId, from: previousName)
     }
 
     // MARK: - Wallet identity & the device session

@@ -38,8 +38,9 @@ enum BackupMerge {
         return (changed || merged, folded)
     }
 
-    /// Adds the stored activities missing here, gives a Lightning activity without a note the stored note, and adds the
-    /// stored tags and closed channels. Returns whether anything changed. An on-chain activity whose transaction this
+    /// Adds the stored activities missing here, gives a Lightning activity without a note the stored note, keeps a USDT
+    /// send's settled delivery over one still pending here, and adds the stored tags and closed channels. Returns
+    /// whether anything changed. An on-chain activity whose transaction this
     /// device already holds under another id (bitkit-android keys sends by payment id) is left out, and its tags move to
     /// the id this device uses.
     static func mergeActivities(_ stored: ActivityBackupV1, activity: ActivityService) async throws -> Bool {
@@ -84,7 +85,35 @@ enum BackupMerge {
                 noted = true
             }
         }
-        return !missing.isEmpty || !tags.isEmpty || !channels.isEmpty || noted
+        var settled = false
+        // A payment sync can store a missing USDT send pending first, so its settled delivery is offered too.
+        for delivery in settledDeliveries(stored: stored.activities, local: local) + missingDeliveries(missing) {
+            if try await activity.setStoredSettledUsdtDelivery(delivery) {
+                settled = true
+            }
+        }
+        return !missing.isEmpty || !tags.isEmpty || !channels.isEmpty || noted || settled
+    }
+
+    /// The stored USDT sends from Spending whose settled delivery this device holds as still pending.
+    static func settledDeliveries(stored: [Activity], local: [Activity]) -> [LightningActivity] {
+        let own = Dictionary(local.map { (scopedId($0), $0) }, uniquingKeysWith: { first, _ in first })
+        return stored.compactMap { remote in
+            guard case let .lightning(storedLightning) = remote,
+                  case let .lightning(ownLightning) = own[scopedId(remote)],
+                  ActivityService.settledUsdtDelivery(stored: storedLightning, over: ownLightning) != nil
+            else { return nil }
+            return storedLightning
+        }
+    }
+
+    /// The missing stored Lightning activities with a cross-chain delivery, which the core queue checks against the row
+    /// a payment sync may have stored meanwhile.
+    static func missingDeliveries(_ missing: [Activity]) -> [LightningActivity] {
+        missing.compactMap { remote in
+            guard case let .lightning(storedLightning) = remote, storedLightning.crossChain != nil else { return nil }
+            return storedLightning
+        }
     }
 
     /// Core puts a pending row's tags onto its payment as is, and older Android builds stored empty tags, so blank tags
@@ -227,17 +256,26 @@ extension BackupMerge {
         }
     }
 
-    /// Compares the merged copy with `local`, the copy it was merged from. A field this build can't read adds nothing.
-    static func walletAdditions(merged: Data, local: Data) throws -> WalletAdditions {
+    /// Compares the merged copy with `local`, the copy it was merged from, except for the reserved index ceilings, which
+    /// are the stored copy's own: `mergeBackup` compares them with the ceilings already restored. A field this build can't
+    /// read adds nothing.
+    static func walletAdditions(merged: Data, local: Data, stored: Data) throws -> WalletAdditions {
         let merged = try JSONDecoder().decode(MergedWalletFields.self, from: merged)
         let local = try JSONDecoder().decode(MergedWalletFields.self, from: local)
         var additions = WalletAdditions()
 
-        let transferIds = Set(local.transfers.map(\.id))
-        // Another device's Spark exit in progress stays in its copy only: without that device's exit record nothing here
-        // settles it until a restart, while the balance counts it in transfer.
-        additions.transfers = merged.transfers.filter { !transferIds.contains($0.id) && !($0.type == .sparkExit && !$0.isSettled) }
-        additions.reservedReceiveIndexCeilings = raised(merged.reservedReceiveIndexes, over: local.reservedReceiveIndexes)
+        let localTransfers = Dictionary(local.transfers.map { ($0.id, $0) }) { first, _ in first }
+        // A transfer settled on the other device settles this device's pending one, as the rules merge it; a Spark exit
+        // settles only by its own record here, since another device settles one it has none for. Another device's Spark
+        // exit in progress stays in its copy only: without that device's exit record nothing here settles it until a
+        // restart, while the balance counts it in transfer.
+        additions.transfers = merged.transfers.filter { transfer in
+            if let own = localTransfers[transfer.id] {
+                return transfer.isSettled && !own.isSettled && own.type != .sparkExit
+            }
+            return !(transfer.type == .sparkExit && !transfer.isSettled)
+        }
+        additions.reservedReceiveIndexCeilings = try JSONDecoder().decode(MergedWalletFields.self, from: stored).reservedReceiveIndexes
         additions.legacyPublicAddresses = merged.legacyPublicAddresses.filter { !local.legacyPublicAddresses.contains($0) }
         additions.highestWatchOnlyAccountIndexes = raised(merged.highestWatchOnlyAccountIndexes, over: local.highestWatchOnlyAccountIndexes)
 

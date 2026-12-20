@@ -158,9 +158,20 @@ struct UsdtSendView: View {
     }
 
     /// Whether a payment USDT failed to quote, as with too little USDT, goes on from Spending: only where Spending can
-    /// pay, never for a payment to the wallet's own address, and only when the user didn't pick USDT.
-    nonisolated static func fallsBackToSpending(_ error: Error, offersSpending: Bool, isSourcePicked: Bool) -> Bool {
+    /// pay, never for a payment to the wallet's own address, and only when the user didn't pick USDT. The address is
+    /// compared too, since an error such as a rate limit comes before USDT's own-address check.
+    nonisolated static func fallsBackToSpending(
+        _ error: Error,
+        offersSpending: Bool,
+        isSourcePicked: Bool,
+        recipient: String = "",
+        ownAddress: String = ""
+    ) -> Bool {
         guard offersSpending, !isSourcePicked, !(error is CancellationError) else { return false }
+        let recipient = recipient.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !recipient.isEmpty, recipient.caseInsensitiveCompare(ownAddress) == .orderedSame {
+            return false
+        }
         return (error as? UsdtWalletError).map { $0 != .selfSend } ?? true
     }
 
@@ -586,7 +597,8 @@ struct UsdtSendView: View {
                                 quote = try await prepareQuote()
                             }
                         } catch where Self.fallsBackToSpending(
-                            error, offersSpending: fundingSources.contains(.spending), isSourcePicked: isSourcePicked
+                            error, offersSpending: fundingSources.contains(.spending), isSourcePicked: isSourcePicked,
+                            recipient: recipient, ownAddress: usdt.address
                         ) {
                             try await continueFromSpending()
                         }
@@ -607,7 +619,7 @@ struct UsdtSendView: View {
         VStack(alignment: .leading, spacing: 4) {
             CaptionMText(t("wallet__send_available"), kerning: 1, lineHeight: 18)
             if paysFromSpending {
-                MoneyText(sats: Int(clamping: SparkManager.shared.sendableSats), forceUnit: .bitcoin, size: .bodySSB, symbol: true,
+                MoneyText(sats: Int(clamping: SparkManager.shared.crossChainSendableSats), forceUnit: .bitcoin, size: .bodySSB, symbol: true,
                           enableHide: true, fillsWidth: false, kerning: 0, lineHeight: 20)
             } else {
                 BodySSBText(settings.hideBalance ? " • • • • •" : "<accent>$</accent> " + (usdt.balance.map { usdtOverviewAmount($0) } ?? "—"),
@@ -846,7 +858,8 @@ struct UsdtSendView: View {
                     SendFundingSourceOption(source: .usdt, label: "USDT", icon: "tether-circle", color: .usdtAccent,
                                             balance: .usdt(usdt.balance), isEnabled: true),
                     SendFundingSourceOption(source: .spending, label: t("wallet__spending__title"), icon: "ln", color: .purpleAccent,
-                                            balance: .sats(SparkManager.shared.sendableSats), isEnabled: fundingSources.contains(.spending)),
+                                            balance: .sats(SparkManager.shared.crossChainSendableSats),
+                                            isEnabled: fundingSources.contains(.spending)),
                 ],
                 selected: fundingSource
             ) { source in
@@ -1045,7 +1058,8 @@ struct UsdtSendView: View {
                     isMaximumAmount = true
                     amount = usdtFormatAmount(amount: prepared.amount)
                 } catch where Self.fallsBackToSpending(
-                    error, offersSpending: fundingSources.contains(.spending), isSourcePicked: isSourcePicked
+                    error, offersSpending: fundingSources.contains(.spending), isSourcePicked: isSourcePicked,
+                    recipient: recipient, ownAddress: usdt.address
                 ) {
                     // As with a typed amount, Max goes on from Spending when USDT can't quote it, unless USDT was picked.
                     fundingSource = .spending
@@ -1293,11 +1307,16 @@ struct UsdtSendView: View {
 
     // MARK: Spending
 
+    private static let spendingRouteRetryDelay: Duration = .seconds(2)
+    private static let spendingRouteMaxRetryDelay: Duration = .seconds(30)
+
     private func quoteErrorMessage(_ error: Error) -> String {
         paysFromSpending ? SparkCrossChain.message(for: error) : UsdtWalletManager.message(for: error)
     }
 
     /// Finds the route Spending pays the recipient over on the selected network; without one, the sheet pays from USDT.
+    /// A lookup that fails, as while offline, pays from USDT meanwhile and is tried again until it answers, so Spending
+    /// is offered once it can pay.
     private func loadSpendingRoute() async {
         guard !submitted else { return }
         guard canPayFromSpending, editingAmount, !recipient.isEmpty, SparkManager.shared.canSendCrossChain else {
@@ -1306,14 +1325,22 @@ struct UsdtSendView: View {
             return
         }
         spendingRoute = nil
+        var retryDelay = Self.spendingRouteRetryDelay
         let route: CrossChainRoutePair?
-        do {
-            route = try await SparkManager.shared.crossChainRoute(recipient: recipient, destination: destination)
-        } catch is CancellationError {
-            return
-        } catch {
-            Logger.warn("Could not load the Spending route for a USDT address: \(error)", context: "UsdtSendView")
-            route = nil
+        while true {
+            do {
+                route = try await SparkManager.shared.crossChainRoute(recipient: recipient, destination: destination)
+                break
+            } catch is CancellationError {
+                return
+            } catch {
+                Logger.warn("Could not load the Spending route for a USDT address: \(error)", context: "UsdtSendView")
+                guard !Task.isCancelled, !submitted else { return }
+                fallBackToUsdt()
+                do { try await Task.sleep(for: retryDelay) } catch { return }
+                guard !submitted else { return }
+                retryDelay = min(retryDelay * 2, Self.spendingRouteMaxRetryDelay)
+            }
         }
         guard !Task.isCancelled, !submitted else { return }
         spendingRoute = route
@@ -1387,7 +1414,7 @@ struct UsdtSendView: View {
         requotedOnExpiry = false
         if isMaximumAmount, let spendingMaximumQuote,
            spendingMaximumQuote.matches(recipient: recipient, usdtAmount: nil, destination: destination),
-           spendingMaximumQuote.fitsBalance(SparkManager.shared.sendableSats)
+           spendingMaximumQuote.fitsBalance(SparkManager.shared.crossChainSendableSats)
         {
             spendingQuote = spendingMaximumQuote
             return
@@ -1401,7 +1428,7 @@ struct UsdtSendView: View {
     }
 
     /// Quotes the typed USDT amount from Spending, converted to sats at the rate the amount header shows; a maximum
-    /// quotes the whole sendable balance. A quote whose route went, or that Spending stopped paying from, while it was
+    /// quotes the whole balance. A quote whose route went, or that Spending stopped paying from, while it was
     /// quoted ends as cancelled.
     private func prepareSpendingQuote(maximum: Bool) async throws -> SparkCrossChainQuote {
         guard let route = spendingRoute else { throw SparkCrossChainError.routeUnavailable }

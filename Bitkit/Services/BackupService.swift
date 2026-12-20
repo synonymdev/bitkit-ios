@@ -942,7 +942,7 @@ class BackupService {
                 let local = try await LocalMergeStateUnavailable.wrapping(build)
                 let mergedData = try Self.mergeJson(.wallet, local: local, stored: stored)
                 try await LocalMergeStateUnavailable.wrapping {
-                    try await self.applyWalletAdditions(BackupMerge.walletAdditions(merged: mergedData, local: local))
+                    try await self.applyWalletAdditions(BackupMerge.walletAdditions(merged: mergedData, local: local, stored: stored))
                 }
                 merged.set(stored)
             }, {
@@ -971,7 +971,12 @@ class BackupService {
     ) async throws {
         guard !additions.isEmpty else { return }
         if !additions.transfers.isEmpty {
-            try transfers.insertMissing(additions.transfers)
+            let claimed = await MainActor.run { () -> Set<String>? in
+                guard let balances = LightningService.shared.balances else { return nil }
+                return Set(balances.lightningBalances.map(\.channelIdString))
+                    .union(balances.pendingBalancesFromChannelClosures.compactMap(\.sweepChannelId))
+            }
+            try transfers.insertMissingOrSettled(additions.transfers, claimedChannelIds: claimed)
         }
         await reservations.mergeBackup(
             additions.reservedReceiveIndexCeilings,
@@ -1210,6 +1215,8 @@ class BackupService {
 
                 // App-owned, so it takes no part in the core field migration above and never sets
                 // needsRewrite. Restored names wait as pending ones until each wallet is paired again.
+                // Renames first: the names would otherwise count as names held here and hold back a rename dated earliest.
+                await MainActor.run { _ = HwKnownDeviceStorage.applyRenames(payload.hwWalletRenames ?? [:]) }
                 HwKnownDeviceStorage.restoreNames(payload.hwWalletNames ?? [:])
                 HwKnownDeviceStorage.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds ?? [])
                 SparkExitEarlierAddressBackup.restore(payload.sparkExitEarlierAddresses, network: "\(Env.network)") {
@@ -1827,6 +1834,7 @@ class BackupService {
             // case to guard against. Nil rather than an empty map when nothing is named, so an
             // envelope this app writes stays byte-comparable with one bitkit-android writes.
             let hwWalletNames = HwKnownDeviceStorage.backupSnapshot()
+            let hwWalletRenames = HwKnownDeviceStorage.backupRenames()
             let droppedJadeWalletIds = HwKnownDeviceStorage.backedUpDroppedJadeWalletIds()
 
             try ProfileOperationAdmission.shared.validate(profileGeneration)
@@ -1838,6 +1846,7 @@ class BackupService {
                 pubkySession: pubkySession,
                 pubkyContactProfileOverrides: pubkyContactProfileOverrides,
                 hwWalletNames: hwWalletNames.isEmpty ? nil : hwWalletNames,
+                hwWalletRenames: hwWalletRenames.isEmpty ? nil : hwWalletRenames,
                 sparkExitEarlierAddresses: SparkExitEarlierAddressBackup.backup(
                     SparkExitEarlierAddressStore(walletIndex: LightningService.shared.currentWalletIndex),
                     walletKey: SparkExitFundingIndexes.walletKey(network: "\(Env.network)", walletIndex: LightningService.shared.currentWalletIndex)
@@ -1904,11 +1913,16 @@ class BackupService {
             }
         }
         var unreadable = false
+        var failed = false
         // Activities first, so a stored tag row finds its activity here, and again last: another device writes activities
         // before metadata, so a metadata copy read here may belong with activities stored after the first read.
         // The wallet last, on its own: an idle device merges it here only, so it sees what another device reserved.
         for category in [BackupCategory.activity, .metadata, .activity, .wallet] {
-            guard isCurrent(), !shouldSkipBackup(category: category) else { return true }
+            if failed, category != .wallet {
+                continue
+            }
+            // A stop keeps an earlier failure, so a wallet-only restore gate does not drop an activity merge's retry.
+            guard isCurrent(), !shouldSkipBackup(category: category) else { return !unreadable && !failed }
             do {
                 if category == .wallet {
                     try await mergeStoredWallet(generation: generation, wipeGeneration: wipeGeneration)
@@ -1930,7 +1944,7 @@ class BackupService {
                 try setMergedCopy(stored, category: category, wipeGeneration: wipeGeneration)
                 Logger.info("Merged stored '\(category.rawValue)' at version \(stored.version)", context: "BackupService")
             } catch is StartupMergeStopped {
-                return true
+                return !unreadable && !failed
             } catch is CancellationError {
                 // Observing stopped or a wipe started, which stops this merge: nothing failed.
                 return true
@@ -1944,11 +1958,11 @@ class BackupService {
                 case is UnreadableStoredCopy, VssMergeError.Read:
                     unreadable = true
                 default:
-                    return false
+                    failed = true
                 }
             }
         }
-        return !unreadable
+        return !unreadable && !failed
     }
 
     /// Applies what the stored WALLET copy adds to this device's state, as a write's merge does, without recording the
@@ -1974,7 +1988,7 @@ class BackupService {
         }
         guard isCurrent() else { throw StartupMergeStopped() }
         try await LocalMergeStateUnavailable.wrapping {
-            try await applyWalletAdditions(BackupMerge.walletAdditions(merged: merged, local: local))
+            try await applyWalletAdditions(BackupMerge.walletAdditions(merged: merged, local: local, stored: stored))
         }
         guard isCurrent() else { throw StartupMergeStopped() }
         Logger.info("Applied stored '\(BackupCategory.wallet.rawValue)'", context: "BackupService")
@@ -2074,9 +2088,11 @@ class BackupService {
     /// field rules; the tag rows merge above. Returns whether anything changed.
     private func mergeCacheAndWalletNames(stored: Data) async throws -> Bool {
         let names = HwKnownDeviceStorage.backupSnapshot()
+        let renames = HwKnownDeviceStorage.backupRenames()
         let local = try await JSONEncoder().encode(MetadataCacheAndNames(
             cache: SettingsViewModel.shared.getAppCacheData(),
-            hwWalletNames: names.isEmpty ? nil : names
+            hwWalletNames: names.isEmpty ? nil : names,
+            hwWalletRenames: renames.isEmpty ? nil : renames
         ))
         let merged = try Self.mergedCacheAndNames(local: local, stored: stored)
         var cacheChanged = false
@@ -2085,8 +2101,16 @@ class BackupService {
         }
         let addedNames = (merged.hwWalletNames ?? [:]).filter { names[$0.key] == nil }
         // Quiet, as the dropped Jade marks above: the caller marks the backup required when anything changed.
-        HwKnownDeviceStorage.restoreNames(addedNames, notify: false)
-        return cacheChanged || !addedNames.isEmpty
+        // On the main actor, where the vendor managers write the same entries.
+        let namesChanged = await MainActor.run {
+            let before = HwKnownDeviceStorage.backupSnapshot()
+            // A newer rename from the other device names a wallet this device already holds too. Applied before the
+            // names, which would otherwise count as names held here and hold back a rename dated earliest.
+            let renamed = HwKnownDeviceStorage.applyRenames(merged.hwWalletRenames ?? [:], notify: false)
+            HwKnownDeviceStorage.restoreNames(addedNames, notify: false)
+            return renamed || HwKnownDeviceStorage.backupSnapshot() != before
+        }
+        return cacheChanged || namesChanged
     }
 
     /// A stored copy the rules can't merge counts as unreadable, as one the metadata decode refuses does.
@@ -2360,6 +2384,17 @@ class BackupService {
 struct MetadataCacheAndNames: Codable {
     let cache: AppCacheData?
     let hwWalletNames: [String: String]?
+    var hwWalletRenames: [String: HwWalletRename]?
+}
+
+extension MetadataCacheAndNames {
+    /// Renames this build can't read are left out, as the metadata decode does, so they never fail the cache and names.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        cache = try c.decodeIfPresent(AppCacheData.self, forKey: .cache)
+        hwWalletNames = try c.decodeIfPresent([String: String].self, forKey: .hwWalletNames)
+        hwWalletRenames = try? c.decodeIfPresent([String: HwWalletRename].self, forKey: .hwWalletRenames)
+    }
 }
 
 /// A failure reading this device's own state during a merge. The merge client takes a decode failure for a stored copy

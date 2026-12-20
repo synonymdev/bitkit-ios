@@ -693,6 +693,11 @@ struct AppScene: View {
             // each bumps devicesRevision on any device or connection change.
             .onChange(of: trezorManager.devicesRevision) { _, _ in pushHardwareDevices() }
             .onChange(of: jadeManager.devicesRevision) { _, _ in pushHardwareDevices() }
+            // A merge that renamed a paired wallet wrote storage only; the managers hold their own entries.
+            .onReceive(HwKnownDeviceStorage.renamesAppliedPublisher.receive(on: DispatchQueue.main)) { _ in
+                trezorManager.loadStoredNames()
+                jadeManager.loadStoredNames()
+            }
             // A wallet added by QR code shows its device steps above every sheet.
             .onChange(of: HwQrSigner.shared.request) { _, _ in updateHwQrOverlay() }
             .onChange(of: wipeCoordinator.isGateUp) { _, _ in updateHwQrOverlay() }

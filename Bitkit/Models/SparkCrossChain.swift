@@ -178,10 +178,15 @@ enum SparkCrossChain {
     }
 
     /// The record to show when a poll returns `fetched`: a settled order (delivered, failed or refunded) is never
-    /// replaced by an older read of it that is still open.
+    /// replaced by an older read of it that is still open, nor by a settled read without the delivered amount or
+    /// transaction it holds, as one another device backed up.
     nonisolated static func latest(_ current: SparkCrossChainRecord?, fetched: SparkCrossChainRecord) -> SparkCrossChainRecord {
-        guard let current, current.orderId == fetched.orderId, !current.status.isOpen, fetched.status.isOpen else { return fetched }
-        return current
+        guard let current, current.orderId == fetched.orderId, !current.status.isOpen else { return fetched }
+        if fetched.status.isOpen {
+            return current
+        }
+        let dropsDelivery = (fetched.deliveredAmount == nil && current.deliveredAmount != nil) || (fetched.txHash == nil && current.txHash != nil)
+        return dropsDelivery ? current : fetched
     }
 
     /// Whether a cross-chain send is still open, so no other payment may start: one in flight now, or a journaled one
@@ -284,7 +289,9 @@ struct SparkCrossChainQuote {
     let destination: UsdtDestination
     let recipient: String
     let quoteId: String
-    /// The USDT amount the payment is for: the typed amount, or what the recipient is quoted for a maximum.
+    /// The USDT amount the payment is for, Orchestra's fee included, which the header, Payment and warnings show: the
+    /// typed amount, or for a maximum what the recipient is quoted plus the fee, so Max and the same figure typed mean
+    /// the same payment.
     let usdtAmount: UInt64
     let estimatedOut: UInt64
     let fee: UInt64
@@ -321,7 +328,8 @@ struct SparkCrossChainQuote {
         self.quoteId = quoteId
         estimatedOut = SparkCrossChain.usdtAtomic(terms.estimatedOut, decimals: decimals)
         fee = SparkCrossChain.usdtAtomic(terms.feeAmount, decimals: decimals, roundingUp: true)
-        self.usdtAmount = isMaximum ? estimatedOut : usdtAmount ?? estimatedOut
+        let (grossOut, grossOverflow) = estimatedOut.addingReportingOverflow(fee)
+        self.usdtAmount = isMaximum ? (grossOverflow ? .max : grossOut) : usdtAmount ?? estimatedOut
         self.amountInSats = amountInSats
         sourceTransferFeeSats = terms.sourceTransferFeeSats
         expiresAt = SparkCrossChain.expiry(terms.expiresAt)

@@ -2493,15 +2493,23 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendEnterManuallyView.continueOwnsVisit(isShowing: true, pathAtContinue: [.manual], path: []))
     }
 
-    func testSavingsConfirmWaitsBehindTheOverlayUntilTheFirstSync() {
-        XCTAssertTrue(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSynced: false))
-        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSynced: true))
-        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: false, hasSynced: false))
-        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .amount, paysFromSavings: true, hasSynced: false))
+    func testSavingsConfirmEstimatesFromStoredCoinsOnlyWhenTheyCoverTheAmount() {
+        XCTAssertTrue(SendSheet.storedCoinsCover(hasSavingsHistory: true, hasSyncedOnchain: false, amountSats: 10000, storedBalanceSats: 50000))
+        // A deposit that landed while the app was closed shows only after this run's sync
+        XCTAssertFalse(SendSheet.storedCoinsCover(hasSavingsHistory: true, hasSyncedOnchain: false, amountSats: 60000, storedBalanceSats: 50000))
+        XCTAssertTrue(SendSheet.storedCoinsCover(hasSavingsHistory: true, hasSyncedOnchain: true, amountSats: 60000, storedBalanceSats: 50000))
+        XCTAssertFalse(SendSheet.storedCoinsCover(hasSavingsHistory: false, hasSyncedOnchain: false, amountSats: 10000, storedBalanceSats: 50000))
+    }
+
+    func testSavingsConfirmWaitsBehindTheOverlayUntilTheWalletsFirstSync() {
+        XCTAssertTrue(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSavingsHistory: false))
+        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSavingsHistory: true))
+        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: false, hasSavingsHistory: false))
+        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .amount, paysFromSavings: true, hasSavingsHistory: false))
         // An incoming request's Confirm picks its source itself, and may move it to Spark
-        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSynced: false, isContactPayment: true))
+        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSavingsHistory: false, isContactPayment: true))
         // A funded hardware wallet can be chosen on Confirm before the software sync
-        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSynced: false, hasHardwareFunding: true))
+        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSavingsHistory: false, hasHardwareFunding: true))
         XCTAssertTrue(SendSheet.hardwareCovers(amountSats: 100_000, invoiceAmountSats: nil, hardwareFundingSats: 150_000))
         // A hardware balance short of the send is no way out, so the overlay and its timeout stay
         XCTAssertFalse(SendSheet.hardwareCovers(amountSats: 100_000, invoiceAmountSats: nil, hardwareFundingSats: 500))

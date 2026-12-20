@@ -83,7 +83,13 @@ class WalletViewModel: ObservableObject {
     @Published private(set) var feeRateLoadFailed = false
     @Published var selectedSpeed: TransactionSpeed = .normal
     private var feeRateChoice: UUID?
-    @Published var selectedUtxos: [SpendableUtxo]?
+    @Published var selectedUtxos: [SpendableUtxo]? {
+        didSet { selectionPredatesSync = false }
+    }
+
+    /// Whether the automatic coin selection was made from stored coins before this run's on-chain sync, which can miss
+    /// a deposit or a spend made while the app was closed; Confirm selects again once the sync lands.
+    private(set) var selectionPredatesSync = false
     @Published var availableUtxos: [SpendableUtxo] = []
     @Published var isMaxAmountSend: Bool = false
     /// Cached Lightning routing fee estimate for the active send (confirmation, fee picker instant row).
@@ -116,6 +122,22 @@ class WalletViewModel: ObservableObject {
     /// Until the node's on-chain wallet syncs after it starts, its Savings balance can predate a deposit.
     @Published var hasSyncedOnchainSinceStart = false
     @Published var nodeStatus: NodeStatus?
+
+    /// Whether the running node knows the wallet's coins, from a sync of this run or an earlier one: ldk-node keeps the time
+    /// of its last on-chain sync across restarts. False for a new or restored wallet until its first sync ends.
+    var hasSavingsHistory: Bool {
+        Self.hasSavingsHistory(
+            isNodeRunning: nodeLifecycleState == .running,
+            hasSyncedSinceStart: hasSyncedOnchainSinceStart,
+            latestOnchainSyncTimestamp: nodeStatus?.latestOnchainWalletSyncTimestamp
+        )
+    }
+
+    nonisolated static func hasSavingsHistory(isNodeRunning: Bool, hasSyncedSinceStart: Bool, latestOnchainSyncTimestamp: UInt64?) -> Bool {
+        // The flag resets whenever the node stops; a cached status can outlive the node it came from
+        hasSyncedSinceStart || (isNodeRunning && latestOnchainSyncTimestamp != nil)
+    }
+
     @Published var nodeId: String?
     @Published var balanceDetails: BalanceDetails?
     @Published var peers: [PeerDetails]?
@@ -1009,6 +1031,8 @@ class WalletViewModel: ObservableObject {
             "Selecting UTXOs with algorithm: \(coinSelectionAlgorythm), target amount: \(sendAmountSats) sats, fee rate: \(selectedFeeRateSatsPerVByte) sats/vbyte"
         )
 
+        // Read before suspending: a sync that lands while the coins are picked did not see them
+        let predatesSync = !hasSyncedOnchainSinceStart
         let select = selectForAmount ?? { amount, rate, algorithm in
             try await self.lightningService.selectUtxosWithAlgorithm(
                 targetAmountSats: amount, satsPerVbyte: rate, coinSelectionAlgorythm: algorithm, utxos: nil
@@ -1023,6 +1047,7 @@ class WalletViewModel: ObservableObject {
         }
         guard !Task.isCancelled, isCurrentSend() else { throw CancellationError() }
         selectedUtxos = utxos
+        selectionPredatesSync = predatesSync
 
         Logger.info("Selected UTXOs: \(String(describing: selectedUtxos))")
     }
