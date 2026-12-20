@@ -455,6 +455,19 @@ final class PaykitContactLifecycleTests: XCTestCase {
         }
     }
 
+    func testProfileWithdrawalAdvancesLinkingPeerFirst() async throws {
+        let sdk = ContactLifecycleSdk(noPointer: .init())
+        sdk.peers[0].state = .linking
+        sdk.linkResult = .linked
+        sdk.acknowledgesWithdrawal = true
+        let service = PaykitSdkService(sdkFactory: { sdk })
+
+        let report = try await service.clearPrivatePaymentLists(to: [sdk.publicKey])
+
+        XCTAssertEqual(sdk.events, ["link", "sync"], "The peer links before its withdrawal is queued")
+        XCTAssertEqual(report?.acknowledged.map(\.counterparty), [sdk.publicKey])
+    }
+
     func testWithdrawalRechecksContactSnapshotAfterSdkPreflight() async throws {
         let sdk = ContactLifecycleSdk(noPointer: .init())
         let service = PaykitSdkService(sdkFactory: { sdk })
@@ -797,7 +810,7 @@ private final class ContactLifecycleSdk: PaykitSdk, @unchecked Sendable {
             throw PubkyServiceError.sessionNotActive
         }
         let index = try XCTUnwrap(peers.firstIndex { $0.counterparty == counterparty })
-        XCTAssertEqual(peers[index].state, .recoveryRequired)
+        XCTAssertTrue([.linking, .recoveryRequired].contains(peers[index].state))
         peers[index].state = .linking
         return LinkedPeerHandshakeReport(counterparty: counterparty, state: .linking, generation: 1, handshakeRole: nil)
     }

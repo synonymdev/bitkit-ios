@@ -1543,8 +1543,9 @@ actor PaykitSdkService {
                 !blockedPeers.contains { PubkyPublicKeyFormat.matches($0.counterparty, counterparty) }
             }.map { PrivatePaymentListReservationUpdateInput(counterparty: $0, reservations: []) }
             guard !updates.isEmpty else { return nil }
+            // Paykit acknowledges a withdrawal only from a Linked peer, so advance or recover the link first.
             for update in updates where peers.contains(where: {
-                $0.state == .recoveryRequired && PubkyPublicKeyFormat.matches($0.counterparty, update.counterparty)
+                ($0.state == .linking || $0.state == .recoveryRequired) && PubkyPublicKeyFormat.matches($0.counterparty, update.counterparty)
             }) {
                 if let isSessionCurrent, await !isSessionCurrent() {
                     throw PubkyServiceError.sessionNotActive
@@ -1558,7 +1559,7 @@ actor PaykitSdkService {
                         throw error
                     }
                     Logger.warn(
-                        "Failed to recover private Paykit link before withdrawal: \(PaykitResolutionFailureDiagnostics.reason(for: error))",
+                        "Failed to link private Paykit peer before withdrawal: \(PaykitResolutionFailureDiagnostics.reason(for: error))",
                         context: "PaykitSdkService"
                     )
                 }
