@@ -29,6 +29,11 @@ extension Activity {
         walletId != WalletScope.default
     }
 
+    /// Whether a contact is assigned, also one the user has deleted since.
+    var hasAssignedContact: Bool {
+        contactPublicKey != nil
+    }
+
     func contact(in contacts: [PubkyContact]) -> PubkyContact? {
         guard let contactPublicKey else { return nil }
         return contacts.first(where: { PubkyPublicKeyFormat.matches($0.publicKey, contactPublicKey) })

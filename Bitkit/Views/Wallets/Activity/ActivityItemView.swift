@@ -557,25 +557,26 @@ struct ActivityItemView: View {
     }
 
     private var buttons: some View {
-        VStack(spacing: 16) {
+        let hasAssignedContact = viewModel.activity.hasAssignedContact
+        return VStack(spacing: 16) {
             HStack(spacing: 16) {
                 if PaykitFeatureFlags.isUIEnabled {
                     CustomButton(
-                        title: assignedContact == nil ? t("wallet__activity_assign") : t("wallet__activity_detach"), size: .small,
-                        icon: Image(assignedContact == nil ? "user-plus" : "user-minus")
+                        title: hasAssignedContact ? t("wallet__activity_detach") : t("wallet__activity_assign"), size: .small,
+                        icon: Image(hasAssignedContact ? "user-minus" : "user-plus")
                             .foregroundColor(accentColor),
                         isLoading: isDetachingContact,
                         shouldExpand: true
                     ) {
-                        if assignedContact == nil {
+                        if hasAssignedContact {
+                            await detachContact()
+                        } else {
                             navigation.navigate(
                                 .assignActivityContact(activityId: viewModel.activityId, walletId: viewModel.activity.walletId)
                             )
-                        } else {
-                            await detachContact()
                         }
                     }
-                    .accessibilityIdentifier(assignedContact == nil ? "ActivityAssignContact" : "ActivityDetachContact")
+                    .accessibilityIdentifier(hasAssignedContact ? "ActivityDetachContact" : "ActivityAssignContact")
                 }
 
                 CustomButton(
