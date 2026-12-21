@@ -24,7 +24,8 @@ final class PaykitWalletService: Sendable {
         await lifecycle.start()
     }
 
-    /// Ends the feed and releases the store's writer, so another handle can open it.
+    /// Ends the feed and releases the store's writer, so another handle can open it. A sign-out and a profile deletion stop
+    /// here: the store and its enrollment marker stay, so the same identity opens its wallet again without enrolling anew.
     func shutdown() async {
         await lifecycle.shutdown()
     }
@@ -100,10 +101,9 @@ final class PaykitWalletService: Sendable {
         else { return nil }
         let identity = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
         let stateStore = PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt)
-        var state = try stateStore.load()
         let fileManager = FileManager.default
-        let reset = storeReset(
-            state: state,
+        let reset = try storeReset(
+            state: stateStore.load(),
             identity: identity,
             storeExists: fileManager.fileExists(atPath: Env.paykitStorage.path),
             databaseExists: fileManager.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path)
@@ -117,7 +117,6 @@ final class PaykitWalletService: Sendable {
                     try Keychain.delete(key: .paykitEnrollment)
                 }
             }
-            state = nil
         }
         try attempt.check()
         try await PubkySessionService.shared.ensureDispatchSession(secretKeyHex: secretKeyHex)
@@ -131,10 +130,6 @@ final class PaykitWalletService: Sendable {
             declaration: PaykitRefusingPaymentMethod.declaration,
             endpoints: PaykitRefusingPaymentMethod.endpoints
         )
-        if let appId = state?.appId {
-            return try await host.load(appId: appId)
-        }
-
         var identitySecret = secretKeyHex.hexaData
         defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
         let flow = PaykitEnrollmentFlow(
@@ -143,8 +138,7 @@ final class PaykitWalletService: Sendable {
             clientId: PubkySessionService.clientID,
             identity: identity
         )
-        // `restoreOwnSigner` needs the user's confirmation (Paykit FFI README); the contacts flow asks for it.
-        return try await flow.enroll(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, confirmSignerTakeover: { false })
+        return try await flow.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, takeSignerRestore: attempt.takeSignerRestore)
     }
 
     // MARK: - Feed
