@@ -1,12 +1,11 @@
 # Contacts
 
-On Paykit v0.2 a contact is a peer the open Paykit wallet keeps: adding one unblocks it, keeps it and
-allows it to connect, and deleting one removes the kept peer and its reply permission and blocks it,
-so a re-add unblocks it again. Contacts need the open wallet: while it is closed (a declined,
-cancelled or failed start) Contacts shows the loading error with Retry (`ContactsRetry`), which
-starts the wallet again, and a delete fails with "Failed to delete contact". A pubky linked from Pubky Ring cannot use contacts on v0.2; Contacts
-shows the unavailable notice (`ContactsUnavailableRing`). When another device holds this identity's
-wallet, Contacts first asks "Use this device for payments?".
+On Paykit v0.2 a contact is a peer the open Paykit wallet keeps, which alone lets it write to this
+wallet. Deleting one removes the kept peer and its reply permission and blocks nobody; adding a
+blocked peer unblocks it. Contacts need the open wallet: while it is closed (a cancelled or failed
+start) Contacts shows the loading error with Retry (`ContactsRetry`), which starts the wallet again,
+and a delete fails with "Failed to delete contact". A pubky linked from Pubky Ring cannot use
+contacts on v0.2; Contacts shows the unavailable notice (`ContactsUnavailableRing`).
 
 Every journey here needs a build with Paykit UI enabled (`PaykitFeatureFlags.isUIEnabled` set to
 true); with it off, Contacts and its screens show Coming Soon (`ComingSoon`). Use identities created

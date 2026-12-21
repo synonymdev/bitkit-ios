@@ -54,6 +54,7 @@ final class PaykitWalletService: Sendable {
     private static let context = "PaykitWalletService"
     private static let feedWaitSeconds: UInt32 = 60
     private static let retryDelay: Duration = .seconds(30)
+    private static let listingDelay: Duration = .seconds(1)
 
     private let lifecycle = PaykitWalletLifecycle(operations: PaykitWalletService.operations)
 
@@ -127,65 +128,24 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    func start() async {
+    /// `isUserRetry` is for the user's own Retry; every other start is the app's.
+    func start(isUserRetry: Bool = false) async {
         await PaykitWalletStarts.shared.begin()
-        await lifecycle.start()
+        await lifecycle.start(isUserRetry: isUserRetry)
         PaykitWalletStarts.end()
     }
 
-    /// Ends the feed and releases the store's writer, so another handle can open it. A takeover question or yes belongs
-    /// to the identity signing out, so it goes too.
+    /// Ends the feed and releases the store's writer, so another handle can open it. A sign-out and a profile deletion stop
+    /// here: the store and its enrollment marker stay, so the same identity opens its wallet again without enrolling anew.
     func shutdown() async {
-        await Self.shutdown(lifecycle, takeover: PaykitSignerTakeover.shared)
+        await lifecycle.shutdown()
         // The requests screens and the header's count reload, and show none once the wallet is gone.
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.
     func wipe() async throws {
-        try await Self.wipe(lifecycle, takeover: PaykitSignerTakeover.shared)
-    }
-
-    /// The user agreed that this device takes over signing from the identity's other signer: enrollment runs again with
-    /// that yes, once.
-    func confirmSignerTakeover() async {
-        await PaykitWalletStarts.shared.begin()
-        await Self.confirmSignerTakeover(lifecycle, takeover: PaykitSignerTakeover.shared)
-        PaykitWalletStarts.end()
-    }
-
-    func declineSignerTakeover() async {
-        await PaykitSignerTakeover.shared.decline()
-    }
-
-    static func shutdown(_ lifecycle: PaykitWalletLifecycle<some Sendable>, takeover: PaykitSignerTakeover) async {
-        // The question goes first, so a yes given while the shutdown runs starts nothing.
-        await takeover.decline()
-        await lifecycle.shutdown()
-        await takeover.decline()
-    }
-
-    static func wipe(_ lifecycle: PaykitWalletLifecycle<some Sendable>, takeover: PaykitSignerTakeover) async throws {
-        // The question goes first, so a yes given while the wipe runs starts nothing.
-        await takeover.decline()
-        do {
-            try await lifecycle.wipe()
-        } catch {
-            await takeover.decline()
-            throw error
-        }
-        // As at a shutdown, a question an open already under way asked goes too.
-        await takeover.decline()
-    }
-
-    /// The yes holds for the asking identity within the start it triggers; a yes that start did not use is dropped. A
-    /// shutdown or wipe before that start ends its attempt, so the yes opens nothing after them, and a yes with no
-    /// question open, as after either, starts nothing.
-    static func confirmSignerTakeover(_ lifecycle: PaykitWalletLifecycle<some Sendable>, takeover: PaykitSignerTakeover) async {
-        let attempt = await lifecycle.currentAttempt()
-        guard await takeover.approve(attempt: attempt) else { return }
-        await lifecycle.start(in: attempt)
-        await takeover.dropApproval(for: attempt)
+        try await lifecycle.wipe()
     }
 
     private static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
@@ -206,8 +166,6 @@ final class PaykitWalletService: Sendable {
             }
         },
         opened: {
-            // An open wallet has nothing left to take over, whatever question an earlier start left open.
-            Task { @MainActor in PaykitSignerTakeover.shared.clearQuestion() }
             NotificationCenter.default.post(name: PaykitWalletService.walletOpenedNotification, object: nil)
             // The stored requests are readable now, even before a receive brings anything new.
             NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
@@ -270,8 +228,6 @@ final class PaykitWalletService: Sendable {
     }
 
     private static func openWallet(_ attempt: PaykitOpenAttempt) async throws -> NativeWallet? {
-        // Read before the session check, so a no the user gives meanwhile answers this open too.
-        let declinesAtStart = await MainActor.run { PaykitSignerTakeover.shared.declines }
         guard await allowsOpen(),
               PaykitFeatureFlags.isUIEnabled,
               let dispatchOrigin = Env.paykitDispatchOrigin,
@@ -279,10 +235,9 @@ final class PaykitWalletService: Sendable {
         else { return nil }
         let identity = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
         let stateStore = PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt)
-        var state = try stateStore.load()
         let fileManager = FileManager.default
-        let reset = storeReset(
-            state: state,
+        let reset = try storeReset(
+            state: stateStore.load(),
             identity: identity,
             storeExists: fileManager.fileExists(atPath: Env.paykitStorage.path),
             databaseExists: fileManager.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path)
@@ -296,7 +251,6 @@ final class PaykitWalletService: Sendable {
                     try Keychain.delete(key: .paykitEnrollment)
                 }
             }
-            state = nil
         }
         try attempt.check()
         try await PubkySessionService.shared.ensureDispatchSession(secretKeyHex: secretKeyHex)
@@ -310,12 +264,6 @@ final class PaykitWalletService: Sendable {
             declaration: PaykitWalletPaymentMethod.declaration,
             endpoints: PaykitWalletPaymentMethod.endpoints
         )
-        if let appId = state?.appId {
-            let wallet = try await host.load(appId: appId)
-            feedReads.opened(identity: identity)
-            return wallet
-        }
-
         var identitySecret = secretKeyHex.hexaData
         defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
         let flow = PaykitEnrollmentFlow(
@@ -324,52 +272,17 @@ final class PaykitWalletService: Sendable {
             clientId: PubkySessionService.clientID,
             identity: identity
         )
-        let wallet = try await enroll(
-            flow, identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, attempt: attempt, takeover: PaykitSignerTakeover.shared,
-            declinesAtStart: declinesAtStart
+        let wallet = try await flow.open(
+            identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, takeSignerRestore: attempt.takeSignerRestore
         )
-        if wallet != nil {
-            feedReads.opened(identity: identity)
-        }
+        feedReads.opened(identity: identity)
         return wallet
-    }
-
-    /// `restoreOwnSigner` needs the user's yes (Paykit FFI README). Without one, enrollment stops and the takeover waits for
-    /// the user's answer; a yes counts for one enrollment of the identity and attempt it was given for.
-    static func enroll<Steps: PaykitEnrollmentSteps>(
-        _ flow: PaykitEnrollmentFlow<Steps>,
-        identitySecret: Data,
-        dispatchOrigin: String,
-        attempt: PaykitOpenAttempt,
-        takeover: PaykitSignerTakeover,
-        declinesAtStart: Int? = nil
-    ) async throws -> Steps.Wallet? {
-        let approved = await takeover.takeApproval(identity: flow.identity, attempt: attempt)
-        var declines = declinesAtStart
-        if declines == nil {
-            declines = await takeover.declines
-        }
-        do {
-            return try await flow.enroll(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, confirmSignerTakeover: { approved })
-        } catch WalletError.SignerRestoreRequired {
-            try attempt.check()
-            Logger.info("Paykit enrollment waits for the user to confirm the signer takeover", context: context)
-            // A no given while this enrollment ran answers it too, so the question doesn't come back at once.
-            await takeover.ask(identity: flow.identity, unlessDeclinedSince: declines)
-            return nil
-        }
     }
 
     // MARK: - Feed
 
     private static func runFeed(_ wallet: NativeWallet) async {
-        do {
-            let outcomes = try await wallet.resumePayments()
-            Logger.info("Resumed Paykit payments, outcomes=\(outcomes.count)", context: context)
-            try await PaykitWalletRequests.shared.handleOutcomes(outcomes, wallet: wallet)
-        } catch {
-            Logger.warn("Paykit payments did not resume: \(describe(error))", context: context)
-        }
+        var hasResumedPayments = false
         while !Task.isCancelled {
             do {
                 let report = try await wallet.receive()
@@ -377,26 +290,32 @@ final class PaykitWalletService: Sendable {
                     Logger.debug("Paykit event \(eventName(event.data))", context: context)
                 }
                 try await acknowledgeHandled(wallet.unacknowledgedEvents(), wallet: wallet)
-                await PaykitWalletRequests.shared.afterReceive(wallet)
+                let step = feedStep(stopped: report.stopped, more: report.more, recordsUnlisted: report.recordsUnlisted != nil)
+                if step != .readAgain {
+                    if !hasResumedPayments {
+                        hasResumedPayments = await resumePayments(wallet)
+                    }
+                    await PaykitWalletRequests.shared.afterReceive(wallet)
+                }
                 try await wallet.flush()
                 for notice in try await wallet.notices() {
                     Logger.info("Paykit notice \(noticeName(notice.kind)) subject=\(subjectName(notice.settlement))", context: context)
                 }
-                let step = feedStep(stopped: report.stopped, more: report.more)
-                // A read with more right behind it has not caught up yet.
-                if step != .readAgain, !Task.isCancelled {
+                if step == .readAgain {
+                    // A listing that failed reports the same as one with more to read, so it isn't retried at once.
+                    if !report.more {
+                        try await Task.sleep(for: listingDelay)
+                    }
+                    continue
+                }
+                if !Task.isCancelled {
                     feedReads.read()
                     NotificationCenter.default.post(name: feedReadNotification, object: nil)
                 }
-                switch step {
-                case .backOff:
+                if step == .backOff {
                     Logger.warn("Paykit feed stopped at an event it needs handled", context: context)
                     try await Task.sleep(for: retryDelay)
                     continue
-                case .readAgain:
-                    continue
-                case .waitForMore:
-                    break
                 }
                 guard !Task.isCancelled else { return }
                 switch try await feedWaker.wait({ try await wallet.feedWait(seconds: feedWaitSeconds) }) {
@@ -413,17 +332,30 @@ final class PaykitWalletService: Sendable {
         }
     }
 
+    private static func resumePayments(_ wallet: NativeWallet) async -> Bool {
+        do {
+            let outcomes = try await wallet.resumePayments()
+            Logger.info("Resumed Paykit payments, outcomes=\(outcomes.count)", context: context)
+            try await PaykitWalletRequests.shared.handleOutcomes(outcomes, wallet: wallet)
+            return true
+        } catch {
+            Logger.warn("Paykit payments did not resume: \(describe(error))", context: context)
+            return false
+        }
+    }
+
     enum FeedStep: Equatable {
         case backOff, readAgain, waitForMore
     }
 
     /// A feed stopped at an event nothing here handles backs off: reading again at once would only spin, even with more
-    /// events waiting behind it.
-    static func feedStep(stopped: Bool, more: Bool) -> FeedStep {
+    /// events waiting behind it. The records may still be listed once the feed is read, as right after enrollment, and
+    /// the wallet can't resume payments or show requests until they are.
+    static func feedStep(stopped: Bool, more: Bool, recordsUnlisted: Bool) -> FeedStep {
         if stopped {
             return .backOff
         }
-        return more ? .readAgain : .waitForMore
+        return more || recordsUnlisted ? .readAgain : .waitForMore
     }
 
     /// Acknowledges through the last of the leading events this layer handles, so the rest stay in

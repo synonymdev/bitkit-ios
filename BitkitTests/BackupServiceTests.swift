@@ -911,18 +911,25 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         kind: "software", network: "regtest", binding: String(repeating: "12", count: 32), sourceIndex: "0"
     )
 
-    /// A wallet backup as Bitkit wrote it with Paykit v0.1, with every v0.1 field set and an unresolved ordinary send.
+    /// A wallet backup as 3.2.0 wrote it, with every Paykit v0.1 field set and an unresolved ordinary send.
     private let masterBackup = Data(#"""
     {"version":1,"createdAt":1,"transfers":[],
      "privatePaykitHighestReservedReceiveIndexByAddressType":{"nativeSegwit":7},
      "paykitSdkBackupState":"{\"sdkState\":\"opaque\",\"consumedPrivatePaymentListVersions\":{}}",
      "publicPaykitLegacyAddresses":["bcrt1qlegacy"],
      "paykitPaymentState":{
-       "subscriptions":{"sub":{"acceptances":[{"id":"a","acceptedAt":"2025-01-01T00:00:00.123Z"}],"presentedProposalIds":[]}},
-       "pendingProofs":[{"identity":"payer","kind":"lightning","paymentStarted":true,"amount":18446744073709551615,"rate":0.5}],
-       "usdt":{"attempts":[],"receipts":[{"amountAtomic":12,"verified":true}]},
+       "subscriptions":{"payer":{"acceptances":[{"id":{"paymentRequestId":"s","counterparty":"c"},"acceptedAt":"2025-01-01T00:00:00.123Z"}],
+                                 "presentedProposalIds":[]}},
+       "pendingProofs":[{"identity":"payer","requestId":{"paymentRequestId":"older","counterparty":"c"},"paymentAppId":"bitkit",
+                         "paymentEndpointIdentifier":"btc-lightning-bolt11","kind":"bitcoin-bolt11-preimage","paymentStarted":true,
+                         "paymentIdentifier":"hash","onchainMatchingTransactionIdsBeforeAttempt":[]}],
+       "usdt":{"attempts":[],"receipts":[{"wallet":"42161:wallet","identity":"payer","requestId":{"paymentRequestId":"u","counterparty":"c"},
+                                          "paymentId":"older","proofEventId":"e","verified":true,"transferId":"t",
+                                          "amountAtomic":18446744073709551615,"receivedAtMillis":1790000000000,"underpaid":false,
+                                          "afterExpiry":false,"beforeRequest":false}]},
        "acceptedOneTimeRequests":{"payer":[{"paymentRequestId":"r","counterparty":"c","billingPeriodStartsAt":null}]},
-       "allowances":{"payer":{"label":"USD"}},
+       "allowances":{"payer":{"groups":[],"journal":[],"presentedProposalIds":["p"],"unannouncedOfferIds":[],"notifiedRequestIds":[],
+                              "lastTrustedTime":null,"ledgerRevisionFloor":null,"automaticSpends":[],"endedAllowanceIds":[]}},
        "sentReceipts":{"payer":["receipt"]},
        "activeOnchainAttempt":{
          "version":1,
@@ -967,8 +974,10 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         {
             XCTAssertEqual(after[key], before[key], key)
         }
-        // A v0.1 reader still decodes the payment state as it did.
-        XCTAssertEqual(try JSONDecoder().decode(WalletBackupV1.self, from: rewritten).paykitPaymentState, payload.paykitPaymentState)
+        let readByThreeTwo = try JSONDecoder().decode(ThreeTwoWalletBackup.self, from: rewritten).paykitPaymentState
+        XCTAssertEqual(readByThreeTwo, try JSONDecoder().decode(ThreeTwoWalletBackup.self, from: masterBackup).paykitPaymentState)
+        XCTAssertEqual(readByThreeTwo.pendingProofs.map(\.requestId.paymentRequestId), ["older"])
+        XCTAssertEqual(readByThreeTwo.activeOnchainAttempt?.amountSats, "1000")
     }
 
     func testAnUpdatedWalletTakesThePaykitFieldsFromItsRemoteBackupOnce() async throws {
@@ -1021,31 +1030,90 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         ]
     }
 
-    func testARequestPaymentNewerThanTheBackupGoesUpWithItsLocalProofAsThreeTwoRestoresIt() throws {
-        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
-        let remote = try LegacyPaykitWalletBackup(JSONDecoder().decode(WalletBackupV1.self, from: masterBackup))
-        let attempt = try requestAttempt(payer: payer)
-
-        let state = try XCTUnwrap(remote.paymentState(activeOnchainAttempt: attempt, localProofs: [localProof(payer: payer)]))
-
-        guard case let .array(proofs) = state.legacyPaykitState["pendingProofs"], case let .object(added) = proofs.last else {
-            return XCTFail("The local proof is not backed up")
-        }
-        XCTAssertEqual(proofs.count, 2, "The older remote proof stays")
-        XCTAssertEqual(added["requestId"], .object([
-            "paymentRequestId": .string("r"), "counterparty": .string("c"), "billingPeriodStartsAt": .null,
-        ]))
-        XCTAssertEqual(added["onchainMatchingTransactionIdsBeforeAttempt"], .array([]), "3.2.0 requires the field")
-        XCTAssertNil(added["onchainLocalFollowupComplete"], "Device-only fields stay on the device")
-
-        let again = try XCTUnwrap(LegacyPaykitWalletBackup(paykitPaymentState: state.legacyPaykitState)
-            .paymentState(activeOnchainAttempt: attempt, localProofs: [localProof(payer: payer)]))
-        XCTAssertEqual(again.legacyPaykitState, state.legacyPaykitState, "A proof already backed up is not added twice")
+    /// What a wallet updated from 3.2.0 keeps: its remote backup's fields and the payments 3.2.0 stored on the device.
+    private func retained(
+        remote: Data?, proofs: [[String: JSONValue]] = [], usdtPayments: Data? = nil
+    ) async throws -> LegacyPaykitWalletBackup {
+        let storage = MemoryLegacyStorage()
+        storage.proofs = try proofs.isEmpty ? nil : JSONEncoder().encode(["proofs": proofs])
+        storage.usdtPayments = usdtPayments
+        return try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { remote }
     }
 
-    func testAPeriodicRequestPaymentGoesUpWithItsPeriodAsThreeTwoRestoresIt() throws {
+    private func readByThreeTwo(_ state: WalletBackupPaymentState?) throws -> ThreeTwoPaymentState {
+        try JSONDecoder().decode(ThreeTwoPaymentState.self, from: JSONEncoder().encode(state))
+    }
+
+    func testALightningProofQueuedAfterTheLastBackupGoesUp() async throws {
+        func lightningProof(_ requestId: String, proofData: String?) -> [String: JSONValue] {
+            [
+                "identity": .string("payer"), "requestId": .object(["paymentRequestId": .string(requestId), "counterparty": .string("c")]),
+                "paymentAppId": .string("bitkit"), "paymentEndpointIdentifier": .string("btc-lightning-bolt11"),
+                "kind": .string("bitcoin-bolt11-preimage"), "paymentStarted": .bool(true), "paymentIdentifier": .string("hash"),
+                "proofData": proofData.map(JSONValue.string) ?? .null, "onchainLocalFollowupComplete": .bool(false),
+            ]
+        }
+        let proofs = [lightningProof("older", proofData: "preimage-1"), lightningProof("queued", proofData: "preimage-2")]
+
+        let updated = try await retained(remote: masterBackup, proofs: proofs)
+        let state = try updated.paymentState(activeOnchainAttempt: nil)
+        let read = try readByThreeTwo(state)
+        XCTAssertEqual(read.pendingProofs.map(\.requestId.paymentRequestId), ["older", "queued"], "Each payment goes up once")
+        XCTAssertEqual(read.pendingProofs.map(\.proofData), ["preimage-1", "preimage-2"], "The device's copy is the newer one")
+        XCTAssertEqual(read.usdt?.receipts.map(\.paymentId), ["older"], "Records only the backup has stay")
+        guard case let .array(backedUp) = state?.legacyPaykitState["pendingProofs"], case let .object(queued) = backedUp.last else {
+            return XCTFail("The queued proof is not backed up")
+        }
+        XCTAssertNil(queued["onchainLocalFollowupComplete"], "Device-only fields stay on the device")
+
+        let neverBackedUp = try await retained(remote: nil, proofs: proofs)
+        XCTAssertEqual(try readByThreeTwo(neverBackedUp.paymentState(activeOnchainAttempt: nil)).pendingProofs.count, 2)
+    }
+
+    func testAUsdtReceiptAndPaymentRecordedAfterTheLastBackupGoUp() async throws {
+        // As 3.2.0 encoded them: dates as seconds since 2001, amounts with their asset.
+        let stored = Data(#"""
+        {"attempts":[{"quoteId":"quote","wallet":"42161:wallet","identity":"payer","contact":"c",
+                      "requestId":{"paymentRequestId":"paid","counterparty":"c","billingPeriodStartsAt":1},
+                      "billingPeriod":{"startsAt":1,"endsAt":2,"startsAtTimestamp":"2026-12-01T00:00:00.5Z",
+                                       "endsAtTimestamp":"2027-01-01T00:00:00Z"},
+                      "proof":{"type":"erc20-transfer-eip712","chain_id":"42161","transaction_hash":"0x1","receipt_log_index":"0",
+                               "signature":"0x2"},
+                      "proofQueued":false,"paymentStarted":true}],
+         "receipts":[{"wallet":"42161:wallet","identity":"payer",
+                      "requestId":{"paymentRequestId":"received","counterparty":"c","billingPeriodStartsAt":0.5},
+                      "paymentId":"newer","proofEventId":"event","verified":true,"transferId":"transfer",
+                      "amount":{"asset":"usdt","atomic":5000000},"receivedAt":1.25,"underpaid":false,"afterExpiry":false,
+                      "beforeRequest":false}]}
+        """#.utf8)
+
+        let updated = try await retained(remote: masterBackup, usdtPayments: stored)
+        let usdt = try XCTUnwrap(readByThreeTwo(updated.paymentState(activeOnchainAttempt: nil)).usdt)
+
+        XCTAssertEqual(usdt.receipts.map(\.paymentId), ["older", "newer"])
+        let receipt = try XCTUnwrap(usdt.receipts.last)
+        XCTAssertEqual(receipt.requestId.billingPeriodStartsAt, "2001-01-01T00:00:00.500Z")
+        XCTAssertEqual(receipt.amountAtomic, 5_000_000)
+        XCTAssertEqual(receipt.receivedAtMillis, 978_307_201_250)
+        XCTAssertTrue(receipt.verified)
+        let attempt = try XCTUnwrap(usdt.attempts.first)
+        XCTAssertEqual(attempt.requestId?.billingPeriodStartsAt, "2026-12-01T00:00:00.5Z")
+        XCTAssertEqual(attempt.billingPeriod?.endsAt, "2027-01-01T00:00:00Z")
+        XCTAssertEqual(attempt.proof?.transaction_hash, "0x1")
+    }
+
+    func testARequestPaymentNewerThanTheBackupGoesUpWithItsLocalProofAsThreeTwoRestoresIt() async throws {
         let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
-        let remote = try LegacyPaykitWalletBackup(JSONDecoder().decode(WalletBackupV1.self, from: masterBackup))
+
+        let updated = try await retained(remote: masterBackup, proofs: [localProof(payer: payer)])
+        let read = try readByThreeTwo(updated.paymentState(activeOnchainAttempt: requestAttempt(payer: payer)))
+
+        XCTAssertEqual(read.pendingProofs.map(\.requestId.paymentRequestId), ["older", "r"], "The older remote proof stays")
+        XCTAssertTrue(try read.restoresItsAttempt())
+    }
+
+    func testAPeriodicRequestPaymentGoesUpWithItsPeriodAsThreeTwoRestoresIt() async throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
         let (startsAt, endsAt) = ("2026-12-01T00:00:00Z", "2027-01-01T00:00:00Z")
         func periodic(_ start: String) -> [String: JSONValue] {
             var proof = localProof(payer: payer)
@@ -1056,49 +1124,69 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
             ])
             return proof
         }
+        let attempt = try requestAttempt(payer: payer, periodStartsAt: startsAt)
 
-        let state = try XCTUnwrap(remote.paymentState(
-            activeOnchainAttempt: requestAttempt(payer: payer, periodStartsAt: startsAt),
-            localProofs: [periodic("2026-11-01T00:00:00Z"), periodic(startsAt)]
-        ))
+        let updated = try await retained(remote: masterBackup, proofs: [periodic("2026-11-01T00:00:00Z"), periodic(startsAt)])
+        let read = try readByThreeTwo(updated.paymentState(activeOnchainAttempt: attempt))
+        XCTAssertEqual(read.pendingProofs.map(\.billingPeriod?.startsAt), [nil, "2026-11-01T00:00:00Z", startsAt])
+        XCTAssertEqual(read.pendingProofs.last?.billingPeriod?.endsAt, endsAt)
+        XCTAssertTrue(try read.restoresItsAttempt())
 
-        guard case let .array(proofs) = state.legacyPaykitState["pendingProofs"], case let .object(added) = proofs.last else {
-            return XCTFail("The local proof is not backed up")
-        }
-        XCTAssertEqual(added["requestId"], .object([
-            "paymentRequestId": .string("r"), "counterparty": .string("c"), "billingPeriodStartsAt": .string(startsAt),
-        ]))
-        XCTAssertEqual(added["billingPeriod"], .object(["startsAt": .string(startsAt), "endsAt": .string(endsAt)]))
-        XCTAssertThrowsError(try remote.paymentState(
-            activeOnchainAttempt: requestAttempt(payer: payer, periodStartsAt: startsAt), localProofs: [localProof(payer: payer)]
-        ), "A proof for no period doesn't pay this one")
+        let respelled = try await retained(remote: masterBackup, proofs: [periodic("2026-12-01T00:00:00.000Z")])
+        XCTAssertNoThrow(try respelled.paymentState(activeOnchainAttempt: attempt), "The same instant spelled otherwise matches")
 
-        let respelled = try XCTUnwrap(remote.paymentState(
-            activeOnchainAttempt: requestAttempt(payer: payer, periodStartsAt: startsAt), localProofs: [periodic("2026-12-01T00:00:00.000Z")]
-        ))
-        guard case let .array(respelledProofs) = respelled.legacyPaykitState["pendingProofs"] else { return XCTFail("No proofs") }
-        XCTAssertEqual(respelledProofs.count, 2, "The same instant spelled otherwise matches")
-        let again = try XCTUnwrap(LegacyPaykitWalletBackup(paykitPaymentState: respelled.legacyPaykitState).paymentState(
-            activeOnchainAttempt: requestAttempt(payer: payer, periodStartsAt: "2026-12-01T00:00:00.000+00:00"), localProofs: []
-        ))
-        XCTAssertEqual(again.legacyPaykitState, respelled.legacyPaykitState, "A backed-up proof matches however its start is spelled")
+        let unperiodic = try await retained(remote: masterBackup, proofs: [localProof(payer: payer)])
+        XCTAssertThrowsError(try unperiodic.paymentState(activeOnchainAttempt: attempt), "A proof for no period doesn't pay this one")
 
         var periodWithoutTimestamps = localProof(payer: payer)
         periodWithoutTimestamps["requestId"] = .object([
             "paymentRequestId": .string("r"), "counterparty": .string("c"), "billingPeriodStartsAt": .int(1),
         ])
-        XCTAssertThrowsError(try remote.paymentState(
-            activeOnchainAttempt: requestAttempt(payer: payer), localProofs: [periodWithoutTimestamps]
-        ), "A periodic proof never pays a request with no period")
+        let periodicOnly = try await retained(remote: masterBackup, proofs: [periodWithoutTimestamps])
+        XCTAssertThrowsError(
+            try periodicOnly.paymentState(activeOnchainAttempt: requestAttempt(payer: payer)),
+            "A periodic proof never pays a request with no period"
+        )
     }
 
-    func testARequestPaymentWithoutAMatchingProofDefersTheUpload() throws {
+    func testAFractionalPeriodStartKeepsItsTextAndRestoresOntoTheAttemptThreeTwoSaved() async throws {
         let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
-        let remote = try LegacyPaykitWalletBackup(JSONDecoder().decode(WalletBackupV1.self, from: masterBackup))
+        let startsAt = "2026-12-01T00:00:00.123456789Z"
+        // 3.2.0 added the fraction to the whole seconds since 1970, and its journal keeps that date.
+        let savedStart = Date(timeIntervalSince1970: 1_796_083_200 + 0.123456789)
+        var saved = try JSONDecoder().decode(
+            [String: JSONValue].self, from: JSONEncoder().encode(requestAttempt(payer: payer).restored(wallet: wallet))
+        )
+        saved["requestId"] = .object([
+            "paymentRequestId": .string("r"), "counterparty": .string("c"),
+            "billingPeriodStartsAt": .double(savedStart.timeIntervalSinceReferenceDate),
+        ])
+        let attempts = OnchainSendAttemptService(store: MemoryAttemptStore())
+        try await attempts.restoreBackup(JSONDecoder().decode(OnchainSendAttempt.self, from: JSONEncoder().encode(saved)))
+        var proof = localProof(payer: payer)
+        proof["billingPeriod"] = .object([
+            "startsAt": .double(savedStart.timeIntervalSinceReferenceDate), "endsAt": .int(2),
+            "startsAtTimestamp": .string(startsAt), "endsAtTimestamp": .string("2027-01-01T00:00:00Z"),
+        ])
 
-        XCTAssertThrowsError(try remote.paymentState(
-            activeOnchainAttempt: requestAttempt(payer: payer), localProofs: [localProof(payer: payer, address: "bcrt1qother")]
-        ), "3.2.0 would refuse this backup")
+        let updated = try await retained(remote: nil, proofs: [proof])
+        let snapshot = try await attempts.backupSnapshot(wallet: wallet)
+        let state = try XCTUnwrap(updated.paymentState(activeOnchainAttempt: snapshot))
+        XCTAssertTrue(try readByThreeTwo(state).restoresItsAttempt())
+
+        let backedUp = try XCTUnwrap(state.activeOnchainAttempt)
+        XCTAssertEqual(backedUp.requestId?.billingPeriodStartsAt, startsAt, "The attempt names its period as its proof does")
+        XCTAssertEqual(try backedUp.restored(wallet: wallet).requestId?.billingPeriodStartsAt, savedStart)
+        // A restore interrupted after it saved the attempt runs again over it.
+        try await attempts.restoreBackup(backedUp.restored(wallet: wallet))
+    }
+
+    func testARequestPaymentWithoutAMatchingProofDefersTheUpload() async throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+
+        let updated = try await retained(remote: masterBackup, proofs: [localProof(payer: payer, address: "bcrt1qother")])
+
+        XCTAssertThrowsError(try updated.paymentState(activeOnchainAttempt: requestAttempt(payer: payer)), "3.2.0 would refuse this backup")
     }
 
     func testAWalletWithoutPaykitStateWritesOnlyItsAttemptInTheV01Shape() async throws {
@@ -1119,8 +1207,162 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
 
 private final class MemoryLegacyStorage: @unchecked Sendable {
     var data: Data?
+    var proofs: Data?
+    var usdtPayments: Data?
 
     var storage: LegacyPaykitWalletBackup.Storage {
-        LegacyPaykitWalletBackup.Storage(load: { self.data }, save: { self.data = $0 })
+        LegacyPaykitWalletBackup.Storage(
+            load: { self.data }, save: { self.data = $0 }, loadProofs: { self.proofs }, loadUsdtPayments: { self.usdtPayments }
+        )
+    }
+}
+
+/// The wallet backup as 3.2.0 reads it: its field names, types and required fields, apart from the readers of this version.
+private struct ThreeTwoWalletBackup: Decodable {
+    let version: Int
+    let createdAt: UInt64
+    let transfers: [Transfer]
+    let paykitPaymentState: ThreeTwoPaymentState
+}
+
+private struct ThreeTwoPaymentState: Decodable, Equatable {
+    struct RequestID: Decodable, Equatable {
+        let paymentRequestId: String
+        let counterparty: String
+        let billingPeriodStartsAt: String?
+    }
+
+    struct Period: Decodable, Equatable {
+        let startsAt: String
+        let endsAt: String
+    }
+
+    struct Subscription: Decodable, Equatable {
+        struct ID: Decodable, Hashable {
+            let paymentRequestId: String
+            let counterparty: String
+        }
+
+        struct Acceptance: Decodable, Equatable {
+            let id: ID
+            let acceptedAt: String
+        }
+
+        let acceptances: [Acceptance]
+        let presentedProposalIds: Set<ID>
+    }
+
+    struct Proof: Decodable, Equatable {
+        enum Kind: String, Decodable {
+            case lightning = "bitcoin-bolt11-preimage"
+            case onchain = "bitcoin-onchain-txid"
+            case usdt = "erc20-transfer-eip712"
+        }
+
+        let identity: String
+        let requestId: RequestID
+        let paymentAppId: String
+        let paymentEndpointIdentifier: String
+        let kind: Kind
+        let paymentStarted: Bool
+        let paymentIdentifier: String?
+        let proofData: String?
+        let billingPeriod: Period?
+        let onchainAddress: String?
+        let onchainAmountSats: UInt64?
+        let onchainWalletId: String?
+        let onchainMatchingTransactionIdsBeforeAttempt: Set<String>
+        let onchainAcceptanceVerified: Bool?
+    }
+
+    struct Attempt: Decodable, Equatable {
+        struct Wallet: Decodable, Equatable {
+            let kind: String
+            let network: String
+            let binding: String
+            let sourceIndex: String
+        }
+
+        let version: Int
+        let wallet: Wallet
+        let attemptId: String
+        let requestId: RequestID?
+        let payerIdentity: String?
+        let address: String
+        let amountSats: String
+        let isMaxAmount: Bool
+        let status: String
+        let candidateTxids: [String]
+        let feeRateSatsPerVByte: String
+    }
+
+    struct Usdt: Decodable, Equatable {
+        struct Attempt: Decodable, Equatable {
+            struct Proof: Decodable, Equatable {
+                let type: String
+                let chain_id: String
+                let transaction_hash: String
+                let receipt_log_index: String
+                let signature: String
+            }
+
+            let quoteId: String
+            let wallet: String
+            let identity: String
+            let contact: String
+            let requestId: RequestID?
+            let billingPeriod: Period?
+            let proof: Proof?
+            let proofQueued: Bool
+            let paymentStarted: Bool
+        }
+
+        struct Receipt: Decodable, Equatable {
+            let wallet: String
+            let identity: String
+            let requestId: RequestID
+            let paymentId: String
+            let proofEventId: String
+            let verified: Bool
+            let transferId: String
+            let amountAtomic: UInt64
+            let receivedAtMillis: Int64
+            let underpaid: Bool
+            let afterExpiry: Bool
+            let beforeRequest: Bool?
+        }
+
+        let attempts: [Attempt]
+        let receipts: [Receipt]
+    }
+
+    let subscriptions: [String: Subscription]
+    let pendingProofs: [Proof]
+    let activeOnchainAttempt: Attempt?
+    let usdt: Usdt?
+    let acceptedOneTimeRequests: [String: [RequestID]]?
+    let sentReceipts: [String: [String]]?
+
+    /// Whether 3.2.0 restores the backed-up request payment: only beside its payer's started on-chain proof.
+    func restoresItsAttempt() throws -> Bool {
+        let attempt = try XCTUnwrap(activeOnchainAttempt)
+        let request = try XCTUnwrap(attempt.requestId)
+        return try pendingProofs.contains { proof in
+            guard proof.requestId.paymentRequestId == request.paymentRequestId, proof.requestId.counterparty == request.counterparty,
+                  try Self.date(proof.billingPeriod?.startsAt) == Self.date(request.billingPeriodStartsAt)
+            else { return false }
+            return proof.identity == attempt.payerIdentity && proof.kind == .onchain && proof.paymentStarted &&
+                proof.onchainWalletId == nil && proof.onchainAddress == attempt.address &&
+                proof.onchainAmountSats.map(String.init) == attempt.amountSats
+        }
+    }
+
+    /// 3.2.0 adds the fraction to the whole seconds since 1970.
+    static func date(_ timestamp: String?) throws -> Date? {
+        guard let timestamp else { return nil }
+        let parts = timestamp.dropLast().split(separator: ".")
+        let whole = try XCTUnwrap(ISO8601DateFormatter().date(from: parts[0] + "Z"))
+        let nanoseconds = parts.count == 2 ? Int(parts[1].padding(toLength: 9, withPad: "0", startingAt: 0)) : 0
+        return try Date(timeIntervalSince1970: whole.timeIntervalSince1970 + Double(XCTUnwrap(nanoseconds)) / 1_000_000_000)
     }
 }

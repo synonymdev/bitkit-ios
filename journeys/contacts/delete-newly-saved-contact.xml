@@ -1,8 +1,7 @@
 <journey name="delete newly saved contact">
   <description>
     Requires an authenticated disposable identity, a valid contact not already saved and a build with
-    Paykit UI enabled. Deleting blocks the peer in the Paykit wallet and adding it again unblocks it.
-    No payment is sent.
+    Paykit UI enabled. No payment is sent.
   </description>
   <actions>
     <action>Open Contacts and add the contact by its Pubky key</action>

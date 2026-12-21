@@ -82,9 +82,11 @@ final class ContactImportUITests: XCTestCase {
 
         continueButton.tap()
         waitForPendingSave()
-        leaveImport()
+        app.buttons["NavigationBack"].tap()
         XCTAssertTrue(select.waitForExistence(timeout: uiTimeout))
-        XCTAssertFalse(continueButton.exists)
+        XCTAssertEqual(app.staticTexts["ContactImportFixturePreview"].label, "Preview retained", "The overview is still part of the import")
+        leaveImport()
+        XCTAssertTrue(select.waitForNonExistence(timeout: uiTimeout))
 
         finishSaveAfterLeaving(expectedSaves: 2)
     }
@@ -111,8 +113,12 @@ final class ContactImportUITests: XCTestCase {
     }
 
     private func leaveImport() {
-        app.buttons["ContactImportFixtureLeave"].tap()
-        XCTAssertEqual(app.staticTexts["ContactImportFixturePreview"].label, "Preview cleared")
+        app.buttons["NavigationBack"].tap()
+        let cleared = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "Preview cleared"),
+            object: app.staticTexts["ContactImportFixturePreview"]
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: uiTimeout), .completed)
     }
 
     private func finishSaveAfterLeaving(expectedSaves: Int) {

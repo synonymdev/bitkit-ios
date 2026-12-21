@@ -371,10 +371,7 @@ struct AppScene: View {
                     check.isCurrent() && pubkyProfile.automaticPaykitSession == session
                 }
             }
-            .onChange(of: navigation.currentRoute) { oldRoute, newRoute in
-                guard shouldDiscardPendingImport(currentRoute: oldRoute, destination: newRoute) else { return }
-                contactsManager.clearPendingImport()
-            }
+            .discardsPendingImportOnLeaving(route: navigation.currentRoute, contactsManager: contactsManager)
             .onChange(of: pubkyProfile.adoptedSourceLost) { _, lost in
                 if lost {
                     pubkyProfile.adoptedSourceLost = false

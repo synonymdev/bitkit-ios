@@ -369,13 +369,13 @@ enum PubkyService {
     // MARK: - Sign Out
 
     /// Revokes the grant and forgets the session.
-    static func signOut() async throws {
-        try await PubkySessionService.shared.signOut()
+    static func signOut(by deadline: ContinuousClock.Instant = PubkySessionService.signOutDeadline()) async throws {
+        try await PubkySessionService.shared.signOut(by: deadline)
     }
 
     /// Forgets the session on this device without revoking it.
-    static func forgetSessionAccess() async throws {
-        try await PubkySessionService.shared.forgetSessionAccess()
+    static func forgetSessionAccess(by deadline: ContinuousClock.Instant = PubkySessionService.signOutDeadline()) async throws {
+        try await PubkySessionService.shared.forgetSessionAccess(by: deadline)
     }
 }
 
@@ -660,26 +660,46 @@ actor PubkySessionService {
         profileTeardowns = max(profileTeardowns - 1, 0)
     }
 
+    /// The time the server gets in all when an identity leaves this phone, from now.
+    nonisolated static func signOutDeadline() -> ContinuousClock.Instant {
+        .now.advanced(by: .seconds(5))
+    }
+
     /// Voids the change running now at once, then waits its turn; a change asked before it finds the teardown running and
-    /// does nothing.
-    func signOut() async throws {
-        try await tearDown {
+    /// does nothing. The session ends on this phone whether or not the server ends it by `deadline`.
+    func signOut(by deadline: ContinuousClock.Instant = PubkySessionService.signOutDeadline()) async throws {
+        try await tearDown(by: deadline) {
             if let session = self.session {
-                try await self.backend.revoke(session.sessionSecret)
+                await self.endOnServer(session, by: deadline)
             }
             try self.forgetSessionAccessNow()
         }
     }
 
-    func forgetSessionAccess() async throws {
-        try await tearDown { try self.forgetSessionAccessNow() }
+    func forgetSessionAccess(by deadline: ContinuousClock.Instant = PubkySessionService.signOutDeadline()) async throws {
+        try await tearDown(by: deadline) { try self.forgetSessionAccessNow() }
     }
 
-    private func tearDown(_ body: @escaping () async throws -> Void) async throws {
+    private func endOnServer(_ session: PubkyGrantSession, by deadline: ContinuousClock.Instant) async {
+        let revoke = backend.revoke
+        let ended: Void? = await withDeadline(deadline) {
+            do {
+                try await revoke(session.sessionSecret)
+            } catch {
+                Logger.warn("Pubky session not ended on the server: \(error)", context: "PubkySessionService")
+            }
+        }
+        if ended == nil {
+            Logger.warn("Ending the Pubky session on the server timed out", context: "PubkySessionService")
+        }
+    }
+
+    /// The change running before it is void already, so one the server never answers is not waited for past `deadline`.
+    private func tearDown(by deadline: ContinuousClock.Instant, _ body: @escaping () async throws -> Void) async throws {
         voidPendingWork()
         profileTeardowns += 1
         defer { profileTeardowns = max(profileTeardowns - 1, 0) }
-        try await oneAtATime {
+        try await oneAtATime(waitingUntil: deadline) {
             self.voidPendingWork()
             try await body()
         }
@@ -704,14 +724,20 @@ actor PubkySessionService {
         session = nil
     }
 
-    /// Runs `change` after every sign-in change asked before it has ended.
-    private func oneAtATime<T: Sendable>(_ change: @escaping () async throws -> T) async throws -> T {
+    /// Runs `change` after every sign-in change asked before it has ended, or at `deadline`.
+    private func oneAtATime<T: Sendable>(
+        waitingUntil deadline: ContinuousClock.Instant? = nil, _ change: @escaping () async throws -> T
+    ) async throws -> T {
         let previous = signInChanges
         if previous != nil {
             backend.queuedSignInChange()
         }
         let step = Task {
-            await previous?.value
+            if let deadline {
+                _ = await withDeadline(deadline) { await previous?.value }
+            } else {
+                await previous?.value
+            }
             return try await change()
         }
         signInChanges = Task { _ = await step.result }

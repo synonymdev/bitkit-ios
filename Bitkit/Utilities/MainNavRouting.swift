@@ -78,7 +78,7 @@ final class ContactLinkRouter {
     }
 
     typealias Prepare = @MainActor (URL, AppViewModel, PubkyProfileManager, ContactsManager, @escaping @MainActor () -> Bool) async -> Bool
-    typealias AwaitWallet = @MainActor (_ isWanted: @escaping @MainActor () -> Bool) async throws -> ContactLinkWalletWait
+    typealias AwaitWallet = @MainActor (_ isWanted: @escaping @MainActor () -> Bool) async throws -> Bool
 
     private let isPaykitUIEnabled: () -> Bool
     private let prepare: Prepare
@@ -206,15 +206,14 @@ final class ContactLinkRouter {
         isCurrent: @escaping @MainActor () -> Bool,
         awaitWallet: AwaitWallet
     ) async -> Bool {
-        let wait: ContactLinkWalletWait
+        let isOpen: Bool
         do {
-            wait = try await awaitWallet(isCurrent)
+            isOpen = try await awaitWallet(isCurrent)
         } catch {
             return false
         }
         guard isCurrent() else { return false }
-        switch wait {
-        case .open:
+        if isOpen {
             do {
                 return try await preparePubkyContactLink(
                     profile: profile, contacts: contacts, linkPublicKey: PubkyContactLink.publicKey(from: url)
@@ -224,12 +223,6 @@ final class ContactLinkRouter {
             } catch {
                 Logger.warn("Failed to load contacts once the wallet opened: \(error)", context: "ContactLinkRouter")
             }
-        case .takeoverPending:
-            app.dropPendingDeepLink(url)
-            app.toast(type: .error, title: t("contacts__signer_takeover_title"), description: t("contacts__signer_takeover_text"))
-            return false
-        case .timedOut:
-            break
         }
         guard isCurrent() else { return false }
         app.dropPendingDeepLink(url)
