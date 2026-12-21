@@ -6,7 +6,8 @@ struct UsdtRecoveryBackupV1: Codable {
     let version: Int
     let usdtWallet: String
     /// Paykit v0.1 USDT payment state. Older records keep theirs until a later version migrates them; new records write an
-    /// empty one, as readers of the v0.1 format require it. Absent from records written while it was dropped.
+    /// empty one, as readers of the v0.1 format require it: the wallet backup carries what this device recorded
+    /// (`LegacyPaykitWalletBackup`). Absent from records written while it was dropped.
     var paykitUsdtState: JSONValue? = nil
 
     static let emptyPaykitUsdtState = JSONValue.object(["attempts": .array([]), "receipts": .array([])])
