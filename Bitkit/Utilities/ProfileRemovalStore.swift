@@ -14,10 +14,18 @@ final class ProfileRemovalStore: @unchecked Sendable {
         let scope: Scope
     }
 
-    enum StoreError: Error {
+    enum StoreError: LocalizedError {
         case unavailable
         case pending
         case changed
+
+        var errorDescription: String? {
+            switch self {
+            case .unavailable: t("profile__recovery_unavailable")
+            case .pending: t("profile__recovery_pending")
+            case .changed: nil
+            }
+        }
     }
 
     static let didChange = Notification.Name("ProfileRemovalStoreDidChange")
