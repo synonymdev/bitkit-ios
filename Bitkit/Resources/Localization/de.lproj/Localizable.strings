@@ -2138,7 +2138,4 @@
 "subscriptions__allowance_auto_paid" = "Automatisch bezahlt";
 
 "wallet__balance_updating" = "Kontostand wird aktualisiert…";
-"contacts__signer_takeover_title" = "Dieses Gerät für Zahlungen verwenden?";
-"contacts__signer_takeover_text" = "Deine Zahlungsidentität ist auf einem anderen Gerät eingerichtet. Bitkit kann das Signieren hier übernehmen; das andere Gerät führt dann keine Zahlungen mehr für diese Identität aus.";
-"contacts__signer_takeover_confirm" = "Dieses Gerät verwenden";
 "contacts__unavailable_ring" = "Kontakte sind für ein aus Pubky Ring verknüpftes pubky noch nicht verfügbar.";

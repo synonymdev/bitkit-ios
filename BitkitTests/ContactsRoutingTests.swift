@@ -11,26 +11,18 @@ final class ContactsRoutingTests: XCTestCase {
         let opened = try await ContactsManager.awaitWallet(limit: .seconds(5), poll: .milliseconds(1), isOpen: {
             checks += 1
             return checks >= 3
-        }, isTakeoverPending: { false })
-        XCTAssertEqual(opened, .open)
+        })
+        XCTAssertTrue(opened)
 
-        let held = try await ContactsManager.awaitWallet(limit: .seconds(5), isOpen: { false }, isTakeoverPending: { true })
-        XCTAssertEqual(held, .takeoverPending, "A takeover question stops the wait at once")
-
-        let timedOut = try await ContactsManager.awaitWallet(
-            limit: .milliseconds(20),
-            poll: .milliseconds(5),
-            isOpen: { false },
-            isTakeoverPending: { false }
-        )
-        XCTAssertEqual(timedOut, .timedOut)
+        let openedInTime = try await ContactsManager.awaitWallet(limit: .milliseconds(20), poll: .milliseconds(5), isOpen: { false })
+        XCTAssertFalse(openedInTime)
 
         var wanted = true
         do {
             _ = try await ContactsManager.awaitWallet(limit: .seconds(5), poll: .milliseconds(1), isWanted: { wanted }, isOpen: {
                 wanted = false
                 return false
-            }, isTakeoverPending: { false })
+            })
             XCTFail("A link that is no longer wanted stops waiting")
         } catch is CancellationError {}
 
@@ -39,7 +31,7 @@ final class ContactsRoutingTests: XCTestCase {
             _ = try await ContactsManager.awaitWallet(limit: .seconds(5), isWanted: { wanted }, isOpen: {
                 wanted = false
                 return true
-            }, isTakeoverPending: { false })
+            })
             XCTFail("A wallet that opened after a sign-out answers no link")
         } catch is CancellationError {}
     }
@@ -504,7 +496,7 @@ final class ContactsRoutingTests: XCTestCase {
         let router = ContactLinkRouter(isPaykitUIEnabled: { true }, awaitWallet: { _ in
             waits += 1
             contacts.isWalletOpen = true
-            return .open
+            return true
         })
         router.mounted(isSceneActive: true)
         let app = AppViewModel()

@@ -1468,25 +1468,16 @@ private extension PubkyProfile {
     }
 }
 
-/// How a contact link's wait for the Paykit wallet ended.
-enum ContactLinkWalletWait: Equatable {
-    case open
-    /// The wallet is held until the user answers the signer takeover question.
-    case takeoverPending
-    case timedOut
-}
-
 extension ContactsManager {
-    /// The one wait for the Paykit wallet that contacts are read from and saved to: up to `limit`, as Android does, and
-    /// stops at once when a signer takeover holds it. Throws `CancellationError` when the caller is cancelled or the link
-    /// is no longer wanted, such as after a newer link, a sign-out or a profile deletion.
+    /// The one wait for the Paykit wallet that contacts are read from and saved to: returns whether it opened within
+    /// `limit`, the same as on Android. Throws `CancellationError` when the caller is cancelled or the link is no longer
+    /// wanted, such as after a newer link, a sign-out or a profile deletion.
     nonisolated static func awaitWallet(
         limit: Duration = .seconds(30),
         poll: Duration = .milliseconds(250),
         isWanted: @MainActor () -> Bool = { true },
-        isOpen: () async -> Bool = { await PaykitWalletService.shared.nativeWallet != nil },
-        isTakeoverPending: @MainActor () -> Bool = { PaykitSignerTakeover.shared.isPending }
-    ) async throws -> ContactLinkWalletWait {
+        isOpen: () async -> Bool = { await PaykitWalletService.shared.nativeWallet != nil }
+    ) async throws -> Bool {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: limit)
         while true {
@@ -1495,12 +1486,9 @@ extension ContactsManager {
             // The check can outlast a sign-out or deletion, whose link then gets no answer.
             guard await isWanted() else { throw CancellationError() }
             if isOpen {
-                return .open
+                return true
             }
-            if await isTakeoverPending() {
-                return .takeoverPending
-            }
-            guard clock.now < deadline else { return .timedOut }
+            guard clock.now < deadline else { return false }
             try await Task.sleep(for: poll)
         }
     }

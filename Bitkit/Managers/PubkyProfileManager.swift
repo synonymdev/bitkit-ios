@@ -1598,21 +1598,26 @@ class PubkyProfileManager: ObservableObject {
 
     /// A profile deletion signs out here too, so both remove the v0.1 endpoints while the session still allows it.
     private func signOut(allowDuringProfileDeletion: Bool) async throws {
+        let deadline = PubkySessionService.signOutDeadline()
+        let (forget, end) = (Self.forgetUnrestoredSession, Self.endSignedInSession)
         try await signOutOrForget(
             allowDuringProfileDeletion: allowDuringProfileDeletion,
-            forgetSessionAccess: Self.forgetUnrestoredSession,
-            signOutRestored: Self.endSignedInSession
+            deadline: deadline,
+            forgetSessionAccess: { try await forget(deadline) },
+            signOutRestored: { try await end(deadline) }
         )
     }
 
     /// Forgets on this device a session that never restored, which can't be ended at its homeserver; a test seam.
-    static var forgetUnrestoredSession: @Sendable () async throws -> Void = { try await PubkyService.forgetSessionAccess() }
+    static var forgetUnrestoredSession: @Sendable (ContinuousClock.Instant) async throws -> Void = {
+        try await PubkyService.forgetSessionAccess(by: $0)
+    }
 
     /// Ends a restored session at its homeserver for a sign-out or profile deletion; a test seam.
-    static var endSignedInSession: @Sendable () async throws -> Void = {
+    static var endSignedInSession: @Sendable (ContinuousClock.Instant) async throws -> Void = { deadline in
         try await endRestoredSession(
-            removeV01Endpoints: { await PaykitV01Endpoints.removeBeforeSessionEnds() },
-            revoke: { try await PubkyService.signOut() }
+            removeV01Endpoints: { await PaykitV01Endpoints.removeBeforeSessionEnds(by: deadline) },
+            revoke: { try await PubkyService.signOut(by: deadline) }
         )
     }
 
@@ -1628,17 +1633,21 @@ class PubkyProfileManager: ObservableObject {
         try await revoke()
     }
 
-    /// Waits for a restore already running, so an identity it restores is signed out rather than only forgotten.
+    /// Waits for a restore already running, so an identity it restores is signed out rather than only forgotten. The
+    /// identity leaves this phone at `deadline` whatever the server does.
     func signOutOrForget(
         allowDuringProfileDeletion: Bool,
+        deadline: ContinuousClock.Instant = PubkySessionService.signOutDeadline(),
         forgetSessionAccess: @escaping @Sendable () async throws -> Void = { try await PubkyService.forgetSessionAccess() },
         signOutRestored: @escaping @Sendable () async throws -> Void
     ) async throws {
-        while let initializationTask {
-            await initializationTask.value
+        _ = await withDeadline(deadline) { @MainActor [self] in
+            while let initializationTask {
+                await initializationTask.value
+            }
         }
         let isRestored = publicKey != nil
-        try await signOut(allowDuringProfileDeletion: allowDuringProfileDeletion, performSessionCleanup: {
+        try await signOut(allowDuringProfileDeletion: allowDuringProfileDeletion, deadline: deadline, performSessionCleanup: {
             try await Self.signOutCleanup(
                 isRestored: isRestored,
                 forgetSessionAccess: forgetSessionAccess,
@@ -1665,7 +1674,9 @@ class PubkyProfileManager: ObservableObject {
     }
 
     private func signOut(
-        allowDuringProfileDeletion: Bool, performSessionCleanup: @escaping @Sendable () async throws -> Void
+        allowDuringProfileDeletion: Bool,
+        deadline: ContinuousClock.Instant = PubkySessionService.signOutDeadline(),
+        performSessionCleanup: @escaping @Sendable () async throws -> Void
     ) async throws {
         // Refused at once, as a session change would be, rather than queued behind the deletion's own sign-out.
         guard !Self.isProfileDeletionInFlight || allowDuringProfileDeletion else { throw PubkyServiceError.identityChanged }
@@ -1686,7 +1697,8 @@ class PubkyProfileManager: ObservableObject {
         // The Paykit wallet runs on this identity's key and session, so it stops before they go, and nothing signs in or
         // opens it again until they are gone.
         await Self.beginProfileTeardown()
-        await Self.stopPaykitWallet()
+        // Its records are saved as they are written, so one that stops later loses nothing.
+        _ = await withDeadline(deadline) { await Self.stopPaykitWallet() }
         let clearAppState = Self.clearAppStateAfterSignOut
         do {
             try await Task.detached {

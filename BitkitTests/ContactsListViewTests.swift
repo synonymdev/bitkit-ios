@@ -65,60 +65,6 @@ final class ContactsListViewTests: XCTestCase {
         )
     }
 
-    func testTheSignerTakeoverAlertWaitsForASheetsSlideOutAndARecoverCancelsIt() async {
-        final class Updates {
-            var count = 0
-        }
-        let updates = Updates()
-        await SignerTakeoverAlert.follow(isPending: false, isCovered: false, wait: { XCTFail("A closed question doesn't wait") }) {
-            updates.count += 1
-        }
-        XCTAssertEqual(updates.count, 1, "A closed question clears at once")
-        await SignerTakeoverAlert.follow(isPending: true, isCovered: true, wait: { XCTFail("A covered question doesn't wait") }) {
-            updates.count += 1
-        }
-        XCTAssertEqual(updates.count, 2, "A covered question leaves the alert as it is at once")
-
-        let (released, release) = AsyncStream.makeStream(of: Void.self)
-        let (entered, enter) = AsyncStream.makeStream(of: Void.self)
-        let wait: @Sendable () async throws -> Void = {
-            enter.yield()
-            for await _ in released {
-                break
-            }
-            try Task.checkCancellation()
-        }
-        let recovered = Task { @MainActor in
-            await SignerTakeoverAlert.follow(isPending: true, isCovered: false, wait: wait) { updates.count += 1 }
-        }
-        for await _ in entered {
-            break
-        }
-        // A sheet covers the screen again before the slide-out ends: the task's key changes, which cancels it.
-        recovered.cancel()
-        release.yield()
-        await recovered.value
-        XCTAssertEqual(updates.count, 2, "A cancelled wait raises nothing")
-
-        await SignerTakeoverAlert.follow(isPending: true, isCovered: false, wait: {}) { updates.count += 1 }
-        XCTAssertEqual(updates.count, 3, "An uncovered question updates after the wait")
-    }
-
-    func testTheSignerTakeoverAlertFollowsTheQuestionAndWaitsForCoveringSheets() {
-        var alert = SignerTakeoverAlert()
-
-        alert.update(isPending: true, isCovered: true)
-        XCTAssertFalse(alert.isShowing, "It waits while a sheet covers the screen")
-        alert.update(isPending: true, isCovered: false)
-        XCTAssertTrue(alert.isShowing, "It shows once the sheet has closed")
-        alert.isShowing = false
-        XCTAssertFalse(alert.isShowing, "Closing it clears it, answered or not")
-        alert.update(isPending: true, isCovered: false)
-        XCTAssertTrue(alert.isShowing, "A question still open shows again on appearing or uncovering")
-        alert.update(isPending: false, isCovered: false)
-        XCTAssertFalse(alert.isShowing, "It closes once the question ends, even on screen")
-    }
-
     func testActiveLoadFailureStillShowsErrorWithExistingContacts() async {
         snapshotAppDefaultsDomain()
         let manager = SuspendedContactsListManager(error: TestError.offline)
@@ -157,7 +103,6 @@ final class ContactsListViewTests: XCTestCase {
             .environmentObject(NavigationViewModel())
             .environmentObject(profile)
             .environmentObject(manager)
-            .environmentObject(SheetViewModel())
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = UIHostingController(rootView: view)
         window.makeKeyAndVisible()

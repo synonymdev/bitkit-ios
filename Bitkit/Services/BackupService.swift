@@ -1492,9 +1492,7 @@ class BackupService {
                     usdtWallet: usdtSnapshot,
                     privatePaykitHighestReservedReceiveIndexByAddressType: reservedReceiveIndexes,
                     paykitSdkBackupState: legacyPaykit.paykitSdkBackupState,
-                    paykitPaymentState: legacyPaykit.paymentState(
-                        activeOnchainAttempt: activeOnchainAttempt, localProofs: LegacyPaykitWalletBackup.localProofs()
-                    ),
+                    paykitPaymentState: legacyPaykit.paymentState(activeOnchainAttempt: activeOnchainAttempt),
                     publicPaykitLegacyAddresses: legacyPublicAddresses
                 )
                 let data = try JSONEncoder().encode(payload)

@@ -300,6 +300,8 @@ struct WakeUnregistrar {
         } catch WakeError.GatewayRejected(401, _, _, _, _) {
             Logger.info("Wake gateway no longer knows this device", context: "Wake")
         }
+        // A wipe that stopped waiting has cleared the record; a late answer writes the old one nowhere.
+        guard try loadRegistration().registeredGatewayUrl != nil else { return true }
         record.device = nil
         record.sentToGatewayUrl = nil
         try saveRegistration(record)

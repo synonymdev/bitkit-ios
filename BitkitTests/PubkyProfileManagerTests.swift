@@ -1803,6 +1803,47 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testDisconnectEndsOnThisPhoneWhileTheServerAnswersNothing() async throws {
+        try await withEmptyIdentityStorage {
+            let savedStop = PubkyProfileManager.stopPaykitWallet
+            defer { PubkyProfileManager.stopPaykitWallet = savedStop }
+            let (resume, continuation) = AsyncStream<Void>.makeStream()
+            defer { continuation.finish() }
+            let waitForServer: @Sendable () async -> Void = { await Task.detached { for await _ in resume {} }.value }
+            PubkyProfileManager.stopPaykitWallet = { await waitForServer() }
+            let manager = RecoveryProfileManager()
+            let calls = LockedCalls()
+            let started = expectation(description: "Restore started")
+            let restore = Task {
+                await manager.initialize {
+                    started.fulfill()
+                    await waitForServer()
+                    return .restored(publicKey: "restored-identity")
+                }
+            }
+            await fulfillment(of: [started], timeout: 2)
+            let disconnected = expectation(description: "Disconnected while the server still answers nothing")
+
+            let disconnect = Task {
+                try await manager.signOutOrForget(
+                    allowDuringProfileDeletion: false,
+                    deadline: .now.advanced(by: .milliseconds(50)),
+                    forgetSessionAccess: { calls.append("forget") },
+                    signOutRestored: { calls.append("signOut") }
+                )
+                disconnected.fulfill()
+            }
+            await fulfillment(of: [disconnected], timeout: 5)
+            continuation.finish()
+            try await disconnect.value
+            await restore.value
+
+            XCTAssertEqual(calls.values, ["forget"])
+            XCTAssertNil(manager.publicKey, "A restore the server answers later never brings the identity back")
+        }
+    }
+
+    @MainActor
     func testRecoveryAsksForAnUpdateOnceAndStopsRetryingWhenPaykitStateIsNewer() async {
         let manager = RecoveryProfileManager()
         manager.isInitialized = true
@@ -5087,13 +5128,15 @@ enum TeardownSeams {
             PubkyProfileManager.endSignedInSession, PubkyProfileManager.forgetUnrestoredSession,
             PubkyProfileManager.clearAppStateAfterSignOut
         )
-        PubkyProfileManager.endSignedInSession = {}
-        PubkyProfileManager.forgetUnrestoredSession = {}
+        PubkyProfileManager.endSignedInSession = { _ in }
+        PubkyProfileManager.forgetUnrestoredSession = { _ in }
         PubkyProfileManager.clearAppStateAfterSignOut = {}
     }
 
     private static var savedSessionEnd: (
-        end: @Sendable () async throws -> Void, forget: @Sendable () async throws -> Void, clear: @Sendable () async -> Void
+        end: @Sendable (ContinuousClock.Instant) async throws -> Void,
+        forget: @Sendable (ContinuousClock.Instant) async throws -> Void,
+        clear: @Sendable () async -> Void
     )?
 
     static func restore() {

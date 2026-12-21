@@ -2005,7 +2005,4 @@
 "wallet__balance_updating" = "S’està actualitzant el saldo…";
 "other__error_keychain" = "Problema de connexió de dades";
 "other__error_keychain_msg" = "No s'ha pogut carregar la clau principal del clauer.";
-"contacts__signer_takeover_title" = "Vols fer servir aquest dispositiu per als pagaments?";
-"contacts__signer_takeover_text" = "La teva identitat de pagaments està configurada en un altre dispositiu. Bitkit pot assumir la signatura aquí; llavors l'altre dispositiu deixa de fer pagaments per a aquesta identitat.";
-"contacts__signer_takeover_confirm" = "Fes servir aquest dispositiu";
 "contacts__unavailable_ring" = "Els contactes encara no estan disponibles per a un pubky enllaçat des de Pubky Ring.";

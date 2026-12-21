@@ -2133,7 +2133,4 @@
 "subscriptions__allowance_auto_paid" = "Оплачено автоматически";
 
 "wallet__balance_updating" = "Обновление баланса…";
-"contacts__signer_takeover_title" = "Использовать это устройство для платежей?";
-"contacts__signer_takeover_text" = "Ваша платёжная идентичность настроена на другом устройстве. Bitkit может взять подписание на себя здесь; другое устройство тогда перестанет совершать платежи для этой идентичности.";
-"contacts__signer_takeover_confirm" = "Использовать это устройство";
 "contacts__unavailable_ring" = "Контакты пока недоступны для pubky, привязанного из Pubky Ring.";
