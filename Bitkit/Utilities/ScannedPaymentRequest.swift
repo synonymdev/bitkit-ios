@@ -1,95 +1,10 @@
 import Foundation
 
-/// Prepares a payment request for the scanner.
+/// Reads a payment request as bitkit-core's decoder will, so the app can refuse one before decoding it. bitkit-core
+/// decodes a BIP 321 `bitcoin:` URI without an address itself, its amount included.
 enum ScannedPaymentRequest {
     private static let bitcoinWithoutAddress = "bitcoin:?"
     private static let requiredParamPrefix = "req-"
-    /// Keys BIP 321 ("Query Keys") says must not repeat. `pop` with `req-pop` also counts as a repeat, and any
-    /// `req-` key already keeps the URI. Unknown optional keys may repeat.
-    private static let singletonParams: Set = ["amount", "label", "message", "pop"]
-    /// BOLT11 prefixes, longest first so `lnbcrt` is not read as `lnbc` with an amount.
-    private static let bolt11Prefixes = ["lnbcrt", "lntbs", "lnbc", "lntb", "lnsb"]
-    private static let bolt11Multipliers: [Character: Decimal] = [
-        "m": Decimal(string: "0.001")!,
-        "u": Decimal(string: "0.000001")!,
-        "n": Decimal(string: "0.000000001")!,
-        "p": Decimal(string: "0.000000000001")!,
-    ]
-
-    /// A BIP 321 URI may leave the address out and carry only a Lightning request
-    /// (`bitcoin:?lightning=<invoice>`, used by Numo and planned by Square). The scanner rejects a `bitcoin:` URI
-    /// without an address, so that form becomes `lightning:<invoice>`. A URI with a required (`req-`) parameter is
-    /// kept, since BIP 321 forbids paying it without handling that parameter and the rewrite would drop it. So is a URI
-    /// that repeats `amount`, `label`, `message` or `pop`, which BIP 321 makes invalid, so the scanner rejects it
-    /// instead of paying the invoice alone. A repeated `lightning` invoice is valid BIP 321 but not supported here,
-    /// since the rewrite would have to pick one of them, so that URI is kept too. Offers (`lno`), which the decoder
-    /// does not read, may repeat and are skipped when an invoice is present. A URI whose `amount` differs from the
-    /// invoice's, or that sets an amount for an amountless invoice, is kept too: the scanner cannot carry the outer
-    /// amount, so it rejects the request instead of asking for a different one.
-    /// With `addresslessBolt11Only`, only a BOLT11 invoice in `lightning` can be unwrapped.
-    /// Anything else is returned trimmed and unchanged.
-    static func normalized(_ text: String, addresslessBolt11Only: Bool = false) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard hasLiteralPrefix(trimmed.lowercased(), bitcoinWithoutAddress) else { return trimmed }
-        var params: [String: String] = [:]
-        var keys: Set<String> = []
-        for pair in queryFields(trimmed) {
-            let parts = pair.unicodeScalars.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-                .map { String(String.UnicodeScalarView($0)) }
-            let key = parts[0].lowercased()
-            // Checked before empty pairs are skipped, since BIP 321 allows a required key with an empty or no value.
-            if hasLiteralPrefix(key, requiredParamPrefix) {
-                return trimmed
-            }
-            guard !key.isEmpty else { continue }
-            // An `amount` key with no value is a malformed amount, not a missing one.
-            if key == "amount", parts.count < 2 || parts[1].isEmpty {
-                return trimmed
-            }
-            // BOLT12 offers (`lno`) may repeat beside the invoice; only a second BOLT11 invoice is ambiguous.
-            guard keys.insert(key).inserted || (!singletonParams.contains(key) && key != "lightning") else {
-                return trimmed
-            }
-            guard parts.count == 2, !parts[1].isEmpty else { continue }
-            params[key] = parts[1]
-        }
-        let offer = addresslessBolt11Only ? nil : params["lno"]
-        guard let request = params["lightning"] ?? offer,
-              !addresslessBolt11Only || isBolt11Invoice(request)
-        else { return trimmed }
-        if let amount = params["amount"] {
-            guard let btc = btcAmount(amount), btc == bolt11Amount(request) else { return trimmed }
-        }
-        return "lightning:\(request)"
-    }
-
-    /// A BIP 321 `amount` in BTC: digits with an optional decimal point. `Decimal(string:)` alone would read the
-    /// leading number of `0.0000799BTC` or `0.0000799,50`.
-    private static func btcAmount(_ value: String) -> Decimal? {
-        let parts = value.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
-        guard value.contains(where: \.isNumber),
-              parts.allSatisfy({ $0.allSatisfy { $0.isASCII && $0.isNumber } })
-        else { return nil }
-        return Decimal(string: value)
-    }
-
-    /// The amount in BTC that a BOLT11 invoice states in its human-readable part, or nil when it states none.
-    private static func bolt11Amount(_ invoice: String) -> Decimal? {
-        let lowercase = invoice.lowercased()
-        guard let separator = lowercase.lastIndex(of: "1") else { return nil }
-        let hrp = lowercase[..<separator]
-        guard let prefix = bolt11Prefixes.first(where: { hrp.hasPrefix($0) }) else { return nil }
-        var digits = hrp.dropFirst(prefix.count)
-        var multiplier: Decimal = 1
-        if let last = digits.last, let value = bolt11Multipliers[last] {
-            multiplier = value
-            digits = digits.dropLast()
-        }
-        guard !digits.isEmpty, digits.allSatisfy({ $0.isASCII && $0.isNumber }), let value = Decimal(string: String(digits)) else {
-            return nil
-        }
-        return value * multiplier
-    }
 
     /// Prefixes the app or the decoder removes from the front of a request, besides `bitkit://`.
     private static let decoderWrappers = ["lightning:", "lnurl:", "lnurlw:", "lnurlc:", "lnurlp:"]
@@ -116,8 +31,8 @@ enum ScannedPaymentRequest {
     }
 
     /// Whether a `bitcoin:` request carries a required (`req-`) parameter. The app does not support any, and
-    /// bitkit-core rc15 ignores them on a URI with an address, so a request from a nearby source that has one is
-    /// refused rather than paid without the parameter. The app and the decoder strip wrappers (`bitkit://` and the
+    /// bitkit-core refuses one too; a request from a nearby source that has one is refused before decoding, so it is
+    /// not offered or opened at all. The app and the decoder strip wrappers (`bitkit://` and the
     /// Lightning schemes) before decoding, repeatedly in the decoder's case, so every wrapper is removed here and the
     /// request is checked as the `bitcoin:` URI the decoder receives.
     nonisolated static func hasRequiredParameter(_ uri: String) -> Bool {
@@ -126,14 +41,37 @@ enum ScannedPaymentRequest {
         return queryFields(lowercase).contains { hasLiteralPrefix($0, requiredParamPrefix) }
     }
 
-    /// Whether the scanner refuses `uri`: a `bitcoin:` URI without an address that `normalized` keeps, such as one
-    /// whose `amount` the invoice does not state or that carries two invoices. bitkit-core decodes such a URI as its
-    /// invoice alone since rc16, so the app refuses it, as rc15 did, until bitkit-core checks those cases itself
-    /// (synonymdev/bitkit-ios#1344).
+    /// Whether the scanner refuses `uri`: one bitkit-core reads as a `bitcoin:` URI only through its LNURL fallback
+    /// (`reachesLnurlFallback`).
     nonisolated static func isRefused(_ uri: String) -> Bool {
+        reachesLnurlFallback(uri)
+    }
+
+    /// Whether `uri`, as the decoder receives it, is a `bitcoin:` URI without an address whose Lightning request, the
+    /// first non-empty `lightning` value as bitkit-core reads it, is missing or not a BOLT11 invoice. The decoder would
+    /// resolve an LNURL there over the network. A URI with a segwit fallback (`bc`, `tb`, `bcrt`) does not count: the
+    /// decoder reads it as that address, locally.
+    nonisolated static func isAddresslessWithoutInvoice(_ uri: String) -> Bool {
         let request = decoderInput(uri)
-        let addressless = { (text: String) in hasLiteralPrefix(text.lowercased(), bitcoinWithoutAddress) }
-        return addressless(request) && addressless(normalized(request)) || reachesLnurlFallback(uri)
+        guard hasLiteralPrefix(request.lowercased(), bitcoinWithoutAddress), !hasSegwitFallback(request) else { return false }
+        guard let lightning = instructions(request).first(where: { $0.key == "lightning" })?.value else { return true }
+        return !isBolt11Invoice(lightning)
+    }
+
+    /// Whether `uri` names a segwit address in its query (`bc`, `tb`, `bcrt`).
+    nonisolated static func hasSegwitFallback(_ uri: String) -> Bool {
+        instructions(uri).contains { ["bc", "tb", "bcrt"].contains($0.key) }
+    }
+
+    /// The query's non-empty `key=value` fields with lowercase keys. Each is split on its first `=` by Unicode scalar,
+    /// as bitkit-core does, keeping an empty key.
+    nonisolated static func instructions(_ uri: String) -> [(key: String, value: String)] {
+        queryFields(uri).compactMap { field in
+            let parts = field.unicodeScalars.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                .map { String(String.UnicodeScalarView($0)) }
+            guard parts.count == 2, !parts[1].isEmpty else { return nil }
+            return (parts[0].lowercased(), parts[1])
+        }
     }
 
     /// The text bitkit-core's decoder reads the request type from, given `text` as passed to it: it trims, drops one
