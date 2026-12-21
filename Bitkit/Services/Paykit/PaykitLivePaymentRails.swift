@@ -433,18 +433,21 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         return try await Self.swapStatus(
             holdHash: send.holdHash,
             claimTxid: { try await PubkySwapsRouteService.claimTxid(swapId: swapId) },
-            hold: { try await self.lightningPayment(paymentHash: $0) }
+            hold: { try await self.lightningPayment(paymentHash: $0) },
+            onHoldFailed: { PubkySwapsRouteService.dropFailedSwap(swapId: swapId) }
         )
     }
 
     /// A claim with a txid sends the swap, and one bitkit-core failed ends it. With no claim yet, a swap whose hold
     /// payment failed on every rail never paid the provider, so it ends now rather than when the swap's lockup times
-    /// out; a hold still in flight, paid or unreadable waits for the claim. Any other error reading the claim is thrown,
+    /// out and its background claim stops; a hold still in flight, paid or unreadable waits for the claim. Any other error reading the claim is
+    /// thrown,
     /// so the hold is never read without it.
     static func swapStatus(
         holdHash: String?,
         claimTxid: () async throws -> String?,
-        hold: (String) async throws -> PaykitRailPayment?
+        hold: (String) async throws -> PaykitRailPayment?,
+        onHoldFailed: () -> Void
     ) async throws -> PaykitRailOnchainStatus {
         do {
             if let txid = try await claimTxid() {
@@ -453,8 +456,9 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         } catch PubkySwapClaimError.failed {
             return .failed
         }
-        guard let holdHash, let payment = try? await hold(holdHash) else { return .pending }
-        return payment.status == .failed ? .failed : .pending
+        guard let holdHash, let payment = try? await hold(holdHash), payment.status == .failed else { return .pending }
+        onHoldFailed()
+        return .failed
     }
 
     private func sparkStatus(_ send: PaykitRailOnchainSend) async throws -> PaykitRailOnchainStatus {
