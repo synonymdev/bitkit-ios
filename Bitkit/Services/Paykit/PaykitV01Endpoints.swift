@@ -155,11 +155,11 @@ enum PaykitV01Endpoints {
     }
 
     /// For a wallet wipe, a sign-out or a profile deletion, while the session still holds `/pub/paykit/`: the identity's
-    /// v0.1 endpoints go first, so 3.2.0 contacts stop paying addresses this wallet may no longer hold. Best effort, within
-    /// `timeout`: a failure only logs.
-    static func removeBeforeSessionEnds(timeout: Duration = .seconds(10)) async {
+    /// v0.1 endpoints go first, so 3.2.0 contacts stop paying addresses this wallet may no longer hold. Best effort, by
+    /// `deadline`: a failure only logs.
+    static func removeBeforeSessionEnds(by deadline: ContinuousClock.Instant = .now.advanced(by: .seconds(10))) async {
         guard let identity = await PubkyService.currentPublicKey() else { return }
-        let removed = await withDeadline(timeout) { () -> Bool in
+        let removed = await withDeadline(deadline) { () -> Bool in
             do {
                 try await remove(identity: identity, isCurrent: { true })
                 settleOwedRemoval(removedFor: identity)

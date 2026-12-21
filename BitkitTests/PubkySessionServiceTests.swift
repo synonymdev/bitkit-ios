@@ -748,6 +748,69 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(events.take(), ["remove session=true"], "A retried wipe would find no session to remove them with")
     }
 
+    func testASignOutEndsOnThisPhoneWhenTheServerCannotEndTheSession() async throws {
+        let service = PubkySessionService(backend: .stub(
+            signIn: { _ in Self.grantSession(secret: "secret") },
+            revoke: { _ in throw URLError(.notConnectedToInternet) }
+        ))
+        _ = try await service.signIn(secretKeyHex: "secret-key")
+
+        try await service.signOut()
+
+        try await assertSignedOut(service)
+    }
+
+    func testASignOutEndsOnThisPhoneWhenTheServerNeverAnswers() async throws {
+        let gate = Gate()
+        let service = PubkySessionService(backend: .stub(
+            signIn: { _ in Self.grantSession(secret: "secret") },
+            // Detached, as a call that ignores cancellation.
+            revoke: { _ in await Task.detached { await gate.pass() }.value }
+        ))
+        _ = try await service.signIn(secretKeyHex: "secret-key")
+        let isSignedOut = expectation(description: "Signed out while the server still doesn't answer")
+
+        let signOut = Task {
+            try await service.signOut(by: .now.advanced(by: .milliseconds(50)))
+            isSignedOut.fulfill()
+        }
+        await fulfillment(of: [isSignedOut], timeout: 5)
+        gate.open()
+        try await signOut.value
+
+        try await assertSignedOut(service)
+    }
+
+    func testAForgottenSessionDoesNotWaitForARestoreTheServerNeverAnswers() async throws {
+        try Keychain.upsert(key: .paykitSession, data: Data("saved-secret".utf8))
+        let gate = Gate()
+        let service = PubkySessionService(backend: .stub(importSession: { secret, _ in
+            await Task.detached { await gate.pass() }.value
+            return Self.grantSession(secret: secret)
+        }))
+        let restore = Task { try await service.restorePersistedSession() }
+        await gate.waitUntilEntered()
+        let isForgotten = expectation(description: "Forgotten while the restore still waits for the server")
+
+        let forget = Task {
+            try await service.forgetSessionAccess(by: .now.advanced(by: .milliseconds(50)))
+            isForgotten.fulfill()
+        }
+        await fulfillment(of: [isForgotten], timeout: 5)
+        gate.open()
+        try await forget.value
+        _ = try? await restore.value
+
+        try await assertSignedOut(service)
+    }
+
+    private func assertSignedOut(_ service: PubkySessionService, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let session = await service.session
+        XCTAssertNil(session, file: file, line: line)
+        XCTAssertNil(try Keychain.loadString(key: .paykitSession), file: file, line: line)
+        XCTAssertNil(try Keychain.loadString(key: .pubkySecretKey), file: file, line: line)
+    }
+
     func testSignOutVoidsRegisteredIdentity() async throws {
         let service = PubkySessionService(backend: .stub(signUp: { _, _, _ in Self.grantSession(secret: "signup-secret") }))
         let identity = try await service.registerIdentity(secretKeyHex: "secret-key", homeserverPublicKey: Self.rawPublicKey, signupCode: nil)
