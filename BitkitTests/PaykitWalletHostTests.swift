@@ -650,10 +650,15 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     func testAStoppedFeedBacksOffEvenWithMoreEventsWaiting() {
-        XCTAssertEqual(PaykitWalletService.feedStep(stopped: true, more: true), .backOff)
-        XCTAssertEqual(PaykitWalletService.feedStep(stopped: true, more: false), .backOff)
-        XCTAssertEqual(PaykitWalletService.feedStep(stopped: false, more: true), .readAgain)
-        XCTAssertEqual(PaykitWalletService.feedStep(stopped: false, more: false), .waitForMore)
+        XCTAssertEqual(PaykitWalletService.feedStep(stopped: true, more: true, recordsUnlisted: false), .backOff)
+        XCTAssertEqual(PaykitWalletService.feedStep(stopped: true, more: false, recordsUnlisted: false), .backOff)
+        XCTAssertEqual(PaykitWalletService.feedStep(stopped: false, more: true, recordsUnlisted: false), .readAgain)
+        XCTAssertEqual(PaykitWalletService.feedStep(stopped: false, more: false, recordsUnlisted: false), .waitForMore)
+    }
+
+    func testRecordsStillBeingListedAreReadAgainBeforeWaiting() {
+        XCTAssertEqual(PaykitWalletService.feedStep(stopped: false, more: false, recordsUnlisted: true), .readAgain)
+        XCTAssertEqual(PaykitWalletService.feedStep(stopped: true, more: false, recordsUnlisted: true), .backOff)
     }
 
     func testOpeningClearsAStoreThatIsNotThisIdentitysLiveWallet() {

@@ -10,6 +10,7 @@ final class PaykitWalletService: Sendable {
     private static let context = "PaykitWalletService"
     private static let feedWaitSeconds: UInt32 = 60
     private static let retryDelay: Duration = .seconds(30)
+    private static let listingDelay: Duration = .seconds(1)
 
     private let lifecycle = PaykitWalletLifecycle(operations: PaykitWalletService.operations)
 
@@ -144,12 +145,7 @@ final class PaykitWalletService: Sendable {
     // MARK: - Feed
 
     private static func runFeed(_ wallet: NativeWallet) async {
-        do {
-            let outcomes = try await wallet.resumePayments()
-            Logger.info("Resumed Paykit payments, outcomes=\(outcomes.count)", context: context)
-        } catch {
-            Logger.warn("Paykit payments did not resume: \(describe(error))", context: context)
-        }
+        var hasResumedPayments = false
         while !Task.isCancelled {
             do {
                 let report = try await wallet.receive()
@@ -161,15 +157,21 @@ final class PaykitWalletService: Sendable {
                 for notice in try await wallet.notices() {
                     Logger.info("Paykit notice \(noticeName(notice.kind)) subject=\(subjectName(notice.settlement))", context: context)
                 }
-                switch feedStep(stopped: report.stopped, more: report.more) {
-                case .backOff:
+                let step = feedStep(stopped: report.stopped, more: report.more, recordsUnlisted: report.recordsUnlisted != nil)
+                if step == .readAgain {
+                    // A listing that failed reports the same as one with more to read, so it isn't retried at once.
+                    if !report.more {
+                        try await Task.sleep(for: listingDelay)
+                    }
+                    continue
+                }
+                if !hasResumedPayments {
+                    hasResumedPayments = await resumePayments(wallet)
+                }
+                if step == .backOff {
                     Logger.warn("Paykit feed stopped at an event it needs handled", context: context)
                     try await Task.sleep(for: retryDelay)
                     continue
-                case .readAgain:
-                    continue
-                case .waitForMore:
-                    break
                 }
                 switch try await wallet.feedWait(seconds: feedWaitSeconds) {
                 case .ready, .quiet, .readNow:
@@ -185,17 +187,29 @@ final class PaykitWalletService: Sendable {
         }
     }
 
+    private static func resumePayments(_ wallet: NativeWallet) async -> Bool {
+        do {
+            let outcomes = try await wallet.resumePayments()
+            Logger.info("Resumed Paykit payments, outcomes=\(outcomes.count)", context: context)
+            return true
+        } catch {
+            Logger.warn("Paykit payments did not resume: \(describe(error))", context: context)
+            return false
+        }
+    }
+
     enum FeedStep: Equatable {
         case backOff, readAgain, waitForMore
     }
 
     /// A feed stopped at an event nothing here handles backs off: reading again at once would only spin, even with more
-    /// events waiting behind it.
-    static func feedStep(stopped: Bool, more: Bool) -> FeedStep {
+    /// events waiting behind it. The records may still be listed once the feed is read, as right after enrollment, and
+    /// the wallet can't resume payments or show requests until they are.
+    static func feedStep(stopped: Bool, more: Bool, recordsUnlisted: Bool) -> FeedStep {
         if stopped {
             return .backOff
         }
-        return more ? .readAgain : .waitForMore
+        return more || recordsUnlisted ? .readAgain : .waitForMore
     }
 
     /// Acknowledges through the last of the leading events this layer handles, so the rest stay in
