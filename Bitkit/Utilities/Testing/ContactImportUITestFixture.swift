@@ -58,10 +58,6 @@
             []
         }
 
-        func blocked() async throws -> [String] {
-            []
-        }
-
         func saveContact(publicKey: String) async throws {
             await manager?.save(publicKey)
         }
@@ -71,8 +67,6 @@
         }
 
         func removeContact(publicKey _: String) async throws {}
-        func block(publicKey _: String) async throws {}
-        func unblock(publicKey _: String) async throws {}
     }
 
     @MainActor

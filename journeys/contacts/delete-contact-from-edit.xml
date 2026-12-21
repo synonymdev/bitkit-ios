@@ -1,8 +1,8 @@
 <journey name="delete contact from edit">
   <description>
     Requires an authenticated disposable identity with a saved contact and a build with Paykit UI
-    enabled. No payment is sent. The delete removes the kept peer and its reply permission and blocks
-    it in the open Paykit wallet; with the wallet closed it fails with "Failed to delete contact".
+    enabled. No payment is sent. The delete removes the kept peer and its reply permission in
+    the open Paykit wallet; with the wallet closed it fails with "Failed to delete contact".
   </description>
   <actions>
     <action>Open Contacts, open the contact and tap Edit (id "ContactEdit")</action>

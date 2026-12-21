@@ -8,7 +8,6 @@ protocol PaykitContactsWallet: Sendable {
     func keepPeer(peer: Data) async throws
     func removeKeptPeer(peer: Data) async throws
     func removeReply(peer: Data) async throws
-    func block(peer: Data) async throws
     func unblock(peer: Data) async throws
 }
 
@@ -32,18 +31,12 @@ struct PaykitWalletContacts: PaykitContactsHost {
             .map { try PaykitContactEntry(publicKey: Self.publicKey($0.pubky), hasReplyGrant: $0.reply != nil) }
     }
 
-    func keptPeers() async throws -> [String] {
-        try await openWallet().allowList().peers.filter(\.kept).map { try Self.publicKey($0.pubky) }
-    }
-
-    func blocked() async throws -> [String] {
-        try await openWallet().allowList().deny.map(Self.publicKey)
-    }
-
     func saveContact(publicKey: String) async throws {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet()
-        try await Self.unblockIfDenied(peer, in: wallet)
+        if try await wallet.allowList().deny.contains(peer) {
+            try await wallet.unblock(peer: peer)
+        }
         try await wallet.keepPeer(peer: peer)
     }
 
@@ -55,42 +48,23 @@ struct PaykitWalletContacts: PaykitContactsHost {
         return true
     }
 
-    /// Removes the reply admission, blocks the peer, and drops it from the kept peers last, each only when it applies. A
-    /// delete cut short keeps the peer kept, so deleting all contacts finishes it, as Bitkit for Android does.
+    /// Removes the reply grant and, last, the kept peer, each only when it applies: a delete cut short leaves the contact
+    /// listed, so deleting it again finishes it.
     func removeContact(publicKey: String) async throws {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet()
-        let list = try await wallet.allowList()
-        let allowed = list.peers.first { $0.pubky == peer }
+        let allowed = try await wallet.allowList().peers.first { $0.pubky == peer }
         if allowed?.reply != nil {
             try await wallet.removeReply(peer: peer)
-        }
-        if !list.deny.contains(peer) {
-            try await wallet.block(peer: peer)
         }
         if allowed?.kept == true {
             try await wallet.removeKeptPeer(peer: peer)
         }
     }
 
-    func block(publicKey: String) async throws {
-        let peer = try Self.peer(publicKey)
-        try await openWallet().block(peer: peer)
-    }
-
-    func unblock(publicKey: String) async throws {
-        let peer = try Self.peer(publicKey)
-        try await Self.unblockIfDenied(peer, in: openWallet())
-    }
-
     private func openWallet() async throws -> PaykitContactsWallet {
         guard let wallet = await wallet() else { throw PaykitContactsError.walletUnavailable }
         return wallet
-    }
-
-    private static func unblockIfDenied(_ peer: Data, in wallet: PaykitContactsWallet) async throws {
-        guard try await wallet.allowList().deny.contains(peer) else { return }
-        try await wallet.unblock(peer: peer)
     }
 
     static func peer(_ publicKey: String) throws -> Data {

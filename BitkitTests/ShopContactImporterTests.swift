@@ -226,10 +226,6 @@ private actor RecordingContactsHost: PaykitContactsHost {
         saved.map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
     }
 
-    func blocked() async throws -> [String] {
-        blockedKeys
-    }
-
     func saveContact(publicKey: String) async throws {
         blockedKeys.removeAll { $0 == publicKey }
         saves.append(publicKey)
@@ -243,8 +239,4 @@ private actor RecordingContactsHost: PaykitContactsHost {
     }
 
     func removeContact(publicKey _: String) async throws {}
-
-    func block(publicKey _: String) async throws {}
-
-    func unblock(publicKey _: String) async throws {}
 }

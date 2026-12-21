@@ -29,8 +29,7 @@ final class ShopContactImporter {
         self.saveContacts = saveContacts
     }
 
-    /// Saves the sellers that are neither contacts already nor blocked, and returns whether it saved any. Removing a
-    /// contact blocks it, so a seller the user removed is not brought back by a later poll.
+    /// Saves the sellers that are neither contacts already nor blocked, and returns whether it saved any.
     nonisolated static func saveContacts(
         to host: any PaykitContactsHost
     ) -> ([String], String, @escaping @Sendable () async -> Bool) async throws -> Bool {
