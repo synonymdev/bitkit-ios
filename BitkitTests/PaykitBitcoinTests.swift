@@ -140,6 +140,12 @@ final class PaykitBitcoinTests: XCTestCase {
         )
     }
 
+    func testAContactWhoseDetailsCantBeCheckedHasItsOwnText() {
+        let other = "wallet__contact_pay_refused"
+        XCTAssertEqual(PaymentRequestDisplay.refusalKey("identity_unconfirmed", otherwise: other), "wallet__payment_request_identity_unconfirmed")
+        XCTAssertEqual(PaymentRequestDisplay.refusalKey("identity_unavailable", otherwise: other), other)
+    }
+
     func testAPayloadMustBeAnAddressOfExactlyTheKindAndNetworkItsEndpointNames() {
         let p2wpkh = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
         XCTAssertTrue(PaykitBitcoin.isAddress(p2wpkh, of: "btc-regtest-p2wpkh", network: .regtest))

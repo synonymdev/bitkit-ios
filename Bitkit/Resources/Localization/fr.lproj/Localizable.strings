@@ -1749,6 +1749,7 @@
 "wallet__payment_request_pay_from" = "Payer depuis";
 "wallet__payment_request_held_after_restore" = "Cette demande a peut-être été annulée depuis votre sauvegarde.";
 "wallet__payment_request_refused" = "Cette demande ne peut pas être payée pour le moment. Rien n'a été envoyé.";
+"wallet__payment_request_identity_unconfirmed" = "Les informations de ce contact ne peuvent pas être vérifiées pour le moment. Rien n'a été envoyé. Réessayez plus tard.";
 "wallet__payment_request_on_its_way" = "Votre paiement est en route.";
 "wallet__payment_request_needs_check" = "Ce paiement a peut-être déjà été effectué.";
 "wallet__payment_request_usdt_unavailable" = "USDT n'est pas disponible dans cette version de Bitkit, cette demande peut donc seulement être refusée.";

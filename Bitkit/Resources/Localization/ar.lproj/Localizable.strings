@@ -1581,6 +1581,7 @@
 "wallet__payment_request_pay_from" = "الدفع من";
 "wallet__payment_request_held_after_restore" = "ربما تم إلغاء هذا الطلب منذ نسختك الاحتياطية.";
 "wallet__payment_request_refused" = "لا يمكن دفع هذا الطلب الآن. لم يتم إرسال أي شيء.";
+"wallet__payment_request_identity_unconfirmed" = "لا يمكن التحقق من بيانات جهة الاتصال هذه الآن. لم يتم إرسال أي شيء. يرجى المحاولة لاحقًا.";
 "wallet__payment_request_on_its_way" = "دفعتك في الطريق.";
 "wallet__payment_request_needs_check" = "ربما تم دفع هذه الدفعة بالفعل.";
 "wallet__payment_request_usdt_unavailable" = "عملة USDT غير متاحة في هذا الإصدار من Bitkit، لذا يمكن رفض هذا الطلب فقط.";

@@ -1444,6 +1444,7 @@
 "wallet__payment_request_pay_from" = "Pagar a partir de";
 "wallet__payment_request_held_after_restore" = "Isto pode ter sido cancelado depois da sua cópia de segurança.";
 "wallet__payment_request_refused" = "Este pedido não pode ser pago agora. Nada foi enviado.";
+"wallet__payment_request_identity_unconfirmed" = "Não é possível verificar os dados deste contacto agora. Nada foi enviado. Tente novamente mais tarde.";
 "wallet__payment_request_on_its_way" = "O seu pagamento está a caminho.";
 "wallet__payment_request_needs_check" = "Este pagamento pode já ter sido feito.";
 "wallet__payment_request_usdt_unavailable" = "O USDT não está disponível nesta versão da Bitkit, por isso este pedido só pode ser recusado.";

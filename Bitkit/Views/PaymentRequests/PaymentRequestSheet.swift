@@ -380,8 +380,11 @@ struct PaymentRequestSheet: View {
             case .mayBePaid:
                 app.toast(type: .warning, title: t("wallet__payment_request"), description: t("wallet__payment_request_needs_check"))
                 sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Payment request may be paid")
-            case .refused:
-                app.toast(type: .error, title: t("wallet__payment_request"), description: t("wallet__payment_request_refused"))
+            case let .refused(code):
+                app.toast(
+                    type: .error, title: t("wallet__payment_request"),
+                    description: t(PaymentRequestDisplay.refusalKey(code, otherwise: "wallet__payment_request_refused"))
+                )
             }
         } catch {
             // A wipe or sign-out ended the payment, or the sheet is gone: nothing to report.

@@ -1616,6 +1616,7 @@
 "wallet__payment_request_pay_from" = "Paga des de";
 "wallet__payment_request_held_after_restore" = "Pot ser que s'hagi cancel·lat després de la teva còpia de seguretat.";
 "wallet__payment_request_refused" = "Ara mateix no es pot pagar aquesta sol·licitud. No s'ha enviat res.";
+"wallet__payment_request_identity_unconfirmed" = "Ara mateix no es poden comprovar les dades d'aquest contacte. No s'ha enviat res. Torna-ho a provar més tard.";
 "wallet__payment_request_on_its_way" = "El teu pagament és en camí.";
 "wallet__payment_request_needs_check" = "Pot ser que aquest pagament ja s'hagi fet.";
 "wallet__payment_request_usdt_unavailable" = "USDT no està disponible en aquesta versió de Bitkit, així que aquesta sol·licitud només es pot rebutjar.";

@@ -1738,6 +1738,7 @@
 "wallet__payment_request_pay_from" = "Platit z";
 "wallet__payment_request_held_after_restore" = "Od vaší zálohy to mohlo být zrušeno.";
 "wallet__payment_request_refused" = "Tento požadavek teď nelze zaplatit. Nic nebylo odesláno.";
+"wallet__payment_request_identity_unconfirmed" = "Údaje tohoto kontaktu teď nelze ověřit. Nic nebylo odesláno. Zkuste to znovu později.";
 "wallet__payment_request_on_its_way" = "Vaše platba je na cestě.";
 "wallet__payment_request_needs_check" = "Tato platba už možná byla zaplacena.";
 "wallet__payment_request_usdt_unavailable" = "USDT není v této verzi Bitkitu k dispozici, takže tento požadavek lze jen odmítnout.";

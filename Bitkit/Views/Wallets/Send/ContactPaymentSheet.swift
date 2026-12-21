@@ -349,7 +349,10 @@ struct ContactPaymentSheet: View {
                 if publicEndpoint == nil, ContactPaymentRefusal.offersPublicEndpoints(code) {
                     await offerPublicEndpoints(isClockBehind: code == ContactPaymentRefusal.clockBehind)
                 } else {
-                    app.toast(type: .error, title: t("slashtags__error_pay_title"), description: t("wallet__contact_pay_refused"))
+                    app.toast(
+                        type: .error, title: t("slashtags__error_pay_title"),
+                        description: t(PaymentRequestDisplay.refusalKey(code, otherwise: "wallet__contact_pay_refused"))
+                    )
                 }
             }
         } catch {

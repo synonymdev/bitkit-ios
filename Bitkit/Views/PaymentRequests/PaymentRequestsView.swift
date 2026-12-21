@@ -2,6 +2,11 @@ import Paykit
 import SwiftUI
 
 enum PaymentRequestDisplay {
+    /// The text for a payment Paykit refused with `code`; `otherwise` is for a refusal without a text of its own.
+    static func refusalKey(_ code: String, otherwise: String) -> String {
+        code == "identity_unconfirmed" ? "wallet__payment_request_identity_unconfirmed" : otherwise
+    }
+
     static func statusKey(_ status: PaykitIncomingRequest.Status) -> String {
         switch status {
         case .payable, .held: "wallet__payment_request_waiting"
