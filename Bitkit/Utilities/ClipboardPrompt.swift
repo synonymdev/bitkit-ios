@@ -47,6 +47,10 @@ enum ClipboardPromptValidator {
     private static let lightningAddressPattern = #"^[a-z0-9._-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$"#
     private static let lnurlPattern = #"^(?:(http[^\n]*|bitcoin:[^\n]*)[&?]lightning=|lightning:)?(lnurl1[02-9ac-hj-np-z]+)"#
 
+    private static let singletonKeys: Set = ["amount", "label", "message", "pop"]
+    /// A decimal BTC amount above zero, in whole millisatoshis. Possessive, so a long run of zeros stays cheap.
+    private static let positiveAmountPattern = #"^(?=.*[1-9])0*+[0-9]{0,8}+(\.[0-9]{0,11}+0*+)?\z"#
+
     static func isSupportedURI(
         _ uri: String,
         ownPublicKey: String?,
@@ -82,7 +86,10 @@ enum ClipboardPromptValidator {
         let normalized = uri.removingLightningSchemes()
         guard !ScannedPaymentRequest.isRefused(normalized) else { return false }
         let payload = ScannedPaymentRequest.decoderDispatchInput(normalized)
-        if resolvesAddresslessLnurl(payload) || requiresNetworkResolution(payload) {
+        if resolvesAddresslessLnurl(payload) {
+            return !hasRefusedField(payload)
+        }
+        if requiresNetworkResolution(payload) {
             return true
         }
         return await decodeURI(normalized)
@@ -102,14 +109,27 @@ enum ClipboardPromptValidator {
     }
 
     /// Whether bitkit-core resolves `uri`, a `bitcoin:` URI, over the network: one without an address and without a
-    /// segwit fallback (`bc`, `tb`, `bcrt`), whose `lightning` value is an LNURL. One with a required (`req-`) parameter
-    /// is left to the decoder, which refuses it without a network call.
+    /// segwit fallback (`bc`, `tb`, `bcrt`), whose `lightning` value is an LNURL.
     private static func resolvesAddresslessLnurl(_ uri: String) -> Bool {
         guard ScannedPaymentRequest.hasLiteralPrefix(uri.lowercased(), "bitcoin:?"),
-              !ScannedPaymentRequest.hasRequiredParameter(uri), !ScannedPaymentRequest.hasSegwitFallback(uri)
+              !ScannedPaymentRequest.hasSegwitFallback(uri)
         else {
             return false
         }
         return ScannedPaymentRequest.instructions(uri).first { $0.key == "lightning" }?.value.lowercased().hasPrefix("lnurl") == true
+    }
+
+    /// Whether bitkit-core refuses `uri`, a `bitcoin:` URI with an LNURL, for its other fields: a required (`req-`)
+    /// parameter, a repeated `singletonKeys` key, or an `amount` that is malformed or zero. It does so before it
+    /// resolves the LNURL, so the request would only fail after the user's OK tap.
+    private static func hasRefusedField(_ uri: String) -> Bool {
+        let keys = ScannedPaymentRequest.queryFields(uri).map { field in
+            String(String.UnicodeScalarView(field.unicodeScalars.prefix { $0 != "=" })).lowercased()
+        }
+        let singletons = keys.filter(singletonKeys.contains)
+        let amount = ScannedPaymentRequest.instructions(uri).first { $0.key == "amount" }?.value
+        return ScannedPaymentRequest.hasRequiredParameter(uri)
+            || singletons.count != Set(singletons).count
+            || amount.map { $0.range(of: positiveAmountPattern, options: .regularExpression) == nil } == true
     }
 }

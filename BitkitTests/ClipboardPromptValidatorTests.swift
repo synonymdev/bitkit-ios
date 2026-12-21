@@ -246,6 +246,38 @@ final class ClipboardPromptValidatorTests: XCTestCase {
         XCTAssertEqual(probe.connections, 0, "An address-less LNURL request must not be resolved before consent")
     }
 
+    func testAddresslessLnurlWithAFieldTheDecoderRefusesIsNotOfferedOrDecoded() async {
+        let lnurl = ClipboardLnurlEncoder.encode("https://example.com/pay")
+        for fields in [
+            "req-pop=callback", "REQ-other", "label=a&label=b", "message=a&MESSAGE=b", "pop=a&pop=b",
+            "amount=0.00002&amount=0.00002", "amount=0", "amount=0.000", "amount=.", "amount=1e3", "amount=-1",
+            "amount=0,5", "amount=0.000000000001", "label&label=b", "amount=&amount=1",
+        ] {
+            for uri in ["bitcoin:?lightning=\(lnurl)&\(fields)", "bitcoin:?\(fields)&lightning=\(lnurl)"] {
+                let isSupported = await ClipboardPromptValidator.isSupportedURI(uri, ownPublicKey: nil, contacts: []) { _ in
+                    XCTFail("A refused LNURL request must not be decoded: \(uri)")
+                    return true
+                }
+                XCTAssertFalse(isSupported, uri)
+            }
+        }
+    }
+
+    func testAddresslessLnurlWithFieldsTheDecoderAcceptsIsOfferedWithoutDecoding() async {
+        let lnurl = ClipboardLnurlEncoder.encode("https://example.com/pay")
+        for fields in [
+            "amount=0.00002", "amount=.5", "amount=5.", "amount=0.000020000000000", "amount=0.00000000001", "amount=",
+            "amount=0000000001.5", "amount", "label=a&message=b&pop=c", "other=a&other=b",
+        ] {
+            let uri = "bitcoin:?\(fields)&lightning=\(lnurl)"
+            let isSupported = await ClipboardPromptValidator.isSupportedURI(uri, ownPublicKey: nil, contacts: []) { _ in
+                XCTFail("An LNURL must not be resolved before consent: \(uri)")
+                return false
+            }
+            XCTAssertTrue(isSupported, uri)
+        }
+    }
+
     func testNestedWrapperRequestsTheDecoderReadsDifferentlyAreNotOffered() async throws {
         let probe = try ClipboardConnectionProbe()
         defer { probe.stop() }
