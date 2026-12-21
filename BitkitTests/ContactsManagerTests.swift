@@ -9,8 +9,10 @@ final class ContactsManagerTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        snapshotAppDefaults(Self.overridesKey)
-        UserDefaults.standard.removeObject(forKey: Self.overridesKey)
+        for key in [Self.overridesKey, DeletedContacts.key] {
+            snapshotAppDefaults(key)
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 
     // MARK: - Loading
@@ -1367,6 +1369,25 @@ final class ContactsManagerTests: XCTestCase {
         await host.failRemovals(of: [])
         try await manager.deleteAllContacts()
         XCTAssertTrue(manager.contacts.isEmpty, "Deleting again finishes it")
+    }
+
+    func testADeletedContactIsRememberedForItsIdentityUntilTheUserAddsItAgain() async throws {
+        let deleted = DeletedContacts()
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: "owner")
+
+        try await manager.removeContact(publicKey: aliceKey)
+        XCTAssertTrue(deleted.contains(aliceKey, of: ownerKey))
+        XCTAssertFalse(deleted.contains(aliceKey, of: carolKey), "Another identity's contacts are its own")
+        XCTAssertFalse(deleted.contains(bobKey, of: ownerKey))
+        try await manager.deleteAllContacts()
+        XCTAssertTrue(deleted.contains(bobKey, of: ownerKey))
+
+        try await manager.addContact(publicKey: aliceKey, existingProfile: makeContact(publicKey: aliceKey).profile)
+        try await manager.importContacts(contacts: [makeContact(publicKey: bobKey)])
+        XCTAssertFalse(deleted.contains(aliceKey, of: ownerKey))
+        XCTAssertFalse(deleted.contains(bobKey, of: ownerKey))
     }
 
     func testBestEffortDeleteClearsLocalContactsWhenTheWalletIsUnavailable() async throws {

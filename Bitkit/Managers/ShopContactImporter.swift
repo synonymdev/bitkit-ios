@@ -29,17 +29,19 @@ final class ShopContactImporter {
         self.saveContacts = saveContacts
     }
 
-    /// Saves the sellers that are neither contacts already nor blocked, and returns whether it saved any.
+    /// Saves the sellers that are neither contacts already, deleted by the user nor blocked, and returns whether it saved any.
     nonisolated static func saveContacts(
-        to host: any PaykitContactsHost
+        to host: any PaykitContactsHost, deleted: DeletedContacts = DeletedContacts()
     ) -> ([String], String, @escaping @Sendable () async -> Bool) async throws -> Bool {
-        { publicKeys, _, isStillCurrent in
+        { publicKeys, owner, isStillCurrent in
             guard !publicKeys.isEmpty else { return false }
             let saved = try await Set(host.contacts().map { PubkyPublicKeyFormat.normalized($0.publicKey) ?? $0.publicKey })
             var changed = false
             for publicKey in publicKeys where !saved.contains(PubkyPublicKeyFormat.normalized(publicKey) ?? publicKey) {
                 try Task.checkCancellation()
                 guard await isStillCurrent() else { throw PubkyServiceError.identityChanged }
+                // Read for each seller: the user can delete one while the page is saved.
+                guard !deleted.contains(publicKey, of: owner) else { continue }
                 if try await host.saveContactUnlessBlocked(publicKey: publicKey) {
                     changed = true
                 }
@@ -126,6 +128,40 @@ final class ShopContactImporter {
     private func requireCurrent(_ isStillCurrent: () -> Bool) throws {
         try Task.checkCancellation()
         guard isStillCurrent() else { throw PubkyServiceError.identityChanged }
+    }
+}
+
+/// The contacts each identity deleted on this phone, so the Shop import doesn't bring a deleted seller back.
+struct DeletedContacts {
+    static let key = "deletedContacts"
+    var defaults: UserDefaults = .standard
+
+    func contains(_ publicKey: String, of owner: String) -> Bool {
+        stored[Self.normalized(owner)]?.contains(Self.normalized(publicKey)) == true
+    }
+
+    func add(_ publicKey: String, of owner: String) {
+        update(owner) { $0.insert(Self.normalized(publicKey)) }
+    }
+
+    func remove(_ publicKey: String, of owner: String) {
+        update(owner) { $0.remove(Self.normalized(publicKey)) }
+    }
+
+    private var stored: [String: [String]] {
+        defaults.dictionary(forKey: Self.key) as? [String: [String]] ?? [:]
+    }
+
+    private func update(_ owner: String, _ change: (inout Set<String>) -> Void) {
+        var all = stored
+        var keys = Set(all[Self.normalized(owner)] ?? [])
+        change(&keys)
+        all[Self.normalized(owner)] = keys.isEmpty ? nil : keys.sorted()
+        defaults.set(all, forKey: Self.key)
+    }
+
+    private static func normalized(_ publicKey: String) -> String {
+        PubkyPublicKeyFormat.normalized(publicKey) ?? publicKey
     }
 }
 

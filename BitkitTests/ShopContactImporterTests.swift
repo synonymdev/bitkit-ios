@@ -185,7 +185,7 @@ final class ShopContactImporterTests: XCTestCase {
         let blocked = "pubky\(other)"
         let fresh = "pubky" + String(repeating: "r", count: 52)
         let host = RecordingContactsHost(saved: [saved], blocked: [blocked])
-        let save = ShopContactImporter.saveContacts(to: host)
+        let save = try ShopContactImporter.saveContacts(to: host, deleted: DeletedContacts(defaults: makeIsolatedDefaults()))
 
         let changed = try await save([saved, blocked, fresh], "pubky\(buyer)") { true }
         XCTAssertTrue(changed)
@@ -204,6 +204,47 @@ final class ShopContactImporterTests: XCTestCase {
         XCTAssertEqual(saves, [fresh])
     }
 
+    func testASellerTheUserAddsAndDeletesDuringAnEarlierSaveStaysDeleted() async throws {
+        let first = "pubky\(seller)"
+        let second = "pubky\(other)"
+        let owner = "pubky\(buyer)"
+        let deleted = try DeletedContacts(defaults: makeIsolatedDefaults())
+        let host = RecordingContactsHost(saved: [], blocked: [])
+        await host.whenSaving(first) { deleted.add(second, of: owner) }
+
+        _ = try await ShopContactImporter.saveContacts(to: host, deleted: deleted)([first, second], owner) { true }
+
+        let saves = await host.saves
+        XCTAssertEqual(saves, [first])
+    }
+
+    func testADeletedSellerStaysAwayAfterARelaunchUntilTheUserAddsIt() async throws {
+        let (owner, sold) = ("pubky\(buyer)", "pubky\(seller)")
+        let defaults = try makeIsolatedDefaults()
+        let host = RecordingContactsHost(saved: [], blocked: [])
+        DeletedContacts(defaults: defaults).add(seller, of: buyer)
+
+        // Every launch lists the buyer's markers from the start.
+        func launch() async throws -> Bool {
+            let importer = ShopContactImporter(
+                listPage: { _, _, _ in ["pubky://\(self.buyer)\(ShopContactImporter.markerPath)\(self.seller).json"] },
+                fetchFile: { uri, _ in self.file(uri: uri, seller: self.seller) },
+                saveContacts: ShopContactImporter.saveContacts(to: host, deleted: DeletedContacts(defaults: defaults))
+            )
+            return try await importer.importPage(publicKey: owner) { true }
+        }
+
+        for _ in 0 ..< 2 {
+            let changed = try await launch()
+            XCTAssertFalse(changed)
+        }
+        DeletedContacts(defaults: defaults).remove(sold, of: owner)
+        let changed = try await launch()
+        XCTAssertTrue(changed)
+        let saves = await host.saves
+        XCTAssertEqual(saves, [sold])
+    }
+
     private func file(uri: String, seller: String) -> Data {
         if uri.hasSuffix("shop.json") {
             return Data("{\"schemaVersion\":1,\"recordType\":\"shop\",\"ownerPubky\":\"\(seller)\"}".utf8)
@@ -216,10 +257,15 @@ private actor RecordingContactsHost: PaykitContactsHost {
     private var saved: [String]
     private var blockedKeys: [String]
     private(set) var saves: [String] = []
+    private var duringSave: (publicKey: String, run: @Sendable () async -> Void)?
 
     init(saved: [String], blocked: [String]) {
         self.saved = saved
         blockedKeys = blocked
+    }
+
+    func whenSaving(_ publicKey: String, run: @escaping @Sendable () async -> Void) {
+        duringSave = (publicKey, run)
     }
 
     func contacts() async throws -> [PaykitContactEntry] {
@@ -230,6 +276,9 @@ private actor RecordingContactsHost: PaykitContactsHost {
         blockedKeys.removeAll { $0 == publicKey }
         saves.append(publicKey)
         saved.append(publicKey)
+        if let duringSave, duringSave.publicKey == publicKey {
+            await duringSave.run()
+        }
     }
 
     func saveContactUnlessBlocked(publicKey: String) async throws -> Bool {

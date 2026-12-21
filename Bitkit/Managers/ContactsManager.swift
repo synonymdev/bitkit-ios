@@ -190,6 +190,7 @@ class ContactsManager: ObservableObject {
     /// count is the one it started with, so one queued before a removal writes nothing even once the contact is added back.
     private var contactRemovals: [String: Int] = [:]
     private let contactsHost: any PaykitContactsHost
+    private let deletedContacts: DeletedContacts
     private let fetchFollows: @Sendable (String) async throws -> [String]
     private let fetchRemoteProfile: @Sendable (String) async throws -> PubkyProfile?
     private let currentIdentity: @Sendable () async -> String?
@@ -201,6 +202,7 @@ class ContactsManager: ObservableObject {
 
     init(
         contactsHost: any PaykitContactsHost = PaykitWalletContacts.shared,
+        deletedContacts: DeletedContacts = DeletedContacts(),
         fetchFollows: @escaping @Sendable (String) async throws -> [String] = { try await PubkyService.getContacts(publicKey: $0) },
         fetchRemoteProfile: @escaping @Sendable (String) async throws -> PubkyProfile? = ContactsManager.fetchRemoteContactProfile,
         currentIdentity: @escaping @Sendable () async -> String? = { await PubkyService.currentPublicKey() },
@@ -212,12 +214,13 @@ class ContactsManager: ObservableObject {
         self.currentSignIn = currentSignIn
         self.walletStarts = walletStarts ?? .shared
         self.contactsHost = contactsHost
+        self.deletedContacts = deletedContacts
         self.fetchFollows = fetchFollows
         self.fetchRemoteProfile = fetchRemoteProfile
         self.currentIdentity = currentIdentity
         self.currentDate = currentDate
         self.shopContactImporter = shopContactImporter
-            ?? ShopContactImporter(saveContacts: ShopContactImporter.saveContacts(to: contactsHost))
+            ?? ShopContactImporter(saveContacts: ShopContactImporter.saveContacts(to: contactsHost, deleted: deletedContacts))
     }
 
     /// Profile refreshes replace rows without counting as a change to the saved contacts.
@@ -697,6 +700,7 @@ class ContactsManager: ObservableObject {
         // Signed out, the save fails as it is; with an identity and no sign-in, a sign-out is under way.
         let isCurrent = signInCheck(signedOutIsCurrent: ownPublicKey == nil)
         guard isCurrent() else { throw CancellationError() }
+        let owner = await currentIdentity()
         guard let prefixedKey = PubkyPublicKeyFormat.normalized(publicKey) else {
             throw ContactsManagerError.invalidPublicKey
         }
@@ -738,6 +742,9 @@ class ContactsManager: ObservableObject {
 
         Logger.info("Added contact \(PubkyPublicKeyFormat.redacted(prefixedKey))", context: "ContactsManager")
         removedContactKeys.remove(prefixedKey)
+        if let owner {
+            deletedContacts.remove(prefixedKey, of: owner)
+        }
 
         rememberResolvedProfile(profile, for: prefixedKey)
         guard !contacts.contains(where: { $0.publicKey == prefixedKey }) else { return }
@@ -783,6 +790,7 @@ class ContactsManager: ObservableObject {
         }
         try Task.checkCancellation()
         guard !candidates.isEmpty else { return }
+        let owner = await currentIdentity()
 
         var imported: [PubkyContact] = []
         var failure: Error?
@@ -804,6 +812,9 @@ class ContactsManager: ObservableObject {
         }
         for contact in imported {
             removedContactKeys.remove(contact.publicKey)
+            if let owner {
+                deletedContacts.remove(contact.publicKey, of: owner)
+            }
             rememberResolvedProfile(contact.profile, for: contact.publicKey)
         }
         let currentKeys = Set(contacts.map(\.publicKey))
@@ -1029,6 +1040,11 @@ class ContactsManager: ObservableObject {
             }
         }
 
+        let owner = await currentIdentity()
+        guard isCurrent() else { throw CancellationError() }
+        if let owner {
+            deletedContacts.add(prefixedKey, of: owner)
+        }
         do {
             try await contactsHost.removeContact(publicKey: prefixedKey)
         } catch {
@@ -1067,6 +1083,7 @@ class ContactsManager: ObservableObject {
             guard isCurrent() else { throw CancellationError() }
             throw error
         }
+        let owner = await currentIdentity()
         guard isCurrent() else { throw CancellationError() }
 
         let keys = saved.map { Self.contactKey(for: $0.publicKey) }
@@ -1074,6 +1091,9 @@ class ContactsManager: ObservableObject {
         var failure: Error?
         // A reset or another identity's wallet may take over meanwhile; nothing removes that session's contacts.
         for key in keys where isCurrent() {
+            if let owner {
+                deletedContacts.add(key, of: owner)
+            }
             do {
                 try await contactsHost.removeContact(publicKey: key)
                 deletedKeys.insert(key)
