@@ -940,14 +940,40 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(try PaykitLivePaymentRails.combined(ldk: .unknown, rail: .unknown, latestAttempt: nil), .unknown)
     }
 
-    func testASwapEndsOnceItsHoldPaymentFailed() {
-        XCTAssertEqual(PaykitLivePaymentRails.swapStatus(hold: PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 1)), .failed)
-        XCTAssertEqual(PaykitLivePaymentRails.swapStatus(hold: PaykitRailPayment(status: .pending, preimage: nil, timestampMs: 1)), .pending)
-        XCTAssertEqual(
-            PaykitLivePaymentRails.swapStatus(hold: PaykitRailPayment(status: .succeeded, preimage: "p", timestampMs: 1)),
-            .pending,
-            "A paid hold waits for the claim"
-        )
+    func testASwapEndsOnceItsHoldPaymentFailed() async throws {
+        func status(
+            holdHash: String? = "hold",
+            claim: @escaping () async throws -> String? = { nil },
+            hold: PaykitRailPayment.Status? = nil
+        ) async throws -> PaykitRailOnchainStatus {
+            try await PaykitLivePaymentRails.swapStatus(holdHash: holdHash, claimTxid: claim) { hash in
+                XCTAssertEqual(hash, "hold")
+                return hold.map { PaykitRailPayment(status: $0, preimage: nil, timestampMs: 1) }
+            }
+        }
+
+        let failed = try await status(hold: .failed)
+        XCTAssertEqual(failed, .failed)
+        let inFlight = try await status(hold: .pending)
+        XCTAssertEqual(inFlight, .pending)
+        let paid = try await status(hold: .succeeded)
+        XCTAssertEqual(paid, .pending, "A paid hold waits for the claim")
+        let unknown = try await status(hold: nil)
+        XCTAssertEqual(unknown, .pending)
+        let unlistable = try await PaykitLivePaymentRails.swapStatus(holdHash: "hold", claimTxid: { nil }) { _ in
+            throw PaykitRailUnavailable()
+        }
+        XCTAssertEqual(unlistable, .pending, "A rail that can't list waits")
+        let noHold = try await status(holdHash: nil, hold: .failed)
+        XCTAssertEqual(noHold, .pending)
+        let claimed = try await status(claim: { "txid" }, hold: .failed)
+        XCTAssertEqual(claimed, .sent(txid: "txid"), "A claim with a txid wins over a failed hold")
+        let swapFailed = try await status(claim: { throw PubkySwapClaimError.failed("refunded") }, hold: .pending)
+        XCTAssertEqual(swapFailed, .failed)
+        do {
+            _ = try await status(claim: { throw URLError(.notConnectedToInternet) }, hold: .failed)
+            XCTFail("A claim that can't be read must not end the swap")
+        } catch {}
     }
 
     func testWholeSatsRoundUpWithoutOverflowing() {
