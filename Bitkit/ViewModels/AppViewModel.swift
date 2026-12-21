@@ -1905,10 +1905,11 @@ extension AppViewModel {
                 break
             }
 
-            // BIP21 with potential lightning parameter
+            // BIP21 with potential lightning parameter. A hardware-wallet send pays on-chain only, so it does not decode
+            // the parameter, which could be an LNURL the decoder resolves over the network.
             var canPayLightning = false
-            if let lnInvoice = invoice.params?["lightning"],
-               case let .lightning(lightningInvoice) = try? await decode(invoice: lnInvoice)
+            if scope != .onchainPayments, let lnInvoice = invoice.params?["lightning"],
+               case let .lightning(lightningInvoice) = try? await scanPaymentOperations.decodeInvoice(lnInvoice)
             {
                 // Check for stale request after async decode
                 guard currentSequence == manualEntryValidationSequence else { return }
