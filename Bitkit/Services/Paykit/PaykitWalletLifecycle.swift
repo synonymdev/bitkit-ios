@@ -1,4 +1,5 @@
 import Foundation
+import Paykit
 
 /// Runs start, shutdown and wipe one at a time, in call order. Shutdown and wipe end the current start's attempt when
 /// called, so a start they overtake writes nothing more and shuts down whatever it opened.
@@ -106,6 +107,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
 final class PaykitOpenAttempt: @unchecked Sendable {
     private let lock = NSLock()
     private var ended = false
+    private var mayRestoreSigner = true
 
     var isCurrent: Bool {
         lock.withLock { !ended }
@@ -117,6 +119,16 @@ final class PaykitOpenAttempt: @unchecked Sendable {
 
     func check() throws {
         guard isCurrent else { throw CancellationError() }
+    }
+
+    /// Uses up the one signer restore of a launch or a sign-in, and none once the attempt ended. Starts that retry by
+    /// themselves share it, so two devices that can't finish enrolling never take signing from each other in turns.
+    func takeSignerRestore() throws {
+        try lock.withLock {
+            guard !ended else { throw CancellationError() }
+            guard mayRestoreSigner else { throw WalletError.SignerRestoreRequired }
+            mayRestoreSigner = false
+        }
     }
 
     func write(_ body: () throws -> Void) throws {
