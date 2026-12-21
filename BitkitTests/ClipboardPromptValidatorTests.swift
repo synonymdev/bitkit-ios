@@ -261,6 +261,8 @@ final class ClipboardPromptValidatorTests: XCTestCase {
             "lightning:lightning: bitcoin:\(address)?lightning=\(lnurl)",
             "lightning:lightning: bitcoin:?bcrt=\(address)&lightning=\(lnurl)",
             "lightning:lightning: bitcoin:\(address)?lightning=\(lnurl)&req-pop=callback",
+            // The decoder refuses a required parameter, so OK could not open it.
+            "bitcoin:?req-pop=callback&lightning=\(lnurl)",
             // The decoder strips fewer schemes than this request nests, so OK could not open it.
             "lightning:lightning:lightning:bitcoin:?lightning=\(lnurl)",
             "lightning:lightning:lightning:\(lnurl)",

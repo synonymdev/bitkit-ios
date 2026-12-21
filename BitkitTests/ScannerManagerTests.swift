@@ -351,6 +351,32 @@ final class ScannerManagerTests: XCTestCase {
         XCTAssertNil(app.scannedLightningInvoice)
     }
 
+    func testHardwareSendManualEntryDoesNotDecodeAnLnurl() async {
+        let address = paymentURI.replacingOccurrences(of: "bitcoin:", with: "")
+        let lnurl = "lnurl1dp68gurn8ghj7"
+        let cases: [(String, ManualEntryValidationResult)] = [
+            ("bitcoin:?lightning=\(lnurl)", .invalid),
+            ("bitcoin:?bcrt=\(address)&lightning=\(lnurl)", .valid),
+            ("\(paymentURI)?lightning=\(lnurl)", .valid),
+        ]
+        let scanner = ScannerManager {}
+        let app = configure(scanner, decodeInvoice: { input in
+            guard input != lnurl, cases.dropFirst().contains(where: { $0.0 == input }) else {
+                XCTFail("Decoded \(input)")
+                throw DecodingError.InvalidFormat
+            }
+            return try await decode(invoice: input)
+        })
+        for (input, expected) in cases {
+            let validated = expectation(description: "Manual entry validated")
+            let observation = app.$isManualEntryInputValid.dropFirst().sink { _ in validated.fulfill() }
+            app.validateManualEntryInput(input, savingsBalanceSats: 100_000, spendingBalanceSats: 0, scope: .onchainPayments)
+            await fulfillment(of: [validated], timeout: 5)
+            observation.cancel()
+            XCTAssertEqual(app.manualEntryValidationResult, expected, input)
+        }
+    }
+
     func testHardwareSendCameraKeepsOnchainAddressInUnifiedRequest() async {
         let scanner = ScannerManager {}
         let app = configure(scanner)
@@ -951,6 +977,7 @@ extension ScannerManagerTests {
         let required = "\(paymentURI)?amount=0.001&REQ-POP=callback%3a"
         XCTAssertFalse(ScannerManager.isNearbyPaymentRequest(required))
         XCTAssertFalse(ScannerManager.isNearbyPaymentRequest("\(paymentURI)?\u{301}&req-pop=callback%3a"))
+        XCTAssertFalse(ScannerManager.isNearbyPaymentRequest("bitcoin:?lightning=\(PosNfcFixtures.squareInvoice)&req-pop=x"))
         XCTAssertTrue(ScannerManager.isNearbyPaymentRequest("\(paymentURI)?amount=0.001&pop=callback%3a"))
 
         let scanner = ScannerManager(nfcReader: FakeNfcReader(.success(required))) {
@@ -998,6 +1025,7 @@ extension ScannerManagerTests {
         for uri in authURIs + nearbyNetworkLookups + ["lnurlw://example.com/w", "lnurlc://example.com/c", "LNURL1DP68GURN8GHJ7",
                                                       "lightning:lno1qgsqvgnwgcg35z6ee2h3yczraddm72xrfua9uve2rlrm9deu7xyfzr",
                                                       "bcrt1qexample", "bitcoin:?lno=lno1qgsq", "BITCOIN:?amount=0.001",
+                                                      "bitcoin:?bcrt=bcrt1qexample", "bitcoin:?BC=x&lightning=\(invoice)",
                                                       "lnbcrt10u1pjexample", "lightning:lnbcrt1", "lightning:lnsb1qqqqqq",
                                                       "lightning:\(PosNfcFixtures.squareInvoice.dropLast())x",
                                                       "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw374y",
@@ -1016,8 +1044,10 @@ extension ScannerManagerTests {
             "lightning:lnbc@example.com", "bitcoin:bcrt1q?lightning=lntb1@example.com",
             // A combining mark after `?` or `&` hides the delimiter from a `Character` split, not from the decoder.
             "bitcoin:?\u{301}&lightning=alice@example.com", "bitcoin:bcrt1q?amount=0.1&\u{301}&lightning=LNURL1DP68GURN8GHJ7",
-            // Each repeated Lightning value is checked, since the decoder takes the last one.
+            // Each repeated Lightning value is checked: the decoder takes the last one with an address, the first without.
             "bitcoin:bcrt1q?lightning=\(PosNfcFixtures.squareInvoice)&lightning=LNURL1DP68GURN8GHJ7",
+            "bitcoin:?lightning=\(PosNfcFixtures.squareInvoice)&lightning=LNURL1DP68GURN8GHJ7",
+            "bitcoin:?lightning=LNURL1DP68GURN8GHJ7&LIGHTNING=\(PosNfcFixtures.squareInvoice)",
         ]
     }
 

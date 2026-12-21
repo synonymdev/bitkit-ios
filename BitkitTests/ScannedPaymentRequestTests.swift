@@ -54,6 +54,7 @@ final class ScannedPaymentRequestTests: XCTestCase {
         for request in [
             PosNfcFixtures.bip321Uri,
             "bitcoin:?lightning=&lightning=\(invoice)",
+            "bitcoin:?lightning=\(invoice)&lightning=lnurl1dp68gurn8ghj7",
             "bitcoin:?lno=lno1qgsq&LIGHTNING=\(invoice.uppercased())",
             "bitcoin:bcrt1qtest?lightning=lnurl1dp68gurn8ghj7",
             "bitcoin:?bcrt=bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk&lightning=lnurl1dp68gurn8ghj7",
