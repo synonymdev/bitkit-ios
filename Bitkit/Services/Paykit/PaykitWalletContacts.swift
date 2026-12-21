@@ -47,6 +47,14 @@ struct PaykitWalletContacts: PaykitContactsHost {
         try await wallet.keepPeer(peer: peer)
     }
 
+    func saveContactUnlessBlocked(publicKey: String) async throws -> Bool {
+        let peer = try Self.peer(publicKey)
+        let wallet = try await openWallet()
+        guard try await !wallet.allowList().deny.contains(peer) else { return false }
+        try await wallet.keepPeer(peer: peer)
+        return true
+    }
+
     /// Removes the reply admission, blocks the peer, and drops it from the kept peers last, each only when it applies. A
     /// delete cut short keeps the peer kept, so deleting all contacts finishes it, as Bitkit for Android does.
     func removeContact(publicKey: String) async throws {

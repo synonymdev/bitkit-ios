@@ -23,6 +23,8 @@ protocol PaykitContactsHost: Sendable {
     /// Prefixed public keys on the deny list.
     func blocked() async throws -> [String]
     func saveContact(publicKey: String) async throws
+    /// Saves a contact the user didn't pick, such as a Shop seller. A blocked one stays blocked, and it returns false.
+    func saveContactUnlessBlocked(publicKey: String) async throws -> Bool
     func removeContact(publicKey: String) async throws
     func block(publicKey: String) async throws
     func unblock(publicKey: String) async throws

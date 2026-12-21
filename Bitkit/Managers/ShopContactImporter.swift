@@ -36,15 +36,14 @@ final class ShopContactImporter {
     ) -> ([String], String, @escaping @Sendable () async -> Bool) async throws -> Bool {
         { publicKeys, _, isStillCurrent in
             guard !publicKeys.isEmpty else { return false }
-            let saved = try await host.contacts().map(\.publicKey)
-            let blocked = try await host.blocked()
-            let known = Set((saved + blocked).map { PubkyPublicKeyFormat.normalized($0) ?? $0 })
+            let saved = try await Set(host.contacts().map { PubkyPublicKeyFormat.normalized($0.publicKey) ?? $0.publicKey })
             var changed = false
-            for publicKey in publicKeys where !known.contains(PubkyPublicKeyFormat.normalized(publicKey) ?? publicKey) {
+            for publicKey in publicKeys where !saved.contains(PubkyPublicKeyFormat.normalized(publicKey) ?? publicKey) {
                 try Task.checkCancellation()
                 guard await isStillCurrent() else { throw PubkyServiceError.identityChanged }
-                try await host.saveContact(publicKey: publicKey)
-                changed = true
+                if try await host.saveContactUnlessBlocked(publicKey: publicKey) {
+                    changed = true
+                }
             }
             return changed
         }

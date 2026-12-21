@@ -79,6 +79,20 @@ final class PaykitWalletContactsTests: XCTestCase {
         ])
     }
 
+    func testASaveTheUserDidNotPickLeavesABlockedPeerBlocked() async throws {
+        let denied = try key(1)
+        let other = try key(2)
+        let wallet = FakeWallet(deny: [denied.bytes])
+
+        let savedDenied = try await contacts(wallet).saveContactUnlessBlocked(publicKey: denied.publicKey)
+        let savedOther = try await contacts(wallet).saveContactUnlessBlocked(publicKey: other.publicKey)
+
+        XCTAssertFalse(savedDenied)
+        XCTAssertTrue(savedOther)
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, [.allowList, .allowList, .keep(other.bytes)])
+    }
+
     func testRemoveDropsTheReplyThenBlocksThenDropsTheKeptPeerLast() async throws {
         let peer = try key(1)
         let wallet = FakeWallet(peers: [AllowedPeer(pubky: peer.bytes, kept: true, reply: reply)])

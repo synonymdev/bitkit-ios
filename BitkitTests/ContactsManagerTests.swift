@@ -2068,6 +2068,12 @@ private actor FakeContactsHost: PaykitContactsHost {
         }
     }
 
+    func saveContactUnlessBlocked(publicKey: String) async throws -> Bool {
+        guard !blockedKeys.contains(publicKey) else { return false }
+        try await saveContact(publicKey: publicKey)
+        return true
+    }
+
     func removeContact(publicKey: String) async throws {
         removalAttempts.append(publicKey)
         if isHoldingRemovals {

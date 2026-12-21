@@ -182,17 +182,17 @@ final class ShopContactImporterTests: XCTestCase {
 
     func testSaveToTheWalletSkipsSavedAndBlockedSellersAndStopsForAnotherSession() async throws {
         let saved = "pubky\(seller)"
-        let removed = "pubky\(other)"
+        let blocked = "pubky\(other)"
         let fresh = "pubky" + String(repeating: "r", count: 52)
-        let host = RecordingContactsHost(saved: [saved], blocked: [removed])
+        let host = RecordingContactsHost(saved: [saved], blocked: [blocked])
         let save = ShopContactImporter.saveContacts(to: host)
 
-        let changed = try await save([saved, removed, fresh], "pubky\(buyer)") { true }
+        let changed = try await save([saved, blocked, fresh], "pubky\(buyer)") { true }
         XCTAssertTrue(changed)
         var saves = await host.saves
-        XCTAssertEqual(saves, [fresh], "A seller the user removed is blocked and stays removed")
+        XCTAssertEqual(saves, [fresh], "A blocked seller stays blocked")
 
-        let unchanged = try await save([saved, removed, fresh], "pubky\(buyer)") { true }
+        let unchanged = try await save([saved, blocked, fresh], "pubky\(buyer)") { true }
         XCTAssertFalse(unchanged)
 
         let next = "pubky" + String(repeating: "q", count: 52)
@@ -214,7 +214,7 @@ final class ShopContactImporterTests: XCTestCase {
 
 private actor RecordingContactsHost: PaykitContactsHost {
     private var saved: [String]
-    private let blockedKeys: [String]
+    private var blockedKeys: [String]
     private(set) var saves: [String] = []
 
     init(saved: [String], blocked: [String]) {
@@ -231,8 +231,15 @@ private actor RecordingContactsHost: PaykitContactsHost {
     }
 
     func saveContact(publicKey: String) async throws {
+        blockedKeys.removeAll { $0 == publicKey }
         saves.append(publicKey)
         saved.append(publicKey)
+    }
+
+    func saveContactUnlessBlocked(publicKey: String) async throws -> Bool {
+        guard !blockedKeys.contains(publicKey) else { return false }
+        try await saveContact(publicKey: publicKey)
+        return true
     }
 
     func removeContact(publicKey _: String) async throws {}

@@ -66,6 +66,10 @@
             await manager?.save(publicKey)
         }
 
+        func saveContactUnlessBlocked(publicKey _: String) async throws -> Bool {
+            false
+        }
+
         func removeContact(publicKey _: String) async throws {}
         func block(publicKey _: String) async throws {}
         func unblock(publicKey _: String) async throws {}
