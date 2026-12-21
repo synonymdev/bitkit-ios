@@ -1745,7 +1745,7 @@
 "wallet__payment_request_held_after_restore" = "Dit is mogelijk geannuleerd sinds je back-up.";
 "wallet__payment_request_refused" = "Dit verzoek kan nu niet worden betaald. Er is niets verzonden.";
 "wallet__payment_request_on_its_way" = "Je betaling is onderweg.";
-"wallet__payment_request_needs_check" = "Deze betaling is mogelijk al betaald. Controleer hem voordat je opnieuw betaalt.";
+"wallet__payment_request_needs_check" = "Deze betaling is mogelijk al betaald.";
 "wallet__payment_request_usdt_unavailable" = "USDT is niet beschikbaar in deze versie van Bitkit, dus dit verzoek kan alleen worden afgewezen.";
 "wallet__payment_request_spending_onchain_fee" = "Kosten bij on-chain betaling";
 "wallet__payment_request_paid" = "Je betaling is gelukt.";

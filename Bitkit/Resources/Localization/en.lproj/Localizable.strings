@@ -1746,7 +1746,7 @@
 "wallet__payment_request_held_after_restore" = "This may have been canceled since your backup.";
 "wallet__payment_request_refused" = "This request can't be paid right now. Nothing was sent.";
 "wallet__payment_request_on_its_way" = "Your payment is on its way.";
-"wallet__payment_request_needs_check" = "This payment may already have been paid. Check it before paying again.";
+"wallet__payment_request_needs_check" = "This payment may already have been paid.";
 "wallet__payment_request_usdt_unavailable" = "USDT isn't available in this version of Bitkit, so this request can only be declined.";
 "wallet__payment_request_spending_onchain_fee" = "Fee if paid on-chain";
 "wallet__payment_request_paid" = "Your payment went through.";

@@ -1750,7 +1750,7 @@
 "wallet__payment_request_held_after_restore" = "Isto pode ter sido cancelado depois do seu backup.";
 "wallet__payment_request_refused" = "Esta solicitação não pode ser paga agora. Nada foi enviado.";
 "wallet__payment_request_on_its_way" = "Seu pagamento está a caminho.";
-"wallet__payment_request_needs_check" = "Este pagamento pode já ter sido feito. Verifique antes de pagar de novo.";
+"wallet__payment_request_needs_check" = "Este pagamento pode já ter sido feito.";
 "wallet__payment_request_usdt_unavailable" = "USDT não está disponível nesta versão do Bitkit, então esta solicitação só pode ser recusada.";
 "wallet__payment_request_spending_onchain_fee" = "Taxa se pago on-chain";
 "wallet__payment_request_paid" = "Seu pagamento foi concluído.";
