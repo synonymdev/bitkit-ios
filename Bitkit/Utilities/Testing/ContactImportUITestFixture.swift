@@ -20,17 +20,13 @@
                 }
                 .disabled(!manager.isSavePending)
                 .accessibilityIdentifier("ContactImportFixtureFinishSave")
-                CustomButton(title: "Leave import", size: .small) {
-                    // In the app, AppScene discards the pending import when the user leaves the import flow.
-                    manager.clearPendingImport()
-                    navigation.path = []
-                }
-                .accessibilityIdentifier("ContactImportFixtureLeave")
 
                 NavigationStack(path: $navigation.path) {
-                    ContactImportOverviewView(profile: manager.fixtureProfile, contacts: manager.fixtureContacts)
+                    Color.clear
                         .navigationDestination(for: Route.self) { route in
                             switch route {
+                            case .contactImportOverview:
+                                ContactImportOverviewView(profile: manager.fixtureProfile, contacts: manager.fixtureContacts)
                             case .contactImportSelect:
                                 ContactImportSelectView(contacts: manager.fixtureContacts)
                             // Where a finished import goes on Paykit v0.2.
@@ -43,6 +39,8 @@
                         }
                 }
             }
+            .discardsPendingImportOnLeaving(route: navigation.currentRoute, contactsManager: manager)
+            .onAppear { navigation.path = [.contactImportOverview] }
             .environmentObject(manager as ContactsManager)
             .environmentObject(app)
             .environmentObject(navigation)

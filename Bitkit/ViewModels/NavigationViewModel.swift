@@ -164,6 +164,16 @@ func shouldDiscardPendingImport(currentRoute: Route?, destination: Route?) -> Bo
     return destination?.isContactImportRoute != true
 }
 
+extension View {
+    /// Discards the pending contact import once the user leaves its screens.
+    func discardsPendingImportOnLeaving(route: Route?, contactsManager: ContactsManager) -> some View {
+        onChange(of: route) { oldRoute, newRoute in
+            guard shouldDiscardPendingImport(currentRoute: oldRoute, destination: newRoute) else { return }
+            contactsManager.clearPendingImport()
+        }
+    }
+}
+
 func fallbackRouteForMissingPendingImport(hasPendingImport: Bool) -> Route? {
     hasPendingImport ? nil : .contacts
 }
