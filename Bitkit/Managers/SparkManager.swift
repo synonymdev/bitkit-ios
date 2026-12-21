@@ -1612,7 +1612,13 @@ final class SparkManager: ChannelFreeLightningRail {
     /// Spending can pay a USDT address: on mainnet, where the cross-chain provider is configured, with Spark connected,
     /// no exit running and sats to send.
     var canSendCrossChain: Bool {
-        Self.sparkNetwork == .mainnet && isReady && !isExiting && sendableSats > 0
+        Self.sparkNetwork == .mainnet && isReady && crossChainSendableSats > 0
+    }
+
+    /// What a payment to a USDT address can spend: the whole balance, since an Orchestra deposit is a Spark transfer
+    /// and never pays the Lightning service fee `sendableSats` keeps back; nothing during an emergency exit.
+    var crossChainSendableSats: UInt64 {
+        isExiting ? 0 : balanceSats
     }
 
     /// The Orchestra route that pays `recipient` USDT on `destination`; nil when Spending can't pay it there.
@@ -1624,7 +1630,7 @@ final class SparkManager: ChannelFreeLightningRail {
         return SparkCrossChain.route(in: routes, for: destination)
     }
 
-    /// Quotes `amountSats` to `recipient` over `route`, or, without an amount, the whole sendable balance, with the fees
+    /// Quotes `amountSats` to `recipient` over `route`, or, without an amount, the whole balance, with the fees
     /// taken from it, so the payment never spends more: left to the SDK, a typed amount would raise the deposit by
     /// Orchestra's fee.
     func prepareCrossChainSend(
@@ -1635,7 +1641,7 @@ final class SparkManager: ChannelFreeLightningRail {
         amountSats: UInt64?
     ) async throws -> SparkCrossChainQuote {
         guard SparkCrossChain.isRoute(route, to: destination) else { throw SparkCrossChainError.routeUnavailable }
-        let sats = amountSats ?? sendableSats
+        let sats = amountSats ?? crossChainSendableSats
         guard sats > 0 else { throw SdkError.InsufficientFunds(tokenIdentifier: nil) }
         let prepared = try await requireSdk().prepareSendPayment(request: PrepareSendPaymentRequest(
             paymentRequest: .crossChain(address: recipient, route: route, maxSlippageBps: nil, targetOverpayBps: nil),
@@ -1650,7 +1656,7 @@ final class SparkManager: ChannelFreeLightningRail {
         )
         // A debit over the balance never reaches review: Spark would refuse it with an error that reads as an unknown
         // outcome, holding every USDT payment until it settles.
-        guard quote.fitsBalance(sendableSats) else { throw SdkError.InsufficientFunds(tokenIdentifier: nil) }
+        guard quote.fitsBalance(crossChainSendableSats) else { throw SdkError.InsufficientFunds(tokenIdentifier: nil) }
         return quote
     }
 
@@ -1691,7 +1697,7 @@ final class SparkManager: ChannelFreeLightningRail {
         guard isCurrent() else { throw CancellationError() }
         guard Self.pendingCrossChainSend == nil else { throw SparkCrossChainError.alreadySending }
         // The balance can fall after review, as from another payment: refused here, before anything is journaled.
-        guard quote.fitsBalance(sendableSats) else { throw SdkError.InsufficientFunds(tokenIdentifier: nil) }
+        guard quote.fitsBalance(crossChainSendableSats) else { throw SdkError.InsufficientFunds(tokenIdentifier: nil) }
         let attempt = SparkCrossChainAttempt(
             quoteId: quote.quoteId,
             recipient: quote.recipient,

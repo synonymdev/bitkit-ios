@@ -542,6 +542,10 @@ enum Env {
         appStorageUrl.appendingPathComponent("logs").path
     }
 
+    /// Mirrors log lines to the device console (subsystem `to.bitkit`) for live QA.
+    /// On in Debug, off in Release so App Store builds keep wallet data out of the device log.
+    static let isConsoleLogEnabled = infoPlistValue("BITKIT_CONSOLE_LOGS") == "YES"
+
     static let dustLimit = 547
     static let msatsPerSat: UInt64 = 1000
     static let appStoreUrl = "https://apps.apple.com/app/bitkit-wallet/id6502440655"
@@ -559,6 +563,18 @@ enum Env {
     static let blocktankSunsetUrl = "https://blog.bitkit.to/"
     static let bitrefillRef = "AL6dyZYt"
     static let btcMapUrl = "https://btcmap.org/map"
+
+    /// Pubky Market, served by the Pubky App at `/shop`.
+    static let pubkyMarketProductionUrl = "https://pubky.app/shop"
+
+    /// Pubky Market on the staging Pubky App, behind HTTP Basic auth that the browser asks for.
+    static let pubkyMarketStagingUrl = "https://staging.pubky.app/shop"
+
+    /// Regtest builds open the staging Market; every other network opens production.
+    static var pubkyMarketUrl: String {
+        network == .regtest ? pubkyMarketStagingUrl : pubkyMarketProductionUrl
+    }
+
     static let helpUrl = "https://help.bitkit.to"
     static let supportApiUrl = "https://synonym.to/api/chatwoot"
 

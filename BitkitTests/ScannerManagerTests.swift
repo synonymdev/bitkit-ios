@@ -100,7 +100,8 @@ final class ScannerManagerTests: XCTestCase {
         let offerOnly = "bitcoin:?lno=\(invoice.bolt11)"
         let scanner = ScannerManager(nfcReader: FakeNfcReader(.success(offerOnly))) {}
         let app = configure(scanner, decodeInvoice: { input in
-            if input == invoice.bolt11 {
+            // bitkit-core decodes a `bitcoin:` URI without an address as its invoice.
+            if input == invoice.bolt11 || input == "bitcoin:?lightning=\(invoice.bolt11)" {
                 return .lightning(invoice: invoice)
             }
             return try await decode(invoice: input)
@@ -170,6 +171,37 @@ final class ScannerManagerTests: XCTestCase {
         }
     }
 
+    func testSendScanDropsTheAmountEnteredForAnEarlierRecipient() async {
+        snapshotAppDefaultsDomain()
+        SettingsViewModel.shared.storeQuickpaySettings(enabled: false)
+        let lnurl = "https://example.com/lnurlp/wallet"
+        let wallet = WalletViewModel()
+        let scanner = ScannerManager {}
+        let request = imageTestLnurl(amount: 1_000_000)
+        let app = configure(scanner, wallet: wallet, runningNodeBalanceSats: 100_000, decodeInvoice: { input in
+            input == lnurl ? .lnurlPay(data: request) : try await decode(invoice: input)
+        })
+        let cases: [(uri: String, route: SendRoute, amount: UInt64?)] = [
+            (lnurl, .lnurlPayConfirm, nil),
+            ("\(paymentURI)?amount=0.0001", .confirm, 10000),
+        ]
+        for (uri, expectedRoute, expectedAmount) in cases {
+            for isFundingSwitchDraft in [true, false] {
+                wallet.sendAmountSats = 5000
+                wallet.sendAmountDraftGeneration = isFundingSwitchDraft ? app.sendStateGeneration : nil
+                wallet.isMaxAmountSend = true
+                wallet.selectedUtxos = []
+                var routes: [SendRoute?] = []
+                await scanner.handleSendScan(uri) { routes.append($0) }
+                XCTAssertEqual(routes, [expectedRoute])
+                XCTAssertEqual(wallet.sendAmountSats, expectedAmount, "The earlier recipient's 5,000 sats must not be reviewed")
+                XCTAssertNil(wallet.sendAmountDraftGeneration)
+                XCTAssertFalse(wallet.isMaxAmountSend, "A fee change would raise the new amount to the maximum")
+                XCTAssertNil(wallet.selectedUtxos)
+            }
+        }
+    }
+
     func testHardwareSendCameraExplainsWhyLnurlPayIsRejected() async {
         snapshotAppDefaultsDomain()
         UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
@@ -207,7 +239,8 @@ final class ScannerManagerTests: XCTestCase {
                     metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
                 ))
             }
-            guard [bolt11, "expired-invoice", "wrong-network-invoice"].contains(input) else {
+            // bitkit-core decodes a `bitcoin:` URI without an address as its invoice.
+            guard [bolt11, "bitcoin:?lightning=\(bolt11)", "expired-invoice", "wrong-network-invoice"].contains(input) else {
                 throw DecodingError.InvalidFormat
             }
             return .lightning(invoice: LightningInvoice(
@@ -282,7 +315,8 @@ final class ScannerManagerTests: XCTestCase {
         let scanner = ScannerManager {}
         let bolt11 = PosNfcFixtures.squareInvoice
         let app = configure(scanner, decodeInvoice: { input in
-            guard input == bolt11 else { throw DecodingError.InvalidFormat }
+            // bitkit-core decodes a `bitcoin:` URI without an address as its invoice.
+            guard [bolt11, "bitcoin:?lightning=\(bolt11)"].contains(input) else { throw DecodingError.InvalidFormat }
             return .lightning(invoice: LightningInvoice(
                 bolt11: bolt11, paymentHash: Data(repeating: 1, count: 32), amountSatoshis: 1000,
                 timestampSeconds: 0, expirySeconds: 0, isExpired: false, description: nil,
@@ -300,6 +334,46 @@ final class ScannerManagerTests: XCTestCase {
             }
             XCTAssertEqual(toasts.currentToast?.accessibilityIdentifier, "HardwareOnchainOnlyToast", input)
             XCTAssertNil(app.scannedLightningInvoice)
+        }
+    }
+
+    func testHardwareSendRefusesAnAddresslessLnurlWithoutDecodingIt() async {
+        let scanner = ScannerManager {}
+        let app = configure(scanner, decodeInvoice: { input in
+            XCTFail("Decoded \(input)")
+            throw DecodingError.InvalidFormat
+        })
+
+        do {
+            try await app.handleScannedData("bitcoin:?lightning=lnurl1dp68gurn8ghj7", scope: .onchainPayments)
+            XCTFail("Expected Hardware Send to refuse an LNURL")
+        } catch {}
+        XCTAssertNil(app.scannedLightningInvoice)
+    }
+
+    func testHardwareSendManualEntryDoesNotDecodeAnLnurl() async {
+        let address = paymentURI.replacingOccurrences(of: "bitcoin:", with: "")
+        let lnurl = "lnurl1dp68gurn8ghj7"
+        let cases: [(String, ManualEntryValidationResult)] = [
+            ("bitcoin:?lightning=\(lnurl)", .invalid),
+            ("bitcoin:?bcrt=\(address)&lightning=\(lnurl)", .valid),
+            ("\(paymentURI)?lightning=\(lnurl)", .valid),
+        ]
+        let scanner = ScannerManager {}
+        let app = configure(scanner, decodeInvoice: { input in
+            guard input != lnurl, cases.dropFirst().contains(where: { $0.0 == input }) else {
+                XCTFail("Decoded \(input)")
+                throw DecodingError.InvalidFormat
+            }
+            return try await decode(invoice: input)
+        })
+        for (input, expected) in cases {
+            let validated = expectation(description: "Manual entry validated")
+            let observation = app.$isManualEntryInputValid.dropFirst().sink { _ in validated.fulfill() }
+            app.validateManualEntryInput(input, savingsBalanceSats: 100_000, spendingBalanceSats: 0, scope: .onchainPayments)
+            await fulfillment(of: [validated], timeout: 5)
+            observation.cancel()
+            XCTAssertEqual(app.manualEntryValidationResult, expected, input)
         }
     }
 
@@ -717,6 +791,8 @@ final class ScannerManagerTests: XCTestCase {
     private func configure(
         _ scanner: ScannerManager,
         sheets: SheetViewModel = SheetViewModel(),
+        wallet: WalletViewModel? = nil,
+        runningNodeBalanceSats: UInt64? = nil,
         decodeInvoice: @escaping (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
     ) -> AppViewModel {
         let app = AppViewModel(
@@ -725,9 +801,9 @@ final class ScannerManagerTests: XCTestCase {
             scanPaymentOperations: ScanPaymentOperations(
                 state: {
                     ScanPaymentState(
-                        isNodeRunning: false,
-                        spendableOnchainBalanceSats: 0,
-                        totalLightningBalanceSats: 0,
+                        isNodeRunning: runningNodeBalanceSats != nil,
+                        spendableOnchainBalanceSats: runningNodeBalanceSats ?? 0,
+                        totalLightningBalanceSats: runningNodeBalanceSats ?? 0,
                         hasChannels: false,
                         hasUsableChannels: false
                     )
@@ -739,7 +815,8 @@ final class ScannerManagerTests: XCTestCase {
         scanner.configure(
             app: app,
             currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
-            settings: SettingsViewModel.shared
+            settings: SettingsViewModel.shared,
+            wallet: wallet
         )
         return app
     }
@@ -896,6 +973,7 @@ extension ScannerManagerTests {
         let required = "\(paymentURI)?amount=0.001&REQ-POP=callback%3a"
         XCTAssertFalse(ScannerManager.isNearbyPaymentRequest(required))
         XCTAssertFalse(ScannerManager.isNearbyPaymentRequest("\(paymentURI)?\u{301}&req-pop=callback%3a"))
+        XCTAssertFalse(ScannerManager.isNearbyPaymentRequest("bitcoin:?lightning=\(PosNfcFixtures.squareInvoice)&req-pop=x"))
         XCTAssertTrue(ScannerManager.isNearbyPaymentRequest("\(paymentURI)?amount=0.001&pop=callback%3a"))
 
         let scanner = ScannerManager(nfcReader: FakeNfcReader(.success(required))) {
@@ -942,7 +1020,8 @@ extension ScannerManagerTests {
         }
         for uri in authURIs + nearbyNetworkLookups + ["lnurlw://example.com/w", "lnurlc://example.com/c", "LNURL1DP68GURN8GHJ7",
                                                       "lightning:lno1qgsqvgnwgcg35z6ee2h3yczraddm72xrfua9uve2rlrm9deu7xyfzr",
-                                                      "bcrt1qexample",
+                                                      "bcrt1qexample", "bitcoin:?lno=lno1qgsq", "BITCOIN:?amount=0.001",
+                                                      "bitcoin:?bcrt=bcrt1qexample", "bitcoin:?BC=x&lightning=\(invoice)",
                                                       "lnbcrt10u1pjexample", "lightning:lnbcrt1", "lightning:lnsb1qqqqqq",
                                                       "lightning:\(PosNfcFixtures.squareInvoice.dropLast())x",
                                                       "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw374y",
@@ -961,8 +1040,10 @@ extension ScannerManagerTests {
             "lightning:lnbc@example.com", "bitcoin:bcrt1q?lightning=lntb1@example.com",
             // A combining mark after `?` or `&` hides the delimiter from a `Character` split, not from the decoder.
             "bitcoin:?\u{301}&lightning=alice@example.com", "bitcoin:bcrt1q?amount=0.1&\u{301}&lightning=LNURL1DP68GURN8GHJ7",
-            // Each repeated Lightning value is checked, since the decoder takes the last one.
+            // Each repeated Lightning value is checked: the decoder takes the last one with an address, the first without.
             "bitcoin:bcrt1q?lightning=\(PosNfcFixtures.squareInvoice)&lightning=LNURL1DP68GURN8GHJ7",
+            "bitcoin:?lightning=\(PosNfcFixtures.squareInvoice)&lightning=LNURL1DP68GURN8GHJ7",
+            "bitcoin:?lightning=LNURL1DP68GURN8GHJ7&LIGHTNING=\(PosNfcFixtures.squareInvoice)",
         ]
     }
 

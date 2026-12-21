@@ -14,6 +14,20 @@ actor ReceiveAddressReservationStore {
         walletBackupDataChangedSubject.eraseToAnyPublisher()
     }
 
+    /// The receive request a merge of another device's reservations cleared, as it was cached, and the store that cleared it.
+    struct ReceiveAddressInvalidation: Sendable {
+        let store: ObjectIdentifier
+        let address: String?
+        let bip21: String?
+    }
+
+    private static let receiveAddressInvalidatedSubject = PassthroughSubject<ReceiveAddressInvalidation, Never>()
+
+    /// Sent when another device's reservations make the cached receive address one this device may no longer show.
+    nonisolated static var receiveAddressInvalidatedPublisher: AnyPublisher<ReceiveAddressInvalidation, Never> {
+        receiveAddressInvalidatedSubject.eraseToAnyPublisher()
+    }
+
     private static let defaultsKey = "privatePaykitAddressReservations"
     private static let schemaVersion = 1
     static let legacyPublicAddressesKey = "publicPaykitLegacyAddresses"
@@ -79,6 +93,37 @@ actor ReceiveAddressReservationStore {
         if !ceilings.isEmpty || !legacyAddresses.isEmpty {
             defaults.removeObject(forKey: "onchainAddress")
         }
+    }
+
+    /// Raises the reserved index ceilings and adds the legacy public addresses another device on this wallet backed up,
+    /// keeping this device's own reservations and assignments.
+    func mergeBackup(_ highestReservedReceiveIndexByAddressType: [String: UInt32], legacyPublicAddresses: [String]) {
+        let currentAddresses = Set(legacyPublicAddressesSnapshot() ?? [])
+        let addresses = currentAddresses.union(legacyPublicAddresses)
+        let highest = ledger.restoredReservedReceiveIndexCeilingsByAddressType
+        // Compared with the restored ceilings, not this device's own reservations: a ceiling equal to this device's own may
+        // still mean the other device reserved an index below it, which the shown address may be. Indexes start at zero,
+        // so a type with no restored ceiling takes the other device's, zero included.
+        let raised = highestReservedReceiveIndexByAddressType.filter { entry in highest[entry.key].map { entry.value > $0 } ?? true }
+        guard addresses != currentAddresses || !raised.isEmpty else { return }
+        // As after a restore: the cached receive address may be one the other device reserved or exposed. Removed before
+        // the addresses and ceilings are saved, so a stop between the two never leaves it cached.
+        let cleared = ReceiveAddressInvalidation(
+            store: ObjectIdentifier(self),
+            address: defaults.string(forKey: "onchainAddress"),
+            bip21: defaults.string(forKey: "bip21")
+        )
+        defaults.removeObject(forKey: "onchainAddress")
+        defaults.removeObject(forKey: "bip21")
+        Self.receiveAddressInvalidatedSubject.send(cleared)
+        if addresses != currentAddresses {
+            defaults.set(addresses.sorted(), forKey: Self.legacyPublicAddressesKey)
+        }
+        if !raised.isEmpty {
+            ledger.restoredReservedReceiveIndexCeilingsByAddressType.merge(raised) { max($0, $1) }
+            persist()
+        }
+        Self.walletBackupDataChangedSubject.send()
     }
 
     func clear() {

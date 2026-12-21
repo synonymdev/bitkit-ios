@@ -115,6 +115,8 @@ class PubkyProfileManager: ObservableObject {
 
     private var isSignupInFlight = false
     private var initializationTask: Task<Void, Never>?
+    private var initializationRevision: UUID?
+    private var restoreInitialization: (id: UUID, revision: UUID, task: Task<Void, Never>)?
     private var completedRecoveryVersion = 0
     private var sessionRestorationDeferred = false
     private var hasUnrestoredSession = false
@@ -261,30 +263,65 @@ class PubkyProfileManager: ObservableObject {
         await initialize(mode: .userVisible, initializeSession: initializeSession)
     }
 
+    func scheduleInitializationAfterRestore(
+        initializeSession: @escaping @Sendable () async throws -> SessionInitializationResult = {
+            try await PubkyProfileManager.initializePersistedSession()
+        }
+    ) {
+        let revision = Self.sessionRevision
+        guard restoreInitialization?.revision != revision, Self.sessionMutationCount == 0, !Self.isProfileDeletionInFlight else { return }
+        clearAuthenticatedState(clearCachedProfile: false)
+        let previousRevision = initializationRevision
+        let initialization = beginInitialization(mode: .userVisible, initializeSession: initializeSession)
+        let id = UUID()
+        let task = Task {
+            defer {
+                if restoreInitialization?.id == id {
+                    restoreInitialization = nil
+                }
+            }
+            guard revision == Self.sessionRevision else { return }
+            await initialization?.value
+            guard revision == Self.sessionRevision else { return }
+            if let previousRevision, previousRevision != revision {
+                await initialize(mode: .userVisible, initializeSession: initializeSession)
+            }
+        }
+        restoreInitialization = (id, revision, task)
+    }
+
     private func initialize(
         mode: SessionInitializationMode,
         initializeSession: @escaping @Sendable () async throws -> SessionInitializationResult
     ) async {
+        await beginInitialization(mode: mode, initializeSession: initializeSession)?.value
+    }
+
+    private func beginInitialization(
+        mode: SessionInitializationMode,
+        initializeSession: @escaping @Sendable () async throws -> SessionInitializationResult
+    ) -> Task<Void, Never>? {
         if let initializationTask {
-            await initializationTask.value
-            return
+            return initializationTask
         }
-        guard Self.sessionMutationCount == 0, !Self.isProfileDeletionInFlight else { return }
+        guard Self.sessionMutationCount == 0, !Self.isProfileDeletionInFlight else { return nil }
         isRestoringSession = true
         let revision = Self.sessionRevision
         let task = Task {
             defer {
                 initializationTask = nil
+                initializationRevision = nil
                 isRestoringSession = false
             }
-            guard Self.sessionMutationCount == 0, !Self.isProfileDeletionInFlight else { return }
+            guard revision == Self.sessionRevision, Self.sessionMutationCount == 0, !Self.isProfileDeletionInFlight else { return }
             await initializeSessionState(mode: mode, initializeSession: initializeSession)
             if case .automaticRecovery = mode, revision == Self.sessionRevision {
                 completedRecoveryVersion += 1
             }
         }
         initializationTask = task
-        await task.value
+        initializationRevision = revision
+        return task
     }
 
     /// Retry saved credentials after startup or connectivity failures without replacing active identity work.
@@ -306,6 +343,12 @@ class PubkyProfileManager: ObservableObject {
         guard publicKey == nil else {
             // Signed in already: a Paykit open that failed earlier, such as offline, is tried again on the return or reconnect.
             Self.startPaykitWalletIfNodeRunning()
+            if let session = automaticPaykitSession, isInitialized, profile == nil, !isProfileSetupPending {
+                Task {
+                    guard automaticPaykitSession == session, isInitialized, profile == nil, !isProfileSetupPending else { return }
+                    await loadProfile()
+                }
+            }
             return
         }
         guard authState == .idle else { return }
@@ -1155,17 +1198,9 @@ class PubkyProfileManager: ObservableObject {
     private func deleteProfile(for session: SignedInSession) async throws {
         try requireCurrentSession(session)
         let delete = profileDeleter
-        do {
-            try await Task.detached {
-                try await delete(session.publicKey)
-            }.value
-        } catch {
-            guard Self.isMissingBitkitProfileStorageError(error) else {
-                throw error
-            }
-
-            Logger.info("Bitkit profile storage already missing, continuing sign out", context: "PubkyProfileManager")
-        }
+        try await Task.detached {
+            try await delete(session.publicKey)
+        }.value
 
         try requireCurrentSession(session)
         invalidateProfileLoads()
@@ -1326,6 +1361,9 @@ class PubkyProfileManager: ObservableObject {
         let resolve = remoteProfileResolver
 
         do {
+            #if DEBUG
+                try ConnectionRecoveryTestFault.check("profile:load")
+            #endif
             let loadedProfile = try await Task.detached {
                 try await resolve(pk)
             }.value
@@ -1693,14 +1731,6 @@ class PubkyProfileManager: ObservableObject {
         setProfileSetupPending(false)
         hasUnrestoredSession = false
         clearAuthenticatedState()
-    }
-
-    func refreshSessionIfPossible(after error: Error) async -> Bool {
-        await Self.refreshSessionIfPossible(
-            after: error,
-            loadKeychainString: { try Keychain.loadString(key: $0) },
-            signInWithSecretKey: { try await PubkyService.signIn(secretKeyHex: $0) }
-        )
     }
 
     // MARK: - Cached Profile Metadata
@@ -2091,75 +2121,6 @@ class PubkyProfileManager: ObservableObject {
             throw PubkyServiceError.authFailed("Invalid Pubky public key")
         }
         return normalized
-    }
-
-    nonisolated static func isMissingBitkitProfileStorageError(_ error: Error) -> Bool {
-        if case .profileNotFound = error as? PubkyServiceError {
-            return true
-        }
-
-        let errorText = [
-            (error as? AppError)?.debugMessage,
-            error.localizedDescription,
-            String(describing: error),
-        ]
-        .compactMap { $0?.lowercased() }
-
-        if errorText.contains(where: { $0.contains("404 not found") || $0.contains("directory not found") }) {
-            return true
-        }
-
-        let nsError = error as NSError
-        if nsError.domain == NSCocoaErrorDomain {
-            let cocoaCode = CocoaError.Code(rawValue: nsError.code)
-            return cocoaCode == .fileNoSuchFile || cocoaCode == .fileReadNoSuchFile
-        }
-
-        return false
-    }
-
-    nonisolated static func isSessionRefreshableError(_ error: Error) -> Bool {
-        let errorText = [
-            (error as? AppError)?.debugMessage,
-            error.localizedDescription,
-            String(describing: error),
-        ]
-        .compactMap { $0?.lowercased() }
-
-        return errorText.contains {
-            ($0.contains("authfailed") || $0.contains("authentication failed") || $0.contains("sessionnotactive"))
-                || ($0.contains("transport error") && $0.contains("/session"))
-        }
-    }
-
-    nonisolated static func refreshSessionIfPossible(
-        after error: Error,
-        loadKeychainString: (KeychainEntryType) throws -> String? = {
-            try Keychain.loadString(key: $0)
-        },
-        signInWithSecretKey: (String) async throws -> String,
-        publicKeyFromSecretKey: (String) throws -> String = {
-            try PubkyProfileManager.publicKeyFromSecretKey($0)
-        }
-    ) async -> Bool {
-        guard isSessionRefreshableError(error) else {
-            return false
-        }
-
-        guard let secretKeyHex = activeSecretKeyHex(loadKeychainString: loadKeychainString) else {
-            Logger.warn("Cannot refresh pubky session without a secret key", context: "PubkyProfileManager")
-            return false
-        }
-
-        do {
-            _ = try await signInWithSecretKey(secretKeyHex)
-            _ = try publicKeyFromSecretKey(secretKeyHex)
-            Logger.info("Refreshed pubky session from local secret key", context: "PubkyProfileManager")
-            return true
-        } catch {
-            Logger.warn("Failed to refresh pubky session: \(error)", context: "PubkyProfileManager")
-            return false
-        }
     }
 
     nonisolated static func resolveSessionInitialization(

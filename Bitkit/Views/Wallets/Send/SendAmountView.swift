@@ -19,12 +19,20 @@ struct SendAmountView: View {
     @Binding var navigationPath: [SendRoute]
     let hwSend: HwSendCoordinator
 
-    @State private var amountViewModel = AmountInputViewModel()
+    @State private var amountViewModel: AmountInputViewModel
     @State private var maxSendableAmount: UInt64?
+    /// The amount Available filled in, so a recovered fee rate can tell a tap of Available from the same number typed
+    @State private var availableTapSats: UInt64?
     @State private var routingFee: UInt64 = 0
     @State private var isContinuing = false
     @State private var showingFundingSources = false
     @State private var retainedRetrySats: UInt64?
+
+    init(navigationPath: Binding<[SendRoute]>, hwSend: HwSendCoordinator, amountViewModel: AmountInputViewModel? = nil) {
+        _navigationPath = navigationPath
+        self.hwSend = hwSend
+        _amountViewModel = State(initialValue: amountViewModel ?? AmountInputViewModel())
+    }
 
     var amountSats: UInt64 {
         amountViewModel.amountSats
@@ -153,6 +161,7 @@ struct SendAmountView: View {
                     .onTapGesture {
                         guard canEditAmount else { return }
                         amountViewModel.updateFromSats(availableAmount, currency: currency)
+                        availableTapSats = app.selectedWalletToPayFrom == .onchain && !hwSend.isActive ? availableAmount : nil
 
                         if app.selectedWalletToPayFrom == .lightning {
                             app.toast(
@@ -226,18 +235,38 @@ struct SendAmountView: View {
                 selectFundingSource(firstSource)
             }
 
-            if let invoice = app.scannedOnchainInvoice, invoice.amountSatoshis > 0 {
-                // Set the amount to the scanned onchain invoice amount if it exists
-                amountViewModel.updateFromSats(invoice.amountSatoshis, currency: currency)
-                wallet.restoreScannedSendAmount(invoice.amountSatoshis)
-            } else if let lightningInvoice = app.scannedLightningInvoice,
-                      lightningInvoice.amountSatoshis > 0,
-                      wallet.sendAmountSats == nil || wallet.sendAmountSats == 0
-            {
-                amountViewModel.updateFromSats(lightningInvoice.amountSatoshis, currency: currency)
-                wallet.sendAmountSats = lightningInvoice.amountSatoshis
-            } else if let existingAmount = wallet.sendAmountSats, existingAmount > 0 {
-                amountViewModel.updateFromSats(existingAmount, currency: currency)
+            if let draftGeneration = wallet.sendAmountDraftGeneration, draftGeneration != app.sendStateGeneration {
+                // A draft another send saved is not this send's amount
+                wallet.sendAmountDraftGeneration = nil
+                wallet.sendAmountSats = nil
+            }
+
+            // The sheet keeps this keypad for the recipient, so Back from Confirm or the sync overlay showing Amount again
+            // keeps the payer's last edit rather than the amount Continue saved
+            if amountViewModel.isSeeded {
+                // The kept keypad's text may be in the unit shown before, such as after a switch to fiat on the signer
+                amountViewModel.refreshDisplay(currency: currency)
+            } else {
+                amountViewModel.isSeeded = true
+                if Self.keepsDraft(draftGeneration: wallet.sendAmountDraftGeneration, sendGeneration: app.sendStateGeneration) {
+                    // A draft saved by a funding switch outlives the view, a cleared one too; a scanned amount was only
+                    // its prefill
+                    if let draft = wallet.sendAmountSats, draft > 0 {
+                        amountViewModel.updateFromSats(draft, currency: currency)
+                    }
+                } else if let invoice = app.scannedOnchainInvoice, invoice.amountSatoshis > 0 {
+                    // Set the amount to the scanned onchain invoice amount if it exists
+                    amountViewModel.updateFromSats(invoice.amountSatoshis, currency: currency)
+                    wallet.restoreScannedSendAmount(invoice.amountSatoshis)
+                } else if let lightningInvoice = app.scannedLightningInvoice,
+                          lightningInvoice.amountSatoshis > 0,
+                          wallet.sendAmountSats == nil || wallet.sendAmountSats == 0
+                {
+                    amountViewModel.updateFromSats(lightningInvoice.amountSatoshis, currency: currency)
+                    wallet.sendAmountSats = lightningInvoice.amountSatoshis
+                } else if let existingAmount = wallet.sendAmountSats, existingAmount > 0 {
+                    amountViewModel.updateFromSats(existingAmount, currency: currency)
+                }
             }
 
             updateFixedLightningAmount()
@@ -258,7 +287,14 @@ struct SendAmountView: View {
                 await usdt.refresh()
             }
         }
+        .onChange(of: amountSats) { _, newValue in
+            if newValue != availableTapSats {
+                availableTapSats = nil
+            }
+        }
+        .onChange(of: hwSend.isActive) { availableTapSats = nil }
         .onChange(of: app.selectedWalletToPayFrom) { _, newValue in
+            availableTapSats = nil
             // Recalculate max sendable amount when switching wallet types
             if hwSend.isActive || newValue == .onchain {
                 Task {
@@ -275,6 +311,14 @@ struct SendAmountView: View {
         .onChange(of: hwSend.walletId) {
             Task {
                 await calculateMaxSendableAmount()
+            }
+        }
+        .onChange(of: wallet.hasSyncedOnchainSinceStart) { _, hasSynced in
+            // A maximum taken before the first sync counted no coins
+            if Self.recalculatesMaxAfterSync(hasSynced: hasSynced, isHardwarePayment: hwSend.isActive, walletType: app.selectedWalletToPayFrom) {
+                Task {
+                    await calculateMaxSendableAmount()
+                }
             }
         }
         .onChange(of: wallet.selectedFeeRateSatsPerVByte) {
@@ -297,6 +341,20 @@ struct SendAmountView: View {
         guard !isContinuing else { return }
         isContinuing = true
         defer { isContinuing = false }
+
+        let generation = app.sendStateGeneration
+        let pathAtContinue = navigationPath
+        let continuedAmountSats = amountSats
+        // Back, a new recipient or an edited amount while a request runs ends this Continue; the edit stays on Amount
+        // for a fresh Continue
+        let ownsVisit = { Self.continueOwnsVisit(
+            generation: generation,
+            currentGeneration: app.sendStateGeneration,
+            pathAtContinue: pathAtContinue,
+            path: navigationPath,
+            continuedAmountSats: continuedAmountSats,
+            amountSats: amountSats
+        ) }
 
         do {
             wallet.sendAmountSats = amountSats
@@ -342,8 +400,34 @@ struct SendAmountView: View {
             }
 
             // Onchain transaction
+            if wallet.selectedFeeRateSatsPerVByte == nil {
+                // Earlier lookups failed (a fee outage), so coin selection would have no rate: load it again here,
+                // keeping the typed amount, rather than leave Continue failing until Confirm could offer Try Again
+                let tookAvailable = Self.tookAvailable(tapSats: availableTapSats, amountSats: amountSats)
+                let speed = wallet.selectedSpeed
+                // A send that replaced this one owns the rate and its failure flag
+                try await wallet.loadFeeRateWithRetry(speed: speed, isCurrentSend: {
+                    app.sendStateGeneration == generation && wallet.selectedSpeed == speed
+                })
+                guard ownsVisit() else { return }
+                // The limit counted the whole balance without a rate; it is the maximum left after the fee from now on
+                await calculateMaxSendableAmount()
+                guard ownsVisit() else { return }
+                // An edit while the rate loaded makes the amount typed, even when it reads the same again
+                if tookAvailable, Self.tookAvailable(tapSats: availableTapSats, amountSats: amountSats) {
+                    // The payer reviews the reduced maximum and continues again
+                    amountViewModel.updateFromSats(availableAmount, currency: currency)
+                    availableTapSats = availableAmount
+                    return
+                }
+                // A typed amount stays as typed. Over the new limit, Continue stays disabled until the payer lowers it.
+                guard amountSats <= availableAmount else { return }
+                // The amount may now equal the post-fee maximum, which coin selection spends as the whole balance
+                wallet.isMaxAmountSend = isMaxAmountSend
+            }
             if settings.coinSelectionMethod == .manual {
                 try await wallet.loadAvailableUtxos()
+                guard ownsVisit() else { return }
 
                 if wallet.availableUtxos.isEmpty {
                     app.toast(
@@ -366,6 +450,7 @@ struct SendAmountView: View {
                 navigationPath.append(.utxoSelection) // User needs to select utxos
             } else {
                 try await wallet.setUtxoSelection(coinSelectionAlgorythm: settings.coinSelectionAlgorithm)
+                guard ownsVisit() else { return }
 
                 let totalSelectedSats = wallet.selectedUtxos?.reduce(0) { $0 + $1.valueSats } ?? 0
                 if totalSelectedSats < amountSats {
@@ -381,8 +466,27 @@ struct SendAmountView: View {
             }
         } catch {
             Logger.error(error, context: "Failed to set fee rate or send amount")
+            // A request that failed after Back or a new recipient belongs to a screen the payer has left
+            guard !(error is CancellationError), ownsVisit() else { return }
             app.toast(type: .error, title: "Send Error", description: error.localizedDescription)
         }
+    }
+
+    /// Available filled in this amount, rather than the payer typing the same number.
+    static func tookAvailable(tapSats: UInt64?, amountSats: UInt64) -> Bool {
+        tapSats == amountSats && amountSats > 0
+    }
+
+    /// An on-chain Continue routes only from the Amount visit it started in, for the recipient it started with.
+    static func continueOwnsVisit(
+        generation: UUID,
+        currentGeneration: UUID,
+        pathAtContinue: [SendRoute],
+        path: [SendRoute],
+        continuedAmountSats: UInt64,
+        amountSats: UInt64
+    ) -> Bool {
+        generation == currentGeneration && path == pathAtContinue && amountSats == continuedAmountSats
     }
 
     private func updateInputCap() {
@@ -406,8 +510,10 @@ struct SendAmountView: View {
         return SendFundingSourceMenu(
             options: sources.map { source in
                 var isConnected: Bool?
-                if case let .hardware(walletId) = source {
-                    isConnected = hwWalletManager.wallets.first { $0.walletId == walletId }?.isConnected
+                var isQr = false
+                if case let .hardware(walletId) = source, let wallet = hwWalletManager.wallets.first(where: { $0.walletId == walletId }) {
+                    isConnected = wallet.isConnected
+                    isQr = wallet.isQr
                 }
                 return SendFundingSourceOption(
                     source: source,
@@ -416,7 +522,8 @@ struct SendAmountView: View {
                     color: fundingSourceColor(source),
                     balance: source == .usdt ? .usdt(usdt.balance) : .sats(fundingSourceBalance(source)),
                     isEnabled: fundingSources.contains(source),
-                    isConnected: isConnected
+                    isConnected: isConnected,
+                    isQr: isQr
                 )
             },
             selected: selectedFundingSource,
@@ -481,8 +588,17 @@ struct SendAmountView: View {
                 showsLoading: true
             )
         }
+        // Switching to Savings before the node runs swaps Amount for the sync screen, which drops this view's draft
+        wallet.sendAmountSats = amountSats > 0 ? amountSats : nil
+        wallet.sendAmountDraftGeneration = app.sendStateGeneration
         Self.selectWallet(of: source, app: app)
         updateFixedLightningAmount()
+    }
+
+    /// Whether Amount restores the draft a funding switch saved: only within the send that saved it, so another
+    /// recipient scanned after Back gets its own amount.
+    static func keepsDraft(draftGeneration: UUID?, sendGeneration: UUID) -> Bool {
+        draftGeneration == sendGeneration
     }
 
     /// Points the send at the wallet `source` pays from.
@@ -513,6 +629,10 @@ struct SendAmountView: View {
             visibilityTime: Toast.visibilityTimeShort,
             accessibilityIdentifier: "SendAmountExceededToast"
         )
+    }
+
+    static func recalculatesMaxAfterSync(hasSynced: Bool, isHardwarePayment: Bool, walletType: WalletType) -> Bool {
+        hasSynced && !isHardwarePayment && walletType == .onchain
     }
 
     private func calculateMaxSendableAmount() async {
