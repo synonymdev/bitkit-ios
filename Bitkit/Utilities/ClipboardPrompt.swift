@@ -47,7 +47,8 @@ enum ClipboardPromptValidator {
     private static let lightningAddressPattern = #"^[a-z0-9._-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$"#
     private static let lnurlPattern = #"^(?:(http[^\n]*|bitcoin:[^\n]*)[&?]lightning=|lightning:)?(lnurl1[02-9ac-hj-np-z]+)"#
 
-    private static let singletonKeys: Set = ["amount", "label", "message", "pop"]
+    /// The example address of BIP 173. Nothing is paid to it: the decoded result is dropped.
+    private static let placeholderAddress = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
     /// A decimal BTC amount above zero, in whole millisatoshis. Possessive, so a long run of zeros stays cheap.
     private static let positiveAmountPattern = #"^(?=.*[1-9])0*+[0-9]{0,8}+(\.[0-9]{0,11}+0*+)?\z"#
 
@@ -87,7 +88,7 @@ enum ClipboardPromptValidator {
         guard !ScannedPaymentRequest.isRefused(normalized) else { return false }
         let payload = ScannedPaymentRequest.decoderDispatchInput(normalized)
         if resolvesAddresslessLnurl(payload) {
-            return !hasRefusedField(payload)
+            return await hasAcceptedFields(payload, decodeURI: decodeURI)
         }
         if requiresNetworkResolution(payload) {
             return true
@@ -119,17 +120,15 @@ enum ClipboardPromptValidator {
         return ScannedPaymentRequest.instructions(uri).first { $0.key == "lightning" }?.value.lowercased().hasPrefix("lnurl") == true
     }
 
-    /// Whether bitkit-core refuses `uri`, a `bitcoin:` URI with an LNURL, for its other fields: a required (`req-`)
-    /// parameter, a repeated `singletonKeys` key, or an `amount` that is malformed or zero. It does so before it
-    /// resolves the LNURL, so the request would only fail after the user's OK tap.
-    private static func hasRefusedField(_ uri: String) -> Bool {
-        let keys = ScannedPaymentRequest.queryFields(uri).map { field in
-            String(String.UnicodeScalarView(field.unicodeScalars.prefix { $0 != "=" })).lowercased()
+    /// Whether bitkit-core accepts the other fields of `uri`, a `bitcoin:` URI without an address that has an LNURL.
+    /// `decodeURI` gets it with `placeholderAddress`, which bitkit-core reads locally with the same field checks. It
+    /// skips the `amount` there, so that is checked here.
+    private static func hasAcceptedFields(_ uri: String, decodeURI: (String) async -> Bool) async -> Bool {
+        if let amount = ScannedPaymentRequest.instructions(uri).first(where: { $0.key == "amount" })?.value,
+           amount.range(of: positiveAmountPattern, options: .regularExpression) == nil
+        {
+            return false
         }
-        let singletons = keys.filter(singletonKeys.contains)
-        let amount = ScannedPaymentRequest.instructions(uri).first { $0.key == "amount" }?.value
-        return ScannedPaymentRequest.hasRequiredParameter(uri)
-            || singletons.count != Set(singletons).count
-            || amount.map { $0.range(of: positiveAmountPattern, options: .regularExpression) == nil } == true
+        return await decodeURI("bitcoin:\(placeholderAddress)" + ScannedPaymentRequest.droppingLiteralPrefix(uri, "bitcoin:"))
     }
 }
