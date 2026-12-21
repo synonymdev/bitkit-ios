@@ -691,6 +691,18 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertNil(PaykitWalletService.heldSecretKeyHex(isLinkedFromRing: false, storedKey: { "" }), "An empty stored key")
     }
 
+    func testAfterAnUpgradeFrom32TheWalletStaysClosedForAnIdentityLinkedFromRing() {
+        snapshotAppDefaults("adoptedPubkySourceApp", "adoptedPubkyPubky")
+        // As 3.2 stores the link, next to the key of an identity Bitkit held before it.
+        UserDefaults.standard.set("app.pubkyring", forKey: "adoptedPubkySourceApp")
+        UserDefaults.standard.set("pubky" + String(repeating: "y", count: 52), forKey: "adoptedPubkyPubky")
+        XCTAssertNil(PaykitWalletService.heldSecretKeyHex(storedKey: { "key" }), "Ring's identity is never signed for")
+
+        UserDefaults.standard.removeObject(forKey: "adoptedPubkySourceApp")
+        UserDefaults.standard.removeObject(forKey: "adoptedPubkyPubky")
+        XCTAssertEqual(PaykitWalletService.heldSecretKeyHex(storedKey: { "key" }), "key", "An identity made in Bitkit")
+    }
+
     func testAHomeserverDeleteSucceedsOnlyOnceTheFileIsGone() async {
         let identity = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
         func delete(failing failure: Error, remaining: @escaping () throws -> Data?) async -> HomeserverError? {
