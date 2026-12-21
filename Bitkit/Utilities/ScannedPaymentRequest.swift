@@ -53,16 +53,25 @@ enum ScannedPaymentRequest {
     /// decoder reads it as that address, locally.
     nonisolated static func isAddresslessWithoutInvoice(_ uri: String) -> Bool {
         let request = decoderInput(uri)
-        guard hasLiteralPrefix(request.lowercased(), bitcoinWithoutAddress) else { return false }
-        let fields = queryFields(request).compactMap { field -> (key: String, value: String)? in
+        guard hasLiteralPrefix(request.lowercased(), bitcoinWithoutAddress), !hasSegwitFallback(request) else { return false }
+        guard let lightning = instructions(request).first(where: { $0.key == "lightning" })?.value else { return true }
+        return !isBolt11Invoice(lightning)
+    }
+
+    /// Whether `uri` names a segwit address in its query (`bc`, `tb`, `bcrt`).
+    nonisolated static func hasSegwitFallback(_ uri: String) -> Bool {
+        instructions(uri).contains { ["bc", "tb", "bcrt"].contains($0.key) }
+    }
+
+    /// The query's non-empty `key=value` fields with lowercase keys. Each is split on its first `=` by Unicode scalar,
+    /// as bitkit-core does, keeping an empty key.
+    nonisolated static func instructions(_ uri: String) -> [(key: String, value: String)] {
+        queryFields(uri).compactMap { field in
             let parts = field.unicodeScalars.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
                 .map { String(String.UnicodeScalarView($0)) }
             guard parts.count == 2, !parts[1].isEmpty else { return nil }
             return (parts[0].lowercased(), parts[1])
         }
-        guard !fields.contains(where: { ["bc", "tb", "bcrt"].contains($0.key) }) else { return false }
-        guard let lightning = fields.first(where: { $0.key == "lightning" })?.value else { return true }
-        return !isBolt11Invoice(lightning)
     }
 
     /// The text bitkit-core's decoder reads the request type from, given `text` as passed to it: it trims, drops one

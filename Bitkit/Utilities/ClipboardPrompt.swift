@@ -102,20 +102,14 @@ enum ClipboardPromptValidator {
     }
 
     /// Whether bitkit-core resolves `uri`, a `bitcoin:` URI, over the network: one without an address and without a
-    /// segwit fallback (`bc`, `tb`, `bcrt`), whose `lightning` value is an LNURL. A request the scanner refuses is left
-    /// to the decoder, which refuses it without a network call.
+    /// segwit fallback (`bc`, `tb`, `bcrt`), whose `lightning` value is an LNURL. One with a required (`req-`) parameter
+    /// is left to the decoder, which refuses it without a network call.
     private static func resolvesAddresslessLnurl(_ uri: String) -> Bool {
-        guard ScannedPaymentRequest.hasLiteralPrefix(uri.lowercased(), "bitcoin:?"), !ScannedPaymentRequest.isRefused(uri) else {
+        guard ScannedPaymentRequest.hasLiteralPrefix(uri.lowercased(), "bitcoin:?"),
+              !ScannedPaymentRequest.hasRequiredParameter(uri), !ScannedPaymentRequest.hasSegwitFallback(uri)
+        else {
             return false
         }
-        let instructions = ScannedPaymentRequest.queryFields(uri).compactMap { field -> (key: String, value: String)? in
-            // Split on the first `=` by Unicode scalar, as bitkit-core does, keeping an empty key.
-            let parts = field.unicodeScalars.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-                .map { String(String.UnicodeScalarView($0)) }
-            guard parts.count == 2, !parts[1].isEmpty else { return nil }
-            return (parts[0].lowercased(), parts[1])
-        }
-        guard !instructions.contains(where: { ["bc", "tb", "bcrt"].contains($0.key) }) else { return false }
-        return instructions.first { $0.key == "lightning" }?.value.lowercased().hasPrefix("lnurl") == true
+        return ScannedPaymentRequest.instructions(uri).first { $0.key == "lightning" }?.value.lowercased().hasPrefix("lnurl") == true
     }
 }

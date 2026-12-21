@@ -256,7 +256,7 @@ class ScannerManager: ObservableObject {
     }
 
     private func processSendScan(
-        _ input: String,
+        _ uri: String,
         scope: ScanHandlingScope = .unrestricted,
         isCurrent: () -> Bool = { true },
         completion: @escaping (SendRoute?) -> Void
@@ -266,7 +266,6 @@ class ScannerManager: ObservableObject {
             return
         }
 
-        let uri = input
         guard !PubkyAuthRequest.isProtocolURL(uri) else {
             app.toast(
                 type: .error,
@@ -381,10 +380,10 @@ class ScannerManager: ObservableObject {
     }
 
     /// Whether a request read over Bluetooth is accepted: a `bitcoin:` URI, a `lightning:` BOLT11 invoice or a USDT
-    /// `ethereum:` request; a `bitcoin:` URI without an address must carry a BOLT11 invoice. Unlike a camera or NFC
-    /// read, a Bluetooth request can come from any nearby device before the user picks it, so nothing that is
-    /// resolved over the network before review is taken: LNURL and Lightning
-    /// addresses, also as a unified URI's `lightning` part, are refused. So are sign-in, setup, withdraw and contact
+    /// `ethereum:` request; a `bitcoin:` URI without an address must carry a BOLT11 invoice and no segwit
+    /// fallback (`bc`, `tb`, `bcrt`), as on Android. Unlike a camera or NFC read, a Bluetooth request can come from any
+    /// nearby device before the user picks it, so nothing that is resolved over the network before review is taken:
+    /// LNURL and Lightning addresses, also as a unified URI's `lightning` part, are refused. So are sign-in, setup, withdraw and contact
     /// links, and BOLT12 offers, which the decoder does not read. An invoice is checked locally
     /// (`ScannedPaymentRequest.isBolt11Invoice`), since a Lightning address can begin like one. A `bitcoin:` request
     /// with a required (`req-`) parameter is refused, since none is supported.
@@ -399,7 +398,7 @@ class ScannerManager: ObservableObject {
         }
         guard Request.hasLiteralPrefix(lowercase, "bitcoin:"), !Request.hasRequiredParameter(lowercase) else { return false }
         // A URI without an address needs an invoice to pay; bitkit-core checks its amount.
-        if Request.isAddresslessWithoutInvoice(lowercase) {
+        if Request.isAddressless(lowercase), Request.isAddresslessWithoutInvoice(lowercase) || Request.hasSegwitFallback(lowercase) {
             return false
         }
         // Split as the decoder splits, so a delimiter followed by a combining mark still separates the fields.
