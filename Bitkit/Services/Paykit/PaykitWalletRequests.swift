@@ -142,14 +142,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    func pay(_ id: RequestId, plan: PaykitPaymentPlan, confirmed: [PaymentRefusal]) async throws -> PaykitPayResult {
-        try await orderWork { try await payNow(id, plan: plan, confirmed: confirmed) }
+    func pay(_ id: RequestId, plan: PaykitPaymentPlan, held: PaymentRefusal?) async throws -> PaykitPayResult {
+        try await orderWork { try await payNow(id, plan: plan, held: held) }
     }
 
-    private func payNow(_ id: RequestId, plan: PaykitPaymentPlan, confirmed: [PaymentRefusal]) async throws -> PaykitPayResult {
+    private func payNow(_ id: RequestId, plan: PaykitPaymentPlan, held: PaymentRefusal?) async throws -> PaykitPayResult {
         let wallet = try await openWallet()
         let options = PaymentOptions(
-            endpoint: nil, listApp: nil, publicEndpointsConfirmed: false, unconfirmedIdentityConfirmed: false, confirmedRefusals: confirmed
+            endpoint: nil, listApp: nil, publicEndpointsConfirmed: false, unconfirmedIdentityConfirmed: false,
+            confirmedRefusals: held.map { [$0] } ?? []
         )
         var plan = plan
         plan.reviewedReference = try await wallet.requests().first { $0.id == id }?.paymentReference
@@ -161,17 +162,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func payContact(
         _ publicKey: String,
         plan: PaykitPaymentPlan,
-        publicEndpoint: PaykitPublicEndpoint?,
-        confirmed: [PaymentRefusal]
+        publicEndpoint: PaykitPublicEndpoint?
     ) async throws -> PaykitPayResult {
-        try await orderWork { try await payContactNow(publicKey, plan: plan, publicEndpoint: publicEndpoint, confirmed: confirmed) }
+        try await orderWork { try await payContactNow(publicKey, plan: plan, publicEndpoint: publicEndpoint) }
     }
 
     private func payContactNow(
         _ publicKey: String,
         plan: PaykitPaymentPlan,
-        publicEndpoint: PaykitPublicEndpoint?,
-        confirmed: [PaymentRefusal]
+        publicEndpoint: PaykitPublicEndpoint?
     ) async throws -> PaykitPayResult {
         let payee = try Self.peer(publicKey)
         let (wallet, payer) = try await openContactPay()
@@ -179,7 +178,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         // Public endpoints are paid only when the user picked one; the wallet never switches lists by itself.
         let options = PaymentOptions(
             endpoint: publicEndpoint?.identifier, listApp: publicEndpoint?.appId, publicEndpointsConfirmed: publicEndpoint != nil,
-            unconfirmedIdentityConfirmed: false, confirmedRefusals: confirmed
+            unconfirmedIdentityConfirmed: false, confirmedRefusals: []
         )
         let result = try await plans.during(plan) { try await payer.payWithoutRequest(payee: payee, amount: amount, options: options) }
         return try await decide(result, wallet: wallet)
@@ -207,10 +206,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 return .unknown
             }
             guard let failure = Self.failure(of: error) else { throw error }
-            if let refusal = failure.refusal(), let question = PaykitPaymentConfirmation(refusal) {
-                return .needsConfirmation(question)
-            }
             Logger.warn("Paykit refused paying a request: code=\(failure.code())", context: Self.context)
+            let refusal = failure.refusal()
+            if case .mayBePaid = (refusal?.attemptedFailure() ?? refusal)?.kind() {
+                return .mayBePaid
+            }
             return .refused(code: failure.code())
         }
     }

@@ -5,8 +5,8 @@
     as possibly paid, so A needs a check. Creating that state is a manual fixture prerequisite; a
     seeded check must be labelled as state injection, not evidence of a native failure. A and B must
     have distinct request identities. On Paykit v0.2 Bitkit keeps no manual payment reservation: a
-    request that needs a check offers no Pay, and Paykit asks before paying it again, so it does not
-    block another request. Backend confirmation and exactly-once payment verification remain manual
+    request that needs a check offers no Pay and is never paid again, and it does not block
+    another request. Backend confirmation and exactly-once payment verification remain manual
     checks. Never use real BTC or USDT for this fixture.
   </description>
   <actions>

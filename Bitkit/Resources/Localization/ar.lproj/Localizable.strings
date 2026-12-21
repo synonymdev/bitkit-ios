@@ -1543,7 +1543,6 @@
 "wallet__payment_request_status_canceled" = "ملغى";
 "wallet__payment_request_status_expired" = "منتهي الصلاحية";
 "wallet__payment_request_status_proof_submitted" = "تم تقديم الإثبات";
-"wallet__payment_request_status_action_required" = "مطلوب إجراء";
 "wallet__payment_request_status_unavailable" = "غير متاح";
 "wallet__payment_request_send" = "إرسال طلب دفع";
 "wallet__payment_request_amount" = "المبلغ";
@@ -1576,17 +1575,11 @@
 "wallet__payment_request_date" = "التاريخ";
 "wallet__payment_request_time" = "الوقت";
 "wallet__payment_request_status_pending" = "معلق";
+"wallet__payment_request_status_pending_ask_new" = "معلق. اطلب إرسال طلب جديد.";
 "wallet__payment_request_status_paid" = "مدفوع";
 "wallet__payment_request_contact" = "جهة الاتصال";
 "wallet__payment_request_pay_from" = "الدفع من";
-"wallet__payment_request_confirm_title" = "هل تريد دفع هذا الطلب؟";
-"wallet__payment_request_may_be_paid" = "ربما اكتملت دفعة سابقة لهذا الطلب بالفعل. قد يؤدي الدفع مرة أخرى إلى دفعه مرتين.";
-"wallet__payment_request_still_pending" = "لا تزال دفعة سابقة لهذا الطلب قيد الانتظار. قد يؤدي الدفع مرة أخرى إلى دفعه مرتين.";
-"wallet__payment_request_other_wallet_failed" = "أبلغت إحدى محافظك الأخرى بأن دفعتها لهذا الطلب فشلت. إذا اكتملت في النهاية، فسيؤدي الدفع هنا إلى دفعه مرتين.";
-"wallet__payment_request_blocked" = "لقد حظرت جهة الاتصال هذه. هل تريد دفع طلبها على أي حال؟";
-"wallet__payment_request_held_after_restore" = "تم تعليق هذا الطلب عند استعادة محفظتك، وربما ألغته جهة الاتصال. هل تريد دفعه على أي حال؟";
-"wallet__payment_request_transfer" = "ستدفع محفظتك مبلغًا أو أصلًا مختلفًا عما يطلبه هذا الطلب. هل تريد الدفع على أي حال؟";
-"wallet__payment_request_priced_by_rate" = "يعتمد مبلغ هذا الطلب على سعر صرف. هل تريد دفعه بالسعر الحالي؟";
+"wallet__payment_request_held_after_restore" = "ربما تم إلغاء هذا الطلب منذ نسختك الاحتياطية.";
 "wallet__payment_request_refused" = "لا يمكن دفع هذا الطلب الآن. لم يتم إرسال أي شيء.";
 "wallet__payment_request_on_its_way" = "دفعتك في الطريق.";
 "wallet__payment_request_needs_check" = "ربما تم دفع هذه الدفعة بالفعل. تحقق منها قبل الدفع مرة أخرى.";

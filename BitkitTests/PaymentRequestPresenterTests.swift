@@ -43,7 +43,7 @@ final class PaymentRequestPresenterTests: XCTestCase {
             return answer
         }
 
-        func pay(_: RequestId, plan _: PaykitPaymentPlan, confirmed _: [PaymentRefusal]) async throws -> PaykitPayResult {
+        func pay(_: RequestId, plan _: PaykitPaymentPlan, held _: PaymentRefusal?) async throws -> PaykitPayResult {
             throw PaykitRequestsError.walletUnavailable
         }
 

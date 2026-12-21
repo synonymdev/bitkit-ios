@@ -7,56 +7,12 @@ import Paykit
 enum PaykitPayResult: Equatable {
     /// Paykit decided the payment: show the outcome and keep its attempt.
     case outcome(PaymentOutcome)
-    /// Paying needs the user's yes first: ask, and on a yes pay again with `refusal` confirmed.
-    case needsConfirmation(PaykitPaymentConfirmation)
+    /// An earlier payment may already have gone out, so Paykit refused this one.
+    case mayBePaid
     /// Paykit refused: nothing was paid.
     case refused(code: String)
     /// Paykit can't tell whether the payment went out: it may have, so it is shown as on its way, never as unsent.
     case unknown
-}
-
-/// A question Paykit asks before it pays.
-struct PaykitPaymentConfirmation: Equatable {
-    enum Reason: Equatable {
-        /// An earlier attempt may have paid it. `otherAppFailed` names attempts another wallet of the identity reported
-        /// failed, `pendingAtMethod` attempts this wallet's method still reports pending.
-        case mayBePaid(otherAppFailed: Int, pendingAtMethod: Int, unknown: Int)
-        case blocked
-        case heldAfterRestore
-        case transfer
-        case other(code: String)
-    }
-
-    let reason: Reason
-    let refusal: PaymentRefusal
-
-    static func == (lhs: PaykitPaymentConfirmation, rhs: PaykitPaymentConfirmation) -> Bool {
-        lhs.reason == rhs.reason && lhs.refusal === rhs.refusal
-    }
-
-    /// The question for a refusal the user can confirm, nil for one they can't.
-    init?(_ refusal: PaymentRefusal) {
-        let isAttemptFailed = if case .attemptFailed = refusal.kind() {
-            true
-        } else {
-            false
-        }
-        guard let asked = isAttemptFailed ? refusal.attemptedFailure() : refusal else { return nil }
-        switch asked.kind() {
-        case let .mayBePaid(doubt):
-            guard let doubt else { return nil }
-            reason = .mayBePaid(
-                otherAppFailed: doubt.otherAppFailed.count, pendingAtMethod: doubt.pendingAtMethod.count,
-                unknown: doubt.unknown.count + doubt.orphaned.count + doubt.restored.count
-            )
-        case .blocked: reason = .blocked
-        case .heldAfterRestore: reason = .heldAfterRestore
-        case .transfer: reason = .transfer
-        case .pricedByRate: reason = .other(code: "priced_by_rate")
-        default: return nil
-        }
-        self.refusal = asked
-    }
 }
 
 /// A request this identity sent: the host's own order, kept before Paykit sends it.
@@ -127,8 +83,8 @@ protocol PaykitContactPayWallet: Sendable {
 /// The payer and payee calls the request flows make on the open Paykit wallet.
 protocol PaykitRequestsHost: Sendable {
     func incomingRequests() async throws -> [PaykitIncomingRequest]
-    /// Pays the request, staging `plan` for the method. `confirmed` carries the refusals the user said yes to.
-    func pay(_ id: RequestId, plan: PaykitPaymentPlan, confirmed: [PaymentRefusal]) async throws -> PaykitPayResult
+    /// Pays the request, staging `plan` for the method. `held` is the request's own, which the Pay screen told the user about.
+    func pay(_ id: RequestId, plan: PaykitPaymentPlan, held: PaymentRefusal?) async throws -> PaykitPayResult
     func decline(_ id: RequestId) async throws
     /// Sends a request to `payer` for `sats`, payable to `endpoints`, and keeps the order.
     func sendRequest(
@@ -147,8 +103,7 @@ protocol PaykitRequestsHost: Sendable {
     func payContact(
         _ publicKey: String,
         plan: PaykitPaymentPlan,
-        publicEndpoint: PaykitPublicEndpoint?,
-        confirmed: [PaymentRefusal]
+        publicEndpoint: PaykitPublicEndpoint?
     ) async throws -> PaykitPayResult
     /// The public endpoints a contact may be paid at now.
     func publicEndpoints(of publicKey: String) async throws -> [PaykitPublicEndpoint]
@@ -158,8 +113,7 @@ extension PaykitRequestsHost {
     func payContact(
         _: String,
         plan _: PaykitPaymentPlan,
-        publicEndpoint _: PaykitPublicEndpoint?,
-        confirmed _: [PaymentRefusal]
+        publicEndpoint _: PaykitPublicEndpoint?
     ) async throws -> PaykitPayResult {
         throw PaykitRequestsError.walletUnavailable
     }

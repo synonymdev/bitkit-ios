@@ -1711,7 +1711,6 @@
 "wallet__payment_request_status_canceled" = "Annulée";
 "wallet__payment_request_status_expired" = "Expirée";
 "wallet__payment_request_status_proof_submitted" = "Preuve envoyée";
-"wallet__payment_request_status_action_required" = "Action requise";
 "wallet__payment_request_status_unavailable" = "Indisponible";
 "wallet__payment_request_send" = "Envoyer la demande de paiement";
 "wallet__payment_request_amount" = "Montant";
@@ -1744,17 +1743,11 @@
 "wallet__payment_request_date" = "Date";
 "wallet__payment_request_time" = "Heure";
 "wallet__payment_request_status_pending" = "En attente";
+"wallet__payment_request_status_pending_ask_new" = "En attente. Demandez l'envoi d'une nouvelle demande.";
 "wallet__payment_request_status_paid" = "Payée";
 "wallet__payment_request_contact" = "Contact";
 "wallet__payment_request_pay_from" = "Payer depuis";
-"wallet__payment_request_confirm_title" = "Payer cette demande ?";
-"wallet__payment_request_may_be_paid" = "Un paiement précédent de cette demande a peut-être déjà abouti. Payer à nouveau pourrait la payer deux fois.";
-"wallet__payment_request_still_pending" = "Un paiement précédent de cette demande est toujours en attente. Payer à nouveau pourrait la payer deux fois.";
-"wallet__payment_request_other_wallet_failed" = "Un autre de vos portefeuilles a signalé l'échec de son paiement de cette demande. S'il a finalement abouti, payer ici la paierait deux fois.";
-"wallet__payment_request_blocked" = "Vous avez bloqué ce contact. Payer sa demande quand même ?";
-"wallet__payment_request_held_after_restore" = "Cette demande a été retenue lors de la restauration de votre portefeuille, et le contact l'a peut-être annulée. La payer quand même ?";
-"wallet__payment_request_transfer" = "Votre portefeuille paierait un montant ou un actif différent de celui demandé. Payer quand même ?";
-"wallet__payment_request_priced_by_rate" = "Le montant de cette demande dépend d'un taux de change. La payer au taux actuel ?";
+"wallet__payment_request_held_after_restore" = "Cette demande a peut-être été annulée depuis votre sauvegarde.";
 "wallet__payment_request_refused" = "Cette demande ne peut pas être payée pour le moment. Rien n'a été envoyé.";
 "wallet__payment_request_on_its_way" = "Votre paiement est en route.";
 "wallet__payment_request_needs_check" = "Ce paiement a peut-être déjà été effectué. Vérifiez-le avant de payer à nouveau.";

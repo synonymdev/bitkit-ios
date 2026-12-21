@@ -4,14 +4,14 @@ import SwiftUI
 enum PaymentRequestDisplay {
     static func statusKey(_ status: PaykitIncomingRequest.Status) -> String {
         switch status {
-        case .payable: "wallet__payment_request_waiting"
+        case .payable, .held: "wallet__payment_request_waiting"
         case .beingPaid, .handledElsewhere: "wallet__payment_request_status_pending"
-        case .mayBePaid, .held, .blocked: "wallet__payment_request_status_action_required"
+        case .mayBePaid: "wallet__payment_request_status_pending_ask_new"
         case .paid: "wallet__payment_request_status_paid"
         case .declined: "wallet__payment_request_status_rejected"
         case .cancelled: "wallet__payment_request_status_canceled"
         case .expired: "wallet__payment_request_status_expired"
-        case .unavailable: "wallet__payment_request_status_unavailable"
+        case .blocked, .unavailable: "wallet__payment_request_status_unavailable"
         }
     }
 
@@ -109,7 +109,7 @@ struct PaymentRequestCard: View {
     var accessibilityId: String
     var onPay: (() -> Void)?
     var onDecline: (() async -> Void)?
-    /// Shown above the buttons, for a request the user must look at before paying it.
+    /// Shown above Dismiss, for a request that can only be declined.
     var actionStatus: String?
 
     @State private var isDeclining = false
@@ -318,9 +318,9 @@ struct PaymentRequestsView: View {
     private func incomingCard(_ request: PaykitIncomingRequest) -> some View {
         // A payment that may already have gone out is never offered again.
         let isPayable = request.isPayable && !needsCheck(request)
+        let isDeclinable = request.isDeclinable && !needsCheck(request)
         // A build without USDT can only decline a USDT request.
         let canPay = isPayable && (!request.isUsdt || Env.isUsdtEnabled)
-        let needsAction = [PaykitIncomingRequest.Status.mayBePaid, .held, .blocked].contains(request.status)
         return PaymentRequestCard(
             counterparty: request.payee,
             amount: request.amount,
@@ -329,8 +329,8 @@ struct PaymentRequestsView: View {
             isHighlighted: isPayable,
             accessibilityId: request.id.requestHash.hex,
             onPay: canPay ? { sheets.showSheet(.paymentRequest, data: request) } : nil,
-            onDecline: isPayable ? { await decline(request) } : nil,
-            actionStatus: needsAction ? t(PaymentRequestDisplay.statusKey(request.status)) : nil
+            onDecline: isDeclinable ? { await decline(request) } : nil,
+            actionStatus: isPayable ? nil : t(PaymentRequestDisplay.statusKey(request.status))
         )
     }
 

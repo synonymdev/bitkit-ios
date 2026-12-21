@@ -1706,7 +1706,6 @@
 "wallet__payment_request_status_canceled" = "Geannuleerd";
 "wallet__payment_request_status_expired" = "Verlopen";
 "wallet__payment_request_status_proof_submitted" = "Bewijs ingediend";
-"wallet__payment_request_status_action_required" = "Actie vereist";
 "wallet__payment_request_status_unavailable" = "Niet beschikbaar";
 "wallet__payment_request_send" = "Betaalverzoek verzenden";
 "wallet__payment_request_amount" = "Bedrag";
@@ -1739,17 +1738,11 @@
 "wallet__payment_request_date" = "Datum";
 "wallet__payment_request_time" = "Tijd";
 "wallet__payment_request_status_pending" = "In behandeling";
+"wallet__payment_request_status_pending_ask_new" = "In behandeling. Vraag om een nieuw verzoek.";
 "wallet__payment_request_status_paid" = "Betaald";
 "wallet__payment_request_contact" = "Contact";
 "wallet__payment_request_pay_from" = "Betalen vanaf";
-"wallet__payment_request_confirm_title" = "Dit verzoek betalen?";
-"wallet__payment_request_may_be_paid" = "Een eerdere betaling van dit verzoek is mogelijk al gelukt. Opnieuw betalen kan het twee keer betalen.";
-"wallet__payment_request_still_pending" = "Een eerdere betaling van dit verzoek is nog in behandeling. Opnieuw betalen kan het twee keer betalen.";
-"wallet__payment_request_other_wallet_failed" = "Een andere wallet van je meldde dat zijn betaling van dit verzoek mislukt is. Als die toch gelukt is, betaal je het hier twee keer.";
-"wallet__payment_request_blocked" = "Je hebt dit contact geblokkeerd. Het verzoek toch betalen?";
-"wallet__payment_request_held_after_restore" = "Dit verzoek werd vastgehouden toen je wallet werd hersteld, en het contact heeft het mogelijk geannuleerd. Toch betalen?";
-"wallet__payment_request_transfer" = "Je wallet zou een ander bedrag of asset betalen dan dit verzoek vraagt. Toch betalen?";
-"wallet__payment_request_priced_by_rate" = "Het bedrag van dit verzoek hangt af van een wisselkoers. Betalen tegen de huidige koers?";
+"wallet__payment_request_held_after_restore" = "Dit is mogelijk geannuleerd sinds je back-up.";
 "wallet__payment_request_refused" = "Dit verzoek kan nu niet worden betaald. Er is niets verzonden.";
 "wallet__payment_request_on_its_way" = "Je betaling is onderweg.";
 "wallet__payment_request_needs_check" = "Deze betaling is mogelijk al betaald. Controleer hem voordat je opnieuw betaalt.";

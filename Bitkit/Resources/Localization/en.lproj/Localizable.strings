@@ -1706,7 +1706,6 @@
 "wallet__payment_request_status_canceled" = "Canceled";
 "wallet__payment_request_status_expired" = "Expired";
 "wallet__payment_request_status_proof_submitted" = "Proof submitted";
-"wallet__payment_request_status_action_required" = "Action required";
 "wallet__payment_request_status_unavailable" = "Unavailable";
 "wallet__payment_request_send" = "Send Payment Request";
 "wallet__payment_request_amount" = "Amount";
@@ -1740,17 +1739,11 @@
 "wallet__payment_request_date" = "Date";
 "wallet__payment_request_time" = "Time";
 "wallet__payment_request_status_pending" = "Pending";
+"wallet__payment_request_status_pending_ask_new" = "Pending. Ask for a new request.";
 "wallet__payment_request_status_paid" = "Paid";
 "wallet__payment_request_contact" = "Contact";
 "wallet__payment_request_pay_from" = "Pay from";
-"wallet__payment_request_confirm_title" = "Pay this request?";
-"wallet__payment_request_may_be_paid" = "An earlier payment of this request may already have gone through. Paying again could pay it twice.";
-"wallet__payment_request_still_pending" = "An earlier payment of this request is still pending. Paying again could pay it twice.";
-"wallet__payment_request_other_wallet_failed" = "Another of your wallets reported that its payment of this request failed. If it went through after all, paying here would pay it twice.";
-"wallet__payment_request_blocked" = "You blocked this contact. Pay their request anyway?";
-"wallet__payment_request_held_after_restore" = "This request was held when your wallet was restored, and the contact may have canceled it. Pay it anyway?";
-"wallet__payment_request_transfer" = "Your wallet would pay a different amount or asset than this request asks for. Pay anyway?";
-"wallet__payment_request_priced_by_rate" = "The amount of this request depends on an exchange rate. Pay it at the current rate?";
+"wallet__payment_request_held_after_restore" = "This may have been canceled since your backup.";
 "wallet__payment_request_refused" = "This request can't be paid right now. Nothing was sent.";
 "wallet__payment_request_on_its_way" = "Your payment is on its way.";
 "wallet__payment_request_needs_check" = "This payment may already have been paid. Check it before paying again.";

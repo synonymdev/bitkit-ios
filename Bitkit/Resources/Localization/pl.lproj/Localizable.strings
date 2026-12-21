@@ -1710,7 +1710,6 @@
 "wallet__payment_request_status_canceled" = "Anulowane";
 "wallet__payment_request_status_expired" = "Wygasłe";
 "wallet__payment_request_status_proof_submitted" = "Przesłano dowód";
-"wallet__payment_request_status_action_required" = "Wymagane działanie";
 "wallet__payment_request_status_unavailable" = "Niedostępne";
 "wallet__payment_request_send" = "Wyślij żądanie płatności";
 "wallet__payment_request_amount" = "Kwota";
@@ -1743,17 +1742,11 @@
 "wallet__payment_request_date" = "Data";
 "wallet__payment_request_time" = "Czas";
 "wallet__payment_request_status_pending" = "Oczekujące";
+"wallet__payment_request_status_pending_ask_new" = "Oczekujące. Poproś o nowe żądanie.";
 "wallet__payment_request_status_paid" = "Opłacone";
 "wallet__payment_request_contact" = "Kontakt";
 "wallet__payment_request_pay_from" = "Zapłać z";
-"wallet__payment_request_confirm_title" = "Zapłacić to żądanie?";
-"wallet__payment_request_may_be_paid" = "Wcześniejsza płatność tego żądania mogła już zostać zrealizowana. Ponowna płatność może opłacić je dwa razy.";
-"wallet__payment_request_still_pending" = "Wcześniejsza płatność tego żądania wciąż oczekuje. Ponowna płatność może opłacić je dwa razy.";
-"wallet__payment_request_other_wallet_failed" = "Inny z Twoich portfeli zgłosił, że jego płatność tego żądania nie powiodła się. Jeśli jednak doszła, płatność tutaj opłaci je dwa razy.";
-"wallet__payment_request_blocked" = "Ten kontakt jest zablokowany. Mimo to zapłacić jego żądanie?";
-"wallet__payment_request_held_after_restore" = "To żądanie zostało wstrzymane podczas przywracania portfela, a kontakt mógł je anulować. Mimo to zapłacić?";
-"wallet__payment_request_transfer" = "Twój portfel zapłaciłby inną kwotę lub inne aktywo, niż żąda to żądanie. Mimo to zapłacić?";
-"wallet__payment_request_priced_by_rate" = "Kwota tego żądania zależy od kursu wymiany. Zapłacić po obecnym kursie?";
+"wallet__payment_request_held_after_restore" = "Od czasu utworzenia kopii zapasowej mogło to zostać anulowane.";
 "wallet__payment_request_refused" = "Tego żądania nie można teraz zapłacić. Nic nie zostało wysłane.";
 "wallet__payment_request_on_its_way" = "Twoja płatność jest w drodze.";
 "wallet__payment_request_needs_check" = "Ta płatność mogła już zostać zrealizowana. Sprawdź ją przed ponowną płatnością.";

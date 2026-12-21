@@ -1578,7 +1578,6 @@
 "wallet__payment_request_status_canceled" = "Cancel·lada";
 "wallet__payment_request_status_expired" = "Caducada";
 "wallet__payment_request_status_proof_submitted" = "Prova enviada";
-"wallet__payment_request_status_action_required" = "Cal una acció";
 "wallet__payment_request_status_unavailable" = "No disponible";
 "wallet__payment_request_send" = "Enviar sol·licitud de pagament";
 "wallet__payment_request_amount" = "Import";
@@ -1611,17 +1610,11 @@
 "wallet__payment_request_date" = "Data";
 "wallet__payment_request_time" = "Temps";
 "wallet__payment_request_status_pending" = "Pendent";
+"wallet__payment_request_status_pending_ask_new" = "Pendent. Demana una sol·licitud nova.";
 "wallet__payment_request_status_paid" = "Pagada";
 "wallet__payment_request_contact" = "Contacte";
 "wallet__payment_request_pay_from" = "Paga des de";
-"wallet__payment_request_confirm_title" = "Vols pagar aquesta sol·licitud?";
-"wallet__payment_request_may_be_paid" = "Pot ser que un pagament anterior d'aquesta sol·licitud ja s'hagi completat. Pagar de nou podria pagar-la dues vegades.";
-"wallet__payment_request_still_pending" = "Un pagament anterior d'aquesta sol·licitud encara està pendent. Pagar de nou podria pagar-la dues vegades.";
-"wallet__payment_request_other_wallet_failed" = "Un altre dels teus moneders ha informat que el seu pagament d'aquesta sol·licitud ha fallat. Si al final s'ha completat, pagar aquí la pagaria dues vegades.";
-"wallet__payment_request_blocked" = "Has bloquejat aquest contacte. Vols pagar la seva sol·licitud igualment?";
-"wallet__payment_request_held_after_restore" = "Aquesta sol·licitud es va retenir en restaurar el teu moneder, i pot ser que el contacte l'hagi cancel·lada. Vols pagar-la igualment?";
-"wallet__payment_request_transfer" = "El teu moneder pagaria un import o un actiu diferent del que demana aquesta sol·licitud. Vols pagar igualment?";
-"wallet__payment_request_priced_by_rate" = "L'import d'aquesta sol·licitud depèn d'un tipus de canvi. Vols pagar-la al tipus actual?";
+"wallet__payment_request_held_after_restore" = "Pot ser que s'hagi cancel·lat després de la teva còpia de seguretat.";
 "wallet__payment_request_refused" = "Ara mateix no es pot pagar aquesta sol·licitud. No s'ha enviat res.";
 "wallet__payment_request_on_its_way" = "El teu pagament és en camí.";
 "wallet__payment_request_needs_check" = "Pot ser que aquest pagament ja s'hagi fet. Comprova'l abans de tornar a pagar.";

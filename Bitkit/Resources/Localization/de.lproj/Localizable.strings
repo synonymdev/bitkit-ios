@@ -1698,7 +1698,6 @@
 "wallet__payment_request_status_canceled" = "Abgebrochen";
 "wallet__payment_request_status_expired" = "Abgelaufen";
 "wallet__payment_request_status_proof_submitted" = "Nachweis übermittelt";
-"wallet__payment_request_status_action_required" = "Aktion erforderlich";
 "wallet__payment_request_status_unavailable" = "Nicht verfügbar";
 "wallet__payment_request_send" = "Zahlungsanforderung senden";
 "wallet__payment_request_amount" = "Betrag";
@@ -1731,17 +1730,11 @@
 "wallet__payment_request_date" = "Datum";
 "wallet__payment_request_time" = "Zeit";
 "wallet__payment_request_status_pending" = "Ausstehend";
+"wallet__payment_request_status_pending_ask_new" = "Ausstehend. Bitte um eine neue Anfrage.";
 "wallet__payment_request_status_paid" = "Bezahlt";
 "wallet__payment_request_contact" = "Kontakt";
 "wallet__payment_request_pay_from" = "Bezahlen von";
-"wallet__payment_request_confirm_title" = "Diese Anfrage bezahlen?";
-"wallet__payment_request_may_be_paid" = "Eine frühere Zahlung dieser Anfrage ist möglicherweise bereits durchgegangen. Erneutes Bezahlen könnte sie doppelt bezahlen.";
-"wallet__payment_request_still_pending" = "Eine frühere Zahlung dieser Anfrage ist noch ausstehend. Erneutes Bezahlen könnte sie doppelt bezahlen.";
-"wallet__payment_request_other_wallet_failed" = "Eine andere deiner Wallets hat gemeldet, dass ihre Zahlung dieser Anfrage fehlgeschlagen ist. Falls sie doch durchging, würdest du hier doppelt bezahlen.";
-"wallet__payment_request_blocked" = "Du hast diesen Kontakt blockiert. Seine Anfrage trotzdem bezahlen?";
-"wallet__payment_request_held_after_restore" = "Diese Anfrage wurde bei der Wiederherstellung deiner Wallet zurückgehalten, und der Kontakt hat sie möglicherweise storniert. Trotzdem bezahlen?";
-"wallet__payment_request_transfer" = "Deine Wallet würde einen anderen Betrag oder ein anderes Asset zahlen, als diese Anfrage verlangt. Trotzdem bezahlen?";
-"wallet__payment_request_priced_by_rate" = "Der Betrag dieser Anfrage hängt von einem Wechselkurs ab. Zum aktuellen Kurs bezahlen?";
+"wallet__payment_request_held_after_restore" = "Diese Anfrage wurde seit deinem Backup möglicherweise storniert.";
 "wallet__payment_request_refused" = "Diese Anfrage kann gerade nicht bezahlt werden. Es wurde nichts gesendet.";
 "wallet__payment_request_on_its_way" = "Deine Zahlung ist unterwegs.";
 "wallet__payment_request_needs_check" = "Diese Zahlung wurde möglicherweise bereits bezahlt. Prüfe sie, bevor du erneut zahlst.";

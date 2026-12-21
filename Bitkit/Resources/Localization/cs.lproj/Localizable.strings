@@ -1700,7 +1700,6 @@
 "wallet__payment_request_status_canceled" = "Zrušeno";
 "wallet__payment_request_status_expired" = "Vypršelo";
 "wallet__payment_request_status_proof_submitted" = "Doklad odeslán";
-"wallet__payment_request_status_action_required" = "Vyžaduje akci";
 "wallet__payment_request_status_unavailable" = "Nedostupné";
 "wallet__payment_request_send" = "Odeslat žádost o platbu";
 "wallet__payment_request_amount" = "Částka";
@@ -1733,17 +1732,11 @@
 "wallet__payment_request_date" = "Datum";
 "wallet__payment_request_time" = "Čas";
 "wallet__payment_request_status_pending" = "Čekající";
+"wallet__payment_request_status_pending_ask_new" = "Čekající. Požádejte o nový požadavek.";
 "wallet__payment_request_status_paid" = "Zaplaceno";
 "wallet__payment_request_contact" = "Kontakt";
 "wallet__payment_request_pay_from" = "Platit z";
-"wallet__payment_request_confirm_title" = "Zaplatit tento požadavek?";
-"wallet__payment_request_may_be_paid" = "Dřívější platba tohoto požadavku už možná proběhla. Opětovná platba by ho mohla zaplatit dvakrát.";
-"wallet__payment_request_still_pending" = "Dřívější platba tohoto požadavku ještě čeká. Opětovná platba by ho mohla zaplatit dvakrát.";
-"wallet__payment_request_other_wallet_failed" = "Jiná z vašich peněženek oznámila, že její platba tohoto požadavku selhala. Pokud nakonec proběhla, platba zde by ho zaplatila dvakrát.";
-"wallet__payment_request_blocked" = "Tento kontakt jste zablokovali. Přesto zaplatit jeho požadavek?";
-"wallet__payment_request_held_after_restore" = "Tento požadavek byl při obnově peněženky pozdržen a kontakt ho možná zrušil. Přesto zaplatit?";
-"wallet__payment_request_transfer" = "Vaše peněženka by zaplatila jinou částku nebo aktivum, než požadavek žádá. Přesto zaplatit?";
-"wallet__payment_request_priced_by_rate" = "Částka tohoto požadavku závisí na směnném kurzu. Zaplatit za aktuální kurz?";
+"wallet__payment_request_held_after_restore" = "Od vaší zálohy to mohlo být zrušeno.";
 "wallet__payment_request_refused" = "Tento požadavek teď nelze zaplatit. Nic nebylo odesláno.";
 "wallet__payment_request_on_its_way" = "Vaše platba je na cestě.";
 "wallet__payment_request_needs_check" = "Tato platba už možná byla zaplacena. Než zaplatíte znovu, ověřte ji.";

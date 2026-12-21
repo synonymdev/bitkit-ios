@@ -1711,7 +1711,6 @@
 "wallet__payment_request_status_canceled" = "Cancelada";
 "wallet__payment_request_status_expired" = "Expirada";
 "wallet__payment_request_status_proof_submitted" = "Comprovante enviado";
-"wallet__payment_request_status_action_required" = "Ação necessária";
 "wallet__payment_request_status_unavailable" = "Indisponível";
 "wallet__payment_request_send" = "Enviar Solicitação de Pagamento";
 "wallet__payment_request_amount" = "Valor";
@@ -1744,17 +1743,11 @@
 "wallet__payment_request_date" = "Data";
 "wallet__payment_request_time" = "Hora";
 "wallet__payment_request_status_pending" = "Pendente";
+"wallet__payment_request_status_pending_ask_new" = "Pendente. Peça uma nova solicitação.";
 "wallet__payment_request_status_paid" = "Paga";
 "wallet__payment_request_contact" = "Contato";
 "wallet__payment_request_pay_from" = "Pagar com";
-"wallet__payment_request_confirm_title" = "Pagar esta solicitação?";
-"wallet__payment_request_may_be_paid" = "Um pagamento anterior desta solicitação pode já ter sido concluído. Pagar de novo pode pagá-la duas vezes.";
-"wallet__payment_request_still_pending" = "Um pagamento anterior desta solicitação ainda está pendente. Pagar de novo pode pagá-la duas vezes.";
-"wallet__payment_request_other_wallet_failed" = "Outra das suas carteiras informou que o pagamento desta solicitação falhou. Se ele foi concluído afinal, pagar aqui a pagaria duas vezes.";
-"wallet__payment_request_blocked" = "Você bloqueou este contato. Pagar a solicitação mesmo assim?";
-"wallet__payment_request_held_after_restore" = "Esta solicitação ficou retida quando sua carteira foi restaurada, e o contato pode tê-la cancelado. Pagar mesmo assim?";
-"wallet__payment_request_transfer" = "Sua carteira pagaria um valor ou ativo diferente do que esta solicitação pede. Pagar mesmo assim?";
-"wallet__payment_request_priced_by_rate" = "O valor desta solicitação depende de uma taxa de câmbio. Pagar pela taxa atual?";
+"wallet__payment_request_held_after_restore" = "Isto pode ter sido cancelado depois do seu backup.";
 "wallet__payment_request_refused" = "Esta solicitação não pode ser paga agora. Nada foi enviado.";
 "wallet__payment_request_on_its_way" = "Seu pagamento está a caminho.";
 "wallet__payment_request_needs_check" = "Este pagamento pode já ter sido feito. Verifique antes de pagar de novo.";

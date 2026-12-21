@@ -1695,7 +1695,6 @@
 "wallet__payment_request_status_canceled" = "Отменён";
 "wallet__payment_request_status_expired" = "Истёк";
 "wallet__payment_request_status_proof_submitted" = "Подтверждение отправлено";
-"wallet__payment_request_status_action_required" = "Требуется действие";
 "wallet__payment_request_status_unavailable" = "Недоступен";
 "wallet__payment_request_send" = "Отправить Запрос на Оплату";
 "wallet__payment_request_amount" = "Сумма";
@@ -1728,17 +1727,11 @@
 "wallet__payment_request_date" = "Дата";
 "wallet__payment_request_time" = "Время";
 "wallet__payment_request_status_pending" = "В ожидании";
+"wallet__payment_request_status_pending_ask_new" = "В ожидании. Попросите прислать новый запрос.";
 "wallet__payment_request_status_paid" = "Оплачен";
 "wallet__payment_request_contact" = "Контакт";
 "wallet__payment_request_pay_from" = "Оплатить с";
-"wallet__payment_request_confirm_title" = "Оплатить этот запрос?";
-"wallet__payment_request_may_be_paid" = "Предыдущий платёж по этому запросу, возможно, уже прошёл. Повторная оплата может оплатить его дважды.";
-"wallet__payment_request_still_pending" = "Предыдущий платёж по этому запросу ещё в обработке. Повторная оплата может оплатить его дважды.";
-"wallet__payment_request_other_wallet_failed" = "Другой ваш кошелёк сообщил, что его платёж по этому запросу не прошёл. Если он всё же прошёл, оплата здесь оплатит запрос дважды.";
-"wallet__payment_request_blocked" = "Вы заблокировали этот контакт. Всё равно оплатить его запрос?";
-"wallet__payment_request_held_after_restore" = "Этот запрос был задержан при восстановлении кошелька, и контакт мог его отменить. Всё равно оплатить?";
-"wallet__payment_request_transfer" = "Ваш кошелёк оплатил бы другую сумму или другой актив, чем указано в запросе. Всё равно оплатить?";
-"wallet__payment_request_priced_by_rate" = "Сумма этого запроса зависит от обменного курса. Оплатить по текущему курсу?";
+"wallet__payment_request_held_after_restore" = "Возможно, этот запрос отменили после создания вашей резервной копии.";
 "wallet__payment_request_refused" = "Этот запрос сейчас нельзя оплатить. Ничего не отправлено.";
 "wallet__payment_request_on_its_way" = "Ваш платёж в пути.";
 "wallet__payment_request_needs_check" = "Возможно, этот платёж уже оплачен. Проверьте его, прежде чем платить снова.";
