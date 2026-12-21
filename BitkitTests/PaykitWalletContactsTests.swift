@@ -5,7 +5,7 @@ import XCTest
 
 final class PaykitWalletContactsTests: XCTestCase {
     private enum Call: Equatable {
-        case allowList, keep(Data), allowConnect(Data), removeKept(Data), removeReply(Data), block(Data), unblock(Data)
+        case allowList, keep(Data), removeKept(Data), removeReply(Data), block(Data), unblock(Data)
     }
 
     private actor FakeWallet: PaykitContactsWallet {
@@ -23,10 +23,6 @@ final class PaykitWalletContactsTests: XCTestCase {
 
         func keepPeer(peer: Data) async throws {
             calls.append(.keep(peer))
-        }
-
-        func allowConnect(payee: Data) async throws {
-            calls.append(.allowConnect(payee))
         }
 
         func removeKeptPeer(peer: Data) async throws {
@@ -68,7 +64,7 @@ final class PaykitWalletContactsTests: XCTestCase {
 
     private let reply = ReplyGrant(origin: .app(appId: Data(repeating: 1, count: 16)), atMs: 1, lastUsedMs: nil)
 
-    func testSaveUnblocksOnlyADeniedPeerThenKeepsItAndAllowsItToConnect() async throws {
+    func testSaveUnblocksOnlyADeniedPeerThenKeepsIt() async throws {
         let denied = try key(1)
         let other = try key(2)
         let wallet = FakeWallet(deny: [denied.bytes])
@@ -78,8 +74,8 @@ final class PaykitWalletContactsTests: XCTestCase {
 
         let calls = await wallet.calls
         XCTAssertEqual(calls, [
-            .allowList, .unblock(denied.bytes), .keep(denied.bytes), .allowConnect(denied.bytes),
-            .allowList, .keep(other.bytes), .allowConnect(other.bytes),
+            .allowList, .unblock(denied.bytes), .keep(denied.bytes),
+            .allowList, .keep(other.bytes),
         ])
     }
 
@@ -122,7 +118,6 @@ final class PaykitWalletContactsTests: XCTestCase {
         }
 
         func keepPeer(peer _: Data) async throws {}
-        func allowConnect(payee _: Data) async throws {}
         func unblock(peer _: Data) async throws {}
 
         func removeKeptPeer(peer: Data) async throws {

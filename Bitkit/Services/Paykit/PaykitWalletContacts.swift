@@ -6,7 +6,6 @@ import Paykit
 protocol PaykitContactsWallet: Sendable {
     func allowList() async throws -> AllowList
     func keepPeer(peer: Data) async throws
-    func allowConnect(payee: Data) async throws
     func removeKeptPeer(peer: Data) async throws
     func removeReply(peer: Data) async throws
     func block(peer: Data) async throws
@@ -46,7 +45,6 @@ struct PaykitWalletContacts: PaykitContactsHost {
         let wallet = try await openWallet()
         try await Self.unblockIfDenied(peer, in: wallet)
         try await wallet.keepPeer(peer: peer)
-        try await wallet.allowConnect(payee: peer)
     }
 
     /// Removes the reply admission, blocks the peer, and drops it from the kept peers last, each only when it applies. A
