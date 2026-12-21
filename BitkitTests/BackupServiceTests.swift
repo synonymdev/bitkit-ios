@@ -1149,6 +1149,38 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         )
     }
 
+    func testAFractionalPeriodStartKeepsItsTextAndRestoresOntoTheAttemptThreeTwoSaved() async throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        let startsAt = "2026-12-01T00:00:00.123456789Z"
+        // 3.2.0 added the fraction to the whole seconds since 1970, and its journal keeps that date.
+        let savedStart = Date(timeIntervalSince1970: 1_796_083_200 + 0.123456789)
+        var saved = try JSONDecoder().decode(
+            [String: JSONValue].self, from: JSONEncoder().encode(requestAttempt(payer: payer).restored(wallet: wallet))
+        )
+        saved["requestId"] = .object([
+            "paymentRequestId": .string("r"), "counterparty": .string("c"),
+            "billingPeriodStartsAt": .double(savedStart.timeIntervalSinceReferenceDate),
+        ])
+        let attempts = OnchainSendAttemptService(store: MemoryAttemptStore())
+        try await attempts.restoreBackup(JSONDecoder().decode(OnchainSendAttempt.self, from: JSONEncoder().encode(saved)))
+        var proof = localProof(payer: payer)
+        proof["billingPeriod"] = .object([
+            "startsAt": .double(savedStart.timeIntervalSinceReferenceDate), "endsAt": .int(2),
+            "startsAtTimestamp": .string(startsAt), "endsAtTimestamp": .string("2027-01-01T00:00:00Z"),
+        ])
+
+        let updated = try await retained(remote: nil, proofs: [proof])
+        let snapshot = try await attempts.backupSnapshot(wallet: wallet)
+        let state = try XCTUnwrap(updated.paymentState(activeOnchainAttempt: snapshot))
+        XCTAssertTrue(try readByThreeTwo(state).restoresItsAttempt())
+
+        let backedUp = try XCTUnwrap(state.activeOnchainAttempt)
+        XCTAssertEqual(backedUp.requestId?.billingPeriodStartsAt, startsAt, "The attempt names its period as its proof does")
+        XCTAssertEqual(try backedUp.restored(wallet: wallet).requestId?.billingPeriodStartsAt, savedStart)
+        // A restore interrupted after it saved the attempt runs again over it.
+        try await attempts.restoreBackup(backedUp.restored(wallet: wallet))
+    }
+
     func testARequestPaymentWithoutAMatchingProofDefersTheUpload() async throws {
         let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
 

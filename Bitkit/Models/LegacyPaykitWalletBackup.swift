@@ -161,14 +161,20 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
     func paymentState(activeOnchainAttempt: OnchainSendAttemptBackup?) throws -> WalletBackupPaymentState? {
         guard paykitPaymentState != nil || activeOnchainAttempt != nil else { return nil }
         let state = paykitPaymentState ?? [:]
+        var activeAttempt = activeOnchainAttempt
         // Only a v0.1 request payment names its payer; a v0.2 one has no v0.1 proof to keep.
         if let attempt = activeOnchainAttempt, let request = attempt.requestId, attempt.payerIdentity != nil {
             let proofs = (state["pendingProofs"]?.array ?? []).compactMap(\.object)
-            guard proofs.contains(where: { Self.proof($0, startedFor: attempt, request: request) }) else {
+            guard let proof = proofs.first(where: { Self.proof($0, startedFor: attempt, request: request) }) else {
                 throw OnchainSendAttemptError.unresolved
             }
+            // The attempt keeps its period's start as a date, which rounds a fraction the proof still spells out.
+            activeAttempt?.requestId = .init(
+                paymentRequestId: request.paymentRequestId, counterparty: request.counterparty,
+                billingPeriodStartsAt: proof["requestId"]?.object?["billingPeriodStartsAt"]?.string
+            )
         }
-        return WalletBackupPaymentState(activeOnchainAttempt: activeOnchainAttempt, legacyPaykitState: state)
+        return WalletBackupPaymentState(activeOnchainAttempt: activeAttempt, legacyPaykitState: state)
     }
 
     /// The match 3.2.0's restore looks for: the payer's started on-chain proof of this request, to this address and amount.

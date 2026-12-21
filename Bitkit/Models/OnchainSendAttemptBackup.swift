@@ -50,7 +50,7 @@ struct OnchainSendAttemptBackup: Codable, Equatable {
     let version: Int
     let wallet: Wallet
     let attemptId: String
-    let requestId: RequestID?
+    var requestId: RequestID?
     let orderId: String?
     let payerIdentity: String?
     let address: String
@@ -251,6 +251,7 @@ enum BackupTimestamp {
               let whole = formatter.date(from: String(timestamp[..<period] + timestamp[zone...])),
               let nanoseconds = Int(String(fraction.prefix(9)).padding(toLength: 9, withPad: "0", startingAt: 0))
         else { return nil }
-        return whole.addingTimeInterval(Double(nanoseconds) / 1_000_000_000)
+        // Added since 1970, as 3.2.0 did: `Date` counts from 2001, where the same fraction rounds to another instant.
+        return Date(timeIntervalSince1970: whole.timeIntervalSince1970 + Double(nanoseconds) / 1_000_000_000)
     }
 }
