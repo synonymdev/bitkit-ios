@@ -67,13 +67,17 @@ final class ProfileRecoveryUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["ProfileFixtureEditing"].waitForExistence(timeout: uiTimeout))
     }
 
-    func testRestoredProfileDisconnectReachesOriginalOwnerPreparation() {
+    func testRestoredProfileDisconnectReachesOriginalOwnerCleanup() {
         XCTAssertTrue(app.staticTexts["ProfileViewName"].waitForExistence(timeout: 10))
         app.buttons["ProfileFixtureRestore"].tap()
         XCTAssertEqual(app.buttons["ProfileFixtureRestore"].value as? String, "Restored")
         scrollToBottom()
         app.buttons["ProfileSignOut"].tap()
+        let confirm = app.alerts.buttons["Disconnect"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         let state = app.staticTexts["ProfileFixtureLocalState"]
+        XCTAssertEqual(state.label, "Credentials: present, watermark: 42, remote: 0")
+        confirm.tap()
         let prepared = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "label == %@", "Credentials: present, watermark: 42, remote: 1"), object: state
         )

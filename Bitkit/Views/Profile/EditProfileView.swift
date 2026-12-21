@@ -115,10 +115,15 @@ struct EditProfileView: View {
         }
         .onDisappear {
             preparationTask?.cancel()
-            pubkyProfile.cancelRemovalConfirmation(removalConfirmation)
+            // A confirmed removal finishes even if the screen is left.
+            if !isDeleting {
+                pubkyProfile.cancelRemovalConfirmation(removalConfirmation)
+            }
         }
         .alert(isLocalDisconnect ? t("profile__sign_out_title") : copy.title, isPresented: $showRemovalConfirmation) {
             Button(isLocalDisconnect ? t("profile__sign_out") : copy.confirm, role: .destructive) {
+                guard !isDeleting else { return }
+                isDeleting = true
                 Task { await confirmRemoval() }
             }
             .accessibilityIdentifier(isLocalDisconnect ? "ProfileLocalDisconnectConfirm" : "ProfileRemovalConfirm")
@@ -226,9 +231,8 @@ struct EditProfileView: View {
     }
 
     private func confirmRemoval() async {
-        guard !isDeleting, let confirmation = removalConfirmation, let presentationOwner = confirmationOwner else { return }
-        isDeleting = true
         defer { isDeleting = false }
+        guard let confirmation = removalConfirmation, let presentationOwner = confirmationOwner else { return }
         do {
             let result = try await pubkyProfile.confirmRemoval(confirmation)
             if pubkyProfile.ownsRemovalCompletion(result) {

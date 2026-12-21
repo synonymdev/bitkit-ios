@@ -115,7 +115,8 @@ class PubkyProfileManager: ObservableObject {
 
     func ownsRemovalFailure(_ confirmation: RemovalConfirmation, owner: RemovalPresentationOwner) -> Bool {
         guard !removalAdmission.isWalletWiping else { return false }
-        if ownsRemovalPresentation(owner) {
+        // A restore that finishes under an open Disconnect signs the same session in, so its refusal belongs to this screen.
+        if ownsRemovalPresentation(owner) || restoredRemovalPresentationOwner(from: owner) != nil {
             return true
         }
         // Strict local teardown ends the session before fallible durable cleanup. Its exact pending attempt
@@ -135,9 +136,13 @@ class PubkyProfileManager: ObservableObject {
         fileprivate let admissionGeneration: ProfileOperationAdmission.Generation
     }
 
-    enum RemovalError: Error {
+    enum RemovalError: LocalizedError {
         case confirmationRequired
         case confirmationChanged
+
+        var errorDescription: String? {
+            t("other__try_again")
+        }
     }
 
     struct RemovalServices {
@@ -202,11 +207,11 @@ class PubkyProfileManager: ObservableObject {
         let owner: String?
         var profileGeneration: Int
         var admissionGeneration: ProfileOperationAdmission.Generation
-        let profile: PaykitProfileRecord?
+        var profile: PaykitProfileRecord?
         let withdrawEndpoints: Bool
         let contacts: ContactsManager?
-        let contactSnapshot: ContactsManager.RemovalSnapshot?
-        let revocation: ProfileSessionRevocation?
+        var contactSnapshot: ContactsManager.RemovalSnapshot?
+        var revocation: ProfileSessionRevocation?
     }
 
     struct RemoteRemovalConfirmation: Identifiable, Equatable {
@@ -239,6 +244,7 @@ class PubkyProfileManager: ObservableObject {
     private var remoteRemovalConfirmation: RemoteRemovalConfirmation?
 
     private var removalPreparation: UUID?
+    private var confirmingRemovalID: UUID?
     private var removalPlan: RemovalPlan?
     private var failedRemovalID: UUID?
 
@@ -1641,55 +1647,27 @@ class PubkyProfileManager: ObservableObject {
         if let expectedOwner, !ownsRemovalPresentation(expectedOwner) {
             throw RemovalError.confirmationChanged
         }
+        // A new dialog must not replace a removal the user already confirmed.
+        guard confirmingRemovalID == nil else { throw RemovalError.confirmationChanged }
         let admission = removalAdmission
         let generation = try admission.snapshot()
         guard Self.sessionMutationCount == 0, !Self.isProfileDeletionInFlight, initializationTask == nil else {
             throw PubkyServiceError.identityChanged
         }
         let owner = publicKey
-        let revision = Self.sessionRevision
-        let profileGeneration = profileWriteGeneration
         let removesContacts = action == .deleteProfile || action == .unlink
         if removesContacts {
             guard currentSession != nil, contacts != nil else { throw PubkyServiceError.sessionNotActive }
         }
         let confirmation = RemovalConfirmation(id: UUID(), action: action)
+        let withdrawEndpoints = action != .disconnectLocally && owner != nil && authState == .authenticated
+        // Profile, contact, subscription and session reads run after confirmation, so the alert opens at once.
         removalPreparation = confirmation.id
-        removalPlan?.revocation?.revoke()
-        removalPlan = nil
-        var captured: ProfileSessionRevocation?
-        do {
-            return try await admission.withOperation {
-                let profile = action == .deleteProfile && owner != nil
-                    ? try await removalServices.readProfile(owner!) : nil
-                let snapshot = removesContacts ? try await contacts?.prepareRemovalSnapshot() : nil
-                if snapshot != nil, let owner {
-                    try await removalServices.validateSubscriptions(owner)
-                }
-                let withdrawEndpoints = action != .disconnectLocally && owner != nil && authState == .authenticated
-                if withdrawEndpoints, let owner {
-                    captured = try await removalServices.captureRevocation(owner)
-                }
-                try admission.validate(generation)
-                guard removalPreparation == confirmation.id, Self.sessionRevision == revision,
-                      publicKey == owner, profileWriteGeneration == profileGeneration else { throw RemovalError.confirmationChanged }
-                removalPlan = RemovalPlan(confirmation: confirmation, sessionRevision: revision, owner: owner,
-                                          profileGeneration: profileGeneration, admissionGeneration: generation,
-                                          profile: profile,
-                                          withdrawEndpoints: withdrawEndpoints,
-                                          contacts: removesContacts ? contacts : nil, contactSnapshot: snapshot, revocation: captured)
-                return confirmation
-            }
-        } catch {
-            captured?.revoke()
-            if removalPreparation == confirmation.id {
-                removalPreparation = nil
-            }
-            if removalPlan?.confirmation.id == confirmation.id {
-                removalPlan = nil
-            }
-            throw error
-        }
+        removalPlan = RemovalPlan(confirmation: confirmation, sessionRevision: Self.sessionRevision, owner: owner,
+                                  profileGeneration: profileWriteGeneration, admissionGeneration: generation,
+                                  profile: nil, withdrawEndpoints: withdrawEndpoints,
+                                  contacts: removesContacts ? contacts : nil, contactSnapshot: nil, revocation: nil)
+        return confirmation
     }
 
     func cancelRemovalConfirmation(_ confirmation: RemovalConfirmation?) {
@@ -1698,50 +1676,67 @@ class PubkyProfileManager: ObservableObject {
             removalPreparation = nil
         }
         if removalPlan?.confirmation.id == confirmation.id {
-            removalPlan?.revocation?.revoke()
             removalPlan = nil
         }
     }
 
     func confirmRemoval(_ confirmation: RemovalConfirmation) async throws -> RemovalCompletion {
         try Task.checkCancellation()
-        guard var plan = removalPlan, plan.confirmation == confirmation else { throw RemovalError.confirmationRequired }
-        if plan.owner == nil {
-            // A failed background restore retry replaces the admission and profile generations without changing
-            // the identity; the session revision and public key checks below still reject a restored or changed one.
-            while let initializationTask {
-                await initializationTask.value
-            }
-            try Task.checkCancellation()
-            plan.admissionGeneration = try removalAdmission.snapshot()
-            plan.profileGeneration = profileWriteGeneration
+        guard var plan = removalPlan, plan.confirmation == confirmation, confirmingRemovalID == nil else {
+            throw RemovalError.confirmationRequired
         }
-        try validateRemovalOwner(plan)
-        if let snapshot = plan.contactSnapshot {
-            try plan.contacts?.requireCurrentRemovalSnapshot(snapshot)
-        }
+        confirmingRemovalID = confirmation.id
+        defer { confirmingRemovalID = nil }
         let admission = removalAdmission
-        try admission.validate(plan.admissionGeneration)
-        if let snapshot = plan.contactSnapshot, let owner = plan.owner {
-            try await admission.withOperation {
-                try await plan.contacts?.validateRemovalSnapshot(snapshot)
-                try await removalServices.validateSubscriptions(owner)
+        let scope: ProfileOperationAdmission.Scope
+        do {
+            if plan.owner == nil {
+                // A failed background restore retry replaces the admission and profile generations without changing
+                // the identity; the session revision and public key checks below still reject a restored or changed one.
+                while let initializationTask {
+                    await initializationTask.value
+                }
+                try Task.checkCancellation()
+                plan.admissionGeneration = try admission.snapshot()
+                plan.profileGeneration = profileWriteGeneration
             }
+            try validateRemovalOwner(plan)
+            try admission.validate(plan.admissionGeneration)
+            // A local-only Disconnect reads nothing, so it must not suspend here and let a restore retry in.
+            if let owner = plan.owner, plan.contacts != nil || plan.withdrawEndpoints {
+                try await admission.withOperation {
+                    if confirmation.action == .deleteProfile {
+                        plan.profile = try await removalServices.readProfile(owner)
+                    }
+                    if let contacts = plan.contacts {
+                        plan.contactSnapshot = try await contacts.prepareRemovalSnapshot()
+                        try await removalServices.validateSubscriptions(owner)
+                    }
+                    if plan.withdrawEndpoints {
+                        plan.revocation = try await removalServices.captureRevocation(owner)
+                    }
+                }
+            }
+            // The dialog or its owner may have changed while eligibility was being checked.
+            // Reserve only after leaving the ordinary scope, without suspending after these checks.
+            guard removalPlan?.confirmation == confirmation, removalPreparation == confirmation.id else {
+                throw RemovalError.confirmationChanged
+            }
+            try validateRemovalOwner(plan)
+            if let snapshot = plan.contactSnapshot {
+                try plan.contacts?.requireCurrentRemovalSnapshot(snapshot)
+            }
+            try admission.validate(plan.admissionGeneration)
+            let kind: ProfileOperationAdmission.Kind = plan.withdrawEndpoints ? .removal : .localRecovery
+            scope = try admission.reserve(kind: kind, id: confirmation.id, expected: plan.admissionGeneration)
+        } catch {
+            plan.revocation?.revoke()
+            // A refused or interrupted confirmation needs a new dialog.
+            cancelRemovalConfirmation(confirmation)
+            throw error
         }
-        // The dialog or its owner may have changed while eligibility was being checked.
-        // Reserve only after leaving the ordinary scope, without suspending after these checks.
-        guard removalPlan?.confirmation == confirmation, removalPreparation == confirmation.id else {
-            throw RemovalError.confirmationChanged
-        }
-        try validateRemovalOwner(plan)
-        if let snapshot = plan.contactSnapshot {
-            try plan.contacts?.requireCurrentRemovalSnapshot(snapshot)
-        }
-        try admission.validate(plan.admissionGeneration)
         removalPlan = nil
         removalPreparation = nil
-        let kind: ProfileOperationAdmission.Kind = plan.withdrawEndpoints ? .removal : .localRecovery
-        let scope = try admission.reserve(kind: kind, id: confirmation.id, expected: plan.admissionGeneration)
         return try await runRemoval(scope: scope, id: confirmation.id, plan: plan)
     }
 

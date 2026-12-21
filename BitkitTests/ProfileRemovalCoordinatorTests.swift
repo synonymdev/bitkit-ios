@@ -31,6 +31,7 @@ final class ProfileRemovalCoordinatorTests: XCTestCase {
     private var duringPause: (() -> Void)?
     private var duringResume: (() async -> Void)?
     private var revocations: [ProfileRevocationTestDouble] = []
+    private var afterRevocationCapture: ((ProfileRevocationTestDouble) -> Void)?
     private var duringRevocationValidation: (() throws -> Void)?
 
     override func setUpWithError() throws {
@@ -72,6 +73,7 @@ final class ProfileRemovalCoordinatorTests: XCTestCase {
                     try duringRevocationValidation?()
                 })
                 revocations.append(revocation)
+                afterRevocationCapture?(revocation)
                 return revocation.handle()
             },
             completeLocal: { [self] in try completeLocal() },
@@ -453,7 +455,11 @@ final class ProfileRemovalCoordinatorTests: XCTestCase {
         let restoredOwner = try XCTUnwrap(manager.restoredRemovalPresentationOwner(from: initialOwner))
         XCTAssertTrue(manager.ownsRemovalPresentation(restoredOwner))
         do { _ = try await manager.confirmRemoval(oldConfirmation); XCTFail("Restoration cannot rebind an issued confirmation") }
-        catch PubkyProfileManager.RemovalError.confirmationChanged {}
+        catch let error as PubkyProfileManager.RemovalError {
+            XCTAssertEqual(error, .confirmationChanged)
+            XCTAssertEqual(error.localizedDescription, t("other__try_again"))
+        }
+        XCTAssertTrue(manager.ownsRemovalFailure(oldConfirmation, owner: initialOwner), "The screen says why Disconnect did not run")
         XCTAssertTrue(steps.isEmpty)
         XCTAssertNil(try store.pending())
 
@@ -597,7 +603,7 @@ final class ProfileRemovalCoordinatorTests: XCTestCase {
     func testFrozenProfileRevisionIsPassedToNativeConflictCheck() async throws {
         let manager = makeManager()
         let confirmation = try await manager.prepareRemoval(action: .deleteProfile, contacts: contacts())
-        nativeRevision = "later-edit"
+        duringEligibility = { [self] in nativeRevision = "later-edit" }
         do { _ = try await manager.confirmRemoval(confirmation); XCTFail("A later edit must not be deleted") }
         catch TestError.conflict {}
         XCTAssertEqual(deleted.first?.1, "confirmed-revision")
@@ -612,7 +618,7 @@ final class ProfileRemovalCoordinatorTests: XCTestCase {
         profileAbsent = true
         let manager = makeManager()
         let confirmation = try await manager.prepareRemoval(action: .deleteProfile, contacts: contacts())
-        profileAbsent = false
+        duringEligibility = { [self] in profileAbsent = false }
         let result = try await manager.confirmRemoval(confirmation)
         XCTAssertFalse(result.remoteProfileDeleted)
         XCTAssertTrue(deleted.isEmpty)
@@ -705,11 +711,63 @@ final class ProfileRemovalCoordinatorTests: XCTestCase {
         XCTAssertEqual(steps, ["private", "public", "revoke", "credentials"])
     }
 
-    func testKnownSubscriptionRefusesPreparationWithoutBeginningCleanup() async throws {
+    func testPreparationOpensTheConfirmationWithoutPaykitWork() async throws {
+        for action in [PubkyProfileManager.RemovalAction.deleteProfile, .unlink, .disconnect] {
+            let manager = makeManager()
+            let before = [profileReads, contactReads, eligibilityChecks, revocations.count]
+            let confirmation = try await manager.prepareRemoval(action: action, contacts: action == .disconnect ? nil : contacts())
+            XCTAssertEqual([profileReads, contactReads, eligibilityChecks, revocations.count], before, "\(action) waited on Paykit before its alert")
+            manager.cancelRemovalConfirmation(confirmation)
+        }
+    }
+
+    func testGrantCapturedForADialogCancelledDuringConfirmationIsRevoked() async throws {
+        let manager = makeManager()
+        let confirmation = try await manager.prepareRemoval(action: .deleteProfile, contacts: contacts())
+        afterRevocationCapture = { _ in manager.cancelRemovalConfirmation(confirmation) }
+        do { _ = try await manager.confirmRemoval(confirmation); XCTFail("Cancelled dialog must not reserve removal") }
+        catch PubkyProfileManager.RemovalError.confirmationChanged {}
+        XCTAssertTrue(try XCTUnwrap(revocations.last).revoked)
+        XCTAssertTrue(steps.isEmpty)
+        XCTAssertNil(try store.pending())
+    }
+
+    func testNewDialogCannotReplaceAConfirmedRemoval() async throws {
+        let manager = makeManager()
+        let confirmation = try await manager.prepareRemoval(action: .deleteProfile, contacts: contacts())
+        var refusals = 0
+        duringEligibility = { [self] in
+            guard eligibilityChecks == 1 else { return }
+            do { _ = try await manager.prepareRemoval(action: .disconnect) }
+            catch PubkyProfileManager.RemovalError.confirmationChanged { refusals += 1 }
+            do { _ = try await manager.confirmRemoval(confirmation) }
+            catch PubkyProfileManager.RemovalError.confirmationRequired { refusals += 1 }
+        }
+        let completion = try await manager.confirmRemoval(confirmation)
+        XCTAssertEqual(refusals, 2)
+        XCTAssertTrue(manager.ownsRemovalCompletion(completion))
+    }
+
+    func testRefusedConfirmationNeedsANewDialog() async throws {
+        let manager = makeManager()
+        let confirmation = try await manager.prepareRemoval(action: .deleteProfile, contacts: contacts())
+        duringEligibility = { throw PubkyServiceError.activeSubscription(endsAt: nil) }
+        do { _ = try await manager.confirmRemoval(confirmation); XCTFail("Active subscriptions prevent removal") }
+        catch PubkyServiceError.activeSubscription {}
+        duringEligibility = nil
+        do { _ = try await manager.confirmRemoval(confirmation); XCTFail("A refused confirmation must not be replayed") }
+        catch PubkyProfileManager.RemovalError.confirmationRequired {}
+        XCTAssertTrue(steps.isEmpty)
+    }
+
+    func testKnownSubscriptionRefusesConfirmationWithoutBeginningCleanup() async throws {
         duringEligibility = { throw PubkyServiceError.activeSubscription(endsAt: nil) }
         for action in [PubkyProfileManager.RemovalAction.deleteProfile, .unlink] {
             let manager = makeManager()
-            do { _ = try await manager.prepareRemoval(action: action, contacts: contacts()); XCTFail("Active subscriptions prevent removal") }
+            eligibilityChecks = 0
+            let confirmation = try await manager.prepareRemoval(action: action, contacts: contacts())
+            XCTAssertEqual(eligibilityChecks, 0, "The confirmation opens without waiting for Paykit")
+            do { _ = try await manager.confirmRemoval(confirmation); XCTFail("Active subscriptions prevent removal") }
             catch PubkyServiceError.activeSubscription {}
             XCTAssertTrue(steps.isEmpty)
             XCTAssertNil(pauseID)
@@ -729,7 +787,7 @@ final class ProfileRemovalCoordinatorTests: XCTestCase {
             duringEligibility = { throw PubkyServiceError.activeSubscription(endsAt: nil) }
             do { _ = try await manager.confirmRemoval(confirmation); XCTFail("Confirmation must recheck subscription eligibility") }
             catch PubkyServiceError.activeSubscription {}
-            XCTAssertEqual(eligibilityChecks, 2)
+            XCTAssertEqual(eligibilityChecks, 1)
             XCTAssertTrue(steps.isEmpty)
             XCTAssertNil(pauseID)
             XCTAssertNil(try store.pending())
@@ -754,7 +812,7 @@ final class ProfileRemovalCoordinatorTests: XCTestCase {
         let manager = makeManager()
         let confirmation = try await manager.prepareRemoval(action: .deleteProfile, contacts: contacts())
         duringEligibility = { [self] in
-            if eligibilityChecks == 3 {
+            if eligibilityChecks == 2 {
                 throw PubkyServiceError.activeSubscription(endsAt: nil)
             }
         }
@@ -1034,8 +1092,7 @@ final class ProfileRemovalCoordinatorTests: XCTestCase {
     func testRetiredCapturedGrantStopsBeforeAnyCleanup() async throws {
         let manager = makeManager()
         let confirmation = try await manager.prepareRemoval(action: .deleteProfile, contacts: contacts())
-        let captured = try XCTUnwrap(revocations.last)
-        captured.handle().revoke()
+        afterRevocationCapture = { $0.handle().revoke() }
         do { _ = try await manager.confirmRemoval(confirmation); XCTFail("Original grant admission ended") }
         catch ProfileRemovalStore.StoreError.changed {}
         XCTAssertTrue(steps.isEmpty, "Discovering a retired grant after cleanup is too late")

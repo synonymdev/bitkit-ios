@@ -115,13 +115,18 @@ struct ProfileView: View {
         }
         .onDisappear {
             signOutPreparation?.cancel()
-            pubkyProfile.cancelRemovalConfirmation(signOutConfirmation)
+            // A confirmed sign-out finishes even if the screen is left.
+            if !isSigningOut {
+                pubkyProfile.cancelRemovalConfirmation(signOutConfirmation)
+            }
         }
         .alert(
             t("profile__sign_out_title"),
             isPresented: $showSignOutConfirmation
         ) {
             Button(t("profile__sign_out"), role: .destructive) {
+                guard !isSigningOut else { return }
+                isSigningOut = true
                 Task { await performSignOut() }
             }
             Button(t("common__dialog_cancel"), role: .cancel) { pubkyProfile.cancelRemovalConfirmation(signOutConfirmation) }
@@ -196,7 +201,7 @@ struct ProfileView: View {
                 navigation.navigate(.editProfile)
             }
             .accessibilityIdentifier("ProfileEdit")
-            .disabled(!canEditProfile)
+            .disabled(!canEditProfile || isSigningOut)
 
             GradientCircleButton(icon: "copy-simple", accessibilityLabel: t("common__copy")) {
                 if let pk = pubkyProfile.publicKeyForDisplay {
@@ -297,7 +302,7 @@ struct ProfileView: View {
                 showAddTagSheet = true
             }
         }
-        .disabled(isUpdatingTags || !canEditProfile)
+        .disabled(isUpdatingTags || !canEditProfile || isSigningOut)
     }
 
     private func addTag(_ tag: String, to profile: PubkyProfile) {
@@ -453,7 +458,8 @@ struct ProfileView: View {
                     signOutOwner = owner
                     showSignOutConfirmation = true
                 } catch {
-                    guard !Task.isCancelled, pubkyProfile.ownsRemovalPresentation(owner) else { return }
+                    guard !Task.isCancelled, pubkyProfile.ownsRemovalPresentation(owner) ||
+                        pubkyProfile.restoredRemovalPresentationOwner(from: owner) != nil else { return }
                     app.toast(type: .error, title: t("profile__sign_out_title"), description: error.localizedDescription)
                 }
             }
@@ -465,9 +471,8 @@ struct ProfileView: View {
     }
 
     private func performSignOut() async {
-        guard let owner = signOutOwner, let confirmation = signOutConfirmation else { return }
-        isSigningOut = true
         defer { isSigningOut = false }
+        guard let owner = signOutOwner, let confirmation = signOutConfirmation else { return }
         do {
             _ = try await pubkyProfile.confirmRemoval(confirmation)
         } catch {
