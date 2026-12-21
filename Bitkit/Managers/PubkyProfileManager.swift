@@ -200,8 +200,8 @@ class PubkyProfileManager: ObservableObject {
         let confirmation: RemovalConfirmation
         let sessionRevision: UUID
         let owner: String?
-        let profileGeneration: Int
-        let admissionGeneration: ProfileOperationAdmission.Generation
+        var profileGeneration: Int
+        var admissionGeneration: ProfileOperationAdmission.Generation
         let profile: PaykitProfileRecord?
         let withdrawEndpoints: Bool
         let contacts: ContactsManager?
@@ -1634,6 +1634,10 @@ class PubkyProfileManager: ObservableObject {
         if action == .disconnectLocally, expectedOwner == nil {
             throw RemovalError.confirmationRequired
         }
+        while let initializationTask {
+            await initializationTask.value
+        }
+        try Task.checkCancellation()
         if let expectedOwner, !ownsRemovalPresentation(expectedOwner) {
             throw RemovalError.confirmationChanged
         }
@@ -1701,7 +1705,17 @@ class PubkyProfileManager: ObservableObject {
 
     func confirmRemoval(_ confirmation: RemovalConfirmation) async throws -> RemovalCompletion {
         try Task.checkCancellation()
-        guard let plan = removalPlan, plan.confirmation == confirmation else { throw RemovalError.confirmationRequired }
+        guard var plan = removalPlan, plan.confirmation == confirmation else { throw RemovalError.confirmationRequired }
+        if plan.owner == nil {
+            // A failed background restore retry replaces the admission and profile generations without changing
+            // the identity; the session revision and public key checks below still reject a restored or changed one.
+            while let initializationTask {
+                await initializationTask.value
+            }
+            try Task.checkCancellation()
+            plan.admissionGeneration = try removalAdmission.snapshot()
+            plan.profileGeneration = profileWriteGeneration
+        }
         try validateRemovalOwner(plan)
         if let snapshot = plan.contactSnapshot {
             try plan.contacts?.requireCurrentRemovalSnapshot(snapshot)

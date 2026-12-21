@@ -1338,6 +1338,114 @@ final class ProfileRemovalCoordinatorTests: XCTestCase {
     }
 
     private enum TestError: Error { case failure(String), conflict }
+    func testDisconnectOfAnUnrestoredProfileSurvivesABackgroundRestoreRetry() async throws {
+        let manager = makeManager()
+        manager.publicKey = nil
+        manager.authState = .idle
+        await manager.restoreSessionIfNeeded(hasStoredIdentity: { true }) { .restorationDeferred }
+        let screenOwner = manager.removalPresentationOwner
+        let confirmation = try await manager.prepareRemoval(action: .disconnect, expectedOwner: screenOwner)
+
+        // The retry loop runs every few seconds while the homeserver is unreachable, also under the open alert.
+        await manager.restoreSessionIfNeeded(hasStoredIdentity: { true }) { .restorationDeferred }
+        XCTAssertTrue(manager.ownsRemovalPresentation(screenOwner), "A failed retry changes neither the session nor its owner")
+
+        do { _ = try await manager.confirmRemoval(confirmation) }
+        catch { XCTFail("Disconnect of the same unrestored profile was refused: \(error)") }
+        XCTAssertEqual(cleanupCount, 1, "The unrestored session is forgotten on this device")
+        XCTAssertNil(try store.pending())
+    }
+
+    func testDisconnectOfAnUnrestoredProfileWaitsForARunningRestore() async throws {
+        let manager = makeManager()
+        manager.publicKey = nil
+        manager.authState = .idle
+        let screenOwner = manager.removalPresentationOwner
+        let started = expectation(description: "Background restore started")
+        let barrier = NativeCompletion()
+        let restore = Task {
+            await manager.restoreSessionIfNeeded(hasStoredIdentity: { true }) {
+                await barrier.wait { started.fulfill() }
+                return .restorationDeferred
+            }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        let disconnect = Task {
+            let confirmation = try await manager.prepareRemoval(action: .disconnect, expectedOwner: screenOwner)
+            _ = try await manager.confirmRemoval(confirmation)
+        }
+        await Task.yield()
+        await barrier.finish()
+        await restore.value
+        do { try await disconnect.value }
+        catch { XCTFail("Disconnect during a background restore was refused: \(error)") }
+        XCTAssertEqual(cleanupCount, 1)
+        XCTAssertNil(try store.pending())
+    }
+
+    func testDisconnectOfAnUnrestoredProfileSurvivesAFailedRestoreRetry() async throws {
+        let manager = makeManager()
+        manager.publicKey = nil
+        manager.authState = .idle
+        await manager.restoreSessionIfNeeded(hasStoredIdentity: { true }) { .restorationDeferred }
+        let screenOwner = manager.removalPresentationOwner
+        let confirmation = try await manager.prepareRemoval(action: .disconnect, expectedOwner: screenOwner)
+
+        await manager.restoreSessionIfNeeded(hasStoredIdentity: { true }) { .restorationFailed }
+        XCTAssertTrue(manager.ownsRemovalPresentation(screenOwner), "A failed retry changes neither the session nor its owner")
+
+        do { _ = try await manager.confirmRemoval(confirmation) }
+        catch { XCTFail("Disconnect after a failed restore retry was refused: \(error)") }
+        XCTAssertEqual(cleanupCount, 1)
+        XCTAssertNil(try store.pending())
+    }
+
+    func testDisconnectConfirmationWaitsForARestoreStartedUnderTheAlert() async throws {
+        let manager = makeManager()
+        manager.publicKey = nil
+        manager.authState = .idle
+        await manager.restoreSessionIfNeeded(hasStoredIdentity: { true }) { .restorationDeferred }
+        let confirmation = try await manager.prepareRemoval(action: .disconnect, expectedOwner: manager.removalPresentationOwner)
+        let started = expectation(description: "Background restore started")
+        let barrier = NativeCompletion()
+        let restore = Task {
+            await manager.restoreSessionIfNeeded(hasStoredIdentity: { true }) {
+                await barrier.wait { started.fulfill() }
+                return .restorationDeferred
+            }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        let confirm = Task { _ = try await manager.confirmRemoval(confirmation) }
+        await Task.yield()
+        XCTAssertEqual(cleanupCount, 0, "Confirmation waits for the running restore")
+        await barrier.finish()
+        await restore.value
+        do { try await confirm.value }
+        catch { XCTFail("Disconnect confirmed during a background restore was refused: \(error)") }
+        XCTAssertEqual(cleanupCount, 1)
+    }
+
+    func testUnreadableCleanupRecordNamesItsRecovery() {
+        XCTAssertEqual(ProfileRemovalStore.StoreError.unavailable.localizedDescription, t("profile__recovery_unavailable"))
+    }
+
+    func testContactsLoadRefusedByPendingCleanupNamesTheCleanup() async throws {
+        try store.begin(id: UUID())
+        let store = try XCTUnwrap(store)
+        let contactsManager = ContactsManager()
+        do {
+            try await contactsManager.loadContacts(
+                for: owner,
+                fetchContactRecords: { try store.requireNoPending(); return [] },
+                fetchRemoteProfile: { _ in nil }
+            )
+            XCTFail("A pending cleanup must refuse the load")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, t("profile__recovery_pending"), "This text is the toast on the contacts list")
+        }
+        XCTAssertEqual(contactsManager.loadErrorMessage, t("profile__recovery_pending"))
+    }
+
     private actor NativeCompletion {
         var continuation: CheckedContinuation<Void, Never>?
         func wait(started: @Sendable () -> Void) async {

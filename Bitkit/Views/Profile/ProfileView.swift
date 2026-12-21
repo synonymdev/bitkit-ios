@@ -445,8 +445,9 @@ struct ProfileView: View {
 
     private var signOutButton: some View {
         Button(t("profile__sign_out")) {
-            guard let owner = screenOwner, pubkyProfile.ownsRemovalPresentation(owner) else { return }
+            guard signOutPreparation == nil, let owner = screenOwner, pubkyProfile.ownsRemovalPresentation(owner) else { return }
             signOutPreparation = Task {
+                defer { signOutPreparation = nil }
                 do {
                     signOutConfirmation = try await pubkyProfile.prepareRemoval(action: .disconnect, expectedOwner: owner)
                     signOutOwner = owner
@@ -460,7 +461,7 @@ struct ProfileView: View {
         .font(Fonts.regular(size: 17))
         .foregroundColor(.white64)
         .accessibilityLabel(t("profile__sign_out"))
-        .disabled(isSigningOut)
+        .disabled(isSigningOut || signOutPreparation != nil)
     }
 
     private func performSignOut() async {
