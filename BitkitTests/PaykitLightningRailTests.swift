@@ -69,6 +69,7 @@ final class PaykitLightningRailTests: XCTestCase {
 
     func testAnLnurlOutsideItsLimitsIsAskedForNoInvoiceAndRemembered() async throws {
         let asked = OSAllocatedUnfairLock(initialState: 0)
+        let bolt11 = Self.invoice
         let data = LnurlPayData(
             uri: "", callback: "", minSendable: 20000, maxSendable: 30000, metadataStr: "", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
         )
@@ -76,7 +77,7 @@ final class PaykitLightningRailTests: XCTestCase {
             decode: { _ in .lnurlPay(data: data) },
             invoice: { _, _ in
                 asked.withLock { $0 += 1 }
-                return ChannelFreeRailTests.invoice
+                return bolt11
             }
         ))
         XCTAssertNil(rails.lnurlLimits("lnurl1xyz"))
@@ -93,7 +94,7 @@ final class PaykitLightningRailTests: XCTestCase {
         XCTAssertEqual(rails.lnurlLimits("lnurl1xyz"), PaykitLnurlLimits(minMsats: 20000, maxMsats: 30000))
 
         let invoice = try await rails.invoice(lnurl: "lnurl1xyz", amountMsats: 20000)
-        XCTAssertEqual(invoice, Self.invoice)
+        XCTAssertEqual(invoice, bolt11)
         do {
             _ = try await rails.invoice(lnurl: "lnurl1xyz", amountMsats: 21000)
             XCTFail("Its invoice asks for another amount than the one paid")
