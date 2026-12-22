@@ -477,6 +477,13 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
     }
 }
 
+private extension PaykitWalletLifecycle {
+    /// A start that is in line on the actor once this returns, before any step the caller takes next.
+    func queueStart() -> Task<Void, Never> {
+        Task { await start() }
+    }
+}
+
 final class PaykitWalletLifecycleTests: XCTestCase {
     private final class Recorder: @unchecked Sendable {
         private let lock = NSLock()
@@ -612,8 +619,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         let lifecycle = makeLifecycle(recorder, holdOpen: true)
         let start = Task { await lifecycle.start() }
         await waitUntil { recorder.attempt != nil }
-        let queued = Task { await lifecycle.start() }
-        await Task.yield()
+        let queued = await lifecycle.queueStart()
 
         let shutdown = Task { await lifecycle.shutdown() }
         await waitUntil { recorder.attempt?.isCurrent == false }
