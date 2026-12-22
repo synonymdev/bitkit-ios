@@ -413,9 +413,10 @@ private extension LegacyPaykitWalletBackup {
     }
 
     /// 3.2.0 left allowance records it couldn't read out of the backup, so they never held up the rest of it.
-    static func backupAllowances(_ storage: Storage) -> JSONValue {
+    static func backupAllowances(_ storage: Storage) throws -> JSONValue {
+        let stored = try storage.loadAllowances()
         do {
-            return try backupStates(storage.loadAllowances(), key: nil, backupAllowanceState)
+            return try backupStates(stored, key: nil, backupAllowanceState)
         } catch {
             Logger.warn("Left allowance records out of the wallet backup: \(error)", context: "LegacyPaykitWalletBackup")
             return .object([:])

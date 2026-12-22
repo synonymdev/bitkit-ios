@@ -2229,6 +2229,19 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         XCTAssertEqual(read.sentReceipts, ["payer": ["receipt", "receipt-2"]])
     }
 
+    func testAllowanceRecordsTheKeychainCantReadNowDeferTheUpload() async throws {
+        let storage = neverUploadedStorage()
+        var locked = storage.storage
+        locked.loadAllowances = { throw CocoaError(.fileReadNoPermission) }
+
+        do {
+            _ = try await LegacyPaykitWalletBackup.retained(storage: locked) { nil }
+            XCTFail("The upload has to wait")
+        } catch {
+            XCTAssertNil(storage.data)
+        }
+    }
+
     func testARequestPaymentNewerThanTheBackupGoesUpWithItsLocalProofAsThreeTwoRestoresIt() async throws {
         let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
 
