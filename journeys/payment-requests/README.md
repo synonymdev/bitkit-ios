@@ -48,8 +48,8 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
   links to it, that screen is reachable only through the bell: to open it on an instance without a
   waiting request, send that instance one first.
 - Tapping a request opens its details (`PaymentRequestDetailScreen`) with its amount, status, note and,
-  while it can be paid, Pay and Dismiss. A request that may already be paid shows "Pending. Ask for a
-  new request." without Pay. A sent request has no Cancel. Requests to and from a blocked contact are
+  while it can be paid, Pay and Dismiss. A request that may already be paid shows "This
+  payment may already have been paid." without Pay. A sent request has no Cancel. Requests to and from a blocked contact are
   not listed.
 - A waiting request that expires shows one toast (`PaymentRequestExpiredToast`) and leaves the bell.
 - A received payment of a sent request shows its receipt (`PaykitReceiptStatus`: Sending receipt,

@@ -177,6 +177,7 @@ final class PaykitPaymentPlans: @unchecked Sendable {
     private var plan: PaykitPaymentPlan?
     private var isPreview = false
     private var isPaying = false
+    private var begunAttemptId: String?
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
     var current: PaykitPaymentPlan? {
@@ -186,6 +187,15 @@ final class PaykitPaymentPlans: @unchecked Sendable {
     /// Whether Paykit only asks where a payment would go: no plan is staged then, so nothing is paid.
     var isPreviewing: Bool {
         lock.withLock { isPreview }
+    }
+
+    /// The attempt that pays the current plan, nil before the method began one.
+    var attemptId: String? {
+        lock.withLock { begunAttemptId }
+    }
+
+    func began(attemptId: String) {
+        lock.withLock { begunAttemptId = attemptId }
     }
 
     /// Throws `CancellationError`, paying nothing, for a payment cancelled while it waited its turn.
@@ -213,6 +223,7 @@ final class PaykitPaymentPlans: @unchecked Sendable {
             lock.withLock {
                 plan = nil
                 isPreview = false
+                begunAttemptId = nil
                 if waiting.isEmpty {
                     isPaying = false
                 } else {
@@ -261,8 +272,9 @@ enum PaykitOutcomeRank: Int, Codable, Comparable {
 
     init(_ outcome: PaymentOutcome) {
         switch outcome {
-        case .paid, .paidUnreported, .paidOutcomeUnwritten, .recordHeld: self = .paid
-        case .uncertain, .recordDivergent: self = .needsCheck
+        case .paid, .paidUnreported, .recordHeld: self = .paid
+        // An unwritten outcome is reported again once a later resume wrote it.
+        case .uncertain, .recordDivergent, .paidOutcomeUnwritten: self = .needsCheck
         case .failed: self = .failed
         case .pending, .resolved, .other: self = .open
         }

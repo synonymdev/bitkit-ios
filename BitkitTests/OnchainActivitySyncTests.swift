@@ -206,6 +206,43 @@ final class OnchainActivitySyncTests: XCTestCase {
             XCTAssertEqual(row.confirmed, confirmed)
         }
     }
+
+    func testAnOnchainRowWrittenAfterItsPaymentWasReportedTakesThePayee() async throws {
+        let suite = "OnchainActivitySyncTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let previous = Bitkit.ActivityService.sentPaymentContacts
+        Bitkit.ActivityService.sentPaymentContacts = Bitkit.SentPaymentContacts(defaults: defaults)
+        defer { Bitkit.ActivityService.sentPaymentContacts = previous }
+        let contact = "pubky" + String(repeating: "y", count: 52)
+        let activity = Bitkit.ActivityService(coreService: .shared, channelLookup: { _, _, _ in nil })
+        let synced = String(repeating: "1a", count: 32), sent = String(repeating: "2b", count: 32)
+        for txid in [synced, sent] {
+            try? await PaykitAppOutcomeEffects.linkWalletActivity(
+                publicKey: contact, id: txid, contacts: Bitkit.ActivityService.sentPaymentContacts,
+                setContact: { try await activity.setContact($0, forActivity: $1) }
+            )
+        }
+
+        try await activity.syncLdkNodePayments([LDKNode.PaymentDetails(
+            id: synced, kind: .onchain(txid: synced, status: .unconfirmed), amountMsat: 5_000_000, feePaidMsat: 209_000,
+            direction: .outbound, status: .succeeded, latestUpdateTimestamp: 1000
+        )])
+        let isCreated = await activity.createSentOnchainActivityFromSendResult(
+            txid: sent, address: "bcrt1qrecipient", amount: 5000, fee: 209, feeRate: 2
+        )
+
+        XCTAssertTrue(isCreated)
+        let rows = try await activity.get(filter: .onchain, walletId: WalletScope.default)
+        let contacts = rows.reduce(into: [String: String?]()) { contacts, row in
+            if case let .onchain(onchain) = row {
+                contacts[onchain.txId] = onchain.contact
+            }
+        }
+        XCTAssertEqual(contacts, [synced: contact, sent: contact])
+        XCTAssertNil(Bitkit.ActivityService.sentPaymentContacts.contact(forPayment: synced), "Forgotten once written")
+        XCTAssertNil(Bitkit.ActivityService.sentPaymentContacts.contact(forPayment: sent), "Forgotten once written")
+    }
 }
 
 private actor LookupGate {

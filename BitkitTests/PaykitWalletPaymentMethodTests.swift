@@ -62,6 +62,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _onchainSends: [OnchainSend] = []
         private var _signedSends: [PaykitSignedTransaction] = []
         private var _invoiceRequests: [(lnurl: String, msats: UInt64, comment: String?)] = []
+        private var _begun: [String] = []
 
         init(journal: PaykitMethodJournal) {
             self.journal = journal
@@ -247,6 +248,15 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         func estimatedSats(_: Amount) -> UInt64? {
             estimate
+        }
+
+        /// The attempts named as paying the staged plan.
+        var begun: [String] {
+            locked { _begun }
+        }
+
+        func began(attemptId: String) {
+            locked { _begun.append(attemptId) }
         }
 
         func paymentHash(bolt11: String) -> String? {
@@ -1224,6 +1234,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         XCTAssertEqual(outcome, .failed, "The plan held is another payment's")
         XCTAssertTrue(rails.lightningSends.isEmpty)
+        XCTAssertEqual(rails.begun, [], "It isn't the one the user approved")
     }
 
     func testNothingIsPaidWithoutAPlan() async throws {
@@ -1277,6 +1288,19 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         XCTAssertEqual(rails.lightningSends.map(\.maxFeeMsats), [15000, nil])
         XCTAssertEqual(rails.lightningSends.map { $0.journaled?.lightningFeeCapMsats }, [15000, nil])
+    }
+
+    func testTheAttemptThatPaysThePlanIsNamed() async throws {
+        rails.setHash("hash-1", for: "lnbcrt1")
+        rails.lightningSendError = PaykitRailError.notSent("no route")
+        rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, reviewedReference: "Lunch", paysFor: "request-1")
+
+        _ = try await method().pay(payment: MethodPayment(
+            endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amount: PaykitBitcoin.amount(sats: 1500),
+            attemptId: "attempt-1", paymentReference: "Lunch"
+        ))
+
+        XCTAssertEqual(rails.begun, ["attempt-1"])
     }
 
     func testAPaidRequestsNoteIsFoundByTheInvoiceItSent() async throws {
@@ -1637,6 +1661,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         // A send record saved, then a crash between the broadcast and its txid: still in doubt.
         try sends.save("attempt-1", PaykitRailOnchainSend(route: .spark, address: address, sats: 1500, startedAt: 100, withdrawalKey: "key-1"))
+        try rails.beginSparkSend("attempt-1")
         let inDoubt = try await rails.onchainSend(attemptId: "attempt-1")
         XCTAssertEqual(inDoubt, .pending)
 
@@ -1673,6 +1698,25 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         ))
         let outcome = try await method.payment(attemptId: attemptId)
         XCTAssertEqual(outcome, .failed, "The live lookup fails the attempt as never sent, so it can be paid again")
+    }
+
+    func testASparkSendTheAppEndedWhilePreparingReadsAsNeverSent() async throws {
+        let suite = "PaykitRailOnchainSendsTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sends = PaykitRailOnchainSends(defaults: defaults)
+        let rails = PaykitLivePaymentRails(sends: sends)
+        let attemptId = "attempt-\(UUID().uuidString)"
+        try sends.save(attemptId, PaykitRailOnchainSend(route: .spark, address: address, sats: 1500, startedAt: 100, withdrawalKey: "key-1"))
+
+        let method = PaykitWalletPaymentMethod(rails: rails, usdt: FakeUsdt(), journal: journal, now: { 1000 })
+        _ = try journal.begin(PaykitMethodAttempt(
+            attemptId: attemptId, endpoint: p2wpkh, payload: address, amountValue: "0.000015", rail: .onchain, createdAtMs: 500
+        ))
+        let outcome = try await method.payment(attemptId: attemptId)
+        XCTAssertEqual(outcome, .failed, "It ends as never sent, so it can be paid again")
+
+        XCTAssertThrowsError(try rails.beginSparkSend("without a record"), "Nothing goes out that would read as never sent")
     }
 
     func testASavingsSendWhoseInputsWereReleasedEndsOnceTheReleaseConfirms() {
@@ -1755,6 +1799,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let aboveCap = try await subject.pay(payment: usdtPayment("attempt-1"))
         XCTAssertEqual(aboveCap, .failed, "A fee above the reviewed cap is never paid")
         XCTAssertTrue(usdt.sent.isEmpty)
+        XCTAssertEqual(rails.begun, ["attempt-1"])
 
         usdt.maximumFee = 20
         _ = try? await subject.pay(payment: usdtPayment("attempt-2"))

@@ -16,7 +16,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     /// Where a paid attempt shows: a wallet activity, by payment hash or txid, or a USDT transfer.
     enum Activity: Equatable {
         /// A Lightning payment, by payment hash, or an on-chain send, by txid.
-        case wallet(id: String, isLightning: Bool)
+        case wallet(id: String)
         case usdt(transferId: String)
     }
 
@@ -35,9 +35,9 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         checks: .live,
         linkContact: { publicKey, activity in
             switch activity {
-            case let .wallet(id, isLightning):
+            case let .wallet(id):
                 try await linkWalletActivity(
-                    publicKey: publicKey, id: id, isLightning: isLightning, contacts: ActivityService.sentPaymentContacts,
+                    publicKey: publicKey, id: id, contacts: ActivityService.sentPaymentContacts,
                     setContact: { publicKey, id in
                         // A Lightning payment reaches the activity list only once LDK's payments are synced into it.
                         if let payments = await LightningService.shared.listPayments() {
@@ -68,23 +68,17 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         }
     )
 
-    /// Puts the payee on a wallet activity. A Lightning payment's contact is remembered first, so a Spark row written
-    /// while the contact is set still takes it, and forgotten once set; kept when setting it fails, for the row written
-    /// later. Only Lightning rows read it, so an on-chain send's txid is never kept.
+    /// Puts the payee on a wallet activity. The contact is remembered first, so a row written while it is set still takes
+    /// it, and forgotten once set; kept when setting it fails, for the row written later.
     static func linkWalletActivity(
         publicKey: String,
         id: String,
-        isLightning: Bool,
         contacts: SentPaymentContacts,
         setContact: (_ publicKey: String, _ id: String) async throws -> Void
     ) async throws {
-        if isLightning {
-            contacts.remember(publicKey, forPaymentHash: id)
-        }
+        contacts.remember(publicKey, forPayment: id)
         try await setContact(publicKey, id)
-        if isLightning {
-            contacts.forget(paymentHash: id)
-        }
+        contacts.forget(payment: id)
     }
 
     func apply(_ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?) async throws {
@@ -110,11 +104,15 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         }
     }
 
+    func keepUnanswered(_ attempt: PaykitMethodAttempt, requestHash: Data?) throws {
+        try checks.save(PaykitPaymentCheck(attemptId: attempt.attemptId, requestHash: requestHash, activity: activity(of: attempt)))
+    }
+
     /// The activity an attempt made, once its rail gave one.
     static func activity(_ attempt: PaykitMethodAttempt) -> Activity? {
         switch attempt.rail {
-        case .lightning: attempt.paymentHash.map { .wallet(id: $0, isLightning: true) }
-        case .onchain: attempt.txid.map { .wallet(id: $0, isLightning: false) }
+        case .lightning: attempt.paymentHash.map { .wallet(id: $0) }
+        case .onchain: attempt.txid.map { .wallet(id: $0) }
         case .usdt: attempt.usdtQuoteId.map { .usdt(transferId: $0) }
         }
     }
@@ -123,7 +121,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     /// activity lists for it, while its claim txid has none.
     func activity(of attempt: PaykitMethodAttempt) -> Activity? {
         if attempt.rail == .onchain, let holdHash = swapHoldHash(attempt.attemptId) {
-            return .wallet(id: holdHash, isLightning: true)
+            return .wallet(id: holdHash)
         }
         return Self.activity(attempt)
     }
@@ -181,8 +179,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     }
 }
 
-/// A payment Paykit reported as possibly paid, or paid with its record still awaiting confirmation (Paykit spec 7.2,
-/// 8.3), until a paid or failed outcome for the same attempt replaces it.
+/// A payment that may have paid, as Paykit reported it or gave no answer for it, or that paid with its record still
+/// awaiting confirmation (Paykit spec 7.2, 8.3), until a paid or failed outcome for the same attempt replaces it.
 struct PaykitPaymentCheck: Codable, Equatable {
     let attemptId: String
     let requestHash: Data?
@@ -193,7 +191,7 @@ struct PaykitPaymentCheck: Codable, Equatable {
         self.attemptId = attemptId
         self.requestHash = requestHash
         switch activity {
-        case let .wallet(id, _):
+        case let .wallet(id):
             activityId = id
             usdtTransferId = nil
         case let .usdt(transferId):

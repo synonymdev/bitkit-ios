@@ -1621,7 +1621,6 @@
 "wallet__payment_request_date" = "التاريخ";
 "wallet__payment_request_time" = "الوقت";
 "wallet__payment_request_status_pending" = "معلق";
-"wallet__payment_request_status_pending_ask_new" = "معلق. اطلب إرسال طلب جديد.";
 "wallet__payment_request_status_paid" = "مدفوع";
 "wallet__payment_request_contact" = "جهة الاتصال";
 "wallet__payment_request_pay_from" = "الدفع من";
