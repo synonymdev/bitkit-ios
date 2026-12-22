@@ -4,15 +4,17 @@ func canRoutePubkyContactLink(
     isPaykitUIActive: Bool,
     isPubkyInitialized: Bool,
     hasLoadedContacts: Bool,
-    hasSignedInIdentity: Bool
+    hasSignedInIdentity: Bool,
+    isOwnLink: Bool = false
 ) -> Bool {
-    !isPaykitUIActive || (isPubkyInitialized && (!hasSignedInIdentity || hasLoadedContacts))
+    !isPaykitUIActive || (isPubkyInitialized && (!hasSignedInIdentity || isOwnLink || hasLoadedContacts))
 }
 
 @MainActor
 func preparePubkyContactLink(
     profile: PubkyProfileManager,
     contacts: ContactsManager,
+    linkPublicKey: String? = nil,
     hasStoredIdentity: () throws -> Bool = { try PubkyProfileManager.hasStoredIdentity() }
 ) async throws -> Bool {
     guard profile.isInitialized, profile.initializationErrorMessage == nil,
@@ -21,6 +23,8 @@ func preparePubkyContactLink(
     guard profile.isAuthenticated else { return (try? hasStoredIdentity()) == false }
     // A sign-in, sign-out or Ring adoption under way leaves no session; the link waits for the one that follows.
     guard let session = profile.currentSession else { return false }
+    // The user's own link opens the profile, which needs neither the wallet nor the contacts.
+    guard !PubkyPublicKeyFormat.matches(linkPublicKey, session.publicKey) else { return true }
     do {
         try await contacts.refreshContacts(for: session.publicKey) { profile.isCurrent(session) }
     } catch {
@@ -164,7 +168,9 @@ final class ContactLinkRouter {
         awaitWallet: AwaitWallet
     ) async -> Bool {
         do {
-            return try await preparePubkyContactLink(profile: profile, contacts: contacts) && isCurrent()
+            return try await preparePubkyContactLink(
+                profile: profile, contacts: contacts, linkPublicKey: PubkyContactLink.publicKey(from: url)
+            ) && isCurrent()
         } catch is CancellationError {
             return false
         } catch PaykitContactsError.walletUnavailable {

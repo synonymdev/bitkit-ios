@@ -531,6 +531,37 @@ final class ContactsRoutingTests: XCTestCase {
         ))
     }
 
+    func testALinkToTheUsersOwnPubkyRoutesWhileTheWalletIsClosed() async throws {
+        let savedReference = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = savedReference }
+        for adopted in [nil, (SharedPubkyKeychain.ringSourceApp, ownKey)] {
+            AdoptedPubkyReference.current = adopted
+            let router = ContactLinkRouter(isPaykitUIEnabled: { true }, awaitWallet: { _ in
+                XCTFail("The profile needs no wallet")
+                return false
+            })
+            router.mounted(isSceneActive: true)
+            let app = AppViewModel()
+            let profile = PubkyProfileManager()
+            profile.publicKey = ownKey
+            profile.authState = .authenticated
+            profile.isInitialized = true
+            let link = try XCTUnwrap(URL(string: "bitkit://contact?pubky=\(ownKey)"))
+            let routed = expectation(description: "routed")
+
+            app.retainDeepLink(link)
+            await router.handle(app: app, profile: profile, contacts: ClosedWalletContactsManager()) {
+                XCTAssertEqual(app.pendingDeepLinkURL, link)
+                routed.fulfill()
+            }
+
+            await fulfillment(of: [routed], timeout: 5)
+        }
+        XCTAssertTrue(canRoutePubkyContactLink(
+            isPaykitUIActive: true, isPubkyInitialized: true, hasLoadedContacts: false, hasSignedInIdentity: true, isOwnLink: true
+        ))
+    }
+
     func testAContactLinkWhoseContactsFailToLoadIsDroppedWithoutRouting() async throws {
         let savedReference = AdoptedPubkyReference.current
         defer { AdoptedPubkyReference.current = savedReference }

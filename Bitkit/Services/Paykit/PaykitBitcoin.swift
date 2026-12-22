@@ -86,12 +86,15 @@ enum PaykitBitcoin {
         }
     }
 
-    /// Every endpoint the wallet pays, each with the fraction digits its rail carries.
+    /// Every endpoint the wallet pays, each with the fraction digits its rail carries. A bitcoin payment doesn't show who
+    /// made it.
     static func endpointSupport(network: LDKNode.Network = Env.network) -> [EndpointSupport] {
         [
-            EndpointSupport(identifier: lightningBolt11, fractionDigits: lightningFractionDigits),
-            EndpointSupport(identifier: lightningLnurl, fractionDigits: lightningFractionDigits),
-        ] + onchainIdentifiers(network: network).map { EndpointSupport(identifier: $0, fractionDigits: onchainFractionDigits) }
+            EndpointSupport(identifier: lightningBolt11, fractionDigits: lightningFractionDigits, statesPayer: false),
+            EndpointSupport(identifier: lightningLnurl, fractionDigits: lightningFractionDigits, statesPayer: false),
+        ] + onchainIdentifiers(network: network).map {
+            EndpointSupport(identifier: $0, fractionDigits: onchainFractionDigits, statesPayer: false)
+        }
     }
 
     private static func networkSegment(_ network: LDKNode.Network) -> String {
