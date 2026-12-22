@@ -517,7 +517,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         let isBitcoin = amount?.asset == PaykitBitcoin.asset
         let isUsdt = amount?.asset == PaykitUsdt.asset
         if candidate.identifier == PaykitUsdt.identifier {
-            return !isBitcoin && (!isUsdt || amount.flatMap(PaykitUsdt.units) != nil)
+            // The payee could never confirm a payment of 0, whatever asset it is in.
+            let isZero = amount.map { $0.value.allSatisfy { "0.".contains($0) } } ?? false
+            return !isBitcoin && !isZero && (!isUsdt || amount.flatMap(PaykitUsdt.units) != nil)
                 && usdt.isTurnedOn() && PaykitUsdt.address(payload: candidate.payload) != nil
         }
         guard let rail = Self.rail(of: candidate.identifier), !isUsdt else { return false }
@@ -1046,13 +1048,11 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         guard let parsed = PaykitBitcoin.Proof(json: proof.proofJson), let rail = Self.rail(of: proof.endpoint) else { return nil }
         switch (rail, parsed) {
         case (.lightning, .lightning):
-            // The preimage proves a payment of the hash, not its amount, which the received payment must cover.
-            guard let hash = parsed.settlementId?.hex, let msats = PaykitBitcoin.msats(proof.amount) else { return nil }
-            if let invoice = proof.payload, proof.endpoint == PaykitBitcoin.lightningBolt11,
-               rails.paymentHash(bolt11: invoice)?.lowercased() != hash
-            {
-                return nil
-            }
+            // Every node that forwards a payment learns its preimage, so it shows who paid only for an invoice this payer was
+            // given. Bitkit offers no LNURL. The preimage doesn't prove the amount, which the received payment must cover.
+            guard proof.endpoint == PaykitBitcoin.lightningBolt11, let invoice = proof.payload, let hash = parsed.settlementId?.hex,
+                  rails.paymentHash(bolt11: invoice)?.lowercased() == hash, let msats = PaykitBitcoin.msats(proof.amount)
+            else { return nil }
             let receivedAtMs = try await Self.answered { try await self.rails.receivedLightning(paymentHash: hash, msats: msats) }
             if receivedAtMs != nil {
                 onVerified(proof.attemptId, [hash])
@@ -1107,8 +1107,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         let transfer = verified.transferId.lowercased()
         onUsdtReceived(proof.attemptId, proof.payer, PaykitUsdtReceived(transfer: transfer, units: verified.amount, receivedAtMs: receivedAtMs))
         // A request may be paid more than it asks for. Without one the payer states the amount, which Paykit records as the
-        // amount paid, so the transfer must be exactly that.
-        guard proof.paidFor == .unrequested ? verified.amount == units : verified.amount >= units else { return nil }
+        // amount paid, so the transfer must be exactly that. No transfer shows that 0 was paid.
+        guard units > 0, proof.paidFor == .unrequested ? verified.amount == units : verified.amount >= units else { return nil }
         onVerified(proof.attemptId, [transfer])
         return receivedAtMs
     }

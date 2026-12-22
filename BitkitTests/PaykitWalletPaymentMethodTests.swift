@@ -847,6 +847,26 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(try offered("usd"), [0, 1])
     }
 
+    func testUsdtTakesNoPaymentOfZeroWhateverAssetItIsIn() throws {
+        let usdt = FakeUsdt()
+        usdt.spendable = 5_000_000
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let endpoint = EndpointCandidate(id: 1, identifier: PaykitUsdt.identifier, payload: usdtAddress)
+        for (plan, preview) in [(nil, PaykitPreview()), (PaykitPaymentPlan.usdt(units: 1, feeCap: 20), nil)] {
+            rails.plan = plan
+            rails.previewed = preview
+            for (asset, value) in [(PaykitUsdt.asset, "0"), ("usd", "0"), ("eur", "0.00")] {
+                let selected = try subject.selectEndpoints(candidates: [endpoint], amount: Amount(asset: asset, value: value))
+                XCTAssertEqual(selected.payable, [], "\(value) \(asset)")
+                XCTAssertEqual(selected.failures, [], "\(value) \(asset)")
+            }
+            for (asset, value) in [(PaykitUsdt.asset, "0.000001"), ("usd", "0.01")] {
+                let selected = try subject.selectEndpoints(candidates: [endpoint], amount: Amount(asset: asset, value: value))
+                XCTAssertEqual(selected.payable, [1], "\(value) \(asset)")
+            }
+        }
+    }
+
     func testARunningPreviewPaysNothing() async throws {
         rails.plan = nil
         rails.previewed = PaykitPreview()
@@ -2387,9 +2407,10 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let script = try XCTUnwrap(PaykitBitcoin.script(ofAddress: address))
         let lightning = PaykitBitcoin.Proof.lightning(preimage: String(repeating: "07", count: 32))
         let hash = try XCTUnwrap(lightning.settlementId?.hex)
+        rails.setHash(hash, for: "lnbcrt-mine")
         let proofs = [
             MethodProof(
-                endpoint: PaykitBitcoin.lightningLnurl, payload: nil, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "lightning",
+                endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt-mine", amount: PaykitBitcoin.amount(sats: 1500), attemptId: "lightning",
                 proofJson: lightning.json
             ),
             MethodProof(
@@ -2548,6 +2569,26 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             XCTAssertNil(less, "\(paidFor)")
             XCTAssertNotNil(exact, "\(paidFor)")
             XCTAssertEqual(more != nil, takesMore, "\(paidFor)")
+        }
+    }
+
+    func testVerifyConfirmsNoUsdtPaymentOfZero() async throws {
+        let usdt = FakeUsdt()
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let own = try await usdt.ownAddress()
+        for paidFor in [PaidFor.request, .billingPeriod, .unrequested] {
+            for units: UInt64 in [0, 1_000_000] {
+                usdt.verifiedPayment = UsdtVerifiedPayment(
+                    paymentId: "payment", transferId: "transfer", sender: "0xpayer", recipient: own, amount: units, timestamp: 1700
+                )
+                var proof = MethodProof(
+                    endpoint: PaykitUsdt.identifier, payload: nil, amount: PaykitUsdt.amount(units: 0), attemptId: "a",
+                    proofJson: PaykitUsdt.Proof.fake(hash: txid).json
+                )
+                proof.paidFor = paidFor
+                let answer = try await subject.verify(proof: proof)
+                XCTAssertNil(answer, "\(paidFor), a transfer of \(units)")
+            }
         }
     }
 
@@ -3081,6 +3122,22 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertNil(notArrived)
     }
 
+    func testVerifyConfirmsNoLightningPaymentWithoutItsInvoiceAndNoneToAnLnurl() async throws {
+        rails.setHash(preimageHash, for: "lnbcrt-mine")
+        rails.setReceivedLightning(preimageHash, at: 900)
+        let refused = [
+            (PaykitBitcoin.lightningBolt11, nil), (PaykitBitcoin.lightningLnurl, nil), (PaykitBitcoin.lightningLnurl, "lnurl1xyz"),
+            (PaykitBitcoin.lightningLnurl, "lnbcrt-mine"),
+        ]
+        for (endpoint, payload) in refused {
+            let answer = try await method().verify(proof: MethodProof(
+                endpoint: endpoint, payload: payload, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "a",
+                proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json
+            ))
+            XCTAssertNil(answer, "\(endpoint) \(payload ?? "without a payload"): nothing shows that this payer was given the invoice")
+        }
+    }
+
     func testVerifyRejectsALightningPaymentBelowTheProofsAmount() async throws {
         rails.setHash(preimageHash, for: "lnbcrt-mine")
         rails.setReceivedLightning(preimageHash, at: 900, msats: 1_499_000)
@@ -3282,8 +3339,9 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     func testALookupThatFailsIsThrownAndCancellationIsPassedOn() async throws {
         let usdt = FakeUsdt()
         let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        rails.setHash(preimageHash, for: "lnbcrt-mine")
         let lightning = MethodProof(
-            endpoint: PaykitBitcoin.lightningBolt11, payload: nil, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "a",
+            endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt-mine", amount: PaykitBitcoin.amount(sats: 1500), attemptId: "a",
             proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json
         )
         let onchain = MethodProof(
