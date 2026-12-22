@@ -497,6 +497,20 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(calls.last?.options.confirmedRefusals.isEmpty, true)
     }
 
+    func testPayingARequestNeverUsesThePayeesPublicEndpoints() async throws {
+        let contact = try key(1)
+        await wallet.set(requests: [oneTime(payee: contact.bytes)])
+        let savings = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 5, savingsFeeCapSats: 700)
+
+        for plan in [lightningPlan, savings, .spending(sats: 1500, onchainFeeCapSats: 300)] {
+            _ = try await host().pay(requestId, plan: plan, held: nil)
+        }
+
+        let options = await wallet.payCalls.map(\.options)
+        XCTAssertEqual(options.count, 3)
+        XCTAssertTrue(options.allSatisfy { !$0.publicEndpointsConfirmed })
+    }
+
     func testARequestThatMayBePaidIsNeverPaidAgain() async throws {
         let refusals: [(PaymentRefusal, String)] = [
             (PaykitFakeRefusal(.mayBePaid(doubt: doubt(unknown: 3))), "may_be_paid"),
