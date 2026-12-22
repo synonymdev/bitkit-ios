@@ -34,6 +34,20 @@ final class PaykitRingLinkTests: XCTestCase {
         XCTAssertNil(PaykitRingLink.request(authUrl: "pubkyauth://signin_grant?secret=a", pubky: "not a pubky", nonce: "n1"))
     }
 
+    /// As a shop's link for a seller it knows already.
+    func testALinkThatNamesThePubkyAlreadyNamesItOnce() throws {
+        let key = String(Self.pubky.dropFirst(5))
+        let authUrl = "pubkyauth://signin_grant?secret=a&spk=\(key)&x-bitkit-claim=watch-only-account-v1"
+
+        let url = try XCTUnwrap(PaykitRingLink.request(authUrl: authUrl, pubky: Self.pubky, nonce: "n1"))
+
+        XCTAssertTrue(url.absoluteString.hasPrefix("pubkyring://\(authUrl)&x-source=Bitkit&"))
+        XCTAssertEqual(url.absoluteString.components(separatedBy: "spk=").count, 2)
+        for link in ["\(authUrl)&spk=\(key)", "pubkyauth://signin_grant?SPK=\(key)", "\(authUrl)&x-success=https://shop.test"] {
+            XCTAssertNil(PaykitRingLink.request(authUrl: link, pubky: Self.pubky, nonce: "n1"), link)
+        }
+    }
+
     func testEachErrorCodeHasOneMeaning() throws {
         let url = try XCTUnwrap(PaykitRingLink.request(authUrl: "pubkyauth://signin_grant?secret=a", pubky: Self.pubky, nonce: "n1"))
         let refused = [

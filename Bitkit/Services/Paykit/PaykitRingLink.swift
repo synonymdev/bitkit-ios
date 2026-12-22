@@ -1,23 +1,26 @@
 import Foundation
 
-/// The link that opens Pubky Ring for a sign-in, and the links Ring opens when it returns to Bitkit.
+/// The link that opens Pubky Ring for a sign-in or a shop, and the links Ring opens when it returns to Bitkit.
 enum PaykitRingLink {
     private static let returnScheme = "bitkit"
     private static let returnHost = "paykit-ring"
     private static let authPrefix = "pubkyauth://"
 
-    /// Ring's link for `authUrl`, for `pubky` only. All three return links are always there: without the one for errors
-    /// Ring answers a refusal as if the user had cancelled.
+    /// Ring's link for `authUrl`, for `pubky` only. A link may name that pubky already, once: Ring refuses one named twice.
+    /// All three return links are always there: without the one for errors Ring answers a refusal as if the user had cancelled.
     static func request(authUrl: String, pubky: String, nonce: String) -> URL? {
         guard authUrl.hasPrefix(authPrefix),
-              let names = URLComponents(string: authUrl)?.queryItems?.map({ $0.name.lowercased() }),
-              !names.contains(where: { $0 == "spk" || $0 == "x-source" || returnPaths.keys.contains($0) }),
-              let key = PubkyPublicKeyFormat.normalized(pubky)?.dropFirst("pubky".count)
+              let key = PubkyPublicKeyFormat.normalized(pubky)?.dropFirst("pubky".count),
+              let items = URLComponents(string: authUrl)?.queryItems
         else { return nil }
+        let signer = URLQueryItem(name: "spk", value: String(key))
+        let taken = items.filter { [signer.name, "x-source"].contains($0.name.lowercased()) || returnPaths.keys.contains($0.name.lowercased()) }
+        guard taken.isEmpty || taken == [signer] else { return nil }
         let returns = returnPaths.sorted { $0.key < $1.key }.map { name, path in
             "\(name)=\(returnScheme)%3A%2F%2F\(returnHost)%2F\(path)%3Fnonce%3D\(nonce)"
         }
-        return URL(string: "pubkyring://\(authUrl)&spk=\(key)&x-source=Bitkit&\(returns.joined(separator: "&"))")
+        let named = taken.isEmpty ? "&spk=\(key)" : ""
+        return URL(string: "pubkyring://\(authUrl)\(named)&x-source=Bitkit&\(returns.joined(separator: "&"))")
     }
 
     private static let returnPaths = ["x-success": "success", "x-cancel": "cancel", "x-error": "error"]
