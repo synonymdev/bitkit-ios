@@ -132,6 +132,28 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertFalse(isPaid, "A wallet that has its whole history goes by that")
     }
 
+    func testAnElectrumServerThatNeverAnswersEndsTheLookupBeforePaykitStopsWaiting() async throws {
+        let reads = PaykitOnchainReads(
+            payments: { [] }, outputs: { _ in nil }, mayLackWithdrawals: { true },
+            isUsed: { _ in
+                // As bitkit-core's lookup, which goes on when its task is cancelled.
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 5) { continuation.resume(returning: false) }
+                }
+            },
+            lookupTimeout: .milliseconds(50)
+        )
+        XCTAssertLessThan(PaykitOnchainReads.live(.shared).lookupTimeout, .seconds(30))
+
+        let start = ContinuousClock.now
+        do {
+            _ = try await rails(reads: reads).hasPaid(address: address)
+            XCTFail("Expected no answer")
+        } catch is PaykitRailUnavailable {}
+
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(4))
+    }
+
     func testARestoredWalletPaysNoRequestUntilItsNodeSyncedAndKnowsWhatItPaid() async throws {
         let isSynced = OSAllocatedUnfairLock(initialState: false)
         let address = address
@@ -217,6 +239,16 @@ final class PaykitOnchainRailTests: XCTestCase {
             _ = try await self.swap(swaps, attemptId: "attempt-3", tags: ["Food"])
         }
         XCTAssertEqual(tags.saved, [holdHash: ["Rent"]], "The payment that has the hold invoice keeps its own")
+
+        swaps.isAdmitted = true
+        swaps.whilePaying = nil
+        swaps.payError = NodeError.DuplicatePayment(message: "")
+        do {
+            _ = try await swap(swaps, attemptId: "attempt-4", tags: ["Food"])
+            XCTFail("The node has a payment of the hold invoice")
+        } catch {
+            XCTAssertEqual(tags.saved, [holdHash: ["Rent"]], "The payment the node has keeps its own")
+        }
     }
 
     /// An app that ends here never comes back to the payment, so only its record tells whether money moved.
