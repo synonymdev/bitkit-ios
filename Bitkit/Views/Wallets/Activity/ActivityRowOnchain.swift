@@ -4,20 +4,28 @@ import SwiftUI
 struct ActivityRowOnchain: View {
     let item: OnchainActivity
     let feeEstimates: FeeRates?
-    let contact: PubkyContact?
+    private let assignedContact: PubkyContact?
     /// Redraws the row when the contact's name or avatar changes, which `contact`'s equality doesn't see.
     private let contactLook: PubkyContact.Look?
     let titleOverride: String?
 
-    init(item: OnchainActivity, feeEstimates: FeeRates?, contact: PubkyContact? = nil, titleOverride: String? = nil) {
+    init(
+        item: OnchainActivity, feeEstimates: FeeRates?, contact: PubkyContact? = nil, titleOverride: String? = nil, isCpfpChild: Bool = false
+    ) {
         self.item = item
         self.feeEstimates = feeEstimates
-        self.contact = contact
+        assignedContact = contact
         contactLook = contact?.look
         self.titleOverride = titleOverride
+        _isCpfpChild = State(initialValue: isCpfpChild)
     }
 
-    @State private var isCpfpChild: Bool = false
+    @State private var isCpfpChild: Bool
+
+    /// As on the detail screen, the fee of a boost is no payment with its contact.
+    var contact: PubkyContact? {
+        isCpfpChild ? nil : assignedContact
+    }
 
     private var amountPrefix: String {
         return item.txType == .sent ? "-" : "+"
@@ -35,8 +43,8 @@ struct ActivityRowOnchain: View {
         TransactionSpeed.getFeeTierLocalized(feeRate: item.feeRate, feeEstimates: feeEstimates, variant: .shortDescription)
     }
 
-    private var status: String {
-        if let titleOverride {
+    var status: String {
+        if let titleOverride, !isCpfpChild {
             return titleOverride
         }
 
