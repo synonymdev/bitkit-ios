@@ -860,6 +860,15 @@ struct SendSheet: View {
         !hasOnchainInvoice || paysFromSpending
     }
 
+    /// The LNURL that is paid, whose limits and balance the first sync checks: none for a payment that goes on-chain from
+    /// Savings, or from Spending through Spark.
+    static func paidLnurl(app: AppViewModel) -> LnurlPayData? {
+        let paysFromSpending = app.selectedWalletToPayFrom == .lightning
+        guard app.paykitRoute?.serviceLeg == nil,
+              spendingPays(hasOnchainInvoice: app.scannedOnchainInvoice != nil, paysFromSpending: paysFromSpending) else { return nil }
+        return app.lnurlPayData
+    }
+
     /// A unified invoice, or a contact's LNURL beside an on-chain endpoint, switched to Savings keeps its Lightning
     /// target but pays on-chain, so it waits only for the node, never for a channel.
     static func isLightningPayment(
@@ -1520,7 +1529,7 @@ struct SendSheet: View {
             return .failed
         }
 
-        if let lnurlPayData = app.lnurlPayData, app.paykitRoute?.serviceLeg == nil, let requestedAmount {
+        if let lnurlPayData = Self.paidLnurl(app: app), let requestedAmount {
             let minimumAmount = max(1, lnurlPayData.minSendableSat)
             guard requestedAmount >= minimumAmount else {
                 showPaymentSetupFailure(

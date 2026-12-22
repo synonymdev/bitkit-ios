@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import Paykit
 import SwiftUI
 import XCTest
 
@@ -442,6 +443,59 @@ final class SendSheetLifecycleTests: XCTestCase {
         flow.isSubmittingPayment = false
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertNil(sheets.activeSheetConfiguration, "Recheck unavailable data after the active submission ends")
+    }
+
+    func testTheFirstSyncChecksAnLnurlOnlyWhenItIsPaid() {
+        let app = AppViewModel()
+        app.lnurlPayData = makeLnurlData()
+        app.selectedWalletToPayFrom = .lightning
+        XCTAssertEqual(SendSheet.paidLnurl(app: app), app.lnurlPayData, "It is the only way to pay")
+
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
+        XCTAssertEqual(SendSheet.paidLnurl(app: app), app.lnurlPayData, "Spending pays it")
+        app.selectedWalletToPayFrom = .onchain
+        XCTAssertNil(SendSheet.paidLnurl(app: app), "Savings pays the address")
+    }
+
+    /// Savings hasn't synced yet and Spending is empty, so only the LNURL's checks could close the review now.
+    func testASavingsReviewWaitsForItsSyncWhateverTheLnurlBesideItTakes() async throws {
+        let (app, sheets, _, window, wallet) = makeHost()
+        defer {
+            ToastWindowManager.shared.hideToast()
+            sheets.hideSheet(reason: "Test cleanup")
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        wallet.nodeLifecycleState = .starting
+        wallet.hasSyncedOnchainSinceStart = false
+        app.contactPaymentContext = requestContext(sats: 1500)
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
+        app.lnurlPayData = makeLnurlData()
+        app.selectedWalletToPayFrom = .onchain
+        sheets.showSheet(.send, data: SendConfig(view: .confirm))
+        try await Task.sleep(for: .seconds(1))
+        let presentationID = try XCTUnwrap(sheets.activeSheetConfiguration?.presentationID)
+
+        wallet.nodeLifecycleState = .running
+        try await Task.sleep(for: .milliseconds(500))
+
+        XCTAssertEqual(sheets.activeSheetConfiguration?.presentationID, presentationID, "The LNURL's limits closed the review")
+        XCTAssertEqual(sheets.sendSheetItem?.state.hasValidatedAfterSync, false, "Savings is checked once it synced")
+    }
+
+    private func requestContext(sats: UInt64) -> ContactPaymentContext {
+        let request = PaykitIncomingRequest(
+            OneTimeRequest(
+                id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+                amount: PaykitBitcoin.amount(sats: sats), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: .open,
+                held: nil, manualOnly: true, divergent: false, receipt: nil
+            ),
+            payee: "payee"
+        )
+        return ContactPaymentContext(publicKey: request.payee, incomingPaymentRequest: request, destinations: [PaykitDestination(
+            appId: Data([4]), endpoint: "btc-regtest-p2wpkh", payload: "bcrt1qrequest", payloadHash: Data([5]),
+            amount: PaykitBitcoin.amount(sats: sats)
+        )])
     }
 
     private func makeLnurlData() -> LnurlPayData {
