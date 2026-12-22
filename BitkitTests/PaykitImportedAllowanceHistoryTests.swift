@@ -185,6 +185,70 @@ final class PaykitImportedAllowanceHistoryTests: XCTestCase {
                        ["r1", "r2"])
     }
 
+    func testTotalsOrRequestIdsThisBuildCannotReadStayAsTheyAre() throws {
+        let own = try wallet(nil)
+        let cases: [(ids: [[String: Any]], sats: [String: Any])] = [
+            ([request("r1")], [key: "12"]),
+            ([request("r1")], [key: true]),
+            ([request("r1")], [key: -12]),
+            ([request("r1")], [key: 12.5]),
+            ([["counterparty": counterparty, "billingPeriodStartsAt": NSNull()]], [key: 12]),
+            ([["paymentRequestId": "r1", "counterparty": counterparty, "billingPeriodStartsAt": 7]], [key: 12]),
+        ]
+        for (ids, sats) in cases {
+            saved = nil
+            let other = try wallet(["journal": [paid("r1", 12), paid("r2", 7)], "autoPaidRequestIds": ids, "autoPaidSatsByAllowance": sats])
+
+            try sut.refresh(local: own, merged: other)
+
+            let entry = try savedEntry()
+            XCTAssertEqual(entry["autoPaidSatsByAllowance"] as? NSDictionary, sats as NSDictionary)
+            XCTAssertEqual(entry["autoPaidRequestIds"] as? NSArray, ids as NSArray)
+        }
+    }
+
+    func testJournalPaymentsWithAnUnreadableAmountOrRequestAreNotCounted() throws {
+        let own = try wallet(nil)
+        var flag = paid("r2", 7)
+        flag["amountSats"] = true
+        var negative = paid("r3", 7)
+        negative["amountSats"] = -7
+        var fraction = paid("r4", 7)
+        fraction["amountSats"] = 7.5
+        var noId = paid("r5", 7)
+        noId["requestId"] = ["counterparty": counterparty, "billingPeriodStartsAt": NSNull()]
+        var allowance = paid("r6", 7)
+        allowance["allowanceId"] = 6
+        let other = try wallet(["journal": [paid("r1", 12), flag, negative, fraction, noId, allowance], "autoPaidRequestIds": [request("r1")],
+                                "autoPaidSatsByAllowance": [key: 12]])
+
+        try sut.refresh(local: own, merged: other)
+
+        let entry = try savedEntry()
+        XCTAssertEqual((entry["autoPaidSatsByAllowance"] as? [String: NSNumber])?[key], 12)
+        XCTAssertEqual((entry["autoPaidRequestIds"] as? [[String: Any]])?.count, 1)
+    }
+
+    func testAnIdentityThatSavedOnlyTotalsIsRemovedOnceThisPhoneHasItsOwn() throws {
+        let other = try wallet(["autoPaidRequestIds": [request("r1")], "autoPaidSatsByAllowance": [key: 12]])
+        try sut.refresh(local: wallet(nil), merged: other)
+        XCTAssertNotNil(try savedEntry()["autoPaidSatsByAllowance"])
+
+        try sut.refresh(local: wallet(["autoPaidSatsByAllowance": [key: 3]]), merged: other)
+
+        let all = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(saved)) as? [String: Any])
+        XCTAssertNil(all[identity])
+    }
+
+    func testAWalletWithoutPaymentStateIsWrittenSoThisAppCanReadItBack() throws {
+        try sut.refresh(local: wallet(nil), merged: wallet(["journal": [paid("r1", 12)]]))
+        let bare = try JSONSerialization.data(withJSONObject: ["version": 1, "createdAt": 1, "transfers": []])
+
+        let written = try JSONDecoder().decode(WalletBackupV1.self, from: sut.fillGaps(bare, own: bare))
+
+        XCTAssertEqual(written.paykitPaymentState?.allowances?.byIdentity[identity]?.journal.count, 1)
+    }
+
     func testAWriteWithNothingSavedStaysAsBuilt() throws {
         let own = try wallet(nil)
 

@@ -46,7 +46,9 @@ struct PaykitImportedAllowanceHistory {
                 }
                 entry = Self.withJournalTotals(entry)
             }
-            if !entry.isEmpty {
+            if entry.isEmpty {
+                updated.removeValue(forKey: identity)
+            } else {
                 updated[identity] = entry
             }
         }
@@ -61,7 +63,7 @@ struct PaykitImportedAllowanceHistory {
         let saved = try loadAll()
         guard !saved.isEmpty, var root = try JSONSerialization.jsonObject(with: wallet) as? [String: Any] else { return wallet }
         let mine = Self.allowances(in: own)
-        var payments = root["paykitPaymentState"] as? [String: Any] ?? [:]
+        var payments = root["paykitPaymentState"] as? [String: Any] ?? ["subscriptions": [:], "pendingProofs": []]
         var allowances = payments["allowances"] as? [String: Any] ?? [:]
         for (identity, history) in saved {
             var entry = allowances[identity] as? [String: Any] ?? Self.newEntry
@@ -104,8 +106,8 @@ struct PaykitImportedAllowanceHistory {
 
     private static func withJournalTotals(_ entry: [String: Any]) -> [String: Any] {
         // Totals this build can't read, or kept without their request ids, stay as they are rather than counted twice.
-        guard var counted = isEmpty(entry[paidIds]) ? [] : entry[paidIds] as? [[String: Any]],
-              var totals = isEmpty(entry[paidSats]) ? [:] : entry[paidSats] as? [String: Any],
+        guard var counted = isEmpty(entry[paidIds]) ? [] : readableRequests(entry[paidIds]),
+              var totals = isEmpty(entry[paidSats]) ? [:] : readableTotals(entry[paidSats]),
               !(counted.isEmpty && !totals.isEmpty)
         else { return entry }
         var countedKeys = Set(counted.map(requestKey))
@@ -113,22 +115,52 @@ struct PaykitImportedAllowanceHistory {
         for payment in entry[journal] as? [[String: Any]] ?? [] {
             guard payment["isAutomatic"] as? Bool == true,
                   (payment["stage"] as? String)?.lowercased() == "succeeded",
-                  let request = payment["requestId"] as? [String: Any],
+                  let request = payment["requestId"] as? [String: Any], isReadableRequest(request),
                   let counterparty = request["counterparty"] as? String,
-                  let amount = (payment["amountSats"] as? NSNumber)?.uint64Value,
+                  let amount = sats(payment["amountSats"]),
+                  isAbsentOrString(payment["allowanceId"]),
                   countedKeys.insert(requestKey(request)).inserted
             else { continue }
             counted.append(request)
             let key = PaykitAllowance.scopedId(counterparty: counterparty, allowanceId: payment["allowanceId"] as? String ?? "null")
-            let previous = (totals[key] as? NSNumber)?.uint64Value ?? 0
-            totals[key] = NSNumber(value: previous.addingReportingOverflow(amount).overflow ? UInt64.max : previous + amount)
+            let previous = totals[key] ?? 0
+            totals[key] = previous.addingReportingOverflow(amount).overflow ? UInt64.max : previous + amount
             changed = true
         }
         guard changed else { return entry }
         var result = entry
         result[paidIds] = counted
-        result[paidSats] = totals
+        result[paidSats] = totals.mapValues { NSNumber(value: $0) }
         return result
+    }
+
+    private static func readableRequests(_ value: Any?) -> [[String: Any]]? {
+        guard let requests = value as? [[String: Any]], requests.allSatisfy(isReadableRequest) else { return nil }
+        return requests
+    }
+
+    private static func readableTotals(_ value: Any?) -> [String: UInt64]? {
+        guard let totals = value as? [String: Any] else { return nil }
+        var readable: [String: UInt64] = [:]
+        for (key, total) in totals {
+            guard let sats = sats(total) else { return nil }
+            readable[key] = sats
+        }
+        return readable
+    }
+
+    private static func isReadableRequest(_ request: [String: Any]) -> Bool {
+        request["paymentRequestId"] is String && request["counterparty"] is String && isAbsentOrString(request["billingPeriodStartsAt"])
+    }
+
+    private static func isAbsentOrString(_ value: Any?) -> Bool {
+        value == nil || value is NSNull || value is String
+    }
+
+    /// A whole, non-negative amount; a flag, fraction or negative number isn't one.
+    private static func sats(_ value: Any?) -> UInt64? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return UInt64(exactly: number)
     }
 
     private static func requestKey(_ request: [String: Any]) -> String {
