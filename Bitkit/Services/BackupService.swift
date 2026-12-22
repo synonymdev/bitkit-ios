@@ -970,6 +970,8 @@ class BackupService {
             givenAddresses: additions.givenAddresses,
             legacyPublicAddresses: additions.legacyPublicAddresses
         )
+        // On its own, so a node that is busy or not running never holds up the backup.
+        Task.detached { await ReceiveAddressReservationStore.revealReservedForWallet(reservations) }
         try paykitWallet.update { $0.add(additions.paykitWallet) }
         if !additions.legacyPaykitState.isEmpty || additions.legacyPaykitSdkState != nil {
             try LegacyPaykitWalletBackup.add(additions.legacyPaykitState, sdkState: additions.legacyPaykitSdkState, to: legacyPaykit)

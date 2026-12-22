@@ -25,9 +25,10 @@ extension PaykitGivenAddress {
 }
 
 /// Receive addresses another person holds, so ordinary Receive must never offer them: those given to contacts in payment
-/// lists and requests, and those Paykit v0.1 published as public endpoints, which stay published on homeservers. Which
-/// contact got which address is kept for good, so a payment to it is still theirs after they were removed or the user
-/// signed out; only a wallet wipe clears it. Continues the ledger and legacy list Paykit v0.1 wrote.
+/// lists and requests, and those Paykit v0.1 published as public endpoints, which stay published on homeservers. Those the
+/// wallet's own money was sent to are kept with them, by index only. Which contact got which address is kept for good, so a
+/// payment to it is still theirs after they were removed or the user signed out; only a wallet wipe clears it. Continues the
+/// ledger and legacy list Paykit v0.1 wrote.
 actor ReceiveAddressReservationStore {
     static let shared = ReceiveAddressReservationStore()
 
@@ -101,8 +102,8 @@ actor ReceiveAddressReservationStore {
         return addresses.isEmpty ? nil : addresses
     }
 
-    /// The address types with an address someone else holds, who can still pay it: money sent there is seen only while the
-    /// wallet monitors the type.
+    /// The address types with an address someone else holds, who can still pay it, or the wallet's own money went to: money
+    /// sent there is seen only while the wallet monitors the type.
     func reservedAddressTypes() -> Set<LDKNode.AddressType> {
         Set(highestReservedReceiveIndexByAddressType().keys.compactMap(LDKNode.AddressType.from(string:)))
     }
@@ -208,12 +209,35 @@ actor ReceiveAddressReservationStore {
 
     // MARK: - Reusable Receive
 
-    /// A fresh address of the selected type for the wallet's own Savings, never one a contact holds or Paykit published.
+    /// A fresh address of the selected type for the wallet's own Savings, never one Receive shows, a contact holds or Paykit
+    /// published. Reserved for good but recorded as no contact's, so while the money is on its way this device gives it to no
+    /// contact, nor does another on this wallet once it merged the backup.
     func nextSavingsAddress() async throws -> String {
         let addressType = LDKNode.AddressType.fromStorage(defaults.string(forKey: "selectedAddressType"))
-        return try await nextNonReservedReceiveAddress(addressType: addressType) {
-            try await LightningService.shared.newAddressInfoForType($0, isCurrent: $1)
+        let info = try await nextUnshown(addressType: addressType)
+        reserve(info.index, addressType: addressType)
+        persist()
+        Self.walletBackupDataChangedSubject.send()
+        return info.address
+    }
+
+    /// The same for money that must move whatever the reservations do: takes the address of `fallback`, unreserved, rather
+    /// than fail or wait when they give none in time.
+    nonisolated func nextSavingsAddress(
+        within timeout: Duration = .seconds(3), orElse fallback: () async throws -> String
+    ) async throws -> String {
+        let address = await withDeadline(timeout) { () -> String? in
+            do {
+                return try await self.nextSavingsAddress()
+            } catch {
+                Logger.warn("No Savings address past the reserved ones: \(error)", context: "ReceiveAddressReservationStore")
+                return nil
+            }
         }
+        if let address = address ?? nil {
+            return address
+        }
+        return try await fallback()
     }
 
     /// Derives the next receive address past every reserved index and legacy public address.
@@ -252,11 +276,27 @@ actor ReceiveAddressReservationStore {
         return info
     }
 
-    /// Reveals the app wallet's reserved addresses while no wipe holds wallet work: once the node runs, and once the user
-    /// monitors another address type.
-    static func revealReservedForWallet() async {
+    /// The next address past the reserved ones that Receive doesn't show either, for the caller to reserve. None once the
+    /// wallet it was asked for is wiped.
+    private func nextUnshown(
+        addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws -> LightningService.AddressDerivationInfo {
+        let started = walletEpoch.withLock { $0 }
+        let current: @Sendable () -> Bool = { [walletEpoch] in walletEpoch.withLock { $0 } == started && isCurrent() }
+        var info = try await nextNonReserved(addressType: addressType, isCurrent: current, derive: operations.derive)
+        while info.address == reusableOnchainAddress {
+            let previousIndex = info.index
+            info = try await nextNonReserved(addressType: addressType, isCurrent: current, derive: operations.derive)
+            guard info.index > previousIndex else { throw AppError(message: "Unable to advance reserved payment address", debugMessage: nil) }
+        }
+        return info
+    }
+
+    /// Reveals the app wallet's reserved addresses while no wipe holds wallet work: once the node runs, once the user
+    /// monitors another address type, and once another device's reservations joined, which this node may not have reached.
+    static func revealReservedForWallet(_ store: ReceiveAddressReservationStore = .shared) async {
         let wipe = await MainActor.run { WipeCoordinator.shared }
-        await shared.revealReserved(isCurrent: { wipe.allowsWalletWork })
+        await store.revealReserved(isCurrent: { wipe.allowsWalletWork })
     }
 
     /// Reveals each monitored address type up to its highest reserved index once the node runs, as 3.2.0 did, so a
@@ -291,14 +331,7 @@ actor ReceiveAddressReservationStore {
             throw AppError(message: "Unable to reserve an address for an unknown contact", debugMessage: nil)
         }
         let addressType = addressType ?? .fromStorage(defaults.string(forKey: "selectedAddressType"))
-        let started = walletEpoch.withLock { $0 }
-        let current: @Sendable () -> Bool = { [walletEpoch] in walletEpoch.withLock { $0 } == started && isCurrent() }
-        var info = try await nextNonReserved(addressType: addressType, isCurrent: current, derive: operations.derive)
-        while info.address == reusableOnchainAddress {
-            let previousIndex = info.index
-            info = try await nextNonReserved(addressType: addressType, isCurrent: current, derive: operations.derive)
-            guard info.index > previousIndex else { throw AppError(message: "Unable to reserve an address for a contact", debugMessage: nil) }
-        }
+        let info = try await nextUnshown(addressType: addressType, isCurrent: isCurrent)
         reserve(info.index, addressType: addressType)
         ledger.contactAssignmentHistory[contact, default: []].append(
             PaykitGivenAddress(addressType: addressType.stringValue, receiveIndex: info.index, address: info.address)

@@ -362,6 +362,25 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertEqual(next, "\(prefix)13")
     }
 
+    func testTheNodeMovesPastTheAddressesTheOtherPhoneGaveOnceTheyJoin() async throws {
+        let defaults = try makeIsolatedDefaults()
+        defaults.set("nativeSegwit", forKey: "selectedAddressType")
+        let revealed = expectation(description: "The node moved to the highest address the other phone gave")
+        let reservations = ReceiveAddressReservationStore(defaults: defaults, operations: .init(
+            resolve: { _, index in "\(index)" },
+            reveal: { _, index, _ in
+                XCTAssertEqual(index, 20)
+                revealed.fulfill()
+            }
+        ))
+        var additions = BackupMerge.WalletAdditions()
+        additions.reservedReceiveIndexCeilings = ["nativeSegwit": 20]
+
+        try await BackupService.applyMergedWallet(additions, reservations: reservations, defaults: defaults)
+
+        await fulfillment(of: [revealed], timeout: 5)
+    }
+
     func testAStartupWalletMergeStillRunsWhenTheActivityMergeFails() async throws {
         let local = try wallet(transfer: "a", sdkState: "sdk-mine")
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: local) as? [String: Any])
