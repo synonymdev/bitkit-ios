@@ -27,7 +27,7 @@ struct PaykitIncomingRequest: Identifiable {
     let sats: UInt64?
     /// The amount in USDT atomic units, nil for another asset.
     let usdtUnits: UInt64?
-    /// The payee's note, carried as the request's payment reference.
+    /// The payee's note; empty for none.
     let note: String
     /// When it can't be paid any more, by its expiry or its payment deadline.
     let expiresAt: Date?
@@ -104,7 +104,7 @@ struct PaykitIncomingRequest: Identifiable {
         amount = request.amount
         sats = PaykitBitcoin.sats(request.amount)
         usdtUnits = PaykitUsdt.units(request.amount)
-        note = PaykitPaymentReference.note(request.paymentReference)
+        note = request.note
         expiresAt = request.payableUntilMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
         isMerchantRequest = request.label != nil
         manualOnly = request.manualOnly
@@ -139,10 +139,16 @@ extension OneTimeRequest {
     var payableUntilMs: UInt64? {
         [proposalExpiresAtMs, paymentDeadlineMs].compactMap(\.self).min()
     }
+
+    /// What its payee wrote about it; empty for nothing.
+    var note: String {
+        PaykitPaymentReference.note(metadataJson: metadataJson, label: label, reference: paymentReference)
+    }
 }
 
-/// A request's `paymentReference` carries the payee's note, but Paykit requires 1-256 characters, so a request without a
-/// note carries `bitkit-` and the order ID's first 8 hex digits, which both apps read back as no note.
+/// The `paymentReference` of a Bitkit request carries the payee's note, but Paykit requires 1-256 characters, so a request
+/// without a note carries `bitkit-` and the order ID's first 8 hex digits, which both apps read back as no note. A shop
+/// writes its note in the request's metadata, and its reference is an identifier of its own.
 enum PaykitPaymentReference {
     /// Paykit counts code points, of which one emoji can have several.
     static func fits(_ note: String) -> Bool {
@@ -162,12 +168,23 @@ enum PaykitPaymentReference {
         isGenerated(reference) ? "" : reference
     }
 
-    /// Why the other side stopped a request, no longer than a note and without control characters either; nil when it says
-    /// nothing.
+    /// The string `note` in a request's metadata. Without one, the payment reference's note, or none for a request with a
+    /// label, which a shop sent.
+    static func note(metadataJson: Data?, label: String?, reference: String) -> String {
+        let metadata = metadataJson.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        return shown(metadata?["note"] as? String) ?? (label == nil ? note(reference) : "")
+    }
+
+    /// Why the other side stopped a request; nil when it says nothing.
     static func stopReason(_ reason: String?) -> String? {
-        guard let reason else { return nil }
-        let text = withoutControls(String(reason.unicodeScalars.prefix(maxLength))).trimmingCharacters(in: .whitespaces)
-        return text.isEmpty ? nil : text
+        shown(reason)
+    }
+
+    /// Text of the other side, no longer than a note and without control characters either; nil when nothing is left of it.
+    private static func shown(_ text: String?) -> String? {
+        guard let text else { return nil }
+        let line = withoutControls(String(text.unicodeScalars.prefix(maxLength))).trimmingCharacters(in: .whitespaces)
+        return line.isEmpty ? nil : line
     }
 
     private static func withoutControls(_ text: String) -> String {

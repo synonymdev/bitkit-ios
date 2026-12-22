@@ -501,7 +501,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             attemptId: attemptId, attempt: PaykitFakeDoubtfulAttempt(attemptId), obligation: Data([1]),
             payee: request?.payee ?? Data([2]), requestHash: request?.requestHash,
             period: nil, allowance: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: endpoint, stage: stage,
-            restored: false, paidByMethod: true, recordHeld: false, paid: nil, rate: nil, receipt: nil
+            commitPending: false, restored: false, paidByMethod: true, recordHeld: false, paid: nil, rate: nil, receipt: nil
         )
     }
 
@@ -522,6 +522,67 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(request.manualOnly)
         XCTAssertEqual(request.status, .payable)
         XCTAssertTrue(request.isPayable)
+    }
+
+    /// A request as a shop makes it, with its own identifier as the payment reference.
+    private func shopRequest(
+        payee: Data, reference: String = "0123456789abcdef0123456789abcdef", label: String? = "shop", metadata: String?
+    ) -> OneTimeRequest {
+        OneTimeRequest(
+            id: RequestId(payee: payee, requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+            amount: PaykitBitcoin.amount(sats: 1500), paymentReference: reference, label: label, proposalExpiresAtMs: nil,
+            metadataJson: metadata.map { Data($0.utf8) }, status: .open, held: nil, manualOnly: true, divergent: false, receipt: nil
+        )
+    }
+
+    func testARequestsNoteIsTheOneInItsMetadataOnOneLineAndNoLongerThanAReference() throws {
+        let seller = try key(5)
+        let notes = [
+            #"{"note":"Pubky Shop order 1a2b3c4d"}"#: "Pubky Shop order 1a2b3c4d",
+            #"{"note":"  Two\nlines\u0007 ","subscription":{}}"#: "Two lines",
+            #"{"note":"\#(String(repeating: "é", count: 300))"}"#: String(repeating: "é", count: 256),
+        ]
+        for (metadata, note) in notes {
+            for label in ["shop", nil] {
+                let request = shopRequest(payee: seller.bytes, label: label, metadata: metadata)
+                XCTAssertEqual(PaykitIncomingRequest(request, payee: seller.publicKey).note, note, label ?? "without a label")
+            }
+        }
+    }
+
+    func testARequestWithoutANoteInItsMetadataShowsItsReferenceUnlessAShopSentIt() throws {
+        let seller = try key(5)
+        for metadata in [nil, "note", "[]", "{}", #"{"note":7}"#, #"{"note":null}"#, #"{"note":["Lunch"]}"#, #"{"note":" \n "}"#] {
+            for (label, reference, note) in [("shop", "Lunch", ""), (nil, "Lunch", "Lunch"), (nil, "bitkit-0a1b2c3d", "")] {
+                let request = shopRequest(payee: seller.bytes, reference: reference, label: label, metadata: metadata)
+                XCTAssertEqual(
+                    PaykitIncomingRequest(request, payee: seller.publicKey).note, note,
+                    "\(metadata ?? "no metadata"), \(reference) from \(label ?? "a contact")"
+                )
+            }
+        }
+    }
+
+    func testThePaymentOfARequestKeepsTheNoteTheRequestShows() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let seller = try key(5)
+        let journal = try PaykitMethodJournal(store: XCTUnwrap(journalStore))
+        let method = try PaykitWalletPaymentMethod(rails: PaykitLivePaymentRails(plans: XCTUnwrap(plans)), journal: journal)
+        for (attemptId, metadata, note) in [("order", #"{"note":"Pubky Shop order 1a2b3c4d"}"#, "Pubky Shop order 1a2b3c4d"), ("none", nil, nil)] {
+            let request = shopRequest(payee: seller.bytes, metadata: metadata)
+            await wallet.set(requests: [request])
+            await wallet.set(beforePaying: {
+                _ = try? await method.pay(payment: MethodPayment(
+                    endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amount: request.amount, attemptId: attemptId,
+                    paymentReference: request.paymentReference
+                ))
+            })
+
+            _ = try await host().pay(request.id, plan: lightningPlan)
+
+            let attempt = try XCTUnwrap(journal.attempt(attemptId))
+            XCTAssertEqual(attempt.note, note)
+        }
     }
 
     func testRequestsFromAndToABlockedContactAreHiddenUntilItIsUnblocked() async throws {

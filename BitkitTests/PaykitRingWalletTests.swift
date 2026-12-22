@@ -96,8 +96,11 @@ final class PaykitRingWalletTests: XCTestCase {
             try Data(content.utf8).write(to: directory.appendingPathComponent("file"))
         }
 
+        let lists = PaykitContactListFile(url: root.appendingPathComponent("contact-lists.json"))
+        var removals = 0
         for _ in 0 ..< 2 {
-            try PaykitRingWallet.adoptStore(from: pending, to: storage)
+            try PaykitRingWallet.adoptStore(from: pending, to: storage, lists: lists, storeRemoved: { removals += 1 })
+            XCTAssertEqual(removals, 1, "What was paid from the old store no longer holds back the new one's requests")
             XCTAssertEqual(try Data(contentsOf: storage.appendingPathComponent("file")), Data("new".utf8))
             XCTAssertFalse(fileManager.fileExists(atPath: pending.path))
         }
@@ -112,7 +115,7 @@ final class PaykitRingWalletTests: XCTestCase {
         let lists = PaykitContactListFile(url: storage.appendingPathComponent("contact-lists.json"))
         try lists.update { $0.lists["alice"] = PaykitContactListRecords.List(address: "bcrt1qlist1", invoice: nil, usdtAddress: nil, madeAt: 1) }
 
-        try PaykitRingWallet.adoptStore(from: pending, to: storage, lists: lists)
+        try PaykitRingWallet.adoptStore(from: pending, to: storage, lists: lists, storeRemoved: {})
 
         XCTAssertEqual(try lists.load(), PaykitContactListRecords())
     }

@@ -59,11 +59,13 @@ enum PaykitRingWallet {
     /// Replaces the wallet's store with the one at `pending`, and with it the contacts' payment lists, which the new one never
     /// published. Nothing is left to do once that one is gone.
     static func adoptStore(
-        from pending: URL, to storage: URL, lists: PaykitContactListFile = .live, fileManager: FileManager = .default
+        from pending: URL, to storage: URL, lists: PaykitContactListFile = .live, fileManager: FileManager = .default,
+        storeRemoved: () -> Void = { PaykitWalletRequests.shared.storeRemoved() }
     ) throws {
         guard fileManager.fileExists(atPath: pending.path) else { return }
         if fileManager.fileExists(atPath: storage.path) {
             try fileManager.removeItem(at: storage)
+            storeRemoved()
         }
         lists.removed()
         try fileManager.moveItem(at: pending, to: storage)

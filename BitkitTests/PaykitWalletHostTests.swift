@@ -163,6 +163,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         var references: Set<Data> = []
         var authValues: Set<[Data]> = []
         var killAt: Step?
+        var killWith: Error = Killed()
         var closed: [String] = []
         var onApprove: () -> Void = {}
         var onComplete: () -> Void = {}
@@ -182,7 +183,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             calls.append(step)
             if killAt == step {
                 killAt = nil
-                throw Killed()
+                throw killWith
             }
         }
 
@@ -294,7 +295,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
 
     private func open(_ flow: PaykitEnrollmentFlow<FakeSteps>, attempt: PaykitOpenAttempt = PaykitOpenAttempt()) async throws -> String {
         try await flow.open(
-            identitySecret: Data([9]), dispatchOrigin: "https://dispatch.example", takeSignerRestore: attempt.takeSignerRestore
+            identitySecret: Data([9]), dispatchOrigin: "https://dispatch.example", restoringSigner: attempt.restoringSigner
         )
     }
 
@@ -580,6 +581,127 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
 
         _ = try await open(flow(steps, stateStore, backup))
 
+        XCTAssertEqual(steps.calls.count { $0 == .restoreSigner }, 1)
+    }
+
+    /// The starts of a new installation of the wallet whose signer `backup` names, as after a reinstall.
+    private func reinstalled(_ account: Account, _ backup: Backup) async throws -> (FakeSteps, PaykitWalletLifecycle<String>) {
+        _ = try await open(flow(FakeSteps(account: account), MemoryStateStore(), backup))
+        let (steps, stateStore) = (FakeSteps(account: account), MemoryStateStore())
+        nonisolated(unsafe) let openWallet: (PaykitOpenAttempt) async throws -> String = { attempt in
+            try await self.open(self.flow(steps, stateStore, backup), attempt: attempt)
+        }
+        return (steps, PaykitWalletLifecycle(operations: .init(
+            open: { try await openWallet($0) }, close: { _ in }, feed: { _ in }, removeStore: {}
+        )))
+    }
+
+    /// As in the check of a pubky picked from Ring, whose sign-in started the wallet just before.
+    func testAStartAfterAFailedRestoreDoesntSayThatAnotherInstallationSigns() async throws {
+        let (account, backup) = (Account(), Backup())
+        let (steps, lifecycle) = try await reinstalled(account, backup)
+        steps.killAt = .restoreSigner
+
+        let first = await lifecycle.start()
+        let retries = await [lifecycle.start(), lifecycle.start()]
+
+        XCTAssertTrue(first is Killed)
+        XCTAssertEqual(account.signerId, backup.signerId, "Bitkit is still the signer the record names")
+        XCTAssertEqual(retries.map { $0 is PaykitSignerRestoreUsed }, [true, true])
+        XCTAssertEqual(retries.map { PaykitWalletService.isManagedElsewhere($0) }, [false, false])
+        backup.signerId = nil
+        let withoutSavedId = await lifecycle.start()
+        XCTAssertTrue(PaykitWalletService.isManagedElsewhere(withoutSavedId), "With no saved signer ID Bitkit still asks Ring")
+        backup.signerId = account.signerId
+        await lifecycle.shutdown()
+        let nextSignIn = await lifecycle.start()
+        XCTAssertNil(nextSignIn, "The next sign-in restores the signer")
+        XCTAssertTrue(steps.isSigner)
+        await lifecycle.shutdown()
+    }
+
+    func testARestoreThatCanBeTriedAgainRunsAtTheNextStart() async throws {
+        let failure = PaykitFakeFailure(code: "transport")
+        for error in [WalletError.RetryLater(failure: failure), .NotSent(failure: failure)] {
+            let (steps, lifecycle) = try await reinstalled(Account(), Backup())
+            (steps.killAt, steps.killWith) = (.restoreSigner, error)
+
+            let first = await lifecycle.start()
+            let second = await lifecycle.start()
+
+            XCTAssertNotNil(first)
+            XCTAssertFalse(PaykitWalletService.isManagedElsewhere(first))
+            XCTAssertNil(second, "\(error)")
+            XCTAssertTrue(steps.isSigner)
+            XCTAssertEqual(steps.calls.count { $0 == .restoreSigner }, 2)
+            await lifecycle.shutdown()
+        }
+    }
+
+    func testEveryStartSaysThatAnotherInstallationSignsWhileOneDoes() async throws {
+        let account = Account()
+        let (steps, lifecycle) = try await reinstalled(account, Backup())
+        // Ring took signing over since the wallet backup.
+        let ring = UUID()
+        (account.signer, account.signerId) = (ring, Data([9]))
+
+        let starts = await [lifecycle.start(), lifecycle.start(), lifecycle.start()]
+
+        XCTAssertEqual(starts.map { PaykitWalletService.isManagedElsewhere($0) }, [true, true, true])
+        XCTAssertEqual(account.signer, ring)
+        XCTAssertFalse(steps.isSigner)
+    }
+
+    func testAfterAnyOtherFailureTheNextStartRestoresNothing() async throws {
+        let failure = PaykitFakeFailure(code: "transport_no_answer")
+        let failures: [Error] = [
+            WalletError.OutcomeUnknown(failure: failure), WalletError.Recovery(failure: failure), WalletError.Storage(failure: .Unknown),
+            CancellationError(),
+        ]
+        for error in failures {
+            let (steps, lifecycle) = try await reinstalled(Account(), Backup())
+            (steps.killAt, steps.killWith) = (.restoreSigner, error)
+
+            let starts = await [lifecycle.start(), lifecycle.start()]
+
+            XCTAssertTrue(starts[1] is PaykitSignerRestoreUsed, "\(error)")
+            XCTAssertEqual(starts.map { PaykitWalletService.isManagedElsewhere($0) }, [false, false], "\(error)")
+            XCTAssertEqual(steps.calls.count { $0 == .restoreSigner }, 1, "\(error)")
+        }
+    }
+
+    func testARestoreThatWorkedStaysUsedWhenTheApprovalAfterItFails() async throws {
+        let account = Account()
+        let (steps, lifecycle) = try await reinstalled(account, Backup())
+        steps.killWith = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+        // The approval before the restore passes this by; the one after it fails.
+        steps.onApprove = { steps.killAt = .approve }
+
+        let first = await lifecycle.start()
+        XCTAssertNotNil(first)
+        XCTAssertEqual(steps.calls, [.begin, .prepare, .approve, .restoreSigner, .approve])
+        let other = UUID()
+        account.signer = other
+        let second = await lifecycle.start()
+
+        XCTAssertTrue(second is PaykitSignerRestoreUsed)
+        XCTAssertEqual(account.signer, other, "The device that took signing over since keeps it")
+        XCTAssertEqual(steps.calls.count { $0 == .restoreSigner }, 1)
+    }
+
+    func testAnApprovalThatNeedsASecondRestoreDoesntSayThatAnotherInstallationSigns() async throws {
+        let account = Account()
+        let (steps, lifecycle) = try await reinstalled(account, Backup())
+        steps.onApprove = {
+            if steps.calls.contains(.restoreSigner) {
+                account.signer = UUID()
+            }
+        }
+
+        let failure = await lifecycle.start()
+
+        XCTAssertTrue(failure is PaykitSignerRestoreUsed)
+        XCTAssertFalse(PaykitWalletService.isManagedElsewhere(failure))
         XCTAssertEqual(steps.calls.count { $0 == .restoreSigner }, 1)
     }
 
@@ -1032,8 +1154,10 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         let restores = Recorder()
         let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
             open: { attempt in
-                try attempt.takeSignerRestore()
-                restores.record("restore")
+                _ = try await attempt.restoringSigner {
+                    restores.record("restore")
+                    return Data()
+                }
                 return nil
             },
             close: { _ in },
@@ -1278,7 +1402,7 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
         let others: [Error?] = [
             nil, WalletError.EnrollmentConflict, WalletError.ApprovalRefused, WalletError.RuntimeUnavailable,
-            WalletError.Storage(failure: .InUse), PubkyServiceError.identityChanged, CancellationError(),
+            WalletError.Storage(failure: .InUse), PaykitSignerRestoreUsed(), PubkyServiceError.identityChanged, CancellationError(),
         ]
         for failure in others {
             XCTAssertFalse(PaykitWalletService.isManagedElsewhere(failure), "\(String(describing: failure)) says nothing about the signer")

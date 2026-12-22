@@ -1,5 +1,6 @@
 @testable import Bitkit
 import Combine
+import CryptoKit
 import os
 import VssRustClientFfi
 import XCTest
@@ -158,6 +159,138 @@ final class BackupWalletMergeTests: XCTestCase {
         }
         let kept = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
         XCTAssertEqual(kept.paykitPaymentState?["pendingProofs"]?.array?.count, 3)
+    }
+
+    func testTheProofWhosePaymentGotFurtherStaysInEveryUpload() async throws {
+        let (lightning, onchain) = (#""kind":"bitcoin-bolt11-preimage""#, #""kind":"bitcoin-onchain-txid""#)
+        let (paid, verified) = (#","proofData":"theirs""#, #","proofData":"theirs","onchainAcceptanceVerified":true"#)
+        func state(_ proofs: [(String, String)], _ attempts: [(String, String)]) throws -> [String: JSONValue] {
+            let proofs = proofs.map { id, fields in
+                #"{"identity":"\#(identity)","requestId":{"paymentRequestId":"\#(id)","counterparty":"c"},\#(fields)}"#
+            }
+            let attempts = attempts.map { id, fields in #"{"wallet":"w","quoteId":"\#(id)",\#(fields)}"# }
+            let json = #"{"pendingProofs":[\#(proofs.joined(separator: ","))],"#
+                + #""usdt":{"attempts":[\#(attempts.joined(separator: ","))],"receipts":[]}}"#
+            return try JSONDecoder().decode([String: JSONValue].self, from: Data(json.utf8))
+        }
+        let (unstarted, started) = (#","paymentStarted":false"#, #","paymentStarted":true"#)
+        let ours = try state(
+            [
+                ("started", lightning + started), ("unstarted", onchain + unstarted), ("paid", lightning + started + #","proofData":"mine""#),
+                // Its send is still under way on this phone, which settles it.
+                ("sending", onchain + started),
+            ],
+            [
+                ("started", #""paymentStarted":true,"proofQueued":false"#),
+                ("delivered", #""paymentStarted":true,"proof":"mine","proofQueued":true"#),
+            ]
+        )
+        let theirs = try state(
+            [
+                ("started", lightning + started + paid), ("unstarted", onchain + started + verified), ("paid", lightning + started + paid),
+                ("sending", onchain + started + verified),
+            ],
+            [
+                ("started", #""paymentStarted":true,"proof":"theirs","proofQueued":false"#),
+                ("delivered", #""paymentStarted":true,"proof":"theirs","proofQueued":false"#),
+            ]
+        )
+        let storage = MemoryLegacyStorage()
+        try LegacyPaykitWalletBackup(paykitPaymentState: ours).save(to: storage.storage)
+        func proofs(_ entries: JSONValue?, id: ([String: JSONValue]) -> String?, _ field: String) -> [String: String] {
+            Dictionary(uniqueKeysWithValues: (entries?.array ?? []).compactMap(\.object).compactMap { entry in
+                id(entry).map { ($0, entry[field]?.string ?? "none") }
+            })
+        }
+        let requestId = { (entry: [String: JSONValue]) in entry["requestId"]?.object?["paymentRequestId"]?.string }
+
+        for payload in try await uploads(from: storage, over: legacyCopy(sdkState: nil, theirs)) {
+            let written = try XCTUnwrap(payload.paykitPaymentState?.legacyPaykitState)
+            XCTAssertEqual(
+                proofs(written["pendingProofs"], id: requestId, "proofData"), ["started": "theirs", "unstarted": "theirs", "paid": "mine"],
+                "A started on-chain proof goes up only with its send"
+            )
+            XCTAssertEqual(
+                proofs(written["usdt"]?.object?["attempts"], id: { $0["quoteId"]?.string }, "proof"), ["started": "theirs", "delivered": "mine"]
+            )
+        }
+        let kept = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
+        XCTAssertEqual(
+            proofs(kept.paykitPaymentState?["pendingProofs"], id: requestId, "proofData")["sending"], "none", "This phone's send settles it"
+        )
+    }
+
+    func testTheFirstBackupLeavesTheProofOfAnotherPhonesSendForThatPhoneToFinish() async throws {
+        func copy(_ fields: String) throws -> Data {
+            let proof = #"{"identity":"\#(identity)","requestId":{"paymentRequestId":"r","counterparty":"c"},"#
+                + #""kind":"bitcoin-onchain-txid","paymentStarted":true\#(fields)}"#
+            return try legacyCopy(sdkState: nil, JSONDecoder().decode([String: JSONValue].self, from: Data(#"{"pendingProofs":[\#(proof)]}"#.utf8)))
+        }
+        let storage = MemoryLegacyStorage()
+        _ = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { try copy("") }
+
+        for payload in try await uploads(from: storage, over: copy(#","proofData":"theirs","onchainAcceptanceVerified":true"#)) {
+            let proofs = try XCTUnwrap(payload.paykitPaymentState?.legacyPaykitState["pendingProofs"]?.array)
+            XCTAssertEqual(proofs.map { $0.object?["proofData"] }, [.string("theirs")])
+        }
+    }
+
+    func testThePaymentListsThisPhoneUsedStayUsedInEveryUpload() async throws {
+        func sdkState(_ state: String, _ versions: String, _ owners: String) -> String {
+            #"{"consumedPrivatePaymentListOwners":\#(owners),"consumedPrivatePaymentListVersions":\#(versions),"sdkState":"\#(state)"}"#
+        }
+        let uploaded = try legacyCopy(
+            sdkState: sdkState("uploaded", #"{"alice":4,"bob":7}"#, #"{"alice":"a4","bob":"b7"}"#), [:]
+        )
+        let storage = MemoryLegacyStorage()
+        // 3.2 used alice's and carol's lists after its last upload, and none of dave's.
+        storage.paymentLists = Data(#"""
+        {"contacts":{"alice":{"remoteEndpoints":[],"consumedPrivatePaymentListVersion":5},
+                     "carol":{"remoteEndpoints":[],"consumedPrivatePaymentListVersion":1,"consumedPrivatePaymentListOwner":"c1"},
+                     "dave":{"remoteEndpoints":[]}}}
+        """#.utf8)
+        let first = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { uploaded }
+        let used = sdkState("uploaded", #"{"alice":5,"bob":7,"carol":1}"#, #"{"bob":"b7","carol":"c1"}"#)
+        XCTAssertEqual(first.paykitSdkBackupState, used)
+
+        // The first upload after the update still finds 3.2's own copy.
+        let uploads = try await uploads(from: storage, over: uploaded)
+        XCTAssertEqual(uploads.map(\.paykitSdkBackupState), [used, used])
+
+        let later = try legacyCopy(sdkState: sdkState("later", #"{"alice":6,"bob":7}"#, #"{"alice":"a6"}"#), [:])
+        let laterUploads = try await self.uploads(from: storage, over: later)
+        let expected = sdkState("later", #"{"alice":6,"bob":7,"carol":1}"#, #"{"alice":"a6","carol":"c1"}"#)
+        XCTAssertEqual(laterUploads.map(\.paykitSdkBackupState), [expected, expected])
+    }
+
+    func testARestoreKeepsTheUsdtPaymentsOnlyARecoveryRecordHolds() async throws {
+        func payments(_ attempts: [(id: String, isStarted: Bool)]) -> JSONValue {
+            .object([
+                "attempts": .array(attempts.map {
+                    .object(["wallet": .string("w"), "quoteId": .string($0.id), "paymentStarted": .bool($0.isStarted)])
+                }),
+                "receipts": .array([]),
+            ])
+        }
+        let written = WrittenCopies()
+        let writer = UsdtRecoveryBackupStore(put: { _, data in _ = await written.add(data) }, keys: { [] }, get: { _ in nil })
+        try await writer.persist(snapshot: "signed-now")
+        let record = try JSONEncoder().encode(UsdtRecoveryBackupV1(
+            version: 1, usdtWallet: "signed", paykitUsdtState: payments([("both", true), ("new", true)])
+        ))
+        let records = await Dictionary(uniqueKeysWithValues: (written.copies + [record]).map { data in
+            ("USDT_RECOVERY_V1_" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(), data)
+        })
+        let store = UsdtRecoveryBackupStore(put: { _, _ in }, keys: { Array(records.keys) }, get: { records[$0] })
+
+        let recovered = try await store.restore(legacyWallet: nil) { _ in }
+
+        XCTAssertEqual(recovered, [payments([("both", true), ("new", true)])])
+        let payload = try JSONDecoder().decode(
+            WalletBackupV1.self, from: legacyCopy(sdkState: nil, ["usdt": payments([("both", false)])])
+        )
+        let restored = LegacyPaykitWalletBackup(payload, recoveredUsdtPayments: recovered)
+        XCTAssertEqual(restored.paykitPaymentState?["usdt"], payments([("new", true), ("both", true)]))
     }
 
     /// Only a phone on 3.2 changes the v0.1 SDK state, so another one than this phone's is always newer.
