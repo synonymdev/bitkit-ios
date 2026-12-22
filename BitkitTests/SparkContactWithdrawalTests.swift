@@ -316,6 +316,90 @@ final class SparkContactWithdrawalTests: XCTestCase {
         XCTAssertThrowsError(try SparkManager.checkWithdrawalFee(2190, shownFeeSats: 750))
     }
 
+    // MARK: Which addresses withdrawals paid
+
+    func testAWithdrawalFromBeforeARestoreStaysKnownOnceSparkIsOut() async throws {
+        var failed = payment(id: "failed", to: "bcrt1qfailed", timestamp: 1)
+        failed.status = .failed
+        try await readList([payment(id: "sent", timestamp: 1), failed])
+
+        let isKnown = await SparkManager.shared.hasWithdrawn(to: address)
+        XCTAssertEqual(isKnown, true)
+        let isFailedKnown = await SparkManager.shared.hasWithdrawn(to: "bcrt1qfailed")
+        XCTAssertNil(isFailedKnown, "A failed withdrawal paid nothing")
+    }
+
+    func testAPendingWithdrawalCountsUntilItFails() async throws {
+        var pending = payment(id: "sent", timestamp: 1)
+        pending.status = .pending
+        try await readList([pending])
+        var isKnown = await SparkManager.shared.hasWithdrawn(to: address)
+        XCTAssertEqual(isKnown, true, "It may still pay")
+
+        pending.status = .failed
+        try await readList([pending])
+        isKnown = await SparkManager.shared.hasWithdrawn(to: address)
+        XCTAssertNil(isKnown)
+    }
+
+    func testEveryWithdrawalStaysKnownNotOnlyTheLatest() async throws {
+        try await readList([payment(id: "oldest", timestamp: 1)])
+        try await readList((1 ... 30).map { payment(id: "later-\($0)", to: "bcrt1qlater\($0)", timestamp: 2) })
+
+        let isKnown = await SparkManager.shared.hasWithdrawn(to: address)
+        XCTAssertEqual(isKnown, true)
+    }
+
+    func testAnOpenWithdrawalCountsWhileSparkIsOut() async {
+        SparkManager.pendingContactWithdrawal = withdrawal(key: "key")
+
+        let isKnown = await SparkManager.shared.hasWithdrawn(to: address)
+        XCTAssertEqual(isKnown, true)
+    }
+
+    func testAListWhoseWithdrawalsCantBeKeptCountsAsNotRead() async {
+        let sdk = SparkManager.shared.sdk
+        defer { SparkManager.shared.sdk = sdk }
+        SparkManager.shared.sdk = ListingSdk(payments: [payment(id: "sent", timestamp: 1)]) {
+            await MainActor.run { SparkManager.shared.sdk = nil }
+        }
+
+        do {
+            _ = try await SparkManager.shared.lightningPayments()
+            XCTFail("A restored wallet would stop waiting for the list")
+        } catch {}
+    }
+
+    /// Lets the wallet read `payments` as Spark's list, as it does after each sync, and disconnects Spark again.
+    private func readList(_ payments: [Payment]) async throws {
+        let sdk = SparkManager.shared.sdk
+        defer { SparkManager.shared.sdk = sdk }
+        SparkManager.shared.sdk = ListingSdk(payments: payments)
+        _ = try await SparkManager.shared.lightningPayments()
+    }
+
+    /// A Spark SDK that only lists payments.
+    private final class ListingSdk: BreezSdk, @unchecked Sendable {
+        private let payments: [Payment]
+        private let whileListing: @Sendable () async -> Void
+
+        init(payments: [Payment], whileListing: @escaping @Sendable () async -> Void = {}) {
+            self.payments = payments
+            self.whileListing = whileListing
+            super.init(noPointer: NoPointer())
+        }
+
+        @available(*, unavailable)
+        required init(unsafeFromRawPointer _: UnsafeMutableRawPointer) {
+            fatalError("init(unsafeFromRawPointer:) has not been implemented")
+        }
+
+        override func listPayments(request _: ListPaymentsRequest) async throws -> ListPaymentsResponse {
+            await whileListing()
+            return ListPaymentsResponse(payments: payments)
+        }
+    }
+
     func testContactWithdrawalStaysASendNotATransfer() {
         let transfers = SparkManager.savingsTransferTxIds(
             unclaimed: [], payments: [payment(id: "contact", timestamp: 1), savingsPayment], contactWithdrawals: ["tx-contact"]
