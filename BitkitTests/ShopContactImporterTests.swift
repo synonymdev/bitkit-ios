@@ -195,7 +195,7 @@ final class ShopContactImporterTests: XCTestCase {
         let blocked = "pubky\(other)"
         let fresh = "pubky" + String(repeating: "r", count: 52)
         let host = RecordingContactsHost(saved: [saved], blocked: [blocked])
-        let save = try ShopContactImporter.saveContacts(to: host, deleted: DeletedContacts(defaults: makeIsolatedDefaults()))
+        let save = try ShopContactImporter.saveContacts(to: host, deleted: DeletedContacts(defaults: makeIsolatedDefaults())) {}
 
         let changed = try await save([saved, blocked, fresh], "pubky\(buyer)") { true }
         XCTAssertTrue(changed)
@@ -222,7 +222,7 @@ final class ShopContactImporterTests: XCTestCase {
         let host = RecordingContactsHost(saved: [], blocked: [])
         await host.whenSaving(first) { deleted.add(second, of: owner) }
 
-        _ = try await ShopContactImporter.saveContacts(to: host, deleted: deleted)([first, second], owner) { true }
+        _ = try await ShopContactImporter.saveContacts(to: host, deleted: deleted, readDeletions: {})([first, second], owner) { true }
 
         let saves = await host.saves
         XCTAssertEqual(saves, [first])
@@ -235,11 +235,44 @@ final class ShopContactImporterTests: XCTestCase {
         // The user's removal runs before the seller is saved, so it finds nothing to remove.
         await host.whenSaving(sold) { deleted.add(sold, of: owner) }
 
-        let changed = try await ShopContactImporter.saveContacts(to: host, deleted: deleted)([sold], owner) { true }
+        let changed = try await ShopContactImporter.saveContacts(to: host, deleted: deleted, readDeletions: {})([sold], owner) { true }
 
         XCTAssertFalse(changed)
         let saved = try await host.contacts()
         XCTAssertTrue(saved.isEmpty)
+    }
+
+    func testASellerDeletedOnAnotherDeviceStaysAwayUntilThatIsKnown() async throws {
+        let (sold, owner) = ("pubky\(seller)", "pubky\(buyer)")
+        let deleted = try DeletedContacts(defaults: makeIsolatedDefaults())
+        let host = RecordingContactsHost(saved: [], blocked: [])
+
+        do {
+            _ = try await ShopContactImporter.saveContacts(to: host, deleted: deleted) {
+                throw URLError(.notConnectedToInternet)
+            }([sold], owner) { true }
+            XCTFail("Nothing is saved before the other device's deletions are read")
+        } catch is URLError {}
+        let changed = try await ShopContactImporter.saveContacts(to: host, deleted: deleted) {
+            deleted.merge([owner: [sold]])
+        }([sold], owner) { true }
+
+        XCTAssertFalse(changed)
+        let saves = await host.saves
+        XCTAssertTrue(saves.isEmpty)
+    }
+
+    func testAnImportWithNothingNewReadsNoDeletions() async throws {
+        let (sold, gone, owner) = ("pubky\(seller)", "pubky\(other)", "pubky\(buyer)")
+        let deleted = try DeletedContacts(defaults: makeIsolatedDefaults())
+        deleted.add(gone, of: owner)
+        let host = RecordingContactsHost(saved: [sold], blocked: [])
+
+        let changed = try await ShopContactImporter.saveContacts(to: host, deleted: deleted) {
+            XCTFail("The contact and the deleted seller need no read")
+        }([sold, gone], owner) { true }
+
+        XCTAssertFalse(changed)
     }
 
     func testADeletedSellerStaysAwayAfterARelaunchUntilTheUserAddsIt() async throws {
@@ -253,7 +286,7 @@ final class ShopContactImporterTests: XCTestCase {
             let importer = ShopContactImporter(
                 listPage: { _, _, _ in ["pubky://\(self.buyer)\(ShopContactImporter.markerPath)\(self.seller).json"] },
                 fetchFile: { uri, _ in self.file(uri: uri, seller: self.seller) },
-                saveContacts: ShopContactImporter.saveContacts(to: host, deleted: DeletedContacts(defaults: defaults))
+                saveContacts: ShopContactImporter.saveContacts(to: host, deleted: DeletedContacts(defaults: defaults)) {}
             )
             return try await importer.importPage(publicKey: owner) { true }
         }

@@ -4834,6 +4834,25 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertEqual(decoded.droppedJadeWalletIds, ["jade:ns"])
     }
 
+    func testMetadataBackupV1CarriesDeletedContactsUnderTheSharedKey() throws {
+        let payload = MetadataBackupV1(
+            version: 1,
+            createdAt: 123,
+            tagMetadata: [],
+            cache: makeAppCacheData(),
+            pubkySession: nil,
+            pubkyContactProfileOverrides: nil,
+            pubkyDeletedContacts: ["pubkyme": ["pubkybob"]]
+        )
+
+        let encoded = try JSONEncoder().encode(payload)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let decoded = try JSONDecoder().decode(MetadataBackupV1.self, from: encoded)
+
+        XCTAssertEqual(json["pubkyDeletedContacts"] as? [String: [String]], ["pubkyme": ["pubkybob"]])
+        XCTAssertEqual(decoded.pubkyDeletedContacts, ["pubkyme": ["pubkybob"]])
+    }
+
     /// The envelope is shared with bitkit-android, which wrote it without this field before it
     /// existed — and still omits it when no wallet is named.
     func testMetadataBackupV1DecodesWithoutHwWalletNamesField() throws {
@@ -4852,6 +4871,7 @@ final class PubkyProfileManagerTests: XCTestCase {
 
         let decoded = try JSONDecoder().decode(MetadataBackupV1.self, from: encoded)
         XCTAssertNil(decoded.hwWalletNames)
+        XCTAssertNil(json["pubkyDeletedContacts"])
         XCTAssertNil(json["droppedJadeWalletIds"])
         XCTAssertNil(decoded.droppedJadeWalletIds)
     }
