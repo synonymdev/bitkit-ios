@@ -282,7 +282,11 @@ extension BackupMerge {
         }
         let stored = try JSONDecoder().decode(MergedWalletFields.self, from: stored)
         additions.reservedReceiveIndexCeilings = stored.reservedReceiveIndexes
-        additions.paykitWallet = local.paykitWallet.missing(from: stored.paykitWallet)
+        var paykitWallet = local.paykitWallet
+        paykitWallet.add(stored.paykitWallet)
+        if paykitWallet != local.paykitWallet {
+            additions.paykitWallet = stored.paykitWallet
+        }
         if LegacyPaykitWalletBackup.merged(local.legacyPaykitState, with: stored.legacyPaykitState) != local.legacyPaykitState {
             additions.legacyPaykitState = stored.legacyPaykitState
         }
