@@ -672,11 +672,18 @@ actor PubkySessionService {
     private func signInNow(secretKeyHex: String, epoch: Int, startsPaykitWallet: Bool = true) async throws -> PubkyGrantSession {
         // A grant issued now could never activate, and nothing would revoke it.
         try check(epoch)
+        // Before the first wait, in which a failed Ring sign-in can take its reference back.
+        let adopted = AdoptedPubkyReference.current?.pubky
         try await configureClient()
         try check(epoch)
         let replaced = session
         let session = try await backend.signIn(secretKeyHex)
         do {
+            // Without its reference, Ring's key would be kept as Bitkit's own.
+            guard AdoptedPubkyReference.current?.pubky == adopted else {
+                try? await backend.revoke(session.sessionSecret)
+                throw PubkyServiceError.identityChanged
+            }
             try await activate(session, epoch: epoch, secretKeyHex: secretKeyHex, startsPaykitWallet: startsPaykitWallet)
         } catch {
             await revoke(replaced, ifReplacedBy: session)
