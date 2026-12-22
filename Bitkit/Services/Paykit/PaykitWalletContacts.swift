@@ -8,6 +8,7 @@ protocol PaykitContactsWallet: Sendable {
     func keepPeer(peer: Data) async throws
     func removeKeptPeer(peer: Data) async throws
     func removeReply(peer: Data) async throws
+    func block(peer: Data) async throws
     func unblock(peer: Data) async throws
 }
 
@@ -41,12 +42,14 @@ struct PaykitWalletContacts: PaykitContactsHost {
     func saveContact(publicKey: String) async throws {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet()
-        let denied = try await allowList(wallet).deny
-        if denied.contains(peer) {
-            try await wallet.unblock(peer: peer)
-            denyListRead(Set(denied).subtracting([peer]), wallet as AnyObject)
+        try await turns.run {
+            let denied = try await allowList(wallet).deny
+            if denied.contains(peer) {
+                try await wallet.unblock(peer: peer)
+                denyListRead(Set(denied).subtracting([peer]), wallet as AnyObject)
+            }
+            try await wallet.keepPeer(peer: peer)
         }
-        try await wallet.keepPeer(peer: peer)
     }
 
     func saveContactUnlessBlocked(publicKey: String, isDeleted: @escaping @Sendable () -> Bool) async throws -> Bool {
@@ -56,6 +59,25 @@ struct PaykitWalletContacts: PaykitContactsHost {
             guard !isDeleted(), try await !allowList(wallet).deny.contains(peer) else { return false }
             try await wallet.keepPeer(peer: peer)
             return true
+        }
+    }
+
+    func savedAndBlocked() async throws -> (saved: Set<String>, blocked: Set<String>) {
+        let list = try await allowList(openWallet())
+        let denied = Set(list.deny)
+        let saved = try list.peers.filter { $0.kept && !denied.contains($0.pubky) }.map { try Self.publicKey($0.pubky) }
+        return (Set(saved), Set(denied.compactMap { try? Self.publicKey($0) }))
+    }
+
+    func blockContact(publicKey: String, evenIfSaved: Bool) async throws {
+        let peer = try Self.peer(publicKey)
+        let wallet = try await openWallet()
+        try await turns.run {
+            let list = try await allowList(wallet)
+            let isSaved = list.peers.contains { $0.pubky == peer && $0.kept }
+            guard !list.deny.contains(peer), evenIfSaved || !isSaved else { return }
+            try await wallet.block(peer: peer)
+            denyListRead(Set(list.deny).union([peer]), wallet as AnyObject)
         }
     }
 

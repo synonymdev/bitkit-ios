@@ -341,6 +341,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         func removeReply(peer _: Data) async throws {}
 
+        func block(peer: Data) async throws {
+            blocked.insert(peer)
+        }
+
         func unblock(peer: Data) async throws {
             blocked.remove(peer)
         }

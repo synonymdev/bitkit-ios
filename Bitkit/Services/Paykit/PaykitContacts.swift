@@ -16,6 +16,7 @@ struct PaykitContactEntry: Equatable, Sendable {
 protocol PaykitContactsHost: Sendable {
     /// Kept peers, blocked ones left out, in the allow list's order.
     func contacts() async throws -> [PaykitContactEntry]
+    /// Waits for a running block the user didn't pick, or that could block the contact right after.
     func saveContact(publicKey: String) async throws
     /// Saves a contact the user didn't pick, such as a Shop seller. A blocked one stays blocked and one the user deleted stays
     /// away, and it returns false.
