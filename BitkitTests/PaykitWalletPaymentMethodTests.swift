@@ -330,6 +330,14 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             set { lock.withLock { _quoteError = newValue } }
         }
 
+        private var _quotedUnits: UInt64?
+
+        /// Quoted instead of the units asked for when set.
+        var quotedUnits: UInt64? {
+            get { lock.withLock { _quotedUnits } }
+            set { lock.withLock { _quotedUnits = newValue } }
+        }
+
         /// Runs inside `quote` before it returns, so a test can hold a pay before it saves its quote.
         var quoteGate: (@Sendable () async -> Void)? {
             get { lock.withLock { _quoteGate } }
@@ -387,9 +395,10 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             if let quoteError {
                 throw quoteError
             }
+            let quoted = quotedUnits ?? units
             return UsdtQuote(
                 bridgeProvider: nil, id: "quote", recipient: recipient, destination: .arbitrum,
-                amount: units, receivedAmount: units, maximumFee: maximumFee, expiresAt: UInt64.max
+                amount: quoted, receivedAmount: quoted, maximumFee: maximumFee, expiresAt: UInt64.max
             )
         }
 
@@ -1225,6 +1234,61 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         _ = try? await subject.pay(payment: usdtPayment("attempt-2"))
         _ = try? await subject.pay(payment: usdtPayment("attempt-2"))
         XCTAssertEqual(usdt.sent, ["quote"], "One attempt sends once")
+    }
+
+    func testAUsdtPaymentTransfersExactlyTheAmountItReports() async throws {
+        let usdt = FakeUsdt()
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        rails.plan = .usdt(units: 1_000_000, feeCap: 20)
+
+        for (index, units) in [UInt64(999_999), 1_000_001].enumerated() {
+            usdt.quotedUnits = units
+            let outcome = try await subject.pay(payment: MethodPayment(
+                endpoint: PaykitUsdt.identifier, payload: "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+                amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "attempt-\(index)", paymentReference: nil
+            ))
+            XCTAssertEqual(outcome, .failed, "\(units) isn't the amount Paykit tells the payee")
+        }
+        XCTAssertTrue(usdt.sent.isEmpty)
+        XCTAssertThrowsError(
+            try subject.transfer(endpoint: PaykitUsdt.identifier, payload: "x", amount: Amount(asset: PaykitUsdt.asset, value: "1.0000001")),
+            "A fraction of a unit can't be transferred, so it is never reported"
+        )
+    }
+
+    /// Only the payee's rate says what a price in another asset is worth, and without one the payee can't credit a payment.
+    func testAnAmountInDollarsIsNeitherOfferedNorPaidInAnotherAsset() async throws {
+        let usdt = FakeUsdt()
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let dollars = Amount(asset: "usd", value: "1")
+        let endpoints: [(EndpointCandidate, PaykitPaymentPlan)] = [
+            (
+                EndpointCandidate(id: 1, identifier: PaykitUsdt.identifier, payload: "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"),
+                .usdt(units: 1_000_000, feeCap: 20)
+            ),
+            (candidate(2, PaykitBitcoin.lightningBolt11), PaykitPaymentPlan(rail: .lightning, amountSats: 1500)),
+            (candidate(3, p2wpkh), PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 300)),
+        ]
+        rails.balances = (1_000_000, 1_000_000)
+
+        for (endpoint, plan) in endpoints {
+            rails.plan = plan
+            let selected = try subject.selectEndpoints(candidates: [endpoint], amount: dollars)
+            XCTAssertEqual(selected.payable, [], endpoint.identifier)
+            do {
+                _ = try await subject.pay(payment: MethodPayment(
+                    endpoint: endpoint.identifier, payload: endpoint.payload, amount: dollars, attemptId: "attempt-\(endpoint.id)",
+                    paymentReference: nil
+                ))
+                XCTFail("\(endpoint.identifier) was paid")
+            } catch {
+                guard case .NotSubmitted = error as? MethodError else { return XCTFail("\(endpoint.identifier): \(error)") }
+            }
+        }
+        XCTAssertTrue(usdt.sent.isEmpty)
+        XCTAssertTrue(rails.lightningSends.isEmpty)
+        XCTAssertTrue(rails.onchainSends.isEmpty)
+        XCTAssertTrue(store.saved.isEmpty)
     }
 
     func testAUsdtPaymentCancelledWhileQuotingFailsTheAttemptWithAMethodError() async throws {
