@@ -513,7 +513,7 @@ final class PaykitContactListsTests: XCTestCase {
         let (alice, bob) = try (key(1), key(2))
         let wallet = try makeWallet([alice])
         let lists = makeLists()
-        let contacts = PaykitWalletContacts(wallet: { wallet }, denyListRead: { _, _ in }, lists: lists)
+        let contacts = PaykitWalletContacts(wallet: { wallet }, unblocked: {}, lists: lists)
         await receive(lists, wallet)
         for _ in 0 ..< 3 {
             source.update { $0.now += 60 }
@@ -565,7 +565,7 @@ final class PaykitContactListsTests: XCTestCase {
         let lists = makeLists()
         await receive(lists, wallet)
 
-        try await PaykitWalletContacts(wallet: { wallet }, denyListRead: { _, _ in }, lists: lists).saveContact(publicKey: alice.publicKey)
+        try await PaykitWalletContacts(wallet: { wallet }, unblocked: {}, lists: lists).saveContact(publicKey: alice.publicKey)
         await lists.passEnded()
 
         let published = await wallet.published
@@ -581,7 +581,7 @@ final class PaykitContactListsTests: XCTestCase {
         await lists.afterReceive(wallet)
         await fulfillment(of: [sending], timeout: 5)
 
-        let contacts = PaykitWalletContacts(wallet: { wallet }, denyListRead: { _, _ in }, lists: lists)
+        let contacts = PaykitWalletContacts(wallet: { wallet }, unblocked: {}, lists: lists)
         let removal = Task { try await contacts.removeContact(publicKey: alice.publicKey) }
         try await Task.sleep(for: .milliseconds(50))
         let withdrawnWhileSending = await wallet.withdrawn
@@ -602,7 +602,7 @@ final class PaykitContactListsTests: XCTestCase {
         let alice = try key(1)
         let wallet = try makeWallet([alice])
         let lists = makeLists()
-        let contacts = PaykitWalletContacts(wallet: { wallet }, denyListRead: { _, _ in }, lists: lists)
+        let contacts = PaykitWalletContacts(wallet: { wallet }, unblocked: {}, lists: lists)
         await receive(lists, wallet)
 
         try await contacts.removeContact(publicKey: alice.publicKey)

@@ -37,8 +37,16 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         self.operations = operations
     }
 
-    func start() async {
-        try? await run(.open(currentAttempt()))
+    /// Answers with what kept the wallet closed, which is logged already: nil when it is open, when there is nothing to open,
+    /// or when a shutdown or wipe overtook the start.
+    @discardableResult
+    func start() async -> Error? {
+        do {
+            try await run(.open(currentAttempt()))
+            return nil
+        } catch {
+            return error
+        }
     }
 
     /// The attempt the next start runs in, until shutdown or wipe ends it.
@@ -97,7 +105,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     private func perform(_ step: Step) async throws {
         switch step {
         case let .open(attempt):
-            await open(attempt)
+            try await open(attempt)
         case let .close(identityLeaves):
             await close(identityLeaves: identityLeaves)
         case .wipe:
@@ -106,7 +114,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         }
     }
 
-    private func open(_ attempt: PaykitOpenAttempt) async {
+    private func open(_ attempt: PaykitOpenAttempt) async throws {
         guard attempt.isCurrent, wallet == nil else { return }
         do {
             guard let opened = try await operations.open(attempt) else { return }
@@ -124,6 +132,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         } catch {
             guard attempt.isCurrent else { return }
             Logger.error("Paykit wallet did not open: \(PaykitWalletService.describe(error))", context: "PaykitWalletService")
+            throw error
         }
     }
 
