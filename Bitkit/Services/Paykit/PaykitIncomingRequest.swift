@@ -168,9 +168,13 @@ enum PaykitPaymentReference {
         })
     }
 
-    /// Paykit takes no control characters, so a line break becomes a space.
+    /// Paykit takes no control characters, so a line break becomes a space. A note that looks like a generated reference
+    /// gets a space at its end, or both apps would read it as no note.
     static func make(note: String, orderId: UUID) -> String {
-        guard note.isEmpty else { return withoutControls(note) }
+        guard note.isEmpty else {
+            let text = withoutControls(note)
+            return isGenerated(text) ? text + " " : text
+        }
         let hex = orderId.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
         return "bitkit-\(hex.prefix(8))"
     }

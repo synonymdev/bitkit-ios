@@ -2192,6 +2192,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(PaykitPaymentReference.note("Lunch"), "Lunch")
     }
 
+    func testANoteThatLooksLikeAGeneratedReferenceIsStillReadAsANote() {
+        let reference = PaykitPaymentReference.make(note: "bitkit-0a1b2c3d", orderId: UUID())
+
+        XCTAssertEqual(reference, "bitkit-0a1b2c3d ")
+        XCTAssertEqual(PaykitPaymentReference.note(reference), "bitkit-0a1b2c3d ")
+        XCTAssertEqual(PaykitPaymentReference.make(note: "bitkit-lunch", orderId: UUID()), "bitkit-lunch")
+    }
+
     func testANoteTravelsWithoutControlCharactersAndIsRefusedOnlyWhenPaykitCantTakeIt() async throws {
         let payer = try key(2)
         await wallet.set(sendResult: .success(SentRequest(msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: nil)))
