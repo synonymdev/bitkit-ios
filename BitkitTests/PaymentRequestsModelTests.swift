@@ -58,13 +58,14 @@ final class PaymentRequestsModelTests: XCTestCase {
     private lazy var model = PaymentRequestsModel(host: host, checks: checks, now: { [unowned self] in date })
 
     private func received(
-        _ hash: UInt8, status: OneTimeRequestStatus = .open, expiresIn seconds: TimeInterval? = 3600, asset: String = "btc"
+        _ hash: UInt8, age: TimeInterval = 0, status: OneTimeRequestStatus = .open, expiresIn seconds: TimeInterval? = 3600, asset: String = "btc"
     ) -> PaykitIncomingRequest {
         PaykitIncomingRequest(
             OneTimeRequest(
                 id: RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data(repeating: hash, count: 32)), record: Data([hash]),
                 amount: Amount(asset: asset, value: "0.000015"), paymentReference: "Coffee", label: nil,
-                proposalExpiresAtMs: seconds.map { UInt64(start.addingTimeInterval($0).timeIntervalSince1970 * 1000) }, status: status,
+                proposalExpiresAtMs: seconds.map { UInt64(start.addingTimeInterval($0).timeIntervalSince1970 * 1000) },
+                createdAtMs: UInt64(start.addingTimeInterval(-age).timeIntervalSince1970 * 1000), status: status,
                 held: nil, manualOnly: true, divergent: false, receipt: nil
             ),
             payee: "pubkypayee"
@@ -81,16 +82,42 @@ final class PaymentRequestsModelTests: XCTestCase {
     func testTheListsSplitWhatWaitsFromWhatEndedNewestFirst() async {
         let (older, newer, paid) = (sent(200), sent(100), sent(50, status: .paid))
         host.sent = [older, paid, newer]
-        host.incoming = [received(1), received(2, status: .cancelled), received(3, status: .beingPaidHere)]
+        host.incoming = [received(1, age: 150), received(2, age: 60, status: .cancelled), received(3, age: 250, status: .beingPaidHere)]
 
         await model.load()
 
         XCTAssertEqual(model.pending.map(\.id), [.incoming(received(1).id)], "Only what the user can answer rings the bell")
         XCTAssertEqual(
             model.active.map(\.id),
-            [.incoming(received(1).id), .incoming(received(3).id), .sent(newer.id), .sent(older.id)]
+            [.sent(newer.id), .incoming(received(1).id), .sent(older.id), .incoming(received(3).id)]
         )
         XCTAssertEqual(model.history.map(\.id), [.sent(paid.id), .incoming(received(2).id)])
+    }
+
+    func testAReceivedRequestSaysWhenItWasMadeAndWhyItWasStopped() {
+        func received(at createdAtMs: UInt64, _ reason: String?) -> PaymentRequestEntry {
+            .incoming(PaykitIncomingRequest(
+                OneTimeRequest(
+                    id: RequestId(payee: Data([7]), requestHash: Data([1])), record: Data([1]), amount: PaykitBitcoin.amount(sats: 1500),
+                    paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, createdAtMs: createdAtMs, status: .cancelled,
+                    stopReason: reason, held: nil, manualOnly: true, divergent: false, receipt: nil
+                ),
+                payee: "pubkypayee"
+            ), needsCheck: false)
+        }
+        XCTAssertEqual(received(at: 1_800_000_000_500, nil).createdAt, Date(timeIntervalSince1970: 1_800_000_000.5))
+        // The other side's words: on one line, no longer than a note, and nothing when they say nothing.
+        let reasons: [(String?, String?)] = [
+            ("Sold out", "Sold out"), ("Sold\nout\u{0007}", "Sold out"), (String(repeating: "a", count: 300), String(repeating: "a", count: 256)),
+            (" \n", nil), ("", nil), (nil, nil),
+        ]
+        for (given, shown) in reasons {
+            XCTAssertEqual(received(at: 1, given).stopReason, shown)
+        }
+        // The other side's clock can say anything.
+        for date in [received(at: 0, nil).createdAt, received(at: .max, nil).createdAt] {
+            XCTAssertFalse(DateFormatterHelpers.getActivityGroupHeader(for: date ?? Date()).isEmpty)
+        }
     }
 
     func testMovementShowsOnlyOnceAPaymentWasMade() {

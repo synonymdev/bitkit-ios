@@ -2373,6 +2373,26 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(order.shownStatus(at: expiry), .expired)
     }
 
+    func testASentRequestKeepsWhyThePayerStoppedIt() async throws {
+        let hash = Data(repeating: 5, count: 32)
+        var order = PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil
+        )
+        (order.requestHash, order.status) = (hash, .requested)
+        orders = PaykitMemorySentRequests([order])
+        wallet = FakeWallet(plans: plans, orders: orders)
+        await wallet.set(activity: [[PayeeRequest(
+            record: Data([8]), payer: Data(repeating: 4, count: 32), requestHash: hash, amount: nil, label: nil, attemptId: nil,
+            status: .rejected, stopReason: "Already\npaid you", divergent: false, recurring: false, periods: []
+        )]])
+
+        await host().afterReceive(wallet)
+
+        XCTAssertEqual(orders.saved.map(\.status), [.declined])
+        XCTAssertEqual(orders.saved.map(\.stopReason), ["Already paid you"])
+        XCTAssertEqual(try PaymentRequestEntry.sent(XCTUnwrap(orders.saved.first)).stopReason, "Already paid you")
+    }
+
     func testPayeeStatusMapsOntoTheOrder() {
         let cases: [(PayeeStatus, PaykitSentRequest.Status, PaykitSentRequest.Status)] = [
             (.requested, .requested, .requested),

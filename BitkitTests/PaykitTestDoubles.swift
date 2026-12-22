@@ -274,12 +274,13 @@ extension OneTimeRequest {
     /// A request with none of the terms this wallet only shows.
     init(
         id: RequestId, record: Data, amount: Amount, paymentReference: String, label: String?, proposalExpiresAtMs: UInt64?,
-        paymentDeadlineMs: UInt64? = nil, status: OneTimeRequestStatus, held: PaymentRefusal?, manualOnly: Bool, divergent: Bool, receipt: Receipt?
+        createdAtMs: UInt64 = 1_700_000_000_000, paymentDeadlineMs: UInt64? = nil, status: OneTimeRequestStatus, stopReason: String? = nil,
+        held: PaymentRefusal?, manualOnly: Bool, divergent: Bool, receipt: Receipt?
     ) {
         self.init(
             id: id, record: record, amount: amount, paymentReference: paymentReference, label: label,
-            proposalExpiresAtMs: proposalExpiresAtMs, createdAtMs: 1_700_000_000_000, paymentDeadlineMs: paymentDeadlineMs,
-            acceptedEndpointIdentifiers: nil, conversion: nil, metadataJson: nil, status: status, stopReason: nil, held: held,
+            proposalExpiresAtMs: proposalExpiresAtMs, createdAtMs: createdAtMs, paymentDeadlineMs: paymentDeadlineMs,
+            acceptedEndpointIdentifiers: nil, conversion: nil, metadataJson: nil, status: status, stopReason: stopReason, held: held,
             manualOnly: manualOnly, divergent: divergent, receipt: receipt
         )
     }
@@ -289,11 +290,12 @@ extension PayeeRequest {
     /// A sold request with only the terms this wallet reads.
     init(
         record: Data, payer: Data, requestHash: Data?, paymentReference: String? = nil, destination: RequestDestination? = nil,
-        amount: Amount?, label: String?, attemptId: String?, status: PayeeStatus, divergent: Bool, recurring: Bool, periods: [PeriodView]
+        amount: Amount?, label: String?, attemptId: String?, status: PayeeStatus, stopReason: String? = nil, divergent: Bool, recurring: Bool,
+        periods: [PeriodView]
     ) {
         self.init(
             record: record, payer: payer, requestHash: requestHash, paymentReference: paymentReference, destination: destination,
-            amount: amount, label: label, attemptId: attemptId, status: status, stopReason: nil, divergent: divergent,
+            amount: amount, label: label, attemptId: attemptId, status: status, stopReason: stopReason, divergent: divergent,
             recurring: recurring, recurrence: nil, perPeriodEndpoints: false, createdAtMs: nil, acceptanceCreatedAtMs: nil,
             proposalExpiresAtMs: nil, paymentDeadlineMs: nil, periodDeadlineS: nil, acceptedEndpointIdentifiers: nil, conversion: nil,
             metadataJson: nil, periods: periods

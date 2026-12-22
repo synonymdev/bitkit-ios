@@ -61,12 +61,9 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     var paidAtMs: UInt64?
     /// The receipt sent for its payment. A paid order without one had its receipt sent before a restore.
     var receipt: PaykitSentReceipt?
-
     /// Why the payer rejected or stopped the request, in the payer's own words, so it is shown as such and says nothing about
-    /// whether the request was paid. Not read from Paykit yet.
-    var stopReason: String? {
-        nil
-    }
+    /// whether the request was paid.
+    var stopReason: String?
 
     /// Whether the send ended, or the app was closed, before anything said that the request went out.
     var isSendUnclear: Bool {

@@ -984,6 +984,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 if let hash = orders[index].requestHash, let record = current.first(where: { $0.requestHash == hash }) {
                     orders[index].record = record.record
                     orders[index].status = Self.status(record.status, current: orders[index].status)
+                    orders[index].stopReason = PaykitPaymentReference.stopReason(record.stopReason)
                     if let msgId = receipts[record.record] {
                         orders[index].receipt = PaykitSentReceipt(msgId: msgId)
                     }

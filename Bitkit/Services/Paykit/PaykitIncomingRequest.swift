@@ -39,6 +39,12 @@ struct PaykitIncomingRequest: Identifiable {
     /// Paid only by hand, never automatically.
     let manualOnly: Bool
 
+    /// When the payee made the request, by its own clock.
+    let createdAt: Date
+    /// Why the payee cancelled the request, in the payee's own words, so it is shown as such and says nothing about whether
+    /// the request was paid.
+    let stopReason: String?
+
     /// What a restore left open about the request. The Pay screen says so, and Paykit gets it back when the user pays.
     let held: PaymentRefusal?
 
@@ -49,17 +55,6 @@ struct PaykitIncomingRequest: Identifiable {
     /// Whether the user can decline it. A blocked payee's request can only be declined.
     var isDeclinable: Bool {
         isPayable || status == .blocked
-    }
-
-    /// When the payee sent the request. Not read from Paykit yet, so the screens leave the date and time out.
-    var createdAt: Date? {
-        nil
-    }
-
-    /// Why the payee cancelled the request, in the payee's own words, so it is shown as such and says nothing about whether
-    /// the request was paid. Not read from Paykit yet.
-    var stopReason: String? {
-        nil
     }
 
     /// The request as shown while `ids` are being paid: Paykit answers no read during a payment, and its record can still
@@ -99,6 +94,8 @@ struct PaykitIncomingRequest: Identifiable {
         expiresAt = request.payableUntilMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
         isMerchantRequest = request.label != nil
         manualOnly = request.manualOnly
+        createdAt = Date(timeIntervalSince1970: TimeInterval(request.createdAtMs) / 1000)
+        stopReason = PaykitPaymentReference.stopReason(request.stopReason)
         held = request.held
         status = Self.status(request.status, receipted: request.receipt != nil)
     }
@@ -135,20 +132,32 @@ extension OneTimeRequest {
 enum PaykitPaymentReference {
     /// Paykit counts code points, of which one emoji can have several.
     static func fits(_ note: String) -> Bool {
-        note.unicodeScalars.count <= 256
+        note.unicodeScalars.count <= maxLength
     }
+
+    private static let maxLength = 256
 
     /// Paykit takes no control characters, so a line break becomes a space.
     static func make(note: String, orderId: UUID) -> String {
-        guard note.isEmpty else {
-            return String(String.UnicodeScalarView(note.unicodeScalars.map { $0.properties.generalCategory == .control ? " " : $0 }))
-        }
+        guard note.isEmpty else { return withoutControls(note) }
         let hex = orderId.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
         return "bitkit-\(hex.prefix(8))"
     }
 
     static func note(_ reference: String) -> String {
         isGenerated(reference) ? "" : reference
+    }
+
+    /// Why the other side stopped a request, no longer than a note and without control characters either; nil when it says
+    /// nothing.
+    static func stopReason(_ reason: String?) -> String? {
+        guard let reason else { return nil }
+        let text = withoutControls(String(reason.unicodeScalars.prefix(maxLength))).trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : text
+    }
+
+    private static func withoutControls(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.map { $0.properties.generalCategory == .control ? " " : $0 }))
     }
 
     private static func isGenerated(_ reference: String) -> Bool {
