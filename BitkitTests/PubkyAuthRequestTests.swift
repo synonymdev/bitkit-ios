@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import Paykit
 import XCTest
 
 /// Tests for PubkyAuthRequest capability parsing and permission display.
@@ -632,8 +633,101 @@ final class PubkyAuthRequestTests: XCTestCase {
             "x-pubky-dispatch-origin=https%3A%2F%2Fdispatch.example",
             "%78-pubky-dispatch-request=e30",
         ] {
-            XCTAssertThrowsError(try PubkyAuthRequest.parse(url: grantSigninUrl("&\(parameter)")), parameter)
+            XCTAssertThrowsError(try PubkyAuthRequest.parse(url: grantSigninUrl("&\(parameter)")), parameter) {
+                XCTAssertEqual($0 as? PubkyAuthRequestError, .unsupportedAppRequest, parameter)
+            }
         }
+    }
+
+    func testShopRequestIsReadFromTheSigninLink() throws {
+        let link = grantSigninUrl("&\(appRequest)")
+        for url in [link, link.replacingOccurrences(of: "pubkyauth://signin_grant", with: "bitkit://pubky-auth/signin")] {
+            for scopes in [shopScopes, shopScopes.reversed()] {
+                let request = try PubkyAuthRequest.parse(url: url) { read in
+                    let components = URLComponents(string: read)
+                    XCTAssertEqual(components?.host, "signin_grant")
+                    XCTAssertEqual(components?.queryItems?.first { $0.name == "x-pubky-dispatch-request" }?.value, "e30")
+                    return self.appRequestView(scopes)
+                }
+
+                XCTAssertEqual(request.shop?.appId, Data(repeating: 7, count: 16))
+                XCTAssertEqual(request.shop?.label, "shop-1")
+                XCTAssertNil(request.bitkitClaim)
+            }
+        }
+    }
+
+    func testOnlyExactlyTheRightsOfAShopAreAccepted() {
+        let refused: [[AppScope]] = [
+            [],
+            [.settlements, .contacts],
+            [.requestLabel(label: "shop-1"), .contacts],
+            [.requestLabel(label: "shop-1"), .settlements],
+            [.request, .settlements, .contacts],
+            [.requestLabel(label: "shop-1"), .requestLabel(label: "shop-2"), .settlements],
+            [.requestLabel(label: "shop-1"), .settlements, .settlements],
+            [.requestLabel(label: "shop-1"), .contacts, .contacts],
+            [.requestLabel(label: "shop-1"), .settlements, .manageContacts],
+            shopScopes + [.requestLabel(label: "shop-1")],
+            shopScopes + [.requestLabel(label: "shop-2")],
+            shopScopes + [.contacts],
+            shopScopes + [.pay],
+            shopScopes + [.request],
+            shopScopes + [.recovery],
+            shopScopes + [.allowance],
+            shopScopes + [.allowanceExecute],
+            shopScopes + [.manageContacts],
+            shopScopes + [.extension(prefix: "x")],
+            shopScopes + [.swap],
+            shopScopes + [.swapProvide],
+            shopScopes + [.other(name: "unknown")],
+        ]
+        for scopes in refused {
+            XCTAssertThrowsError(try parseAppRequest(scopes: scopes), "\(scopes)") {
+                XCTAssertEqual($0 as? PubkyAuthRequestError, .unsupportedAppRequest, "\(scopes)")
+            }
+        }
+    }
+
+    func testShopRequestKeepsTheOtherRefusals() throws {
+        let refused: [(String, PubkyAuthRequestError)] = [
+            ("&spk=not-a-public-key", .invalidUrl),
+            ("&spk=\(signer)&spk=\(signer)", .invalidUrl),
+            ("&relay=\(relay)", .duplicateRelay),
+            ("&secret=\(secret)", .duplicateSecret),
+            ("&x-bitkit-claim=unknown-v1", .unsupportedBitkitClaim("unknown-v1")),
+            ("&x-bitkit-claim=usdt-address-v1", .unsupportedBitkitClaim("usdt-address-v1")),
+            ("&x-bitkit-claim=watch-only-account-v1", .invalidBitkitClaimCapabilities),
+        ]
+        for (query, error) in refused {
+            XCTAssertThrowsError(try parseAppRequest(scopes: shopScopes, query: query), query) {
+                XCTAssertEqual($0 as? PubkyAuthRequestError, error, query)
+            }
+        }
+        XCTAssertEqual(try parseAppRequest(scopes: shopScopes, query: "&spk=\(signer)").expectedSigner, signer)
+    }
+
+    func testOrdinarySigninIsNotReadAsAnAppRequest() throws {
+        let request = try PubkyAuthRequest.parse(url: grantSigninUrl()) { _ in
+            XCTFail("An ordinary sign-in holds no app request")
+            return self.appRequestView([])
+        }
+
+        XCTAssertNil(request.shop)
+    }
+
+    private let appRequest = "x-pubky-dispatch-claim=pubky-dispatch.v1.approval&x-pubky-dispatch-request=e30"
+    private let shopScopes: [AppScope] = [.requestLabel(label: "shop-1"), .settlements, .contacts]
+
+    private func parseAppRequest(scopes: [AppScope], query: String = "") throws -> PubkyAuthRequest {
+        try PubkyAuthRequest.parse(url: grantSigninUrl("&\(appRequest)\(query)")) { _ in self.appRequestView(scopes) }
+    }
+
+    private func appRequestView(_ scopes: [AppScope]) -> AppRequestView {
+        AppRequestView(
+            appId: Data(repeating: 7, count: 16), clientId: "paykit.test", scopes: scopes, expectedSigner: nil,
+            requestHash: Data(repeating: 8, count: 32)
+        )
     }
 
     // MARK: - parseCapabilities
