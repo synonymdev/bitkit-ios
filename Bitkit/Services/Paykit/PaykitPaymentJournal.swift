@@ -36,6 +36,8 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var spendingFeeCapSats: UInt64?
     /// The most an on-chain payment from savings may pay in mining fees, as the user reviewed it.
     var savingsFeeCapSats: UInt64?
+    /// The most a Lightning payment may pay in routing fees; nil when it has no limit of its own.
+    var lightningFeeCapMsats: UInt64?
     /// The coins the user picked for a payment from savings, the only ones it spends; nil when the wallet picks them.
     var coins: [OnchainSendInput]?
     /// A payment of everything in savings.

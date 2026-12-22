@@ -20,6 +20,7 @@ protocol PaykitPaymentRails: Sendable {
     func payLightning(
         bolt11: String,
         amountMsats: UInt64,
+        maxFeeMsats: UInt64?,
         attemptId: String,
         onAdmitted: @escaping @Sendable () throws -> Void
     ) async throws -> PaykitLightningRail?
@@ -169,6 +170,8 @@ struct PaykitPaymentPlan: Equatable {
     var usdtUnits: UInt64?
     /// The most the USDT payment may pay in fees, in atomic units: the reviewed quote's maximum fee.
     var usdtFeeCap: UInt64?
+    /// The most a Lightning payment may pay in routing fees, in millisats; nil for no limit of its own.
+    var lightningFeeCapMsats: UInt64?
     /// For a payment from savings, the only coins it may spend; nil when the wallet picks them.
     var coins: [OutPoint]?
     /// For a payment from savings of everything in it. Never for a request, whose amount is fixed.
@@ -369,9 +372,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         guard let rail = Self.rail(of: payment.endpoint), let msats = PaykitBitcoin.msats(payment.amount) else {
             throw MethodError.NotSubmitted(reason: "unsupported endpoint")
         }
-        // The reviewed fee rate holds only for the payment the user reviewed: its rail and amount. The reviewed request's
-        // payment at another amount, such as changed terms, sends nothing; another payment, such as an allowance's that
-        // runs while the plan is held, pays without the plan.
+        // The plan holds only for the payment it was made for: its rail and amount. Another payment, or the reviewed
+        // request's at another amount, such as changed terms, sends nothing.
         let staged = rails.stagedPlan().flatMap { $0.covers(rail) ? $0 : nil }
         let isReviewedAmount = staged?.amountSats == PaykitBitcoin.satsRoundedUp(msats: msats)
         if let staged, !isReviewedAmount, staged.isRequestReview, staged.reviewedReference == payment.paymentReference {
@@ -390,6 +392,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             spendingFeeCapSats: plan?.spendingFeeCapSats, savingsFeeCapSats: plan?.savingsFeeCapSats
         )
         fresh.note = payment.paymentReference.map(PaykitPaymentReference.note).flatMap { $0.isEmpty ? nil : $0 }
+        fresh.lightningFeeCapMsats = plan?.lightningFeeCapMsats
         fresh.coins = plan?.coins?.map { OnchainSendInput(txid: $0.txid, vout: $0.vout) }
         fresh.sendMax = plan?.sendMax
         fresh.tags = plan?.tags
@@ -413,6 +416,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             isMarkedPaying = false
             return await lookUpAfterPay(payment.attemptId)
         }
+        // Only the user, or an allowance the user set, chooses a payment, so one nobody chose is not made.
+        guard plan != nil else { return try markFailed(begun.attempt, reason: "needs the user") }
         return try await PaykitRailCancellation.$request.withValue(plan?.request) {
             switch rail {
             case .lightning: try await payLightning(begun.attempt, msats: msats)
@@ -452,7 +457,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         guard begun?.state == .submitting else { return .failed }
         let sentOn: PaykitLightningRail?
         do {
-            sentOn = try await rails.payLightning(bolt11: bolt11, amountMsats: msats, attemptId: attempt.attemptId) { [journal] in
+            sentOn = try await rails.payLightning(
+                bolt11: bolt11, amountMsats: msats, maxFeeMsats: attempt.lightningFeeCapMsats, attemptId: attempt.attemptId
+            ) { [journal] in
                 try journal.admitLightningSend(attempt.attemptId)
             }
         } catch let PaykitRailError.notSent(reason) {
@@ -492,7 +499,6 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         if let signed = attempt.signedTransaction, !signed.pays(attempt.payload, sats: sats) {
             return try markFailed(attempt, reason: Self.signedForAnother)
         }
-        // Only the user picks an on-chain fee, so an on-chain payment nobody reviewed is not made.
         // Each source needs the fee cap the user reviewed, so a send never goes out without one.
         let isReviewed = attempt.signedTransaction != nil || (attempt.viaSpending
             ? attempt.spendingFeeCapSats != nil

@@ -80,6 +80,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     func payLightning(
         bolt11: String,
         amountMsats: UInt64,
+        maxFeeMsats: UInt64?,
         attemptId _: String,
         onAdmitted: @escaping @Sendable () throws -> Void
     ) async throws -> PaykitLightningRail? {
@@ -96,7 +97,14 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         let paymentHash: String
         do {
             paymentHash = try await lightning.send(
-                bolt11: bolt11, sats: sats, recheckBeforeSubmission: { try PaykitRailCancellation.check() },
+                bolt11: bolt11,
+                sats: sats,
+                params: maxFeeMsats.map {
+                    RouteParametersConfig(
+                        maxTotalRoutingFeeMsat: $0, maxTotalCltvExpiryDelta: 1008, maxPathCount: 10, maxChannelSaturationPowerOfHalf: 2
+                    )
+                },
+                recheckBeforeSubmission: { try PaykitRailCancellation.check() },
                 onAdmitted: {
                     try onAdmitted()
                     admitted.set()
