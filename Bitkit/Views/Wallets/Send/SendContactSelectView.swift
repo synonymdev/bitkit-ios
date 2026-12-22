@@ -65,22 +65,24 @@ struct SendContactSelectView: View {
     private func pay(_ contact: PubkyContact) async {
         guard selectedContactKey == nil else { return }
         let presentationID = sheets.activeSheetConfiguration?.presentationID
-        let visit = currentVisit()
+        let isCurrent = PaymentNavigationHelper.contactPickCheck(app: app, sheets: sheets, visit: currentVisit)
         selectedContactKey = contact.publicKey
         defer { selectedContactKey = nil }
 
         do {
-            switch try await PaykitContactPayment.resolve(contact.publicKey, includesUsdt: settings.isUsdtEnabled) {
+            let payment = try await PaykitContactPayment.resolve(contact.publicKey, includesUsdt: settings.isUsdtEnabled)
+            guard isCurrent() else { return }
+            switch payment {
             case let .open(destinations):
                 _ = await openContactPayment(
-                    publicKey: contact.publicKey, destinations: destinations, presentationID: presentationID, visit: visit
+                    publicKey: contact.publicKey, destinations: destinations, presentationID: presentationID, isCurrent: isCurrent
                 )
             case let .failure(messageKey):
                 app.toast(type: .warning, title: t("slashtags__error_pay_title"), description: t(messageKey))
             }
         } catch {
             Logger.error("Failed to pay contact \(PubkyPublicKeyFormat.redacted(contact.publicKey)): \(error)", context: "SendContactSelectView")
-            if let description = PaymentNavigationHelper.contactPaymentErrorDescription(error) {
+            if isCurrent(), let description = PaymentNavigationHelper.contactPaymentErrorDescription(error) {
                 app.toast(type: .error, title: t("slashtags__error_pay_title"), description: description)
             }
         }
@@ -91,10 +93,9 @@ struct SendContactSelectView: View {
         publicKey: String,
         destinations: [PaykitDestination],
         presentationID: UUID?,
-        visit: Int?
+        isCurrent: () -> Bool
     ) async -> Bool {
-        guard let presentationID, sheets.activeSheetConfiguration?.presentationID == presentationID,
-              let visit, currentVisit() == visit else { return false }
+        guard let presentationID, currentVisit() != nil else { return false }
         let contactPaymentContext = ContactPaymentContext(publicKey: publicKey, destinations: destinations)
         onBeforeClaim()
         guard app.claimContactPaymentContext(contactPaymentContext) else { return false }
@@ -106,7 +107,8 @@ struct SendContactSelectView: View {
                 claimedContactPaymentContext: contactPaymentContext,
                 scope: hwSend.isActive ? .onchainPayments : .unrestricted,
                 alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
-                sendPresentationID: presentationID
+                sendPresentationID: presentationID,
+                isCurrentScan: isCurrent
             )
         } catch is CancellationError {
             if app.ownsContactPaymentContext(contactPaymentContext) {
@@ -117,6 +119,7 @@ struct SendContactSelectView: View {
             guard app.ownsContactPaymentContext(contactPaymentContext) else { return false }
             app.resetSendState(ownerID: presentationID)
             Logger.warn("Failed to decode contact payment request: \(error)", context: "SendContactSelectView")
+            guard isCurrent() else { return false }
             app.toast(
                 type: .warning,
                 title: t("slashtags__error_pay_title"),
@@ -127,7 +130,7 @@ struct SendContactSelectView: View {
 
         guard sheets.activeSheetConfiguration?.presentationID == presentationID,
               app.ownsContactPaymentContext(contactPaymentContext) else { return false }
-        guard currentVisit() == visit,
+        guard isCurrent(),
               let route = PaymentNavigationHelper.contactPaymentRoute(app: app, currency: currency, settings: settings)
         else {
             app.resetSendState(ownerID: presentationID)

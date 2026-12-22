@@ -147,6 +147,60 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertFalse(app.hasSendPaymentTarget)
     }
 
+    func testAContactPickedOnAScreenLeftSinceOpensAndSaysNothing() async {
+        let leaves: [(String, (AppViewModel, SheetViewModel, NavigationViewModel) -> Void)] = [
+            ("locked", { app, _, _ in app.noteAppLocked() }),
+            ("another screen", { _, _, navigation in navigation.navigateBack() }),
+            ("back on it", { _, _, navigation in
+                navigation.navigateBack()
+                navigation.navigate(.contacts)
+            }),
+            ("another sheet", { _, sheets, _ in sheets.showSheet(.receive) }),
+        ]
+        defer { ToastWindowManager.shared.hideToast() }
+
+        for (name, leave) in leaves {
+            for isPayable in [true, false] {
+                ToastWindowManager.shared.hideToast()
+                let sheets = SheetViewModel()
+                let navigation = NavigationViewModel()
+                navigation.navigate(.contacts)
+                let app = contactPayApp(sheets: sheets) { _ in self.contactPayInvoice }
+
+                await openContactPayment(
+                    app: app,
+                    isCurrent: PaymentNavigationHelper.contactPickCheck(app: app, sheets: sheets, visit: { navigation.pathGeneration })
+                ) {
+                    leave(app, sheets, navigation)
+                    return isPayable ? self.contactPayResult : .failure(messageKey: "slashtags__error_pay_empty_msg")
+                } present: { _, _ in
+                    XCTFail("\(name): opened Send")
+                }
+
+                XCTAssertNil(ToastWindowManager.shared.currentToast, name)
+                XCTAssertNil(app.contactPaymentContext, name)
+            }
+        }
+    }
+
+    func testAContactPickedOnTheScreenStillShownOpens() async {
+        let sheets = SheetViewModel()
+        let navigation = NavigationViewModel()
+        let app = contactPayApp(sheets: sheets) { _ in self.contactPayInvoice }
+        var opened: [SendRoute] = []
+
+        await openContactPayment(
+            app: app,
+            isCurrent: PaymentNavigationHelper.contactPickCheck(app: app, sheets: sheets, visit: { navigation.pathGeneration })
+        ) {
+            self.contactPayResult
+        } present: { route, _ in
+            opened.append(route)
+        }
+
+        XCTAssertEqual(opened, [.amount])
+    }
+
     func testReplacingSheetDuringContactDecodeLetsRetryOpenOnceBeforeOldDecoderReturns() async throws {
         let sheets = SheetViewModel()
         let receive = ReceiveConfig(view: .requestOrPay(publicKey: "pubkycontact"))

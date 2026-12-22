@@ -262,6 +262,15 @@ struct PaymentNavigationHelper {
         }
     }
 
+    /// True while the user is still where they picked a contact: on the same `visit` of its screen, under the same sheet and
+    /// with the app not locked since. Reads all three now.
+    static func contactPickCheck(app: AppViewModel, sheets: SheetViewModel, visit: @escaping () -> Int?) -> () -> Bool {
+        let isBeforeLock = app.lockCheck()
+        let pickedOn = visit()
+        let presentationID = sheets.activeSheetConfiguration?.presentationID
+        return { isBeforeLock() && visit() == pickedOn && sheets.activeSheetConfiguration?.presentationID == presentationID }
+    }
+
     static func openPrivateContactPayment(
         publicKey: String,
         app: AppViewModel,
