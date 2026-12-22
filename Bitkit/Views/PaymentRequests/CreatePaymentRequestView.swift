@@ -835,7 +835,7 @@ struct PaymentRequestDetailsView: View {
                     try await wallet.createInvoice(amountSats: sats, note: description, expirySecs: expirySecs)
                 },
                 address: {
-                    let address = try await ReceiveAddressReservationStore.shared.newRequestAddress(for: target.publicKey)
+                    let address = try await ReceiveAddressReservationStore.shared.newAddress(for: target.publicKey)
                     await BackupService.shared.backUpWalletBeforeSending()
                     return address
                 }

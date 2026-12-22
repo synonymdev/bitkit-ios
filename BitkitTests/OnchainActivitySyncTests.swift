@@ -121,7 +121,7 @@ final class OnchainActivitySyncTests: XCTestCase {
         ))
         let file = PaykitContactListFile(url: database.appendingPathComponent("contact-lists.json"))
         for index in 1 ... 2 {
-            let address = try await reservations.newListAddress(for: contact)
+            let address = try await reservations.newAddress(for: contact)
             let hash = String(repeating: "a\(index)", count: 32)
             let invoice = PaykitContactListRecords.Invoice(
                 bolt11: "lnbcrt\(index)", paymentHash: hash, expiresAt: 0, isRail: false, hintChannels: []

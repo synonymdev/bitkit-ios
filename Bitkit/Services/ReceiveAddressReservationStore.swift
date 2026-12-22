@@ -5,17 +5,10 @@ import os
 
 /// An address this wallet gave one contact, as both apps keep it and back it up.
 struct PaykitGivenAddress: Codable, Equatable {
-    /// Given in a private payment list, as was every address 3.2 gave a contact.
-    static let listUse = "list"
-    /// Given in a payment request.
-    static let requestUse = "request"
-
     let addressType: String
     let receiveIndex: UInt32
     /// Nil for one 3.2 gave, which kept only the index, until the node has worked it out.
     var address: String?
-    /// Text, so an entry with a use this version doesn't know is kept.
-    var use: String
 
     func isSameAddress(as other: PaykitGivenAddress) -> Bool {
         receiveIndex == other.receiveIndex && addressType == other.addressType
@@ -28,7 +21,6 @@ extension PaykitGivenAddress {
         addressType = try container.decode(String.self, forKey: .addressType)
         receiveIndex = try container.decode(UInt32.self, forKey: .receiveIndex)
         address = try container.decodeIfPresent(String.self, forKey: .address).flatMap { $0.isEmpty ? nil : $0 }
-        use = try container.decodeIfPresent(String.self, forKey: .use) ?? Self.listUse
     }
 }
 
@@ -185,7 +177,7 @@ actor ReceiveAddressReservationStore {
         Self.walletBackupDataChangedSubject.send()
     }
 
-    /// Every address of both records, each once per contact and use. Nothing is dropped, not even under a key that isn't a
+    /// Every address of both records, each once per contact. Nothing is dropped, not even under a key that isn't a
     /// public key this version reads: the address was given, so it is never free again.
     private static func joined(
         _ record: [String: [PaykitGivenAddress]], _ other: [String: [PaykitGivenAddress]]
@@ -195,7 +187,7 @@ actor ReceiveAddressReservationStore {
             let contact = PubkyPublicKeyFormat.normalized(contact) ?? contact
             var given = joined[contact] ?? []
             for entry in added {
-                if let known = given.firstIndex(where: { $0.isSameAddress(as: entry) && $0.use == entry.use }) {
+                if let known = given.firstIndex(where: { $0.isSameAddress(as: entry) }) {
                     given[known].address = given[known].address ?? entry.address
                 } else {
                     given.append(entry)
@@ -289,24 +281,11 @@ actor ReceiveAddressReservationStore {
 
     // MARK: - Contacts
 
-    /// The address of `contact`'s next private payment list.
-    func newListAddress(
+    /// An address for `contact`'s next payment list or for a request to them, reserved for good and recorded as theirs before
+    /// the caller can send it: they keep it, paid or not, so neither Receive nor another list or request ever offers it
+    /// again, also after a restore.
+    func newAddress(
         for contact: String, addressType: LDKNode.AddressType? = nil, isCurrent: @escaping @Sendable () -> Bool = { true }
-    ) async throws -> String {
-        try await newAddress(for: contact, use: PaykitGivenAddress.listUse, addressType: addressType, isCurrent: isCurrent)
-    }
-
-    /// The address of a payment request sent to `contact`.
-    func newRequestAddress(
-        for contact: String, addressType: LDKNode.AddressType? = nil, isCurrent: @escaping @Sendable () -> Bool = { true }
-    ) async throws -> String {
-        try await newAddress(for: contact, use: PaykitGivenAddress.requestUse, addressType: addressType, isCurrent: isCurrent)
-    }
-
-    /// Reserved for good and recorded as `contact`'s before the caller can send it: they keep it, paid or not, so neither
-    /// Receive nor another list or request ever offers it again, also after a restore.
-    private func newAddress(
-        for contact: String, use: String, addressType: LDKNode.AddressType?, isCurrent: @escaping @Sendable () -> Bool
     ) async throws -> String {
         guard let contact = PubkyPublicKeyFormat.normalized(contact) else {
             throw AppError(message: "Unable to reserve an address for an unknown contact", debugMessage: nil)
@@ -322,7 +301,7 @@ actor ReceiveAddressReservationStore {
         }
         reserve(info.index, addressType: addressType)
         ledger.contactAssignmentHistory[contact, default: []].append(
-            PaykitGivenAddress(addressType: addressType.stringValue, receiveIndex: info.index, address: info.address, use: use)
+            PaykitGivenAddress(addressType: addressType.stringValue, receiveIndex: info.index, address: info.address)
         )
         persist()
         Self.walletBackupDataChangedSubject.send()
@@ -488,9 +467,7 @@ actor ReceiveAddressReservationStore {
         func keepingCurrentAssignmentsAsGiven() -> Ledger {
             var ledger = self
             for (contact, assignment) in contactAssignments {
-                let current = PaykitGivenAddress(
-                    addressType: assignment.addressType, receiveIndex: assignment.receiveIndex, use: PaykitGivenAddress.listUse
-                )
+                let current = PaykitGivenAddress(addressType: assignment.addressType, receiveIndex: assignment.receiveIndex)
                 if contactAssignmentHistory[contact]?.contains(where: { $0.isSameAddress(as: current) }) != true {
                     ledger.contactAssignmentHistory[contact, default: []].append(current)
                 }

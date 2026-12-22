@@ -474,15 +474,15 @@ final class BackupWalletMergeTests: XCTestCase {
         let reservations = ReceiveAddressReservationStore(defaults: defaults, operations: .init(
             resolve: { _, index in "\(prefix)\(index)" }, reveal: { _, _, _ in }, derive: { _, _ in .init(address: "\(prefix)0", index: 0) }
         ))
-        let mine = try await reservations.newListAddress(for: bob, addressType: .nativeSegwit)
+        let mine = try await reservations.newAddress(for: bob, addressType: .nativeSegwit)
         await reservations.mergeBackup(["nativeSegwit": 2], legacyPublicAddresses: [])
         defaults.set("\(prefix)9", forKey: "onchainAddress")
         // The other phone gave Bob and Carol an address each, below the ceiling this phone already knows.
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: wallet(transfer: "a", sdkState: "sdk-mine")) as? [String: Any])
         json["privatePaykitHighestReservedReceiveIndexByAddressType"] = ["nativeSegwit": 2]
         json["paykitGivenAddresses"] = [
-            bob: [["addressType": "nativeSegwit", "receiveIndex": 1, "address": "\(prefix)1", "use": "list"]],
-            carol: [["addressType": "nativeSegwit", "receiveIndex": 2, "address": "\(prefix)2", "use": "request"]],
+            bob: [["addressType": "nativeSegwit", "receiveIndex": 1, "address": "\(prefix)1"]],
+            carol: [["addressType": "nativeSegwit", "receiveIndex": 2, "address": "\(prefix)2"]],
         ]
         let stored = try JSONSerialization.data(withJSONObject: json)
         let writes = WrittenCopies()
@@ -513,7 +513,7 @@ final class BackupWalletMergeTests: XCTestCase {
         let copies = await writes.copies
         let written = try JSONDecoder().decode(WalletBackupV1.self, from: XCTUnwrap(copies.last)).paykitGivenAddresses
         XCTAssertEqual(written?[bob]?.map(\.receiveIndex), [0, 1])
-        XCTAssertEqual(written?[carol]?.map(\.use), ["request"])
+        XCTAssertEqual(written?[carol]?.map(\.receiveIndex), [2])
     }
 
     func testAnUnreadableRecordOfGivenAddressesLeavesTheRestToMerge() throws {

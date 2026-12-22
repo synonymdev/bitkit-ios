@@ -512,7 +512,7 @@ extension PaykitContactLists.Sources {
         isReady: { await PaykitContactLists.isWalletReady() },
         rails: { await PaykitContactLists.Rails.live() },
         newInvoice: { try await PaykitContactLists.newInvoice() },
-        newAddress: { try await ReceiveAddressReservationStore.shared.newListAddress(for: $0, isCurrent: $1) },
+        newAddress: { try await ReceiveAddressReservationStore.shared.newAddress(for: $0, isCurrent: $1) },
         usdtAddress: {
             Env.isUsdtEnabled && UsdtPreference.isEnabled() ? try await PaykitUsdtLiveRail.shared.ownAddress() : nil
         },

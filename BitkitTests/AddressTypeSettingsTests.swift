@@ -127,7 +127,7 @@ final class AddressTypeSettingsTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let reservations = ReceiveAddressReservationStore(defaults: defaults)
-        await reservations.restoreBackup(nil, givenAddresses: ["contact": [PaykitGivenAddress(addressType: "taproot", receiveIndex: 3, use: "list")]])
+        await reservations.restoreBackup(nil, givenAddresses: ["contact": [PaykitGivenAddress(addressType: "taproot", receiveIndex: 3)]])
         settings.addressTypesToMonitor = [.nativeSegwit]
 
         await settings.monitorReservedAddressTypes(reservations: reservations)
