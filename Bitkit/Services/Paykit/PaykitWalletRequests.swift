@@ -107,7 +107,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let ledger: PaykitOutcomeLedgerStoring
     private let plans: PaykitPaymentPlans
     private let effects: @Sendable () -> PaykitOutcomeEffects?
-    private let usdtAddress: @Sendable () async throws -> String
     private let contactPay: @Sendable () async -> PaykitContactPayWallet?
     private let lock = NSLock()
     private var outcomesTail: Task<Void, Error>?
@@ -133,7 +132,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         ledger: PaykitOutcomeLedgerStoring = PaykitOutcomeLedgerFile.live,
         plans: PaykitPaymentPlans = .shared,
         effects: @escaping @Sendable () -> PaykitOutcomeEffects? = { PaykitOutcomeEffectsRegistry.shared.effects },
-        usdtAddress: @escaping @Sendable () async throws -> String = { try await PaykitUsdtLiveRail.shared.ownAddress() },
         contactPay: @escaping @Sendable () async -> PaykitContactPayWallet? = { nil }
     ) {
         self.contactPay = contactPay
@@ -143,7 +141,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         self.ledger = ledger
         self.plans = plans
         self.effects = effects
-        self.usdtAddress = usdtAddress
     }
 
     // MARK: Payer
@@ -304,17 +301,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             id: UUID(), payer: payer, sats: sats, note: note, createdAt: Date(), expiresAt: expiresAt, invoice: invoice, address: address
         )
         return try await send(order, amount: PaykitBitcoin.amount(sats: sats), endpoints: endpoints)
-    }
-
-    func sendRequest(to payer: String, usdtUnits: UInt64, note: String, expiresAt: Date?) async throws -> PaykitSentRequest {
-        let address = try await usdtAddress()
-        let order = PaykitSentRequest(
-            id: UUID(), payer: payer, sats: 0, note: note, createdAt: Date(), expiresAt: expiresAt, invoice: nil, address: nil,
-            usdtUnits: usdtUnits
-        )
-        return try await send(
-            order, amount: PaykitUsdt.amount(units: usdtUnits), endpoints: [ListEndpoint(identifier: PaykitUsdt.identifier, payload: address)]
-        )
     }
 
     private func send(_ order: PaykitSentRequest, amount: Amount, endpoints: [ListEndpoint]) async throws -> PaykitSentRequest {

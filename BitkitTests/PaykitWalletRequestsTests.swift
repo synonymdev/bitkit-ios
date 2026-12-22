@@ -241,8 +241,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             journal: PaykitMethodJournal(store: journalStore),
             ledger: ledger,
             plans: plans,
-            effects: { effects },
-            usdtAddress: { throw PaykitRequestsError.walletUnavailable }
+            effects: { effects }
         )
     }
 
