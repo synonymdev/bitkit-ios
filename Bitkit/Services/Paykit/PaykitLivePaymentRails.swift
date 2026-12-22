@@ -852,12 +852,15 @@ struct PaykitOnchainReads: Sendable {
 }
 
 /// The one cancellation rule every rail follows: each send runs `check` as its last step before it submits, and a send
-/// that stopped there sent nothing, so its payment fails as cancelled.
+/// that stopped there sent nothing, so its payment fails as cancelled, or as its request's that can't be paid any more.
 enum PaykitRailCancellation {
     struct Stopped: Error {}
 
+    /// The request the running payment pays, set for the payment's task; nil for a payment of none.
+    @TaskLocal static var request: PaykitReviewedRequest?
+
     static func check() throws {
-        if Task.isCancelled {
+        if Task.isCancelled || request?.refusal != nil {
             throw Stopped()
         }
     }

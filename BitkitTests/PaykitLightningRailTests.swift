@@ -12,6 +12,7 @@ final class PaykitLightningRailTests: XCTestCase {
     private static let sats: UInt64 = 20000
 
     private var spark: FakeSpark!
+    private var plans: PaykitPaymentPlans!
     private var rails: PaykitLivePaymentRails!
     private var store: PaykitMemoryJournalStore!
     private var restore: (() -> Void)!
@@ -36,7 +37,8 @@ final class PaykitLightningRailTests: XCTestCase {
             service.railAttemptsStore = attempts
             service.channelFreeRailSupported = supported
         }
-        rails = PaykitLivePaymentRails(plans: PaykitPaymentPlans())
+        plans = PaykitPaymentPlans()
+        rails = PaykitLivePaymentRails(plans: plans)
         store = PaykitMemoryJournalStore()
     }
 
@@ -110,6 +112,24 @@ final class PaykitLightningRailTests: XCTestCase {
         XCTAssertEqual(spark.sends, 1, "The refused send must not hold the invoice")
     }
 
+    func testARequestThatEndsWhileSparkPreparesThePaymentIsNotPaid() async throws {
+        let request = PaykitReviewedRequest(expiresAtMs: nil)
+        spark.whilePreparing = { request.close() }
+        let plan = PaykitPaymentPlan(rail: .lightning, amountSats: Self.sats, isRequestReview: true, request: request)
+        let method = method()
+
+        do {
+            _ = try await plans.during(plan) { try await method.pay(payment: payment) }
+            XCTFail("A payment of a cancelled request must not read as an outcome")
+        } catch {
+            XCTAssertEqual(error as? MethodError, .NotSubmitted(reason: PaykitPaymentRefusal.requestClosed.rawValue))
+        }
+
+        XCTAssertEqual(spark.sends, 0)
+        XCTAssertEqual(store.saved.first?.state, .failed)
+        XCTAssertEqual(store.saved.first?.failureReason, PaykitPaymentRefusal.requestClosed.rawValue)
+    }
+
     private var invoiceHash: String {
         rails.paymentHash(bolt11: Self.invoice) ?? ""
     }
@@ -135,6 +155,8 @@ private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     /// Thrown after a send was submitted, as when the connection drops.
     var errorAfterSubmission: Error?
     var sends = 0
+    /// Runs as a send is prepared, before its last check.
+    var whilePreparing: (() -> Void)?
 
     func receive(amountSats _: UInt64?, description _: String, expirySecs _: UInt32) async throws -> String {
         "lnbcrt1fake"
@@ -147,6 +169,7 @@ private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
         recheckBeforeSubmission: @escaping () async throws -> Void,
         beforeSubmission: @escaping () throws -> Void
     ) async throws -> PaymentHash {
+        whilePreparing?()
         try await recheckBeforeSubmission()
         try beforeSubmission()
         if let errorAfterSubmission {

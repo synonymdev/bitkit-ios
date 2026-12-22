@@ -815,6 +815,54 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(store.saved.first?.state, .failed)
     }
 
+    func testARequestThatEndsWhileItsPaymentIsPreparedIsNotPaidAndSaysWhy() async throws {
+        let now = OSAllocatedUnfairLock(initialState: UInt64(1000))
+        let expiring = PaykitReviewedRequest(expiresAtMs: 2000, now: { now.withLock { $0 } })
+        let cancelled = PaykitReviewedRequest(expiresAtMs: nil)
+        let cases: [(PaykitReviewedRequest, PaykitPaymentRefusal, @Sendable () -> Void)] = [
+            (expiring, .requestExpired, { now.withLock { $0 = 2001 } }), (cancelled, .requestClosed, { cancelled.close() }),
+        ]
+
+        for (request, refusal, end) in cases {
+            setUpJournal()
+            rails.setHash("hash-1", for: "lnbcrt1")
+            rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, isRequestReview: true, request: request)
+            rails.sparkAttemptsGate = { end() }
+            do {
+                _ = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+                XCTFail("\(refusal): must not read as an outcome")
+            } catch {
+                XCTAssertEqual(error as? MethodError, .NotSubmitted(reason: refusal.rawValue))
+            }
+            XCTAssertTrue(rails.lightningSends.isEmpty, refusal.rawValue)
+            XCTAssertEqual(store.saved.first?.state, .failed)
+            XCTAssertEqual(store.saved.first?.failureReason, refusal.rawValue)
+        }
+    }
+
+    func testARequestThatEndsWhileItsUsdtIsQuotedIsNotPaid() async throws {
+        let request = PaykitReviewedRequest(expiresAtMs: nil)
+        let usdt = FakeUsdt()
+        usdt.quoteGate = { request.close() }
+        var plan = PaykitPaymentPlan.usdt(units: 1_000_000, feeCap: 20)
+        plan.request = request
+        rails.plan = plan
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+
+        do {
+            _ = try await subject.pay(payment: MethodPayment(
+                endpoint: PaykitUsdt.identifier, payload: "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+                amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "attempt-1", paymentReference: nil
+            ))
+            XCTFail("A payment of a cancelled request must not read as an outcome")
+        } catch {
+            XCTAssertEqual(error as? MethodError, .NotSubmitted(reason: PaykitPaymentRefusal.requestClosed.rawValue))
+        }
+
+        XCTAssertTrue(usdt.sent.isEmpty)
+        XCTAssertEqual(store.saved.first?.state, .failed)
+    }
+
     func testAnUnansweredLightningSendIsUnknownAndStaysOpenUntilItSettles() async throws {
         rails.setHash("hash-1", for: "lnbcrt1")
         rails.lightningSendError = Unanswered()
