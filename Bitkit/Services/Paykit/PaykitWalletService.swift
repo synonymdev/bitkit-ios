@@ -64,10 +64,9 @@ final class PaykitWalletService: Sendable {
         NotificationCenter.default.publisher(for: walletOpenedNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
     }
 
-    /// `isUserRetry` is for the user's own Retry; every other start is the app's.
-    func start(isUserRetry: Bool = false) async {
+    func start() async {
         await PaykitWalletStarts.shared.begin()
-        await lifecycle.start(isUserRetry: isUserRetry)
+        await lifecycle.start()
         PaykitWalletStarts.end()
     }
 
