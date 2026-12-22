@@ -29,6 +29,7 @@ struct PaykitIncomingRequest: Identifiable {
     let usdtUnits: UInt64?
     /// The payee's note, carried as the request's payment reference.
     let note: String
+    /// When it can't be paid any more, by its expiry or its payment deadline.
     let expiresAt: Date?
     private(set) var status: Status
     /// Whether a shop sent it, which Bitkit's own requests say by carrying no label.
@@ -95,7 +96,7 @@ struct PaykitIncomingRequest: Identifiable {
         sats = PaykitBitcoin.sats(request.amount)
         usdtUnits = PaykitUsdt.units(request.amount)
         note = PaykitPaymentReference.note(request.paymentReference)
-        expiresAt = request.proposalExpiresAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
+        expiresAt = request.payableUntilMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
         isMerchantRequest = request.label != nil
         manualOnly = request.manualOnly
         held = request.held
@@ -119,6 +120,13 @@ struct PaykitIncomingRequest: Identifiable {
         case .blocked: return .blocked
         case .divergent, .unrecorded, .other: return .unavailable
         }
+    }
+}
+
+extension OneTimeRequest {
+    /// The last moment a payment of it may go out, in Unix milliseconds: the earlier of its expiry and its payment deadline.
+    var payableUntilMs: UInt64? {
+        [proposalExpiresAtMs, paymentDeadlineMs].compactMap(\.self).min()
     }
 }
 

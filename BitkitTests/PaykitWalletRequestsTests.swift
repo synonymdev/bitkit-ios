@@ -901,6 +901,39 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testAPaymentDeadlineThatPassesWhileTheSendWaitsStopsThePayment() async throws {
+        let seller = try key(5)
+        let (deadline, later): (UInt64, UInt64) = (2_000_000_000_000, 2_000_000_060_000)
+        // The proposal's expiry and the payment deadline, of which the earlier one counts.
+        let ends: [(expiry: UInt64?, deadline: UInt64?)] = [(nil, deadline), (later, deadline), (deadline, later), (deadline, nil)]
+        for end in ends {
+            let request = OneTimeRequest(
+                id: RequestId(payee: seller.bytes, requestHash: Data(repeating: 1, count: 32)), record: Data([1]),
+                amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: end.expiry,
+                paymentDeadlineMs: end.deadline, status: .open, held: nil, manualOnly: true, divergent: false, receipt: nil
+            )
+            await wallet.set(requests: [request])
+            let clock = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 2_000_000_000))
+            let sends = OSAllocatedUnfairLock(initialState: [Bool]())
+            let plans = try XCTUnwrap(plans)
+            await wallet.set(beforePaying: {
+                let check = PaykitRailCancellation.$request.withValue(plans.current?.request) { PaykitRailCancellation.submissionCheck() }
+                for passed in [0, 0.001] {
+                    clock.withLock { $0 = Date(timeIntervalSince1970: 2_000_000_000 + passed) }
+                    let goesOut = (try? check()) != nil
+                    sends.withLock { $0.append(goesOut) }
+                }
+            })
+
+            _ = try await host(now: { clock.withLock { $0 } }).pay(request.id, plan: lightningPlan)
+
+            XCTAssertEqual(sends.withLock { $0 }, [true, false], "\(end)")
+            let shown = PaykitIncomingRequest(request, payee: seller.publicKey)
+            XCTAssertEqual(shown.expiresAt, Date(timeIntervalSince1970: 2_000_000_000), "\(end)")
+            XCTAssertEqual(shown.shown(beingPaid: [], at: Date(timeIntervalSince1970: 2_000_000_001)).status, .expired, "\(end)")
+        }
+    }
+
     func testAnotherRequestsEndLeavesThePaymentAlone() async throws {
         let wallet = try XCTUnwrap(wallet)
         let (seller, other) = try (key(5), key(6))

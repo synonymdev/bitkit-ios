@@ -327,7 +327,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         var plan = try await invoiced(plan, to: destination)
         await readFeedUnlessFresh(wallet)
         let request = try await wallet.requests().first { $0.id == id }
-        let reviewed = PaykitReviewedRequest(expiresAtMs: request?.proposalExpiresAtMs)
+        let reviewed = PaykitReviewedRequest(
+            expiresAtMs: request?.payableUntilMs, now: { [now] in UInt64(now().timeIntervalSince1970 * 1000) }
+        )
         lock.withLock {
             reviewedRequests = reviewedRequests.filter { $0.value() != nil }
             reviewedRequests[id] = { [weak reviewed] in reviewed }
