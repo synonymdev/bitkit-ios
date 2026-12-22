@@ -66,9 +66,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         let paying: Set<String>
 
         /// Those it can be paid under now. One whose total Paykit can't tell may have paid more than anything here shows, so
-        /// nothing is paid under it until Paykit can tell again.
+        /// nothing is paid under it until Paykit can tell again. One without consent yet, as right after its acceptance,
+        /// is refused until its first grant lands.
         var usable: [AllowanceView] {
-            allowances.filter { $0.totals != nil }
+            allowances.filter { $0.totals != nil && $0.consented }
         }
     }
 

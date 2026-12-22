@@ -198,6 +198,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         status: AllowanceStatus = .accepted,
         perPayment: UInt64 = 5000,
         monthly: UInt64 = 50000,
+        consented: Bool = true,
         confirmationNeeded: Bool = false,
         resumeNeeded: Bool = false,
         paidSats: UInt64? = 0,
@@ -205,7 +206,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     ) throws -> AllowanceView {
         var view = try AllowanceView(
             record: Data([record]), counterparty: peer().bytes, allowanceId: "a\(record)", role: role,
-            terms: PaykitWalletAllowances.terms(perPaymentSats: perPayment, monthlySats: monthly), status: status, consented: true,
+            terms: PaykitWalletAllowances.terms(perPaymentSats: perPayment, monthlySats: monthly), status: status, consented: consented,
             confirmationNeeded: confirmationNeeded, resumeNeeded: resumeNeeded, paidSats: paidSats
         )
         view.blocked = blocked
@@ -748,12 +749,29 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(covered, .init())
     }
 
-    func testAnotherAllowanceOfTheContactPaysWhileTheTotalOfOneIsUnknown() async throws {
-        let service = try await service(paying: [allowance(1, paidSats: nil), allowance(2)])
+    func testAnotherAllowanceOfTheContactPaysWhileOneCant() async throws {
+        let service = try await service(paying: [allowance(1, paidSats: nil), allowance(2, consented: false), allowance(3)])
 
         try await read([request()], by: service)
 
-        XCTAssertEqual(payer.payments.map(\.allowance), [2])
+        XCTAssertEqual(payer.payments.map(\.allowance), [3])
+    }
+
+    func testARequestWaitsForTheFirstGrantOfANewAllowance() async throws {
+        let service = try await service(paying: [allowance(consented: false)])
+        let request = try request()
+
+        await read([request], by: service)
+        await read([request], by: service)
+        let covered = await service.covered(among: [request])
+        XCTAssertEqual(payer.payments, [])
+        XCTAssertEqual(covered, .init(waiting: [request.id]), "The user can pay it from the list")
+        XCTAssertEqual(told.withLock { $0 }, [], "It isn't above any limit")
+
+        try await wallet.set(allowances: [allowance()])
+        await read([request], by: service)
+        await read([request], by: service)
+        XCTAssertEqual(payer.payments.map(\.request), [request.id])
     }
 
     func testNothingIsPaidUntilEarlierPaymentsAreSettled() async throws {
