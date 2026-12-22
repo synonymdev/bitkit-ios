@@ -945,6 +945,32 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(requests.map(\.status), [.payable])
     }
 
+    /// Paykit answers first, but the app can act on the failure before it is done with that answer.
+    @MainActor
+    func testAnUnclearPaymentTheFeedSawFailMeanwhileCanBePaidAgain() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        let unclear = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown", refusal: nil))
+        await wallet.set(requests: [request])
+        await wallet.set(begins: "a1")
+        await wallet.set(payResult: PaymentResult(decision: .error(error: unclear), publicFailures: []))
+        await wallet.set(payments: [paymentEntry("a1", of: request.id)], outcomes: [])
+        journalStore = PaykitMemoryJournalStore([lightningAttempt("a1", paymentHash: "abcd")])
+        let host = host()
+
+        await wallet.holdPay()
+        let payment = Task { try await host.pay(request.id, plan: self.lightningPlan) }
+        while await !wallet.isPaying {
+            await Task.yield()
+        }
+        try await host.handleOutcomes([.failed(attemptId: "a1", reason: "no route")], wallet: wallet)
+        await wallet.endPay()
+        let result = try await payment.value.result
+
+        XCTAssertEqual(result, .unknown)
+        let requests = try await host.incomingRequests()
+        XCTAssertEqual(requests.map(\.status), [.payable])
+    }
+
     func testARefusedPaymentLeavesTheRequestPayable() async throws {
         let request = try oneTime(payee: key(1).bytes)
         await wallet.set(requests: [request])
