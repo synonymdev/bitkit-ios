@@ -701,19 +701,25 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         var received: UInt64 = 0
         var txids: [String] = []
         var hasUnreadable = false
-        for transaction in Self.confirmedTransactions(payments) {
-            let outputs = await onchainReads.outputs(transaction.txid)
-            try Task.checkCancellation()
-            guard let outputs else {
-                hasUnreadable = true
-                continue
+        for block in Self.confirmedBlocks(payments) {
+            for txid in block.txids {
+                let outputs = await onchainReads.outputs(txid)
+                try Task.checkCancellation()
+                guard let outputs else {
+                    hasUnreadable = true
+                    continue
+                }
+                let paid = Self.paidSats(outputs, to: address)
+                guard paid > 0 else { continue }
+                // One that covers the amount paid it alone, whatever else its block or an earlier one brought.
+                if paid >= sats {
+                    return PaykitOnchainReceived(confirmedAtMs: block.confirmedAt * 1000, txids: [txid])
+                }
+                received = received.saturatingAdd(paid)
+                txids.append(txid)
             }
-            let paid = Self.paidSats(outputs, to: address)
-            guard paid > 0 else { continue }
-            received = received.saturatingAdd(paid)
-            txids.append(transaction.txid)
             if received >= sats {
-                return PaykitOnchainReceived(confirmedAtMs: transaction.confirmedAt * 1000, txids: txids)
+                return PaykitOnchainReceived(confirmedAtMs: block.confirmedAt * 1000, txids: txids)
             }
         }
         guard !hasUnreadable else { throw PaykitRailUnavailable() }
@@ -805,15 +811,17 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         return nil
     }
 
-    /// The wallet's confirmed transactions, each once, in the order of their blocks.
-    static func confirmedTransactions(_ payments: [LDKNode.PaymentDetails]) -> [(txid: String, confirmedAt: UInt64)] {
+    /// The blocks that confirmed the wallet's transactions, in their order, with each transaction once.
+    static func confirmedBlocks(_ payments: [LDKNode.PaymentDetails]) -> [(confirmedAt: UInt64, txids: [String])] {
         var confirmed: [String: (height: UInt32, at: UInt64)] = [:]
         for payment in payments {
             if case let .onchain(txid, .confirmed(_, height, timestamp)) = payment.kind {
                 confirmed[txid.lowercased()] = (height, timestamp)
             }
         }
-        return confirmed.sorted { ($0.value.height, $0.key) < ($1.value.height, $1.key) }.map { ($0.key, $0.value.at) }
+        return Dictionary(grouping: confirmed) { $0.value.height }.sorted { $0.key < $1.key }.map { _, block in
+            (block[0].value.at, block.map(\.key).sorted())
+        }
     }
 
     static func requestId(_ attemptId: String) -> OnchainSendRequestID {
