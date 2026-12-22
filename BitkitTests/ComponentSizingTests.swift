@@ -87,6 +87,53 @@ final class ComponentSizingTests: XCTestCase {
         }
     }
 
+    func testNumberPadKeysShowTheirWholeTextOnASmallScreenWithLargeText() throws {
+        for size in [DynamicTypeSize.large, .accessibility5] {
+            let pad = try whitePixels(of: NumberPad(type: .integer) { _ in }.frame(width: 343), size: size)
+            let keyHeight = pad.height / 4
+            let key = pad.points.filter { $0.x < pad.width / 3 && $0.y >= pad.height - keyHeight }
+            let digits = Set(key.map(\.x)).sorted().reduce(into: [ClosedRange<Int>]()) { digits, x in
+                if let last = digits.last, last.upperBound == x - 1 {
+                    digits[digits.count - 1] = last.lowerBound ... x
+                } else {
+                    digits.append(x ... x)
+                }
+            }
+
+            XCTAssertEqual(digits.count, 3, "The key reads 000 at \(size)")
+            let widths = digits.map(\.count)
+            XCTAssertLessThanOrEqual((widths.max() ?? 0) - (widths.min() ?? 0), 2, "All three are zeros at \(size)")
+        }
+    }
+
+    func testNumberPadActionButtonsShowTheirWholeTextWithLargeText() throws {
+        for lineHeight in [nil, CGFloat(18)] {
+            for size in [DynamicTypeSize.large, .accessibility5] {
+                let button = NumberPadActionButton(text: "Bitcoin", titleLineHeight: lineHeight, color: .white) {}
+                let pixels = try whitePixels(of: button, size: size)
+                let rows = pixels.points.map(\.y)
+
+                XCTAssertEqual(pixels.height, 28)
+                XCTAssertGreaterThanOrEqual(try XCTUnwrap(rows.min()), 3, "The text is cut off at the top at \(size)")
+                XCTAssertLessThanOrEqual(try XCTUnwrap(rows.max()), 24, "The text is cut off at the bottom at \(size)")
+            }
+        }
+    }
+
+    /// Where `view` draws in white, at one pixel a point.
+    private func whitePixels(of view: some View, size: DynamicTypeSize) throws -> (width: Int, height: Int, points: [(x: Int, y: Int)]) {
+        let image = try XCTUnwrap(ImageRenderer(content: view.environment(\.dynamicTypeSize, size)).cgImage)
+        let (width, height) = (image.width, image.height)
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let pixels = try XCTUnwrap(context.data).bindMemory(to: UInt8.self, capacity: width * height)
+        let points = (0 ..< width * height).filter { pixels[$0] > 200 }.map { (x: $0 % width, y: $0 / width) }
+        return (width, height, points)
+    }
+
     private func height(of view: some View, width: CGFloat, size: DynamicTypeSize) -> CGFloat {
         let controller = UIHostingController(rootView: view.environment(\.dynamicTypeSize, size))
         return controller.sizeThatFits(in: CGSize(width: width, height: 10000)).height

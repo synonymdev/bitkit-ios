@@ -280,9 +280,20 @@ final class PaymentRequestsModelTests: XCTestCase {
         }
     }
 
+    func testARequestWhoseDeliveryFailedDoesNotReadAsSent() {
+        let sent = PaymentRequestSentView.content(for: .requested)
+        XCTAssertEqual(t(sent.title), "Sent")
+        XCTAssertEqual(sent.image, "check")
+
+        let failed = PaymentRequestSentView.content(for: .failed)
+        XCTAssertEqual(t(failed.title), "Payment Request")
+        XCTAssertEqual(failed.image, "cross")
+        XCTAssertEqual(t(failed.headline), "Failed To Send")
+        XCTAssertEqual(t(failed.description), "Unavailable")
+    }
+
     func testTagsChosenOnARequestAreKeptForItsPaymentOnce() {
         let tags = TagManager()
-        tags.addTagToSelection("lunch")
 
         tags.preserveSelectedTags(for: received(1).id)
         XCTAssertTrue(tags.consumePreservedTags(for: received(1).id))

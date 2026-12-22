@@ -106,6 +106,19 @@ final class PaykitMemoryLedger: PaykitOutcomeLedgerStoring, @unchecked Sendable 
     }
 }
 
+final class PaykitMemoryDismissedRequests: PaykitDismissedRequestStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var keys: Set<String> = []
+
+    func load() throws -> Set<String> {
+        lock.withLock { keys }
+    }
+
+    func save(_ keys: Set<String>) throws {
+        lock.withLock { self.keys = keys }
+    }
+}
+
 final class PaykitMemorySentRequests: PaykitSentRequestStoring, @unchecked Sendable {
     private let lock = NSLock()
     private var requests: [PaykitSentRequest]
