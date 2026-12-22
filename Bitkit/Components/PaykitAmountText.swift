@@ -13,8 +13,28 @@ struct PaykitAmountText: View {
         if let sats = PaykitBitcoin.sats(amount) ?? PaykitBitcoin.satsRoundedUp(amount) {
             MoneyText(sats: Int(clamping: sats), size: size, symbol: true,
                       prefix: prefix, color: color, symbolColor: .textSecondary, fillsWidth: false)
+        } else if let dollars = Self.dollarText(amount) {
+            if size == .display {
+                DisplayText("<accent>\(prefix)$</accent> " + dollars, textColor: color,
+                            accentColor: .textSecondary, accentFont: Fonts.extraBold, fillsWidth: false, autoSize: false)
+                    .lineLimit(1).minimumScaleFactor(0.5)
+            } else {
+                sized(prefix + "$" + dollars)
+            }
         } else {
             sized(prefix + Self.assetText(amount))
+        }
+    }
+
+    /// A USD or USDT value in the user's locale without its sign, nil for another asset or a value finer than its units.
+    static func dollarText(_ amount: Amount, locale: Locale = .current) -> String? {
+        guard let asset = PaykitAsset(rawValue: amount.asset), let units = try? PaykitAmount(asset: asset, value: amount.value).atomic else {
+            return nil
+        }
+        switch asset {
+        case .btc: return nil
+        case .usd: return formatFiatAmount(Decimal(units) / 100, locale: locale)
+        case .usdt: return usdtExactAmount(units, locale: locale)
         }
     }
 

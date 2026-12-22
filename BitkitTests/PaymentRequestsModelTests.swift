@@ -1,0 +1,183 @@
+@testable import Bitkit
+import Foundation
+import Paykit
+import XCTest
+
+@MainActor
+final class PaymentRequestsModelTests: XCTestCase {
+    private final class FakeHost: PaykitRequestsHost, @unchecked Sendable {
+        var incoming: [PaykitIncomingRequest] = []
+        var sent: [PaykitSentRequest] = []
+        var beingPaid: Set<RequestId> = []
+        private(set) var declined: [RequestId] = []
+
+        var requestsBeingPaid: Set<RequestId> {
+            beingPaid
+        }
+
+        func incomingRequests() async throws -> [PaykitIncomingRequest] {
+            incoming
+        }
+
+        func sentRequests() async throws -> [PaykitSentRequest] {
+            sent
+        }
+
+        func decline(_ id: RequestId) async throws {
+            declined.append(id)
+            incoming.removeAll { $0.id == id }
+        }
+
+        func pay(_: RequestId, plan _: PaykitPaymentPlan, held _: PaymentRefusal?) async throws -> PaykitPayResult {
+            throw PaykitRequestsError.unknownRequest
+        }
+
+        func sendRequest(
+            to _: String, sats _: UInt64, note _: String, expiresAt _: Date?, endpoints _: [ListEndpoint]
+        ) async throws -> PaykitSentRequest {
+            throw PaykitRequestsError.unknownRequest
+        }
+
+        func cancelSentRequest(_: UUID) async throws {}
+    }
+
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+    private let host = FakeHost()
+    private lazy var date = start
+    private let checks = PaykitPaymentChecks(
+        url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+    )
+
+    private lazy var model = PaymentRequestsModel(host: host, checks: checks, now: { [unowned self] in date })
+
+    private func received(
+        _ hash: UInt8, status: OneTimeRequestStatus = .open, expiresIn seconds: TimeInterval? = 3600, asset: String = "btc"
+    ) -> PaykitIncomingRequest {
+        PaykitIncomingRequest(
+            OneTimeRequest(
+                id: RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data(repeating: hash, count: 32)), record: Data([hash]),
+                amount: Amount(asset: asset, value: "0.000015"), paymentReference: "Coffee", label: nil,
+                proposalExpiresAtMs: seconds.map { UInt64(start.addingTimeInterval($0).timeIntervalSince1970 * 1000) }, status: status,
+                held: nil, manualOnly: true, divergent: false, receipt: nil
+            ),
+            payee: "pubkypayee"
+        )
+    }
+
+    private func sent(_ age: TimeInterval, status: PaykitSentRequest.Status = .requested) -> PaykitSentRequest {
+        PaykitSentRequest(
+            id: UUID(), payer: "pubkypayer", sats: 1000, note: "", createdAt: start.addingTimeInterval(-age), expiresAt: nil, invoice: nil,
+            address: "bcrt1qrequest", status: status
+        )
+    }
+
+    func testTheListsSplitWhatWaitsFromWhatEndedNewestFirst() async {
+        let (older, newer, paid) = (sent(200), sent(100), sent(50, status: .paid))
+        host.sent = [older, paid, newer]
+        host.incoming = [received(1), received(2, status: .cancelled), received(3, status: .beingPaidHere)]
+
+        await model.load()
+
+        XCTAssertEqual(model.pending.map(\.id), [.incoming(received(1).id)], "Only what the user can answer rings the bell")
+        XCTAssertEqual(
+            model.active.map(\.id),
+            [.incoming(received(1).id), .incoming(received(3).id), .sent(newer.id), .sent(older.id)]
+        )
+        XCTAssertEqual(model.history.map(\.id), [.sent(paid.id), .incoming(received(2).id)])
+    }
+
+    func testMovementShowsOnlyOnceAPaymentWasMade() {
+        XCTAssertNil(PaymentRequestEntry.incoming(received(1), needsCheck: false).paymentDirection)
+        XCTAssertEqual(PaymentRequestEntry.incoming(received(1, status: .paid), needsCheck: false).paymentDirection, .incoming)
+        XCTAssertNil(PaymentRequestEntry.incoming(received(1, status: .paid), needsCheck: true).paymentDirection)
+        XCTAssertNil(PaymentRequestEntry.sent(sent(0, status: .accepted)).paymentDirection)
+        XCTAssertEqual(PaymentRequestEntry.sent(sent(0, status: .proofReceived)).paymentDirection, .outgoing)
+    }
+
+    func testARequestThatExpiresWhileTheListIsOpenLeavesItByItself() async throws {
+        host.incoming = [received(1, expiresIn: 0.2)]
+        await model.load()
+        XCTAssertEqual(model.pending.count, 1)
+        XCTAssertEqual(model.expirations, 0)
+
+        date = start.addingTimeInterval(1)
+        for _ in 0 ..< 300 where model.expirations == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertTrue(model.pending.isEmpty)
+        XCTAssertEqual(model.history.count, 1)
+        XCTAssertEqual(model.expired, [received(1).id])
+        XCTAssertEqual(model.expirations, 1)
+        await model.load()
+        XCTAssertEqual(model.expirations, 1, "One request's expiry is told once")
+    }
+
+    func testARequestAlreadyExpiredWhenItLoadsIsNotTold() async {
+        host.incoming = [received(1, expiresIn: -1)]
+
+        await model.load()
+
+        XCTAssertEqual(model.history.count, 1)
+        XCTAssertEqual(model.expirations, 0)
+    }
+
+    func testWhatKeepsARequestFromOpeningIsNamed() async throws {
+        host.incoming = [
+            received(1), received(2, status: .paid), received(3, status: .expired), received(4, status: .rejected),
+            received(5, status: .beingHandledByOtherWallet), received(6), received(7),
+        ]
+        host.beingPaid = [received(6).id]
+        try checks.save(PaykitPaymentCheck(attemptId: "a", requestHash: Data(repeating: 7, count: 32), activity: nil))
+        await model.load()
+
+        let obstacles = (1 ... 8).map { model.obstacle(toPaying: received(UInt8($0)).id) }
+
+        XCTAssertEqual(obstacles, [nil, .alreadyPaid, .expired, .unavailable, .beingPaid, .beingPaid, .beingPaid, .unavailable])
+    }
+
+    func testDismissingARequestTakesItOffTheList() async throws {
+        host.incoming = [received(1), received(2)]
+        await model.load()
+
+        try await model.decline(received(1))
+
+        XCTAssertEqual(host.declined, [received(1).id])
+        XCTAssertEqual(model.pending.map(\.id), [.incoming(received(2).id)])
+    }
+
+    func testTheRailOfASentRequestShowsOnlyWhenItOfferedOne() {
+        func option(invoice: String?, address: String?, usdtUnits: UInt64? = nil) -> PaykitPaymentOption? {
+            PaymentRequestEntry.sent(PaykitSentRequest(
+                id: UUID(), payer: "pubkypayer", sats: 1000, note: "", createdAt: start, expiresAt: nil, invoice: invoice, address: address,
+                usdtUnits: usdtUnits
+            )).paymentOption
+        }
+
+        XCTAssertEqual(option(invoice: "lnbcrt1", address: nil), .spending)
+        XCTAssertEqual(option(invoice: nil, address: "bcrt1q"), .savings)
+        XCTAssertNil(option(invoice: "lnbcrt1", address: "bcrt1q"))
+        XCTAssertEqual(option(invoice: nil, address: nil, usdtUnits: 1), .usdt)
+    }
+
+    func testTheExpiryChoiceClosestToADraftsDateIsPreselected() {
+        for expiration in PaymentRequestExpiration.allCases {
+            XCTAssertEqual(PaymentRequestExpiration.closest(to: expiration.date(from: start).addingTimeInterval(-90), from: start), expiration)
+        }
+    }
+
+    func testTagsChosenOnARequestAreKeptForItsPaymentOnce() {
+        let tags = TagManager()
+        tags.addTagToSelection("lunch")
+
+        tags.preserveSelectedTags(for: received(1).id)
+        XCTAssertTrue(tags.consumePreservedTags(for: received(1).id))
+        XCTAssertFalse(tags.consumePreservedTags(for: received(1).id))
+
+        tags.preserveSelectedTags(for: received(1).id)
+        XCTAssertFalse(tags.consumePreservedTags(for: received(2).id))
+        tags.preserveSelectedTags(for: received(1).id)
+        tags.clearSelectedTags()
+        XCTAssertFalse(tags.consumePreservedTags(for: received(1).id))
+    }
+}

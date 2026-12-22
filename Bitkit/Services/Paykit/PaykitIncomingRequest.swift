@@ -46,12 +46,22 @@ struct PaykitIncomingRequest: Identifiable {
         isPayable || status == .blocked
     }
 
+    /// When the payee sent the request. Paykit doesn't tell yet, so the screens leave the date and time out.
+    var createdAt: Date? {
+        nil
+    }
+
     /// The request as shown while `ids` are being paid: Paykit answers no read during a payment, and its record can still
-    /// call the request open right after one, so what it holds never offers a second payment.
-    func shown(beingPaid ids: Set<RequestId>) -> PaykitIncomingRequest {
-        guard isDeclinable, ids.contains(id) else { return self }
+    /// call the request open right after one, so what it holds never offers a second payment. One read earlier has expired
+    /// once its expiry passed.
+    func shown(beingPaid ids: Set<RequestId>, at date: Date = Date()) -> PaykitIncomingRequest {
+        guard isDeclinable else { return self }
         var request = self
-        request.status = .beingPaid
+        if ids.contains(id) {
+            request.status = .beingPaid
+        } else if isPayable, let expiresAt, expiresAt <= date {
+            request.status = .expired
+        }
         return request
     }
 

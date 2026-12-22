@@ -30,7 +30,7 @@ enum PaykitPayResult: Equatable {
 }
 
 /// A request this identity sent: the host's own order, kept before Paykit sends it.
-struct PaykitSentRequest: Codable, Identifiable, Equatable {
+struct PaykitSentRequest: Codable, Identifiable, Hashable {
     enum Status: String, Codable {
         /// `expired` is only shown, never stored: see `shownStatus(at:)`.
         case sending, requested, accepted, declined, cancelled, proofReceived, paid, failed, expired
@@ -99,6 +99,7 @@ protocol PaykitContactPayWallet: Sendable {
 
 /// The payer and payee calls the request flows make on the open Paykit wallet.
 protocol PaykitRequestsHost: Sendable {
+    /// The requests received, without those of a blocked payee.
     func incomingRequests() async throws -> [PaykitIncomingRequest]
     /// The requests a payment is under way for, from the user's tap until Paykit's own record shows how it ended.
     var requestsBeingPaid: Set<RequestId> { get }
@@ -115,6 +116,7 @@ protocol PaykitRequestsHost: Sendable {
     ) async throws -> PaykitSentRequest
     /// Sends a request to `payer` for `usdtUnits` of USDT, payable to this wallet's USDT address, and keeps the order.
     func sendRequest(to payer: String, usdtUnits: UInt64, note: String, expiresAt: Date?) async throws -> PaykitSentRequest
+    /// The requests sent, newest first, without those to a blocked payer.
     func sentRequests() async throws -> [PaykitSentRequest]
     func cancelSentRequest(_ id: UUID) async throws
     /// Pays a contact the plan's amount without a request: to its private list, or to `publicEndpoint` when the user
