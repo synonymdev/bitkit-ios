@@ -5,28 +5,16 @@ import os
 import Paykit
 import UIKit
 
-/// A contact whose list Paykit says needs new endpoints.
-struct PaykitWaitingList: Equatable {
-    let recipient: Data
-    /// For the log only: `used` is what the contact says and doesn't show that money arrived.
-    let reason: String
-    /// The list never reached the contact, or may not have.
-    var isUndelivered = false
-}
-
 /// The `NativeWallet` calls the contact lists make, so they can run against a fake.
 protocol PaykitListsWallet: PaykitContactsWallet {
     func identity() async throws -> Data
     func publishListTo(recipient: Data, endpoints: [PrivateListEndpoint]) async throws
-    func contactsNeedingList() async throws -> [PaykitWaitingList]
+    /// From the wallet's own copy, as Paykit knows it after a read of the feed. `used` is what the contact says and doesn't
+    /// show that money arrived.
+    func listsWaitingForEndpoints() async throws -> [ListWaitingForEndpoints]
 }
 
-extension NativeWallet: PaykitListsWallet {
-    /// The pinned Paykit can't say which lists wait for new endpoints yet, so only the wallet's own reasons renew one.
-    func contactsNeedingList() async throws -> [PaykitWaitingList] {
-        []
-    }
-}
+extension NativeWallet: PaykitListsWallet {}
 
 /// The list each contact holds now, and the invoices of every list they got. On this device only: a restored wallet gives
 /// every contact a new list, and who got which address is in its backup.
@@ -178,7 +166,7 @@ actor PaykitContactLists {
 
     private enum Reason: Equatable, CustomStringConvertible {
         case noList, addressPaid, invoicePaid, invoiceExpired, invoiceUnpayable, lightningReady, addressUnwatched, usdtChanged
-        case waiting(String)
+        case waiting(ListWaitReason)
 
         var description: String {
             switch self {
@@ -190,6 +178,7 @@ actor PaykitContactLists {
             case .lightningReady: "lightning_ready"
             case .addressUnwatched: "address_unwatched"
             case .usdtChanged: "usdt_changed"
+            case .waiting(.notDelivered): "waiting_not_delivered"
             case let .waiting(reason): "waiting_\(reason)"
             }
         }
@@ -370,7 +359,7 @@ actor PaykitContactLists {
         guard await sources.isReady() else { return }
         let identity = try await PaykitWalletContacts.publicKey(wallet.identity())
         let contacts = try await readContacts(wallet)
-        let waiting = try await wallet.contactsNeedingList()
+        let waiting = try await wallet.listsWaitingForEndpoints()
         try attempt.check()
         removed.formIntersection(contacts)
         try file.update { records in
@@ -387,13 +376,13 @@ actor PaykitContactLists {
 
     /// Gives a new list to each contact who needs one and keeps it before it is sent, so one that a crash cuts off goes out
     /// unchanged at the next pass. True when any was made.
-    private func renewLists(_ contacts: [String], waiting: [PaykitWaitingList], _ attempt: PaykitOpenAttempt) async throws -> Bool {
+    private func renewLists(_ contacts: [String], waiting: [ListWaitingForEndpoints], _ attempt: PaykitOpenAttempt) async throws -> Bool {
         let rails = await sources.rails()
         let lists = try file.load().lists.filter { contacts.contains($0.key) }
         let paid = await paidPayloads(of: lists.values)
         let usdt = await usdtAddress()
         let waiting = Dictionary(
-            waiting.compactMap { list in (try? PaykitWalletContacts.publicKey(list.recipient)).map { (Self.key($0), list) } }
+            waiting.compactMap { list in (try? PaykitWalletContacts.publicKey(list.recipient)).map { (Self.key($0), list.reason) } }
         ) { first, _ in first }
         try attempt.check()
 
@@ -434,7 +423,7 @@ actor PaykitContactLists {
 
     private func reason(
         _ list: PaykitContactListRecords.List?, rails: Rails, paid: Set<String>, usdt: (address: String?, isKnown: Bool),
-        waiting: PaykitWaitingList?
+        waiting: ListWaitReason?
     ) -> Reason? {
         guard let list else { return .noList }
         if paid.contains(list.address) {
@@ -460,8 +449,8 @@ actor PaykitContactLists {
             return .usdtChanged
         }
         // Until Paykit took the kept list, what it says is about the one before.
-        if let waiting, list.isSent, !waiting.isUndelivered || list.madeAt + Self.undeliveredPauseSecs <= sources.now() {
-            return .waiting(waiting.reason)
+        if let waiting, list.isSent, waiting != .notDelivered || list.madeAt + Self.undeliveredPauseSecs <= sources.now() {
+            return .waiting(waiting)
         }
         return nil
     }

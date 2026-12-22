@@ -29,7 +29,7 @@ final class PaykitContactListsTests: XCTestCase {
         private let ownIdentity: Data
         private var kept: [Data]
         private var denied: [Data] = []
-        private var waiting: [PaykitWaitingList] = []
+        private var waiting: [ListWaitingForEndpoints] = []
         private var failures: [Error] = []
         private var onPublish: (() -> Void)?
         private var heldPublish: CheckedContinuation<Void, Never>?
@@ -48,7 +48,7 @@ final class PaykitContactListsTests: XCTestCase {
             self.denied = denied
         }
 
-        func set(waiting: [PaykitWaitingList]) {
+        func set(waiting: [ListWaitingForEndpoints]) {
             self.waiting = waiting
         }
 
@@ -93,7 +93,7 @@ final class PaykitContactListsTests: XCTestCase {
             withdrawn.append(recipient)
         }
 
-        func contactsNeedingList() async throws -> [PaykitWaitingList] {
+        func listsWaitingForEndpoints() async throws -> [ListWaitingForEndpoints] {
             waiting
         }
 
@@ -412,13 +412,17 @@ final class PaykitContactListsTests: XCTestCase {
         let lists = makeLists()
         await receive(lists, wallet)
 
-        await wallet.set(waiting: [PaykitWaitingList(recipient: bob.bytes, reason: "used")])
-        await receive(lists, wallet)
-        await receive(lists, wallet)
+        let reasons: [ListWaitReason] = [.used, .expiring, .requested, .other]
+        for reason in reasons {
+            await wallet.set(waiting: [ListWaitingForEndpoints(recipient: bob.bytes, reason: reason)])
+            await receive(lists, wallet)
+            await receive(lists, wallet)
+        }
 
         let published = await wallet.published
-        XCTAssertEqual(published.map(\.recipient), [alice.bytes, bob.bytes, bob.bytes])
-        XCTAssertEqual(published.last?.address, "bcrt1qlist3")
+        XCTAssertEqual(published.map(\.recipient), [alice.bytes] + Array(repeating: bob.bytes, count: 1 + reasons.count))
+        XCTAssertEqual(published.map(\.address), (1 ... 6).map { "bcrt1qlist\($0)" })
+        XCTAssertEqual(published.map(\.invoice), (1 ... 6).map { "lnbcrt\($0)" })
     }
 
     func testAListStillToBeSentIsNotReplacedAgainForWhatPaykitSaysOfTheOneBefore() async throws {
@@ -426,7 +430,7 @@ final class PaykitContactListsTests: XCTestCase {
         let wallet = try makeWallet([alice])
         let lists = makeLists()
         await receive(lists, wallet)
-        await wallet.set(waiting: [PaykitWaitingList(recipient: alice.bytes, reason: "used")])
+        await wallet.set(waiting: [ListWaitingForEndpoints(recipient: alice.bytes, reason: .used)])
         await wallet.failNextPublishes([Offline()])
 
         await receive(lists, wallet)
@@ -440,7 +444,7 @@ final class PaykitContactListsTests: XCTestCase {
         let wallet = try makeWallet([alice])
         let lists = makeLists()
         await receive(lists, wallet)
-        await wallet.set(waiting: [PaykitWaitingList(recipient: alice.bytes, reason: "not_delivered", isUndelivered: true)])
+        await wallet.set(waiting: [ListWaitingForEndpoints(recipient: alice.bytes, reason: .notDelivered)])
 
         source.update { $0.now += PaykitContactLists.undeliveredPauseSecs - 1 }
         await receive(lists, wallet)
