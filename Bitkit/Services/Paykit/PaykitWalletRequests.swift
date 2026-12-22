@@ -251,11 +251,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// Whether money may have left despite `error`. Paykit answers `Recovery` also when the payment went out and only the
-    /// record of its outcome couldn't be written.
+    /// Whether money may have left despite `error`. Besides an unknown outcome, Paykit answers the other three also when the
+    /// payment went out and only the record of its outcome couldn't be written.
     private static func mayHavePaid(_ error: WalletError) -> Bool {
         switch error {
-        case .OutcomeUnknown, .Recovery: true
+        case .OutcomeUnknown, .Recovery, .Storage, .RestoreQuestionOpen: true
         default: false
         }
     }
@@ -360,15 +360,21 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         order.requestHash = requestHash
         order.msgId = sent.msgId
         order.status = Self.status(sending: sent.delivery)
-        try mutateOrders { orders in
-            if let index = orders.firstIndex(where: { $0.id == order.id }) {
-                orders[index].requestHash = orders[index].requestHash ?? requestHash
-                orders[index].msgId = sent.msgId
-                if orders[index].status == .sending {
-                    orders[index].status = Self.status(sending: sent.delivery)
+        do {
+            try mutateOrders { orders in
+                if let index = orders.firstIndex(where: { $0.id == order.id }) {
+                    orders[index].requestHash = orders[index].requestHash ?? requestHash
+                    orders[index].msgId = sent.msgId
+                    if orders[index].status == .sending {
+                        orders[index].status = Self.status(sending: sent.delivery)
+                    }
+                    order = orders[index]
                 }
-                order = orders[index]
             }
+        } catch {
+            // The request is out, so a failure to record that never fails the send: the user would send a second one.
+            // The feed matches the kept order to its record.
+            Logger.warn("Failed to record a sent Paykit request: \(error)", context: Self.context)
         }
         notifyChanged()
         return order
