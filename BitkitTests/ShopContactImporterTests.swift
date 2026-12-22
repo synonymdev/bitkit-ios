@@ -218,6 +218,20 @@ final class ShopContactImporterTests: XCTestCase {
         XCTAssertEqual(saves, [first])
     }
 
+    func testASellerDeletedDuringItsOwnSaveIsRemovedAgain() async throws {
+        let (sold, owner) = ("pubky\(seller)", "pubky\(buyer)")
+        let deleted = try DeletedContacts(defaults: makeIsolatedDefaults())
+        let host = RecordingContactsHost(saved: [], blocked: [])
+        // The user's removal runs before the seller is saved, so it finds nothing to remove.
+        await host.whenSaving(sold) { deleted.add(sold, of: owner) }
+
+        let changed = try await ShopContactImporter.saveContacts(to: host, deleted: deleted)([sold], owner) { true }
+
+        XCTAssertFalse(changed)
+        let saved = try await host.contacts()
+        XCTAssertTrue(saved.isEmpty)
+    }
+
     func testADeletedSellerStaysAwayAfterARelaunchUntilTheUserAddsIt() async throws {
         let (owner, sold) = ("pubky\(buyer)", "pubky\(seller)")
         let defaults = try makeIsolatedDefaults()
@@ -287,5 +301,7 @@ private actor RecordingContactsHost: PaykitContactsHost {
         return true
     }
 
-    func removeContact(publicKey _: String) async throws {}
+    func removeContact(publicKey: String) async throws {
+        saved.removeAll { $0 == publicKey }
+    }
 }

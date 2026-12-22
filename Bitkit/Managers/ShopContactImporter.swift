@@ -41,8 +41,11 @@ final class ShopContactImporter {
                 try Task.checkCancellation()
                 guard await isStillCurrent() else { throw PubkyServiceError.identityChanged }
                 // Read for each seller: the user can delete one while the page is saved.
-                guard !deleted.contains(publicKey, of: owner) else { continue }
-                if try await host.saveContactUnlessBlocked(publicKey: publicKey) {
+                guard !deleted.contains(publicKey, of: owner), try await host.saveContactUnlessBlocked(publicKey: publicKey) else { continue }
+                // A removal during the save may have found nothing to remove yet.
+                if deleted.contains(publicKey, of: owner) {
+                    try await host.removeContact(publicKey: publicKey)
+                } else {
                     changed = true
                 }
             }
