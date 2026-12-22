@@ -2887,6 +2887,14 @@ extension LightningService {
         }
     }
 
+    /// Whether the node ever synced its on-chain wallet. Until then, as right after a restore, it lists none of its
+    /// on-chain payments.
+    func hasSyncedOnchain() async -> Bool {
+        await (try? ServiceQueue.background(.ldk) { [self] in
+            node?.status().latestOnchainWalletSyncTimestamp != nil
+        }) ?? false
+    }
+
     /// Refresh all cached values asynchronously
     /// Fetches from LDK on background queue, updates cache on main actor
     func refreshCache() async {

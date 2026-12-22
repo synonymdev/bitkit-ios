@@ -1,6 +1,9 @@
 @testable import Bitkit
 import BitkitCore
+import LDKNode
 import os
+import enum Paykit.MethodOutcome
+import struct Paykit.MethodPayment
 import XCTest
 
 /// Paykit payments from savings and from a hardware wallet, over the wallet's own send journal and a fake node.
@@ -82,6 +85,40 @@ final class PaykitOnchainRailTests: XCTestCase {
 
         XCTAssertEqual(node.broadcasts, 0)
         XCTAssertEqual(journal.snapshot(), [earlier])
+    }
+
+    func testARestoredWalletPaysNoRequestUntilItsNodeSyncedAndKnowsWhatItPaid() async throws {
+        let isSynced = OSAllocatedUnfairLock(initialState: false)
+        let address = address
+        let payment = LDKNode.PaymentDetails(
+            id: "aa", kind: .onchain(txid: "aa", status: .unconfirmed), amountMsat: 1_500_000, feePaidMsat: 0, direction: .outbound,
+            status: .succeeded, latestUpdateTimestamp: 1
+        )
+        let output = LDKNode.TxOutput(scriptpubkey: "", scriptpubkeyType: "v0_p2wpkh", scriptpubkeyAddress: address, value: 1500, n: 0)
+        // The node lists nothing before its first sync, rather than failing.
+        let reads = PaykitOnchainReads(
+            payments: { isSynced.withLock { $0 } ? [payment] : [] }, outputs: { _ in [output] }, hasSynced: { isSynced.withLock { $0 } }
+        )
+        let plans = PaykitPaymentPlans()
+        let journal = PaykitMethodJournal(store: PaykitMemoryJournalStore())
+        let method = PaykitWalletPaymentMethod(rails: rails(reads: reads, plans: plans), journal: journal)
+        var plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 7, savingsFeeCapSats: 300)
+        plan.paysFor = "request-1"
+
+        for (attemptId, isSyncedNow, reason) in [
+            ("attempt-1", false, "payment history unavailable"), ("attempt-2", true, PaykitPaymentRefusal.addressAlreadyPaid.rawValue),
+        ] {
+            isSynced.withLock { $0 = isSyncedNow }
+            let outcome = try await plans.during(plan) {
+                try await method.pay(payment: MethodPayment(
+                    endpoint: "btc-regtest-p2wpkh", payload: address, amount: PaykitBitcoin.amount(sats: 1500), attemptId: attemptId,
+                    paymentReference: nil
+                ))
+            }
+            XCTAssertEqual(outcome, .failed)
+            XCTAssertEqual(try journal.attempt(attemptId)?.failureReason, reason)
+        }
+        XCTAssertEqual(node.broadcasts, 0)
     }
 
     // MARK: Spending
@@ -228,10 +265,14 @@ final class PaykitOnchainRailTests: XCTestCase {
 
     // MARK: Helpers
 
-    private func rails(_ swaps: FakeSwaps? = nil) -> PaykitLivePaymentRails {
+    private func rails(
+        _ swaps: FakeSwaps? = nil, reads: PaykitOnchainReads? = nil, plans: PaykitPaymentPlans = PaykitPaymentPlans()
+    ) -> PaykitLivePaymentRails {
         let chain = chain!
         return PaykitLivePaymentRails(
+            plans: plans,
             sends: sends,
+            onchainReads: reads,
             signedSends: PaykitSignedSends(broadcast: { try await chain.broadcast($0, $1) }, isOut: { _, _ in chain.isOut }),
             swaps: swaps?.swaps,
             savingsSends: OnchainSendAttemptService(store: journal, localFollowup: NoFollowup()),

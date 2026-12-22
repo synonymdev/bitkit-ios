@@ -256,7 +256,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         if try await onchainReads.hasSentElsewhere(address) {
             return true
         }
-        guard let payments = await onchainReads.payments() else { throw PaykitRailUnavailable() }
+        guard let payments = await onchainReads.history() else { throw PaykitRailUnavailable() }
         for payment in payments where payment.direction == .outbound && payment.status != .failed {
             guard case let .onchain(txid, _) = payment.kind, let outputs = await onchainReads.outputs(txid) else { continue }
             if Self.paidSats(outputs, to: address) > 0 {
@@ -641,7 +641,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
 
     func receivedOnchain(address: String, sats: UInt64) async throws -> UInt64? {
         // The node's reads ignore cancellation, so it is checked after each.
-        let payments = await onchainReads.payments()
+        let payments = await onchainReads.history()
         try Task.checkCancellation()
         guard let payments else { throw PaykitRailUnavailable() }
         var received: UInt64 = 0
@@ -994,6 +994,8 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
 struct PaykitOnchainReads: Sendable {
     var payments: @Sendable () async -> [LDKNode.PaymentDetails]?
     var outputs: @Sendable (_ txid: String) async -> [LDKNode.TxOutput]?
+    /// Whether the node ever synced on-chain, without which its list is empty whatever it paid or received.
+    var hasSynced: @Sendable () async -> Bool = { true }
     /// Whether Spark or the activity, a hardware wallet's too, shows a payment to `address`. Throws while neither can tell.
     var hasSentElsewhere: @Sendable (_ address: String) async throws -> Bool = { _ in false }
 
@@ -1001,6 +1003,7 @@ struct PaykitOnchainReads: Sendable {
         Self(
             payments: { await lightning.listPayments() },
             outputs: { await lightning.getTransactionDetails(txid: $0, walletIndex: lightning.currentWalletIndex)?.outputs },
+            hasSynced: { await lightning.hasSyncedOnchain() },
             hasSentElsewhere: { address in
                 if try await CoreService.shared.activity.hasSentOnchain(to: address) {
                     return true
@@ -1010,6 +1013,12 @@ struct PaykitOnchainReads: Sendable {
                 return try await hasWithdrawn(SparkManager.shared.hasWithdrawn(to: address), isSparkUnread: isSparkUnread)
             }
         )
+    }
+
+    /// The node's payments; nil while it can't tell them.
+    func history() async -> [LDKNode.PaymentDetails]? {
+        guard await hasSynced() else { return nil }
+        return await payments()
     }
 
     /// What Spark's answer says of a payment to an address. One it doesn't list isn't there, nor does a payment from
