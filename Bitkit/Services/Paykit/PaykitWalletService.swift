@@ -56,7 +56,7 @@ final class PaykitWalletService: Sendable {
     private static let retryDelay: Duration = .seconds(30)
 
     private let lifecycle: PaykitWalletLifecycle<NativeWallet>
-    /// The sign-in through Pubky Ring, which enrolls the wallet of a pubky Ring signs for.
+    /// The sign-in through Pubky Ring, which enrolls the wallet of a pubky Ring manages.
     let ringSignIn: PaykitRingSignIn
 
     private init() {
@@ -113,8 +113,10 @@ final class PaykitWalletService: Sendable {
     func openForWake() async -> [PaykitIncomingRequest]? {
         await lifecycle.whileClosed { attempt in
             // Checked in turn, as `openWallet` does: a wipe or sign-out queued before the wake has ended by now.
+            // A pubky linked from Pubky Ring registers no wake.
             guard await Self.allowsOpen(), PaykitFeatureFlags.isUIEnabled, Env.paykitDispatchOrigin != nil,
-                  let secretKeyHex = Self.heldSecretKeyHex(), let identity = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+                  AdoptedPubkyReference.current == nil, let secretKeyHex = Self.heldSecretKeyHex(),
+                  let identity = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
             else { return nil }
             var wake = PaykitWalletWake(homeserver: { PaykitHomeserver.app() }, includesUsdt: Env.isUsdtEnabled)
             wake.identity = { identity }
@@ -133,10 +135,22 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    func start() async {
+    /// Answers with what kept the wallet closed, if anything did.
+    @discardableResult
+    func start() async -> Error? {
         await PaykitWalletStarts.shared.begin()
-        await lifecycle.start()
+        let failure = await lifecycle.start()
         PaykitWalletStarts.end()
+        return failure
+    }
+
+    /// Whether `failure` kept the wallet closed because another installation signs for the identity. Paykit answers so
+    /// before it changes anything, and only `restoreOwnSigner` or `takeOverSigning` would take signing over.
+    static func isManagedElsewhere(_ failure: Error?) -> Bool {
+        switch failure as? WalletError {
+        case .NotSigner, .SignerRestoreRequired: true
+        default: false
+        }
     }
 
     /// Ends the feed and releases the store's writer, so another handle can open it. A sign-out and a profile deletion stop
@@ -227,14 +241,24 @@ final class PaykitWalletService: Sendable {
         return await MainActor.run { WipeCoordinator.shared.allowsWalletWork && !PubkyProfileManager.isProfileDeletionInFlight }
     }
 
-    /// The key of the identity the wallet opens for. A pubky linked from Pubky Ring is Ring's: Bitkit enrolls only an identity
-    /// whose key it holds itself.
+    /// The key of the identity the wallet opens for: Bitkit's own, or for a pubky linked from Pubky Ring the one Ring shares,
+    /// read each time and never kept.
     static func heldSecretKeyHex(
-        isLinkedFromRing: Bool = AdoptedPubkyReference.current != nil,
-        storedKey: () -> String? = { try? Keychain.loadString(key: .pubkySecretKey) }
+        adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
+        storedKey: () -> String? = { try? Keychain.loadString(key: .pubkySecretKey) },
+        sharedKey: (String, String) -> String? = SharedPubkyKeychain.loadSecret
     ) -> String? {
-        guard !isLinkedFromRing, let key = storedKey(), !key.isEmpty else { return nil }
+        let key = if let adopted { sharedKey(adopted.sourceApp, adopted.pubky) } else { storedKey() }
+        guard let key, !key.isEmpty else { return nil }
         return key
+    }
+
+    /// Whether an open of the current identity's wallet may take signing back. Never from Pubky Ring: the user passes a pubky
+    /// linked from it on in Ring, so its signer is restored only there.
+    static func signerRestore(
+        _ attempt: PaykitOpenAttempt, adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current
+    ) -> () throws -> Void {
+        adopted == nil ? attempt.takeSignerRestore : { throw WalletError.SignerRestoreRequired }
     }
 
     /// The host of the app's wallet: it pays with the app's own payment method.
@@ -253,10 +277,9 @@ final class PaykitWalletService: Sendable {
 
     private static func openWallet(_ attempt: PaykitOpenAttempt) async throws -> NativeWallet? {
         guard await allowsOpen(), PaykitFeatureFlags.isUIEnabled, let dispatchOrigin = Env.paykitDispatchOrigin else { return nil }
-        if let adopted = AdoptedPubkyReference.current {
-            guard let identity = PubkyPublicKeyFormat.normalized(adopted.pubky),
-                  let wallet = try await PaykitRingWallet.open(pubky: identity, attempt: attempt)
-            else { return nil }
+        if let identity = AdoptedPubkyReference.current.flatMap({ PubkyPublicKeyFormat.normalized($0.pubky) }),
+           let wallet = try await PaykitRingWallet.open(pubky: identity, attempt: attempt)
+        {
             feedReads.opened(identity: identity)
             return wallet
         }
@@ -296,7 +319,7 @@ final class PaykitWalletService: Sendable {
             identity: identity
         )
         let wallet = try await flow.open(
-            identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, takeSignerRestore: attempt.takeSignerRestore
+            identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, takeSignerRestore: signerRestore(attempt)
         )
         feedReads.opened(identity: identity)
         return wallet

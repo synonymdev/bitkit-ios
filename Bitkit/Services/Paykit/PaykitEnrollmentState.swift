@@ -14,7 +14,7 @@ struct PaykitEnrollmentState: Codable, Equatable {
     var appId: Data?
     var identity: String?
     var scopes: String?
-    /// The homeserver session Pubky Ring granted with its approval, for an identity Ring signs for.
+    /// The homeserver session Pubky Ring granted with its approval, for an identity Ring manages.
     var ringSession: String?
 
     static func fresh(

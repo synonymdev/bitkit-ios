@@ -1620,6 +1620,87 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testAPubkyAnotherInstallationManagesIsLeftAsItWas() async throws {
+        let savedReference = AdoptedPubkyReference.current
+        let savedCheck = PubkyProfileManager.isAdoptedIdentityManagedElsewhere
+        defer {
+            AdoptedPubkyReference.current = savedReference
+            PubkyProfileManager.isAdoptedIdentityManagedElsewhere = savedCheck
+        }
+        AdoptedPubkyReference.current = nil
+        let calls = TeardownEvents()
+        PubkyProfileManager.isAdoptedIdentityManagedElsewhere = {
+            XCTAssertEqual(AdoptedPubkyReference.current?.pubky, "ring-identity", "Asked while the pubky is the current one")
+            calls.record("asked")
+            return true
+        }
+        let manager = PubkyProfileManager()
+
+        do {
+            _ = try await manager.adoptRingIdentity(
+                pubky: "ring-identity",
+                loadSecret: { _, _ in String(repeating: "02", count: 32) },
+                signIn: { _ in calls.record("signed in") },
+                signOut: { calls.record("signed out") },
+                fetchProfile: { _ in
+                    XCTFail("The sign-in ends before the profile")
+                    return nil
+                }
+            )
+            XCTFail("Bitkit may not sign in by itself")
+        } catch is PubkyProfileManager.RingManagesIdentity {}
+
+        XCTAssertEqual(calls.take(), ["signed in", "asked", "signed out"])
+        XCTAssertNil(AdoptedPubkyReference.current)
+        XCTAssertNil(manager.publicKey)
+        XCTAssertFalse(manager.isAuthenticated)
+        XCTAssertFalse(manager.isAdoptingRingIdentity)
+    }
+
+    @MainActor
+    func testRingIsAskedOnlyForAPubkyItManages() async {
+        let profile = makeProfile(publicKey: "pubky" + String(repeating: "y", count: 52), name: "Alice")
+        func signIn(isManaged: Bool, isOpen: Bool = false, ending: PaykitRingSignIn.Ending = .signedIn) async -> ([String], Error?) {
+            let manager = PubkyProfileManager()
+            var steps: [String] = []
+            do {
+                let adopted = try await manager.signInWithRingIdentity(
+                    pubky: profile.publicKey,
+                    isRequestOpen: { _ in isOpen },
+                    askRing: { _ in
+                        steps.append("ask")
+                        return ending
+                    },
+                    adopt: { _ in
+                        steps.append("adopt")
+                        // Once Ring approved Bitkit, its wallet opens with that approval.
+                        guard !isManaged || steps.contains("ask") else { throw PubkyProfileManager.RingManagesIdentity() }
+                        return profile
+                    }
+                )
+                XCTAssertEqual(adopted?.publicKey, profile.publicKey)
+                return (steps, nil)
+            } catch {
+                return (steps, error)
+            }
+        }
+
+        let own = await signIn(isManaged: false)
+        XCTAssertEqual(own.0, ["adopt"])
+        XCTAssertNil(own.1)
+        let managed = await signIn(isManaged: true)
+        XCTAssertEqual(managed.0, ["adopt", "ask", "adopt"])
+        XCTAssertNil(managed.1)
+        let open = await signIn(isManaged: true, isOpen: true)
+        XCTAssertEqual(open.0, ["ask", "adopt"], "An open request goes on without another look")
+        let cancelled = await signIn(isManaged: true, ending: .cancelled)
+        XCTAssertEqual(cancelled.0, ["adopt", "ask"])
+        XCTAssertTrue(cancelled.1 is CancellationError, "Nothing to show")
+        let failed = await signIn(isManaged: true, ending: .failed)
+        XCTAssertTrue(failed.1 is PaykitRingSignIn.Failed)
+    }
+
+    @MainActor
     func testASignInThroughRingLeftOpenSignsInOnceRingApprovedBitkit() async throws {
         let (pubky, other) = ("pubky" + String(repeating: "y", count: 52), "pubky" + String(repeating: "b", count: 52))
         func adopted(_ ending: PaykitRingSignIn.Ending?, signedIn: String? = nil, isInitialized: Bool = true) async throws -> [String] {

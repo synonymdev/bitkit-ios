@@ -54,7 +54,7 @@ struct PubkyChoiceView: View {
     ) async throws -> PubkyProfile? {
         pubkyProfile.cancelRingIdentityLookups(except: pubky)
         do {
-            return try await pubkyProfile.adoptRingIdentity(pubky: pubky)
+            return try await pubkyProfile.signInWithRingIdentity(pubky: pubky)
         } catch {
             reloadRows()
             throw error
@@ -127,6 +127,10 @@ struct PubkyChoiceView: View {
         .background(Color.customBlack)
         .navigationBarHidden(true)
         .task(id: ringLoadGeneration) { await loadIdentities() }
+        .onDisappear {
+            // Back ends the wait for Ring. Its request stays open, for the next tap on the row or Ring's return.
+            Task { await PaykitWalletService.shared.ringSignIn.pause() }
+        }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }
             pubkyProfile.forgetRingIdentityMisses()

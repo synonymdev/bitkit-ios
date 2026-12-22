@@ -655,10 +655,8 @@ actor PubkySessionService {
                     return
                 }
             } else {
-                // With no session, only the identity whose key Bitkit holds now, never a Ring identity or a removed key.
-                guard AdoptedPubkyReference.current == nil, let stored = try? Keychain.loadString(key: .pubkySecretKey),
-                      !stored.isEmpty, stored == secretKeyHex
-                else { throw PubkyServiceError.identityChanged }
+                // With no session, only the identity whose key Bitkit reads now, never one with a removed key.
+                guard PaykitWalletService.heldSecretKeyHex() == secretKeyHex else { throw PubkyServiceError.identityChanged }
             }
             _ = try await self.signInNow(secretKeyHex: secretKeyHex, epoch: epoch, startsPaykitWallet: false)
         }

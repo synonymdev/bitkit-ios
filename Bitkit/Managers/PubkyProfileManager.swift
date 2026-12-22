@@ -661,11 +661,46 @@ class PubkyProfileManager: ObservableObject {
         }
     }
 
-    /// Signs in with a pubky owned by Pubky Ring. The secret is read just-in-time and never persisted here.
+    /// Signs in with a pubky the user picked from Pubky Ring: with the key Ring shares, unless Ring manages the pubky. Then
+    /// Bitkit asks Ring to approve it first, or goes on with a request that is still open.
+    func signInWithRingIdentity(
+        pubky: String,
+        isRequestOpen: ((String) async -> Bool)? = nil,
+        askRing: (String) async -> PaykitRingSignIn.Ending = { await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0) },
+        adopt: ((String) async throws -> PubkyProfile?)? = nil
+    ) async throws -> PubkyProfile? {
+        let isRequestOpen = isRequestOpen ?? { await PaykitWalletService.shared.ringSignIn.isOpen(for: $0) }
+        let adopt = adopt ?? { try await self.adoptRingIdentity(pubky: $0) }
+        if await !isRequestOpen(pubky) {
+            do {
+                return try await adopt(pubky)
+            } catch is RingManagesIdentity {}
+        }
+        switch await askRing(pubky) {
+        case .signedIn: return try await adopt(pubky)
+        case .cancelled: throw CancellationError()
+        case .failed: throw PaykitRingSignIn.Failed()
+        }
+    }
+
+    /// Ring, or another app it approved, signs for the pubky.
+    struct RingManagesIdentity: Error {}
+
+    /// Whether another installation signs for the pubky just adopted, by Paykit's answer to Bitkit setting its wallet up. No
+    /// answer in time, or a wallet that doesn't open now, counts as no: the sign-in goes on, and the wallet opens later.
+    static var isAdoptedIdentityManagedElsewhere: @MainActor () async -> Bool = {
+        guard isNodeRunning() else { return false }
+        let failure = await withDeadline(.seconds(20)) { await PaykitWalletService.shared.start() }
+        return PaykitWalletService.isManagedElsewhere(failure ?? nil)
+    }
+
+    /// Signs in with a pubky owned by Pubky Ring. The secret is read just-in-time and never persisted here. Throws
+    /// `RingManagesIdentity`, signed out again, when Bitkit may not set the pubky up by itself.
     func adoptRingIdentity(
         pubky: String,
         loadSecret: (String, String) -> String? = SharedPubkyKeychain.loadSecret,
         signIn: @escaping @Sendable (String) async throws -> Void = { try await PubkyProfileManager.signInWithRingKey($0) },
+        signOut: @escaping @Sendable () async throws -> Void = { try await PubkyService.signOut() },
         fetchProfile: (@Sendable (String) async -> PubkyProfile?)? = nil
     ) async throws -> PubkyProfile? {
         guard !Self.isRingAdoptionInFlight else {
@@ -693,6 +728,10 @@ class PubkyProfileManager: ObservableObject {
                 try await signIn(secretKeyHex)
                 return publicKey
             }.value
+            if await Self.isAdoptedIdentityManagedElsewhere() {
+                try await Task.detached { try await signOut() }.value
+                throw RingManagesIdentity()
+            }
         } catch {
             if let currentAdoptedIdentity = AdoptedPubkyReference.current,
                currentAdoptedIdentity.sourceApp == sourceApp,
