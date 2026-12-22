@@ -99,7 +99,7 @@ final class PaykitWalletWakeTests: XCTestCase {
         }.openForWake()
 
         XCTAssertEqual(appId, Data([4]), "The installed App ID is loaded, never a new enrollment")
-        XCTAssertEqual(requests?.map(\.id.requestHash), [Data(repeating: 1, count: 32)])
+        XCTAssertEqual(requests?.map(\.requestId.requestHash), [Data(repeating: 1, count: 32)])
         XCTAssertEqual(requests?.first?.payee, payee.publicKey)
         let calls = await wallet.calls
         XCTAssertEqual(calls, [.receive, .receive, .requests, .shutdown], "No payment resumes and no Allowance pays")

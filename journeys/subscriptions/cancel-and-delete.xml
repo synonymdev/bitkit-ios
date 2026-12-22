@@ -11,10 +11,10 @@
     period ends, then moves to EXPIRED.
   </description>
   <actions>
-    <action>Launch the E2E Bitkit app with an active subscription the payer accepted, per review-and-subscribe.xml</action>
+    <action>Launch the E2E Bitkit app with an active subscription the payer accepted, with its first period paid, per review-and-subscribe.xml</action>
     <action>Have the creator send a second proposal, "Journey Sub Two", and leave it unaccepted so it stays pending with no paid periods</action>
     <action>On the payer instance, open the drawer menu, tap Subscriptions, and tap the active "Journey Sub" row</action>
-    <action>Verify the detail footer shows Cancel carrying the cross icon, alongside More Info when the subscription has a description</action>
+    <action>Verify the detail footer shows Cancel (id "SubscriptionCancel") carrying the cross icon, alongside More Info when the subscription has a description</action>
     <action>Tap Cancel</action>
     <action>Verify the sheet title reads "Cancel Subscription", the cross illustration is shown, and the swipe control reads "Swipe To Cancel"</action>
     <action>Swipe the confirm control to the end</action>

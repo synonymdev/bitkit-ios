@@ -170,8 +170,21 @@ final class PaykitWalletService: Sendable {
         await lifecycle.shutdown { wallet in
             await cleanup.run { _ in await PaykitPublicEndpoints.shared.withdraw(wallet) }
         }
-        // The requests screens and the header's count reload, and show none once the wallet is gone.
+        await Self.forgetIdentityState()
+    }
+
+    /// The identity's reminders go with it; the requests screens and the header's count reload, and show none once the wallet
+    /// is gone.
+    private static func forgetIdentityState() async {
+        await forgetReminders()
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+    }
+
+    /// iOS shows a scheduled reminder whether or not Paykit is on, and a tap would open nothing. The next wallet's first feed
+    /// read schedules them again.
+    private static func forgetReminders() async {
+        await PaykitSubscriptionReminders.removeAll()
+        await MainActor.run { PaykitSubscriptionReminders.Tap.shared.due = nil }
     }
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe. The endpoints were withdrawn when the wipe
@@ -179,6 +192,7 @@ final class PaykitWalletService: Sendable {
     func wipe() async throws {
         await ringSignIn.stop()
         try await lifecycle.wipe()
+        await Self.forgetIdentityState()
     }
 
     /// Publishes the public endpoints now, after something they show changed, rather than at the next `receive`.
@@ -206,6 +220,7 @@ final class PaykitWalletService: Sendable {
             // The stored requests are readable now, even before a receive brings anything new.
             NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
         },
+        nothingToOpen: { await forgetReminders() },
         endFeedWait: { feedWaker.reset() },
         // A closed or wiped wallet's reads count for nothing.
         feedEnded: { feedReads.closed() },
@@ -400,6 +415,8 @@ final class PaykitWalletService: Sendable {
                     await PaykitWalletRequests.shared.afterReceive(wallet, end: PaykitFeedReadEnd(report), returnedAt: returnedAt)
                     guard !Task.isCancelled else { return }
                     await PaykitPublicEndpoints.shared.afterReceive(wallet, in: attempt)
+                    guard !Task.isCancelled else { return }
+                    await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
                     guard !Task.isCancelled else { return }
                 }
                 try await wallet.flush()

@@ -49,9 +49,10 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
   dismissed. It opens a sheet (`PaymentRequestsSheet`) with up to three of them, each with Pay and
   Dismiss, and See All (`PaymentRequestsSeeAll`), which opens the Payment Requests screen
   (`PaymentRequestsScreen`): active requests, incoming and sent, under PAYMENT REQUESTS, then the
-  finished ones by date, those whose date Paykit doesn't tell under EARLIER. Until another screen
-  links to it, that screen is reachable only through the bell: to open it on an instance without a
-  waiting request, send that instance one first.
+  finished ones by date, those whose date Paykit doesn't tell under EARLIER. That screen is
+  Subscriptions' Payments tab (`Tab-payments`), so it opens from the drawer menu too; see
+  [`../subscriptions/payments-tab.xml`](../subscriptions/payments-tab.xml). A subscription's due periods are listed
+  there like requests, and a proposal only under Subscriptions.
 - Tapping a request opens its details (`PaymentRequestDetailScreen`) with its amount, status, note and,
   while it can be paid, Pay and Dismiss. A request that may already be paid shows "This
   payment may already have been paid." without Pay. A sent request has no Cancel. Requests to and from a blocked contact are
@@ -95,6 +96,8 @@ requester's app was closed. `paid-outside-paykit.xml` checks a request paid with
 be paid or dismissed, that a deleted contact can't send a new one, and that adding it again lets it.
 It does not send funds.
 
+`delete-contact-with-active-subscription.xml` checks that a contact can't be deleted while a subscription with them runs.
+
 ## Retired on Paykit v0.2
 
 These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what they test, or the
@@ -111,7 +114,6 @@ journey environment can't produce it:
   fixture can withhold a peer's payment details.
 - `unpayable-endpoint.xml`: no pre-check; Paykit judges an already-paid address when paying.
 - `payment-deadline-history.xml`: no payment deadlines.
-- `delete-contact-with-active-subscription.xml`: deleting a contact no longer checks for an active subscription.
 
 ## Identifiers used
 

@@ -4,7 +4,7 @@ import SwiftUI
 /// A payment request as the request screens list it, received or sent.
 enum PaymentRequestEntry: Identifiable {
     enum ID: Hashable {
-        case incoming(RequestId)
+        case incoming(PaykitIncomingRequest.ID)
         case sent(UUID)
     }
 
@@ -25,7 +25,7 @@ enum PaymentRequestEntry: Identifiable {
 
     var accessibilityId: String {
         switch self {
-        case let .incoming(request, _): request.id.requestHash.hex
+        case let .incoming(request, _): request.requestId.requestHash.hex + (request.id.periodStart.map { "-\($0)" } ?? "")
         case let .sent(request): request.id.uuidString
         }
     }
@@ -40,7 +40,7 @@ enum PaymentRequestEntry: Identifiable {
     var amount: Amount {
         switch self {
         case let .incoming(request, _): request.amount
-        case let .sent(request): request.usdtUnits.map(PaykitUsdt.amount(units:)) ?? PaykitBitcoin.amount(sats: request.sats)
+        case let .sent(request): request.price.wire
         }
     }
 
@@ -140,7 +140,7 @@ enum PaymentRequestEntry: Identifiable {
             }
             return request.paidViaSpending ? .spending : request.paidEndpoint.flatMap { PaykitPaymentOption(endpoint: $0) }
         case let .sent(request):
-            if request.usdtUnits != nil {
+            if request.price.asset != .btc {
                 return .usdt
             }
             switch (request.invoice, request.address) {

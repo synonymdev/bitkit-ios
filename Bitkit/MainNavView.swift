@@ -188,6 +188,17 @@ struct MainNavView: View {
             ) {
                 config in PaymentRequestsSheet(config: config)
             }
+            .sheet(
+                item: $sheets.subscriptionSheetItem,
+                // By presentation, so a late dismissal never closes the next subscription sheet shown in its place.
+                onDismiss: { sheets.hideDismissedSheet(reason: "Subscription sheet dismissed") },
+                content: subscriptionSheet
+            )
+    }
+
+    private func subscriptionSheet(_ config: SubscriptionSheetItem) -> some View {
+        SubscriptionSheet(config: config)
+            .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
     }
 
     private var navigationWithReceiveSheets: some View {
@@ -413,6 +424,7 @@ struct MainNavView: View {
                 if newStatus == .authorized {
                     settings.enableNotifications = true
                     notificationManager.requestPermission()
+                    refreshSubscriptionReminders()
                 } else {
                     settings.enableNotifications = false
                     notificationManager.unregister()
@@ -424,10 +436,12 @@ struct MainNavView: View {
                 if newValue {
                     // Request permission in case user was not prompted yet
                     notificationManager.requestPermission()
+                    refreshSubscriptionReminders()
                 } else {
                     // Disable notifications (unregister)
                     notificationManager.unregister()
                     Task { await WakeManager.shared.unregister() }
+                    PaykitSubscriptionReminders.fromScreen(refresh: false)
                 }
             }
     }
@@ -545,7 +559,8 @@ struct MainNavView: View {
         switch route {
         case .contacts, .contactsIntro, .contactDetail, .contactSaved, .contactActivity, .assignActivityContact,
              .contactImportOverview, .contactImportSelect, .addContact, .editContact, .profile, .profileIntro,
-             .pubkyChoice, .createProfile, .editProfile, .payContacts, .paymentRequests, .paymentRequestDetail:
+             .pubkyChoice, .createProfile, .editProfile, .payContacts, .paymentRequests, .paymentRequestDetail,
+             .subscriptions, .subscriptionDetail:
             contactsDestination(route)
         case .settings, .support, .languageSettings, .currencySettings, .unitSettings, .transactionSpeedSettings,
              .quickpay, .quickpayIntro, .customSpeedSettings, .tagSettings, .widgetsSettings, .notifications,
@@ -742,6 +757,22 @@ struct MainNavView: View {
                     paykitDisabledRedirectView
                 }
             })
+        case let .subscriptions(showPayments):
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    SubscriptionsView(showPayments: showPayments)
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
+        case let .subscriptionDetail(id):
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    SubscriptionDetailView(id: id)
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
         default:
             assertionFailure("No destination for \(route)")
             return AnyView(EmptyView())
@@ -829,6 +860,10 @@ struct MainNavView: View {
             .task {
                 navigation.reset()
             }
+    }
+
+    private func refreshSubscriptionReminders() {
+        PaykitSubscriptionReminders.fromScreen(refresh: true)
     }
 
     private func handleClipboardIfEnabled() {

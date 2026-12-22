@@ -64,6 +64,15 @@ class TimedSheetManager: ObservableObject {
         )
         registerSheet(highBalanceSheet)
 
+        let notificationsSheet = NotificationsTimedSheet(
+            appViewModel: appViewModel,
+            settingsViewModel: settingsViewModel,
+            hasActiveSubscription: {
+                await (try? PaykitWalletRequests.shared.subscriptions())?.contains { $0.isActive(at: Date()) } == true
+            }
+        )
+        registerSheet(notificationsSheet)
+
         registerSheet(UsdtIntroTimedSheet(wallet: walletViewModel, settings: settingsViewModel))
         registerSheet(NfcIntroTimedSheet(appViewModel: appViewModel, walletViewModel: walletViewModel))
 
@@ -177,7 +186,8 @@ class TimedSheetManager: ObservableObject {
 
         // Find the highest priority sheet that should be shown
         for sheet in queuedSheets {
-            if await sheet.shouldShow() {
+            // A check can wait for Paykit, and the user may have moved on meanwhile.
+            if await sheet.shouldShow(), isOnPrimaryScreen, !sheetViewModel.isAnySheetOpen {
                 Logger.debug("Showing timed sheet: \(sheet.id.rawValue) with priority: \(sheet.priority.rawValue)")
 
                 // Show the sheet

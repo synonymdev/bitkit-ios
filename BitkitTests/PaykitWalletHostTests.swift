@@ -1172,10 +1172,23 @@ final class PaykitWalletLifecycleTests: XCTestCase {
             close: { _ in },
             feed: { _, _ in },
             removeStore: {},
-            opened: { empty.record("opened") }
+            opened: { empty.record("opened") },
+            nothingToOpen: { empty.record("nothing to open") }
         ))
         await nothing.start()
-        XCTAssertEqual(empty.events, [])
+        XCTAssertEqual(empty.events, ["nothing to open"])
+    }
+
+    /// Paykit is off in the tests, as after an update that switches it off: no wallet was open to close.
+    @MainActor
+    func testAStartWithPaykitOffForgetsTheSubscriptionReminders() async {
+        let tap = PaykitSubscriptionReminders.Tap.shared
+        tap.due = .init(requestHash: Data(repeating: 1, count: 32), periodStart: 1000)
+        defer { tap.due = nil }
+
+        await PaykitWalletService.shared.start()
+
+        XCTAssertNil(tap.due, "It would wait for a wallet that never opens")
     }
 
     func testAStartQueuedBeforeAShutdownOpensNothingAfterIt() async {

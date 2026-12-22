@@ -218,6 +218,7 @@
 				Services/Paykit/PaykitEnrollmentState.swift,
 				Services/Paykit/PaykitHomeserver.swift,
 				Services/Paykit/PaykitIncomingRequest.swift,
+				Services/Paykit/PaykitRecurrence.swift,
 				Services/Paykit/PaykitShownRequests.swift,
 				Services/Paykit/PaykitUsdt.swift,
 				Services/Paykit/PaykitWalletStore.swift,

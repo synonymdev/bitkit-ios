@@ -52,7 +52,7 @@ struct PaymentRequestCard: View {
     var subtitleOverride: String?
     var status: String?
     var isHighlighted = true
-    var showsPaymentDirection = false
+    var paymentDirection: PaymentRequestEntry.Direction?
     var amountStatus: String?
     var onOpen: (() -> Void)?
     var onPay: (() -> Void)?
@@ -82,10 +82,6 @@ struct PaymentRequestCard: View {
 
     private var title: String {
         titleOverride ?? senderName
-    }
-
-    private var paymentDirection: PaymentRequestEntry.Direction? {
-        showsPaymentDirection ? request.paymentDirection : nil
     }
 
     var body: some View {
@@ -281,7 +277,7 @@ struct PaymentRequestsSheet: View {
 
                     CustomButton(title: t("wallet__payment_requests_see_all")) {
                         sheets.hideSheet(reason: "Opening all payment requests")
-                        navigation.navigate(.paymentRequests)
+                        navigation.navigate(.subscriptions(showPayments: true))
                     }
                     .accessibilityIdentifier("PaymentRequestsSeeAll")
                 }
@@ -414,7 +410,7 @@ struct PaymentRequestsView: View {
                                 request: request,
                                 subtitleOverride: historyDate(for: request),
                                 isHighlighted: false,
-                                showsPaymentDirection: true,
+                                paymentDirection: request.paymentDirection,
                                 amountStatus: request.amountStatus,
                                 onOpen: { navigation.navigate(.paymentRequestDetail(request.id)) }
                             )
