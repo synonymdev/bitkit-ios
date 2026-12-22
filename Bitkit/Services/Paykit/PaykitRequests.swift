@@ -36,6 +36,19 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         case sending, requested, accepted, declined, cancelled, proofReceived, paid, failed, expired
     }
 
+    /// A USDT transfer this wallet verified for it, whether or not it pays the request.
+    struct UsdtPayment: Codable, Hashable {
+        /// Its activity's ID.
+        let transfer: String
+        let units: UInt64
+        let receivedAtMs: UInt64
+    }
+
+    /// How a USDT transfer fits the request it was made for.
+    enum UsdtPaymentFit {
+        case beforeRequest, underpaid, afterExpiry, verified
+    }
+
     let id: UUID
     let payer: String
     let sats: UInt64
@@ -52,8 +65,9 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     /// A price in US dollars, in cents. `sats` is then what its invoice and address expect at the rate its terms fix, 0 when
     /// it takes no bitcoin.
     var usdCents: UInt64?
-    /// Whether a one-time request for another asset can be paid in USDT too.
-    var acceptsUsdt: Bool?
+    /// What it expects in USDT, nil when it can't be paid in it.
+    var acceptedUsdtUnits: UInt64?
+    var usdtPayment: UsdtPayment?
     /// The sent request's message ID, whose delivery moves the order on from `sending`.
     var msgId: String?
     /// When this wallet had the full amount, confirmed or settled, in Unix milliseconds, whether or not a proof came.
@@ -73,6 +87,25 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     /// whether the request was paid. Paykit doesn't tell yet.
     var stopReason: String? {
         nil
+    }
+
+    /// Arbitrum may set a block's time up to a day behind real time.
+    private static let transferTimeTolerance: TimeInterval = 24 * 60 * 60
+
+    /// nil until a USDT transfer was verified for it.
+    var usdtPaymentFit: UsdtPaymentFit? {
+        guard let usdtPayment else { return nil }
+        let receivedAt = Date(timeIntervalSince1970: TimeInterval(usdtPayment.receivedAtMs) / 1000)
+        if receivedAt < createdAt.addingTimeInterval(-Self.transferTimeTolerance) {
+            return .beforeRequest
+        }
+        if let expected = acceptedUsdtUnits ?? usdtUnits, usdtPayment.units < expected {
+            return .underpaid
+        }
+        if let expiresAt, receivedAt > expiresAt {
+            return .afterExpiry
+        }
+        return .verified
     }
 
     /// The payment hash of its invoice.

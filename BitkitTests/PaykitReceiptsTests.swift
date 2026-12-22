@@ -62,6 +62,22 @@ final class PaykitReceiptsTests: XCTestCase {
         XCTAssertEqual(try after.all(), ["here", "other", "sent"], "The next backup carries the restored ones on")
     }
 
+    @MainActor
+    func testAUsdtTransfersReceiptShowsByItsActivityIdAlsoAfterARestore() async throws {
+        var paid = order(receipt: .sent, usdtUnits: 5_000_000)
+        XCTAssertEqual(PaykitReceipts.states(of: [paid]), [:])
+        paid.usdtPayment = PaykitSentRequest.UsdtPayment(transfer: "0xab:7", units: 5_000_000, receivedAtMs: 1)
+        let backup = try PaykitRestoredReceipts(defaults: defaults, orders: PaykitMemorySentRequests([paid])).all()
+        XCTAssertEqual(backup, ["0xab:7"])
+
+        let after = PaykitRestoredReceipts(defaults: defaults, orders: PaykitMemorySentRequests())
+        after.restore(backup)
+        let receipts = PaykitReceipts(restored: after)
+        await receipts.load()
+
+        XCTAssertEqual(receipts.state("0xab:7"), .sent)
+    }
+
     // MARK: When the money arrived
 
     private func received(_ sats: Int64, confirmedAt: UInt64?) -> PaykitReceivedPayments {

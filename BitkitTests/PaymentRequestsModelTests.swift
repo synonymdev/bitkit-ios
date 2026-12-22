@@ -241,6 +241,44 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(option(invoice: nil, address: nil, usdtUnits: 1), .usdt)
     }
 
+    func testAUsdtPaymentOfASentRequestSaysHowItFitsTheRequest() {
+        let day: TimeInterval = 24 * 60 * 60
+        func status(units: UInt64, receivedAfter delay: TimeInterval, priceInUsdt: Bool = true) -> String {
+            var order = PaykitSentRequest(
+                id: UUID(), payer: "pubkypayer", sats: 0, note: "", createdAt: start, expiresAt: start.addingTimeInterval(day),
+                invoice: priceInUsdt ? nil : "lnbcrt1", address: nil, status: .proofReceived
+            )
+            order.usdtUnits = priceInUsdt ? 5_000_000 : nil
+            order.usdCents = priceInUsdt ? nil : 500
+            order.acceptedUsdtUnits = 5_000_000
+            order.usdtPayment = PaykitSentRequest.UsdtPayment(
+                transfer: "0xab:7", units: units, receivedAtMs: UInt64(start.addingTimeInterval(delay).timeIntervalSince1970 * 1000)
+            )
+            let entry = PaymentRequestEntry.sent(order)
+            XCTAssertEqual(entry.amountStatus, entry.statusText)
+            XCTAssertEqual(entry.paymentOption, .usdt)
+            return entry.statusText
+        }
+        let cases: [(units: UInt64, delay: TimeInterval, key: String)] = [
+            (5_000_000, 60, "wallet__payment_request_payment_verified"),
+            (6_000_000, 60, "wallet__payment_request_payment_verified"),
+            (4_000_000, 60, "wallet__payment_request_underpaid"),
+            (5_000_000, day + 60, "wallet__payment_request_after_expiry"),
+            (4_000_000, day + 60, "wallet__payment_request_underpaid"),
+            (5_000_000, 60 - day, "wallet__payment_request_payment_verified"),
+            (5_000_000, -day - 60, "wallet__payment_request_before_request"),
+            (4_000_000, -day - 60, "wallet__payment_request_before_request"),
+        ]
+        for testCase in cases {
+            for priceInUsdt in [true, false] {
+                XCTAssertEqual(
+                    status(units: testCase.units, receivedAfter: testCase.delay, priceInUsdt: priceInUsdt),
+                    t(testCase.key) + " · " + usdtExactAmount(testCase.units) + " USDT", "\(testCase)"
+                )
+            }
+        }
+    }
+
     func testTheExpiryChoiceClosestToADraftsDateIsPreselected() {
         for expiration in PaymentRequestExpiration.allCases {
             XCTAssertEqual(PaymentRequestExpiration.closest(to: expiration.date(from: start).addingTimeInterval(-90), from: start), expiration)

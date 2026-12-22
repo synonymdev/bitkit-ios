@@ -123,7 +123,11 @@ enum PaymentRequestEntry: Identifiable {
     }
 
     private var usdtReceiptText: String? {
-        guard case let .sent(request) = self, let units = request.usdtUnits else { return nil }
+        guard case let .sent(request) = self else { return nil }
+        if let payment = request.usdtPayment, let fit = request.usdtPaymentFit {
+            return t(PaymentRequestDisplay.statusKey(fit)) + " · " + usdtExactAmount(payment.units) + " USDT"
+        }
+        guard let units = request.usdtUnits else { return nil }
         switch request.status {
         case .proofReceived: return t("wallet__payment_request_status_pending")
         case .paid: return t("wallet__payment_request_payment_verified") + " · " + usdtExactAmount(units) + " USDT"
@@ -137,10 +141,11 @@ enum PaymentRequestEntry: Identifiable {
         case let .incoming(request, _):
             return request.isUsdt ? .usdt : nil
         case let .sent(request):
+            guard request.usdtPayment == nil else { return .usdt }
             let options: [PaykitPaymentOption?] = [
                 request.address == nil ? nil : .savings,
                 request.invoice == nil ? nil : .spending,
-                request.usdtUnits != nil || request.acceptsUsdt == true ? .usdt : nil,
+                (request.acceptedUsdtUnits ?? request.usdtUnits) == nil ? nil : .usdt,
             ]
             let offered = options.compactMap { $0 }
             return offered.count == 1 ? offered.first : nil
@@ -186,6 +191,15 @@ enum PaymentRequestDisplay {
         case .paid: "wallet__payment_request_status_paid"
         case .failed: "wallet__payment_request_status_unavailable"
         case .expired: "wallet__payment_request_status_expired"
+        }
+    }
+
+    static func statusKey(_ fit: PaykitSentRequest.UsdtPaymentFit) -> String {
+        switch fit {
+        case .beforeRequest: "wallet__payment_request_before_request"
+        case .underpaid: "wallet__payment_request_underpaid"
+        case .afterExpiry: "wallet__payment_request_after_expiry"
+        case .verified: "wallet__payment_request_payment_verified"
         }
     }
 

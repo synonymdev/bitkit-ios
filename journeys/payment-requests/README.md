@@ -56,7 +56,9 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
   not listed.
 - A waiting request that expires shows one toast (`PaymentRequestExpiredToast`) and leaves the bell.
 - A received payment of a sent request shows its receipt (`PaykitReceiptStatus`: Sending receipt,
-  Receipt sent, Receipt failed) on the received sheet and on its Activity row. A request whose money
+  Receipt sent, Receipt failed) on the received sheet and on its Activity row, a USDT transfer too.
+  A sent request paid in USDT reads Received, with the amount that arrived, and says when that was
+  before the request, too little or after the expiry; too little gets no receipt. A request whose money
   arrived without a Paykit proof reads Paid too, without a receipt; after an hour Bitkit cancels it, so
   that the payer isn't asked to pay it again.
 

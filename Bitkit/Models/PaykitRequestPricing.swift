@@ -10,6 +10,13 @@ struct PaykitRequestOffer: Equatable {
     /// The fixed rates for endpoints of another asset than the price's.
     let rates: [ConversionRate]
 
+    /// What it expects in USDT, rounded up as Paykit does, nil when it can't be paid in it.
+    var usdtUnits: UInt64? {
+        guard endpoints.contains(where: { $0.identifier == PaykitUsdt.identifier }) else { return nil }
+        guard price.asset != .usdt else { return price.atomic }
+        return rates.first { $0.asset == PaykitAsset.usdt.rawValue }.flatMap { try? price.quoted(to: .usdt, multiplier: $0.value).atomic }
+    }
+
     /// Whether every endpoint of another asset than the price's has its rate, without which the payer can't pay to it.
     var hasEveryRate: Bool {
         endpoints.allSatisfy { endpoint in

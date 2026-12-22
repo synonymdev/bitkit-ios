@@ -126,6 +126,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let effects: @Sendable () -> PaykitOutcomeEffects?
     private let contactPay: @Sendable () async -> PaykitContactPayWallet?
     private let received: PaykitReceivedPayments
+    private let usdtContacts: PaykitUsdtContacts
     private let now: @Sendable () -> Date
     private let lock = NSLock()
     private var outcomesTail: Task<Void, Error>?
@@ -149,6 +150,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var isReceivedCheckOwed = true
     /// Orders whose money was looked for since launch, so one long over isn't looked for again.
     private var receivedChecked: Set<UUID> = []
+    /// USDT transfers verified for a payer's attempt, until they are kept with their order.
+    private var usdtPayments: [String: PaykitSentRequest.UsdtPayment] = [:]
 
     init(
         wallet: @escaping @Sendable () async -> PaykitRequestsWallet? = { await PaykitWalletService.shared.nativeWallet },
@@ -159,9 +162,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         effects: @escaping @Sendable () -> PaykitOutcomeEffects? = { PaykitOutcomeEffectsRegistry.shared.effects },
         contactPay: @escaping @Sendable () async -> PaykitContactPayWallet? = { nil },
         received: PaykitReceivedPayments = .live,
+        usdtContacts: PaykitUsdtContacts = .live,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.received = received
+        self.usdtContacts = usdtContacts
         self.now = now
         self.contactPay = contactPay
         self.wallet = wallet
@@ -345,7 +350,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         )
         order.usdCents = price.asset == .usd ? price.atomic : nil
         order.usdtUnits = price.asset == .usdt ? price.atomic : nil
-        order.acceptsUsdt = offer.endpoints.contains { $0.identifier == PaykitUsdt.identifier }
+        order.acceptedUsdtUnits = offer.usdtUnits
         // The expiry ends when the payer may pay. The deadline is the latest payment time Paykit credits, so at a fixed rate it
         // leaves time for a payment made before the expiry to confirm on-chain. Without a rate none is set.
         return try await send(
@@ -565,6 +570,36 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
+    /// Takes a USDT transfer the payment method verified for a payer's attempt. It can tell of the same one again.
+    func usdtReceived(attemptId: String, _ payment: PaykitUsdtReceived) {
+        lock.withLock {
+            usdtPayments[attemptId] = PaykitSentRequest.UsdtPayment(
+                transfer: payment.transfer.lowercased(), units: payment.units, receivedAtMs: payment.receivedAtMs
+            )
+        }
+    }
+
+    /// Keeps each verified USDT transfer with the order it was made for, and its payer as the transfer's contact. One
+    /// transfer never counts for two orders.
+    private func keepUsdtPayments(_ records: [PayeeRequest]) throws {
+        guard lock.withLock({ !usdtPayments.isEmpty }) else { return }
+        var payers: [String: String] = [:]
+        try mutateOrders { orders in
+            for record in records {
+                guard let hash = record.requestHash, let attemptId = record.attemptId, let payment = usdtPayments[attemptId],
+                      let index = orders.firstIndex(where: { $0.requestHash == hash })
+                else { continue }
+                usdtPayments[attemptId] = nil
+                guard !orders.contains(where: { $0.requestHash != hash && $0.usdtPayment?.transfer == payment.transfer }) else { continue }
+                orders[index].usdtPayment = payment
+                payers[payment.transfer] = orders[index].payer
+            }
+        }
+        for (transfer, payer) in payers {
+            usdtContacts.set(payer, forTransfer: transfer)
+        }
+    }
+
     private func setCancelled(_ id: UUID) throws {
         try mutateOrders { orders in
             if let index = orders.firstIndex(where: { $0.id == id }) {
@@ -664,6 +699,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 Logger.warn("Paykit payment not credited: \(PaykitWalletService.describe(error))", context: Self.context)
             }
         }
+        // Paykit asks for a credited payment only once, so its transfer is kept before anything else can fail.
+        try keepUsdtPayments(records)
         let current = changed ? try await ownActivity(wallet) : records
         var deliveries: [String: MessageDelivery] = [:]
         for msgId in try lock.withLock({ try orders.load() }).filter({ $0.status == .sending }).compactMap(\.msgId) {
@@ -688,6 +725,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 }
             }
         }
+        // Those of orders only now matched to their record.
+        try keepUsdtPayments(current)
         try await followReceipts(wallet)
     }
 
