@@ -51,6 +51,12 @@ struct PaykitIncomingRequest: Identifiable {
         nil
     }
 
+    /// Why the payee cancelled the request, in the payee's own words, so it is shown as such and says nothing about whether
+    /// the request was paid. Paykit doesn't tell yet.
+    var cancelReason: String? {
+        nil
+    }
+
     /// The request as shown while `ids` are being paid: Paykit answers no read during a payment, and its record can still
     /// call the request open right after one, so what it holds never offers a second payment. One read earlier has expired
     /// once its expiry passed.

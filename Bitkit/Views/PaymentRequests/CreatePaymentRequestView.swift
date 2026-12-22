@@ -844,6 +844,10 @@ struct PaymentRequestSentView: View {
     }
 
     private var description: String {
-        t(isQueued ? "wallet__payment_request_queued_description" : "wallet__payment_request_sent_description")
+        switch request.status {
+        case .sending: t("wallet__payment_request_queued_description")
+        case .failed: t("wallet__payment_request_status_unavailable")
+        default: t("wallet__payment_request_sent_description")
+        }
     }
 }

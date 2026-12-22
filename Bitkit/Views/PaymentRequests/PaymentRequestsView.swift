@@ -525,6 +525,16 @@ struct PaymentRequestDetailView: View {
                         if request.canPay {
                             tags
                         }
+                        if let reason = request.cancelReason {
+                            VStack(alignment: .leading, spacing: 8) {
+                                CaptionMText(request.statusText.localizedUppercase, textColor: .white64)
+                                Text(verbatim: "“\(reason)”")
+                                    .font(Fonts.regular(size: 17))
+                                    .foregroundColor(.textPrimary)
+                                    .lineLimit(6)
+                                    .accessibilityIdentifier("PaymentRequestCancelReason")
+                            }
+                        }
 
                         if !request.note.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {

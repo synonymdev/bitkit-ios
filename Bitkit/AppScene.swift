@@ -345,6 +345,19 @@ struct AppScene: View {
                     await paymentRequests.follow()
                 }
             }
+            .task {
+                if PaykitFeatureFlags.isUIEnabled {
+                    await PaykitReceipts.shared.follow()
+                }
+            }
+            .task {
+                guard PaykitFeatureFlags.isUIEnabled else { return }
+                let changes = CoreService.shared.activity.activitiesChangedPublisher
+                    .throttle(for: .seconds(2), scheduler: DispatchQueue.main, latest: true)
+                for await _ in changes.values {
+                    Task { await PaykitWalletRequests.shared.checkReceivedPayments() }
+                }
+            }
             .onChange(of: paymentRequests.expirations) { queueExpiryToast() }
             .onChange(of: app.showDrawer) { _, isShowing in
                 if !isShowing {

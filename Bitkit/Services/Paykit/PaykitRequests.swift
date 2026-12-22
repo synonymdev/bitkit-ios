@@ -51,6 +51,20 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     var usdtUnits: UInt64?
     /// The sent request's message ID, whose delivery moves the order on from `sending`.
     var msgId: String?
+    /// When this wallet had the full amount, confirmed or settled, in Unix milliseconds, whether or not a proof came.
+    var paidAtMs: UInt64?
+    /// The receipt sent for its payment. A paid order without one had its receipt sent before a restore.
+    var receipt: PaykitSentReceipt?
+
+    /// The payment hash of its invoice.
+    var paymentHash: String? {
+        invoice.flatMap { try? Bolt11Invoice.fromStr(invoiceStr: $0) }.map { String($0.paymentHash()) }
+    }
+
+    /// nil until Paykit credited its payment: one without a proof gets no receipt.
+    var receiptState: PaykitSentReceipt.State? {
+        status == .paid ? receipt?.state ?? .sent : nil
+    }
 
     /// The note of the sent request whose invoice has `paymentHash`, nil when none has or its note is empty.
     static func note(forPaymentHash paymentHash: String, in orders: [PaykitSentRequest]) -> String? {
@@ -71,13 +85,15 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     }
 
     private func hasInvoice(paymentHash: String) -> Bool {
-        guard let invoice, let parsed = try? Bolt11Invoice.fromStr(invoiceStr: invoice) else { return false }
-        return String(parsed.paymentHash()).caseInsensitiveCompare(paymentHash) == .orderedSame
+        self.paymentHash?.caseInsensitiveCompare(paymentHash) == .orderedSame
     }
 
     /// The status the user sees: a request the payer hasn't accepted reads expired once its expiry passed. One already
-    /// accepted, paid or ended keeps its own status.
+    /// accepted, paid or ended keeps its own status. One whose money arrived reads paid whatever became of the request.
     func shownStatus(at now: Date = Date()) -> Status {
+        if paidAtMs != nil {
+            return .paid
+        }
         guard [.sending, .requested].contains(status), let expiresAt, expiresAt <= now else { return status }
         return .expired
     }

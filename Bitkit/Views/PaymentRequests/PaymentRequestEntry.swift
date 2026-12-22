@@ -51,6 +51,12 @@ enum PaymentRequestEntry: Identifiable {
         }
     }
 
+    /// What the other side gave as its reason to cancel, for display only.
+    var cancelReason: String? {
+        guard case let .incoming(request, _) = self else { return nil }
+        return request.cancelReason
+    }
+
     var createdAt: Date? {
         switch self {
         case let .incoming(request, _): request.createdAt
@@ -88,7 +94,7 @@ enum PaymentRequestEntry: Identifiable {
     var paymentDirection: Direction? {
         switch self {
         case let .incoming(request, needsCheck): request.status == .paid && !needsCheck ? .incoming : nil
-        case let .sent(request): [.proofReceived, .paid].contains(request.status) ? .outgoing : nil
+        case let .sent(request): [.proofReceived, .paid].contains(request.shownStatus()) ? .outgoing : nil
         }
     }
 
