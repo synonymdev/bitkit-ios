@@ -171,26 +171,15 @@ struct LnurlPayConfirm: View {
 
     private func authorizeAndPerformPayment() async throws {
         // Check if we need to show warning for amounts over $100 USD
-        if settings.warnWhenSendingOver100 {
-            let sats: UInt64 = if let invoice = app.scannedLightningInvoice {
-                wallet.sendAmountSats ?? invoice.amountSatoshis
-            } else if app.contactPaymentContext != nil {
-                wallet.sendAmountSats ?? app.lnurlPayData?.minSendableSat ?? 0
-            } else {
-                0
+        if settings.warnWhenSendingOver100, Self.isOver100Usd(app: app, wallet: wallet, currency: currency) {
+            showWarningAlert = true
+            // Wait for the alert to be dismissed
+            let shouldProceed = try await waitForAlertDismissal()
+            if !shouldProceed {
+                // User cancelled, throw error to reset SwipeButton
+                throw CancellationError()
             }
-
-            // Convert to USD to check if over $100
-            if let usdAmount = currency.convert(sats: sats, to: "USD"), usdAmount.value > 100.0 {
-                showWarningAlert = true
-                // Wait for the alert to be dismissed
-                let shouldProceed = try await waitForAlertDismissal()
-                if !shouldProceed {
-                    // User cancelled, throw error to reset SwipeButton
-                    throw CancellationError()
-                }
-                // User confirmed, continue with authentication if needed
-            }
+            // User confirmed, continue with authentication if needed
         }
 
         // Check if authentication is required for payments
@@ -216,6 +205,18 @@ struct LnurlPayConfirm: View {
         }
 
         try await performPayment()
+    }
+
+    /// Whether the payment is for over $100, whoever it pays. A contact's or a request's LNURL has no invoice yet.
+    static func isOver100Usd(app: AppViewModel, wallet: WalletViewModel, currency: CurrencyViewModel) -> Bool {
+        let sats: UInt64 = if let invoice = app.scannedLightningInvoice {
+            wallet.sendAmountSats ?? invoice.amountSatoshis
+        } else if app.contactPaymentContext != nil {
+            wallet.sendAmountSats ?? app.lnurlPayData?.minSendableSat ?? 0
+        } else {
+            0
+        }
+        return currency.convert(sats: sats, to: "USD").map { $0.value > 100.0 } == true
     }
 
     private func waitForAlertDismissal() async throws -> Bool {

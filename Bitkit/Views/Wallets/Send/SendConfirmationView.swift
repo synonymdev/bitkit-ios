@@ -1826,11 +1826,28 @@ struct SendConfirmationView: View {
     private func validatePayment() async -> [WarningType] {
         var warnings: [WarningType] = []
 
-        // A Spark leg delivers its amount on-chain from Spending, so its amount and fee get the on-chain checks.
-        let leg = app.paykitRoute?.serviceLeg
-        let amount: UInt64 = if let route = app.paykitSwapRoute {
-            Self.swapRouteWarningAmountSats(route, sendAmountSats: wallet.sendAmountSats)
-        } else if let leg {
+        if let address = app.scannedOnchainInvoice?.address {
+            let status = await hwSend.retainedSendStatus(address: address, sats: Self.warningAmountSats(app: app, wallet: wallet))
+            if status == .blocking {
+                warnings.append(.retainedHardwarePayment)
+            }
+        }
+
+        return warnings + Self.amountWarnings(
+            app: app,
+            wallet: wallet,
+            currency: currency,
+            hardwareBalanceSats: hwSend.isActive ? hwSend.availableSats : nil,
+            transactionFee: transactionFee,
+            warnsOver100: settings.warnWhenSendingOver100
+        )
+    }
+
+    /// The amount the warnings read. A Spark leg delivers its amount on-chain from Spending, so it gets the on-chain checks.
+    private static func warningAmountSats(app: AppViewModel, wallet: WalletViewModel) -> UInt64 {
+        if let route = app.paykitSwapRoute {
+            swapRouteWarningAmountSats(route, sendAmountSats: wallet.sendAmountSats)
+        } else if let leg = app.paykitRoute?.serviceLeg {
             leg.deliveredSat
         } else if app.selectedWalletToPayFrom == .lightning, let invoice = app.scannedLightningInvoice {
             wallet.sendAmountSats ?? invoice.amountSatoshis
@@ -1839,40 +1856,42 @@ struct SendConfirmationView: View {
         } else {
             0
         }
+    }
 
-        if let address = app.scannedOnchainInvoice?.address {
-            let status = await hwSend.retainedSendStatus(address: address, sats: amount)
-            if status == .blocking {
-                warnings.append(.retainedHardwarePayment)
-            }
-        }
+    /// The warnings for a large amount or a high fee: the same for a scanned payment, a contact and a payment request.
+    static func amountWarnings(
+        app: AppViewModel,
+        wallet: WalletViewModel,
+        currency: CurrencyViewModel,
+        hardwareBalanceSats: UInt64?,
+        transactionFee: Int,
+        warnsOver100: Bool
+    ) -> [WarningType] {
+        var warnings: [WarningType] = []
+        let amount = warningAmountSats(app: app, wallet: wallet)
 
         // Check if amount > 50% of balance
-        if app.selectedWalletToPayFrom == .lightning {
-            let lightningBalance = wallet.totalLightningSats
-            if amount > lightningBalance / 2 {
-                warnings.append(.balance)
-            }
+        // Savings can show a landed sweep as in transfer; warn against what the wallet holds.
+        let balance = if app.selectedWalletToPayFrom == .lightning {
+            UInt64(clamping: wallet.totalLightningSats)
         } else {
-            // Savings can show a landed sweep as in transfer; warn against what the wallet holds.
-            let onchainBalance = hwSend.isActive
-                ? hwSend.availableSats
-                : max(UInt64(clamping: wallet.totalOnchainSats), UInt64(clamping: wallet.spendableOnchainBalanceSats))
-            if amount > onchainBalance / 2 {
-                warnings.append(.balance)
-            }
+            hardwareBalanceSats ?? max(UInt64(clamping: wallet.totalOnchainSats), UInt64(clamping: wallet.spendableOnchainBalanceSats))
+        }
+        if amount > balance / 2 {
+            warnings.append(.balance)
         }
 
         // Check if amount > $100 and warning is enabled
-        if settings.warnWhenSendingOver100, let usdAmount = currency.convert(sats: amount, to: "USD"), usdAmount.value > 100.0 {
+        if warnsOver100, let usdAmount = currency.convert(sats: amount, to: "USD"), usdAmount.value > 100.0 {
             warnings.append(.amount)
         }
 
         // Check if fee > $10 (only for onchain)
+        let leg = app.paykitRoute?.serviceLeg
         if leg != nil || app.selectedWalletToPayFrom == .onchain {
             let fee = leg.map { $0.debitSat.saturatingSub($0.deliveredSat) } ?? UInt64(max(0, transactionFee))
             let feeUsd = currency.convert(sats: fee, to: "USD")
-            warnings += Self.feeWarnings(feeSats: fee, amountSats: amount, isOverUsdLimit: feeUsd.map { $0.value > 10.0 } == true)
+            warnings += feeWarnings(feeSats: fee, amountSats: amount, isOverUsdLimit: feeUsd.map { $0.value > 10.0 } == true)
 
             // TODO: add minimum fee warning
             // Check minimum fee warning

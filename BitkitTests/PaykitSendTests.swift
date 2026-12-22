@@ -259,6 +259,75 @@ final class PaykitSendTests: XCTestCase {
 
     // MARK: Warnings
 
+    /// 3.2.1's warnings: over half of the balance, over $100 when that is on, and a fee over $10 or over half of the amount.
+    func testALargeAmountOrAHighFeeIsWarnedAboutForARequestAndAContact() throws {
+        let currency = try dollars()
+
+        for context in [request, contact] {
+            let app = AppViewModel()
+            app.contactPaymentContext = context
+            app.scannedOnchainInvoice = OnChainInvoice(address: address, amountSatoshis: 0, label: nil, message: nil, params: nil)
+            app.scannedLightningInvoice = LightningInvoice(
+                bolt11: "lnbcrt1", paymentHash: Data(), amountSatoshis: 0, timestampSeconds: 0, expirySeconds: 0, isExpired: false,
+                description: nil, networkType: .regtest, payeeNodeId: nil
+            )
+            let wallet = WalletViewModel()
+            wallet.totalOnchainSats = 10_000_000
+            wallet.totalLightningSats = 10_000_000
+
+            func warnings(_ source: WalletType, sats: UInt64, fee: Int = 0, warnsOver100: Bool = true) -> [SendConfirmationView.WarningType] {
+                app.selectedWalletToPayFrom = source
+                wallet.sendAmountSats = sats
+                return SendConfirmationView.amountWarnings(
+                    app: app, wallet: wallet, currency: currency, hardwareBalanceSats: nil, transactionFee: fee, warnsOver100: warnsOver100
+                )
+            }
+
+            for source in [WalletType.onchain, .lightning] {
+                XCTAssertEqual(warnings(source, sats: 100_000), [], "$100")
+                XCTAssertEqual(warnings(source, sats: 100_001), [.amount])
+                XCTAssertEqual(warnings(source, sats: 100_001, warnsOver100: false), [], "The user turned the $100 warning off")
+                XCTAssertEqual(warnings(source, sats: 5_000_000, warnsOver100: false), [], "Half of the balance")
+                XCTAssertEqual(warnings(source, sats: 5_000_001, warnsOver100: false), [.balance])
+            }
+            XCTAssertEqual(warnings(.onchain, sats: 1000, fee: 500), [], "Half of the amount")
+            XCTAssertEqual(warnings(.onchain, sats: 1000, fee: 501), [.feePercentage])
+            XCTAssertEqual(warnings(.onchain, sats: 90000, fee: 10000), [], "$10")
+            XCTAssertEqual(warnings(.onchain, sats: 90000, fee: 10001), [.fee])
+            XCTAssertEqual(warnings(.lightning, sats: 1000, fee: 501), [], "The mining fee isn't paid from Spending")
+
+            // Spark pays the same address from Spending, at its own fee.
+            app.paykitRoute = PaykitRouteUi(
+                endpoints: [], offersSparkLeg: true,
+                serviceLeg: ServiceRouteLeg(
+                    service: SparkManager.routeService, endpoint: PaykitEndpoint(methodId: "btc-regtest-p2wpkh", value: address),
+                    delivered: .sats(1000), debit: .sats(1501), atomicity: "trusted", validUntilUnix: 0
+                )
+            )
+            XCTAssertEqual(warnings(.lightning, sats: 1000), [.feePercentage])
+        }
+    }
+
+    func testAnLnurlOver100DollarsIsWarnedAboutForARequestAndAContact() throws {
+        let currency = try dollars()
+
+        for context in [request, contact] {
+            let app = AppViewModel()
+            app.contactPaymentContext = context
+            app.lnurlPayData = LnurlPayData(
+                uri: "lnurl1", callback: "https://example.com", minSendable: 100_001_000, maxSendable: 1_000_000_000, metadataStr: "[]",
+                commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+            )
+            let wallet = WalletViewModel()
+            wallet.sendAmountSats = nil
+            XCTAssertTrue(LnurlPayConfirm.isOver100Usd(app: app, wallet: wallet, currency: currency), "A fixed one is paid without an amount")
+            wallet.sendAmountSats = 100_000
+            XCTAssertFalse(LnurlPayConfirm.isOver100Usd(app: app, wallet: wallet, currency: currency))
+            wallet.sendAmountSats = 100_001
+            XCTAssertTrue(LnurlPayConfirm.isOver100Usd(app: app, wallet: wallet, currency: currency))
+        }
+    }
+
     // MARK: Helpers
 
     private func send(_ context: ContactPaymentContext) -> PaykitSend {
