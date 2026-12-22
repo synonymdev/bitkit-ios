@@ -2282,6 +2282,31 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         XCTAssertEqual(kept.paykitPaymentState?["pendingProofs"]?.array?.count, 5, "The phone's own store keeps the proof")
     }
 
+    func testAReleasedRequestSendLeavesNoProofInTheBackupOrOnThePhone() async throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        let storage = MemoryLegacyStorage()
+        let period = "2026-12-01T00:00:00.123456789Z"
+        var periodic = localProof(payer: payer)
+        periodic["billingPeriod"] = .object(["startsAtTimestamp": .string(period), "endsAtTimestamp": .string("2027-01-01T00:00:00Z")])
+        storage.proofs = try JSONEncoder().encode(["proofs": [periodic, localProof(payer: payer)]])
+        _ = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { self.masterBackup }
+        let interrupted = try requestAttempt(payer: payer, periodStartsAt: period).restored(wallet: wallet)
+        let attempts = OnchainSendAttemptService(store: MemoryAttemptStore())
+        try await attempts.restoreBackup(interrupted)
+
+        try await OnchainFundingReleaseService(attemptService: attempts, legacyPaykit: storage.storage).abandonUnbroadcastOnchainPayment(
+            context: OnchainSendPendingContext(attemptId: interrupted.id, walletId: interrupted.walletId, txid: interrupted.txid),
+            wallet: SpentElsewhereWallet()
+        ) { _ in XCTFail("The coins are spent already") }
+
+        let kept = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
+        XCTAssertEqual(kept.paykitPaymentState?["pendingProofs"]?.array?.count, 2, "Only the released period's proof goes")
+        let read = try await readByThreeTwo(kept.paymentState(activeOnchainAttempt: attempts.backupSnapshot(wallet: wallet)))
+        XCTAssertNil(read.activeOnchainAttempt)
+        XCTAssertEqual(read.pendingProofs.map(\.requestId.paymentRequestId), ["older"])
+        XCTAssertTrue(try read.canBackUpAgain())
+    }
+
     func testAPeriodicRequestPaymentGoesUpWithItsPeriodAsThreeTwoRestoresIt() async throws {
         let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
         let (startsAt, endsAt) = ("2026-12-01T00:00:00Z", "2027-01-01T00:00:00Z")
@@ -2372,6 +2397,25 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         XCTAssertEqual(object["subscriptions"], .object([:]))
         XCTAssertEqual(object["pendingProofs"], .array([]))
         XCTAssertEqual(Set(object.keys), ["subscriptions", "pendingProofs", "activeOnchainAttempt"])
+    }
+}
+
+/// A wallet whose interrupted send never reached the network and whose coins another transaction spent.
+private struct SpentElsewhereWallet: OnchainReleasing {
+    func onchainCandidatesNeverReachedNetwork(_: OnchainSendAttempt) async throws -> Bool {
+        true
+    }
+
+    func walletKnowsTransaction(_: String) async -> Bool {
+        false
+    }
+
+    func originalCoinSpentElsewhere(_: OnchainSendAttempt) async throws -> Bool {
+        true
+    }
+
+    func prepareRelease(_: OnchainSendAttempt) async throws -> PreparedOnchainSendDispatch {
+        throw OnchainSendAttemptError.unresolved
     }
 }
 

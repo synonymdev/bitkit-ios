@@ -188,7 +188,9 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         var activeAttempt = activeOnchainAttempt
         // Only a v0.1 request payment names its payer; a v0.2 one has no v0.1 proof to keep.
         if let attempt = activeOnchainAttempt, let request = attempt.requestId, attempt.payerIdentity != nil {
-            guard let proof = pendingProofs.compactMap(\.object).first(where: { Self.proof($0, startedFor: attempt, request: request) }) else {
+            guard let proof = pendingProofs.compactMap(\.object).first(where: {
+                Self.proof($0, startedBy: attempt.payerIdentity, for: request, to: attempt.address, amountSats: attempt.amountSats)
+            }) else {
                 throw OnchainSendAttemptError.unresolved
             }
             attemptProof = .object(proof)
@@ -219,15 +221,16 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
 
     /// The match 3.2.0's restore looks for: the payer's started on-chain proof of this request, to this address and amount.
     private static func proof(
-        _ fields: [String: JSONValue], startedFor attempt: OnchainSendAttemptBackup, request: OnchainSendAttemptBackup.RequestID
+        _ fields: [String: JSONValue], startedBy payer: String?, for request: OnchainSendAttemptBackup.RequestID,
+        to address: String, amountSats: String
     ) -> Bool {
-        guard let identity = fields["identity"]?.string, let payer = attempt.payerIdentity, PubkyPublicKeyFormat.matches(identity, payer),
+        guard let identity = fields["identity"]?.string, let payer, PubkyPublicKeyFormat.matches(identity, payer),
               let id = fields["requestId"]?.object,
               id["paymentRequestId"] == .string(request.paymentRequestId), id["counterparty"] == .string(request.counterparty),
               samePeriodStart(id["billingPeriodStartsAt"]?.string, request.billingPeriodStartsAt),
               fields["kind"] == .string("bitcoin-onchain-txid"), fields["paymentStarted"] == .bool(true),
-              fields["onchainAddress"] == .string(attempt.address),
-              number(fields["onchainAmountSats"]).map(String.init) == attempt.amountSats
+              fields["onchainAddress"] == .string(address),
+              number(fields["onchainAmountSats"]).map(String.init) == amountSats
         else { return false }
         return isNodeWallet(fields["onchainWalletId"])
     }
@@ -273,10 +276,35 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
 
     /// Adds what another device still on 3.2 recorded since these fields were taken, so later uploads keep it too.
     static func add(_ state: [String: JSONValue], to storage: Storage = .keychain) throws {
-        guard let data = try storage.load() else { return }
-        var retained = try JSONDecoder().decode(Self.self, from: data)
-        retained.paykitPaymentState = merged(retained.paykitPaymentState ?? [:], with: state)
-        try retained.save(to: storage)
+        try update(storage) { retained in
+            retained.paykitPaymentState = merged(retained.paykitPaymentState ?? [:], with: state)
+        }
+    }
+
+    /// Drops the proof of a v0.1 request's send that was released, as nothing sends that proof any more.
+    static func retireProof(of attempt: OnchainSendAttempt, in storage: Storage = .keychain) throws {
+        guard let request = attempt.requestId.map(OnchainSendAttemptBackup.RequestID.init),
+              let payer = attempt.recoveryContext?.paymentIdentity
+        else { return }
+        try update(storage) { retained in
+            guard let proofs = retained.paykitPaymentState?["pendingProofs"]?.array else { return }
+            retained.paykitPaymentState?["pendingProofs"] = .array(proofs.filter { entry in
+                guard let fields = entry.object else { return true }
+                return !proof(fields, startedBy: payer, for: request, to: attempt.address, amountSats: String(attempt.amountSats))
+            })
+        }
+    }
+
+    private static let updateLock = NSLock()
+
+    /// Changes the fields kept on this device, if any, one change at a time.
+    private static func update(_ storage: Storage, _ change: (inout Self) -> Void) throws {
+        try updateLock.withLock {
+            guard let data = try storage.load() else { return }
+            var retained = try JSONDecoder().decode(Self.self, from: data)
+            change(&retained)
+            try retained.save(to: storage)
+        }
     }
 }
 
