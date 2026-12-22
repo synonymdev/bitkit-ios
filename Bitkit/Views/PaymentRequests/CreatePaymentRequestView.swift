@@ -1,5 +1,6 @@
 import Paykit
 import SwiftUI
+import UIKit
 
 enum PaymentRequestExpiration: String, CaseIterable, CustomStringConvertible, Identifiable {
     case hour
@@ -90,6 +91,360 @@ enum PaymentRequestEndpoints {
             }
         }
         return endpoints
+    }
+}
+
+/// What the recipient picker shows instead of recipients; nil when it has some to list.
+/// A failed check with a search that filtered out known recipients is a plain no-match.
+enum PaykitRecipientEmptyState: Equatable {
+    case loading
+    case failed
+    case unavailable
+    case noMatch
+
+    init?(hasRecipients: Bool, hasEligibleTargets: Bool, query: String, status: PaykitPaymentRequestTargetsStatus) {
+        if hasRecipients {
+            return nil
+        }
+        let isSearching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        switch status {
+        case .loading: self = .loading
+        case .failed: self = isSearching && hasEligibleTargets ? .noMatch : .failed
+        case .loaded: self = isSearching ? .noMatch : .unavailable
+        }
+    }
+}
+
+struct PaykitRecipientPicker<Header: View, Footer: View>: View {
+    @EnvironmentObject private var contactsManager: ContactsManager
+
+    let selectedTarget: PaykitPaymentRequestTarget?
+    let onSelect: (PaykitPaymentRequestTarget) -> Void
+    let accessibilityIdentifier: String
+    let testIdentifierPrefix: String
+    @ViewBuilder let header: () -> Header
+    @ViewBuilder let footer: () -> Footer
+
+    @State private var recipientQuery = ""
+
+    private var recipientTargets: [PaykitPaymentRequestTarget] {
+        contactsManager.paymentRequestTargets
+            .filter { target in
+                let query = recipientQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                return query.isEmpty
+                    || target.publicKey.localizedCaseInsensitiveContains(query)
+                    || displayName(for: target).localizedCaseInsensitiveContains(query)
+            }
+            .sorted {
+                displayName(for: $0).localizedCaseInsensitiveCompare(displayName(for: $1)) == .orderedAscending
+            }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header()
+
+            recipientInput
+                .padding(.bottom, 32)
+
+            ScrollView(showsIndicators: false) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    CaptionMText(t("contacts__nav_title").localizedUppercase, textColor: .white64, lineHeight: 18)
+                        .padding(.bottom, 16)
+                    CustomDivider()
+                    switch PaykitRecipientEmptyState(
+                        hasRecipients: !recipientTargets.isEmpty,
+                        hasEligibleTargets: !contactsManager.paymentRequestTargets.isEmpty,
+                        query: recipientQuery,
+                        status: contactsManager.paymentRequestTargetsStatus
+                    ) {
+                    case nil:
+                        EmptyView()
+                    case .loading:
+                        ActivityIndicator(size: 32)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 24)
+                            .accessibilityIdentifier("\(testIdentifierPrefix)RecipientLoading")
+                    case .failed:
+                        emptyMessage("wallet__payment_request_recipient_failed")
+                            .accessibilityIdentifier("\(testIdentifierPrefix)RecipientFailed")
+                    case .unavailable:
+                        emptyMessage("wallet__payment_request_recipient_unavailable")
+                            .accessibilityIdentifier("\(testIdentifierPrefix)RecipientUnavailable")
+                    case .noMatch:
+                        emptyMessage("wallet__payment_request_recipient_no_match")
+                            .accessibilityIdentifier("\(testIdentifierPrefix)RecipientUnavailable")
+                    }
+                    ForEach(recipientTargets) { target in
+                        recipientRow(target)
+                    }
+                }
+            }
+
+            footer()
+        }
+        .padding(.horizontal, 16)
+        .sheetBackground()
+        .navigationBarHidden(true)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(accessibilityIdentifier)
+    }
+
+    private func emptyMessage(_ key: String) -> some View {
+        BodyMText(t(key), textColor: .white64)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 24)
+    }
+
+    private var recipientInput: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            CaptionMText(t("wallet__payment_request_recipient").localizedUppercase, textColor: .white64, lineHeight: 18)
+
+            HStack(spacing: 8) {
+                TextField(
+                    t("wallet__payment_request_enter_pubky"),
+                    text: $recipientQuery,
+                    backgroundColor: .clear,
+                    testIdentifier: "\(testIdentifierPrefix)RecipientFilter",
+                    contentPadding: 0
+                )
+                .frame(minHeight: 20)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.asciiCapable)
+
+                Button {
+                    if let clipboard = UIPasteboard.general.string {
+                        recipientQuery = PubkyPublicKeyFormat.bounded(clipboard)
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image("clipboard")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 16, height: 16)
+                            .accessibilityHidden(true)
+                        CaptionBText(t("common__paste"), textColor: .textPrimary)
+                    }
+                    .padding(.horizontal, 8)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("\(testIdentifierPrefix)RecipientPaste")
+            }
+            .padding(16)
+            .background(Color.white10)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private func contact(for target: PaykitPaymentRequestTarget) -> PubkyContact? {
+        contactsManager.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, target.publicKey) }
+    }
+
+    private func displayName(for target: PaykitPaymentRequestTarget) -> String {
+        contact(for: target)?.displayName ?? target.publicKey
+    }
+
+    @ViewBuilder
+    private func recipientRow(_ target: PaykitPaymentRequestTarget) -> some View {
+        if let contact = contact(for: target) {
+            PubkyContactRow(contact: contact, verticalPadding: 24, isSelected: selectedTarget == target) {
+                onSelect(target)
+            }
+            .accessibilityIdentifier("\(testIdentifierPrefix)Contact\(contact.publicKey)")
+        } else {
+            Button {
+                onSelect(target)
+            } label: {
+                HStack(spacing: 16) {
+                    ContactAvatarLetter(source: target.publicKey, size: 48)
+                    BodyMSBText(PubkyPublicKeyFormat.displayTruncated(target.publicKey))
+                    Spacer()
+                    if selectedTarget == target {
+                        Image("check-mark")
+                            .resizable()
+                            .frame(width: 24, height: 24)
+                            .foregroundColor(.brandAccent)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .padding(.vertical, 24)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("\(testIdentifierPrefix)Target-\(target.id)")
+            CustomDivider()
+        }
+    }
+}
+
+struct PaymentRequestAmountView: View {
+    @EnvironmentObject private var contactsManager: ContactsManager
+    @EnvironmentObject private var currency: CurrencyViewModel
+
+    let initialDraft: PaykitPaymentRequestDraft
+    let target: PaykitPaymentRequestTarget?
+    let onContinue: (PaykitPaymentRequestDraft) -> Void
+    var onBack: (() -> Void)?
+    var testIdentifierPrefix = "PaymentRequest"
+    var allowedAssets: [PaykitAsset] = [.btc, .usd]
+
+    @State private var amountViewModel = AmountInputViewModel()
+    @State private var asset: PaykitAsset = .btc
+    @State private var dollarAmount = ""
+    @State private var conversionError = false
+    @State private var didLoadAmount = false
+    @State private var entryConversion = PaykitAmountEntryConversion()
+
+    private var amount: PaykitAmount? {
+        asset == .btc ? PaykitAmount(asset: .btc, atomic: amountViewModel.amountSats) : try? parsePaykitAmountInput(asset: .usd, value: dollarAmount)
+    }
+
+    private var nextAsset: PaykitAsset? {
+        allowedAssets.first { $0 != asset }
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 0) {
+                    SheetHeader(
+                        title: t("wallet__payment_request_amount"),
+                        showBackButton: true,
+                        action: target == nil ? nil : AnyView(targetAvatar),
+                        onBack: onBack
+                    )
+
+                    ZStack(alignment: .bottomLeading) {
+                        NumberPadTextField(viewModel: amountViewModel, showEditButton: false, isFocused: true,
+                                           testIdentifier: "\(testIdentifierPrefix)AmountField")
+                            .opacity(asset == .btc ? 1 : 0)
+                            .accessibilityHidden(asset != .btc)
+                        if asset == .usd {
+                            NumberPadAmountText(value: dollarAmount.isEmpty ? "0" : dollarAmount, symbol: "$")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("\(testIdentifierPrefix)AmountField")
+                        }
+                    }
+
+                    Spacer(minLength: 12)
+
+                    amountControls(showUnit: allowedAssets.contains(.btc))
+                        .hidden()
+                        .overlay(alignment: .topTrailing) {
+                            amountControls(showUnit: asset == .btc)
+                        }
+                        .padding(.bottom, 12)
+
+                    if conversionError {
+                        BodySText(t("wallet__payment_request_rate_unavailable"), textColor: .white64)
+                    }
+                    CustomDivider()
+                        .accessibilityIdentifier("\(testIdentifierPrefix)AmountDivider")
+                    NumberPad(
+                        type: asset == .usd ? .decimal : amountViewModel.getNumberPadType(currency: currency),
+                        errorKey: amountViewModel.errorKey
+                    ) { key in
+                        entryConversion.reset()
+                        if asset == .usd {
+                            dollarAmount = NumberPadInputHandler.handleInput(
+                                key: key,
+                                current: dollarAmount,
+                                maxLength: 16,
+                                maxDecimals: 2
+                            )
+                        } else {
+                            amountViewModel.handleNumberPadInput(key, currency: currency)
+                        }
+                    }
+
+                    CustomButton(title: t("common__continue"), isDisabled: !allowedAssets.contains(asset) || (amount?.atomic ?? 0) == 0) {
+                        guard allowedAssets.contains(asset), let amount else { return }
+                        onContinue(
+                            PaykitPaymentRequestDraft(
+                                amount: amount, acceptedPaymentEndpointIdentifiers: initialDraft.acceptedPaymentEndpointIdentifiers,
+                                note: initialDraft.note,
+                                expiresAt: initialDraft.expiresAt
+                            )
+                        )
+                    }
+                    .accessibilityIdentifier("\(testIdentifierPrefix)AmountContinue")
+                }
+                .frame(minHeight: geometry.size.height, alignment: .top)
+            }
+        }
+        .padding(.horizontal, 16)
+        .sheetBackground()
+        .navigationBarHidden(true)
+        .task {
+            guard !didLoadAmount else { return }
+            didLoadAmount = true
+            asset = initialDraft.amount.asset == .btc ? .btc : .usd
+            guard allowedAssets.contains(asset) else {
+                asset = allowedAssets.first ?? .btc
+                return
+            }
+            if asset == .btc {
+                amountViewModel.updateFromSats(initialDraft.amount.atomic, currency: currency)
+            } else {
+                dollarAmount = initialDraft.amount.atomic == 0 ? "" : initialDraft.amount.inputValue
+            }
+        }
+    }
+
+    private func amountControls(showUnit: Bool) -> some View {
+        HStack {
+            Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { amountActions(showUnit: showUnit) }
+                    .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .trailing, spacing: 8) { amountActions(showUnit: showUnit) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func amountActions(showUnit: Bool) -> some View {
+        NumberPadActionButton(
+            text: asset.rawValue.uppercased(),
+            imageName: nextAsset == nil ? nil : "arrow-up-down",
+            titleKerning: 1, titleLineHeight: 18, color: .brandAccent,
+            disabled: nextAsset == nil
+        ) {
+            guard let nextAsset else { return }
+            do {
+                let converted = try entryConversion.converted(amount, to: nextAsset, rate: currency.paykitRate, at: Date())
+                if nextAsset == .usd {
+                    dollarAmount = converted.atomic == 0 ? "" : converted.inputValue
+                } else {
+                    amountViewModel.updateFromSats(converted.atomic, currency: currency)
+                }
+                asset = nextAsset
+                conversionError = false
+            } catch { conversionError = true }
+        }
+        .accessibilityIdentifier("\(testIdentifierPrefix)DenominationToggle")
+        if showUnit {
+            NumberPadActionButton(
+                text: currency.primaryDisplay == .bitcoin ? "Bitcoin" : currency.selectedCurrency,
+                imageName: "arrow-up-down", color: .brandAccent
+            ) {
+                withAnimation { amountViewModel.togglePrimaryDisplay(currency: currency) }
+            }
+            .accessibilityIdentifier("\(testIdentifierPrefix)AmountUnit")
+        }
+    }
+
+    @ViewBuilder
+    private var targetAvatar: some View {
+        if let target {
+            if let contact = contactsManager.contacts.first(where: { PubkyPublicKeyFormat.matches($0.publicKey, target.publicKey) }) {
+                PubkyContactAvatar(contact: contact, size: 24)
+            } else {
+                ContactAvatarLetter(source: target.publicKey, size: 24)
+            }
+        }
     }
 }
 
