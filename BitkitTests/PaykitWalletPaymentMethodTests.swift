@@ -2083,7 +2083,13 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         } catch is PaykitRailUnavailable {}
     }
 
-    func testALookupThatFailsIsThrownAndCancellationIsPassedOn() async throws {
+    func testABitcoinLookupThatFailsIsThrownAUsdtOneLeavesTheProofUnprovenAndCancellationIsPassedOn() async throws {
+        let usdt = FakeUsdt()
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let lightning = MethodProof(
+            endpoint: PaykitBitcoin.lightningBolt11, payload: nil, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "a",
+            proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json
+        )
         let onchain = MethodProof(
             endpoint: p2wpkh, payload: address, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "a", proofJson: onchainProof()
         )
@@ -2096,16 +2102,28 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         )
         XCTAssertNotNil(PaykitUsdt.Proof(json: usdtProof.proofJson))
 
+        rails.failLightningLookups(with: PaykitRailUnavailable())
+        rails.failOnchainLookups(with: PaykitRailUnavailable())
         usdt.failVerifies(with: URLError(.notConnectedToInternet))
+        for proof in [lightning, onchain] {
+            do {
+                _ = try await subject.verify(proof: proof)
+                XCTFail("A read that failed is not a payment that isn't there")
+            } catch MethodError.Unknown {}
+        }
         let unproven = try await subject.verify(proof: usdtProof)
         XCTAssertNil(unproven)
 
+        rails.failLightningLookups(with: CancellationError())
+        rails.failOnchainLookups(with: CancellationError())
         usdt.failVerifies(with: CancellationError())
-        do {
-            _ = try await subject.verify(proof: usdtProof)
-            XCTFail("A cancelled check is not an answer")
-        } catch {
-            XCTAssertTrue(error is CancellationError)
+        for proof in [lightning, onchain, usdtProof] {
+            do {
+                _ = try await subject.verify(proof: proof)
+                XCTFail("A cancelled check is not an answer")
+            } catch {
+                XCTAssertTrue(error is CancellationError)
+            }
         }
     }
 
