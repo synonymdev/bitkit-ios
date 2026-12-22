@@ -261,6 +261,28 @@ final class PaykitWalletService: Sendable {
         adopted == nil ? attempt.takeSignerRestore : { throw WalletError.SignerRestoreRequired }
     }
 
+    /// Shares the signer ID of a pubky linked from Pubky Ring with Ring once `open` opened its wallet, and takes it back once
+    /// another installation signs for it. A pubky made in Bitkit shares none.
+    static func sharingSignerId<Wallet>(
+        _ signerIds: PaykitSignerIdStore, attempt: PaykitOpenAttempt,
+        adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current, open: () async throws -> Wallet
+    ) async throws -> Wallet {
+        guard let adopted, adopted.sourceApp == SharedPubkyKeychain.ringSourceApp else { return try await open() }
+        do {
+            let wallet = try await open()
+            // Not once a sign-out or wipe ended the attempt: the entry goes with the identity.
+            try? attempt.write {
+                if let signerId = try signerIds.load() {
+                    SharedSignerId.share(signerId, for: adopted.pubky)
+                }
+            }
+            return wallet
+        } catch WalletError.NotSigner {
+            SharedSignerId.remove(for: adopted.pubky)
+            throw WalletError.NotSigner
+        }
+    }
+
     /// The host of the app's wallet: it pays with the app's own payment method.
     static func walletHost(store: PaykitWalletStore, homeserver: PaykitHomeserver) throws -> WalletHost {
         try WalletHost(
@@ -311,16 +333,17 @@ final class PaykitWalletService: Sendable {
         let host = try walletHost(store: store, homeserver: PaykitHomeserver.app())
         var identitySecret = secretKeyHex.hexaData
         defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
-        let flow = try PaykitEnrollmentFlow(
+        let signerIds = try PaykitSignerIdStore.backedUp(attempt, identity: PaykitWalletContacts.peer(identity))
+        let flow = PaykitEnrollmentFlow(
             steps: PaykitSdkEnrollmentSteps(enrollment: WalletEnrollment(store: store), host: host),
             stateStore: stateStore,
-            signerIds: .backedUp(attempt, identity: PaykitWalletContacts.peer(identity)),
+            signerIds: signerIds,
             clientId: PubkySessionService.clientID,
             identity: identity
         )
-        let wallet = try await flow.open(
-            identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, takeSignerRestore: signerRestore(attempt)
-        )
+        let wallet = try await sharingSignerId(signerIds, attempt: attempt) {
+            try await flow.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, takeSignerRestore: signerRestore(attempt))
+        }
         feedReads.opened(identity: identity)
         return wallet
     }

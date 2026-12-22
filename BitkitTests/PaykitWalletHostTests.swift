@@ -413,6 +413,49 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertNoThrow(try PaykitWalletService.signerRestore(PaykitOpenAttempt(), adopted: nil)())
     }
 
+    func testOnlyAPubkyLinkedFromRingSharesItsSignerIdWhileBitkitSigns() async {
+        let pubky = String(repeating: "y", count: 52)
+        let ring = (sourceApp: SharedPubkyKeychain.ringSourceApp, pubky: pubky)
+        let other = (sourceApp: "other.app", pubky: pubky)
+        let backup = Backup()
+        SharedSignerId.removeAll()
+        defer { SharedSignerId.removeAll() }
+        func open(
+            _ adopted: (sourceApp: String, pubky: String)?, failure: Error? = nil, attempt: PaykitOpenAttempt = PaykitOpenAttempt()
+        ) async -> String? {
+            _ = try? await PaykitWalletService.sharingSignerId(backup.signerIds, attempt: attempt, adopted: adopted) {
+                if let failure {
+                    throw failure
+                }
+                return "wallet"
+            }
+            return SharedSignerId.shared(for: pubky)
+        }
+
+        let withoutId = await open(ring)
+        XCTAssertNil(withoutId, "Nothing to share")
+        backup.signerId = Data(repeating: 0xAB, count: 16)
+        for adopted in [nil, other] {
+            let shared = await open(adopted)
+            XCTAssertNil(shared)
+        }
+        let ended = PaykitOpenAttempt()
+        ended.end()
+        let afterSignOut = await open(ring, attempt: ended)
+        XCTAssertNil(afterSignOut, "A sign-out came first")
+        let first = await open(ring)
+        XCTAssertEqual(first, String(repeating: "ab", count: 16))
+        backup.signerId = Data(repeating: 0xCD, count: 16)
+        let changed = await open(ring)
+        XCTAssertEqual(changed, String(repeating: "cd", count: 16))
+        for failure in [WalletError.RuntimeUnavailable, .SignerRestoreRequired] {
+            let kept = await open(ring, failure: failure)
+            XCTAssertEqual(kept, changed, "\(failure) doesn't say that another installation signs")
+        }
+        let passedOn = await open(ring, failure: WalletError.NotSigner)
+        XCTAssertNil(passedOn)
+    }
+
     func testAnEndedAttemptKeepsNoSignerId() throws {
         let saved = OSAllocatedUnfairLock<Data?>(initialState: nil)
         let store = PaykitWalletBackupStore(load: { saved.withLock { $0 } }, save: { data in saved.withLock { $0 = data } })

@@ -1,0 +1,55 @@
+import Foundation
+import Security
+
+/// The ID Bitkit signs a Pubky Ring pubky's account with, shared with Ring on this phone in the `pubky.shared` keychain
+/// access group. The account's public `identity.json` names its signer's ID, so Ring can tell that it is this Bitkit and
+/// offer to manage the pubky itself. Kept apart from `SharedPubkyKeychain`, whose every account Ring takes for a pubky
+/// made in Bitkit.
+enum SharedSignerId {
+    /// Under test, records live under their own service so a suite never touches the records Pubky Ring reads.
+    static let service = Env.isUnitTest ? "unit-tests.pubky.signer.v1" : "pubky.signer.v1"
+    private static let accountPrefix = "to.bitkit:"
+
+    private static let baseQuery: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: service,
+        kSecAttrAccessGroup as String: Env.sharedKeychainGroup,
+    ]
+
+    private static func query(_ pubky: String) -> [String: Any] {
+        let key = PubkyPublicKeyFormat.normalized(pubky).map { String($0.dropFirst("pubky".count)) } ?? pubky
+        return baseQuery.merging([kSecAttrAccount as String: accountPrefix + key]) { $1 }
+    }
+
+    static func shared(for pubky: String) -> String? {
+        var query = query(pubky)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// Writes only what differs. Best effort: an entry that can't be written now is written at the next start.
+    static func share(_ signerId: Data, for pubky: String) {
+        guard shared(for: pubky) != signerId.hex else { return }
+        remove(for: pubky)
+        var item = query(pubky)
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        item[kSecAttrSynchronizable as String] = false
+        item[kSecValueData as String] = Data(signerId.hex.utf8)
+        let status = SecItemAdd(item as CFDictionary, nil)
+        if status != errSecSuccess {
+            Logger.error("Failed to share a signer ID. \(status.description)", context: "SharedSignerId")
+        }
+    }
+
+    static func remove(for pubky: String) {
+        SecItemDelete(query(pubky) as CFDictionary)
+    }
+
+    /// Bitkit alone writes under this service.
+    static func removeAll() {
+        SecItemDelete(baseQuery as CFDictionary)
+    }
+}
