@@ -150,6 +150,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                         maxTotalRoutingFeeMsat: $0, maxTotalCltvExpiryDelta: 1008, maxPathCount: 10, maxChannelSaturationPowerOfHalf: 2
                     )
                 },
+                // A send in doubt is another payment's, which keeps its own retry.
+                retriesSendInDoubt: false,
                 recheckBeforeSubmission: { try PaykitRailCancellation.check() },
                 beforeSubmission: PaykitRailCancellation.submissionCheck(),
                 onAdmitted: {
