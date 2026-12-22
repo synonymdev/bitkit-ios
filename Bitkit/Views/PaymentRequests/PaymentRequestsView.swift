@@ -69,6 +69,18 @@ final class PaymentRequestsModel {
         self.checks = checks
     }
 
+    /// Loads the requests, and again at each change until cancelled. A request being paid shows it at once, since the load
+    /// itself waits for the payment to end.
+    func follow() async {
+        let changes = NotificationCenter.default.notifications(named: PaykitWalletRequests.changedNotification)
+        await load()
+        for await _ in changes {
+            let beingPaid = host.requestsBeingPaid
+            incoming = incoming.map { $0.shown(beingPaid: beingPaid) }
+            Task { await load() }
+        }
+    }
+
     func load() async {
         loads += 1
         let load = loads
@@ -295,12 +307,9 @@ struct PaymentRequestsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("PaymentRequestsScreen")
-        .task { await model.load() }
+        .task { await model.follow() }
         .onAppear { isShown = true }
         .onDisappear { isShown = false }
-        .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
-            Task { await model.load() }
-        }
     }
 
     private var emptyState: some View {

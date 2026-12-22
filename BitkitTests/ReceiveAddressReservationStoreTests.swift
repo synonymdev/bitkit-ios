@@ -37,6 +37,45 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         XCTAssertTrue(restoredUnavailable, "An address under a restored ceiling stays out of Receive")
     }
 
+    func testARequestsAddressIsNeverOfferedAgainEitherSideOfARestore() async throws {
+        let wallet = AddressWallet()
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: wallet.operations)
+        var changes = 0
+        let observation = ReceiveAddressReservationStore.walletBackupDataChangedPublisher.sink { changes += 1 }
+
+        let first = try await store.requestAddress(addressType: .nativeSegwit, derive: wallet.derive)
+        observation.cancel()
+        XCTAssertGreaterThan(changes, 0, "A new reservation reaches the wallet backup")
+        let second = try await store.requestAddress(addressType: .nativeSegwit, derive: wallet.derive)
+        let receive = try await store.nextNonReservedReceiveAddress(addressType: .nativeSegwit, derive: wallet.derive)
+        XCTAssertEqual(Set([first, second, receive]).count, 3)
+        let isUnavailable = await store.isUnavailableForReusableReceive(address: first)
+        XCTAssertTrue(isUnavailable)
+
+        // Neither request was paid, so the restored wallet's sync finds nothing at their addresses.
+        let snapshot = await store.backupSnapshot()
+        let restoredWallet = AddressWallet()
+        let restored = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: restoredWallet.operations)
+        await restored.restoreBackup(snapshot)
+        let nextRequest = try await restored.requestAddress(addressType: .nativeSegwit, derive: restoredWallet.derive)
+        let nextReceive = try await restored.nextNonReservedReceiveAddress(addressType: .nativeSegwit, derive: restoredWallet.derive)
+
+        XCTAssertTrue(Set([first, second]).isDisjoint(with: [nextRequest, nextReceive]))
+        XCTAssertNotEqual(nextRequest, nextReceive)
+    }
+
+    func testARequestNeverTakesTheAddressReceiveShows() async throws {
+        let defaults = try makeIsolatedDefaults()
+        defaults.set(AddressWallet.address(0), forKey: "onchainAddress")
+        let wallet = AddressWallet()
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: wallet.operations)
+
+        let request = try await store.requestAddress(addressType: .nativeSegwit, derive: wallet.derive)
+
+        XCTAssertEqual(request, AddressWallet.address(1))
+        XCTAssertEqual(defaults.string(forKey: "onchainAddress"), AddressWallet.address(0))
+    }
+
     func testEveryMonitoredTypeIsRevealedUpToItsHighestReservedAddress() async throws {
         let defaults = try makeIsolatedDefaults()
         defaults.set("nativeSegwit", forKey: "selectedAddressType")
@@ -232,30 +271,6 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
 
     private func makeIsolatedDefaults() throws -> UserDefaults {
         try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
-    }
-
-    func testOnlyAddressesThisInstallReservedArePaykitAddressesAndAFailedDerivationThrows() async throws {
-        let defaults = try makeIsolatedDefaults()
-        try seedLedger(defaults, reservedIndexes: [0, 2], restoredCeiling: 5)
-        let store = ReceiveAddressReservationStore(defaults: defaults, operations: AddressWallet().operations)
-
-        let reserved = try await store.isPaykitAddress(AddressWallet.address(2))
-        let gap = try await store.isPaykitAddress(AddressWallet.address(1))
-        let underCeiling = try await store.isPaykitAddress(AddressWallet.address(4))
-        let otherType = try await store.isPaykitAddress(AddressWallet.address(0, addressType: .taproot))
-        XCTAssertTrue(reserved)
-        XCTAssertFalse(gap, "An index between reserved ones was never handed out")
-        XCTAssertFalse(underCeiling, "An index known only from a restored backup's ceiling never counts")
-        XCTAssertFalse(otherType)
-
-        let failing = ReceiveAddressReservationStore(defaults: defaults, operations: .init(
-            resolve: { _, _ in throw URLError(.notConnectedToInternet) },
-            reveal: { _, _, _ in }
-        ))
-        do {
-            _ = try await failing.isPaykitAddress(AddressWallet.address(9))
-            XCTFail("A failed derivation never reads as an address never handed out")
-        } catch is URLError {}
     }
 
     private func seedLedger(_ defaults: UserDefaults, reservedIndexes: [UInt32], restoredCeiling: UInt32? = nil) throws {

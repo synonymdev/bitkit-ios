@@ -72,8 +72,31 @@ final class PaykitWalletRequestsTests: XCTestCase {
             self.outcomes = outcomes
         }
 
+        private var holdsPay = false
+        private(set) var isPaying = false
+        private var untilPaid: [CheckedContinuation<Void, Never>] = []
+
+        /// The next payment runs until `endPay`, and as in the SDK no read answers meanwhile.
+        func holdPay() {
+            holdsPay = true
+        }
+
+        func endPay() {
+            holdsPay = false
+            isPaying = false
+            untilPaid.forEach { $0.resume() }
+            untilPaid = []
+        }
+
+        private func waitForPay() async {
+            await withCheckedContinuation { untilPaid.append($0) }
+        }
+
         func requests() async throws -> [OneTimeRequest] {
-            oneTimeRequests
+            if isPaying {
+                await waitForPay()
+            }
+            return oneTimeRequests
         }
 
         /// Runs before the payment method is asked. The payment goes on when its caller is cancelled, as in Paykit.
@@ -86,6 +109,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
         func payRequest(id: RequestId, options: PaymentOptions) async throws -> PaymentResult {
             await beforePaying?()
             payCalls.append(PayCall(id: id, options: options, stagedPlan: plans.current))
+            if holdsPay {
+                isPaying = true
+                await waitForPay()
+            }
             if let sendDelay {
                 try await Task.sleep(for: sendDelay)
             }
@@ -254,9 +281,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
         )
     }
 
-    private func paymentEntry(_ attemptId: String, stage: PaymentStage = .finished) -> PaymentEntry {
+    private func paymentEntry(_ attemptId: String, stage: PaymentStage = .finished, of request: RequestId? = nil) -> PaymentEntry {
         PaymentEntry(
-            attemptId: attemptId, attempt: PaykitFakeDoubtfulAttempt(attemptId), obligation: Data([1]), payee: Data([2]), requestHash: nil,
+            attemptId: attemptId, attempt: PaykitFakeDoubtfulAttempt(attemptId), obligation: Data([1]),
+            payee: request?.payee ?? Data([2]), requestHash: request?.requestHash,
             period: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: PaykitBitcoin.lightningBolt11, stage: stage,
             restored: false, paidByMethod: true, recordHeld: false, paid: nil, rate: nil, receipt: nil
         )
@@ -366,6 +394,95 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let acknowledged = await wallet.acknowledged
         XCTAssertEqual(acknowledged, [outcome])
         XCTAssertEqual(ledger.saved, ["a1": .paid])
+    }
+
+    @MainActor
+    func testAnOpenListTakesPayAwayFromTheTapOnAndFollowsThePaymentByItself() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        await wallet.set(requests: [request])
+        let host = host()
+        let model = PaymentRequestsModel(host: host, checks: noChecks)
+        let following = Task { await model.follow() }
+        defer { following.cancel() }
+        try await waitUntil { model.incoming.first?.isPayable == true }
+
+        await wallet.holdPay()
+        let payment = Task { try await host.pay(request.id, plan: self.lightningPlan, held: nil) }
+        try await waitUntil { model.incoming.first?.status == .beingPaid }
+        XCTAssertFalse(model.incoming.contains(where: \.isPayable), "It shows while the payment still runs")
+
+        // Paykit's record still calls the request open right after the payment.
+        await wallet.endPay()
+        _ = try await payment.value
+        await model.load()
+        XCTAssertEqual(model.incoming.map(\.status), [.beingPaid])
+
+        await wallet.set(requests: [oneTime(payee: request.id.payee, status: .paid)])
+        await host.afterReceive(wallet)
+        try await waitUntil { model.incoming.first?.status == .paid }
+    }
+
+    func testARequestCanBePaidAgainOnlyOnceItsPaymentFailed() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        await wallet.set(requests: [request])
+        let host = host()
+
+        _ = try await host.pay(request.id, plan: lightningPlan, held: nil)
+        await wallet.set(payResult: refusing(PaykitFakeRefusal(.attemptFailed)))
+        _ = try await host.pay(request.id, plan: lightningPlan, held: nil)
+        let afterRefusal = try await host.incomingRequests()
+        XCTAssertEqual(afterRefusal.map(\.status), [.beingPaid], "Another payment Paykit refused leaves the first one's state")
+
+        await wallet.set(payments: [paymentEntry("a1", of: request.id)], outcomes: [.failed(attemptId: "a1", reason: "no route")])
+        await host.afterReceive(wallet)
+        let afterFailure = try await host.incomingRequests()
+        XCTAssertEqual(afterFailure.map(\.status), [.payable])
+    }
+
+    @MainActor
+    func testAPaymentTheFeedSawFailBeforePayReturnedCanBePaidAgain() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        await wallet.set(requests: [request])
+        await wallet.set(payResult: PaymentResult(decision: .outcome(outcome: .pending(attemptId: "a1")), publicFailures: []))
+        await wallet.set(payments: [paymentEntry("a1", of: request.id)], outcomes: [])
+        let host = host()
+
+        await wallet.holdPay()
+        let payment = Task { try await host.pay(request.id, plan: self.lightningPlan, held: nil) }
+        while await !wallet.isPaying {
+            await Task.yield()
+        }
+        try await host.handleOutcomes([.failed(attemptId: "a1", reason: "no route")], wallet: wallet)
+        await wallet.endPay()
+        _ = try await payment.value
+
+        let requests = try await host.incomingRequests()
+        XCTAssertEqual(requests.map(\.status), [.payable])
+    }
+
+    func testARefusedPaymentLeavesTheRequestPayable() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        await wallet.set(requests: [request])
+        await wallet.set(payResult: refusing(PaykitFakeRefusal(.attemptFailed)))
+        let host = host()
+
+        _ = try await host.pay(request.id, plan: lightningPlan, held: nil)
+
+        let requests = try await host.incomingRequests()
+        XCTAssertEqual(requests.map(\.status), [.payable])
+        XCTAssertEqual(host.requestsBeingPaid, [])
+    }
+
+    private var noChecks: PaykitPaymentChecks {
+        PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json"))
+    }
+
+    @MainActor
+    private func waitUntil(_ condition: () -> Bool, line: UInt = #line) async throws {
+        for _ in 0 ..< 300 where !condition() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(condition(), line: line)
     }
 
     func testASecondPaymentWaitsForTheFirstsPlanToEnd() async throws {

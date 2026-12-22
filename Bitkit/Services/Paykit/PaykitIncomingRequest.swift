@@ -30,7 +30,7 @@ struct PaykitIncomingRequest: Identifiable {
     /// The payee's note, carried as the request's payment reference.
     let note: String
     let expiresAt: Date?
-    let status: Status
+    private(set) var status: Status
     /// Paid only by hand, never automatically.
     let manualOnly: Bool
 
@@ -44,6 +44,15 @@ struct PaykitIncomingRequest: Identifiable {
     /// Whether the user can decline it. A blocked payee's request can only be declined.
     var isDeclinable: Bool {
         isPayable || status == .blocked
+    }
+
+    /// The request as shown while `ids` are being paid: Paykit answers no read during a payment, and its record can still
+    /// call the request open right after one, so what it holds never offers a second payment.
+    func shown(beingPaid ids: Set<RequestId>) -> PaykitIncomingRequest {
+        guard isDeclinable, ids.contains(id) else { return self }
+        var request = self
+        request.status = .beingPaid
+        return request
     }
 
     /// The asset the request asks for: `PaykitBitcoin.asset` or `PaykitUsdt.asset`.
