@@ -63,7 +63,8 @@ final class AppReset: WipeStepExecutor {
             try await Self.withPubkySessionsHeld(
                 PubkySessionService.shared, contacts: Self.liveContacts,
                 removeV01Endpoints: { [remoteCleanup] in
-                    await remoteCleanup.run { await PaykitV01Endpoints.removeBeforeSessionEnds(by: $0) }
+                    // The wake unregistration still has to reach its own server.
+                    await remoteCleanup.run(leaving: .seconds(2)) { await PaykitV01Endpoints.removeBeforeSessionEnds(by: $0) }
                 }
             ) {
                 try await steps()
@@ -262,10 +263,11 @@ final class RemoteCleanup {
         timeLeft = limit
     }
 
-    /// Runs `step` with the time the steps before it left, passing the moment that ends.
-    func run(_ step: @escaping (ContinuousClock.Instant) async -> Void) async {
+    /// Runs `step` with the time the steps before it left, passing the moment that ends. `reserve` stays for the steps after
+    /// it, which may reach another server.
+    func run(leaving reserve: Duration = .zero, _ step: @escaping (ContinuousClock.Instant) async -> Void) async {
         let started = ContinuousClock.now
-        let deadline = started.advanced(by: timeLeft)
+        let deadline = started.advanced(by: max(timeLeft - reserve, .zero))
         if await withDeadline(deadline, { await step(deadline) }) == nil {
             Logger.warn("Remote cleanup timed out, continuing the wipe", context: "AppReset")
         }
