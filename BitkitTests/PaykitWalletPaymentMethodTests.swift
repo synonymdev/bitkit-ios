@@ -1455,6 +1455,50 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(store.saved.first?.state, .failed)
     }
 
+    func testAPaymentIsHandedOverOnlyWhileItsWalletIsOpenAndFollowedOnceItWas() async throws {
+        let isOpen = OSAllocatedUnfairLock(initialState: true)
+        let close: @Sendable () -> Void = { isOpen.withLock { $0 = false } }
+        let usdt = FakeUsdt()
+        func pay(_ payment: MethodPayment) async throws -> MethodOutcome {
+            isOpen.withLock { $0 = true }
+            return try await PaykitWalletPaymentMethod(
+                rails: rails, usdt: usdt, journal: journal, now: { 1000 }, isWalletOpen: { isOpen.withLock { $0 } }
+            ).pay(payment: payment)
+        }
+        func assertNotHandedOver(_ payment: MethodPayment) async {
+            do {
+                _ = try await pay(payment)
+                XCTFail("\(payment.endpoint): must not read as an outcome")
+            } catch {
+                XCTAssertEqual(error as? MethodError, .NotSubmitted(reason: "cancelled"), payment.endpoint)
+            }
+            XCTAssertEqual(store.saved.first?.state, .failed, payment.endpoint)
+        }
+
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        rails.sparkAttemptsGate = close
+        await assertNotHandedOver(payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+        XCTAssertTrue(rails.lightningSends.isEmpty)
+
+        setUpJournal()
+        rails.plan = .usdt(units: 1_000_000, feeCap: 20)
+        usdt.quoteGate = close
+        await assertNotHandedOver(MethodPayment(
+            endpoint: PaykitUsdt.identifier, payload: "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+            amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "attempt-1", paymentReference: nil
+        ))
+        XCTAssertTrue(usdt.sent.isEmpty)
+
+        setUpJournal()
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        rails.lightningGate = { [rails = rails!, paid = lightningPaid()] in
+            close()
+            rails.lightningPaymentStatus = paid
+        }
+        let outcome = try await pay(payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+        XCTAssertEqual(outcome, .paid(proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json, paidAtMs: 42))
+    }
+
     func testAnUnansweredLightningSendIsUnknownAndStaysOpenUntilItSettles() async throws {
         rails.setHash(preimageHash, for: "lnbcrt1")
         rails.lightningSendError = Unanswered()

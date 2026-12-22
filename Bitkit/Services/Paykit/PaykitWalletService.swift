@@ -263,7 +263,8 @@ final class PaykitWalletService: Sendable {
             homeserver: PaykitHomeserver.app(),
             method: PaykitWalletPaymentMethod(
                 rails: PaykitLivePaymentRails.shared,
-                onVerified: { PaykitWalletRequests.shared.paymentVerified(attemptId: $0, payments: $1) }
+                onVerified: { PaykitWalletRequests.shared.paymentVerified(attemptId: $0, payments: $1) },
+                isWalletOpen: { attempt.isCurrent }
             ),
             declaration: PaykitWalletPaymentMethod.declaration,
             endpoints: PaykitWalletPaymentMethod.endpoints

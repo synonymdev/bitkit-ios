@@ -395,6 +395,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     /// Told what the payment `verify` confirms for an attempt is known by: its Lightning payment hash, on-chain
     /// transaction IDs or USDT transfer ID. Told again each time Paykit asks again.
     private let onVerified: @Sendable (_ attemptId: String, _ payments: [String]) -> Void
+    /// Whether the wallet this method pays for is open: once it closed, no payment is handed over any more.
+    private let isWalletOpen: @Sendable () -> Bool
     /// Runs after a lookup has read its attempt from the journal; a test seam.
     private let afterLookupRead: (@Sendable () async -> Void)?
     private let lock = NSLock()
@@ -418,6 +420,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         now: @escaping @Sendable () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) },
         onUsdtReceived: @escaping @Sendable (_ attemptId: String, _ payment: PaykitUsdtReceived) -> Void = { _, _ in },
         onVerified: @escaping @Sendable (_ attemptId: String, _ payments: [String]) -> Void = { _, _ in },
+        isWalletOpen: @escaping @Sendable () -> Bool = { true },
         afterLookupRead: (@Sendable () async -> Void)? = nil
     ) {
         self.rails = rails
@@ -426,6 +429,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         self.now = now
         self.onUsdtReceived = onUsdtReceived
         self.onVerified = onVerified
+        self.isWalletOpen = isWalletOpen
         self.afterLookupRead = afterLookupRead
     }
 
@@ -610,13 +614,20 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         // Only the user, or an allowance the user set, chooses a payment, so one nobody chose is not made.
         guard let plan else { return try markFailed(begun.attempt, reason: Self.needsTheUser) }
         let bolt11 = payment.endpoint == PaykitBitcoin.lightningLnurl ? plan.lnurlInvoice : payment.payload
-        return try await PaykitRailCancellation.$request.withValue(plan.request) {
+        return try await whilePayable(plan.request) {
             switch rail {
             case .lightning: try await payLightning(begun.attempt, bolt11: bolt11, msats: msats)
             // An address gets whole sats: the reviewed ones, which are the payment's amount rounded up.
             case .onchain: try await payOnchain(begun.attempt, sats: plan.amountSats)
             case .usdt: throw MethodError.NotSubmitted(reason: "unsupported endpoint")
             }
+        }
+    }
+
+    /// Runs a payment that is handed over only while `request` can be paid and the wallet is open.
+    private func whilePayable(_ request: PaykitReviewedRequest?, _ pay: () async throws -> MethodOutcome) async throws -> MethodOutcome {
+        try await PaykitRailCancellation.$isWalletOpen.withValue(isWalletOpen) {
+            try await PaykitRailCancellation.$request.withValue(request, operation: pay)
         }
     }
 
@@ -788,7 +799,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             isMarkedPaying = false
             return await lookUpAfterPay(payment.attemptId)
         }
-        return try await PaykitRailCancellation.$request.withValue(plan?.usdtUnits == units ? plan?.request : nil) {
+        return try await whilePayable(plan?.usdtUnits == units ? plan?.request : nil) {
             try await sendUsdt(begun.attempt, units: units, plan: plan)
         }
     }
@@ -844,14 +855,15 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     /// Nothing went out yet, so a cancelled payment fails its attempt as every other abort before sending does, and says so.
     /// A step that ended in `CancellationError`, or a rail that sent nothing because it was cancelled, counts as cancelled,
-    /// as a wallet wipe stops one without cancelling the task. A request that can't be paid any more ends its payment the
-    /// same way.
+    /// as a wallet wipe stops one without cancelling the task, and so does one whose wallet closed. A request that can't be
+    /// paid any more ends its payment the same way.
     private func failIfCancelled(
         _ attempt: PaykitMethodAttempt, error: Error? = nil, reason: String? = nil,
         with change: (inout PaykitMethodAttempt) -> Void = { _ in }
     ) throws {
-        let refusal = Task.isCancelled ? nil : PaykitRailCancellation.request?.refusal
-        guard Task.isCancelled || refusal != nil || error is CancellationError || reason == "cancelled" else { return }
+        let isCancelled = Task.isCancelled || !isWalletOpen()
+        let refusal = isCancelled ? nil : PaykitRailCancellation.request?.refusal
+        guard isCancelled || refusal != nil || error is CancellationError || reason == "cancelled" else { return }
         let why = refusal?.rawValue ?? "cancelled"
         _ = try markFailed(attempt, reason: why, with: change)
         throw MethodError.NotSubmitted(reason: why)

@@ -264,7 +264,7 @@ final class PaykitLightningRailTests: XCTestCase {
         }
     }
 
-    func testARequestThatExpiresWhileItsSendIsQueuedIsNotPaid() async throws {
+    func testAPaymentThatEndsWhileItsSendIsQueuedIsNotMade() async throws {
         let sends: [(String, () async throws -> Void)] = [
             ("invoice", { [rails] in
                 _ = try await rails?.payLightning(
@@ -274,17 +274,56 @@ final class PaykitLightningRailTests: XCTestCase {
             ("swap hold invoice", { try await PaykitSwaps.live(.shared).payHoldInvoice(Self.invoice, nil) {} }),
         ]
 
-        for (name, send) in sends {
-            do {
-                try await PaykitRailCancellation.$request.withValue(.expiringAfterOneCheck()) { try await send() }
-                XCTFail("\(name): it was paid")
-            } catch {
-                XCTAssertTrue(
-                    error as? PaykitRailError == .notSent("cancelled") || PaykitRailCancellation.stoppedBeforeDispatch(error), "\(name): \(error)"
-                )
+        for end in PaykitPaymentEnd.allCases {
+            for (name, send) in sends {
+                do {
+                    try await end.afterOneCheck { try await send() }
+                    XCTFail("\(name), \(end): it was paid")
+                } catch {
+                    XCTAssertTrue(
+                        error as? PaykitRailError == .notSent("cancelled") || PaykitRailCancellation.stoppedBeforeDispatch(error),
+                        "\(name), \(end): \(error)"
+                    )
+                }
+                XCTAssertEqual(spark.sends, 0, "\(name), \(end)")
             }
-            XCTAssertEqual(spark.sends, 0, name)
         }
+    }
+
+    /// Paykit answers Pending after a while, so its wallet can close, and another open, while a payment is still prepared.
+    func testAPaymentStillPreparedWhenItsWalletClosesIsNeverMade() async throws {
+        let methods = OSAllocatedUnfairLock(initialState: [PaykitWalletPaymentMethod]())
+        let (rails, store) = try (XCTUnwrap(rails), XCTUnwrap(store))
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { attempt in
+                methods.withLock {
+                    $0.append(PaykitWalletPaymentMethod(
+                        rails: rails, usdt: PaykitUsdtLiveRail(manager: { nil }), journal: PaykitMethodJournal(store: store), now: { 1000 },
+                        isWalletOpen: { attempt.isCurrent }
+                    ))
+                    return "wallet"
+                }
+            },
+            close: { _ in }, feed: { _ in }, removeStore: {}
+        ))
+        await lifecycle.start()
+        let closing = try XCTUnwrap(methods.withLock { $0.last })
+        spark.whilePreparing = {
+            await lifecycle.shutdown()
+            await lifecycle.start()
+        }
+
+        do {
+            _ = try await plans.during(plan) { try await closing.pay(payment: payment) }
+            XCTFail("It was made for a closed wallet")
+        } catch {
+            XCTAssertEqual(error as? MethodError, .NotSubmitted(reason: "cancelled"))
+        }
+
+        XCTAssertEqual(spark.sends, 0)
+        let opened = try XCTUnwrap(methods.withLock { $0.last })
+        let lookup = try await opened.payment(attemptId: "attempt-1")
+        XCTAssertEqual(lookup, .failed, "The next wallet hears that it wasn't made")
     }
 
     func testASendWhoseAdmissionCannotBeSavedSendsNothingAndHoldsNothing() async throws {
@@ -538,7 +577,7 @@ private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     var sentSats: UInt64?
     var sentFeeLimitSats: UInt64?
     /// Runs as a send is prepared, before its last check.
-    var whilePreparing: (() -> Void)?
+    var whilePreparing: (() async -> Void)?
     /// Runs once a send passed its last check.
     var whileSubmitting: (() -> Void)?
     /// Runs as the payments are listed.
@@ -555,7 +594,7 @@ private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
         recheckBeforeSubmission: @escaping () async throws -> Void,
         beforeSubmission: @escaping () throws -> Void
     ) async throws -> PaymentHash {
-        whilePreparing?()
+        await whilePreparing?()
         try await recheckBeforeSubmission()
         if let refusal {
             throw refusal
