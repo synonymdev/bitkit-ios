@@ -89,7 +89,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     // MARK: Lightning
 
     func invoiceRefusal(bolt11: String, amountMsats: UInt64?) -> PaykitPaymentRefusal? {
-        Self.invoiceRefusal(bolt11: bolt11, amountMsats: amountMsats)
+        Self.invoiceRefusal(bolt11: bolt11, amountMsats: amountMsats, now: lightning.now())
     }
 
     static func invoiceRefusal(
@@ -311,6 +311,10 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         try persist(attemptId, PaykitRailOnchainSend(route: .savings, address: address, sats: sats, startedAt: Self.nowSeconds()))
         let algorithm = await MainActor.run { SettingsViewModel.shared.coinSelectionAlgorithm }
         guard !Task.isCancelled else { throw notSent(attemptId, "cancelled") }
+        // An earlier payment still open may hold the coins this one needs, so it is the reason, not the coins.
+        if await (try? savingsSends.blockingAttempt()) != nil {
+            throw notSent(attemptId, PaykitPaymentRefusal.earlierSendOpen.rawValue)
+        }
         // The wallet reads a picked coin's value itself, and a send of everything takes no coins to pick.
         var utxos = choice.coins?.map(\.utxo)
         do {

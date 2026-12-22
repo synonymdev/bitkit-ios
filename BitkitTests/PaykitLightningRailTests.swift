@@ -22,6 +22,7 @@ final class PaykitLightningRailTests: XCTestCase {
         super.setUp()
         let service = Bitkit.LightningService.shared
         let (rail, attempts, supported) = (service.channelFreeRail, service.railAttemptsStore, service.channelFreeRailSupported)
+        let now = service.now
         spark = FakeSpark()
         service.channelFreeRail = spark
         service.railAttemptsStore = UserDefaults(suiteName: "PaykitLightningRailTests")!
@@ -37,6 +38,7 @@ final class PaykitLightningRailTests: XCTestCase {
             service.channelFreeRail = rail
             service.railAttemptsStore = attempts
             service.channelFreeRailSupported = supported
+            service.now = now
         }
         plans = PaykitPaymentPlans()
         rails = PaykitLivePaymentRails(plans: plans)
@@ -130,7 +132,7 @@ final class PaykitLightningRailTests: XCTestCase {
     }
 
     func testARefusedInvoiceARestoredWalletMayHavePaidSaysSo() async throws {
-        spark.refusal = ChannelFreeRailSendRefused.restoredInvoiceUnverified()
+        spark.refusal = Bitkit.ChannelFreeRailSendRefused.restoredInvoiceUnverified()
 
         let method = method()
         let outcome = try await plans.during(plan) { try await method.pay(payment: payment) }
@@ -217,6 +219,8 @@ final class PaykitLightningRailTests: XCTestCase {
 
     func testAPreviewStagesNothingAPaymentCouldUse() async throws {
         let method = method()
+        let createdAt = try TimeInterval(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).secondsSinceEpoch())
+        Bitkit.LightningService.shared.now = { Date(timeIntervalSince1970: createdAt) }
         let invoice = EndpointCandidate(id: 1, identifier: PaykitBitcoin.lightningBolt11, payload: Self.invoice)
 
         let (offered, outcome) = try await plans.previewing {
