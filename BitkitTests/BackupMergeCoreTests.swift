@@ -73,6 +73,24 @@ final class BackupMergeCoreTests: XCTestCase {
         XCTAssertEqual(rows.map(\.tags), [["food", "rent"]])
     }
 
+    func testMovingKeptJadeTagsDropsBlankTags() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.insert(lightning(id: "ln1", message: "", status: .succeeded))
+        var paid = metadata(paymentId: "ln1", tags: ["food", " "])
+        paid.walletId = "jade:legacy"
+        var pending = metadata(paymentId: "p2", tags: ["rent", ""])
+        pending.walletId = "jade:legacy"
+        try await activity.upsertPreActivityMetadata([paid, pending])
+
+        try await activity.movePreActivityMetadata(fromWalletId: "jade:legacy", toWalletId: WalletScope.default)
+
+        let activityTags = try await activity.tags(forActivity: "ln1")
+        XCTAssertEqual(activityTags, ["food"])
+        let rows = try await activity.getAllPreActivityMetadata()
+        XCTAssertEqual(rows.map(\.walletId), [WalletScope.default])
+        XCTAssertEqual(rows.map(\.tags), [["rent"]])
+    }
+
     func testInsertMissingKeepsARowStoredMeanwhile() async throws {
         let activity = Bitkit.CoreService.shared.activity
         try await activity.insert(lightning(id: "ln1", message: "", status: .succeeded))
@@ -245,6 +263,7 @@ final class BackupMergeCoreTests: XCTestCase {
             if key == BackupCategory.activity.rawValue {
                 return VssItem(key: key, value: Data("not a backup".utf8), version: 1)
             }
+            guard key == BackupCategory.metadata.rawValue else { return nil }
             return try VssItem(key: key, value: self.metadataCopy([tag], createdAt: 3), version: 1)
         })
 
@@ -438,9 +457,29 @@ final class BackupMergeCoreTests: XCTestCase {
 
         let outcome = await service.triggerBackup(category: .metadata)
 
-        XCTAssertTrue(outcome == .busy)
+        // A run a wipe stops ends as failed, without reporting a backup failure.
+        XCTAssertEqual(outcome, .failed)
         let written = await writes.keys
         XCTAssertEqual(written, [BackupCategory.activity.rawValue])
+        await service.stopObservingBackups()
+    }
+
+    func testAMetadataWriteKeepsNoTagRowsForAWipeThatEndsDuringItsActivityUpload() async throws {
+        let writes = WriteLog()
+        let store = FakeStore(mergesCopy: false)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "BackupMergeCoreTests-\(UUID().uuidString)"))
+        let service = try mergingService(stored: [], writes: writes, store: store, defaults: defaults)
+        store.afterActivityUpload = {
+            service.setWiping(true)
+            service.setWiping(false)
+        }
+
+        let outcome = await service.triggerBackup(category: .metadata)
+
+        XCTAssertEqual(outcome, .failed)
+        let written = await writes.keys
+        XCTAssertEqual(written, [BackupCategory.activity.rawValue])
+        XCTAssertNil(defaults.object(forKey: "backupStoredTagRows"), "The retiring wallet's tag rows must not be kept")
         await service.stopObservingBackups()
     }
 
@@ -523,6 +562,7 @@ final class BackupMergeCoreTests: XCTestCase {
                 let (value, version) = await reads.next()
                 return VssItem(key: key, value: value, version: version)
             }
+            guard key == BackupCategory.metadata.rawValue else { return nil }
             return try VssItem(key: key, value: self.metadataCopy([tag], createdAt: 3), version: 1)
         })
 
@@ -609,7 +649,8 @@ final class BackupMergeCoreTests: XCTestCase {
                     throw failure
                 }
                 return Bitkit.MergedCopy(version: step.version, digest: Data([UInt8(step.version)]))
-            }
+            },
+            fetchBackup: { _ in nil }
         )
 
         // Observing stops while the copy merges: the merge ends without saving the copy.
@@ -674,7 +715,8 @@ final class BackupMergeCoreTests: XCTestCase {
                     try await merge(stored.value)
                 }
                 return Bitkit.MergedCopy(version: stored.version, digest: stored.digest)
-            }
+            },
+            fetchBackup: { await server.copy($0)?.value }
         )
     }
 
@@ -684,11 +726,12 @@ final class BackupMergeCoreTests: XCTestCase {
         stored: [PreActivityMetadata],
         writes: WriteLog,
         store: FakeStore = FakeStore(),
-        getStoredBackup: @escaping (String) async throws -> VssItem? = { _ in nil }
+        getStoredBackup: @escaping (String) async throws -> VssItem? = { _ in nil },
+        defaults: UserDefaults? = nil
     ) throws -> BackupService {
         let copy = try metadataCopy(stored, createdAt: 1)
         return try BackupService(
-            defaults: isolatedDefaults(UUID().uuidString),
+            defaults: defaults ?? isolatedDefaults(UUID().uuidString),
             backupData: { [self] category in
                 guard category == .metadata else { return Data() }
                 let snapshot = try await metadataCopy(Bitkit.CoreService.shared.activity.getAllPreActivityMetadata(), createdAt: 2)
@@ -720,7 +763,8 @@ final class BackupMergeCoreTests: XCTestCase {
                     try await merge(stored.value)
                 }
                 return .of(stored.value, version: stored.version)
-            }
+            },
+            fetchBackup: { try await getStoredBackup($0)?.value }
         )
     }
 

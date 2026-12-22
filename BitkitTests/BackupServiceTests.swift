@@ -6,8 +6,351 @@ import XCTest
 
 @MainActor
 final class BackupServiceTests: XCTestCase {
+    func testExplicitBackupsRefusePayloadCaptureDuringWipe() async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let recorder = BackupRecorder()
+        let service = BackupService(defaults: defaults, backupData: { _ in
+            await recorder.recordExport()
+            return Data("original-wallet".utf8)
+        }, uploadBackup: { key, data in
+            await recorder.recordUpload(key: key, data: data)
+        })
+        service.setWiping(true)
+        for category in [BackupCategory.settings, .widgets, .activity] {
+            let outcome = await service.triggerBackup(category: category)
+            XCTAssertEqual(outcome, .failed)
+        }
+        let exports = await recorder.exports
+        let uploads = await recorder.uploads
+        XCTAssertEqual(exports, 0)
+        XCTAssertTrue(uploads.isEmpty)
+        service.setWiping(false)
+        await service.stopObservingBackups()
+    }
+
+    func testExplicitPayloadCannotUploadAfterWipeFlagReopens() async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let captured = expectation(description: "Original wallet payload capture held")
+        let gate = BackupDelayGate()
+        let recorder = BackupRecorder()
+        let service = BackupService(defaults: defaults, backupData: { _ in
+            await gate.wait(started: captured)
+            return Data("original-wallet".utf8)
+        }, uploadBackup: { key, data in
+            await recorder.recordUpload(key: key, data: data)
+        })
+        let backup = Task { await service.triggerBackup(category: .settings) }
+        await fulfillment(of: [captured], timeout: 2)
+        service.setWiping(true)
+        service.setWiping(false)
+        await gate.release()
+        let outcome = await backup.value
+        XCTAssertEqual(outcome, .failed)
+        let uploads = await recorder.uploads
+        XCTAssertTrue(uploads.isEmpty)
+        XCTAssertTrue(service.getBackupStatus(category: .settings).isRequired)
+        XCTAssertFalse(service.getBackupStatus(category: .settings).running)
+        await service.stopObservingBackups()
+    }
+
+    func testSparkExportCannotUploadDuringWipe() async throws {
+        try await assertSparkExportBlocked { service, _ in service.setWiping(true) }
+    }
+
+    func testSparkExportCannotUploadAfterWipeFlagReopens() async throws {
+        try await assertSparkExportBlocked { service, _ in
+            service.setWiping(true)
+            service.setWiping(false)
+        }
+    }
+
+    func testCancelledSparkExportCannotUpload() async throws {
+        try await assertSparkExportBlocked { _, backup in backup.cancel() }
+    }
+
+    func testSparkExportCannotReplaceBackupAfterExitStarts() async throws {
+        var exiting = false
+        try await assertSparkExportBlocked(isExiting: { exiting }) { _, _ in exiting = true }
+    }
+
+    private func assertSparkExportBlocked(
+        isExiting: @escaping () -> Bool = { false },
+        invalidate: (BackupService, Task<BackupService.BackupOutcome, Never>) -> Void
+    ) async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let captured = expectation(description: "Spark export is held")
+        let gate = BackupDelayGate()
+        let recorder = BackupRecorder()
+        let service = BackupService(defaults: defaults, backupData: { _ in
+            await gate.wait(started: captured)
+            return Data("original-exit-state".utf8)
+        }, isSparkExitActive: { isExiting() }, uploadBackup: { key, data in
+            await recorder.recordUpload(key: key, data: data)
+        })
+        let backup = Task { await service.triggerBackup(category: .sparkExit) }
+        await fulfillment(of: [captured], timeout: 2)
+        invalidate(service, backup)
+        await gate.release()
+        let outcome = await backup.value
+        XCTAssertEqual(outcome, .failed)
+        let uploads = await recorder.uploads
+        XCTAssertTrue(uploads.isEmpty)
+        XCTAssertTrue(service.getBackupStatus(category: .sparkExit).isRequired)
+        XCTAssertFalse(service.getBackupStatus(category: .sparkExit).running)
+        service.setWiping(false)
+        await service.stopObservingBackups()
+    }
+
+    func testReleasedVssAuthTransportIsTemporaryWithoutRetryingAuthorizationFailures() {
+        let requestFailure = "error sending request for url (https://backup.example/lnurl_auth/auth)"
+        for details in [requestFailure, "error performing external request: \(requestFailure)",
+                        "LNURL authentication timed out", "error performing external request: LNURL authentication timed out",
+                        "error sending request", "error performing external request: error sending request",
+                        "error sending request for url (http://127.0.0.1:1/custom/callback)",
+                        "error sending request for url (http://[::1]:8080/auth?value=a%20b)",
+                        "error sending request for url (https://xn--bcher-kva.example/auth)"]
+        {
+            XCTAssertTrue(BackupService.isTemporaryBackupFailure(VssError.AuthError(errorDetails: details)), details)
+        }
+        for details in [
+            "permission denied",
+            "invalid JWT",
+            "LNURL authentication timed out after retry",
+            "error sending request body",
+            "prefix error sending request",
+            "HTTP status client error (401 Unauthorized)",
+            "error decoding response body",
+            "error performing external request: permission denied",
+            "error performing external request: error performing external request: \(requestFailure)",
+            "prefix \(requestFailure)",
+            "\(requestFailure) suffix",
+            "error sending request for url (not a URL)",
+            "error sending request for url (file://example.com/auth)",
+            "error sending request for url (https:///auth)",
+            "error sending request for url (https://backup.example/auth) trailing)",
+            "error sending request for url (https://backup.example/auth path)",
+            "error sending request for url (https://%20/auth)",
+            "error sending request for url (https://auth%20example.com/auth)",
+            "error sending request for url (https://%2F/auth)",
+            "error sending request for url (https://%3A/auth)",
+            "error sending request for url (https://%40/auth)",
+            "error sending request for url (https://[abc]/auth)",
+            "error sending request for url (https://[:::]/auth)",
+            "error sending request for url (https://host:99999/auth)",
+        ] {
+            XCTAssertFalse(BackupService.isTemporaryBackupFailure(VssError.AuthError(errorDetails: details)), details)
+        }
+        XCTAssertFalse(BackupService.isTemporaryBackupFailure(VssError.UnknownError(errorDetails: requestFailure)))
+    }
+
+    func testReleasedVssAuthTransportRetriesScheduledSettingsWithoutObservation() async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let completed = expectation(description: "Settings acknowledged after auth transport recovers")
+        var attempts = 0
+        var delays: [UInt64] = []
+        let payload = Data("settings-snapshot".utf8)
+        let service = BackupService(defaults: defaults, backupData: { _ in payload }, uploadBackup: { key, data in
+            XCTAssertEqual(key, BackupCategory.settings.rawValue)
+            XCTAssertEqual(data, payload)
+            attempts += 1
+            if attempts == 1 {
+                throw VssError.AuthError(errorDetails: "error performing external request: error sending request for url (http://127.0.0.1:1/auth)")
+            }
+        }, waitForBackupDelay: {}, waitForTemporaryFailureDelay: { delays.append($0) })
+        await service.stopObservingBackups()
+        let subscription = service.backupStatusesPublisher
+            .filter { $0[.settings].map { !$0.isRequired && !$0.running } == true }
+            .first().sink { _ in completed.fulfill() }
+        service.markBackupRequired(category: .settings)
+        await fulfillment(of: [completed], timeout: 3)
+        subscription.cancel()
+        service.setWiping(true)
+        await service.stopObservingBackups()
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(delays, [10_000_000_000])
+        XCTAssertFalse(service.getBackupStatus(category: .settings).isRequired)
+    }
+
+    func testScheduledBackupsRetryAfterVssSetupTimesOutWithObservationStopped() async throws {
+        for category in [BackupCategory.wallet, .usdt] {
+            let suite = "BackupServiceTests.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let completed = expectation(description: "\(category.rawValue) backup completed after setup recovered")
+            let payload = Data(category.rawValue.utf8)
+            var attempts = 0
+            var retryDelays: [UInt64] = []
+            let service = BackupService(defaults: defaults, backupData: { _ in payload }, uploadBackup: { key, data in
+                XCTAssertEqual(key, category.rawValue)
+                XCTAssertEqual(data, payload)
+                attempts += 1
+                if attempts == 1 {
+                    try await Bitkit.VssBackupClient.shared.withSetupTimeout(seconds: 0.01) {
+                        try await Task.sleep(nanoseconds: 60_000_000_000)
+                    }
+                }
+            }, waitForBackupDelay: {}, waitForTemporaryFailureDelay: { retryDelays.append($0) })
+            await service.stopObservingBackups()
+            let subscription = service.backupStatusesPublisher
+                .filter { $0[category].map { !$0.isRequired && !$0.running } == true }
+                .first().sink { _ in completed.fulfill() }
+            service.markBackupRequired(category: category)
+            await fulfillment(of: [completed], timeout: 3)
+            subscription.cancel()
+            await service.stopObservingBackups()
+            XCTAssertEqual(attempts, 2)
+            XCTAssertEqual(retryDelays, [10_000_000_000])
+            XCTAssertFalse(service.getBackupStatus(category: category).isRequired)
+        }
+        XCTAssertFalse(BackupService.isTemporaryBackupFailure(Bitkit.AppError(message: "Operation timed out", debugMessage: nil)))
+    }
+
+    func testReleasedVssAuthorizationDenialStaysPendingWithoutAutomaticRetry() async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let attempted = expectation(description: "Authorization refused")
+        let retried = expectation(description: "Authorization refusal automatically retried")
+        retried.isInverted = true
+        var attempts = 0
+        let service = BackupService(defaults: defaults, backupData: { _ in Data("settings-snapshot".utf8) }, uploadBackup: { _, _ in
+            attempts += 1
+            if attempts == 1 {
+                attempted.fulfill()
+            } else {
+                retried.fulfill()
+            }
+            throw VssError.AuthError(errorDetails: "permission denied")
+        }, waitForBackupDelay: {}, waitForTemporaryFailureDelay: { _ in retried.fulfill() })
+        await service.stopObservingBackups()
+        service.markBackupRequired(category: .settings)
+        await fulfillment(of: [attempted], timeout: 3)
+        await fulfillment(of: [retried], timeout: 0.2)
+        service.setWiping(true)
+        await service.stopObservingBackups()
+        XCTAssertEqual(attempts, 1)
+        XCTAssertTrue(service.getBackupStatus(category: .settings).isRequired)
+        XCTAssertFalse(service.getBackupStatus(category: .settings).running)
+    }
+
+    func testReleasedVssConnectionErrorIsTemporaryWithoutBroadUnknownRetry() {
+        XCTAssertTrue(BackupService.isTemporaryBackupFailure(
+            VssError.UnknownError(errorDetails: "error sending request for url (http://127.0.0.1:1/putObjects)")
+        ))
+        XCTAssertTrue(BackupService.isTemporaryBackupFailure(
+            VssError.UnknownError(errorDetails: "error sending request for url (https://backup.example/vss/putObjects)")
+        ))
+        for path in ["getObject", "listKeyVersions"] {
+            XCTAssertTrue(BackupService.isTemporaryBackupFailure(
+                VssError.UnknownError(errorDetails: "error sending request for url (https://backup.example/vss/\(path))")
+            ))
+        }
+        for details in ["invalid ciphertext", "permission denied", "HTTP status client error (401 Unauthorized)",
+                        "error sending request for url (not a URL)", "prefix error sending request for url (https://example.com)",
+                        "error sending request for url (https://example.com/deleteObject)",
+                        "error sending request for url (file://example.com/putObjects)",
+                        "error sending request for url (https:///putObjects)",
+                        "error sending request for url (https://example.com/putObjects) suffix"]
+        {
+            XCTAssertFalse(BackupService.isTemporaryBackupFailure(VssError.UnknownError(errorDetails: details)))
+        }
+        XCTAssertFalse(BackupService.isTemporaryBackupFailure(URLError(.notConnectedToInternet)))
+        XCTAssertFalse(BackupService.isTemporaryBackupFailure(CancellationError()))
+    }
+
+    func testReleasedVssConnectionFailureRetriesStoppedUsdtWithBoundedBackoff() async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let completed = expectation(description: "Recovery upload acknowledged after connection resumes")
+        var attempts = 0
+        var delays: [UInt64] = []
+        let payload = Data("same-signed-recovery".utf8)
+        let service = BackupService(defaults: defaults, backupData: { _ in payload }, uploadBackup: { key, data in
+            XCTAssertEqual(key, BackupCategory.usdt.rawValue)
+            XCTAssertEqual(data, payload)
+            attempts += 1
+            if attempts <= 8 {
+                throw VssError.UnknownError(errorDetails: "error sending request for url (http://127.0.0.1:1/putObjects)")
+            }
+        }, waitForBackupDelay: {}, waitForTemporaryFailureDelay: { delays.append($0) })
+        await service.stopObservingBackups()
+        let subscription = service.backupStatusesPublisher
+            .filter { $0[.usdt].map { !$0.isRequired && !$0.running } == true }
+            .first().sink { _ in completed.fulfill() }
+        service.markBackupRequired(category: .usdt)
+        await fulfillment(of: [completed], timeout: 3)
+        subscription.cancel()
+        service.setWiping(true)
+        await service.stopObservingBackups()
+        XCTAssertEqual(attempts, 9)
+        XCTAssertEqual(delays, [10, 20, 40, 80, 160, 300, 300, 300].map { UInt64($0) * 1_000_000_000 })
+        XCTAssertFalse(service.getBackupStatus(category: .usdt).isRequired)
+    }
+
+    func testRepeatedPendingNotificationsDoNotRewriteUnchangedDurableStatus() throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(CountingBackupDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let required = UInt64(Date().timeIntervalSince1970) + 3600
+        let pending = BackupItemStatus(synced: 0, required: required, running: false)
+        try defaults.set(JSONEncoder().encode([BackupCategory.wallet.rawValue: pending]), forKey: "backupStatuses")
+        let service = BackupService(defaults: defaults)
+        let writes = defaults.backupStatusWrites
+        for _ in 0 ..< 200 {
+            service.markBackupRequired(category: .wallet, schedule: false)
+        }
+        XCTAssertEqual(defaults.backupStatusWrites, writes)
+        XCTAssertEqual(service.getBackupStatus(category: .wallet), pending)
+        let restarted = BackupService(defaults: defaults)
+        XCTAssertEqual(restarted.getBackupStatus(category: .wallet), pending)
+    }
+
+    func testMergedUploadStopsWhenAWipeStartsDuringIt() async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let recorder = BackupRecorder()
+        var service: BackupService?
+        var merged = false
+        var built = false
+        service = BackupService(defaults: defaults, backupData: { _ in Data("activity".utf8) }, uploadBackup: { key, data in
+            await recorder.recordUpload(key: key, data: data)
+        }, putMerged: { _, _, merge, build in
+            service?.setWiping(true)
+            service?.setWiping(false)
+            do {
+                try await merge(Data("other-device".utf8))
+                merged = true
+            } catch is CancellationError {}
+            _ = try await build()
+            built = true
+            return .of(Data("activity".utf8), version: 2)
+        })
+        let sut = try XCTUnwrap(service)
+        let outcome = await sut.triggerBackup(category: .activity)
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertFalse(merged)
+        XCTAssertFalse(built)
+        let uploads = await recorder.uploads
+        XCTAssertTrue(uploads.isEmpty)
+        XCTAssertNil(defaults.object(forKey: "backupMergedVersion.\(BackupCategory.activity.rawValue)"))
+        XCTAssertNil(defaults.object(forKey: "backupMergedDigest.\(BackupCategory.activity.rawValue)"))
+        await sut.stopObservingBackups()
+    }
+
     func testATransportErrorIsATemporaryBackupFailureAndAnUnreadableCopyIsNot() {
-        XCTAssertTrue(BackupService.isTemporaryBackupFailure(VssError.UnknownError(errorDetails: "timeout")))
+        XCTAssertTrue(BackupService.isTemporaryBackupFailure(VssError.UnknownError(
+            errorDetails: "error sending request for url (https://backup.example/vss/putObjects)"
+        )))
         XCTAssertFalse(BackupService.isTemporaryBackupFailure(VssError.GetError(errorDetails: "undecryptable")))
     }
 
@@ -210,6 +553,419 @@ final class BackupServiceTests: XCTestCase {
             }
             XCTAssertEqual(attempts, 1)
         }
+    }
+
+    func testStopDrainsCancelledWorkBeforeManualBackupAndRestart() async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let started = expectation(description: "Scheduled delay started")
+        let cancelled = expectation(description: "Scheduled delay cancelled")
+        let uploadedEarly = expectation(description: "Manual upload must wait for cleanup")
+        uploadedEarly.isInverted = true
+        let gate = BackupDelayGate()
+        let recorder = BackupRecorder()
+        let service = BackupService(defaults: defaults, backupData: { _ in Data("complete".utf8) }, uploadBackup: { key, data in
+            await recorder.recordUpload(key: key, data: data)
+            if await gate.isHeld {
+                uploadedEarly.fulfill()
+            }
+        }, waitForBackupDelay: {
+            try await withTaskCancellationHandler {
+                await gate.wait(started: started)
+                try Task.checkCancellation()
+            } onCancel: { cancelled.fulfill() }
+        })
+        service.markBackupRequired(category: .wallet)
+        await fulfillment(of: [started], timeout: 2)
+        let stop = Task {
+            await service.stopObservingBackups()
+            await gate.recordStop()
+        }
+        await fulfillment(of: [cancelled], timeout: 2)
+        let deferred = expectation(description: "New USDT request survives the drain")
+        let deferredSubscription = service.backupStatusesPublisher
+            .filter { $0[.usdt].map { !$0.isRequired && !$0.running } == true }
+            .first().sink { _ in deferred.fulfill() }
+        service.markBackupRequired(category: .usdt)
+        let manual = Task { await service.triggerBackup(category: .activity) }
+        await fulfillment(of: [uploadedEarly], timeout: 0.1)
+        let stoppedBeforeDrain = await gate.didStop
+        XCTAssertFalse(stoppedBeforeDrain)
+        await gate.release()
+        await stop.value
+        let outcome = await manual.value
+        await fulfillment(of: [deferred], timeout: 2)
+        deferredSubscription.cancel()
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertTrue(service.getBackupStatus(category: .wallet).isRequired)
+        XCTAssertFalse(service.getBackupStatus(category: .wallet).running)
+        let uploads = await recorder.uploads
+        XCTAssertEqual(Set(uploads.map(\.key)), [BackupCategory.activity.rawValue, BackupCategory.usdt.rawValue])
+        XCTAssertEqual(uploads.count, 2)
+        await service.stopObservingBackups()
+
+        let restarted = BackupService(defaults: defaults, backupData: { _ in Data("latest".utf8) },
+                                      uploadBackup: { _, _ in }, waitForBackupDelay: {})
+        let completed = expectation(description: "Restart uploads retained work")
+        let subscription = restarted.backupStatusesPublisher
+            .filter { $0[.wallet].map { !$0.isRequired && !$0.running } == true }
+            .first().sink { _ in completed.fulfill() }
+        restarted.startObservingBackups()
+        await fulfillment(of: [completed], timeout: 2)
+        subscription.cancel()
+        await restarted.stopObservingBackups()
+        XCTAssertFalse(restarted.getBackupStatus(category: .wallet).isRequired)
+    }
+
+    func testRestartRecordsWalletChangesWhilePreviousCleanupDrains() async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let started = expectation(description: "Old scheduled work started")
+        let cancelled = expectation(description: "Old work entered cancellation cleanup")
+        let completed = expectation(description: "Restart uploads the change made during cleanup")
+        let early = expectation(description: "New upload must wait for old cleanup")
+        early.isInverted = true
+        let gate = BackupDelayGate()
+        let recorder = BackupRecorder()
+        var state = Data("initial".utf8)
+        var delays = 0
+        let service = BackupService(defaults: defaults, backupData: { _ in state }, uploadBackup: { key, data in
+            await recorder.recordUpload(key: key, data: data)
+            if data == Data("updated".utf8), await gate.isHeld {
+                early.fulfill()
+            }
+        }, waitForBackupDelay: {
+            delays += 1
+            guard delays == 1 else { return }
+            try await withTaskCancellationHandler {
+                await gate.wait(started: started)
+                try Task.checkCancellation()
+            } onCancel: { cancelled.fulfill() }
+        })
+        await service.triggerBackup(category: .wallet)
+        service.markBackupRequired(category: .settings)
+        await fulfillment(of: [started], timeout: 2)
+        let stop = Task { await service.stopObservingBackups() }
+        await fulfillment(of: [cancelled], timeout: 2)
+
+        service.startObservingBackups()
+        state = Data("updated".utf8)
+        try Bitkit.WatchOnlyAccountStore.save([], defaults: defaults)
+        XCTAssertTrue(service.getBackupStatus(category: .wallet).isRequired)
+        let beforeDrain = await recorder.uploads
+        XCTAssertEqual(beforeDrain.map(\.data), [Data("initial".utf8)])
+        let subscription = service.backupStatusesPublisher
+            .filter { $0[.wallet].map { !$0.isRequired && !$0.running } == true }
+            .first().sink { _ in completed.fulfill() }
+        await fulfillment(of: [early], timeout: 0.1)
+        await gate.release()
+        await stop.value
+        await fulfillment(of: [completed], timeout: 2)
+        subscription.cancel()
+        await service.stopObservingBackups()
+        let uploads = await recorder.uploads.filter { $0.key == BackupCategory.wallet.rawValue }
+        XCTAssertEqual(uploads.map(\.data), [Data("initial".utf8), Data("updated".utf8)])
+    }
+
+    func testStopRetainsEditsUntilAcknowledgedUploadDrains() async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settingsDefaults = UserDefaults.standard
+        let original = settingsDefaults.object(forKey: "swipeBalanceToHide")
+        defer {
+            if let original {
+                settingsDefaults.set(original, forKey: "swipeBalanceToHide")
+            } else {
+                settingsDefaults.removeObject(forKey: "swipeBalanceToHide")
+            }
+        }
+        let entered = expectation(description: "Captured settings upload entered")
+        let cancelled = expectation(description: "Stop cancelled the held upload")
+        let unexpectedUpload = expectation(description: "Stopped observers cannot upload new data")
+        unexpectedUpload.isInverted = true
+        let gate = BackupDelayGate()
+        let recorder = BackupRecorder()
+        var data = Data("initial".utf8)
+        var holdUpload = false
+        var mayUploadLatest = false
+        let service = BackupService(defaults: defaults, backupData: { _ in data }, uploadBackup: { key, bytes in
+            await recorder.recordUpload(key: key, data: bytes)
+            if bytes == Data("latest".utf8), !mayUploadLatest {
+                unexpectedUpload.fulfill()
+            }
+            if holdUpload, key == BackupCategory.settings.rawValue {
+                holdUpload = false
+                await withTaskCancellationHandler {
+                    await gate.wait(started: entered)
+                } onCancel: { cancelled.fulfill() }
+            }
+        }, waitForBackupDelay: {})
+        await service.triggerBackup(category: .settings)
+        await service.triggerBackup(category: .wallet)
+        service.startObservingBackups()
+        holdUpload = true
+        data = Data("captured".utf8)
+        settingsDefaults.set(!settingsDefaults.bool(forKey: "swipeBalanceToHide"), forKey: "swipeBalanceToHide")
+        await fulfillment(of: [entered], timeout: 2)
+        let stop = Task { await service.stopObservingBackups() }
+        await fulfillment(of: [cancelled], timeout: 2)
+
+        data = Data("latest".utf8)
+        settingsDefaults.set(!settingsDefaults.bool(forKey: "swipeBalanceToHide"), forKey: "swipeBalanceToHide")
+        try Bitkit.WatchOnlyAccountStore.save([], defaults: defaults)
+        XCTAssertTrue(service.getBackupStatus(category: .settings).isRequired)
+        XCTAssertTrue(service.getBackupStatus(category: .wallet).isRequired)
+        await gate.release()
+        await stop.value
+        for category in [BackupCategory.settings, .wallet] {
+            XCTAssertTrue(service.getBackupStatus(category: category).isRequired)
+            XCTAssertFalse(service.getBackupStatus(category: category).running)
+        }
+        await fulfillment(of: [unexpectedUpload], timeout: 0.1)
+        let stoppedUploads = await recorder.uploads
+        XCTAssertEqual(stoppedUploads.map(\.data), [Data("initial".utf8), Data("initial".utf8), Data("captured".utf8)])
+
+        mayUploadLatest = true
+        let completed = expectation(description: "Restart uploads both latest sources")
+        let subscription = service.backupStatusesPublisher
+            .filter { statuses in
+                [BackupCategory.settings, .wallet].allSatisfy { category in
+                    statuses[category].map { !$0.isRequired && !$0.running } == true
+                }
+            }.first().sink { _ in completed.fulfill() }
+        service.startObservingBackups()
+        await fulfillment(of: [completed], timeout: 2)
+        subscription.cancel()
+        await service.stopObservingBackups()
+        let latest = await recorder.uploads.filter { $0.data == Data("latest".utf8) }
+        XCTAssertEqual(Set(latest.map(\.key)), [BackupCategory.settings.rawValue, BackupCategory.wallet.rawValue])
+        XCTAssertEqual(latest.count, 2)
+    }
+
+    func testStopRetainsSparkExitChangeWithoutUploadingAfterDrain() async throws {
+        var snapshot = Data("initial-exit-state".utf8)
+        try await assertObservedChangeSurvivesStop(category: .sparkExit, backupData: { snapshot }) {
+            snapshot = Data("latest-exit-state".utf8)
+            SparkManager.notifyExitStateChanged()
+        }
+    }
+
+    func testStopRetainsEarlierSparkAddressBeforeDebounce() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SparkExitEarlierAddressStore(url: directory.appendingPathComponent("earlier-addresses.json"))
+        try await assertObservedChangeSurvivesStop(category: .metadata, backupData: {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            return try encoder.encode(store.load())
+        }) {
+            try store.save([
+                SparkExitEarlierAddress(address: "bcrt1qearlier-exit", path: "m/84'/1'/0'/0/7", kind: .keptChange,
+                                        sats: 1234, date: Date(timeIntervalSince1970: 1000)),
+            ])
+        }
+    }
+
+    private func assertObservedChangeSurvivesStop(
+        category: BackupCategory, backupData: @escaping () throws -> Data, change: () throws -> Void
+    ) async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let entered = expectation(description: "Original upload is held")
+        let cancelled = expectation(description: "Stop cancels the admitted upload")
+        let unexpectedUpload = expectation(description: "Changed data cannot upload after stop")
+        unexpectedUpload.isInverted = true
+        let gate = BackupDelayGate()
+        let recorder = BackupRecorder()
+        var holdUpload = false
+        var changed = false
+        var restarted = false
+        let service = BackupService(defaults: defaults, backupData: { key in
+            try key == category ? backupData() : Data("unrelated".utf8)
+        }, isSparkExitActive: { false }, uploadBackup: { key, bytes in
+            await recorder.recordUpload(key: key, data: bytes)
+            if key == category.rawValue, changed, !restarted {
+                unexpectedUpload.fulfill()
+            }
+            if key == BackupCategory.settings.rawValue, holdUpload {
+                holdUpload = false
+                await withTaskCancellationHandler {
+                    await gate.wait(started: entered)
+                } onCancel: { cancelled.fulfill() }
+            }
+        }, waitForBackupDelay: {})
+        await service.startObservingBackups()?.value
+        holdUpload = true
+        let upload = Task { await service.triggerBackup(category: .settings) }
+        await fulfillment(of: [entered], timeout: 2)
+        let stop = service.requestStopObservingBackups()
+        await fulfillment(of: [cancelled], timeout: 2)
+
+        changed = true
+        try change()
+        XCTAssertTrue(service.getBackupStatus(category: category).isRequired, "The received change must be recorded synchronously")
+        await gate.release()
+        _ = await upload.value
+        await stop.value
+        XCTAssertTrue(service.getBackupStatus(category: category).isRequired)
+        XCTAssertFalse(service.getBackupStatus(category: category).running)
+        await fulfillment(of: [unexpectedUpload], timeout: 0.1)
+        let persisted = BackupService(defaults: defaults, backupData: { _ in Data() })
+        XCTAssertTrue(persisted.getBackupStatus(category: category).isRequired, "The receipt must survive service recreation")
+
+        let completed = expectation(description: "Restart uploads the saved change")
+        let subscription = service.backupStatusesPublisher
+            .filter { $0[category].map { !$0.isRequired && !$0.running } == true }
+            .first().sink { _ in completed.fulfill() }
+        restarted = true
+        await service.startObservingBackups()?.value
+        await fulfillment(of: [completed], timeout: 2)
+        subscription.cancel()
+        await service.stopObservingBackups()
+        let latest = await recorder.uploads.last { $0.key == category.rawValue }
+        XCTAssertEqual(latest?.data, try backupData())
+    }
+
+    func testCancelledUploadRetainsNewerSettingsAfterRestart() async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let entered = expectation(description: "Settings upload entered")
+        let gate = BackupDelayGate()
+        let service = BackupService(defaults: defaults, backupData: { _ in Data("old".utf8) }, uploadBackup: { _, _ in
+            await gate.wait(started: entered)
+            try Task.checkCancellation()
+        })
+        let upload = Task { await service.triggerBackup(category: .settings) }
+        await fulfillment(of: [entered], timeout: 2)
+        upload.cancel()
+        service.markBackupRequired(category: .settings, schedule: false)
+        await gate.release()
+        let outcome = await upload.value
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertTrue(service.getBackupStatus(category: .settings).isRequired)
+        await service.stopObservingBackups()
+
+        let uploaded = expectation(description: "Restart uploads latest settings")
+        let restarted = BackupService(defaults: defaults, backupData: { _ in Data("latest".utf8) }, uploadBackup: { key, data in
+            XCTAssertEqual(key, BackupCategory.settings.rawValue)
+            XCTAssertEqual(data, Data("latest".utf8))
+            uploaded.fulfill()
+        }, waitForBackupDelay: {})
+        restarted.startObservingBackups()
+        await fulfillment(of: [uploaded], timeout: 2)
+        await restarted.stopObservingBackups()
+    }
+
+    func testImmediateStopRetainsReceivedSettingsChange() async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settingsDefaults = UserDefaults.standard
+        let original = settingsDefaults.object(forKey: "swipeBalanceToHide")
+        defer {
+            if let original {
+                settingsDefaults.set(original, forKey: "swipeBalanceToHide")
+            } else {
+                settingsDefaults.removeObject(forKey: "swipeBalanceToHide")
+            }
+        }
+        let service = BackupService(defaults: defaults, backupData: { _ in Data() }, uploadBackup: { _, _ in
+            XCTFail("Immediate stop must prevent upload")
+        })
+        service.startObservingBackups()
+        let received = expectation(description: "Settings notification received")
+        let subscription = SettingsViewModel.shared.settingsPublisher.first().sink { _ in received.fulfill() }
+        settingsDefaults.set(!settingsDefaults.bool(forKey: "swipeBalanceToHide"), forKey: "swipeBalanceToHide")
+        await fulfillment(of: [received], timeout: 2)
+        subscription.cancel()
+        await service.stopObservingBackups()
+        XCTAssertTrue(service.getBackupStatus(category: .settings).isRequired)
+        XCTAssertFalse(service.getBackupStatus(category: .settings).running)
+    }
+
+    func testStopWaitsForFinalScheduledStatusWrite() async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let delayStarted = expectation(description: "Scheduled backup entered delay")
+        let cleanupStarted = expectation(description: "Final status write entered")
+        let stoppedEarly = expectation(description: "Stop must wait for final status write")
+        stoppedEarly.isInverted = true
+        let delayGate = BackupDelayGate()
+        let cleanupGate = DispatchSemaphore(value: 0)
+        let stopGate = BackupDelayGate()
+        let service = BackupService(defaults: defaults, backupData: { _ in Data() },
+                                    uploadBackup: { _, _ in XCTFail("Wiping must prevent upload") },
+                                    waitForBackupDelay: { await delayGate.wait(started: delayStarted) })
+        service.markBackupRequired(category: .wallet)
+        await fulfillment(of: [delayStarted], timeout: 2)
+        let subscription = service.backupStatusesPublisher
+            .filter { $0[.wallet]?.running == false }
+            .first().sink { _ in
+                cleanupStarted.fulfill()
+                cleanupGate.wait()
+            }
+        service.setWiping(true)
+        await delayGate.release()
+        await fulfillment(of: [cleanupStarted], timeout: 2)
+        let stop = Task {
+            await service.stopObservingBackups()
+            if await stopGate.isHeld {
+                stoppedEarly.fulfill()
+            }
+        }
+        await fulfillment(of: [stoppedEarly], timeout: 0.1)
+        await stopGate.release()
+        cleanupGate.signal()
+        await stop.value
+        subscription.cancel()
+        XCTAssertTrue(service.getBackupStatus(category: .wallet).isRequired)
+        XCTAssertFalse(service.getBackupStatus(category: .wallet).running)
+    }
+
+    func testImmediateStartStopDoesNotObserveLaterWalletChanges() async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = BackupService(defaults: defaults, backupData: { _ in Data("complete".utf8) },
+                                    uploadBackup: { _, _ in }, waitForBackupDelay: {})
+        for _ in 0 ..< 25 {
+            service.startObservingBackups()
+            await service.stopObservingBackups()
+            let stoppedStatus = service.getBackupStatus(category: .wallet)
+            try Bitkit.WatchOnlyAccountStore.save([], defaults: defaults)
+            XCTAssertEqual(service.getBackupStatus(category: .wallet), stoppedStatus)
+        }
+    }
+
+    func testExplicitUsdtBackupRetriesWhileObserversRemainStopped() async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let completed = expectation(description: "USDT retry acknowledged without node observation")
+        var captures = 0
+        let service = BackupService(defaults: defaults, backupData: { _ in
+            captures += 1
+            if captures == 1 {
+                throw PubkyError.ConcurrentUpdate(reason: "lock held")
+            }
+            return Data("signed-recovery".utf8)
+        }, uploadBackup: { _, _ in }, waitForBackupDelay: {}, waitForTemporaryFailureDelay: { _ in })
+        await service.stopObservingBackups()
+        let subscription = service.backupStatusesPublisher
+            .filter { $0[.usdt].map { !$0.isRequired && !$0.running } == true }
+            .first().sink { _ in completed.fulfill() }
+        service.markBackupRequired(category: .usdt)
+        await fulfillment(of: [completed], timeout: 2)
+        subscription.cancel()
+        await service.stopObservingBackups()
+        XCTAssertEqual(captures, 2)
+        XCTAssertFalse(service.getBackupStatus(category: .usdt).isRequired)
     }
 
     func testTemporaryFailureRemainsPendingAcrossServiceRestart() async throws {
@@ -444,7 +1200,8 @@ final class BackupServiceTests: XCTestCase {
         let failedAttempts = await remote.attemptedKeys
         let metadata = await remote.metadata
         let wallet = await remote.wallet
-        XCTAssertTrue(outcome == .failed)
+        XCTAssertTrue(outcome == .walletDependencyFailed)
+        XCTAssertFalse(outcome.canRetryPendingBackup)
         XCTAssertEqual(failedAttempts, [BackupCategory.wallet.rawValue])
         XCTAssertEqual(metadata, LegacyMetadataBackupServer.legacyMetadata)
         XCTAssertEqual(wallet, LegacyMetadataBackupServer.legacyWallet)
@@ -461,6 +1218,249 @@ final class BackupServiceTests: XCTestCase {
         await assertWalletExclusionsPrecedeMetadataReplacement(remote)
         restarted.setWiping(true)
         await restarted.stopObservingBackups()
+    }
+
+    func testWalletRecoveryResumesMetadataAfterFailedJobRetires() async throws {
+        for stopBeforeRetirement in [false, true] {
+            let remote = LegacyMetadataBackupServer(failWalletUpload: true)
+            let defaults = try makeLegacyMetadataBackupDefaults()
+            let pending = BackupItemStatus(synced: 1, required: 2, running: false)
+            try defaults.set(JSONEncoder().encode([
+                BackupCategory.wallet.rawValue: pending,
+                BackupCategory.metadata.rawValue: pending,
+            ]), forKey: "backupStatuses")
+            let held = expectation(description: "Failed metadata job still occupies its slot")
+            let completed = expectation(description: "Pending metadata resumes only in its active generation")
+            completed.isInverted = stopBeforeRetirement
+            let (retirement, releaseRetirement) = AsyncStream<Void>.makeStream()
+            defer { releaseRetirement.finish() }
+            let service = BackupService(
+                defaults: defaults,
+                backupData: { try await remote.backupData(for: $0) },
+                uploadBackup: { try await remote.upload(key: $0, data: $1) },
+                waitForBackupDelay: { await Task.yield() },
+                waitForScheduledBackupCompletion: { category, outcome in
+                    if category == .metadata, outcome == .walletDependencyFailed {
+                        held.fulfill()
+                        for await _ in retirement {}
+                    }
+                }
+            )
+            let subscription = service.backupStatusesPublisher
+                .filter { $0[.metadata].map { !$0.running && !$0.isRequired } == true }
+                .first().sink { _ in completed.fulfill() }
+            defer { subscription.cancel() }
+
+            await service.startObservingBackups()?.value
+            await fulfillment(of: [held], timeout: 2)
+            XCTAssertEqual(service.getBackupStatus(category: .metadata).required, pending.required)
+            let retainedMetadata = await remote.metadata
+            XCTAssertEqual(retainedMetadata, LegacyMetadataBackupServer.legacyMetadata)
+
+            await remote.setWalletUploadFailure(false)
+            let recovered = await service.triggerBackup(category: .wallet)
+            XCTAssertTrue(recovered == .completed)
+            let heldUploads = await remote.successfulKeys
+            XCTAssertEqual(heldUploads, [BackupCategory.wallet.rawValue])
+            if stopBeforeRetirement {
+                service.setWiping(true)
+                let stopping = service.requestStopObservingBackups()
+                releaseRetirement.finish()
+                await stopping.value
+            } else {
+                releaseRetirement.finish()
+            }
+            await fulfillment(of: [completed], timeout: stopBeforeRetirement ? 0.2 : 2)
+            service.setWiping(true)
+            await service.stopObservingBackups()
+
+            if stopBeforeRetirement {
+                let uploads = await remote.successfulKeys
+                XCTAssertEqual(uploads, [BackupCategory.wallet.rawValue])
+            } else {
+                await assertWalletExclusionsPrecedeMetadataReplacement(remote)
+            }
+            XCTAssertEqual(service.getBackupStatus(category: .metadata).required, pending.required)
+            XCTAssertEqual(service.getBackupStatus(category: .metadata).isRequired, stopBeforeRetirement)
+        }
+    }
+
+    func testRestartKeepsNewMetadataJobWhenOldWalletDependencyFailureRetires() async throws {
+        let remote = LegacyMetadataBackupServer(failWalletUpload: true)
+        let defaults = try makeLegacyMetadataBackupDefaults()
+        let pending = BackupItemStatus(synced: 1, required: 2, running: false)
+        try defaults.set(JSONEncoder().encode([
+            BackupCategory.wallet.rawValue: pending,
+            BackupCategory.metadata.rawValue: pending,
+        ]), forKey: "backupStatuses")
+        let held = expectation(description: "Failed metadata job is retiring")
+        let cancelled = expectation(description: "Stop cancelled the retiring job")
+        let walletFailed = expectation(description: "Scheduled wallet attempt failed")
+        let uploading = expectation(description: "Restarted metadata upload is in flight")
+        let completed = expectation(description: "Restarted metadata is synced")
+        let (retirement, release) = AsyncStream<Void>.makeStream()
+        // Keep the old job at retirement even when observation cancels it.
+        let permissionToRetire = Task { for await _ in retirement {} }
+        let (upload, releaseUpload) = AsyncStream<Void>.makeStream()
+        defer {
+            release.finish()
+            releaseUpload.finish()
+        }
+        let service = BackupService(
+            defaults: defaults,
+            backupData: { try await remote.backupData(for: $0) },
+            uploadBackup: { key, data in
+                if key == BackupCategory.metadata.rawValue {
+                    uploading.fulfill()
+                    for await _ in upload {}
+                }
+                try Task.checkCancellation()
+                try await remote.upload(key: key, data: data)
+            },
+            waitForBackupDelay: { await Task.yield() },
+            waitForScheduledBackupCompletion: { category, outcome in
+                if category == .wallet, outcome == .failed {
+                    walletFailed.fulfill()
+                }
+                if category == .metadata, outcome == .walletDependencyFailed {
+                    await withTaskCancellationHandler {
+                        held.fulfill()
+                        await permissionToRetire.value
+                    } onCancel: { cancelled.fulfill() }
+                }
+            }
+        )
+        let synced = service.backupStatusesPublisher
+            .filter { $0[.metadata].map { !$0.running && !$0.isRequired } == true }
+            .first().sink { _ in completed.fulfill() }
+        defer { synced.cancel() }
+
+        await service.startObservingBackups()?.value
+        await fulfillment(of: [held, walletFailed], timeout: 2)
+        let old = await service.scheduledBackupTask(for: .metadata)
+        XCTAssertNotNil(old)
+        await remote.setWalletUploadFailure(false)
+        let recovered = await service.triggerBackup(category: .wallet)
+        XCTAssertEqual(recovered, .completed)
+        let stopping = service.requestStopObservingBackups()
+        await fulfillment(of: [cancelled], timeout: 2)
+        let starting = service.startObservingBackups()
+        let duringDrain = await service.scheduledBackupTask(for: .metadata)
+        XCTAssertNil(duringDrain)
+        release.finish()
+        await old?.value
+        await stopping.value
+        await starting?.value
+        await fulfillment(of: [uploading], timeout: 2)
+
+        let replacement = await service.scheduledBackupTask(for: .metadata)
+        XCTAssertNotNil(replacement)
+        XCTAssertNotEqual(replacement, old)
+        let registered = await service.scheduledBackupTask(for: .metadata)
+        XCTAssertEqual(registered, replacement)
+        XCTAssertEqual(
+            service.getBackupStatus(category: .metadata),
+            BackupItemStatus(synced: pending.synced, required: pending.required, running: true)
+        )
+        releaseUpload.finish()
+        await fulfillment(of: [completed], timeout: 2)
+        await assertWalletExclusionsPrecedeMetadataReplacement(remote)
+        await service.stopObservingBackups()
+    }
+
+    func testStoppingDelayedBackupLeavesPendingWorkAvailableOnRestart() async throws {
+        let defaults = try makeIsolatedDefaults()
+        let waiting = expectation(description: "Scheduled backup is in its delay")
+        let cancelled = expectation(description: "Stop cancelled the delayed backup")
+        let uploaded = expectation(description: "Restart uploads the pending backup")
+        let (delay, release) = AsyncStream<Void>.makeStream()
+        let firstDelay = Task { for await _ in delay {} }
+        defer { release.finish() }
+        let service = BackupService(
+            defaults: defaults,
+            backupData: { _ in Data("settings".utf8) },
+            uploadBackup: { key, _ in
+                XCTAssertEqual(key, BackupCategory.settings.rawValue)
+                uploaded.fulfill()
+            },
+            waitForBackupDelay: {
+                await withTaskCancellationHandler {
+                    waiting.fulfill()
+                    await firstDelay.value
+                } onCancel: { cancelled.fulfill() }
+            }
+        )
+        // Both observation generations enter the delay. Only the first entry gates the stop.
+        waiting.assertForOverFulfill = false
+        await service.startObservingBackups()?.value
+        service.markBackupRequired(category: .settings)
+        await fulfillment(of: [waiting], timeout: 2)
+        let scheduled = service.getBackupStatus(category: .settings)
+        let stopping = service.requestStopObservingBackups()
+        await fulfillment(of: [cancelled], timeout: 2)
+        let starting = service.startObservingBackups()
+        let duringDrain = await service.scheduledBackupTask(for: .settings)
+        XCTAssertNil(duringDrain)
+        XCTAssertTrue(scheduled.isRequired)
+        XCTAssertEqual(
+            service.getBackupStatus(category: .settings),
+            BackupItemStatus(synced: scheduled.synced, required: scheduled.required, running: false)
+        )
+        release.finish()
+        await stopping.value
+        await starting?.value
+        await fulfillment(of: [uploaded], timeout: 2)
+        await service.stopObservingBackups()
+    }
+
+    func testRestartWhileCancelledMetadataReadDrainsResumesPendingBackup() async throws {
+        let remote = LegacyMetadataBackupServer()
+        let defaults = try makeLegacyMetadataBackupDefaults()
+        let reading = expectation(description: "Metadata export is held")
+        let cancelled = expectation(description: "Stop cancelled the active export")
+        let completed = expectation(description: "Restarted export is synced")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let held = Task { for await _ in gate {} }
+        defer { release.finish() }
+        var firstMetadata = true
+        let service = BackupService(
+            defaults: defaults,
+            backupData: { category in
+                if category == .metadata, firstMetadata {
+                    firstMetadata = false
+                    await withTaskCancellationHandler {
+                        reading.fulfill()
+                        await held.value
+                    } onCancel: {
+                        cancelled.fulfill()
+                    }
+                    try Task.checkCancellation()
+                }
+                return try await remote.backupData(for: category)
+            },
+            uploadBackup: { try await remote.upload(key: $0, data: $1) },
+            waitForBackupDelay: { await Task.yield() }
+        )
+        let wallet = await service.triggerBackup(category: .wallet)
+        XCTAssertEqual(wallet, .completed)
+        service.markBackupRequired(category: .metadata, schedule: false)
+        let subscription = service.backupStatusesPublisher
+            .filter { $0[.metadata].map { !$0.running && !$0.isRequired } == true }
+            .first().sink { _ in completed.fulfill() }
+        defer { subscription.cancel() }
+
+        await service.startObservingBackups()?.value
+        await fulfillment(of: [reading], timeout: 2)
+        let stopping = service.requestStopObservingBackups()
+        await fulfillment(of: [cancelled], timeout: 2)
+        let starting = service.startObservingBackups()
+        XCTAssertTrue(service.getBackupStatus(category: .metadata).isRequired)
+        release.finish()
+        await stopping.value
+        await starting?.value
+        await fulfillment(of: [completed], timeout: 2)
+        await assertWalletExclusionsPrecedeMetadataReplacement(remote)
+        await service.stopObservingBackups()
     }
 
     func testTemporaryWalletFailureKeepsMetadataRetryable() async throws {
@@ -784,6 +1784,49 @@ final class BackupServiceTests: XCTestCase {
         await service.stopObservingBackups()
     }
 
+    func testCancellingMetadataWaitDoesNotCancelExistingWalletUpload() async throws {
+        let walletStarted = expectation(description: "Wallet upload started")
+        let walletCancelled = expectation(description: "Metadata waiter cancelled another owner's wallet upload")
+        walletCancelled.isInverted = true
+        let metadataFinished = expectation(description: "Metadata finished before the held wallet upload")
+        metadataFinished.isInverted = true
+        let (heldUpload, releaseUpload) = AsyncStream<Void>.makeStream()
+        defer { releaseUpload.finish() }
+        let defaults = try makeIsolatedDefaults()
+        var uploadedKeys: [String] = []
+        let service = BackupService(defaults: defaults, backupData: { _ in Data() }, uploadBackup: { key, _ in
+            if key == BackupCategory.wallet.rawValue {
+                await withTaskCancellationHandler {
+                    walletStarted.fulfill()
+                    for await _ in heldUpload {}
+                } onCancel: {
+                    walletCancelled.fulfill()
+                }
+            }
+            uploadedKeys.append(key)
+        }, waitForBackupDelay: { throw CancellationError() })
+        service.markBackupRequired(category: .wallet, schedule: false)
+        let wallet = Task { await service.triggerBackup(category: .wallet) }
+        await fulfillment(of: [walletStarted], timeout: 2)
+        let metadata = Task {
+            let outcome = await service.triggerBackup(category: .metadata)
+            metadataFinished.fulfill()
+            return outcome
+        }
+        await fulfillment(of: [metadataFinished], timeout: 0.1)
+        metadata.cancel()
+        await fulfillment(of: [walletCancelled], timeout: 0.1)
+        releaseUpload.finish()
+        let walletOutcome = await wallet.value
+        let metadataOutcome = await metadata.value
+        XCTAssertTrue(walletOutcome == .completed)
+        XCTAssertFalse(metadataOutcome == .completed)
+        XCTAssertEqual(uploadedKeys, [BackupCategory.wallet.rawValue])
+        XCTAssertTrue(service.getBackupStatus(category: .metadata).isRequired)
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
     private func makeLegacyMetadataBackupDefaults() throws -> UserDefaults {
         let defaults = try makeIsolatedDefaults()
         let statuses = [BackupCategory.wallet.rawValue: BackupItemStatus(synced: 1, required: 1, running: false)]
@@ -911,18 +1954,25 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         kind: "software", network: "regtest", binding: String(repeating: "12", count: 32), sourceIndex: "0"
     )
 
-    /// A wallet backup as Bitkit wrote it with Paykit v0.1, with every v0.1 field set and an unresolved ordinary send.
+    /// A wallet backup as 3.2.0 wrote it, with every Paykit v0.1 field set and an unresolved ordinary send.
     private let masterBackup = Data(#"""
     {"version":1,"createdAt":1,"transfers":[],
      "privatePaykitHighestReservedReceiveIndexByAddressType":{"nativeSegwit":7},
      "paykitSdkBackupState":"{\"sdkState\":\"opaque\",\"consumedPrivatePaymentListVersions\":{}}",
      "publicPaykitLegacyAddresses":["bcrt1qlegacy"],
      "paykitPaymentState":{
-       "subscriptions":{"sub":{"acceptances":[{"id":"a","acceptedAt":"2025-01-01T00:00:00.123Z"}],"presentedProposalIds":[]}},
-       "pendingProofs":[{"identity":"payer","kind":"lightning","paymentStarted":true,"amount":18446744073709551615,"rate":0.5}],
-       "usdt":{"attempts":[],"receipts":[{"amountAtomic":12,"verified":true}]},
+       "subscriptions":{"payer":{"acceptances":[{"id":{"paymentRequestId":"s","counterparty":"c"},"acceptedAt":"2025-01-01T00:00:00.123Z"}],
+                                 "presentedProposalIds":[]}},
+       "pendingProofs":[{"identity":"payer","requestId":{"paymentRequestId":"older","counterparty":"c"},"paymentAppId":"bitkit",
+                         "paymentEndpointIdentifier":"btc-lightning-bolt11","kind":"bitcoin-bolt11-preimage","paymentStarted":true,
+                         "paymentIdentifier":"hash","onchainMatchingTransactionIdsBeforeAttempt":[]}],
+       "usdt":{"attempts":[],"receipts":[{"wallet":"42161:wallet","identity":"payer","requestId":{"paymentRequestId":"u","counterparty":"c"},
+                                          "paymentId":"older","proofEventId":"e","verified":true,"transferId":"t",
+                                          "amountAtomic":18446744073709551615,"receivedAtMillis":1790000000000,"underpaid":false,
+                                          "afterExpiry":false,"beforeRequest":false}]},
        "acceptedOneTimeRequests":{"payer":[{"paymentRequestId":"r","counterparty":"c","billingPeriodStartsAt":null}]},
-       "allowances":{"payer":{"label":"USD"}},
+       "allowances":{"payer":{"groups":[],"journal":[],"presentedProposalIds":["p"],"unannouncedOfferIds":[],"notifiedRequestIds":[],
+                              "lastTrustedTime":null,"ledgerRevisionFloor":null,"automaticSpends":[],"endedAllowanceIds":[]}},
        "sentReceipts":{"payer":["receipt"]},
        "activeOnchainAttempt":{
          "version":1,
@@ -967,8 +2017,10 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         {
             XCTAssertEqual(after[key], before[key], key)
         }
-        // A v0.1 reader still decodes the payment state as it did.
-        XCTAssertEqual(try JSONDecoder().decode(WalletBackupV1.self, from: rewritten).paykitPaymentState, payload.paykitPaymentState)
+        let readByThreeTwo = try JSONDecoder().decode(ThreeTwoWalletBackup.self, from: rewritten).paykitPaymentState
+        XCTAssertEqual(readByThreeTwo, try JSONDecoder().decode(ThreeTwoWalletBackup.self, from: masterBackup).paykitPaymentState)
+        XCTAssertEqual(readByThreeTwo.pendingProofs.map(\.requestId.paymentRequestId), ["older"])
+        XCTAssertEqual(readByThreeTwo.activeOnchainAttempt?.amountSats, "1000")
     }
 
     func testAnUpdatedWalletTakesThePaykitFieldsFromItsRemoteBackupOnce() async throws {
@@ -1021,31 +2073,90 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         ]
     }
 
-    func testARequestPaymentNewerThanTheBackupGoesUpWithItsLocalProofAsThreeTwoRestoresIt() throws {
-        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
-        let remote = try LegacyPaykitWalletBackup(JSONDecoder().decode(WalletBackupV1.self, from: masterBackup))
-        let attempt = try requestAttempt(payer: payer)
-
-        let state = try XCTUnwrap(remote.paymentState(activeOnchainAttempt: attempt, localProofs: [localProof(payer: payer)]))
-
-        guard case let .array(proofs) = state.legacyPaykitState["pendingProofs"], case let .object(added) = proofs.last else {
-            return XCTFail("The local proof is not backed up")
-        }
-        XCTAssertEqual(proofs.count, 2, "The older remote proof stays")
-        XCTAssertEqual(added["requestId"], .object([
-            "paymentRequestId": .string("r"), "counterparty": .string("c"), "billingPeriodStartsAt": .null,
-        ]))
-        XCTAssertEqual(added["onchainMatchingTransactionIdsBeforeAttempt"], .array([]), "3.2.0 requires the field")
-        XCTAssertNil(added["onchainLocalFollowupComplete"], "Device-only fields stay on the device")
-
-        let again = try XCTUnwrap(LegacyPaykitWalletBackup(paykitPaymentState: state.legacyPaykitState)
-            .paymentState(activeOnchainAttempt: attempt, localProofs: [localProof(payer: payer)]))
-        XCTAssertEqual(again.legacyPaykitState, state.legacyPaykitState, "A proof already backed up is not added twice")
+    /// What a wallet updated from 3.2.0 keeps: its remote backup's fields and the payments 3.2.0 stored on the device.
+    private func retained(
+        remote: Data?, proofs: [[String: JSONValue]] = [], usdtPayments: Data? = nil
+    ) async throws -> LegacyPaykitWalletBackup {
+        let storage = MemoryLegacyStorage()
+        storage.proofs = try proofs.isEmpty ? nil : JSONEncoder().encode(["proofs": proofs])
+        storage.usdtPayments = usdtPayments
+        return try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { remote }
     }
 
-    func testAPeriodicRequestPaymentGoesUpWithItsPeriodAsThreeTwoRestoresIt() throws {
+    private func readByThreeTwo(_ state: WalletBackupPaymentState?) throws -> ThreeTwoPaymentState {
+        try JSONDecoder().decode(ThreeTwoPaymentState.self, from: JSONEncoder().encode(state))
+    }
+
+    func testALightningProofQueuedAfterTheLastBackupGoesUp() async throws {
+        func lightningProof(_ requestId: String, proofData: String?) -> [String: JSONValue] {
+            [
+                "identity": .string("payer"), "requestId": .object(["paymentRequestId": .string(requestId), "counterparty": .string("c")]),
+                "paymentAppId": .string("bitkit"), "paymentEndpointIdentifier": .string("btc-lightning-bolt11"),
+                "kind": .string("bitcoin-bolt11-preimage"), "paymentStarted": .bool(true), "paymentIdentifier": .string("hash"),
+                "proofData": proofData.map(JSONValue.string) ?? .null, "onchainLocalFollowupComplete": .bool(false),
+            ]
+        }
+        let proofs = [lightningProof("older", proofData: "preimage-1"), lightningProof("queued", proofData: "preimage-2")]
+
+        let updated = try await retained(remote: masterBackup, proofs: proofs)
+        let state = try updated.paymentState(activeOnchainAttempt: nil)
+        let read = try readByThreeTwo(state)
+        XCTAssertEqual(read.pendingProofs.map(\.requestId.paymentRequestId), ["older", "queued"], "Each payment goes up once")
+        XCTAssertEqual(read.pendingProofs.map(\.proofData), ["preimage-1", "preimage-2"], "The device's copy is the newer one")
+        XCTAssertEqual(read.usdt?.receipts.map(\.paymentId), ["older"], "Records only the backup has stay")
+        guard case let .array(backedUp) = state?.legacyPaykitState["pendingProofs"], case let .object(queued) = backedUp.last else {
+            return XCTFail("The queued proof is not backed up")
+        }
+        XCTAssertNil(queued["onchainLocalFollowupComplete"], "Device-only fields stay on the device")
+
+        let neverBackedUp = try await retained(remote: nil, proofs: proofs)
+        XCTAssertEqual(try readByThreeTwo(neverBackedUp.paymentState(activeOnchainAttempt: nil)).pendingProofs.count, 2)
+    }
+
+    func testAUsdtReceiptAndPaymentRecordedAfterTheLastBackupGoUp() async throws {
+        // As 3.2.0 encoded them: dates as seconds since 2001, amounts with their asset.
+        let stored = Data(#"""
+        {"attempts":[{"quoteId":"quote","wallet":"42161:wallet","identity":"payer","contact":"c",
+                      "requestId":{"paymentRequestId":"paid","counterparty":"c","billingPeriodStartsAt":1},
+                      "billingPeriod":{"startsAt":1,"endsAt":2,"startsAtTimestamp":"2026-12-01T00:00:00.5Z",
+                                       "endsAtTimestamp":"2027-01-01T00:00:00Z"},
+                      "proof":{"type":"erc20-transfer-eip712","chain_id":"42161","transaction_hash":"0x1","receipt_log_index":"0",
+                               "signature":"0x2"},
+                      "proofQueued":false,"paymentStarted":true}],
+         "receipts":[{"wallet":"42161:wallet","identity":"payer",
+                      "requestId":{"paymentRequestId":"received","counterparty":"c","billingPeriodStartsAt":0.5},
+                      "paymentId":"newer","proofEventId":"event","verified":true,"transferId":"transfer",
+                      "amount":{"asset":"usdt","atomic":5000000},"receivedAt":1.25,"underpaid":false,"afterExpiry":false,
+                      "beforeRequest":false}]}
+        """#.utf8)
+
+        let updated = try await retained(remote: masterBackup, usdtPayments: stored)
+        let usdt = try XCTUnwrap(readByThreeTwo(updated.paymentState(activeOnchainAttempt: nil)).usdt)
+
+        XCTAssertEqual(usdt.receipts.map(\.paymentId), ["older", "newer"])
+        let receipt = try XCTUnwrap(usdt.receipts.last)
+        XCTAssertEqual(receipt.requestId.billingPeriodStartsAt, "2001-01-01T00:00:00.500Z")
+        XCTAssertEqual(receipt.amountAtomic, 5_000_000)
+        XCTAssertEqual(receipt.receivedAtMillis, 978_307_201_250)
+        XCTAssertTrue(receipt.verified)
+        let attempt = try XCTUnwrap(usdt.attempts.first)
+        XCTAssertEqual(attempt.requestId?.billingPeriodStartsAt, "2026-12-01T00:00:00.5Z")
+        XCTAssertEqual(attempt.billingPeriod?.endsAt, "2027-01-01T00:00:00Z")
+        XCTAssertEqual(attempt.proof?.transaction_hash, "0x1")
+    }
+
+    func testARequestPaymentNewerThanTheBackupGoesUpWithItsLocalProofAsThreeTwoRestoresIt() async throws {
         let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
-        let remote = try LegacyPaykitWalletBackup(JSONDecoder().decode(WalletBackupV1.self, from: masterBackup))
+
+        let updated = try await retained(remote: masterBackup, proofs: [localProof(payer: payer)])
+        let read = try readByThreeTwo(updated.paymentState(activeOnchainAttempt: requestAttempt(payer: payer)))
+
+        XCTAssertEqual(read.pendingProofs.map(\.requestId.paymentRequestId), ["older", "r"], "The older remote proof stays")
+        XCTAssertTrue(try read.restoresItsAttempt())
+    }
+
+    func testAPeriodicRequestPaymentGoesUpWithItsPeriodAsThreeTwoRestoresIt() async throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
         let (startsAt, endsAt) = ("2026-12-01T00:00:00Z", "2027-01-01T00:00:00Z")
         func periodic(_ start: String) -> [String: JSONValue] {
             var proof = localProof(payer: payer)
@@ -1056,49 +2167,69 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
             ])
             return proof
         }
+        let attempt = try requestAttempt(payer: payer, periodStartsAt: startsAt)
 
-        let state = try XCTUnwrap(remote.paymentState(
-            activeOnchainAttempt: requestAttempt(payer: payer, periodStartsAt: startsAt),
-            localProofs: [periodic("2026-11-01T00:00:00Z"), periodic(startsAt)]
-        ))
+        let updated = try await retained(remote: masterBackup, proofs: [periodic("2026-11-01T00:00:00Z"), periodic(startsAt)])
+        let read = try readByThreeTwo(updated.paymentState(activeOnchainAttempt: attempt))
+        XCTAssertEqual(read.pendingProofs.map(\.billingPeriod?.startsAt), [nil, "2026-11-01T00:00:00Z", startsAt])
+        XCTAssertEqual(read.pendingProofs.last?.billingPeriod?.endsAt, endsAt)
+        XCTAssertTrue(try read.restoresItsAttempt())
 
-        guard case let .array(proofs) = state.legacyPaykitState["pendingProofs"], case let .object(added) = proofs.last else {
-            return XCTFail("The local proof is not backed up")
-        }
-        XCTAssertEqual(added["requestId"], .object([
-            "paymentRequestId": .string("r"), "counterparty": .string("c"), "billingPeriodStartsAt": .string(startsAt),
-        ]))
-        XCTAssertEqual(added["billingPeriod"], .object(["startsAt": .string(startsAt), "endsAt": .string(endsAt)]))
-        XCTAssertThrowsError(try remote.paymentState(
-            activeOnchainAttempt: requestAttempt(payer: payer, periodStartsAt: startsAt), localProofs: [localProof(payer: payer)]
-        ), "A proof for no period doesn't pay this one")
+        let respelled = try await retained(remote: masterBackup, proofs: [periodic("2026-12-01T00:00:00.000Z")])
+        XCTAssertNoThrow(try respelled.paymentState(activeOnchainAttempt: attempt), "The same instant spelled otherwise matches")
 
-        let respelled = try XCTUnwrap(remote.paymentState(
-            activeOnchainAttempt: requestAttempt(payer: payer, periodStartsAt: startsAt), localProofs: [periodic("2026-12-01T00:00:00.000Z")]
-        ))
-        guard case let .array(respelledProofs) = respelled.legacyPaykitState["pendingProofs"] else { return XCTFail("No proofs") }
-        XCTAssertEqual(respelledProofs.count, 2, "The same instant spelled otherwise matches")
-        let again = try XCTUnwrap(LegacyPaykitWalletBackup(paykitPaymentState: respelled.legacyPaykitState).paymentState(
-            activeOnchainAttempt: requestAttempt(payer: payer, periodStartsAt: "2026-12-01T00:00:00.000+00:00"), localProofs: []
-        ))
-        XCTAssertEqual(again.legacyPaykitState, respelled.legacyPaykitState, "A backed-up proof matches however its start is spelled")
+        let unperiodic = try await retained(remote: masterBackup, proofs: [localProof(payer: payer)])
+        XCTAssertThrowsError(try unperiodic.paymentState(activeOnchainAttempt: attempt), "A proof for no period doesn't pay this one")
 
         var periodWithoutTimestamps = localProof(payer: payer)
         periodWithoutTimestamps["requestId"] = .object([
             "paymentRequestId": .string("r"), "counterparty": .string("c"), "billingPeriodStartsAt": .int(1),
         ])
-        XCTAssertThrowsError(try remote.paymentState(
-            activeOnchainAttempt: requestAttempt(payer: payer), localProofs: [periodWithoutTimestamps]
-        ), "A periodic proof never pays a request with no period")
+        let periodicOnly = try await retained(remote: masterBackup, proofs: [periodWithoutTimestamps])
+        XCTAssertThrowsError(
+            try periodicOnly.paymentState(activeOnchainAttempt: requestAttempt(payer: payer)),
+            "A periodic proof never pays a request with no period"
+        )
     }
 
-    func testARequestPaymentWithoutAMatchingProofDefersTheUpload() throws {
+    func testAFractionalPeriodStartKeepsItsTextAndRestoresOntoTheAttemptThreeTwoSaved() async throws {
         let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
-        let remote = try LegacyPaykitWalletBackup(JSONDecoder().decode(WalletBackupV1.self, from: masterBackup))
+        let startsAt = "2026-12-01T00:00:00.123456789Z"
+        // 3.2.0 added the fraction to the whole seconds since 1970, and its journal keeps that date.
+        let savedStart = Date(timeIntervalSince1970: 1_796_083_200 + 0.123456789)
+        var saved = try JSONDecoder().decode(
+            [String: JSONValue].self, from: JSONEncoder().encode(requestAttempt(payer: payer).restored(wallet: wallet))
+        )
+        saved["requestId"] = .object([
+            "paymentRequestId": .string("r"), "counterparty": .string("c"),
+            "billingPeriodStartsAt": .double(savedStart.timeIntervalSinceReferenceDate),
+        ])
+        let attempts = OnchainSendAttemptService(store: MemoryAttemptStore())
+        try await attempts.restoreBackup(JSONDecoder().decode(OnchainSendAttempt.self, from: JSONEncoder().encode(saved)))
+        var proof = localProof(payer: payer)
+        proof["billingPeriod"] = .object([
+            "startsAt": .double(savedStart.timeIntervalSinceReferenceDate), "endsAt": .int(2),
+            "startsAtTimestamp": .string(startsAt), "endsAtTimestamp": .string("2027-01-01T00:00:00Z"),
+        ])
 
-        XCTAssertThrowsError(try remote.paymentState(
-            activeOnchainAttempt: requestAttempt(payer: payer), localProofs: [localProof(payer: payer, address: "bcrt1qother")]
-        ), "3.2.0 would refuse this backup")
+        let updated = try await retained(remote: nil, proofs: [proof])
+        let snapshot = try await attempts.backupSnapshot(wallet: wallet)
+        let state = try XCTUnwrap(updated.paymentState(activeOnchainAttempt: snapshot))
+        XCTAssertTrue(try readByThreeTwo(state).restoresItsAttempt())
+
+        let backedUp = try XCTUnwrap(state.activeOnchainAttempt)
+        XCTAssertEqual(backedUp.requestId?.billingPeriodStartsAt, startsAt, "The attempt names its period as its proof does")
+        XCTAssertEqual(try backedUp.restored(wallet: wallet).requestId?.billingPeriodStartsAt, savedStart)
+        // A restore interrupted after it saved the attempt runs again over it.
+        try await attempts.restoreBackup(backedUp.restored(wallet: wallet))
+    }
+
+    func testARequestPaymentWithoutAMatchingProofDefersTheUpload() async throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+
+        let updated = try await retained(remote: masterBackup, proofs: [localProof(payer: payer, address: "bcrt1qother")])
+
+        XCTAssertThrowsError(try updated.paymentState(activeOnchainAttempt: requestAttempt(payer: payer)), "3.2.0 would refuse this backup")
     }
 
     func testAWalletWithoutPaykitStateWritesOnlyItsAttemptInTheV01Shape() async throws {
@@ -1119,8 +2250,215 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
 
 private final class MemoryLegacyStorage: @unchecked Sendable {
     var data: Data?
+    var proofs: Data?
+    var usdtPayments: Data?
 
     var storage: LegacyPaykitWalletBackup.Storage {
-        LegacyPaykitWalletBackup.Storage(load: { self.data }, save: { self.data = $0 })
+        LegacyPaykitWalletBackup.Storage(
+            load: { self.data }, save: { self.data = $0 }, loadProofs: { self.proofs }, loadUsdtPayments: { self.usdtPayments }
+        )
+    }
+}
+
+/// The wallet backup as 3.2.0 reads it: its field names, types and required fields, apart from the readers of this version.
+private struct ThreeTwoWalletBackup: Decodable {
+    let version: Int
+    let createdAt: UInt64
+    let transfers: [Transfer]
+    let paykitPaymentState: ThreeTwoPaymentState
+}
+
+private struct ThreeTwoPaymentState: Decodable, Equatable {
+    struct RequestID: Decodable, Equatable {
+        let paymentRequestId: String
+        let counterparty: String
+        let billingPeriodStartsAt: String?
+    }
+
+    struct Period: Decodable, Equatable {
+        let startsAt: String
+        let endsAt: String
+    }
+
+    struct Subscription: Decodable, Equatable {
+        struct ID: Decodable, Hashable {
+            let paymentRequestId: String
+            let counterparty: String
+        }
+
+        struct Acceptance: Decodable, Equatable {
+            let id: ID
+            let acceptedAt: String
+        }
+
+        let acceptances: [Acceptance]
+        let presentedProposalIds: Set<ID>
+    }
+
+    struct Proof: Decodable, Equatable {
+        enum Kind: String, Decodable {
+            case lightning = "bitcoin-bolt11-preimage"
+            case onchain = "bitcoin-onchain-txid"
+            case usdt = "erc20-transfer-eip712"
+        }
+
+        let identity: String
+        let requestId: RequestID
+        let paymentAppId: String
+        let paymentEndpointIdentifier: String
+        let kind: Kind
+        let paymentStarted: Bool
+        let paymentIdentifier: String?
+        let proofData: String?
+        let billingPeriod: Period?
+        let onchainAddress: String?
+        let onchainAmountSats: UInt64?
+        let onchainWalletId: String?
+        let onchainMatchingTransactionIdsBeforeAttempt: Set<String>
+        let onchainAcceptanceVerified: Bool?
+    }
+
+    struct Attempt: Decodable, Equatable {
+        struct Wallet: Decodable, Equatable {
+            let kind: String
+            let network: String
+            let binding: String
+            let sourceIndex: String
+        }
+
+        let version: Int
+        let wallet: Wallet
+        let attemptId: String
+        let requestId: RequestID?
+        let payerIdentity: String?
+        let address: String
+        let amountSats: String
+        let isMaxAmount: Bool
+        let status: String
+        let candidateTxids: [String]
+        let feeRateSatsPerVByte: String
+    }
+
+    struct Usdt: Decodable, Equatable {
+        struct Attempt: Decodable, Equatable {
+            struct Proof: Decodable, Equatable {
+                let type: String
+                let chain_id: String
+                let transaction_hash: String
+                let receipt_log_index: String
+                let signature: String
+            }
+
+            let quoteId: String
+            let wallet: String
+            let identity: String
+            let contact: String
+            let requestId: RequestID?
+            let billingPeriod: Period?
+            let proof: Proof?
+            let proofQueued: Bool
+            let paymentStarted: Bool
+        }
+
+        struct Receipt: Decodable, Equatable {
+            let wallet: String
+            let identity: String
+            let requestId: RequestID
+            let paymentId: String
+            let proofEventId: String
+            let verified: Bool
+            let transferId: String
+            let amountAtomic: UInt64
+            let receivedAtMillis: Int64
+            let underpaid: Bool
+            let afterExpiry: Bool
+            let beforeRequest: Bool?
+        }
+
+        let attempts: [Attempt]
+        let receipts: [Receipt]
+    }
+
+    let subscriptions: [String: Subscription]
+    let pendingProofs: [Proof]
+    let activeOnchainAttempt: Attempt?
+    let usdt: Usdt?
+    let acceptedOneTimeRequests: [String: [RequestID]]?
+    let sentReceipts: [String: [String]]?
+
+    /// Whether 3.2.0 restores the backed-up request payment: only beside its payer's started on-chain proof.
+    func restoresItsAttempt() throws -> Bool {
+        let attempt = try XCTUnwrap(activeOnchainAttempt)
+        let request = try XCTUnwrap(attempt.requestId)
+        return try pendingProofs.contains { proof in
+            guard proof.requestId.paymentRequestId == request.paymentRequestId, proof.requestId.counterparty == request.counterparty,
+                  try Self.date(proof.billingPeriod?.startsAt) == Self.date(request.billingPeriodStartsAt)
+            else { return false }
+            return proof.identity == attempt.payerIdentity && proof.kind == .onchain && proof.paymentStarted &&
+                proof.onchainWalletId == nil && proof.onchainAddress == attempt.address &&
+                proof.onchainAmountSats.map(String.init) == attempt.amountSats
+        }
+    }
+
+    /// 3.2.0 adds the fraction to the whole seconds since 1970.
+    static func date(_ timestamp: String?) throws -> Date? {
+        guard let timestamp else { return nil }
+        let parts = timestamp.dropLast().split(separator: ".")
+        let whole = try XCTUnwrap(ISO8601DateFormatter().date(from: parts[0] + "Z"))
+        let nanoseconds = parts.count == 2 ? Int(parts[1].padding(toLength: 9, withPad: "0", startingAt: 0)) : 0
+        return try Date(timeIntervalSince1970: whole.timeIntervalSince1970 + Double(XCTUnwrap(nanoseconds)) / 1_000_000_000)
+    }
+}
+
+private actor BackupRecorder {
+    private(set) var exports = 0
+    private(set) var uploads: [(key: String, data: Data)] = []
+
+    func recordExport() {
+        exports += 1
+    }
+
+    func recordUpload(key: String, data: Data) {
+        uploads.append((key, data))
+    }
+}
+
+private final class CountingBackupDefaults: UserDefaults {
+    private let writeLock = NSLock()
+    private var writes = 0
+
+    var backupStatusWrites: Int {
+        writeLock.withLock { writes }
+    }
+
+    override func set(_ value: Any?, forKey defaultName: String) {
+        if defaultName == "backupStatuses" {
+            writeLock.withLock { writes += 1 }
+        }
+        super.set(value, forKey: defaultName)
+    }
+}
+
+private actor BackupDelayGate {
+    private(set) var isHeld = true
+    private(set) var didStop = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func wait(started: XCTestExpectation) async {
+        guard isHeld else { return }
+        await withCheckedContinuation { continuation in
+            self.continuation = continuation
+            started.fulfill()
+        }
+    }
+
+    func recordStop() {
+        didStop = true
+    }
+
+    func release() {
+        isHeld = false
+        continuation?.resume()
+        continuation = nil
     }
 }

@@ -30,15 +30,16 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
   says nothing was sent and the sheet stays open. If Paykit can't tell whether the payment went out,
   the toast says it is on its way and the sheet closes. Dismiss declines the request;
   closing the sheet with a downward swipe from its drag indicator leaves it pending.
-- When Paykit has a question (the request may already be paid, the contact is blocked, a restore held
-  it), the sheet's Pay (`PaymentRequestConfirmPay`), after authorization, first shows a system alert titled "Pay this request?" with Cancel and Pay. The alert has
-  no identifiers; assert on its text.
+- The sheet is the only review: its Pay (`PaymentRequestConfirmPay`) asks nothing more after the PIN
+  check. A request the payee may have canceled since the backup this wallet was restored from says so
+  on the sheet (`PaymentRequestHeldAfterRestore`) and can be paid. One that may already have been paid
+  is never paid again: it has no Pay, and if that is found only while paying, a toast says so and the
+  sheet closes.
 - The Home bell (`PaymentRequestsBell`) shows whenever Paykit UI is on, so sent requests and history
   stay reachable; its count is only read out. It opens the Payment Requests list, which nothing else opens, with PAYMENT
   REQUESTS for active requests and EARLIER for finished ones. Only a payable card has Pay and
-  Dismiss; a request that may already be paid, was held by a restore or comes from a deleted contact
-  is payable after the user's yes, and its card shows "Action required" above the buttons. Any other
-  card shows its status. A sent card shows its status and has no Cancel. The bell counts only incoming requests,
+  Dismiss. A request that may already be paid shows "Pending. Ask for a new request." without buttons,
+  and one from a blocked payee shows "Unavailable" with Dismiss only. Any other card shows its status. A sent card shows its status and has no Cancel. The bell counts only incoming requests,
   so a requester follows its request on the Sent screen.
 
 `contact-request-or-pay.xml` uses the same two-instance setup and starts from the payer's Contact
@@ -61,8 +62,9 @@ with no error toast or duplicate payment; closing a later unpaid request sends n
 `request-summary.xml` checks From and For on the sheet and the requester's Sent card following the
 request's status.
 
-`delete-and-readd-contact.xml` checks that deleting a contact blocks its requests, which then need
-the user's yes before Pay, and that adding it again restores them. It does not send funds.
+`delete-and-readd-contact.xml` checks that a request received before its contact was deleted can still
+be paid or dismissed, that a deleted contact can't send a new one, and that adding it again lets it.
+It does not send funds.
 
 ## Retired on Paykit v0.2
 

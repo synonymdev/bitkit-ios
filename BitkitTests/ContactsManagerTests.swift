@@ -9,8 +9,10 @@ final class ContactsManagerTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        snapshotAppDefaults(Self.overridesKey)
-        UserDefaults.standard.removeObject(forKey: Self.overridesKey)
+        for key in [Self.overridesKey, DeletedContacts.key] {
+            snapshotAppDefaults(key)
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 
     // MARK: - Loading
@@ -679,7 +681,7 @@ final class ContactsManagerTests: XCTestCase {
         let saved = await host.savedKeys
         XCTAssertEqual(saved, [aliceKey])
         let blocked = await host.blockedKeys
-        XCTAssertTrue(blocked.isEmpty, "Adding a removed contact again unblocks it")
+        XCTAssertTrue(blocked.isEmpty, "Adding a blocked contact unblocks it")
         XCTAssertEqual(manager.contacts.map(\.displayName), ["Alice"])
 
         let reloaded = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
@@ -1035,8 +1037,6 @@ final class ContactsManagerTests: XCTestCase {
         try await manager.removeContact(publicKey: " " + String(aliceKey.dropFirst(5)).uppercased())
         try await manager.importContacts(contacts: [makeContact(publicKey: bobKey.uppercased()), makeContact(publicKey: "not-a-key")])
 
-        let blocked = await host.blockedKeys
-        XCTAssertEqual(blocked, [aliceKey])
         let saved = await host.savedKeys
         XCTAssertEqual(saved, [bobKey], "The import saves the canonical key and skips an invalid one")
         XCTAssertEqual(manager.contacts.map(\.publicKey), [bobKey])
@@ -1145,7 +1145,7 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertNil(BackupService.storedContactProfileOverrides(), "Nothing lands on the added-back contact")
     }
 
-    func testRemovingAContactBlocksItAndDropsItsOverride() async throws {
+    func testRemovingAContactDropsItsOverride() async throws {
         storeOverrides([aliceKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])
         let host = FakeContactsHost(saved: [aliceKey, bobKey])
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
@@ -1156,8 +1156,6 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(manager.contacts.map(\.publicKey), [bobKey])
         let saved = await host.savedKeys
         XCTAssertEqual(saved, [bobKey])
-        let blocked = await host.blockedKeys
-        XCTAssertEqual(blocked, [aliceKey])
         XCTAssertNil(BackupService.storedContactProfileOverrides())
         XCTAssertFalse(manager.isRemoving(publicKey: aliceKey))
         await manager.waitForProfileRefreshForTesting()
@@ -1256,15 +1254,12 @@ final class ContactsManagerTests: XCTestCase {
         await host.failSaves(of: [])
         await host.failRemovals(of: [])
         let savedBefore = await host.savedKeys
-        let blockedBefore = await host.blockedKeys
         await assertCancelled(Task { try await manager.addContact(publicKey: aliceKey, ownPublicKey: "owner") })
         await assertCancelled(Task { try await manager.importContacts(contacts: [makeContact(publicKey: carolKey)]) })
         await assertCancelled(Task { try await manager.removeContact(publicKey: bobKey) })
         await assertCancelled(Task { try await manager.deleteAllContacts() })
         let saved = await host.savedKeys
-        let blocked = await host.blockedKeys
         XCTAssertEqual(saved, savedBefore)
-        XCTAssertEqual(blocked, blockedBefore)
         XCTAssertEqual(manager.contacts.map(\.publicKey), [bobKey])
     }
 
@@ -1370,73 +1365,29 @@ final class ContactsManagerTests: XCTestCase {
         } catch {}
 
         XCTAssertEqual(manager.contacts.map(\.publicKey), [bobKey])
+
+        await host.failRemovals(of: [])
+        try await manager.deleteAllContacts()
+        XCTAssertTrue(manager.contacts.isEmpty, "Deleting again finishes it")
     }
 
-    func testDeleteAllRetriesAContactWhoseRemovalStoppedAfterItLeftTheSavedList() async throws {
+    func testADeletedContactIsRememberedForItsIdentityUntilTheUserAddsItAgain() async throws {
+        let deleted = DeletedContacts()
         let host = FakeContactsHost(saved: [aliceKey, bobKey])
-        await host.failRemovalsAfterUnkeeping([bobKey])
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
         try await manager.loadContacts(for: "owner")
 
-        do {
-            try await manager.deleteAllContacts()
-            XCTFail("Bob's removal failed before blocking him")
-        } catch {}
-        let savedAfterFailure = await host.savedKeys
-        XCTAssertEqual(savedAfterFailure, [], "Bob is no longer listed as saved")
-
+        try await manager.removeContact(publicKey: aliceKey)
+        XCTAssertTrue(deleted.contains(aliceKey, of: ownerKey))
+        XCTAssertFalse(deleted.contains(aliceKey, of: carolKey), "Another identity's contacts are its own")
+        XCTAssertFalse(deleted.contains(bobKey, of: ownerKey))
         try await manager.deleteAllContacts()
+        XCTAssertTrue(deleted.contains(bobKey, of: ownerKey))
 
-        let blocked = await host.blockedKeys
-        XCTAssertEqual(Set(blocked), [aliceKey, bobKey], "The retry finished Bob's removal")
-        XCTAssertTrue(manager.contacts.isEmpty)
-    }
-
-    func testAResetForgetsTheRemovalsItsSessionLeftUnfinished() async throws {
-        let host = FakeContactsHost(saved: [aliceKey, bobKey])
-        await host.failRemovalsAfterUnkeeping([bobKey])
-        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
-        try await manager.loadContacts(for: "owner")
-        do {
-            try await manager.deleteAllContacts()
-            XCTFail("Bob's removal failed before blocking him")
-        } catch {}
-
-        manager.reset()
-        try await manager.loadContacts(for: "next-owner")
-        try await manager.deleteAllContacts()
-
-        let removals = await host.removalAttempts
-        XCTAssertEqual(removals.filter { $0 == bobKey }.count, 1, "The next session doesn't retry the last one's removal")
-    }
-
-    func testARemovalOvertakenByAResetLeavesTheNextSessionsUnfinishedRemovals() async throws {
-        let host = FakeContactsHost(saved: [aliceKey])
-        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
-        try await manager.loadContacts(for: "owner")
-        await host.holdRemovals()
-        let stale = Task { try await manager.removeContact(publicKey: aliceKey) }
-        while await host.heldRemovals < 1 {
-            await Task.yield()
-        }
-        manager.reset()
-        try await manager.loadContacts(for: "next-owner")
-        await host.stopHoldingNewRemovals()
-        await host.failRemovalsAfterUnkeeping([aliceKey])
-        do {
-            try await manager.deleteAllContacts()
-            XCTFail("Alice's removal failed before blocking her")
-        } catch {}
-
-        await host.releaseRemovals()
-        do {
-            try await stale.value
-            XCTFail("An overtaken removal reports it was cancelled")
-        } catch is CancellationError {}
-        try await manager.deleteAllContacts()
-
-        let removals = await host.removalAttempts
-        XCTAssertEqual(removals, [aliceKey, aliceKey, aliceKey], "The next session still retries the removal it left unfinished")
+        try await manager.addContact(publicKey: aliceKey, existingProfile: makeContact(publicKey: aliceKey).profile)
+        try await manager.importContacts(contacts: [makeContact(publicKey: bobKey)])
+        XCTAssertFalse(deleted.contains(aliceKey, of: ownerKey))
+        XCTAssertFalse(deleted.contains(bobKey, of: ownerKey))
     }
 
     func testBestEffortDeleteClearsLocalContactsWhenTheWalletIsUnavailable() async throws {
@@ -1953,11 +1904,9 @@ private actor FakeContactsHost: PaykitContactsHost {
     private(set) var blockedKeys: [String]
     private(set) var reads = 0
     private(set) var saveAttempts: [String] = []
-    private(set) var removalAttempts: [String] = []
     private var readError: Error?
     private var failingSaves: Set<String> = []
     private var failingRemovals: Set<String> = []
-    private var failingAfterUnkeeping: Set<String> = []
     private var pausesNextRead = false
     private var pausedRead: CheckedContinuation<Void, Never>?
     private var isHoldingSaves = false
@@ -2005,11 +1954,6 @@ private actor FakeContactsHost: PaykitContactsHost {
         failingRemovals = keys
     }
 
-    /// The next removal of each key takes it off the saved list, then fails before it blocks it.
-    func failRemovalsAfterUnkeeping(_ keys: Set<String>) {
-        failingAfterUnkeeping = keys
-    }
-
     func holdSaves() {
         isHoldingSaves = true
     }
@@ -2047,13 +1991,6 @@ private actor FakeContactsHost: PaykitContactsHost {
         return savedKeys.map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
     }
 
-    func blocked() async throws -> [String] {
-        if let readError {
-            throw readError
-        }
-        return blockedKeys
-    }
-
     func saveContact(publicKey: String) async throws {
         saveAttempts.append(publicKey)
         if isHoldingSaves {
@@ -2068,8 +2005,13 @@ private actor FakeContactsHost: PaykitContactsHost {
         }
     }
 
+    func saveContactUnlessBlocked(publicKey: String) async throws -> Bool {
+        guard !blockedKeys.contains(publicKey) else { return false }
+        try await saveContact(publicKey: publicKey)
+        return true
+    }
+
     func removeContact(publicKey: String) async throws {
-        removalAttempts.append(publicKey)
         if isHoldingRemovals {
             await withCheckedContinuation { heldRemovalContinuations.append($0) }
         }
@@ -2077,20 +2019,6 @@ private actor FakeContactsHost: PaykitContactsHost {
             throw TransportError()
         }
         savedKeys.removeAll { $0 == publicKey }
-        if failingAfterUnkeeping.remove(publicKey) != nil {
-            throw TransportError()
-        }
-        try await block(publicKey: publicKey)
-    }
-
-    func block(publicKey: String) async throws {
-        if !blockedKeys.contains(publicKey) {
-            blockedKeys.append(publicKey)
-        }
-    }
-
-    func unblock(publicKey: String) async throws {
-        blockedKeys.removeAll { $0 == publicKey }
     }
 }
 

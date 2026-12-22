@@ -169,12 +169,14 @@ struct ActivityItemView: View {
         }
     }
 
-    /// Changes with the activity and once Spark is ready, so its USDT delivery is read again when either does.
+    /// Changes with the activity, its stored delivery and once Spark is ready, so its USDT delivery is read again when
+    /// any does, as when Orchestra's delivered amount or transaction land after the order ended.
     private var crossChainReloadKey: String? {
         guard case let .lightning(activity) = viewModel.activity, activity.txType == .sent, activity.invoice.hasPrefix("ethereum:") else {
             return nil
         }
-        return "\(activity.id)-\(activity.status)-\(activity.updatedAt ?? 0)-\(SparkManager.shared.isReady)"
+        let delivery = activity.crossChain.map { "\($0.status)-\($0.deliveredAmount ?? "")-\($0.txHash ?? "")" } ?? ""
+        return "\(activity.id)-\(activity.status)-\(activity.updatedAt ?? 0)-\(delivery)-\(SparkManager.shared.isReady)"
     }
 
     /// Reads the USDT delivery of a Spending payment to a USDT address, and again while it is delivering or waiting for
@@ -568,25 +570,26 @@ struct ActivityItemView: View {
     }
 
     private var buttons: some View {
-        VStack(spacing: 16) {
+        let hasAssignedContact = viewModel.activity.hasAssignedContact
+        return VStack(spacing: 16) {
             HStack(spacing: 16) {
                 if PaykitFeatureFlags.isUIEnabled {
                     CustomButton(
-                        title: assignedContact == nil ? t("wallet__activity_assign") : t("wallet__activity_detach"), size: .small,
-                        icon: Image(assignedContact == nil ? "user-plus" : "user-minus")
+                        title: hasAssignedContact ? t("wallet__activity_detach") : t("wallet__activity_assign"), size: .small,
+                        icon: Image(hasAssignedContact ? "user-minus" : "user-plus")
                             .foregroundColor(accentColor),
                         isLoading: isDetachingContact,
                         shouldExpand: true
                     ) {
-                        if assignedContact == nil {
+                        if hasAssignedContact {
+                            await detachContact()
+                        } else {
                             navigation.navigate(
                                 .assignActivityContact(activityId: viewModel.activityId, walletId: viewModel.activity.walletId)
                             )
-                        } else {
-                            await detachContact()
                         }
                     }
-                    .accessibilityIdentifier(assignedContact == nil ? "ActivityAssignContact" : "ActivityDetachContact")
+                    .accessibilityIdentifier(hasAssignedContact ? "ActivityDetachContact" : "ActivityAssignContact")
                 }
 
                 CustomButton(

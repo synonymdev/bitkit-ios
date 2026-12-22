@@ -2,18 +2,19 @@ import Foundation
 import Paykit
 
 /// A one-time request a contact sent this identity, as Paykit holds it.
-struct PaykitIncomingRequest: Identifiable, Equatable {
+struct PaykitIncomingRequest: Identifiable {
     enum Status: Equatable {
         /// Nothing paid it yet: the user can pay it.
         case payable
         case beingPaid
         case handledElsewhere
-        /// A payment may already have gone out; paying again needs the user's yes.
+        /// A payment may already have gone out, so it is never paid again.
         case mayBePaid
         case paid
         case declined
         case cancelled
         case expired
+        /// The payee may have canceled it since the backup this wallet was restored from.
         case held
         case blocked
         case unavailable
@@ -29,17 +30,29 @@ struct PaykitIncomingRequest: Identifiable, Equatable {
     /// The payee's note, carried as the request's payment reference.
     let note: String
     let expiresAt: Date?
-    let status: Status
+    private(set) var status: Status
     /// Paid only by hand, never automatically.
     let manualOnly: Bool
 
-    /// Whether the user can pay or decline it. A request that may be paid, held after a restore or from a blocked payee
-    /// is paid only after the user confirms the question Paykit asks, so none of them is left without an action.
+    /// What a restore left open about the request. The Pay screen says so, and Paykit gets it back when the user pays.
+    let held: PaymentRefusal?
+
     var isPayable: Bool {
-        switch status {
-        case .payable, .mayBePaid, .held, .blocked: true
-        case .beingPaid, .handledElsewhere, .paid, .declined, .cancelled, .expired, .unavailable: false
-        }
+        status == .payable || status == .held
+    }
+
+    /// Whether the user can decline it. A blocked payee's request can only be declined.
+    var isDeclinable: Bool {
+        isPayable || status == .blocked
+    }
+
+    /// The request as shown while `ids` are being paid: Paykit answers no read during a payment, and its record can still
+    /// call the request open right after one, so what it holds never offers a second payment.
+    func shown(beingPaid ids: Set<RequestId>) -> PaykitIncomingRequest {
+        guard isDeclinable, ids.contains(id) else { return self }
+        var request = self
+        request.status = .beingPaid
+        return request
     }
 
     /// The asset the request asks for: `PaykitBitcoin.asset` or `PaykitUsdt.asset`.
@@ -60,6 +73,7 @@ struct PaykitIncomingRequest: Identifiable, Equatable {
         note = PaykitPaymentReference.note(request.paymentReference)
         expiresAt = request.proposalExpiresAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
         manualOnly = request.manualOnly
+        held = request.held
         status = Self.status(request.status, receipted: request.receipt != nil)
     }
 
@@ -76,9 +90,9 @@ struct PaykitIncomingRequest: Identifiable, Equatable {
         case .rejected: return .declined
         case .cancelled: return .cancelled
         case .expired: return .expired
-        case .held, .divergent: return .held
+        case .held: return .held
         case .blocked: return .blocked
-        case .unrecorded, .other: return .unavailable
+        case .divergent, .unrecorded, .other: return .unavailable
         }
     }
 }

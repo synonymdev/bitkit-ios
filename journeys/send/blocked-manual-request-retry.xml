@@ -5,12 +5,12 @@
     as possibly paid, so A needs a check. Creating that state is a manual fixture prerequisite; a
     seeded check must be labelled as state injection, not evidence of a native failure. A and B must
     have distinct request identities. On Paykit v0.2 Bitkit keeps no manual payment reservation: a
-    request that needs a check offers no Pay, and Paykit asks before paying it again, so it does not
-    block another request. Backend confirmation and exactly-once payment verification remain manual
+    request that needs a check offers no Pay and is never paid again, and it does not block
+    another request. Backend confirmation and exactly-once payment verification remain manual
     checks. Never use real BTC or USDT for this fixture.
   </description>
   <actions>
-    <action>Open the Payment Requests bell (id "PaymentRequestsBell") and verify A shows "This payment may already have been paid. Check it before paying again." with no Pay or Dismiss</action>
+    <action>Open the Payment Requests bell (id "PaymentRequestsBell") and verify A shows "This payment may already have been paid." with no Pay or Dismiss</action>
     <action>Tap Pay on B (id "PaymentRequestPay-&lt;requestHash&gt;") and verify the Payment Request sheet (id "PaymentRequestSheet") shows its requested amount and the requester in From (id "PaymentRequestFrom")</action>
     <action>Tap Pay (id "PaymentRequestConfirmPay") and cancel the payment PIN; verify the sheet stays open and B remains unpaid</action>
     <action>Tap Pay again and complete a fresh payment PIN authorization without recording entered digits</action>

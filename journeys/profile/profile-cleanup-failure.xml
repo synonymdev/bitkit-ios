@@ -1,0 +1,19 @@
+<journey name="profile cleanup failure">
+  <description>
+    Requires a disposable test identity with saved contacts and a controlled homeserver proxy.
+    Never use a personal profile. The profile is deleted first, then the contacts as far as possible,
+    then Bitkit signs out. First refuse the profile deletion, also with an error whose message contains
+    404 Not Found. Then, in a fresh fixture, let the profile deletion through and refuse the removal of some contacts.
+    These controls are not available in standard staging. This journey covers stopping on a failed
+    profile deletion, not cross-device conditional deletion or safe manual replay of an uncertain operation.
+  </description>
+  <actions>
+    <action>Open Edit Profile and confirm deletion with the profile deletion refused</action>
+    <action>Verify failure options appear without a success notification or onboarding navigation</action>
+    <action>Verify no contact was removed and the session is kept</action>
+    <action>Cancel the failure dialog and verify the app starts no second deletion</action>
+    <action>Restart the app and verify no profile deletion is automatically replayed</action>
+    <action>In the fresh fixture, confirm deletion with the removal of some contacts refused</action>
+    <action>Verify the profile is deleted and profile onboarding is shown without failure options</action>
+  </actions>
+</journey>

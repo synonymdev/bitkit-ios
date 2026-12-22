@@ -7,55 +7,25 @@ import Paykit
 enum PaykitPayResult: Equatable {
     /// Paykit decided the payment: show the outcome and keep its attempt.
     case outcome(PaymentOutcome)
-    /// Paying needs the user's yes first: ask, and on a yes pay again with `refusal` confirmed.
-    case needsConfirmation(PaykitPaymentConfirmation)
+    /// An earlier payment may already have gone out, so Paykit refused this one.
+    case mayBePaid
     /// Paykit refused: nothing was paid.
     case refused(code: String)
     /// Paykit can't tell whether the payment went out: it may have, so it is shown as on its way, never as unsent.
     case unknown
-}
 
-/// A question Paykit asks before it pays.
-struct PaykitPaymentConfirmation: Equatable {
-    enum Reason: Equatable {
-        /// An earlier attempt may have paid it. `otherAppFailed` names attempts another wallet of the identity reported
-        /// failed, `pendingAtMethod` attempts this wallet's method still reports pending.
-        case mayBePaid(otherAppFailed: Int, pendingAtMethod: Int, unknown: Int)
-        case blocked
-        case heldAfterRestore
-        case transfer
-        case other(code: String)
+    /// Whether money left or may have, so the request is not offered for payment again.
+    var mayHaveGoneOut: Bool {
+        switch self {
+        case let .outcome(outcome): PaykitOutcomeRank(outcome) != .failed
+        case .unknown: true
+        case .mayBePaid, .refused: false
+        }
     }
 
-    let reason: Reason
-    let refusal: PaymentRefusal
-
-    static func == (lhs: PaykitPaymentConfirmation, rhs: PaykitPaymentConfirmation) -> Bool {
-        lhs.reason == rhs.reason && lhs.refusal === rhs.refusal
-    }
-
-    /// The question for a refusal the user can confirm, nil for one they can't.
-    init?(_ refusal: PaymentRefusal) {
-        let isAttemptFailed = if case .attemptFailed = refusal.kind() {
-            true
-        } else {
-            false
-        }
-        guard let asked = isAttemptFailed ? refusal.attemptedFailure() : refusal else { return nil }
-        switch asked.kind() {
-        case let .mayBePaid(doubt):
-            guard let doubt else { return nil }
-            reason = .mayBePaid(
-                otherAppFailed: doubt.otherAppFailed.count, pendingAtMethod: doubt.pendingAtMethod.count,
-                unknown: doubt.unknown.count + doubt.orphaned.count + doubt.restored.count
-            )
-        case .blocked: reason = .blocked
-        case .heldAfterRestore: reason = .heldAfterRestore
-        case .transfer: reason = .transfer
-        case .pricedByRate: reason = .other(code: "priced_by_rate")
-        default: return nil
-        }
-        self.refusal = asked
+    var attemptId: String? {
+        guard case let .outcome(outcome) = self else { return nil }
+        return PaykitOutcomeRank.attemptId(outcome)
     }
 }
 
@@ -92,9 +62,12 @@ struct PaykitSentRequest: Codable, Identifiable, Equatable {
         orders.first { $0.hasInvoice(paymentHash: paymentHash) }?.payer
     }
 
-    /// The payer of the sent request with the on-chain `address`, which a payment received there shows as its contact.
-    static func payer(forAddress address: String, in orders: [PaykitSentRequest]) -> String? {
-        orders.first { $0.address.map { $0.caseInsensitiveCompare(address) == .orderedSame } == true }?.payer
+    /// The payer of the sent requests with these on-chain `addresses`, all paid by one transaction, which shows them as
+    /// its contact. nil when it pays requests of more than one payer.
+    static func payer(forAddresses addresses: [String], in orders: [PaykitSentRequest]) -> String? {
+        let paid = Set(addresses.map { $0.lowercased() })
+        let payers = Set(orders.filter { $0.address.map { paid.contains($0.lowercased()) } == true }.map(\.payer))
+        return payers.count == 1 ? payers.first : nil
     }
 
     private func hasInvoice(paymentHash: String) -> Bool {
@@ -127,8 +100,10 @@ protocol PaykitContactPayWallet: Sendable {
 /// The payer and payee calls the request flows make on the open Paykit wallet.
 protocol PaykitRequestsHost: Sendable {
     func incomingRequests() async throws -> [PaykitIncomingRequest]
-    /// Pays the request, staging `plan` for the method. `confirmed` carries the refusals the user said yes to.
-    func pay(_ id: RequestId, plan: PaykitPaymentPlan, confirmed: [PaymentRefusal]) async throws -> PaykitPayResult
+    /// The requests a payment is under way for, from the user's tap until Paykit's own record shows how it ended.
+    var requestsBeingPaid: Set<RequestId> { get }
+    /// Pays the request, staging `plan` for the method. `held` is the request's own, which the Pay screen told the user about.
+    func pay(_ id: RequestId, plan: PaykitPaymentPlan, held: PaymentRefusal?) async throws -> PaykitPayResult
     func decline(_ id: RequestId) async throws
     /// Sends a request to `payer` for `sats`, payable to `endpoints`, and keeps the order.
     func sendRequest(
@@ -147,19 +122,21 @@ protocol PaykitRequestsHost: Sendable {
     func payContact(
         _ publicKey: String,
         plan: PaykitPaymentPlan,
-        publicEndpoint: PaykitPublicEndpoint?,
-        confirmed: [PaymentRefusal]
+        publicEndpoint: PaykitPublicEndpoint?
     ) async throws -> PaykitPayResult
     /// The public endpoints a contact may be paid at now.
     func publicEndpoints(of publicKey: String) async throws -> [PaykitPublicEndpoint]
 }
 
 extension PaykitRequestsHost {
+    var requestsBeingPaid: Set<RequestId> {
+        []
+    }
+
     func payContact(
         _: String,
         plan _: PaykitPaymentPlan,
-        publicEndpoint _: PaykitPublicEndpoint?,
-        confirmed _: [PaymentRefusal]
+        publicEndpoint _: PaykitPublicEndpoint?
     ) async throws -> PaykitPayResult {
         throw PaykitRequestsError.walletUnavailable
     }

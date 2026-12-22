@@ -7,7 +7,7 @@ struct Header: View {
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
 
-    @State private var payableRequests = 0
+    @State private var requests: [PaykitIncomingRequest] = []
     @State private var payableRequestCounts = 0
 
     /// When true, shows the widget edit button (only on the widgets tab).
@@ -18,6 +18,10 @@ struct Header: View {
     init(showWidgetEditButton: Bool = false, isEditingWidgets: Binding<Bool> = .constant(false)) {
         self.showWidgetEditButton = showWidgetEditButton
         _isEditingWidgets = isEditingWidgets
+    }
+
+    private var payableRequests: Int {
+        requests.filter(\.isPayable).count
     }
 
     var body: some View {
@@ -111,6 +115,9 @@ struct Header: View {
         }
         .task { await countPayableRequests() }
         .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: RunLoop.main)) { _ in
+            // A request being paid counts no more at once: the read waits for its payment to end.
+            let beingPaid = PaykitWalletRequests.shared.requestsBeingPaid
+            requests = requests.map { $0.shown(beingPaid: beingPaid) }
             Task { await countPayableRequests() }
         }
     }
@@ -122,7 +129,7 @@ struct Header: View {
         let requests = await (try? PaykitWalletRequests.shared.incomingRequests()) ?? []
         // An older count that ends later leaves the newer one.
         guard count == payableRequestCounts else { return }
-        payableRequests = requests.filter(\.isPayable).count
+        self.requests = requests
     }
 
     private var profileButton: some View {

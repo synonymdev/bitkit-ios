@@ -18,21 +18,33 @@ final class AppResetTests: XCTestCase {
     func testRemoteCleanupThatIgnoresCancellationDoesNotHoldTheWipe() async {
         let started = ContinuousClock.now
 
-        await AppReset.runRemoteCleanup(timeout: .milliseconds(50)) {
+        await RemoteCleanup(limit: .milliseconds(50)).run { _ in
             await Task.detached { try? await Task.sleep(for: .seconds(3)) }.value
         }
 
         XCTAssertLessThan(ContinuousClock.now - started, .seconds(2))
     }
 
-    func testRemoteCleanupThatFinishesInTimeRuns() async {
-        var didRun = false
-
-        await AppReset.runRemoteCleanup(timeout: .seconds(5)) {
-            didRun = true
+    func testAllRemoteStepsOfAWipeShareOneLimit() async {
+        let cleanup = RemoteCleanup(limit: .milliseconds(400))
+        let started = ContinuousClock.now
+        for _ in 0 ..< 5 {
+            await cleanup.run { _ in
+                await Task.detached { try? await Task.sleep(for: .milliseconds(300)) }.value
+            }
         }
 
-        XCTAssertTrue(didRun)
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(1), "One limit in total, not one for each step")
+    }
+
+    func testRemoteCleanupThatFinishesInTimeRunsAndLeavesTimeForTheNextStep() async {
+        let cleanup = RemoteCleanup()
+        var steps: [String] = []
+
+        await cleanup.run { _ in steps.append("first") }
+        await cleanup.run { _ in steps.append("second") }
+
+        XCTAssertEqual(steps, ["first", "second"])
     }
 
     func testABoundedWaitThatRunsOverFailsTheStep() async {

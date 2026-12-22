@@ -5,17 +5,10 @@ struct ContactsListView: View {
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
     @EnvironmentObject var contactsManager: ContactsManager
-    @EnvironmentObject var sheets: SheetViewModel
 
     @State private var searchText = ""
     @State private var showAddContactSheet = false
-    /// Set once the add sheet is on screen and kept until it has finished closing, so a presentation UIKit dropped never
-    /// holds it.
-    @State private var isAddContactSheetUp = false
-    /// Whether the signer takeover question shows: cleared as the alert closes, raised again while it is still open.
-    @State private var signerTakeoverAlert = SignerTakeoverAlert()
     @State private var loadGeneration = 0
-    @State private var signerTakeover = PaykitSignerTakeover.shared
 
     private var isSearching: Bool {
         !searchText.trimmingCharacters(in: .whitespaces).isEmpty
@@ -69,28 +62,7 @@ struct ContactsListView: View {
                 app.hasSeenContactsIntro = true
             }
         }
-        // Raised by a new question, on appearing, and once whatever covered the screen goes while it is still open, after a
-        // sheet's slide-out; a change before then cancels the wait.
-        .task(id: SignerTakeoverState(isPending: signerTakeover.isPending, isCovered: isSignerTakeoverCovered)) {
-            await SignerTakeoverAlert.follow(
-                isPending: signerTakeover.isPending,
-                isCovered: isSignerTakeoverCovered,
-                wait: { try await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds)) },
-                update: updateSignerTakeover
-            )
-        }
-        .alert(t("contacts__signer_takeover_title"), isPresented: isSignerTakeoverPending) {
-            // The answer runs on its own, so leaving the screen doesn't cancel it; the list reloads when the wallet opens.
-            Button(t("contacts__signer_takeover_confirm")) {
-                Task.detached { await PaykitWalletService.shared.confirmSignerTakeover() }
-            }
-            Button(t("common__cancel"), role: .cancel) {
-                Task.detached { await PaykitWalletService.shared.declineSignerTakeover() }
-            }
-        } message: {
-            Text(t("contacts__signer_takeover_text"))
-        }
-        .sheet(isPresented: $showAddContactSheet, onDismiss: { isAddContactSheetUp = false }) {
+        .sheet(isPresented: $showAddContactSheet) {
             AddContactSheet(
                 currentPublicKey: pubkyProfile.publicKey,
                 contacts: contactsManager.contacts,
@@ -101,12 +73,11 @@ struct ContactsListView: View {
                     navigation.navigate(.scanner)
                 }
             )
-            .onAppear { isAddContactSheetUp = true }
         }
         .onChange(of: contactsManager.shouldOpenAddContactSheet, initial: true) { _, shouldOpen in
             guard shouldOpen else { return }
             contactsManager.shouldOpenAddContactSheet = false
-            showAddContactSheet = !pubkyProfile.isRingAdoptedIdentity && !signerTakeover.isPending
+            showAddContactSheet = !pubkyProfile.isRingAdoptedIdentity
         }
     }
 
@@ -297,9 +268,9 @@ struct ContactsListView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// A declined, cancelled or failed takeover or start leaves the wallet closed, so a retry starts it again.
+    /// A failed start leaves the wallet closed, so a retry starts it again.
     private func retry() {
-        Task.detached { await PaykitWalletService.shared.start() }
+        Task.detached { await PaykitWalletService.shared.start(isUserRetry: true) }
         loadGeneration += 1
     }
 
@@ -334,21 +305,6 @@ struct ContactsListView: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var isSignerTakeoverPending: Binding<Bool> {
-        Binding(get: { signerTakeoverAlert.isShowing }, set: { signerTakeoverAlert.isShowing = $0 })
-    }
-
-    /// UIKit drops an alert raised over a sheet, so it waits for the add sheet or any app sheet to close. The list stays
-    /// mounted under the screens pushed over it, so it also waits to be on top again.
-    private var isSignerTakeoverCovered: Bool {
-        navigation.currentRoute != .contacts || showAddContactSheet || isAddContactSheetUp
-            || sheets.activeSheetConfiguration != nil || sheets.isReplacingSheet
-    }
-
-    private func updateSignerTakeover() {
-        signerTakeoverAlert.update(isPending: signerTakeover.isPending, isCovered: isSignerTakeoverCovered)
     }
 
     private func loadContacts() async {
@@ -386,43 +342,6 @@ struct ContactsListView: View {
             .environmentObject(NavigationViewModel())
             .environmentObject(PubkyProfileManager())
             .environmentObject(ContactsManager())
-            .environmentObject(SheetViewModel())
     }
     .preferredColorScheme(.dark)
-}
-
-private struct SignerTakeoverState: Equatable {
-    let isPending: Bool
-    let isCovered: Bool
-}
-
-/// The signer takeover question on the contacts screen. Closing the alert, by a button or otherwise, clears it while the
-/// answer runs on its own; it shows again on a new question, on appearing, or once what covered the screen has finished
-/// closing while the question is still open, and closes once the question ends.
-struct SignerTakeoverAlert: Equatable {
-    var isShowing = false
-
-    /// One step of the screen's task for a change of the question or of what covers the screen: an open, uncovered
-    /// question updates only after `wait`, a sheet's slide-out, which the next change cancels; any other change updates at
-    /// once.
-    @MainActor static func follow(isPending: Bool, isCovered: Bool, wait: () async throws -> Void, update: () -> Void) async {
-        if isPending, !isCovered {
-            do {
-                try await wait()
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-        }
-        update()
-    }
-
-    /// Follows the question: it closes once the question ends, and shows while it is open and nothing covers the screen.
-    mutating func update(isPending: Bool, isCovered: Bool) {
-        if !isPending {
-            isShowing = false
-        } else if !isCovered {
-            isShowing = true
-        }
-    }
 }

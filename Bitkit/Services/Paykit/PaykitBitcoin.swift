@@ -163,21 +163,56 @@ enum PaykitBitcoin {
 
     // MARK: Proofs
 
-    /// The proof a bitcoin payment carries in `paykit.payment_proof` (Paykit wire 4.11): its `type` names the profile,
-    /// and `data` holds the BOLT11 preimage or the transaction ID, lowercase hex.
-    struct Proof: Codable, Equatable {
+    /// The proof a bitcoin payment carries in `paykit.payment_proof` (Paykit wire 4.11). Its `type` names the profile, and
+    /// all hex is lowercase. A Lightning payment is named by its preimage; an on-chain one by the script of the address it
+    /// paid, since each address is given to one payer for one payment and a fee bump changes the transaction.
+    enum Proof: Codable, Equatable {
         static let lightningType = "bitcoin-bolt11-preimage"
-        static let onchainType = "bitcoin-onchain-txid"
+        static let onchainType = "bitcoin-onchain-script"
 
-        let type: String
-        let data: String
+        case lightning(preimage: String)
+        /// `txid` only hints at a transaction that paid the script: it may be out of date, so no check reads it.
+        case onchain(script: String, txid: String?)
 
-        static func lightning(preimage: String) -> Proof {
-            Proof(type: lightningType, data: preimage.lowercased())
+        private enum CodingKeys: String, CodingKey {
+            case type, data, script, txid
         }
 
-        static func onchain(txid: String) -> Proof {
-            Proof(type: onchainType, data: txid.lowercased())
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            switch try fields.decode(String.self, forKey: .type) {
+            case Self.lightningType:
+                let preimage = try fields.decode(String.self, forKey: .data)
+                guard preimage.count == 64, Data(hex: preimage) != nil else {
+                    throw Swift.DecodingError.dataCorruptedError(forKey: .data, in: fields, debugDescription: "not a preimage")
+                }
+                self = .lightning(preimage: preimage)
+            case Self.onchainType:
+                let script = try fields.decode(String.self, forKey: .script)
+                guard !script.isEmpty, script == script.lowercased(), Data(hex: script) != nil else {
+                    throw Swift.DecodingError.dataCorruptedError(forKey: .script, in: fields, debugDescription: "not a script")
+                }
+                let txid = try fields.decodeIfPresent(String.self, forKey: .txid)
+                if let txid, txid.count != 64 || txid != txid.lowercased() || Data(hex: txid) == nil {
+                    throw Swift.DecodingError.dataCorruptedError(forKey: .txid, in: fields, debugDescription: "not a transaction ID")
+                }
+                self = .onchain(script: script, txid: txid)
+            default:
+                throw Swift.DecodingError.dataCorruptedError(forKey: .type, in: fields, debugDescription: "unknown proof")
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var fields = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case let .lightning(preimage):
+                try fields.encode(Self.lightningType, forKey: .type)
+                try fields.encode(preimage.lowercased(), forKey: .data)
+            case let .onchain(script, txid):
+                try fields.encode(Self.onchainType, forKey: .type)
+                try fields.encode(script.lowercased(), forKey: .script)
+                try fields.encodeIfPresent(txid?.lowercased(), forKey: .txid)
+            }
         }
 
         var json: Data {
@@ -186,26 +221,17 @@ enum PaykitBitcoin {
             return (try? encoder.encode(self)) ?? Data()
         }
 
-        init(type: String, data: String) {
-            self.type = type
-            self.data = data
-        }
-
         init?(json: Data) {
-            guard let proof = try? JSONDecoder().decode(Proof.self, from: json), proof.data.count == 64,
-                  proof.data.allSatisfy(\.isHexDigit), [Self.lightningType, Self.onchainType].contains(proof.type)
-            else { return nil }
+            guard let proof = try? JSONDecoder().decode(Proof.self, from: json) else { return nil }
             self = proof
         }
 
-        /// The settlement the proof names: the payment hash of a preimage, the transaction ID of an on-chain payment.
-        /// A transaction is one settlement whatever its outputs, so every proof of it names the same ID.
+        /// The settlement the proof names: the payment hash of a preimage, the script an on-chain payment paid. Every
+        /// proof of a payment to one script names the same ID, whatever its transaction.
         var settlementId: Data? {
-            guard let bytes = Data(hex: data) else { return nil }
-            switch type {
-            case Self.lightningType: return Data(SHA256.hash(data: bytes))
-            case Self.onchainType: return Data([0x01]) + bytes
-            default: return nil
+            switch self {
+            case let .lightning(preimage): Data(hex: preimage).map { Data(SHA256.hash(data: $0)) }
+            case let .onchain(script, _): Data(hex: script).map { Data([0x01]) + $0 }
             }
         }
     }
@@ -219,7 +245,8 @@ private extension Data {
         var index = hex.startIndex
         while index < hex.endIndex {
             let next = hex.index(index, offsetBy: 2)
-            guard let byte = UInt8(hex[index ..< next], radix: 16) else { return nil }
+            // `UInt8(_:radix:)` alone would take a sign.
+            guard hex[index ..< next].allSatisfy(\.isHexDigit), let byte = UInt8(hex[index ..< next], radix: 16) else { return nil }
             bytes.append(byte)
             index = next
         }

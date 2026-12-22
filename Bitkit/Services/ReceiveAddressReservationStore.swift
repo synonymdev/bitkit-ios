@@ -3,8 +3,9 @@ import Foundation
 import LDKNode
 import os
 
-/// Receive addresses that Paykit v0.1 handed to contacts or published as public endpoints, which stay published on
-/// homeservers, so ordinary Receive must never offer them. Reads the ledger and legacy list Paykit v0.1 wrote.
+/// Receive addresses another person holds, so ordinary Receive must never offer them: each payment request's own, and those
+/// Paykit v0.1 handed to contacts or published as public endpoints, which stay published on homeservers. Continues the
+/// ledger and legacy list Paykit v0.1 wrote.
 actor ReceiveAddressReservationStore {
     static let shared = ReceiveAddressReservationStore()
 
@@ -12,6 +13,20 @@ actor ReceiveAddressReservationStore {
 
     nonisolated static var walletBackupDataChangedPublisher: AnyPublisher<Void, Never> {
         walletBackupDataChangedSubject.eraseToAnyPublisher()
+    }
+
+    /// The receive request a merge of another device's reservations cleared, as it was cached, and the store that cleared it.
+    struct ReceiveAddressInvalidation: Sendable {
+        let store: ObjectIdentifier
+        let address: String?
+        let bip21: String?
+    }
+
+    private static let receiveAddressInvalidatedSubject = PassthroughSubject<ReceiveAddressInvalidation, Never>()
+
+    /// Sent when another device's reservations make the cached receive address one this device may no longer show.
+    nonisolated static var receiveAddressInvalidatedPublisher: AnyPublisher<ReceiveAddressInvalidation, Never> {
+        receiveAddressInvalidatedSubject.eraseToAnyPublisher()
     }
 
     private static let defaultsKey = "privatePaykitAddressReservations"
@@ -81,6 +96,37 @@ actor ReceiveAddressReservationStore {
         }
     }
 
+    /// Raises the reserved index ceilings and adds the legacy public addresses another device on this wallet backed up,
+    /// keeping this device's own reservations and assignments.
+    func mergeBackup(_ highestReservedReceiveIndexByAddressType: [String: UInt32], legacyPublicAddresses: [String]) {
+        let currentAddresses = Set(legacyPublicAddressesSnapshot() ?? [])
+        let addresses = currentAddresses.union(legacyPublicAddresses)
+        let highest = ledger.restoredReservedReceiveIndexCeilingsByAddressType
+        // Compared with the restored ceilings, not this device's own reservations: a ceiling equal to this device's own may
+        // still mean the other device reserved an index below it, which the shown address may be. Indexes start at zero,
+        // so a type with no restored ceiling takes the other device's, zero included.
+        let raised = highestReservedReceiveIndexByAddressType.filter { entry in highest[entry.key].map { entry.value > $0 } ?? true }
+        guard addresses != currentAddresses || !raised.isEmpty else { return }
+        // As after a restore: the cached receive address may be one the other device reserved or exposed. Removed before
+        // the addresses and ceilings are saved, so a stop between the two never leaves it cached.
+        let cleared = ReceiveAddressInvalidation(
+            store: ObjectIdentifier(self),
+            address: defaults.string(forKey: "onchainAddress"),
+            bip21: defaults.string(forKey: "bip21")
+        )
+        defaults.removeObject(forKey: "onchainAddress")
+        defaults.removeObject(forKey: "bip21")
+        Self.receiveAddressInvalidatedSubject.send(cleared)
+        if addresses != currentAddresses {
+            defaults.set(addresses.sorted(), forKey: Self.legacyPublicAddressesKey)
+        }
+        if !raised.isEmpty {
+            ledger.restoredReservedReceiveIndexCeilingsByAddressType.merge(raised) { max($0, $1) }
+            persist()
+        }
+        Self.walletBackupDataChangedSubject.send()
+    }
+
     func clear() {
         revealEpoch.withLock { $0 += 1 }
         defaults.removeObject(forKey: Self.legacyPublicAddressesKey)
@@ -99,10 +145,36 @@ actor ReceiveAddressReservationStore {
         }
     }
 
+    /// A payment request's own address, reserved for good: its payer keeps it, paid or not, so neither Receive nor another
+    /// request ever offers it again, also after a restore.
+    func requestAddress(
+        addressType: LDKNode.AddressType? = nil,
+        isCurrent: @escaping @Sendable () -> Bool = { true },
+        derive: Derive = { try await LightningService.shared.newAddressInfoForType($0, isCurrent: $1) }
+    ) async throws -> String {
+        let addressType = addressType ?? .fromStorage(defaults.string(forKey: "selectedAddressType"))
+        var info = try await nextNonReserved(addressType: addressType, isCurrent: isCurrent, derive: derive)
+        while info.address == reusableOnchainAddress {
+            let previousIndex = info.index
+            info = try await nextNonReserved(addressType: addressType, isCurrent: isCurrent, derive: derive)
+            guard info.index > previousIndex else { throw AppError(message: "Unable to reserve payment request address", debugMessage: nil) }
+        }
+        reserve(info.index, addressType: addressType)
+        persist()
+        Self.walletBackupDataChangedSubject.send()
+        return info.address
+    }
+
     /// Derives the next receive address past every reserved index and legacy public address.
     func nextNonReservedReceiveAddress(
         addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }, derive: Derive
     ) async throws -> String {
+        try await nextNonReserved(addressType: addressType, isCurrent: isCurrent, derive: derive).address
+    }
+
+    private func nextNonReserved(
+        addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool, derive: Derive
+    ) async throws -> LightningService.AddressDerivationInfo {
         try checkAddressAllocation(isCurrent: isCurrent)
         if let highestReserved = highestReservedReceiveIndexByAddressType()[addressType.stringValue] {
             try await operations.reveal(addressType, highestReserved, isCurrent)
@@ -126,7 +198,7 @@ actor ReceiveAddressReservationStore {
         guard !isReserved(receiveIndex: info.index, addressType: addressType) else {
             throw AppError(message: "Unable to allocate reserved payment address", debugMessage: nil)
         }
-        return info.address
+        return info
     }
 
     /// Reveals the app wallet's reserved addresses while no wipe holds wallet work: once the node runs, and once the user
@@ -193,28 +265,6 @@ actor ReceiveAddressReservationStore {
     private func isReserved(_ address: String, _ addressType: LDKNode.AddressType, _ receiveIndex: UInt32) async -> Bool {
         guard !Task.isCancelled, let resolved = try? await operations.resolve(addressType, receiveIndex) else { return true }
         return Task.isCancelled || resolved == address
-    }
-
-    /// Whether `address` was handed out as a Paykit endpoint: a receive index this install reserved, or a legacy public
-    /// address. An index known only from a restored backup's ceiling doesn't count, as on Android: below it lie ordinary
-    /// receive addresses too. A derivation that fails throws rather than reading as never handed out.
-    func isPaykitAddress(_ address: String) async throws -> Bool {
-        guard !address.isEmpty else { return false }
-        if legacyPublicAddressesSnapshot()?.contains(address) == true {
-            return true
-        }
-        for (addressTypeString, indexes) in ledger.reservedReceiveIndexesByAddressType {
-            guard let addressType = LDKNode.AddressType.from(string: addressTypeString),
-                  addressType.matchesAddressFormat(address, network: Env.network)
-            else { continue }
-            for receiveIndex in indexes.sorted() {
-                try Task.checkCancellation()
-                if try await operations.resolve(addressType, receiveIndex) == address {
-                    return true
-                }
-            }
-        }
-        return false
     }
 
     private func checkAddressAllocation(isCurrent: @Sendable () -> Bool) throws {

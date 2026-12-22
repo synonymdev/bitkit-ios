@@ -20,17 +20,13 @@
                 }
                 .disabled(!manager.isSavePending)
                 .accessibilityIdentifier("ContactImportFixtureFinishSave")
-                CustomButton(title: "Leave import", size: .small) {
-                    // In the app, AppScene discards the pending import when the user leaves the import flow.
-                    manager.clearPendingImport()
-                    navigation.path = []
-                }
-                .accessibilityIdentifier("ContactImportFixtureLeave")
 
                 NavigationStack(path: $navigation.path) {
-                    ContactImportOverviewView(profile: manager.fixtureProfile, contacts: manager.fixtureContacts)
+                    Color.clear
                         .navigationDestination(for: Route.self) { route in
                             switch route {
+                            case .contactImportOverview:
+                                ContactImportOverviewView(profile: manager.fixtureProfile, contacts: manager.fixtureContacts)
                             case .contactImportSelect:
                                 ContactImportSelectView(contacts: manager.fixtureContacts)
                             // Where a finished import goes once payment requests are in.
@@ -43,6 +39,8 @@
                         }
                 }
             }
+            .discardsPendingImportOnLeaving(route: navigation.currentRoute, contactsManager: manager)
+            .onAppear { navigation.path = [.contactImportOverview] }
             .environmentObject(manager as ContactsManager)
             .environmentObject(app)
             .environmentObject(navigation)
@@ -60,17 +58,15 @@
             []
         }
 
-        func blocked() async throws -> [String] {
-            []
-        }
-
         func saveContact(publicKey: String) async throws {
             await manager?.save(publicKey)
         }
 
+        func saveContactUnlessBlocked(publicKey _: String) async throws -> Bool {
+            false
+        }
+
         func removeContact(publicKey _: String) async throws {}
-        func block(publicKey _: String) async throws {}
-        func unblock(publicKey _: String) async throws {}
     }
 
     @MainActor

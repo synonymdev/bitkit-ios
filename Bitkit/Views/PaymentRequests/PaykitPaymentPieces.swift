@@ -373,29 +373,3 @@ struct PaykitFeeSpeedView: View {
         .sheetBackground()
     }
 }
-
-extension View {
-    /// Asks the user Paykit's question before it pays; a yes hands back the refusal to pass in `confirmed`.
-    func paykitConfirmation(
-        _ question: Binding<PaykitPaymentConfirmation?>,
-        onCancel: @escaping () -> Void,
-        onConfirm: @escaping (PaymentRefusal) -> Void
-    ) -> some View {
-        alert(
-            t("wallet__payment_request_confirm_title"),
-            isPresented: Binding(get: { question.wrappedValue != nil }, set: {
-                if !$0 {
-                    question.wrappedValue = nil
-                }
-            }),
-            presenting: question.wrappedValue
-        ) { asked in
-            Button(t("common__cancel"), role: .cancel, action: onCancel)
-            Button(t("common__pay")) {
-                onConfirm(asked.refusal)
-            }
-        } message: { asked in
-            Text(t(PaymentRequestConfirmationCopy.messageKey(asked.reason)))
-        }
-    }
-}

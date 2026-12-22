@@ -67,10 +67,6 @@ struct ContactPaymentSheet: View {
     @State private var isPaying = false
     /// False once the sheet is closed, so a payment authorized meanwhile is never sent.
     @State private var isShown = false
-    @State private var question: PaykitPaymentConfirmation?
-    @State private var confirmed: [PaymentRefusal] = []
-    /// The plan the user reviewed and authorized; a confirmation pays it, not one a later fee estimate changed.
-    @State private var reviewedPlan: PaykitPaymentPlan?
     @State private var authorization = PaymentAuthorization()
 
     private var publicKey: String {
@@ -145,11 +141,6 @@ struct ContactPaymentSheet: View {
             let savings = await quoteSavingsFees()
             guard !Task.isCancelled else { return }
             savingsFees = savings
-        }
-        .paykitConfirmation($question, onCancel: { confirmed = [] }) { refusal in
-            confirmed.append(refusal)
-            guard let reviewedPlan else { return }
-            Task { await pay(reviewedPlan) }
         }
     }
 
@@ -304,7 +295,6 @@ struct ContactPaymentSheet: View {
     private func authorizeAndPay() async {
         guard let reviewed = plan, !isPaying else { return }
         let reviewedSpeed = speed
-        confirmed = []
         isPaying = true
         let isAuthorized = await authorization.authorize(settings: settings)
         isPaying = false
@@ -317,7 +307,6 @@ struct ContactPaymentSheet: View {
         guard isShown, sheets.activeSheetConfiguration?.presentationID == config.presentationID else { return }
         switch recheck {
         case let .pay(plan):
-            reviewedPlan = plan
             await pay(plan)
         case let .feeChanged(fee, fees):
             savingsFees = fees
@@ -335,13 +324,11 @@ struct ContactPaymentSheet: View {
         )
     }
 
-    /// Also reached from the confirmation alert, so it checks the sheet is still the one shown too.
     private func pay(_ plan: PaykitPaymentPlan) async {
-        guard !isPaying, isShown, sheets.activeSheetConfiguration?.presentationID == config.presentationID else { return }
         isPaying = true
         defer { isPaying = false }
         do {
-            let result = try await host.payContact(publicKey, plan: plan, publicEndpoint: publicEndpoint, confirmed: confirmed)
+            let result = try await host.payContact(publicKey, plan: plan, publicEndpoint: publicEndpoint)
             // A sheet closed meanwhile, as by a wipe or a sign-out, shows nothing more.
             guard isShown else { return }
             switch result {
@@ -355,18 +342,20 @@ struct ContactPaymentSheet: View {
                 // Funds may have left: never "nothing was sent", so no second payment follows.
                 app.toast(type: .info, title: contactName, description: t("wallet__payment_request_on_its_way"))
                 sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Contact payment outcome unknown")
-            case let .needsConfirmation(next):
-                question = next
+            case .mayBePaid:
+                app.toast(type: .warning, title: contactName, description: t("wallet__payment_request_needs_check"))
+                sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Contact may be paid")
             case let .refused(code):
-                confirmed = []
                 if publicEndpoint == nil, ContactPaymentRefusal.offersPublicEndpoints(code) {
                     await offerPublicEndpoints(isClockBehind: code == ContactPaymentRefusal.clockBehind)
                 } else {
-                    app.toast(type: .error, title: t("slashtags__error_pay_title"), description: t("wallet__contact_pay_refused"))
+                    app.toast(
+                        type: .error, title: t("slashtags__error_pay_title"),
+                        description: t(PaymentRequestDisplay.refusalKey(code, otherwise: "wallet__contact_pay_refused"))
+                    )
                 }
             }
         } catch {
-            confirmed = []
             // A wipe or sign-out ended the payment, or the sheet is gone: nothing to report.
             guard !PaykitRequestsError.isQuietEnd(error, isShown: isShown) else { return }
             app.toast(error)

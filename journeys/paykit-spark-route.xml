@@ -20,7 +20,7 @@
     <action>On the payer, verify the savings balance (tag "ActivitySavings") shows 0 and the spending balance (tag "ActivitySpending") is above 25 000</action>
     <action>Verify the incoming request sheet (tag "PaymentRequestSheet") opens by itself, or open it from the Home bell (tag "PaymentRequestsBell") and the request's Pay (tag "PaymentRequestPay-" followed by its request hash)</action>
     <action>Verify Spending (tag "PaymentRequestPayFrom-spending") is selected and the Spending on-chain fee (tag "PaymentRequestSpendingOnchainFee") shows a fee</action>
-    <action>Tap Pay (tag "PaymentRequestConfirmPay") and complete any PIN check; if Bitkit asks "Pay this request?", tap Pay</action>
+    <action>Tap Pay (tag "PaymentRequestConfirmPay") and complete any PIN check</action>
     <action>Verify the sheet closes and the toast "Your payment went through." (tag "PaymentRequestPaidToast") appears, or "Your payment is on its way." followed by it</action>
     <action>Verify Lightspark's regtest mempool shows the withdrawal transaction with an output of exactly 20 000 sats, and the spending balance dropped by 20 000 plus at most the fee shown</action>
   </actions>

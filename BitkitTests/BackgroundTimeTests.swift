@@ -114,6 +114,7 @@ final class BackgroundTimeTests: XCTestCase {
         XCTAssertTrue(ServiceQueue.ServiceTypes.core.usesDatabases)
         XCTAssertTrue(ServiceQueue.ServiceTypes.migration.usesDatabases)
         XCTAssertFalse(ServiceQueue.ServiceTypes.ldk.usesDatabases)
+        XCTAssertFalse(ServiceQueue.ServiceTypes.ldkSync.usesDatabases)
         XCTAssertFalse(ServiceQueue.ServiceTypes.forex.usesDatabases)
         XCTAssertFalse(ServiceQueue.ServiceTypes.backup.usesDatabases)
     }

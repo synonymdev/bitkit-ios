@@ -16,7 +16,7 @@
     <action>On the payer, verify the savings balance (tag "ActivitySavings") shows 0 and the spending balance (tag "ActivitySpending") is above 25 000</action>
     <action>Verify the incoming request sheet (tag "PaymentRequestSheet") opens by itself, or open it from the Home bell (tag "PaymentRequestsBell") and the request's Pay (tag "PaymentRequestPay-" followed by its request hash)</action>
     <action>Verify Spending (tag "PaymentRequestPayFrom-spending") is selected and the Spending on-chain fee (tag "PaymentRequestSpendingOnchainFee") shows the swap's fee</action>
-    <action>Tap Pay (tag "PaymentRequestConfirmPay") and complete any PIN check; if Bitkit asks "Pay this request?", tap Pay</action>
+    <action>Tap Pay (tag "PaymentRequestConfirmPay") and complete any PIN check</action>
     <action>Once the provider logs "HTLC funded; awaiting client claim", mine one block on bitkit-docker's bitcoind</action>
     <action>Verify the provider logs "client claimed; hold invoice settled", and bitcoind shows the claim transaction with an output of exactly 0.0002 BTC</action>
     <action>Verify the payer shows the toast "Your payment went through." (tag "PaymentRequestPaidToast"), its spending balance dropped by at most 20 000 plus the fee shown, and, once the claim confirms, the payee's savings shows 20 000 received and the request reads as paid on its Payment Requests screen (tag "PaymentRequestsScreen")</action>

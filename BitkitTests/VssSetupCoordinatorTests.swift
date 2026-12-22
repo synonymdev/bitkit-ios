@@ -1,6 +1,7 @@
 @testable import Bitkit
 import XCTest
 
+/// How a client setup behaves across a reset, through `VssClientCoordinator`, which owns setups and resets.
 final class VssSetupCoordinatorTests: XCTestCase {
     private struct SetupFailed: Error {}
 
@@ -51,12 +52,16 @@ final class VssSetupCoordinatorTests: XCTestCase {
         }
     }
 
+    private func call(_ coordinator: VssClientCoordinator, setup: @escaping () async throws -> Void) async throws {
+        try await coordinator.withClient(domain: .app, setup: setup, operation: {})
+    }
+
     /// The task's result, or nil with a failure recorded when it has none within ten seconds.
-    private func boundedResult(
-        of task: Task<Void, Error>,
+    private func boundedResult<T>(
+        of task: Task<T, Error>,
         file: StaticString = #filePath,
         line: UInt = #line
-    ) async -> Result<Void, Error>? {
+    ) async -> Result<T, Error>? {
         let finished = expectation(description: "The call returned")
         Task {
             _ = await task.result
@@ -89,79 +94,90 @@ final class VssSetupCoordinatorTests: XCTestCase {
         XCTAssertTrue(arrived, "The setup did not start within ten seconds", file: file, line: line)
     }
 
+    /// Waits until a reset has closed admission, for at most ten seconds.
+    private func waitForReset(of coordinator: VssClientCoordinator, file: StaticString = #filePath, line: UInt = #line) async {
+        for _ in 0 ..< 1000 {
+            if await coordinator.resets > 0 {
+                return
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("The reset did not start within ten seconds", file: file, line: line)
+    }
+
     func testACompletedSetupIsNotRunAgain() async throws {
-        let coordinator = VssSetupCoordinator()
+        let coordinator = VssClientCoordinator()
         let setups = Counter()
 
-        try await coordinator.awaitSetup { await setups.increment() }
-        try await coordinator.awaitSetup { await setups.increment() }
+        try await call(coordinator) { await setups.increment() }
+        try await call(coordinator) { await setups.increment() }
 
         let count = await setups.value
         XCTAssertEqual(count, 1)
     }
 
-    func testASetupThatFinishesAfterAResetIsNotMarkedCompleted() async throws {
-        let coordinator = VssSetupCoordinator()
+    func testASetupThatFinishesAfterAResetIsNotUsed() async throws {
+        let coordinator = VssClientCoordinator()
         let setups = Counter()
         let held = HeldSetup(counter: setups, finishesWhenCancelled: true)
 
-        // The wiped wallet's setup is still running when the client is reset.
-        let staleSetup = Task { try await coordinator.awaitSetup(setupAction: held.action) }
+        // The wiped wallet's setup is still running when the client is reset; the reset waits for its call.
+        let staleCall = Task {
+            try await coordinator.withClient(domain: .app, setup: held.action, operation: {
+                XCTFail("A call that waited on the superseded setup must not go on to use its client")
+            })
+        }
         await waitForFirstValue(of: held.entered)
-        await coordinator.reset()
+        let reset = Task { await coordinator.reset {} }
+        await waitForReset(of: coordinator)
         held.release()
 
-        do {
-            try await staleSetup.value
-            XCTFail("A call that waited on the superseded setup must not go on to use its client")
-        } catch {
-            XCTAssertTrue(error is VssSetupSupersededError)
-        }
+        guard let result = await boundedResult(of: staleCall) else { return }
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is VssSetupSupersededError, "\($0)") }
+        await reset.value
         // The next call sets the client up again, for the wallet in use now.
-        try await coordinator.awaitSetup { await setups.increment() }
+        try await call(coordinator) { await setups.increment() }
         let count = await setups.value
         XCTAssertEqual(count, 2)
     }
 
     func testASetupCancelledByAResetFailsAsSupersededForItsOwnerAndItsWaiter() async throws {
-        let coordinator = VssSetupCoordinator()
+        let coordinator = VssClientCoordinator()
         let setups = Counter()
         let held = HeldSetup(counter: setups)
 
-        let owner = Task { try await coordinator.awaitSetup(setupAction: held.action) }
+        let owner = Task { try await call(coordinator, setup: held.action) }
         await waitForFirstValue(of: held.entered)
-        let waiter = Task { try await coordinator.awaitSetup { await setups.increment() } }
+        let waiter = Task { try await call(coordinator) { await setups.increment() } }
         // Bounded: the waiter has reached the setup in progress once the actor is free again.
         for _ in 0 ..< 1000 {
             await Task.yield()
         }
         // The reset cancels the held setup, which ends with a CancellationError without being released.
-        await coordinator.reset()
+        let reset = Task { await coordinator.reset {} }
 
         let ownerResultInTime = await boundedResult(of: owner)
         // Only so that a setup the reset failed to cancel ends too, and the test fails below instead of hanging.
         held.release()
         guard let ownerResult = ownerResultInTime, let waiterResult = await boundedResult(of: waiter) else { return }
+        await reset.value
         let cancellations = await held.cancellations.value
         XCTAssertEqual(cancellations, 1, "The reset must cancel the setup in flight")
         XCTAssertThrowsError(try ownerResult.get()) { XCTAssertTrue($0 is VssSetupSupersededError, "\($0)") }
+        // Shared with the owner, or turned away while the reset ran: superseded either way.
+        XCTAssertThrowsError(try waiterResult.get()) { XCTAssertTrue($0 is VssSetupSupersededError, "\($0)") }
         let count = await setups.value
-        // A waiter that arrived only after the reset ran its own setup instead.
-        if count == 1 {
-            XCTAssertThrowsError(try waiterResult.get()) { XCTAssertTrue($0 is VssSetupSupersededError, "\($0)") }
-        } else {
-            XCTAssertNoThrow(try waiterResult.get())
-        }
+        XCTAssertEqual(count, 1)
     }
 
     func testASetupThatFailsWithNoResetFailsWithItsOwnErrorForItsOwnerAndItsWaiter() async throws {
-        let coordinator = VssSetupCoordinator()
+        let coordinator = VssClientCoordinator()
         let setups = Counter()
         let held = HeldSetup(counter: setups, failure: SetupFailed())
 
-        let owner = Task { try await coordinator.awaitSetup(setupAction: held.action) }
+        let owner = Task { try await call(coordinator, setup: held.action) }
         await waitForFirstValue(of: held.entered)
-        let waiter = Task { try await coordinator.awaitSetup { await setups.increment() } }
+        let waiter = Task { try await call(coordinator) { await setups.increment() } }
         // Bounded: the waiter has reached the setup in progress once the actor is free again.
         for _ in 0 ..< 1000 {
             await Task.yield()
@@ -176,7 +192,7 @@ final class VssSetupCoordinatorTests: XCTestCase {
         if countAfterFailure == 1 {
             XCTAssertThrowsError(try waiterResult.get()) { XCTAssertTrue($0 is SetupFailed, "\($0)") }
             // The failed setup is not kept: the next call sets up again.
-            try await coordinator.awaitSetup { await setups.increment() }
+            try await call(coordinator) { await setups.increment() }
             let count = await setups.value
             XCTAssertEqual(count, 2)
         } else {
@@ -185,37 +201,36 @@ final class VssSetupCoordinatorTests: XCTestCase {
     }
 
     func testACancelledCallWithNoResetIsNotReportedAsSuperseded() async throws {
-        let coordinator = VssSetupCoordinator()
+        let coordinator = VssClientCoordinator()
         let setups = Counter()
         let held = HeldSetup(counter: setups)
 
-        let owner = Task { try await coordinator.awaitSetup(setupAction: held.action) }
+        let owner = Task { try await call(coordinator, setup: held.action) }
         await waitForFirstValue(of: held.entered)
         // Cancelling the caller does not cancel the setup, which other callers share.
         owner.cancel()
         held.release()
 
         guard let ownerResult = await boundedResult(of: owner) else { return }
-        XCTAssertNoThrow(try ownerResult.get())
+        XCTAssertThrowsError(try ownerResult.get()) { XCTAssertTrue($0 is CancellationError, "\($0)") }
         let cancellations = await held.cancellations.value
         XCTAssertEqual(cancellations, 0)
         // The setup completed, so it is not run again.
-        try await coordinator.awaitSetup { await setups.increment() }
+        try await call(coordinator) { await setups.increment() }
         let count = await setups.value
         XCTAssertEqual(count, 1)
     }
 
     func testAFailedSetupThatAResetSupersededDoesNotUndoTheNextSetup() async throws {
-        let coordinator = VssSetupCoordinator()
+        let coordinator = VssClientCoordinator()
         let setups = Counter()
         let (entered, enter) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
 
         let failing = Task {
-            try await coordinator.awaitSetup {
+            try await call(coordinator) {
                 enter.yield()
-                // Held in a task of its own: the reset cancels the setup's task, and the failure has to land after
-                // the newer setup completed.
+                // Held in a task of its own: the reset cancels the setup's task, and the failure lands only once released.
                 await Task {
                     for await _ in released {
                         break
@@ -225,30 +240,32 @@ final class VssSetupCoordinatorTests: XCTestCase {
             }
         }
         await waitForFirstValue(of: entered)
-        await coordinator.reset()
-        try await coordinator.awaitSetup { await setups.increment() }
+        let reset = Task { await coordinator.reset {} }
+        await waitForReset(of: coordinator)
         release.yield()
         let failingResult = await failing.result
+        await reset.value
         // Its own failure is reported as superseded, which the caller retries.
         XCTAssertThrowsError(try failingResult.get()) { XCTAssertTrue($0 is VssSetupSupersededError, "\($0)") }
 
+        try await call(coordinator) { await setups.increment() }
         // The newer setup is still the completed one.
-        try await coordinator.awaitSetup { await setups.increment() }
+        try await call(coordinator) { await setups.increment() }
         let count = await setups.value
         XCTAssertEqual(count, 1)
     }
 
     func testAResetLetsTheNextCallSetUpAgain() async throws {
-        let coordinator = VssSetupCoordinator()
+        let coordinator = VssClientCoordinator()
         let setups = Counter()
-        try await coordinator.awaitSetup { await setups.increment() }
+        try await call(coordinator) { await setups.increment() }
 
-        await coordinator.reset()
-        try await coordinator.awaitSetup { await setups.increment() }
+        await coordinator.reset {}
+        try await call(coordinator) { await setups.increment() }
 
         let count = await setups.value
-        let generation = await coordinator.generation
+        let resets = await coordinator.resets
         XCTAssertEqual(count, 2)
-        XCTAssertEqual(generation, 1)
+        XCTAssertEqual(resets, 1)
     }
 }

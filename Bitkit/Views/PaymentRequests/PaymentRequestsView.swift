@@ -2,16 +2,21 @@ import Paykit
 import SwiftUI
 
 enum PaymentRequestDisplay {
+    /// The text for a payment Paykit refused with `code`; `otherwise` is for a refusal without a text of its own.
+    static func refusalKey(_ code: String, otherwise: String) -> String {
+        code == "identity_unconfirmed" ? "wallet__payment_request_identity_unconfirmed" : otherwise
+    }
+
     static func statusKey(_ status: PaykitIncomingRequest.Status) -> String {
         switch status {
-        case .payable: "wallet__payment_request_waiting"
+        case .payable, .held: "wallet__payment_request_waiting"
         case .beingPaid, .handledElsewhere: "wallet__payment_request_status_pending"
-        case .mayBePaid, .held, .blocked: "wallet__payment_request_status_action_required"
+        case .mayBePaid: "wallet__payment_request_status_pending_ask_new"
         case .paid: "wallet__payment_request_status_paid"
         case .declined: "wallet__payment_request_status_rejected"
         case .cancelled: "wallet__payment_request_status_canceled"
         case .expired: "wallet__payment_request_status_expired"
-        case .unavailable: "wallet__payment_request_status_unavailable"
+        case .blocked, .unavailable: "wallet__payment_request_status_unavailable"
         }
     }
 
@@ -64,6 +69,18 @@ final class PaymentRequestsModel {
         self.checks = checks
     }
 
+    /// Loads the requests, and again at each change until cancelled. A request being paid shows it at once, since the load
+    /// itself waits for the payment to end.
+    func follow() async {
+        let changes = NotificationCenter.default.notifications(named: PaykitWalletRequests.changedNotification)
+        await load()
+        for await _ in changes {
+            let beingPaid = host.requestsBeingPaid
+            incoming = incoming.map { $0.shown(beingPaid: beingPaid) }
+            Task { await load() }
+        }
+    }
+
     func load() async {
         loads += 1
         let load = loads
@@ -109,7 +126,7 @@ struct PaymentRequestCard: View {
     var accessibilityId: String
     var onPay: (() -> Void)?
     var onDecline: (() async -> Void)?
-    /// Shown above the buttons, for a request the user must look at before paying it.
+    /// Shown above Dismiss, for a request that can only be declined.
     var actionStatus: String?
 
     @State private var isDeclining = false
@@ -290,12 +307,9 @@ struct PaymentRequestsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("PaymentRequestsScreen")
-        .task { await model.load() }
+        .task { await model.follow() }
         .onAppear { isShown = true }
         .onDisappear { isShown = false }
-        .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
-            Task { await model.load() }
-        }
     }
 
     private var emptyState: some View {
@@ -318,9 +332,9 @@ struct PaymentRequestsView: View {
     private func incomingCard(_ request: PaykitIncomingRequest) -> some View {
         // A payment that may already have gone out is never offered again.
         let isPayable = request.isPayable && !needsCheck(request)
+        let isDeclinable = request.isDeclinable && !needsCheck(request)
         // A build without USDT can only decline a USDT request.
         let canPay = isPayable && (!request.isUsdt || Env.isUsdtEnabled)
-        let needsAction = [PaykitIncomingRequest.Status.mayBePaid, .held, .blocked].contains(request.status)
         return PaymentRequestCard(
             counterparty: request.payee,
             amount: request.amount,
@@ -329,8 +343,8 @@ struct PaymentRequestsView: View {
             isHighlighted: isPayable,
             accessibilityId: request.id.requestHash.hex,
             onPay: canPay ? { sheets.showSheet(.paymentRequest, data: request) } : nil,
-            onDecline: isPayable ? { await decline(request) } : nil,
-            actionStatus: needsAction ? t(PaymentRequestDisplay.statusKey(request.status)) : nil
+            onDecline: isDeclinable ? { await decline(request) } : nil,
+            actionStatus: isPayable ? nil : t(PaymentRequestDisplay.statusKey(request.status))
         )
     }
 

@@ -53,7 +53,7 @@ private struct HardwareWalletCell: View {
                     CaptionMText(wallet.name)
                         .lineLimit(1)
 
-                    HwWalletConnectionIcon(isConnected: wallet.isConnected)
+                    HwWalletConnectionIcon(isConnected: wallet.isConnected, isQr: wallet.isQr)
                         .frame(width: 16, height: 16)
                 }
                 .padding(.bottom, 4)
