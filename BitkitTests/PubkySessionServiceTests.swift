@@ -778,7 +778,7 @@ final class PubkySessionServiceTests: XCTestCase {
         let service = PubkySessionService(backend: .stub(importSession: { secret, _ in Self.grantSession(secret: secret) }))
         let events = TeardownEvents()
 
-        try await AppReset.withPubkySessionsHeld(service, removeV01Endpoints: {
+        try await AppReset.withPubkySessionsHeld(service, contacts: nil, removeV01Endpoints: {
             await PaykitV01Endpoints.removeBeforeSessionEnds(by: .now.advanced(by: .seconds(5)), service: service) { session in
                 events.record("remove \(session.publicKey) with \(session.sessionSecret)")
             }
