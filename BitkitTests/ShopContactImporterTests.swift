@@ -40,17 +40,19 @@ final class ShopContactImporterTests: XCTestCase {
         XCTAssertEqual(reads.count, 4)
     }
 
-    func testInvalidMarkersAreSkippedAndMissingStorefrontCanRetry() async throws {
+    func testInvalidMarkersAreReadOnceAndAMissingStorefrontCanRetry() async throws {
         let root = "pubky://\(buyer)\(ShopContactImporter.markerPath)"
         let uri = "\(root)\(seller).json"
         var marker = "{}"
         var storefrontAvailable = false
         var storefront: String?
         var saves: [[String]] = []
+        var markerReads = 0
         let importer = ShopContactImporter(listPage: { _, cursor, _ in
             cursor == nil ? ["\(root)\(self.buyer).json", "pubky://\(self.other)\(ShopContactImporter.markerPath)\(self.seller).json", uri] : []
         }, fetchFile: { path, _ in
             if path == uri {
+                markerReads += 1
                 return Data(marker.utf8)
             }
             guard storefrontAvailable else { throw PubkyServiceError.profileNotFound }
@@ -64,8 +66,12 @@ final class ShopContactImporterTests: XCTestCase {
         })
         for invalid in ["{}", "{\"seller\":\"\(other)\",\"completedAt\":1}", "{\"seller\":\"\(seller)\",\"completedAt\":0}"] {
             marker = invalid
-            _ = try await importer.importPage(publicKey: buyer) { true }
-            _ = try await importer.importPage(publicKey: buyer) { true }
+            markerReads = 0
+            for _ in 0 ..< 4 {
+                _ = try await importer.importPage(publicKey: buyer) { true }
+            }
+            XCTAssertEqual(markerReads, 1, "An invalid marker isn't read again on every pass")
+            importer.reset()
         }
         marker = "{\"seller\":\"\(seller)\",\"completedAt\":1}"
         _ = try await importer.importPage(publicKey: buyer) { true }
@@ -79,9 +85,13 @@ final class ShopContactImporterTests: XCTestCase {
             "{\"schemaVersion\":1,\"recordType\":\"shop\",\"ownerPubky\":\"\(other)\"}",
         ] {
             storefront = invalid
-            let changed = try await importer.importPage(publicKey: buyer) { true }
-            XCTAssertFalse(changed)
-            _ = try await importer.importPage(publicKey: buyer) { true }
+            markerReads = 0
+            for _ in 0 ..< 4 {
+                let changed = try await importer.importPage(publicKey: buyer) { true }
+                XCTAssertFalse(changed)
+            }
+            XCTAssertEqual(markerReads, 1, "Nor is that of a seller whose storefront doesn't count")
+            importer.reset()
         }
         storefront = nil
         let changed = try await importer.importPage(publicKey: buyer) { true }

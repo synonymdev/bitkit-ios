@@ -12,6 +12,9 @@ final class ShopContactImporter {
     private var owner: String?
     private var cursor: String?
     private var handled: Set<String> = []
+    /// Sellers whose marker or storefront was read and doesn't count. The listing doesn't tell when one changed, so they are
+    /// read again at the next launch or sign-in.
+    private var refused: Set<String> = []
     private var refreshPending = false
     /// The generation of the import running now; a reset starts a new generation, whose import runs even while a cancelled
     /// one's read still waits.
@@ -57,6 +60,7 @@ final class ShopContactImporter {
         owner = nil
         cursor = nil
         handled = []
+        refused = []
         refreshPending = false
         generation = UUID()
     }
@@ -96,16 +100,21 @@ final class ShopContactImporter {
             guard uri.hasPrefix(root), uri.hasSuffix(".json") else { continue }
             let seller = String(uri.dropFirst(root.count).dropLast(5))
             guard seller.count == 52, PubkyPublicKeyFormat.normalized(seller) == "pubky\(seller)",
-                  seller != buyer, !handled.contains(seller), !sellers.contains(seller)
+                  seller != buyer, !handled.contains(seller), !refused.contains(seller), !sellers.contains(seller)
             else { continue }
             do {
-                let marker = try await JSONDecoder().decode(SellerMarker.self, from: fetchFile(uri, 4096))
+                let marker = try await fetchFile(uri, 4096)
                 try requireCurrent(isCurrent)
-                guard marker.seller == seller, marker.completedAt > 0 else { continue }
-                let shop = try await JSONDecoder().decode(Storefront.self, from: fetchFile("pubky://\(seller)\(Self.shopPath)", 65536))
-                // A storefront identifies a seller, not the app that wrote the buyer's marker.
-                if shop.schemaVersion == 1, shop.recordType == "shop", shop.ownerPubky == seller {
+                guard SellerMarker.isValid(marker, seller: seller) else {
+                    refused.insert(seller)
+                    continue
+                }
+                let shop = try await fetchFile("pubky://\(seller)\(Self.shopPath)", 65536)
+                try requireCurrent(isCurrent)
+                if Storefront.isValid(shop, seller: seller) {
                     sellers.append(seller)
+                } else {
+                    refused.insert(seller)
                 }
             } catch is CancellationError {
                 throw CancellationError()
@@ -171,10 +180,21 @@ struct DeletedContacts {
 private struct SellerMarker: Decodable {
     let seller: String
     let completedAt: Int64
+
+    static func isValid(_ data: Data, seller: String) -> Bool {
+        guard let marker = try? JSONDecoder().decode(Self.self, from: data) else { return false }
+        return marker.seller == seller && marker.completedAt > 0
+    }
 }
 
 private struct Storefront: Decodable {
     let schemaVersion: Int
     let recordType: String
     let ownerPubky: String
+
+    /// A storefront identifies a seller, not the app that wrote the buyer's marker.
+    static func isValid(_ data: Data, seller: String) -> Bool {
+        guard let shop = try? JSONDecoder().decode(Self.self, from: data) else { return false }
+        return shop.schemaVersion == 1 && shop.recordType == "shop" && shop.ownerPubky == seller
+    }
 }
