@@ -981,6 +981,32 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(PaykitPaymentReference.note("Lunch"), "Lunch")
     }
 
+    func testANoteTravelsWithoutControlCharactersAndIsRefusedOnlyWhenPaykitCantTakeIt() async throws {
+        let payer = try key(2)
+        await wallet.set(sendResult: .success(SentRequest(msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: nil)))
+        // One character to the user, seven code points to Paykit.
+        let family = "👨‍👩‍👧‍👦"
+
+        for note in ["Lunch\nand coffee", String(repeating: "💜", count: 256), String(repeating: family, count: 36)] {
+            _ = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: note, expiresAt: nil, endpoints: [])
+        }
+        do {
+            _ = try await host().sendRequest(
+                to: payer.publicKey, sats: 1500, note: String(repeating: family, count: 37), expiresAt: nil, endpoints: []
+            )
+            XCTFail("Paykit takes 256 code points")
+        } catch {
+            XCTAssertEqual(error as? PaykitRequestsError, .noteTooLong)
+            XCTAssertEqual(error.localizedDescription, t("wallet__payment_request_note_too_long"))
+        }
+
+        let drafts = await wallet.drafts
+        XCTAssertEqual(drafts.map(\.draft.paymentReference), [
+            "Lunch and coffee", String(repeating: "💜", count: 256), String(repeating: family, count: 36),
+        ])
+        XCTAssertEqual(orders.saved.count, 3, "A refused note leaves no order behind")
+    }
+
     func testARequestPaykitDidntSendRemovesItsOrder() async throws {
         let payer = try key(2)
         await wallet.set(sendResult: .failure(WalletError.NotSent(failure: PaykitFakeFailure(code: "not_sent"))))
