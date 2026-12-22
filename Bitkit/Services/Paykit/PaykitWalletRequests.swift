@@ -68,6 +68,7 @@ enum PaykitRequestsError: LocalizedError {
     case requestUnavailable
     case requestExpired
     case contactCantReceive
+    case noteTooLong
 
     var errorDescription: String? {
         switch self {
@@ -76,6 +77,7 @@ enum PaykitRequestsError: LocalizedError {
         case .requestUnavailable: t("wallet__payment_request_unavailable")
         case .requestExpired: t("wallet__payment_request_expired")
         case .contactCantReceive: t("wallet__payment_request_recipient_unavailable")
+        case .noteTooLong: t("wallet__payment_request_note_too_long")
         }
     }
 }
@@ -367,6 +369,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         paymentDeadline: Date? = nil,
         conversion: RequestConversion? = nil
     ) async throws -> PaykitSentRequest {
+        guard PaykitPaymentReference.fits(order.note) else { throw PaykitRequestsError.noteTooLong }
         let draft = RequestDraft(
             amount: amount,
             destination: .endpoints(endpoints: endpoints),
