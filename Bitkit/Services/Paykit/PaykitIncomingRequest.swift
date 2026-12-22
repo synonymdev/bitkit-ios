@@ -75,6 +75,14 @@ struct PaykitIncomingRequest: Identifiable {
         return request
     }
 
+    /// The request as shown once the user dismissed it here: Paykit reads it like one its payee cancelled.
+    func shownDismissed() -> PaykitIncomingRequest {
+        guard status == .cancelled else { return self }
+        var request = self
+        request.status = .declined
+        return request
+    }
+
     /// The asset the request asks for: `PaykitBitcoin.asset` or `PaykitUsdt.asset`.
     var asset: String {
         amount.asset

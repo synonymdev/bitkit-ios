@@ -166,7 +166,16 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return payResult
         }
 
+        private var cancelError: WalletError?
+
+        func set(cancelError: WalletError?) {
+            self.cancelError = cancelError
+        }
+
         func cancelRequest(id: RequestId, reason _: String?) async throws -> String {
+            if let cancelError {
+                throw cancelError
+            }
             cancelledRequests.append(id)
             return "msg"
         }
@@ -299,6 +308,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
     private var orders: PaykitMemorySentRequests!
     private var journalStore: PaykitMemoryJournalStore!
     private var ledger: PaykitMemoryLedger!
+    private var dismissed: PaykitMemoryDismissedRequests!
     private var wallet: FakeWallet!
     private var effects: FakeEffects!
 
@@ -308,6 +318,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         orders = PaykitMemorySentRequests()
         journalStore = PaykitMemoryJournalStore()
         ledger = PaykitMemoryLedger()
+        dismissed = PaykitMemoryDismissedRequests()
         wallet = FakeWallet(plans: plans, orders: orders)
         effects = FakeEffects()
     }
@@ -324,6 +335,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             orders: orders,
             journal: PaykitMethodJournal(store: journalStore),
             ledger: ledger,
+            dismissed: dismissed,
             plans: plans,
             effects: { effects },
             received: received,
@@ -542,6 +554,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             orders: orders,
             journal: PaykitMethodJournal(store: journalStore),
             ledger: ledger,
+            dismissed: dismissed,
             plans: plans
         )
         await host.afterReceive(first)
@@ -1102,6 +1115,24 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(cancelled, [requestId])
     }
 
+    func testARequestDismissedHereReadsRejectedAndOneItsSenderCancelledCanceledAlsoAfterARestart() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let requests = try (1 ... 3).map { try oneTime(payee: key($0).bytes, status: .cancelled) }
+        await wallet.set(requests: requests)
+        try await host().decline(requests[0].id)
+        await wallet.set(cancelError: .Closed)
+        do {
+            try await host().decline(requests[2].id)
+            XCTFail("A dismissal Paykit didn't take is told")
+        } catch {}
+
+        // Another host reads the dismissals from their file alone, as after a restart.
+        let shown = try await host().incomingRequests()
+
+        XCTAssertEqual(shown.map(\.status), [.declined, .cancelled, .cancelled])
+        XCTAssertEqual(shown.map { t(PaymentRequestDisplay.statusKey($0.status)) }, ["Rejected", "Canceled", "Canceled"])
+    }
+
     // MARK: Record read owed
 
     func testARecordReadOwedEditIsRetriedAfterAReceiveUpToThreeTimes() async throws {
@@ -1584,7 +1615,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await start(order, .cancelled)
         let host = host()
         await host.afterReceive(wallet)
-        XCTAssertEqual(orders.saved.first?.shownStatus(), .cancelled)
+        XCTAssertEqual(orders.saved.first?.shownStatus(), .declined)
 
         await wallet.set(activity: [
             [payee(1, hash: order.requestHash, status: .proofReceived)], [payee(1, hash: order.requestHash, status: .receipted)],
@@ -1808,7 +1839,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
             (.requested, .failed, .failed),
             (.accepted, .requested, .accepted),
             (.rejected, .requested, .declined),
-            (.cancelled, .requested, .cancelled),
+            // The payer dismisses with a cancel; only a cancel this wallet made reads cancelled.
+            (.cancelled, .requested, .declined),
+            (.cancelled, .accepted, .declined),
+            (.cancelled, .cancelled, .cancelled),
             (.proofReceived, .requested, .proofReceived),
             (.receipted, .proofReceived, .paid),
             (.other, .accepted, .accepted),
