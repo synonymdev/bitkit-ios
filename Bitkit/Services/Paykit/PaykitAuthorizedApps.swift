@@ -1,0 +1,155 @@
+import BitkitCore
+import Foundation
+import Paykit
+
+/// An app that may use this identity, as Authorized Apps shows it.
+struct PaykitAuthorizedApp: Identifiable, Equatable {
+    enum Status: Equatable {
+        case thisDevice
+        case connected
+        case expired
+        /// The user disconnected it, and Bitkit still has to end a part of its access.
+        case disconnected
+    }
+
+    let appId: Data
+    /// What the app calls itself; nil when it wasn't approved on this phone.
+    let name: String?
+    /// Nil when this phone doesn't hold the app's certificate.
+    let scopes: [AppScope]?
+    let expiresAt: Date?
+    let status: Status
+
+    var id: Data {
+        appId
+    }
+}
+
+/// What Bitkit keeps about the apps of its identity besides Paykit's own records.
+struct PaykitAppRecords {
+    private static let namesKey = "paykitAppNames"
+    private static let disconnectedKey = "paykitDisconnectedApps"
+
+    var defaults = UserDefaults.standard
+
+    func name(of appId: Data) -> String? {
+        (defaults.dictionary(forKey: Self.namesKey) as? [String: String])?[appId.hex]
+    }
+
+    func setName(_ name: String, of appId: Data) {
+        var names = defaults.dictionary(forKey: Self.namesKey) ?? [:]
+        names[appId.hex] = name
+        defaults.set(names, forKey: Self.namesKey)
+    }
+
+    /// The apps with nothing left to end. Paykit lists a removed app for good, so without this it would be ended at every start.
+    func isDisconnected(_ appId: Data) -> Bool {
+        defaults.stringArray(forKey: Self.disconnectedKey)?.contains(appId.hex) == true
+    }
+
+    func setDisconnected(_ appId: Data) {
+        guard !isDisconnected(appId) else { return }
+        defaults.set((defaults.stringArray(forKey: Self.disconnectedKey) ?? []) + [appId.hex], forKey: Self.disconnectedKey)
+    }
+}
+
+/// Lists the apps of the identity Bitkit holds, and disconnects them.
+struct PaykitAuthorizedApps {
+    private static let context = "PaykitAuthorizedApps"
+
+    var approval = PaykitAppApproval()
+    var records = PaykitAppRecords()
+    var ownAppId: () async throws -> Data = {
+        guard let wallet = await PaykitWalletService.shared.nativeWallet else { throw PaykitAppApprovalError.walletUnavailable }
+        return try await wallet.appId()
+    }
+
+    var endGrants: (_ secretKeyHex: String, _ path: String) async throws -> Void = { secretKeyHex, path in
+        try await PubkyService.configureClient()
+        _ = try await pubkyRevokeGrantsForPath(secretKeyHex: secretKeyHex, path: path)
+    }
+
+    /// This phone's own app first. An app the user disconnected stays in the list until all of its access has ended.
+    func load(now: Date = Date()) async throws -> [PaykitAuthorizedApp] {
+        let secretKeyHex = try await approval.open()
+        let ownAppId = try await ownAppId()
+        let apps = try await summaries(secretKeyHex)
+            .filter { !records.isDisconnected($0.appId) }
+            .map { app in
+                let expiresAt = app.expiresAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
+                let status: PaykitAuthorizedApp.Status = if app.appId == ownAppId {
+                    .thisDevice
+                } else if app.isRevoked {
+                    .disconnected
+                } else if let expiresAt, expiresAt <= now {
+                    .expired
+                } else {
+                    .connected
+                }
+                return PaykitAuthorizedApp(
+                    appId: app.appId, name: records.name(of: app.appId), scopes: app.scopes, expiresAt: expiresAt, status: status
+                )
+            }
+        return apps.filter { $0.status == .thisDevice } + apps.filter { $0.status != .thisDevice }
+    }
+
+    /// Ends the app's access for good. It throws only while the app is still connected: what is left to do after that is done by
+    /// `finishDisconnects`.
+    func disconnect(_ appId: Data) async throws {
+        try await disconnect(appId, secretKeyHex: approval.open())
+    }
+
+    /// Goes on with the disconnects that were cut short, for the app's start and its return to the front. It asks nothing, and
+    /// what fails is tried again the next time.
+    func finishDisconnects() async {
+        guard let secretKeyHex = approval.secretKeyHex(), await approval.host() != nil else { return }
+        do {
+            for app in try await summaries(secretKeyHex) where app.isRevoked && !records.isDisconnected(app.appId) {
+                try await disconnect(app.appId, secretKeyHex: secretKeyHex)
+            }
+        } catch WalletError.NotSigner {
+            return
+        } catch {
+            Logger.warn("App disconnects did not resume: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+    }
+
+    /// Each step can be repeated, so a disconnect that was cut short starts over.
+    private func disconnect(_ appId: Data, secretKeyHex: String) async throws {
+        let path: String
+        var isRemoved = false
+        do {
+            let revoked = try await approval.callSigner(secretKeyHex) { try await $0.revokeApp(identitySecret: $1, appId: appId) }
+            path = revoked.appRecordPath
+            isRemoved = revoked.standing == .removed
+        } catch {
+            // Paykit can keep the revocation and still fail.
+            guard let app = try? await summaries(secretKeyHex).first(where: { $0.appId == appId }), app.isRevoked else { throw error }
+            Logger.warn("App removal is not finished: \(PaykitWalletService.describe(error))", context: Self.context)
+            path = app.appRecordPath
+        }
+        do {
+            try await endGrants(secretKeyHex, path)
+        } catch {
+            Logger.warn("App grants did not end: \(String(describing: error).prefix { $0 != "(" })", context: Self.context)
+            return
+        }
+        if isRemoved {
+            records.setDisconnected(appId)
+        }
+    }
+
+    private func summaries(_ secretKeyHex: String) async throws -> [AppSummaryView] {
+        try await approval.callSigner(secretKeyHex) { try await $0.apps(identitySecret: $1) }
+    }
+}
+
+private extension AppSummaryView {
+    /// Only what the user disconnected: an expired app can be renewed under the same App ID, and needs its grants for that.
+    var isRevoked: Bool {
+        switch standing {
+        case .revoking, .removed: true
+        case .listed, .unknown: false
+        }
+    }
+}

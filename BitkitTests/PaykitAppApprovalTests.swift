@@ -438,6 +438,11 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     var reviewErrors: [Error] = []
     var resumeErrors: [Error] = []
     var resumed: [ResumedAppApproval] = []
+    var apps: [AppSummaryView] = []
+    var appsErrors: [Error] = []
+    var revokeErrors: [Error] = []
+    /// What a revocation leaves an app at, also when the call then fails; nil keeps it as it is.
+    var standingAfterRevoke: AppStandingView? = .removed
     private(set) var calls: [String] = []
     private(set) var links: [String] = []
     fileprivate(set) var identitySecrets: [Data] = []
@@ -485,6 +490,25 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
             throw resumeErrors.removeFirst()
         }
         return ResumedAppApprovals(approvals: resumed, periodicWorkError: nil)
+    }
+
+    func apps(identitySecret: Data) async throws -> [AppSummaryView] {
+        if !appsErrors.isEmpty {
+            throw appsErrors.removeFirst()
+        }
+        return apps
+    }
+
+    func revokeApp(identitySecret: Data, appId: Data) async throws -> RevokedApp {
+        record("revoke")
+        let index = try XCTUnwrap(apps.firstIndex { $0.appId == appId })
+        if let standingAfterRevoke {
+            apps[index].standing = standingAfterRevoke
+        }
+        if !revokeErrors.isEmpty {
+            throw revokeErrors.removeFirst()
+        }
+        return RevokedApp(standing: apps[index].standing, appRecordPath: apps[index].appRecordPath)
     }
 }
 

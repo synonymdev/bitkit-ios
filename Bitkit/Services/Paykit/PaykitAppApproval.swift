@@ -13,10 +13,12 @@ enum PaykitAppApprovalError: Error {
     case unconfirmed
 }
 
-/// The `WalletHost` calls that approve another app, so the flow can run against a fake.
+/// The `WalletHost` calls about the identity's other apps, so they can run against a fake.
 protocol PaykitAppApprovalHost: Sendable {
     func reviewApp(identitySecret: Data, link: String) async throws -> ReviewedApp
     func resumeAppApprovals(identitySecret: Data, grants: GrantApprover) async throws -> ResumedAppApprovals
+    func apps(identitySecret: Data) async throws -> [AppSummaryView]
+    func revokeApp(identitySecret: Data, appId: Data) async throws -> RevokedApp
 }
 
 extension WalletHost: PaykitAppApprovalHost {}
@@ -92,8 +94,15 @@ struct PaykitAppApproval: Sendable {
 
     /// The key that signs for `link`, with the Paykit wallet open; throws when the link names another pubky.
     func open(link: String) async throws -> String {
+        try await open { secretKeyHex in
+            try PubkyAuthRequest.requireExpectedSigner(authUrl: link) { try PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex) }
+        }
+    }
+
+    /// The identity's key, with the Paykit wallet open.
+    func open(checking check: (_ secretKeyHex: String) throws -> Void = { _ in }) async throws -> String {
         guard let secretKeyHex = secretKeyHex() else { throw PaykitAppApprovalError.walletUnavailable }
-        try PubkyAuthRequest.requireExpectedSigner(authUrl: link) { try PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex) }
+        try check(secretKeyHex)
         if await host() == nil {
             await openWallet()
         }
@@ -195,7 +204,7 @@ struct PaykitAppApproval: Sendable {
 
     /// The signer does one call at a time. Paykit waits a few seconds for the one before to end and then answers `InUse`, so
     /// the call is made again, for as long as the wallet stays open. Not for `ReviewedApp.approve`, which works once.
-    private func callSigner<T>(
+    func callSigner<T>(
         _ secretKeyHex: String, _ call: (_ host: PaykitAppApprovalHost, _ identitySecret: Data) async throws -> T
     ) async throws -> T {
         var identitySecret = secretKeyHex.hexaData

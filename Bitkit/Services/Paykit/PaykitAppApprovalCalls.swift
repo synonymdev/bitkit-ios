@@ -88,8 +88,40 @@ extension WalletHost {
     func resumeAppApprovals(identitySecret: Data, grants: GrantApprover) async throws -> ResumedAppApprovals {
         throw unavailable
     }
+
+    func apps(identitySecret: Data) async throws -> [AppSummaryView] {
+        throw unavailable
+    }
+
+    func revokeApp(identitySecret: Data, appId: Data) async throws -> RevokedApp {
+        throw unavailable
+    }
+}
+
+enum AppStandingView: Equatable, Hashable {
+    case listed
+    case revoking(atDispatch: Bool)
+    case removed
+    case unknown
+}
+
+struct AppSummaryView {
+    var appId: Data
+    var standing: AppStandingView
+    var scopes: [AppScope]?
+    var expiresAtMs: UInt64?
+    var appRecordPath: String
+}
+
+struct RevokedApp {
+    var standing: AppStandingView
+    var appRecordPath: String
 }
 
 func pubkyDeliverCompanionMessage(authUrl: String, queryParameter: String, claimType: String, message: Data) async throws {
     throw PubkyCompanionClaimError.InvalidClaim(reason: "unavailable")
+}
+
+func pubkyRevokeGrantsForPath(secretKeyHex: String, path: String) async throws -> UInt32 {
+    throw PubkyError.InvalidInput(reason: "unavailable")
 }

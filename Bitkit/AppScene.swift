@@ -419,7 +419,7 @@ struct AppScene: View {
             // The one reload an opened wallet starts, under the foreground refresh's guards; every screen reads its contacts
             // from the manager it fills.
             .onReceive(PaykitWalletService.walletOpenedPublisher) {
-                resumeAppApprovals()
+                resumeAppChanges()
                 guard let session = localContactSession, pubkyProfile.automaticPaykitSession == session,
                       let check = pubkyProfile.sessionCheck(), check.session == session
                 else { return }
@@ -1187,11 +1187,13 @@ struct AppScene: View {
         network.isConnected ? localContactSession : nil
     }
 
-    /// Goes on with a shop's approval that was cut short. The user already said yes to it, so it needs no unlock.
-    private func resumeAppApprovals() {
+    /// Goes on with approvals and disconnects of apps that were cut short. The user already said yes to them, so they need no unlock.
+    private func resumeAppChanges() {
         Task { @MainActor in
-            let approvals = await BackgroundTime.during("paykit app approvals") { await PaykitAppApproval().resume() }
-            PaykitAppApproval.tell(approvals)
+            await BackgroundTime.during("paykit app changes") {
+                await PaykitAppApproval.tell(PaykitAppApproval().resume())
+                await PaykitAuthorizedApps().finishDisconnects()
+            }
         }
     }
 
@@ -1277,7 +1279,7 @@ struct AppScene: View {
                 handleWalletExistsChange(wallet.walletExists)
             }
 
-            resumeAppApprovals()
+            resumeAppChanges()
             // Called even behind the PIN screen, so a background release still pending is called off.
             hwWalletManager.onAppBecameActive()
             // Reconnect a known hardware device so its connection indicator turns green again;
