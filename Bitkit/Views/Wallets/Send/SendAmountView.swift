@@ -450,7 +450,14 @@ struct SendAmountView: View {
                 app.paykitPaymentTerms = terms
             } else if app.contactPaymentContext != nil {
                 let entered = try enteredPaykitAmount()
-                try await app.previewContactPayment(entered)
+                do {
+                    try await app.previewContactPayment(entered)
+                } catch let error where !(error is CancellationError) {
+                    Logger.error(error, context: "Failed to check the contact's payment details")
+                    guard ownsVisit() else { return }
+                    app.toast(type: .error, title: t("slashtags__error_pay_title"), description: AppViewModel.toastDescription(for: error))
+                    return
+                }
                 guard ownsVisit(), try enteredPaykitAmount() == entered else { return }
             }
             if app.contactPaymentContext != nil {
