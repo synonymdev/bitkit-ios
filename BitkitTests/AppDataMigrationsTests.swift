@@ -75,6 +75,19 @@ final class AppDataMigrationsTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: "onchainAddress"), "ordinary-address")
     }
 
+    func testAnUpdateBacksUpWhichContactGotWhichAddressOnce() throws {
+        let defaults = try makeIsolatedDefaults()
+        defaults.set(5, forKey: AppDataMigrations.versionKey)
+        defaults.set(Data("{}".utf8), forKey: ReceiveAddressReservationStore.defaultsKey)
+
+        AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {}, hasPubkySession: { false })
+        XCTAssertNotNil(defaults.data(forKey: "backupStatuses"), "3.2 backed up only the highest index")
+
+        defaults.removeObject(forKey: "backupStatuses")
+        AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {}, hasPubkySession: { false })
+        XCTAssertNil(defaults.data(forKey: "backupStatuses"))
+    }
+
     func testWalletWithoutPublicationKeepsItsReceiveAddressDuringUpgrade() throws {
         let defaults = try makeIsolatedDefaults()
         defaults.set("ordinary-address", forKey: "onchainAddress")

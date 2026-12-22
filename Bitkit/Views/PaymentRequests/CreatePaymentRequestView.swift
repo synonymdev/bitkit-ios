@@ -834,7 +834,11 @@ struct PaymentRequestDetailsView: View {
                 invoice: { sats, description, expirySecs in
                     try await wallet.createInvoice(amountSats: sats, note: description, expirySecs: expirySecs)
                 },
-                address: { try await ReceiveAddressReservationStore.shared.newRequestAddress(for: target.publicKey) }
+                address: {
+                    let address = try await ReceiveAddressReservationStore.shared.newRequestAddress(for: target.publicKey)
+                    await BackupService.shared.backUpWalletBeforeSending()
+                    return address
+                }
             )
             guard !endpoints.isEmpty else {
                 app.toast(type: .error, title: t("common__error"))

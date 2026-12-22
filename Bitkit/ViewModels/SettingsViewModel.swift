@@ -578,6 +578,13 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
     }
 
+    /// After a restore, watches every type with an address someone else holds, whatever the backed up settings say.
+    func monitorReservedAddressTypes(reservations: ReceiveAddressReservationStore = .shared) async {
+        for addressType in await reservations.reservedAddressTypes() {
+            ensureMonitoring(addressType)
+        }
+    }
+
     func monitorAllAddressTypes() {
         addressTypesToMonitor = AddressScriptType.allAddressTypes
     }
@@ -630,8 +637,12 @@ class SettingsViewModel: NSObject, ObservableObject {
     }
 
     /// After restore, disables monitoring for address types with zero balance.
-    /// Keeps nativeSegwit as primary and monitored; only types with funds stay monitored.
-    func pruneEmptyAddressTypesAfterRestore() async {
+    /// Keeps nativeSegwit as primary and monitored; only types with funds, or with an address someone else holds, stay
+    /// monitored.
+    func pruneEmptyAddressTypesAfterRestore(
+        reservations: ReceiveAddressReservationStore = .shared, balance: ((AddressScriptType) async throws -> UInt64)? = nil
+    ) async {
+        let reservedTypes = await reservations.reservedAddressTypes()
         guard !isChangingAddressType else { return }
 
         var newMonitored = addressTypesToMonitor
@@ -639,12 +650,12 @@ class SettingsViewModel: NSObject, ObservableObject {
 
         for type in addressTypesToMonitor {
             // Always keep nativeSegwit (primary, required for Lightning)
-            if type == .nativeSegwit {
+            if type == .nativeSegwit || reservedTypes.contains(type) {
                 continue
             }
 
             do {
-                let balance = try await getBalanceForAddressType(type)
+                let balance = if let balance { try await balance(type) } else { try await getBalanceForAddressType(type) }
                 if balance == 0 {
                     newMonitored.removeAll { $0 == type }
                     changed = true

@@ -115,6 +115,85 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         XCTAssertNil(unknown)
     }
 
+    func testARestoreKeepsWhoGotWhichAddress() async throws {
+        let wallet = AddressWallet()
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: wallet.operations)
+        let first = try await store.newListAddress(for: bob, addressType: .nativeSegwit)
+        let second = try await store.newRequestAddress(for: bob, addressType: .nativeSegwit)
+        let third = try await store.newListAddress(for: carol, addressType: .nativeSegwit)
+
+        let restoredWallet = AddressWallet()
+        let restored = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: restoredWallet.operations)
+        try await restore(restored, from: backup(of: store))
+
+        let listed = await restored.contact(forAddresses: [first])
+        let requested = await restored.contact(forAddresses: [second])
+        let carols = await restored.contact(forAddresses: [third])
+        let next = try await restored.newListAddress(for: carol, addressType: .nativeSegwit)
+        XCTAssertEqual([listed, requested], [bob, bob])
+        XCTAssertEqual(carols, carol)
+        XCTAssertFalse([first, second, third].contains(next))
+    }
+
+    func testABackupOfThreeTwoGivesOnlyTheHighestIndexAndReleasesNothing() async throws {
+        let defaults = try makeIsolatedDefaults()
+        let wallet = AddressWallet()
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: wallet.operations)
+        let given = try await store.newListAddress(for: bob, addressType: .nativeSegwit)
+        let threeTwo = Data(#"{"version":1,"createdAt":1,"transfers":[],"privatePaykitHighestReservedReceiveIndexByAddressType":{"nativeSegwit":7}}"#
+            .utf8)
+
+        try await restore(store, from: threeTwo)
+
+        let highest = await store.backupSnapshot()
+        let holder = await store.contact(forAddresses: [given])
+        let next = try await store.newListAddress(for: bob, addressType: .nativeSegwit)
+        XCTAssertEqual(highest, ["nativeSegwit": 7])
+        XCTAssertEqual(holder, bob, "An older backup never makes the wallet forget who got an address")
+        XCTAssertEqual(next, AddressWallet.address(8))
+    }
+
+    func testARestoredRecordJoinsTheOneOnTheDevice() async throws {
+        let defaults = try makeIsolatedDefaults()
+        try seedLedger(defaults, reservedIndexes: [0], given: [bob: [["addressType": "nativeSegwit", "receiveIndex": 0], given(1)]])
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: AddressWallet().operations)
+        let backedUp = [
+            // The same key as another version could write it, with an address this device has yet to work out.
+            String(bob.dropFirst("pubky".count)): [given(0), given(2), given(1, use: "request")], "unreadable": [given(9)],
+        ]
+
+        try await restore(store, from: JSONSerialization.data(withJSONObject: [
+            "version": 1, "createdAt": 1, "transfers": [], "paykitGivenAddresses": backedUp,
+        ] as [String: Any]))
+
+        let snapshot = await store.givenAddressesSnapshot()
+        let highest = await store.backupSnapshot()
+        let entries = [(0, "list"), (1, "list"), (2, "list"), (1, "request")].map { index, use in
+            PaykitGivenAddress(addressType: "nativeSegwit", receiveIndex: index, address: AddressWallet.address(index), use: use)
+        }
+        XCTAssertEqual(snapshot?[bob], entries)
+        XCTAssertEqual(snapshot?["unreadable"]?.map(\.receiveIndex), [9], "An address someone got is never forgotten")
+        XCTAssertEqual(highest, ["nativeSegwit": 9], "The records alone reserve their addresses")
+    }
+
+    func testAnAddressFarPastTheGapLimitIsRevealedAfterARestore() async throws {
+        let revealed = Revealed()
+        var operations = AddressWallet().operations
+        operations.reveal = { addressType, index, _ in await revealed.add("\(addressType.stringValue) \(index)") }
+        let defaults = try makeIsolatedDefaults()
+        defaults.set("nativeSegwit", forKey: "selectedAddressType")
+        defaults.set("nativeSegwit", forKey: "addressTypesToMonitor")
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: operations)
+
+        try await restore(store, from: JSONSerialization.data(withJSONObject: [
+            "version": 1, "createdAt": 1, "transfers": [], "paykitGivenAddresses": [bob: [given(3), given(57)]],
+        ] as [String: Any]))
+        await store.revealReserved()
+
+        let reveals = await revealed.all
+        XCTAssertEqual(reveals, ["nativeSegwit 57"])
+    }
+
     func testAnAddressForAnUnreadableContactIsRefusedBeforeOneIsTaken() async throws {
         let wallet = AddressWallet()
         let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: wallet.operations)
@@ -436,6 +515,24 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
 
     private func makeIsolatedDefaults() throws -> UserDefaults {
         try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+    }
+
+    /// The Paykit part of `store`'s wallet backup, as `BackupService` writes it.
+    private func backup(of store: ReceiveAddressReservationStore) async throws -> Data {
+        let highest = await store.backupSnapshot()
+        let given = await store.givenAddressesSnapshot()
+        return try JSONEncoder().encode(WalletBackupV1(
+            version: 1, createdAt: 1, transfers: [], watchOnlyAccounts: nil, watchOnlyAccountAllocationState: nil,
+            privatePaykitHighestReservedReceiveIndexByAddressType: highest, paykitGivenAddresses: given
+        ))
+    }
+
+    private func restore(_ store: ReceiveAddressReservationStore, from backup: Data) async throws {
+        let payload = try JSONDecoder().decode(WalletBackupV1.self, from: backup)
+        await store.restoreBackup(
+            payload.privatePaykitHighestReservedReceiveIndexByAddressType, givenAddresses: payload.paykitGivenAddresses,
+            legacyPublicAddresses: payload.publicPaykitLegacyAddresses
+        )
     }
 
     private func given(_ index: UInt32, use: String = "list") -> [String: Any] {

@@ -59,7 +59,7 @@ actor ReceiveAddressReservationStore {
         receiveAddressInvalidatedSubject.eraseToAnyPublisher()
     }
 
-    private static let defaultsKey = "privatePaykitAddressReservations"
+    static let defaultsKey = "privatePaykitAddressReservations"
     private static let schemaVersion = 1
     static let legacyPublicAddressesKey = "publicPaykitLegacyAddresses"
 
@@ -100,25 +100,42 @@ actor ReceiveAddressReservationStore {
         return highest.isEmpty ? nil : highest
     }
 
+    func givenAddressesSnapshot() -> [String: [PaykitGivenAddress]]? {
+        ledger.contactAssignmentHistory.isEmpty ? nil : ledger.contactAssignmentHistory
+    }
+
     func legacyPublicAddressesSnapshot() -> [String]? {
         let addresses = defaults.stringArray(forKey: Self.legacyPublicAddressesKey) ?? []
         return addresses.isEmpty ? nil : addresses
     }
 
-    func restoreBackup(_ highestReservedReceiveIndexByAddressType: [String: UInt32]?, legacyPublicAddresses: [String]? = nil) {
+    /// The address types with an address someone else holds, who can still pay it: money sent there is seen only while the
+    /// wallet monitors the type.
+    func reservedAddressTypes() -> Set<LDKNode.AddressType> {
+        Set(highestReservedReceiveIndexByAddressType().keys.compactMap(LDKNode.AddressType.from(string:)))
+    }
+
+    func restoreBackup(
+        _ highestReservedReceiveIndexByAddressType: [String: UInt32]?, givenAddresses: [String: [PaykitGivenAddress]]? = nil,
+        legacyPublicAddresses: [String]? = nil
+    ) {
         let legacyAddresses = Set(legacyPublicAddressesSnapshot() ?? []).union(legacyPublicAddresses ?? [])
         defaults.set(legacyAddresses.sorted(), forKey: Self.legacyPublicAddressesKey)
         var ceilings = self.highestReservedReceiveIndexByAddressType()
         for (addressType, ceiling) in highestReservedReceiveIndexByAddressType ?? [:] {
             ceilings[addressType] = max(ceilings[addressType] ?? 0, ceiling)
         }
+        let given = Self.joined(ledger.contactAssignmentHistory, givenAddresses ?? [:])
+        for entry in given.values.joined() {
+            ceilings[entry.addressType] = max(ceilings[entry.addressType] ?? 0, entry.receiveIndex)
+        }
 
-        // An older backup cannot release addresses that this wallet already exposed.
+        // An older backup cannot release addresses that this wallet already exposed, nor forget who got one.
         ledger = Ledger(
             version: Self.schemaVersion,
             reservedReceiveIndexesByAddressType: [:],
             contactAssignments: [:],
-            contactAssignmentHistory: [:],
+            contactAssignmentHistory: given,
             restoredReservedReceiveIndexCeilingsByAddressType: ceilings
         )
         persist()
@@ -157,6 +174,27 @@ actor ReceiveAddressReservationStore {
             persist()
         }
         Self.walletBackupDataChangedSubject.send()
+    }
+
+    /// Every address of both records, each once per contact and use. Nothing is dropped, not even under a key that isn't a
+    /// public key this version reads: the address was given, so it is never free again.
+    private static func joined(
+        _ record: [String: [PaykitGivenAddress]], _ other: [String: [PaykitGivenAddress]]
+    ) -> [String: [PaykitGivenAddress]] {
+        var joined = record
+        for (contact, added) in other {
+            let contact = PubkyPublicKeyFormat.normalized(contact) ?? contact
+            var given = joined[contact] ?? []
+            for entry in added {
+                if let known = given.firstIndex(where: { $0.isSameAddress(as: entry) && $0.use == entry.use }) {
+                    given[known].address = given[known].address ?? entry.address
+                } else {
+                    given.append(entry)
+                }
+            }
+            joined[contact] = given
+        }
+        return joined
     }
 
     func clear() {
