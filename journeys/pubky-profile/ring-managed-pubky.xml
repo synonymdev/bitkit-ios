@@ -23,6 +23,7 @@
     <action>Verify Pubky Ring opens with the same request</action>
     <action>Run `xcrun simctl terminate &lt;UDID&gt; to.bitkit`, then approve Bitkit in Pubky Ring</action>
     <action>Verify Bitkit opens and, within a minute, the header shows the profile name of the managed pubky, without choosing it again</action>
+    <action>Open Contacts from the menu and verify the list loads without an error</action>
     <action>Run `xcrun simctl terminate &lt;UDID&gt; to.bitkit`, then `xcrun simctl launch &lt;UDID&gt; to.bitkit`, and verify the same profile is signed in and Pubky Ring does not open</action>
     <action>Unlink the pubky in Edit Profile, then open the choice screen and tap the row for the free pubky (id "PubkyChoiceRing_&lt;free-pubky&gt;")</action>
     <action>Verify Pubky Ring does not open and the choice screen gives way to the contact import overview (id "ContactImportOverviewProfile") or Profile (id "ProfileEdit")</action>

@@ -42,9 +42,9 @@ final class ContactsListViewTests: XCTestCase {
     }
 
     func testContactsShowTheIntroOnlyOnceTheIdentitysContactsLoadedEmpty() {
-        func showsIntro(hasSeenIntro: Bool = false, hasNoContacts: Bool = true, isRingAdopted: Bool = false, hasLoaded: Bool) -> Bool {
+        func showsIntro(hasSeenIntro: Bool = false, hasNoContacts: Bool = true, hasLoaded: Bool) -> Bool {
             ContactsDestinationView.showsIntro(
-                hasSeenIntro: hasSeenIntro, hasNoContacts: hasNoContacts, isAuthenticated: true, isRingAdopted: isRingAdopted, hasLoaded: hasLoaded
+                hasSeenIntro: hasSeenIntro, hasNoContacts: hasNoContacts, isAuthenticated: true, hasLoaded: hasLoaded
             )
         }
 
@@ -52,13 +52,11 @@ final class ContactsListViewTests: XCTestCase {
         XCTAssertTrue(showsIntro(hasLoaded: true), "Loaded and empty")
         XCTAssertFalse(showsIntro(hasNoContacts: false, hasLoaded: true))
         XCTAssertFalse(showsIntro(hasSeenIntro: true, hasLoaded: true))
-        XCTAssertTrue(showsIntro(isRingAdopted: true, hasLoaded: false), "A Ring identity's contacts never load here")
         XCTAssertTrue(
             ContactsDestinationView.showsIntro(
                 hasSeenIntro: false,
                 hasNoContacts: true,
                 isAuthenticated: false,
-                isRingAdopted: false,
                 hasLoaded: false
             ),
             "Signed out, there are no contacts to wait for"

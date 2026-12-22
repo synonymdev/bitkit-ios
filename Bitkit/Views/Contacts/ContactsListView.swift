@@ -19,18 +19,13 @@ struct ContactsListView: View {
             NavigationBar(title: t("contacts__nav_title"))
                 .padding(.horizontal, 16)
 
-            // A Ring identity has no contacts here, so there is nothing to search or add.
-            if !pubkyProfile.isRingAdoptedIdentity {
-                searchAndAddBar
-                    .padding(.horizontal, 16)
-                    .padding(.top, 16)
-                    .padding(.bottom, 8)
-            }
+            searchAndAddBar
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, 8)
 
             Group {
-                if pubkyProfile.isRingAdoptedIdentity {
-                    ringUnavailableContent
-                } else if contactsManager.isAwaitingFirstLoad {
+                if contactsManager.isAwaitingFirstLoad {
                     loadingContent
                 } else if contactsManager.contacts.isEmpty, let errorMessage = contactsManager.loadErrorMessage {
                     errorContent(message: errorMessage)
@@ -77,7 +72,7 @@ struct ContactsListView: View {
         .onChange(of: contactsManager.shouldOpenAddContactSheet, initial: true) { _, shouldOpen in
             guard shouldOpen else { return }
             contactsManager.shouldOpenAddContactSheet = false
-            showAddContactSheet = !pubkyProfile.isRingAdoptedIdentity
+            showAddContactSheet = true
         }
     }
 
@@ -254,20 +249,6 @@ struct ContactsListView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var ringUnavailableContent: some View {
-        VStack {
-            Spacer()
-            BodyMText(t("contacts__unavailable_ring"), textColor: .white64)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity)
-                .accessibilityIdentifier("ContactsUnavailableRing")
-            Spacer()
-        }
-        .padding(.horizontal, 32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
     /// A failed start leaves the wallet closed, so a retry starts it again.
     private func retry() {
         Task.detached { await PaykitWalletService.shared.start() }
@@ -308,7 +289,7 @@ struct ContactsListView: View {
     }
 
     private func loadContacts() async {
-        guard let pk = pubkyProfile.publicKey, !pubkyProfile.isRingAdoptedIdentity else { return }
+        guard let pk = pubkyProfile.publicKey else { return }
 
         let session = pubkyProfile.currentSession
         do {
