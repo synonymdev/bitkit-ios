@@ -84,9 +84,8 @@ No stored Electrum override is required: `E2E_BUILD` with the local backend reso
 ## Wallet setup
 
 Before opening the fixture setup auth URL, use the header profile button and Create path to give
-each wallet a Pubky identity. A pubky linked from Pubky Ring cannot use contacts on Paykit v0.2, so
-use identities created in Bitkit. The buyer and seller must save each other as contacts, with Paykit
-UI enabled, before the buyer can receive the request.
+each wallet a Pubky identity. The buyer and seller must save each other as contacts, with Paykit UI
+enabled, before the buyer can receive the request.
 
 ## Companion approval checks
 

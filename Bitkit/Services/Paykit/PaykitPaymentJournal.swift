@@ -56,6 +56,9 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var reviewedUsdtQuoteId: String?
     /// The USDT quote sent, saved before it is sent; the transfer it makes has the same ID.
     var usdtQuoteId: String?
+    /// The Pubky IDs of who pays and who is paid in USDT, saved before it is sent, as the proof signs them.
+    var usdtPayer: String?
+    var usdtPayee: String?
     var usdtProof: PaykitUsdt.Proof?
     /// The note the payment carries, shown on a swap's activity in place of the provider's invoice text.
     var note: String?

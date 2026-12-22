@@ -257,7 +257,11 @@ final class PaykitWalletService: Sendable {
         storedKey: () -> String? = { try? Keychain.loadString(key: .pubkySecretKey) },
         sharedKey: (String, String) -> String? = SharedPubkyKeychain.loadSecret
     ) -> String? {
-        let key = if let adopted { sharedKey(adopted.sourceApp, adopted.pubky) } else { storedKey() }
+        let key = if let adopted {
+            sharedKey(adopted.sourceApp, adopted.pubky)
+        } else {
+            storedKey()
+        }
         guard let key, !key.isEmpty else { return nil }
         return key
     }
@@ -291,6 +295,10 @@ final class PaykitWalletService: Sendable {
             homeserver: homeserver,
             method: PaykitWalletPaymentMethod(
                 rails: PaykitLivePaymentRails.shared,
+                onUsdtReceived: { _, payer, payment in
+                    guard let publicKey = try? PaykitWalletContacts.publicKey(payer) else { return }
+                    PaykitUsdtContacts.live.set(publicKey, forTransfer: payment.transfer)
+                },
                 onVerified: { PaykitWalletRequests.shared.paymentVerified(attemptId: $0, payments: $1) }
             ),
             declaration: PaykitWalletPaymentMethod.declaration,

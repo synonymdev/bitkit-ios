@@ -9,6 +9,8 @@ struct ContactsListView: View {
     @State private var searchText = ""
     @State private var showAddContactSheet = false
     @State private var loadGeneration = 0
+    /// One showing of the screen, during which a retry may open Pubky Ring.
+    @State private var visit = PaykitOpenAttempt()
 
     private var isSearching: Bool {
         !searchText.trimmingCharacters(in: .whitespaces).isEmpty
@@ -51,7 +53,9 @@ struct ContactsListView: View {
         .task(id: loadGeneration) {
             await loadContacts()
         }
+        .onAppear { visit = PaykitOpenAttempt() }
         .onDisappear {
+            visit.end()
             // As on the choice screen, leaving ends the wait for Ring that a retry started.
             Task { await PaykitWalletService.shared.ringSignIn.pause() }
         }
@@ -255,9 +259,9 @@ struct ContactsListView: View {
 
     /// A failed start leaves the wallet closed, so a retry starts it again, or asks Pubky Ring when Ring manages the pubky.
     private func retry() {
-        Task {
+        Task { [visit] in
             do {
-                try await pubkyProfile.retryPaykitWallet()
+                try await pubkyProfile.retryPaykitWallet(visit: visit)
             } catch is CancellationError {
                 return
             } catch {
