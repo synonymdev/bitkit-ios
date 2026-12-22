@@ -25,6 +25,21 @@ final class AppResetTests: XCTestCase {
         XCTAssertLessThan(ContinuousClock.now - started, .seconds(1), "One limit in total, not one for each step")
     }
 
+    func testARemoteStepWithoutAnAnswerLeavesTheNextOneItsTime() async {
+        let cleanup = RemoteCleanup(limit: .seconds(2))
+        var hasUnregistered = false
+
+        await cleanup.run(leaving: .milliseconds(1800)) { _ in
+            await Task.detached { try? await Task.sleep(for: .seconds(10)) }.value
+        }
+        await cleanup.run { _ in
+            guard await (try? Task.sleep(for: .milliseconds(50))) != nil else { return }
+            hasUnregistered = true
+        }
+
+        XCTAssertTrue(hasUnregistered)
+    }
+
     func testRemoteCleanupThatFinishesInTimeRunsAndLeavesTimeForTheNextStep() async {
         let cleanup = RemoteCleanup()
         var steps: [String] = []
