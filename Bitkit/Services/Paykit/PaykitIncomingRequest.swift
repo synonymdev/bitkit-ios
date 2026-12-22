@@ -35,6 +35,8 @@ struct PaykitIncomingRequest: Identifiable {
     let isMerchantRequest: Bool
     /// The endpoint it was paid to, nil unless it is paid and this wallet's payments say.
     var paidEndpoint: String?
+    /// Whether this wallet paid an on-chain endpoint from its spending balance.
+    var paidViaSpending = false
     /// Paid only by hand, never automatically.
     let manualOnly: Bool
 
@@ -77,6 +79,14 @@ struct PaykitIncomingRequest: Identifiable {
 
     func isExpired(at date: Date) -> Bool {
         expiresAt.map { $0 <= date } ?? false
+    }
+
+    /// The request as shown once the user dismissed it here: Paykit reads it like one its payee cancelled.
+    func shownDismissed() -> PaykitIncomingRequest {
+        guard status == .cancelled else { return self }
+        var request = self
+        request.status = .declined
+        return request
     }
 
     /// The asset the request asks for: `PaykitBitcoin.asset` or `PaykitUsdt.asset`.

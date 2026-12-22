@@ -55,6 +55,30 @@ struct PaykitSentRequestFile: PaykitSentRequestStoring {
     }
 }
 
+/// The requests the user dismissed here, by payee and request hash.
+protocol PaykitDismissedRequestStoring: Sendable {
+    func load() throws -> Set<String>
+    func save(_ keys: Set<String>) throws
+}
+
+struct PaykitDismissedRequestFile: PaykitDismissedRequestStoring {
+    let url: URL
+
+    static var live: PaykitDismissedRequestFile {
+        PaykitDismissedRequestFile(url: Env.paykitStorage.appendingPathComponent("dismissed-requests.json"))
+    }
+
+    func load() throws -> Set<String> {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        return try JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: url))
+    }
+
+    func save(_ keys: Set<String>) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(keys).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+}
+
 /// What a payment outcome does in the app before Paykit is told it was handled: the payee's contact goes on the
 /// payment's activity, and request screens reload.
 protocol PaykitOutcomeEffects: Sendable {
@@ -118,6 +142,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let orders: PaykitSentRequestStoring
     private let journal: PaykitMethodJournal
     private let ledger: PaykitOutcomeLedgerStoring
+    private let dismissed: PaykitDismissedRequestStoring
     private let plans: PaykitPaymentPlans
     private let effects: @Sendable () -> PaykitOutcomeEffects?
     private let destinationWallet: @Sendable () async -> PaykitDestinationWallet?
@@ -162,6 +187,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         orders: PaykitSentRequestStoring = PaykitSentRequestFile.live,
         journal: PaykitMethodJournal = .live,
         ledger: PaykitOutcomeLedgerStoring = PaykitOutcomeLedgerFile.live,
+        dismissed: PaykitDismissedRequestStoring = PaykitDismissedRequestFile.live,
         plans: PaykitPaymentPlans = .shared,
         effects: @escaping @Sendable () -> PaykitOutcomeEffects? = { PaykitOutcomeEffectsRegistry.shared.effects },
         destinationWallet: @escaping @Sendable () async -> PaykitDestinationWallet? = { nil },
@@ -175,6 +201,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         self.orders = orders
         self.journal = journal
         self.ledger = ledger
+        self.dismissed = dismissed
         self.plans = plans
         self.effects = effects
     }
@@ -186,10 +213,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let requests = try await wallet.requests()
         let blocked = lastReadDenyList(of: wallet) ?? []
         let beingPaid = requestsBeingPaid
+        let dismissed = requests.contains { $0.status == .cancelled } ? dismissedRequests() : []
         let listed: [PaykitIncomingRequest] = requests.compactMap { request in
             // Paykit marks a blocked payee's open request from its own last read of the deny list.
             guard request.status != .blocked, let payee = try? PaykitWalletContacts.publicKey(request.id.payee) else { return nil }
-            let shown = PaykitIncomingRequest(request, payee: payee).shown(beingPaid: beingPaid)
+            var shown = PaykitIncomingRequest(request, payee: payee).shown(beingPaid: beingPaid)
+            if dismissed.contains(Self.key(request.id)) {
+                shown = shown.shownDismissed()
+            }
             // As on Bitkit 3.2, nothing of a blocked contact stays in the history.
             guard PaymentRequestDisplay.isActive(shown.status) || !blocked.contains(request.id.payee) else { return nil }
             return shown
@@ -197,15 +228,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return await addingPaidEndpoints(listed, wallet: wallet)
     }
 
-    /// Gives each paid request the endpoint it was paid to. Only its icon needs that, so payments that can't be read
-    /// leave the list as it is.
+    /// Gives each paid request the endpoint it was paid to, and whether spending paid it. Only its icon needs that, so
+    /// payments that can't be read leave the list as it is.
     private func addingPaidEndpoints(
         _ requests: [PaykitIncomingRequest], wallet: PaykitRequestsWallet
     ) async -> [PaykitIncomingRequest] {
         guard requests.contains(where: { $0.status == .paid }) else { return requests }
         let payments: [PaymentEntry]
+        let viaSpending: Set<String>
         do {
             payments = try await wallet.payments()
+            viaSpending = try Set(journal.attempts().filter(\.viaSpending).map(\.attemptId))
         } catch {
             Logger.warn("Paykit can't tell how requests were paid: \(PaykitWalletService.describe(error))", context: Self.context)
             return requests
@@ -216,6 +249,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }) else { return request }
             var paid = request
             paid.paidEndpoint = payment.endpoint
+            paid.paidViaSpending = viaSpending.contains(payment.attemptId)
             return paid
         }
     }
@@ -424,12 +458,37 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func decline(_ id: RequestId) async throws {
-        let wallet = try await openWallet()
-        _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
-            try await wallet.cancelRequest(id: id, reason: nil)
+        try await orderWork {
+            let wallet = try await openWallet()
+            _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
+                try await wallet.cancelRequest(id: id, reason: nil)
+            }
+            lock.withLock { reviewedRequests[id] }?()?.close()
+            keepDismissed(id)
         }
-        lock.withLock { reviewedRequests[id] }?()?.close()
         notifyChanged()
+    }
+
+    /// The request is dismissed already, so a file that can't be written loses only how it reads.
+    private func keepDismissed(_ id: RequestId) {
+        do {
+            try lock.withLock { try dismissed.save(dismissed.load().union([Self.key(id)])) }
+        } catch {
+            Logger.warn("Can't keep that a request was dismissed: \(error)", context: Self.context)
+        }
+    }
+
+    private func dismissedRequests() -> Set<String> {
+        do {
+            return try lock.withLock { try dismissed.load() }
+        } catch {
+            Logger.warn("Can't read which requests were dismissed: \(error)", context: Self.context)
+            return []
+        }
+    }
+
+    private static func key(_ id: RequestId) -> String {
+        "\(id.payee.hex):\(id.requestHash.hex)"
     }
 
     /// Closes the requests that can't be paid any more, so a payment of one still being prepared stops before it goes out.
@@ -884,7 +943,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         case .requested: [.cancelled, .failed].contains(current) ? current : .requested
         case .accepted: .accepted
         case .rejected: .declined
-        case .cancelled: .cancelled
+        // Paykit doesn't say who cancelled: the payer dismisses with a cancel, and this wallet marks its own as it makes one.
+        case .cancelled: current == .cancelled ? .cancelled : .declined
         case .proofReceived: .proofReceived
         case .receipted: .paid
         case .other: current

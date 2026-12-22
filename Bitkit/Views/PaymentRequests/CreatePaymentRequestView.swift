@@ -866,17 +866,14 @@ struct PaymentRequestSentView: View {
         paymentRequests.sent.first { $0.id == sentRequest.id } ?? sentRequest
     }
 
-    private var isQueued: Bool {
-        request.status == .sending
-    }
-
     var body: some View {
+        let content = Self.content(for: request.status)
         VStack(alignment: .leading, spacing: 0) {
-            SheetHeader(title: t(isQueued ? "subscriptions__proposal_queued_title" : "wallet__payment_request_sent_title"))
+            SheetHeader(title: t(content.title))
 
             Spacer(minLength: 8)
 
-            Image("check")
+            Image(content.image)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
                 .frame(maxWidth: UIScreen.main.bounds.width * 0.8, maxHeight: UIScreen.main.bounds.width * 0.8)
@@ -884,10 +881,10 @@ struct PaymentRequestSentView: View {
 
             Spacer(minLength: 8)
 
-            DisplayText(t("wallet__payment_request_sent_headline"), accentColor: .purpleAccent)
+            DisplayText(t(content.headline), accentColor: .purpleAccent)
                 .padding(.bottom, 8)
 
-            BodyMText(description, textColor: .white64)
+            BodyMText(t(content.description), textColor: .white64)
                 .padding(.bottom, 32)
 
             CaptionMText(t("wallet__payment_request_recipient").localizedUppercase, textColor: .white64, lineHeight: 18)
@@ -914,11 +911,31 @@ struct PaymentRequestSentView: View {
         .accessibilityIdentifier("PaymentRequestSent")
     }
 
-    private var description: String {
-        switch request.status {
-        case .sending: t("wallet__payment_request_queued_description")
-        case .failed: t("wallet__payment_request_status_unavailable")
-        default: t("wallet__payment_request_sent_description")
+    struct Content: Equatable {
+        let title: String
+        let image: String
+        let headline: String
+        let description: String
+    }
+
+    /// What the screen says and shows of a request with `status`. One that couldn't be delivered never reads as sent.
+    static func content(for status: PaykitSentRequest.Status) -> Content {
+        switch status {
+        case .sending:
+            Content(
+                title: "subscriptions__proposal_queued_title", image: "check", headline: "wallet__payment_request_sent_headline",
+                description: "wallet__payment_request_queued_description"
+            )
+        case .failed:
+            Content(
+                title: "wallet__payment_request", image: "cross", headline: "settings__support__title_unsuccess",
+                description: "wallet__payment_request_status_unavailable"
+            )
+        default:
+            Content(
+                title: "wallet__payment_request_sent_title", image: "check", headline: "wallet__payment_request_sent_headline",
+                description: "wallet__payment_request_sent_description"
+            )
         }
     }
 }
