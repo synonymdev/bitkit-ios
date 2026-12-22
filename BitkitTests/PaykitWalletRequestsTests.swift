@@ -853,6 +853,26 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.first?.record, Data([1]))
     }
 
+    /// The feed carries what every app of the identity sold, and a shop credits its own payments.
+    func testAShopsPaymentIsNeitherConfirmedNorTakenForThisWalletsOwn() async throws {
+        let payer = try key(2)
+        orders = PaykitMemorySentRequests([PaykitSentRequest(
+            id: UUID(), payer: payer.publicKey, sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil
+        )])
+        wallet = FakeWallet(plans: plans, orders: orders)
+        await wallet.set(activity: [[PayeeRequest(
+            record: Data([1]), payer: payer.bytes, requestHash: Data(repeating: 5, count: 32), amount: PaykitBitcoin.amount(sats: 1500),
+            label: "shop", attemptId: nil, status: .proofReceived, divergent: false, recurring: false, periods: []
+        )]])
+
+        await host().afterReceive(wallet)
+
+        let confirmed = await wallet.confirmedRecords
+        XCTAssertTrue(confirmed.isEmpty)
+        XCTAssertNil(orders.saved.first?.requestHash)
+        XCTAssertEqual(orders.saved.first?.status, .sending)
+    }
+
     func testTwoUnansweredOrdersToOnePayerForOneAmountStayUnlinked() throws {
         let payer = try key(2)
         func order(_ sats: UInt64) -> PaykitSentRequest {
