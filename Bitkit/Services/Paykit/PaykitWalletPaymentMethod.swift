@@ -697,6 +697,11 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 case .undecided, nil: return .pending
                 }
                 guard let preimage = payment.preimage else { return .pending }
+                // A preimage of another hash proves nothing to the payee, so it is neither kept nor sent.
+                guard PaykitMethodJournal.isSameHash(PaykitBitcoin.Proof.lightning(preimage: preimage).settlementId?.hex, paymentHash) else {
+                    Logger.warn("The preimage of '\(paymentHash)' doesn't match it, so the payment stays open", context: "PaykitPaymentMethod")
+                    return .pending
+                }
                 let paid = try save(attempt.attemptId) {
                     $0.preimage = preimage
                     $0.paidAtMs = payment.timestampMs
