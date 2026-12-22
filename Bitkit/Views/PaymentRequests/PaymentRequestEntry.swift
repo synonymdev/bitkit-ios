@@ -51,10 +51,12 @@ enum PaymentRequestEntry: Identifiable {
         }
     }
 
-    /// What the other side gave as its reason to cancel, for display only.
-    var cancelReason: String? {
-        guard case let .incoming(request, _) = self else { return nil }
-        return request.cancelReason
+    /// What the other side gave as its reason to reject or cancel, for display only.
+    var stopReason: String? {
+        switch self {
+        case let .incoming(request, _): request.stopReason
+        case let .sent(request): request.stopReason
+        }
     }
 
     var createdAt: Date? {

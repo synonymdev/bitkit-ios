@@ -22,6 +22,10 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
   (`PaymentRequestDenominationToggle`). Another asset than its own is asked for at the rate of the
   moment it is sent, fixed until the request expires. Savings is offered only when the amount is worth
   547 sats (`Env.dustLimit`); Spending only when Lightning can receive; USDT only when it is enabled.
+- A request can be sent to a saved contact that uses a Paykit app: its public Dispatch identity document
+  (`/pub/pubky-dispatch/v1/identity.json`) lists one. A contact without the document, or whose list is empty, isn't in the
+  recipient picker and its Request is disabled. One whose document can't be read, or doesn't answer within
+  10 seconds, is offered, and sending finds out. While contacts are checked, the picker shows a spinner.
 - A payable incoming request opens the Payment Request sheet (`PaymentRequestSheet`) by itself, once
   per request, after unlock, when the app comes to the foreground, when another sheet closes, and on
   every feed read once the Paykit wallet has read its feed, so one that arrives while the app is in
