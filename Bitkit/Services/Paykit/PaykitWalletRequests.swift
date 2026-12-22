@@ -293,14 +293,25 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private func paying(
         _ plan: PaykitPaymentPlan, wallet: PaykitRequestsWallet, _ body: () async throws -> PaymentResult
     ) async throws -> PaykitPayment {
-        let (paid, attemptId) = try await plans.during(plan) { try await (body(), plans.attemptId) }
-        let result = try await decide(paid, wallet: wallet)
+        var attemptId: String?
+        let result = try await decide(wallet: wallet) {
+            try await plans.during(plan) {
+                defer { attemptId = plans.attemptId }
+                return try await body()
+            }
+        }
         return PaykitPayment(result: result, attempt: (attemptId ?? result.attemptId).flatMap { try? journal.attempt($0) })
     }
 
-    private func decide(_ result: PaymentResult, wallet: PaykitRequestsWallet) async throws -> PaykitPayResult {
+    private func decide(wallet: PaykitRequestsWallet, _ pay: () async throws -> PaymentResult) async throws -> PaykitPayResult {
+        let decision: PaymentDecision
+        do {
+            decision = try await pay().decision
+        } catch let error as WalletError where Self.mayHavePaid(error) {
+            decision = .error(error: error)
+        }
         notifyChanged()
-        switch result.decision {
+        switch decision {
         case let .outcome(outcome):
             // The payment is decided; an outcome not handled now comes back from the feed and is handled there.
             do {
@@ -310,8 +321,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
             return .outcome(outcome)
         case let .error(error):
-            if case .OutcomeUnknown = error {
-                Logger.warn("Paykit can't tell whether a payment went out", context: Self.context)
+            if Self.mayHavePaid(error) {
+                Logger.warn("Paykit can't tell whether a payment went out: \(PaykitWalletService.describe(error))", context: Self.context)
                 return .unknown
             }
             guard let failure = Self.failure(of: error) else { throw error }
@@ -324,9 +335,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
+    /// Whether money may have left despite `error`. Paykit answers `Recovery` also when the payment went out and only the
+    /// record of its outcome couldn't be written.
+    private static func mayHavePaid(_ error: WalletError) -> Bool {
+        switch error {
+        case .OutcomeUnknown, .Recovery: true
+        default: false
+        }
+    }
+
     static func failure(of error: WalletError) -> WalletFailure? {
         switch error {
-        case let .NeedsUser(failure), let .RetryLater(failure), let .NotSent(failure), let .Permanent(failure), let .Recovery(failure):
+        case let .NeedsUser(failure), let .RetryLater(failure), let .NotSent(failure), let .Permanent(failure):
             failure
         default:
             nil

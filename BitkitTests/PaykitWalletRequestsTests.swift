@@ -53,6 +53,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
             self.payResult = payResult
         }
 
+        /// What `payRequest` throws instead of answering.
+        private var payError: WalletError?
+
+        func set(payError: WalletError?) {
+            self.payError = payError
+        }
+
         /// Runs while the request is being sent, as a feed read that lands meanwhile would.
         private var duringSend: (@Sendable () -> Void)?
 
@@ -126,6 +133,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
             }
             if let sendDelay {
                 try await Task.sleep(for: sendDelay)
+            }
+            if let payError {
+                throw payError
             }
             return payResult
         }
@@ -873,13 +883,27 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(applied.isEmpty)
     }
 
-    func testAPaymentPaykitCantTellTheOutcomeOfIsNeverRefused() async throws {
-        let failure = PaykitFakeFailure(code: "outcome_unknown")
-        await wallet.set(payResult: PaymentResult(decision: .error(error: .OutcomeUnknown(failure: failure)), publicFailures: []))
+    func testAPaymentPaykitCantTellTheOutcomeOfIsNeverRefusedOrOfferedAgain() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        await wallet.set(requests: [request])
+        // Paykit answers `Recovery` also when the payment went out and only the record of its outcome failed.
+        let errors: [WalletError] = [
+            .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown")),
+            .Recovery(failure: PaykitFakeFailure(code: "recovery")),
+        ]
+        for error in errors {
+            for throwsIt in [false, true] {
+                await wallet.set(payError: throwsIt ? error : nil)
+                await wallet.set(payResult: PaymentResult(decision: .error(error: error), publicFailures: []))
+                let host = host()
 
-        let result = try await host().pay(requestId, plan: lightningPlan).result
+                let result = try await host.pay(request.id, plan: lightningPlan).result
 
-        XCTAssertEqual(result, .unknown)
+                XCTAssertEqual(result, .unknown, "\(error), thrown: \(throwsIt)")
+                let requests = try await host.incomingRequests()
+                XCTAssertEqual(requests.map(\.status), [.beingPaid], "\(error), thrown: \(throwsIt)")
+            }
+        }
     }
 
     func testPayingWithoutAnOpenWalletThrows() async {
