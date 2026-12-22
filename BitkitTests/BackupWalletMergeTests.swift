@@ -25,9 +25,9 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertEqual(additions.transfers.map(\.id), ["b"])
     }
 
-    func testTheOtherPhonesSdkStateAndUsdtExportAreNeverApplied() async throws {
+    func testTheOtherPhonesUsdtExportIsNeverApplied() async throws {
         let local = try wallet(transfer: "a", sdkState: "sdk-mine", usdtWallet: nil)
-        let stored = try wallet(transfer: "a", sdkState: "sdk-theirs", usdtWallet: "usdt-theirs")
+        let stored = try wallet(transfer: "a", sdkState: "sdk-mine", usdtWallet: "usdt-theirs")
         let writes = WrittenCopies()
         let putMerged: BackupService.PutMerged = { _, _, merge, build in
             try await merge(stored)
@@ -40,14 +40,13 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertTrue(outcome == .completed)
         let copies = await writes.copies
         let written = try JSONDecoder().decode(WalletBackupV1.self, from: XCTUnwrap(copies.first))
-        XCTAssertEqual(written.paykitSdkBackupState, "sdk-mine")
         // Carried for a restore, as the only copy of it, but never applied on this phone.
         XCTAssertEqual(written.usdtWallet, "usdt-theirs")
         let merged = try vssMergeJson(category: "WALLET", local: local, stored: stored)
         XCTAssertTrue(try BackupMerge.walletAdditions(merged: merged, local: local, stored: stored).isEmpty)
     }
 
-    func testAnUploadKeepsThisPhonesAttemptProofsAndSdkStateOverTheOtherCopys() async throws {
+    func testAnUploadKeepsThisPhonesAttemptAndProofsOverTheOtherCopys() async throws {
         let request = ["paymentRequestId": "finished", "counterparty": "pubkypayee"]
         let ownProof: [String: Any] = ["identity": identity, "requestId": request, "kind": "onchain", "paymentStarted": true, "proofData": "verified"]
         var localJson = try XCTUnwrap(JSONSerialization.jsonObject(with: wallet(transfer: "a", sdkState: nil)) as? [String: Any])
@@ -55,10 +54,7 @@ final class BackupWalletMergeTests: XCTestCase {
         localState["pendingProofs"] = [ownProof]
         localJson["paykitPaymentState"] = localState
         let local = try JSONSerialization.data(withJSONObject: localJson)
-        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: wallet(
-            transfer: "a",
-            sdkState: "sdk-theirs"
-        )) as? [String: Any])
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: wallet(transfer: "a", sdkState: nil)) as? [String: Any])
         var state = try XCTUnwrap(json["paykitPaymentState"] as? [String: Any])
         // This phone's own attempt, finished here since, still in the other phone's copy with its proof.
         state["activeOnchainAttempt"] = ["requestId": request, "payerIdentity": identity, "txid": "tx"]
@@ -83,7 +79,6 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertNil(writtenState["activeOnchainAttempt"])
         let proofs = try XCTUnwrap(writtenState["pendingProofs"] as? [[String: Any]])
         XCTAssertEqual(proofs.map { $0["proofData"] as? String }, ["verified"])
-        XCTAssertNil(written["paykitSdkBackupState"])
     }
 
     /// The other phone still runs 3.2 and backs up after this phone took the 3.2 records over.
@@ -112,12 +107,11 @@ final class BackupWalletMergeTests: XCTestCase {
                 + #"\#(entry("j3", "sent"))],"ledgerRevisionFloor":7,"automaticSpends":[{"attemptId":"j3"}],"endedAllowanceIds":["c:2"]}"#,
             receipts: #"["m2"]"#, usdt: #"{"wallet":"w","paymentId":"u2"}"#
         )
-        try LegacyPaykitWalletBackup(paykitSdkBackupState: "sdk-mine", paykitPaymentState: ours).save(to: storage.storage)
+        try LegacyPaykitWalletBackup(paykitSdkBackupState: "sdk", paykitPaymentState: ours).save(to: storage.storage)
 
-        let uploads = try await uploads(from: storage, over: legacyCopy(sdkState: "sdk-theirs", theirs))
+        let uploads = try await uploads(from: storage, over: legacyCopy(sdkState: "sdk", theirs))
 
         for payload in uploads {
-            XCTAssertEqual(payload.paykitSdkBackupState, "sdk-mine")
             let written = try XCTUnwrap(payload.paykitPaymentState?.legacyPaykitState)
             func entries(_ field: String, _ list: String? = nil) -> [JSONValue] {
                 let own = written[field]?.object?[identity]
@@ -164,6 +158,18 @@ final class BackupWalletMergeTests: XCTestCase {
         }
         let kept = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
         XCTAssertEqual(kept.paykitPaymentState?["pendingProofs"]?.array?.count, 3)
+    }
+
+    /// Only a phone on 3.2 changes the v0.1 SDK state, so another one than this phone's is always newer.
+    func testTheSdkStateAPhoneOnThreeTwoBacksUpLaterReplacesThisPhones() async throws {
+        for (own, theirs, expected) in [("first", "later", "later"), (nil, "later", "later"), ("first", nil, "first")] {
+            let storage = MemoryLegacyStorage()
+            try LegacyPaykitWalletBackup(paykitSdkBackupState: own).save(to: storage.storage)
+
+            let uploads = try await uploads(from: storage, over: legacyCopy(sdkState: theirs, [:]))
+
+            XCTAssertEqual(uploads.map(\.paykitSdkBackupState), [expected, expected])
+        }
     }
 
     /// Another phone's wallet copy with these Paykit v0.1 fields.

@@ -275,9 +275,12 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
     }
 
     /// Adds what another device still on 3.2 recorded since these fields were taken, so later uploads keep it too.
-    static func add(_ state: [String: JSONValue], to storage: Storage = .keychain) throws {
+    static func add(_ state: [String: JSONValue], sdkState: String? = nil, to storage: Storage = .keychain) throws {
         try update(storage) { retained in
-            retained.paykitPaymentState = merged(retained.paykitPaymentState ?? [:], with: state)
+            retained.paykitSdkBackupState = sdkState ?? retained.paykitSdkBackupState
+            if !state.isEmpty {
+                retained.paykitPaymentState = merged(retained.paykitPaymentState ?? [:], with: state)
+            }
         }
     }
 
