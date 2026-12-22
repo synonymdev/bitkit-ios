@@ -152,12 +152,16 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             guard amountMsats % 1000 == 0 else { throw PaykitRailError.notSent("fraction of a sat") }
             sats = amountMsats / 1000
         }
-        let admitted = SubmissionMark()
         let invoiceHash = String(invoice.paymentHash())
-        // Kept before the payment goes out, so one the app was killed during still gets them.
-        if !tags.isEmpty {
-            await paymentTags.save(tags, invoiceHash)
+        return try await tagged(tags, invoiceHash) {
+            try await submitLightning(bolt11, sats: sats, invoiceHash: invoiceHash, maxFeeMsats: maxFeeMsats, onAdmitted: onAdmitted)
         }
+    }
+
+    private func submitLightning(
+        _ bolt11: String, sats: UInt64?, invoiceHash: String, maxFeeMsats: UInt64?, onAdmitted: @escaping @Sendable () throws -> Void
+    ) async throws -> PaykitLightningRail? {
+        let admitted = SubmissionMark()
         let paymentHash: String
         do {
             paymentHash = try await lightning.send(
@@ -169,6 +173,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                     )
                 },
                 recheckBeforeSubmission: { try PaykitRailCancellation.check() },
+                beforeSubmission: PaykitRailCancellation.submissionCheck(),
                 onAdmitted: {
                     try onAdmitted()
                     admitted.set()
@@ -178,7 +183,6 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             // The check runs only before this send submits (a Spark retry swallows its refusal), so its refusal means this
             // send sent nothing, whatever an earlier send of the invoice did: one in doubt answers pending instead.
             if PaykitRailCancellation.stoppedBeforeDispatch(error) {
-                await dropTags(tags, of: invoiceHash)
                 throw PaykitRailError.notSent("cancelled")
             }
             let isDuplicate = Self.isDuplicatePayment(error)
@@ -186,9 +190,6 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             Logger.info("Paykit Lightning send refused before submission: \(error)", context: "PaykitRails")
             if isDuplicate, await (try? lightningPayment(paymentHash: invoiceHash))?.status == .succeeded {
                 throw PaykitRailError.notSent(PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue)
-            }
-            if !isDuplicate {
-                await dropTags(tags, of: invoiceHash)
             }
             throw PaykitRailError.notSent(isRestoredInvoiceRefusal(error) ? PaykitPaymentRefusal.restoredInvoice.rawValue : "lightning send refused")
         }
@@ -201,10 +202,17 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         }
     }
 
-    /// Forgets the tags of a payment that didn't go out.
-    private func dropTags(_ tags: [String], of paymentHash: String) async {
-        guard !tags.isEmpty else { return }
-        await paymentTags.drop(paymentHash)
+    /// Keeps `tags` before `send`, so a payment the app was killed during still gets them. A send that didn't go out puts
+    /// back what an earlier payment of the invoice kept.
+    private func tagged<T>(_ tags: [String], _ paymentHash: String, _ send: () async throws -> T) async throws -> T {
+        guard !tags.isEmpty else { return try await send() }
+        let earlier = await paymentTags.save(tags, paymentHash)
+        do {
+            return try await send()
+        } catch let error as PaykitRailError {
+            await paymentTags.restore(earlier, paymentHash)
+            throw error
+        }
     }
 
     /// The node lists a payment as failed a moment before its event with the reason is handled, so a payment made since
@@ -374,6 +382,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 approvedMiningFeeSats: maxFeeSats,
                 // A payment cancelled while its transaction was prepared stops before the broadcast.
                 beforeBroadcastAttempt: { try PaykitRailCancellation.check() },
+                beforeSubmission: PaykitRailCancellation.submissionCheck(),
                 // Kept before the broadcast, so a crash after it resolves by this txid.
                 onPrepared: { [sends] txid in
                     guard sends.update(attemptId, { $0.candidateTxid = txid }) else { throw PaykitRailError.notSent("send record unavailable") }
@@ -405,12 +414,11 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         // One transaction pays once, so the payment it was first broadcast for is the one it settles.
         guard !sends.holds(signedTxid: transaction.txid) else { throw PaykitRailError.notSent("transaction of another payment") }
         try persist(attemptId, PaykitRailOnchainSend(route: .signed, address: address, sats: sats, startedAt: Self.nowSeconds()))
-        let (sends, request) = (sends, PaykitRailCancellation.request)
+        let (sends, checkRequest) = (sends, PaykitRailCancellation.submissionCheck())
         do {
             try PaykitRailCancellation.check()
             try await signedSends.broadcast(transaction.bytes) {
-                // The broadcast runs outside the payment's task, so the request is handed over.
-                try PaykitRailCancellation.$request.withValue(request) { try PaykitRailCancellation.check() }
+                try checkRequest()
                 // Kept right before the broadcast, so a crash after it resolves by this txid and one before it reads as unsent.
                 guard sends.update(attemptId, { $0.candidateTxid = transaction.txid }) else {
                     throw PaykitRailError.notSent("send record unavailable")
@@ -525,21 +533,14 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         send.holdHash = holdHash
         try persist(attemptId, send)
         // The activity lists a swap by its hold payment.
-        if let holdHash, !tags.isEmpty {
-            await paymentTags.save(tags, holdHash)
-        }
-        do {
-            try await swaps.payHoldInvoice(payment.invoice, routingLimitSats)
-        } catch {
-            let isCancelled = PaykitRailCancellation.stoppedBeforeDispatch(error)
-            guard isCancelled || Self.sentNothing(error) else { throw error }
-            if let holdHash {
-                await dropTags(tags, of: holdHash)
+        try await tagged(holdHash == nil ? [] : tags, holdHash ?? "") {
+            do {
+                try await swaps.payHoldInvoice(payment.invoice, routingLimitSats)
+            } catch {
+                let isCancelled = PaykitRailCancellation.stoppedBeforeDispatch(error)
+                guard isCancelled || Self.sentNothing(error) else { throw error }
+                throw notSent(attemptId, isCancelled ? "cancelled" : "swap hold invoice refused")
             }
-            if isCancelled {
-                throw notSent(attemptId, "cancelled")
-            }
-            throw notSent(attemptId, "swap hold invoice refused")
         }
         // The claim can take minutes, so the payment answers pending and a later look-up reads the claim's txid.
         let sends = sends
@@ -1091,21 +1092,37 @@ struct PaykitLnurlPay: Sendable {
 
 /// How `PaykitLivePaymentRails` keeps the tags of a Lightning payment until the activity lists it.
 struct PaykitPaymentTags: Sendable {
-    var save: @Sendable (_ tags: [String], _ paymentHash: String) async -> Void
-    var drop: @Sendable (_ paymentHash: String) async -> Void
+    /// Answers what was kept for the payment hash before.
+    var save: @Sendable (_ tags: [String], _ paymentHash: String) async -> BitkitCore.PreActivityMetadata?
+    /// Puts back what `save` answered.
+    var restore: @Sendable (_ earlier: BitkitCore.PreActivityMetadata?, _ paymentHash: String) async -> Void
 
     static let live = Self(
         save: { tags, paymentHash in
+            let activity = CoreService.shared.activity
+            let earlier = try? await activity.getPreActivityMetadata(searchKey: paymentHash)
             do {
-                try await CoreService.shared.activity.addPreActivityMetadata(BitkitCore.PreActivityMetadata(
+                try await activity.addPreActivityMetadata(BitkitCore.PreActivityMetadata(
                     walletId: WalletScope.default, paymentId: paymentHash, tags: tags, paymentHash: paymentHash, txId: nil, address: nil,
                     isReceive: false, feeRate: 0, isTransfer: false, channelId: nil, createdAt: UInt64(Date().timeIntervalSince1970)
                 ))
             } catch {
                 Logger.warn("A Paykit payment's tags could not be saved: \(error)", context: "PaykitRails")
             }
+            return earlier
         },
-        drop: { try? await CoreService.shared.activity.deletePreActivityMetadata(paymentId: $0) }
+        restore: { earlier, paymentHash in
+            let activity = CoreService.shared.activity
+            do {
+                if let earlier {
+                    try await activity.addPreActivityMetadata(earlier)
+                } else {
+                    try await activity.deletePreActivityMetadata(paymentId: paymentHash)
+                }
+            } catch {
+                Logger.warn("The tags of a Paykit payment that wasn't made could not be taken back: \(error)", context: "PaykitRails")
+            }
+        }
     )
 }
 
@@ -1127,7 +1144,8 @@ struct PaykitSwaps: Sendable {
             payHoldInvoice: { bolt11, maxFeeSats in
                 _ = try await lightning.send(
                     bolt11: bolt11, params: maxFeeSats.map(PubkySwapsRouteService.routeParameters),
-                    recheckBeforeSubmission: { try PaykitRailCancellation.check() }
+                    recheckBeforeSubmission: { try PaykitRailCancellation.check() },
+                    beforeSubmission: PaykitRailCancellation.submissionCheck()
                 )
             },
             claimTxid: { try await PubkySwapsRouteService.claimTxid(swapId: $0) },
@@ -1179,6 +1197,17 @@ enum PaykitRailCancellation {
     static func check() throws {
         if Task.isCancelled || request?.refusal != nil {
             throw Stopped()
+        }
+    }
+
+    /// The check of the running payment's request for a step outside the payment's task, such as on the node's queue, where
+    /// `request` isn't set. It runs right before the submission, as a request can end while the send is queued.
+    static func submissionCheck() -> @Sendable () throws -> Void {
+        let request = request
+        return {
+            if request?.refusal != nil {
+                throw Stopped()
+            }
         }
     }
 

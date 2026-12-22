@@ -286,7 +286,7 @@ final class ReleaseWalletMock: OnchainReleasing, @unchecked Sendable {
         let fee = max(attempt.recoveryContext?.candidateFeeSats?.values.max() ?? 0, attempt.followupContext?.feeSats ?? 0) + 1
         return PreparedOnchainSendDispatch(
             txid: releaseTxid, inputs: attempt.recoveryContext?.inputs ?? [], recipientAmountSats: 500, miningFeeSats: fee,
-            broadcast: { [self] in
+            broadcast: { [self] _ in
                 broadcasts += 1
                 return result
             }
