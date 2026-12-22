@@ -28,9 +28,11 @@ struct PaykitAmountText: View {
 
     /// A USD or USDT value in the user's locale without its sign, nil for another asset or a value finer than its units.
     static func dollarText(_ amount: Amount, locale: Locale = .current) -> String? {
-        guard let asset = PaykitAsset(rawValue: amount.asset), let units = try? PaykitAmount(asset: asset, value: amount.value).atomic else {
-            return nil
-        }
+        // An amount not entered yet is zero, which no request may ask for.
+        let isZero = amount.value.contains("0") && amount.value.allSatisfy { "0.".contains($0) }
+        guard let asset = PaykitAsset(rawValue: amount.asset),
+              let units = isZero ? 0 : try? PaykitAmount(asset: asset, value: amount.value).atomic
+        else { return nil }
         switch asset {
         case .btc: return nil
         case .usd: return formatFiatAmount(Decimal(units) / 100, locale: locale)
