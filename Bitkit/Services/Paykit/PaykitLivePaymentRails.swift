@@ -478,17 +478,28 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         return nil
     }
 
-    func receivedOnchain(txid: String, address: String, sats: UInt64) async throws -> UInt64? {
-        let txid = txid.lowercased()
+    func receivedOnchain(address: String, sats: UInt64) async throws -> UInt64? {
         // The node's reads ignore cancellation, so it is checked after each.
         let payments = await onchainReads.payments()
         try Task.checkCancellation()
         guard let payments else { throw PaykitRailUnavailable() }
-        guard let confirmedAt = Self.confirmedAt(payments, txid: txid) else { return nil }
-        let outputs = await onchainReads.outputs(txid)
-        try Task.checkCancellation()
-        guard let outputs else { return nil }
-        return Self.paidSats(outputs, to: address) >= sats ? confirmedAt * 1000 : nil
+        var received: UInt64 = 0
+        var hasUnreadable = false
+        for transaction in Self.confirmedTransactions(payments) {
+            let outputs = await onchainReads.outputs(transaction.txid)
+            try Task.checkCancellation()
+            guard let outputs else {
+                hasUnreadable = true
+                continue
+            }
+            let paid = Self.paidSats(outputs, to: address)
+            received = received.saturatingAdd(paid)
+            if paid > 0, received >= sats {
+                return transaction.confirmedAt * 1000
+            }
+        }
+        guard !hasUnreadable else { throw PaykitRailUnavailable() }
+        return nil
     }
 
     // MARK: Helpers
@@ -573,6 +584,17 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             }
         }
         return nil
+    }
+
+    /// The wallet's confirmed transactions, each once, in the order of their blocks.
+    static func confirmedTransactions(_ payments: [LDKNode.PaymentDetails]) -> [(txid: String, confirmedAt: UInt64)] {
+        var confirmed: [String: (height: UInt32, at: UInt64)] = [:]
+        for payment in payments {
+            if case let .onchain(txid, .confirmed(_, height, timestamp)) = payment.kind {
+                confirmed[txid.lowercased()] = (height, timestamp)
+            }
+        }
+        return confirmed.sorted { ($0.value.height, $0.key) < ($1.value.height, $1.key) }.map { ($0.key, $0.value.at) }
     }
 
     static func requestId(_ attemptId: String) -> OnchainSendRequestID {
