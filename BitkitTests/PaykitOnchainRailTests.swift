@@ -71,6 +71,19 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertEqual(node.broadcasts, 1)
     }
 
+    func testNothingLeavesSavingsWhileAnEarlierPaymentIsOpen() async throws {
+        let earlier = OnchainSendAttempt(
+            id: UUID(), walletId: OnchainSendAttemptService.walletId(index: 0), requestId: nil, orderId: nil, address: "bcrt1qoriginal",
+            amountSats: 1000, isMaxAmount: false, status: .unknown, txid: String(repeating: "ab", count: 32)
+        )
+        try journal.save([earlier])
+
+        await assertNotSent(PaykitPaymentRefusal.earlierSendOpen.rawValue) { _ = try await self.send(PaykitSavingsChoice()) }
+
+        XCTAssertEqual(node.broadcasts, 0)
+        XCTAssertEqual(journal.snapshot(), [earlier])
+    }
+
     // MARK: Spending
 
     func testNothingLeavesSpendingWhileAnEarlierWithdrawalSettles() async {

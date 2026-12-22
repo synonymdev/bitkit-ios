@@ -17,6 +17,15 @@ enum PaykitSpendingQuote: Equatable {
         /// What a withdrawal may take, fee included; 0 while Spark can't withdraw.
         var balanceSats: UInt64
         var isWithdrawalSettling: Bool
+
+        /// A withdrawal may take the whole balance, unlike a Lightning payment, which keeps Spark's service fee back. An
+        /// emergency exit refuses every withdrawal.
+        @MainActor static var live: Spark {
+            let spark = SparkManager.shared
+            return Spark(
+                balanceSats: spark.isReady && !spark.isExiting ? spark.balanceSats : 0, isWithdrawalSettling: spark.isContactWithdrawalSettling
+            )
+        }
     }
 
     /// Quotes `sats` to `address`: Spark's withdrawal fee when its balance covers the amount and that fee, else the Pubky
@@ -27,11 +36,7 @@ enum PaykitSpendingQuote: Equatable {
         let spark = SparkManager.shared
         return await quote(
             address: address, sats: sats, lightningSats: lightningSats,
-            // An emergency exit refuses every Spark withdrawal.
-            spark: Spark(
-                balanceSats: spark.isReady && !spark.isExiting ? spark.balanceSats : 0,
-                isWithdrawalSettling: spark.isContactWithdrawalSettling
-            ),
+            spark: .live,
             sparkFee: { try await spark.withdrawalFeeSats(to: address, amountSats: sats) },
             swap: { try await swap(address: address, sats: sats, lightningSats: lightningSats) }
         )

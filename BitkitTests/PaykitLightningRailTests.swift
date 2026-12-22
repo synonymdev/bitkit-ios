@@ -48,6 +48,60 @@ final class PaykitLightningRailTests: XCTestCase {
         super.tearDown()
     }
 
+    func testAnInvoiceIsPaidOnlyInTimeOnItsNetworkAndForItsAmount() throws {
+        let invoice = try Bolt11Invoice.fromStr(invoiceStr: Self.invoice)
+        let created = Date(timeIntervalSince1970: TimeInterval(invoice.secondsSinceEpoch()))
+        let expiry = TimeInterval(invoice.expiryTimeSeconds())
+        func refusal(_ bolt11: String, msats: UInt64?, network: LDKNode.Network = .regtest, after: TimeInterval = 1) -> PaykitPaymentRefusal? {
+            PaykitLivePaymentRails.invoiceRefusal(
+                bolt11: bolt11, amountMsats: msats, network: network, now: created.addingTimeInterval(after)
+            )
+        }
+
+        XCTAssertNil(refusal(Self.invoice, msats: Self.sats * 1000))
+        XCTAssertNil(refusal(Self.invoice, msats: nil), "An amount in another currency isn't known in sats yet")
+        XCTAssertEqual(refusal(Self.invoice, msats: Self.sats * 1000 + 1), .invoiceAmountDiffers)
+        XCTAssertNil(refusal(Self.invoice, msats: Self.sats * 1000, after: expiry - 1))
+        XCTAssertEqual(refusal(Self.invoice, msats: Self.sats * 1000, after: expiry), .invoiceExpired)
+        XCTAssertEqual(refusal(Self.invoice, msats: Self.sats * 1000, network: .bitcoin), .invoiceInvalid)
+        XCTAssertEqual(refusal("lnbcrt1broken", msats: Self.sats * 1000), .invoiceInvalid)
+    }
+
+    func testAnLnurlOutsideItsLimitsIsAskedForNoInvoiceAndRemembered() async throws {
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        let data = LnurlPayData(
+            uri: "", callback: "", minSendable: 20000, maxSendable: 30000, metadataStr: "", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+        )
+        let rails = PaykitLivePaymentRails(plans: plans, lnurlPay: PaykitLnurlPay(
+            decode: { _ in .lnurlPay(data: data) },
+            invoice: { _, _ in
+                asked.withLock { $0 += 1 }
+                return ChannelFreeRailTests.invoice
+            }
+        ))
+        XCTAssertNil(rails.lnurlLimits("lnurl1xyz"))
+
+        for (msats, refusal) in [(UInt64(19999), PaykitPaymentRefusal.belowMinimum), (30001, .aboveMaximum), (0, .belowMinimum)] {
+            do {
+                _ = try await rails.invoice(lnurl: "lnurl1xyz", amountMsats: msats)
+                XCTFail("\(msats) is outside its limits")
+            } catch {
+                XCTAssertEqual(error as? PaykitRailError, .notSent(refusal.rawValue))
+            }
+        }
+        XCTAssertEqual(asked.withLock { $0 }, 0)
+        XCTAssertEqual(rails.lnurlLimits("lnurl1xyz"), PaykitLnurlLimits(minMsats: 20000, maxMsats: 30000))
+
+        let invoice = try await rails.invoice(lnurl: "lnurl1xyz", amountMsats: 20000)
+        XCTAssertEqual(invoice, Self.invoice)
+        do {
+            _ = try await rails.invoice(lnurl: "lnurl1xyz", amountMsats: 21000)
+            XCTFail("Its invoice asks for another amount than the one paid")
+        } catch {
+            XCTAssertEqual(error as? PaykitRailError, .notSent(PaykitPaymentRefusal.invoiceAmountDiffers.rawValue))
+        }
+    }
+
     func testAnInvoiceAnEarlierPaymentPaidEndsTheAttemptAsNotMade() async throws {
         spark.payments = [Bitkit.ChannelFreeRailPayment(
             paymentHash: invoiceHash, direction: .outbound, status: .succeeded, preimage: String(repeating: "11", count: 32)

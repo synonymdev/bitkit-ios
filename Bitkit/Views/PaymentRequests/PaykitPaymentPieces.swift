@@ -20,6 +20,18 @@ extension PaykitPaymentOption {
     }
 }
 
+extension SendConfirmationView {
+    /// The payment from savings that kept `outcome`'s from going out, as Send shows it; nil when it ended any other way.
+    static func earlierSendRoute(
+        after outcome: PaymentOutcome, journal: PaykitMethodJournal = .live, using attempts: OnchainSendAttemptService = .shared
+    ) async -> SendRoute? {
+        guard PaykitOutcomeRank(outcome) == .failed,
+              (try? journal.attempt(PaykitOutcomeRank.attemptId(outcome)))??.refusal == .earlierSendOpen
+        else { return nil }
+        return await onchainPendingRoute(using: attempts)
+    }
+}
+
 /// What a savings fee quote depends on, so a review quotes again when any of it changes, as when it opened before the
 /// node ran or the savings balance arrives.
 struct SavingsQuoteKey: Equatable {
@@ -46,7 +58,7 @@ struct SpendingQuoteKey: Equatable {
         address = wallet.onchainAddress
         // An emergency exit refuses every Spark withdrawal, so a quote leaves Spark out.
         isSparkReady = spark.isReady && !spark.isExiting
-        sparkSats = spark.sendableSats
+        sparkSats = spark.balanceSats
         lightningSats = wallet.maxSendLightningSats
     }
 }
