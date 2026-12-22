@@ -2539,6 +2539,30 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["txid": .sent])
     }
 
+    func testAReceiptTheOrdersCouldNotBeWrittenWithIsKeptOnALaterPass() async {
+        let hash = sentOrder().requestHash
+        await start(sentOrder(), .proofReceived)
+        await wallet.set(activity: [
+            [payee(1, hash: hash, status: .proofReceived, attemptId: "a1")], [payee(1, hash: hash, status: .receipted, attemptId: "a1")],
+        ])
+        let host = host()
+        await wallet.set(receiptMsgId: "receipt", duringConfirm: { host.paymentVerified(attemptId: "a1", payments: ["txid"]) })
+        await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "receipt")
+
+        orders.set(saveError: CocoaError(.fileWriteOutOfSpace))
+        await host.afterReceive(wallet)
+        XCTAssertNil(orders.saved.first?.receipt)
+
+        orders.set(saveError: nil)
+        await host.afterReceive(wallet)
+        XCTAssertEqual(orders.saved.first?.status, .paid)
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["txid": .sent])
+
+        await host.afterReceive(wallet)
+        let confirmed = await wallet.confirmedRecords
+        XCTAssertEqual(confirmed.count, 2, "A receipt once kept isn't asked for again")
+    }
+
     /// The feed carries what every app of the identity sold, and a shop credits its own payments.
     func testAShopsPaymentIsNeitherConfirmedNorTakenForThisWalletsOwn() async throws {
         let payer = try key(2)
