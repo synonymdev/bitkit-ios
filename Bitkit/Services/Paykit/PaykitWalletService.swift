@@ -301,10 +301,11 @@ final class PaykitWalletService: Sendable {
     private static func openWallet(_ attempt: PaykitOpenAttempt) async throws -> NativeWallet? {
         guard await allowsOpen(), PaykitFeatureFlags.isUIEnabled, let dispatchOrigin = Env.paykitDispatchOrigin else { return nil }
         if let identity = AdoptedPubkyReference.current.flatMap({ PubkyPublicKeyFormat.normalized($0.pubky) }),
-           let wallet = try await PaykitRingWallet.open(pubky: identity, attempt: attempt)
+           let opened = try await PaykitRingWallet.open(pubky: identity, attempt: attempt)
         {
+            openHost.withLock { $0 = opened.host }
             feedReads.opened(identity: identity)
-            return wallet
+            return opened.wallet
         }
         guard let secretKeyHex = heldSecretKeyHex() else { return nil }
         let identity = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)

@@ -24,7 +24,7 @@ enum PaykitRingWallet {
         return (appId, session)
     }
 
-    static func open(pubky: String, attempt: PaykitOpenAttempt) async throws -> NativeWallet? {
+    static func open(pubky: String, attempt: PaykitOpenAttempt) async throws -> (host: WalletHost, wallet: NativeWallet)? {
         let database = PaykitWalletStore.databaseUrl(in: Env.paykitStorage)
         guard let enrollment = try enrollment(
             of: pubky,
@@ -33,7 +33,8 @@ enum PaykitRingWallet {
         ) else { return nil }
         try await PubkySessionService.shared.configureClient()
         try attempt.check()
-        return try await host(pubky: pubky, session: enrollment.session, storage: Env.paykitStorage).load(appId: enrollment.appId)
+        let host = try Self.host(pubky: pubky, session: enrollment.session, storage: Env.paykitStorage)
+        return try await (host, host.load(appId: enrollment.appId))
     }
 
     /// Its homeserver session is the one Ring granted, and only for its own pubky.
