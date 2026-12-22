@@ -151,7 +151,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
 
     /// The identity's account, which one installation at a time signs for.
     private final class Account {
-        var signer: ObjectIdentifier?
+        var signer: UUID?
     }
 
     private struct Killed: Error {}
@@ -165,13 +165,15 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         var onApprove: () -> Void = {}
         var onComplete: () -> Void = {}
         let account: Account
+        /// Not the object's address, which a later one may get.
+        private let installation = UUID()
 
         init(account: Account = Account()) {
             self.account = account
         }
 
         var isSigner: Bool {
-            account.signer == ObjectIdentifier(self)
+            account.signer == installation
         }
 
         private func run(_ step: Step) throws {
@@ -211,14 +213,14 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             authValues.insert([clientKey, authSecret])
             try run(.approve)
             onApprove()
-            account.signer = account.signer ?? ObjectIdentifier(self)
+            account.signer = account.signer ?? installation
             guard isSigner else { throw WalletError.SignerRestoreRequired }
             return SelfEnrollmentApproval(identity: Data([3]), claim: Data([4]), caps: "")
         }
 
         func restoreOwnSigner(identitySecret _: Data) async throws {
             try run(.restoreSigner)
-            account.signer = ObjectIdentifier(self)
+            account.signer = installation
         }
 
         func accept(reference: Data, identity _: Data, claim _: Data) async throws {
