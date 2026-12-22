@@ -622,6 +622,20 @@ final class PubkyAuthRequestTests: XCTestCase {
         }
     }
 
+    // MARK: - App requests
+
+    func testSigninWithAnUnreadableAppRequestIsRefused() {
+        for parameter in [
+            "x-pubky-dispatch-request=e30",
+            "x-pubky-dispatch-request",
+            "x-pubky-dispatch-claim=pubky-dispatch.v1.approval",
+            "x-pubky-dispatch-origin=https%3A%2F%2Fdispatch.example",
+            "%78-pubky-dispatch-request=e30",
+        ] {
+            XCTAssertThrowsError(try PubkyAuthRequest.parse(url: grantSigninUrl("&\(parameter)")), parameter)
+        }
+    }
+
     // MARK: - parseCapabilities
 
     func testParseCapabilitiesSingleEntry() {
