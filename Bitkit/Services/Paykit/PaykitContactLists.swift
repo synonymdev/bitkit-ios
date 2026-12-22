@@ -568,3 +568,13 @@ extension PaykitContactLists.Rails {
         )
     }
 }
+
+extension ActivityService {
+    /// Shows the contact on a payment received to an address or invoice only they got, also after they got a newer list.
+    func namePayments(from lists: PaykitContactLists = .shared, reservations: ReceiveAddressReservationStore = .shared) {
+        setPrivatePaykitContactResolvers(
+            invoice: { lists.contact(forPaymentHash: $0) },
+            onchainAddresses: { await reservations.contact(forAddresses: [$0] + $1) }
+        )
+    }
+}

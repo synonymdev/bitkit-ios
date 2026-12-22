@@ -827,6 +827,7 @@ struct AppScene: View {
 
     @Sendable
     private func setupTask() async {
+        CoreService.shared.activity.namePayments()
         AppReset.register(app: app, wallet: wallet, session: session, hardwareWallets: hwWalletManager, contacts: contactsManager)
 
         // Ahead of the orphaned keychain check, migration and wallet state: a pending wipe resumes here, even after a
