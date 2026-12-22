@@ -172,26 +172,40 @@ final class PaykitBitcoinTests: XCTestCase {
     func testProofJsonRoundTripsWithLowercaseHex() {
         let preimage = String(repeating: "AB", count: 32)
         let lightning = PaykitBitcoin.Proof.lightning(preimage: preimage)
-        XCTAssertEqual(lightning.data, preimage.lowercased())
         XCTAssertEqual(
             String(data: lightning.json, encoding: .utf8),
             "{\"data\":\"\(preimage.lowercased())\",\"type\":\"bitcoin-bolt11-preimage\"}"
         )
-        XCTAssertEqual(PaykitBitcoin.Proof(json: lightning.json), lightning)
+        XCTAssertEqual(PaykitBitcoin.Proof(json: lightning.json), .lightning(preimage: preimage.lowercased()))
 
         let txid = String(repeating: "0F", count: 32)
-        let onchain = PaykitBitcoin.Proof.onchain(txid: txid)
-        XCTAssertEqual(String(data: onchain.json, encoding: .utf8), "{\"data\":\"\(txid.lowercased())\",\"type\":\"bitcoin-onchain-txid\"}")
-        XCTAssertEqual(PaykitBitcoin.Proof(json: onchain.json), onchain)
+        let hinted = PaykitBitcoin.Proof.onchain(script: "0014ABCD", txid: txid)
+        XCTAssertEqual(
+            String(data: hinted.json, encoding: .utf8),
+            "{\"script\":\"0014abcd\",\"txid\":\"\(txid.lowercased())\",\"type\":\"bitcoin-onchain-script\"}"
+        )
+        XCTAssertEqual(PaykitBitcoin.Proof(json: hinted.json), .onchain(script: "0014abcd", txid: txid.lowercased()))
+        let bare = PaykitBitcoin.Proof.onchain(script: "0014abcd", txid: nil)
+        XCTAssertEqual(String(data: bare.json, encoding: .utf8), "{\"script\":\"0014abcd\",\"type\":\"bitcoin-onchain-script\"}")
+        XCTAssertEqual(PaykitBitcoin.Proof(json: bare.json), bare)
     }
 
     func testMalformedProofJsonReadsNothing() {
         let hex = String(repeating: "ab", count: 32)
         let bodies = [
             "{\"type\":\"bitcoin-bolt12-preimage\",\"data\":\"\(hex)\"}",
-            "{\"type\":\"bitcoin-onchain-txid\",\"data\":\"\(hex.dropLast())\"}",
-            "{\"type\":\"bitcoin-onchain-txid\",\"data\":\"\(String(repeating: "zz", count: 32))\"}",
-            "{\"type\":\"bitcoin-onchain-txid\"}",
+            "{\"type\":\"bitcoin-bolt11-preimage\",\"data\":\"\(hex.dropLast())\"}",
+            "{\"type\":\"bitcoin-bolt11-preimage\",\"data\":\"\(String(repeating: "zz", count: 32))\"}",
+            "{\"type\":\"bitcoin-bolt11-preimage\",\"data\":\"\(String(repeating: "+a", count: 32))\"}",
+            "{\"type\":\"bitcoin-bolt11-preimage\"}",
+            "{\"type\":\"bitcoin-onchain-txid\",\"data\":\"\(hex)\"}",
+            "{\"type\":\"bitcoin-onchain-script\",\"data\":\"0014ab\"}",
+            "{\"type\":\"bitcoin-onchain-script\",\"script\":\"\"}",
+            "{\"type\":\"bitcoin-onchain-script\",\"script\":\"0014a\"}",
+            "{\"type\":\"bitcoin-onchain-script\",\"script\":\"0014AB\"}",
+            "{\"type\":\"bitcoin-onchain-script\",\"script\":\"0014zz\"}",
+            "{\"type\":\"bitcoin-onchain-script\",\"script\":\"0014ab\",\"txid\":\"\(hex.uppercased())\"}",
+            "{\"type\":\"bitcoin-onchain-script\",\"script\":\"0014ab\",\"txid\":\"\(hex.dropLast())\"}",
             "not json",
         ]
         for body in bodies {
@@ -210,12 +224,14 @@ final class PaykitBitcoinTests: XCTestCase {
         XCTAssertEqual(proof.settlementId, Data(SHA256.hash(data: preimage)))
     }
 
-    func testOnchainSettlementIdIsTheTxidAfterAOneByteTag() {
-        let txid = Data(repeating: 0xAB, count: 32)
-        let lower = PaykitBitcoin.Proof.onchain(txid: PaykitTestHex.string(txid))
-        let upper = PaykitBitcoin.Proof.onchain(txid: PaykitTestHex.string(txid).uppercased())
-        XCTAssertEqual(lower.settlementId, Data([0x01]) + txid)
-        XCTAssertEqual(upper.settlementId, lower.settlementId, "one transaction is one settlement")
-        XCTAssertNil(PaykitBitcoin.Proof(type: "other", data: PaykitTestHex.string(txid)).settlementId)
+    func testAnOnchainPaymentIsNamedByTheScriptOfTheAddressItPaid() throws {
+        let script = try XCTUnwrap(PaykitBitcoin.script(ofAddress: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"))
+        XCTAssertEqual(script, "0014751e76e8199196d454941c45d1b3a323f1433bd6")
+        XCTAssertNil(PaykitBitcoin.script(ofAddress: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t5"))
+
+        let id = try XCTUnwrap(PaykitBitcoin.Proof.onchain(script: script, txid: nil).settlementId)
+        XCTAssertEqual(PaykitTestHex.string(id), "010014751e76e8199196d454941c45d1b3a323f1433bd6")
+        let hinted = PaykitBitcoin.Proof.onchain(script: script, txid: String(repeating: "ab", count: 32))
+        XCTAssertEqual(hinted.settlementId, id, "A fee bump changes the transaction, not the settlement")
     }
 }

@@ -13,6 +13,20 @@ enum PaykitPayResult: Equatable {
     case refused(code: String)
     /// Paykit can't tell whether the payment went out: it may have, so it is shown as on its way, never as unsent.
     case unknown
+
+    /// Whether money left or may have, so the request is not offered for payment again.
+    var mayHaveGoneOut: Bool {
+        switch self {
+        case let .outcome(outcome): PaykitOutcomeRank(outcome) != .failed
+        case .unknown: true
+        case .mayBePaid, .refused: false
+        }
+    }
+
+    var attemptId: String? {
+        guard case let .outcome(outcome) = self else { return nil }
+        return PaykitOutcomeRank.attemptId(outcome)
+    }
 }
 
 /// A request this identity sent: the host's own order, kept before Paykit sends it.
@@ -86,6 +100,8 @@ protocol PaykitContactPayWallet: Sendable {
 /// The payer and payee calls the request flows make on the open Paykit wallet.
 protocol PaykitRequestsHost: Sendable {
     func incomingRequests() async throws -> [PaykitIncomingRequest]
+    /// The requests a payment is under way for, from the user's tap until Paykit's own record shows how it ended.
+    var requestsBeingPaid: Set<RequestId> { get }
     /// Pays the request, staging `plan` for the method. `held` is the request's own, which the Pay screen told the user about.
     func pay(_ id: RequestId, plan: PaykitPaymentPlan, held: PaymentRefusal?) async throws -> PaykitPayResult
     func decline(_ id: RequestId) async throws
@@ -113,6 +129,10 @@ protocol PaykitRequestsHost: Sendable {
 }
 
 extension PaykitRequestsHost {
+    var requestsBeingPaid: Set<RequestId> {
+        []
+    }
+
     func payContact(
         _: String,
         plan _: PaykitPaymentPlan,

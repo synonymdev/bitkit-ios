@@ -40,9 +40,9 @@ protocol PaykitPaymentRails: Sendable {
     /// When this wallet received `paymentHash` over Lightning for at least `msats`, in Unix milliseconds; nil when it
     /// hasn't settled here for that much.
     func receivedLightning(paymentHash: String, msats: UInt64) async throws -> UInt64?
-    /// When `txid` paying at least `sats` to `address` confirmed, in Unix milliseconds; nil before it confirms. Without an
-    /// address, what it paid to addresses Bitkit handed out as Paykit endpoints counts.
-    func receivedOnchain(txid: String, address: String?, sats: UInt64) async throws -> UInt64?
+    /// When the confirmed payments to `address`, added up in the order they confirmed and spent ones included, first
+    /// reached `sats`, in Unix milliseconds; nil while they don't. Throws when that can't be told now.
+    func receivedOnchain(address: String, sats: UInt64) async throws -> UInt64?
 }
 
 struct PaykitRailPayment: Equatable {
@@ -652,8 +652,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             return try await verifyUsdt(proof)
         }
         guard let parsed = PaykitBitcoin.Proof(json: proof.proofJson), let rail = Self.rail(of: proof.endpoint) else { return nil }
-        switch (rail, parsed.type) {
-        case (.lightning, PaykitBitcoin.Proof.lightningType):
+        switch (rail, parsed) {
+        case (.lightning, .lightning):
             // The preimage proves a payment of the hash, not its amount, which the received payment must cover.
             guard let hash = parsed.settlementId?.hex, let msats = PaykitBitcoin.msats(proof.amount) else { return nil }
             if let invoice = proof.payload, proof.endpoint == PaykitBitcoin.lightningBolt11,
@@ -661,27 +661,29 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             {
                 return nil
             }
-            do {
-                return try await rails.receivedLightning(paymentHash: hash, msats: msats)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                return nil
-            }
-        case (.onchain, PaykitBitcoin.Proof.onchainType):
-            // A payment to no named destination, such as a subscription period, has no payload: the payee doesn't know
-            // which of its addresses was paid. Paykit's settlement ID, the txid, keeps it from being credited twice.
-            guard let msats = PaykitBitcoin.msats(proof.amount) else { return nil }
-            do {
-                return try await rails.receivedOnchain(txid: parsed.data, address: proof.payload, sats: PaykitBitcoin.satsRoundedUp(msats: msats))
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                // Unproven for this pass: Paykit asks again while the payment stays paid and not credited.
-                return nil
+            return try await Self.answered { try await self.rails.receivedLightning(paymentHash: hash, msats: msats) }
+        case let (.onchain, .onchain(script, _)):
+            // Without the address the request named, nothing ties the payment to the payer: a peer could present a
+            // stranger's payment to an address of ours. It stays unproven, and Paykit asks again after each receive.
+            guard let address = proof.payload, PaykitBitcoin.script(ofAddress: address) == script,
+                  let msats = PaykitBitcoin.msats(proof.amount)
+            else { return nil }
+            return try await Self.answered {
+                try await self.rails.receivedOnchain(address: address, sats: PaykitBitcoin.satsRoundedUp(msats: msats))
             }
         default:
             return nil
+        }
+    }
+
+    /// A read that fails is no answer, so it is thrown rather than read as a payment that isn't there. Paykit asks again.
+    private static func answered(_ body: () async throws -> UInt64?) async throws -> UInt64? {
+        do {
+            return try await body()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw MethodError.Unknown(reason: "received payments unavailable")
         }
     }
 
@@ -748,8 +750,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         if let preimage = attempt.preimage {
             return .paid(proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json, paidAtMs: attempt.paidAtMs)
         }
-        if let txid = attempt.txid {
-            return .paid(proofJson: PaykitBitcoin.Proof.onchain(txid: txid).json, paidAtMs: attempt.paidAtMs)
+        // Only an address with a script was ever paid.
+        if let txid = attempt.txid, let script = PaykitBitcoin.script(ofAddress: attempt.payload) {
+            return .paid(proofJson: PaykitBitcoin.Proof.onchain(script: script, txid: txid).json, paidAtMs: attempt.paidAtMs)
         }
         return .pending
     }
@@ -772,5 +775,12 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         } catch {
             throw MethodError.Unknown(reason: "journal unavailable")
         }
+    }
+}
+
+extension PaykitBitcoin {
+    /// The output script of an address, in lowercase hex; nil when it isn't a bitcoin address.
+    static func script(ofAddress address: String) -> String? {
+        try? SparkExitAddress.scriptPubKey(address).hex
     }
 }
