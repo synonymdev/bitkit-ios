@@ -304,7 +304,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     /// How long `pay` waits for a Lightning payment to settle before answering `Pending`; Paykit records the answer
     /// that comes later by itself.
-    static let lightningWait: Duration = .seconds(60)
+    static let lightningWait: Duration = .seconds(10)
     static let lightningPoll: Duration = .seconds(1)
 
     private let rails: PaykitPaymentRails
