@@ -1,0 +1,712 @@
+@testable import Bitkit
+import BitkitCore
+import Paykit
+import XCTest
+
+final class PaykitRingSignInTests: XCTestCase {
+    private static let pubky = "pubky" + String(repeating: "y", count: 52)
+    private static let otherPubky = "pubky" + String(repeating: "b", count: 52)
+
+    private enum Step: CaseIterable {
+        case begin, prepare, saveRequest, openRing, takeGrant, saveGrant, accept, saveAcceptance, install, saveEnrollment, adoptStore, acknowledge
+    }
+
+    private struct Killed: Error {}
+
+    /// One launch of Bitkit. Once killed, nothing it still does reaches the phone or a server.
+    private final class Launch: @unchecked Sendable {
+        var isAlive = true
+        var killAt: Step?
+        var killsAfterStep = false
+    }
+
+    /// The phone's keychain and stores, the relay, the homeserver and Pubky Ring, on a clock that only waits move.
+    private final class World: @unchecked Sendable {
+        private let lock = NSRecursiveLock()
+        private var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        private var events: [(at: Date, run: () async -> Void)] = []
+        private var secrets = 0
+
+        var saved: PaykitRingSignInState?
+        /// Every request saved so far, by its secret: Ring can still answer one Bitkit dropped.
+        var requests: [Data: PaykitRingSignInState] = [:]
+        var enrollment: PaykitEnrollmentState?
+        var hasPendingStore = false
+        var openedLinks: [URL] = []
+        var steps: [Step] = []
+        var grants: [Data: PubkyGrantSession] = [:]
+        var approvals: [String: DispatchApproval] = [:]
+        var startedRequests: [String: Data] = [:]
+        var cancelledRequests: Set<String> = []
+        var revoked: [String] = []
+        var acceptedIdentities: [String] = []
+        var installs = 0
+        var whileInstalling: () async -> Void = {}
+        var acknowledged: [(receipt: DispatchApprovalReceipt, at: Date)] = []
+        var acknowledgments: [DispatchAcknowledgment] = []
+        var approvalFailures: [DispatchApprovalError] = []
+        var installFailures: [Error] = []
+        var isRingInstalled = true
+        var ring: (URL) async -> Void = { _ in }
+
+        var now: Date {
+            lock.withLock { clock }
+        }
+
+        func after(_ seconds: TimeInterval, _ run: @escaping () async -> Void) {
+            lock.withLock { events.append((clock.addingTimeInterval(seconds), run)) }
+        }
+
+        func wait(_ seconds: TimeInterval) async {
+            let due = lock.withLock {
+                clock.addTimeInterval(seconds)
+                let due = events.filter { $0.at <= clock }
+                events.removeAll { $0.at <= clock }
+                return due
+            }
+            for event in due {
+                await event.run()
+            }
+            await Task.yield()
+        }
+
+        // MARK: Pubky Ring
+
+        func query(_ url: URL, _ name: String) -> String? {
+            URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == name }?.value
+        }
+
+        /// What Ring opens to return, with what it adds to an error.
+        func returnLink(_ request: URL, _ name: String, code: String? = nil) throws -> URL {
+            var link = try XCTUnwrap(query(request, name))
+            if let code {
+                link += "&errorCode=\(code.replacingOccurrences(of: "/", with: "%2F"))&errorMessage=Something+went+wrong"
+            }
+            return try XCTUnwrap(URL(string: link))
+        }
+
+        /// Ring sends its approval first, then the grant.
+        func approve(_ request: URL, as pubky: String = PaykitRingSignInTests.pubky, sendsApproval: Bool = true) {
+            lock.withLock {
+                guard let secret = query(request, "secret").map({ Data($0.utf8) }), let state = requests[secret] else {
+                    return XCTFail("Ring got no saved request")
+                }
+                if sendsApproval {
+                    approvals[state.link] = DispatchApproval(
+                        claim: Data([7]), receipt: DispatchApprovalReceipt(progress: Data([0]), retryAtMs: nil)
+                    )
+                }
+                grants[secret] = PubkyGrantSession(
+                    sessionSecret: "session-\(String(decoding: secret, as: UTF8.self))", publicKey: String(pubky.dropFirst(5)),
+                    clientId: PubkySessionService.clientID, capabilities: state.capabilities
+                )
+            }
+        }
+
+        // MARK: Bitkit's calls
+
+        private func step<T>(_ step: Step, _ launch: Launch, _ body: () throws -> T) throws -> T {
+            try lock.withLock {
+                guard launch.isAlive else { throw Killed() }
+                if launch.killAt == step, !launch.killsAfterStep {
+                    launch.isAlive = false
+                    throw Killed()
+                }
+                steps.append(step)
+                let value = try body()
+                if launch.killAt == step {
+                    launch.isAlive = false
+                    throw Killed()
+                }
+                return value
+            }
+        }
+
+        private static func saveStep(_ state: PaykitRingSignInState) -> Step? {
+            switch state.step {
+            case .waiting: .saveRequest
+            case .granted: .saveGrant
+            case .accepted: .saveAcceptance
+            case .acknowledging: nil
+            }
+        }
+
+        func calls(_ launch: Launch = Launch()) -> PaykitRingSignInCalls {
+            var randoms: UInt8 = 0
+            return PaykitRingSignInCalls(
+                begin: { _ in
+                    try self.step(.begin, launch) {
+                        self.hasPendingStore = true
+                        return (Data([0xA1]), "/pub/pubky-dispatch/v1/apps/a1.json")
+                    }
+                },
+                prepare: { _, grant in
+                    try self.step(.prepare, launch) {
+                        XCTAssertEqual(grant.capabilities, "/pub/pubky-dispatch/v1/apps/a1.json:rw")
+                        return Data([2])
+                    }
+                },
+                accept: { _, pubky, claim in
+                    try self.step(.accept, launch) {
+                        XCTAssertEqual(claim, Data([7]))
+                        self.acceptedIdentities.append(pubky)
+                    }
+                },
+                install: { _, _ in
+                    try self.step(.install, launch) {
+                        if !self.installFailures.isEmpty {
+                            throw self.installFailures.removeFirst()
+                        }
+                    }
+                    await self.whileInstalling()
+                },
+                adoptStore: {
+                    try self.step(.adoptStore, launch) {
+                        self.installs += self.hasPendingStore ? 1 : 0
+                        self.hasPendingStore = false
+                    }
+                },
+                discardStore: { self.lock.withLock { if launch.isAlive { self.hasPendingStore = false } } },
+                startGrant: { capabilities, key, secret in
+                    try self.lock.withLock {
+                        guard launch.isAlive else { throw Killed() }
+                        self.secrets += secret == nil ? 1 : 0
+                        let secret = secret ?? Data("s\(self.secrets)".utf8)
+                        let id = "request-\(String(decoding: secret, as: UTF8.self))"
+                        self.startedRequests[id] = secret
+                        self.cancelledRequests.remove(id)
+                        return PubkyGrantAuthRequest(
+                            requestId: id,
+                            authUrl: "pubkyauth://signin_grant?caps=\(capabilities)&secret=\(String(decoding: secret, as: UTF8.self))",
+                            clientId: PubkySessionService.clientID, clientKey: Data([1]), clientSecretKey: key ?? "key", authSecret: secret,
+                            capabilities: capabilities
+                        )
+                    }
+                },
+                awaitGrant: { id, seconds in
+                    let grant = try self.lock.withLock { () throws -> PubkyGrantSession? in
+                        guard launch.isAlive else { throw Killed() }
+                        guard let secret = self.startedRequests[id], self.grants[secret] != nil else { return nil }
+                        // The relay hands a grant out once.
+                        return try self.step(.takeGrant, launch) { self.grants.removeValue(forKey: secret) }
+                    }
+                    if let grant {
+                        return grant
+                    }
+                    await self.wait(TimeInterval(seconds))
+                    throw PubkyError.Transport(reason: "not approved in time")
+                },
+                cancelGrant: { id in self.lock.withLock { _ = self.cancelledRequests.insert(id) } },
+                revoke: { session in self.lock.withLock { if launch.isAlive { self.revoked.append(session) } } },
+                link: { url, _ in "\(url)&request=signed" },
+                awaitApproval: { link, seconds in
+                    let approval = try self.lock.withLock { () throws -> DispatchApproval? in
+                        guard launch.isAlive else { throw Killed() }
+                        if !self.approvalFailures.isEmpty {
+                            throw self.approvalFailures.removeFirst()
+                        }
+                        return self.approvals[link]
+                    }
+                    if approval == nil {
+                        await self.wait(TimeInterval(seconds))
+                    }
+                    return approval
+                },
+                acknowledge: { link, receipt in
+                    try self.step(.acknowledge, launch) {
+                        self.acknowledged.append((receipt, self.clock))
+                        guard self.acknowledgments.isEmpty else { return self.acknowledgments.removeFirst() }
+                        self.approvals[link] = nil
+                        return .complete
+                    }
+                },
+                openRing: { url in
+                    guard (try? self.step(.openRing, launch) { self.openedLinks.append(url) }) != nil, self.isRingInstalled else { return false }
+                    await self.ring(url)
+                    return true
+                },
+                loadState: { self.lock.withLock { self.saved } },
+                saveState: { state in
+                    guard let step = Self.saveStep(state) else {
+                        return self.lock.withLock { if launch.isAlive { self.saved = state } }
+                    }
+                    try self.step(step, launch) {
+                        self.saved = state
+                        self.requests[state.authSecret] = state
+                    }
+                },
+                deleteState: { self.lock.withLock { if launch.isAlive { self.saved = nil } } },
+                saveEnrollment: { state in try self.step(.saveEnrollment, launch) { self.enrollment = state } },
+                random: { count in
+                    randoms += 1
+                    return Data(repeating: randoms, count: count)
+                },
+                now: { self.now },
+                sleep: { duration in await self.wait(TimeInterval(duration.components.seconds)) }
+            )
+        }
+    }
+
+    private let world = World()
+
+    private func waitForAcknowledgment() async {
+        for _ in 0 ..< 10000 where world.saved != nil {
+            await Task.yield()
+        }
+    }
+
+    // MARK: - Endings
+
+    func testRingsApprovalEnrollsBitkitWithTheSessionRingGranted() async {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        world.ring = { [world] url in
+            world.approve(url)
+            _ = try? await signIn.receive(world.returnLink(url, "x-success"))
+        }
+
+        let ending = await signIn.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .signedIn)
+        XCTAssertEqual(world.acceptedIdentities, [Self.pubky])
+        XCTAssertEqual(world.enrollment?.identity, Self.pubky)
+        XCTAssertEqual(world.enrollment?.appId, Data([0xA1]))
+        XCTAssertEqual(world.enrollment?.ringSession, "session-s1")
+        XCTAssertEqual(world.revoked, [])
+        await waitForAcknowledgment()
+        XCTAssertNil(world.saved, "The link and its secrets go once the relay is cleared")
+        XCTAssertEqual(world.acknowledged.count, 1)
+    }
+
+    func testTheRequestIsSavedBeforeRingOpensAndNothingListensMeanwhile() async {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        world.ring = { [world] url in
+            XCTAssertNotNil(world.saved)
+            XCTAssertEqual(world.cancelledRequests, ["request-s1"], "Only the listener Bitkit starts once Ring is open takes the grant")
+            _ = try? await signIn.receive(world.returnLink(url, "x-cancel"))
+        }
+
+        _ = await signIn.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(world.openedLinks.count, 1)
+    }
+
+    func testACancelInRingEndsTheSignInAndLeavesNothing() async {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        world.ring = { [world] url in _ = try? await signIn.receive(world.returnLink(url, "x-cancel")) }
+        let start = world.now
+
+        let ending = await signIn.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .cancelled)
+        XCTAssertLessThanOrEqual(world.now.timeIntervalSince(start), 5)
+        XCTAssertNil(world.saved)
+        XCTAssertNil(world.enrollment)
+        XCTAssertFalse(world.hasPendingStore)
+    }
+
+    func testAnApprovalOnTheRelayWinsOverTheReturnLink() async {
+        for (name, code) in [("x-cancel", nil), ("x-error", "dispatch-refused/request"), ("x-error", "AUTH_ERROR")] {
+            let world = World()
+            let signIn = PaykitRingSignIn(calls: world.calls())
+            world.ring = { url in
+                world.approve(url)
+                _ = try? await signIn.receive(world.returnLink(url, name, code: code))
+            }
+
+            let ending = await signIn.signIn(pubky: Self.pubky)
+
+            XCTAssertEqual(ending, .signedIn, "\(name) \(code ?? "")")
+        }
+    }
+
+    func testARefusalIsFinal() async {
+        for code in ["other-pubky", "managed-by-app", "first-account-present", "request", "link", "other-signer", "from-a-later-ring"] {
+            let world = World()
+            let signIn = PaykitRingSignIn(calls: world.calls())
+            world.ring = { url in _ = try? await signIn.receive(world.returnLink(url, "x-error", code: "dispatch-refused/\(code)")) }
+
+            let ending = await signIn.signIn(pubky: Self.pubky)
+
+            XCTAssertEqual(ending, .failed, code)
+            XCTAssertNil(world.saved, code)
+            XCTAssertFalse(world.hasPendingStore, code)
+            let resumed = await signIn.resume()
+            XCTAssertNil(resumed, code)
+        }
+    }
+
+    func testAFailedApprovalEndsTheWaitButASecondOneInRingStillSignsIn() async throws {
+        for code in ["AUTH_FAILED", "AUTH_ERROR", "dispatch-refused/first-enrollment-held", "SOMETHING_NEW"] {
+            let world = World()
+            let signIn = PaykitRingSignIn(calls: world.calls())
+            world.ring = { url in _ = try? await signIn.receive(world.returnLink(url, "x-error", code: code)) }
+
+            let failed = await signIn.signIn(pubky: Self.pubky)
+            XCTAssertEqual(failed, .failed, code)
+            XCTAssertNotNil(world.saved, code)
+
+            let url = try XCTUnwrap(world.openedLinks.first)
+            world.approve(url)
+            let isOurs = try await signIn.receive(world.returnLink(url, "x-success"))
+            XCTAssertTrue(isOurs, code)
+            let resumed = await signIn.resume()
+
+            XCTAssertEqual(resumed?.pubky, Self.pubky, code)
+            XCTAssertEqual(resumed?.ending, .signedIn, code)
+        }
+    }
+
+    func testAnApprovalRingKeepsIsWaitedForUpToAnHour() async {
+        for code in ["dispatch-pending/retry", "dispatch-pending/clock", "dispatch-pending/unconfirmed", "dispatch-pending/later"] {
+            let world = World()
+            let signIn = PaykitRingSignIn(calls: world.calls())
+            world.ring = { url in
+                _ = try? await signIn.receive(world.returnLink(url, "x-error", code: code))
+                world.after(50 * 60) { world.approve(url) }
+            }
+
+            let ending = await signIn.signIn(pubky: Self.pubky)
+
+            XCTAssertEqual(ending, .signedIn, code)
+        }
+    }
+
+    func testARequestNobodyAnswersEndsAfterAnHour() async {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let start = world.now
+
+        let ending = await signIn.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .failed)
+        XCTAssertEqual(world.now.timeIntervalSince(start), 60 * 60, accuracy: 60)
+        XCTAssertNil(world.saved)
+    }
+
+    func testRingNotInstalledFailsAndLeavesNothing() async {
+        world.isRingInstalled = false
+
+        let ending = await PaykitRingSignIn(calls: world.calls()).signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .failed)
+        XCTAssertNil(world.saved)
+        XCTAssertFalse(world.hasPendingStore)
+    }
+
+    func testAReturnWithoutAnApprovalOnTheRelayFailsSoon() async {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        world.ring = { [world] url in _ = try? await signIn.receive(world.returnLink(url, "x-success")) }
+        let start = world.now
+
+        let ending = await signIn.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .failed)
+        XCTAssertLessThanOrEqual(world.now.timeIntervalSince(start), 90)
+        XCTAssertNil(world.saved)
+    }
+
+    func testAnApprovalSignsInWithoutAReturn() async {
+        world.ring = { [world] url in world.after(20) { world.approve(url) } }
+
+        let ending = await PaykitRingSignIn(calls: world.calls()).signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .signedIn)
+    }
+
+    // MARK: - What Ring sent
+
+    func testAnotherPubkysGrantIsSignedOutAndEnrollsNothing() async {
+        world.ring = { [world] url in world.approve(url, as: Self.otherPubky) }
+
+        let ending = await PaykitRingSignIn(calls: world.calls()).signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .failed)
+        XCTAssertEqual(world.revoked, ["session-s1"])
+        XCTAssertEqual(world.acceptedIdentities, [])
+        XCTAssertNil(world.enrollment)
+        XCTAssertNil(world.saved)
+    }
+
+    func testAGrantWhoseApprovalTheRelayDroppedIsSignedOut() async {
+        let launch = Launch()
+        world.ring = { [world] url in world.approve(url, sendsApproval: false) }
+
+        let ending = await PaykitRingSignIn(calls: world.calls(launch)).signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .failed)
+        XCTAssertNil(world.saved)
+        XCTAssertNil(world.enrollment)
+        for _ in 0 ..< 10000 where world.revoked.isEmpty {
+            await Task.yield()
+        }
+        XCTAssertEqual(world.revoked, ["session-s1"])
+    }
+
+    func testARelayThatFailsForAWhileIsAskedAgain() async {
+        world.approvalFailures = [.Unavailable, .Server(status: 503, retryAfterMs: 1000)]
+        world.ring = { [world] url in world.approve(url) }
+
+        let ending = await PaykitRingSignIn(calls: world.calls()).signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .signedIn)
+    }
+
+    func testAnInstallThatCouldNotFinishGoesOnLaterWithoutRing() async {
+        world.installFailures = [WalletError.Storage(failure: .Unavailable)]
+        world.ring = { [world] url in world.approve(url) }
+        let signIn = PaykitRingSignIn(calls: world.calls())
+
+        let failed = await signIn.signIn(pubky: Self.pubky)
+        let resumed = await signIn.resume()
+
+        XCTAssertEqual(failed, .failed)
+        XCTAssertEqual(resumed?.ending, .signedIn)
+        XCTAssertEqual(world.openedLinks.count, 1)
+        XCTAssertEqual(world.acceptedIdentities.count, 1)
+    }
+
+    // MARK: - Return links
+
+    func testOnlyTheWaitingSignInsOwnReturnLinkCounts() async {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        world.ring = { [world] url in
+            guard let nonce = world.saved?.returnNonce else { return XCTFail("no saved request") }
+            for link in [
+                "bitkit://paykit-ring/cancel",
+                "bitkit://paykit-ring/cancel?nonce=",
+                "bitkit://paykit-ring/cancel?nonce=\(nonce)0",
+                "bitkit://paykit-ring/cancel?nonce=\(nonce)&nonce=\(nonce)",
+                "bitkit://paykit-ring/other?nonce=\(nonce)",
+                "bitkit://other/cancel?nonce=\(nonce)",
+                "other://paykit-ring/cancel?nonce=\(nonce)",
+            ] {
+                let isOurs = await signIn.receive(URL(string: link)!)
+                XCTAssertFalse(isOurs, link)
+            }
+            world.after(10) { world.approve(url) }
+        }
+
+        let ending = await signIn.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .signedIn)
+    }
+
+    func testTheSameReturnLinkTwiceSignsInOnce() async throws {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        world.ring = { [world] url in
+            world.approve(url)
+            for _ in 0 ..< 2 {
+                _ = try? await signIn.receive(world.returnLink(url, "x-success"))
+            }
+        }
+        _ = await signIn.signIn(pubky: Self.pubky)
+        await waitForAcknowledgment()
+
+        let isOurs = try await signIn.receive(world.returnLink(XCTUnwrap(world.openedLinks.first), "x-success"))
+        let resumed = await signIn.resume()
+
+        XCTAssertFalse(isOurs)
+        XCTAssertNil(resumed)
+        XCTAssertEqual(world.installs, 1)
+    }
+
+    func testANewSignInEndsTheOneBeforeAndItsReturnLink() async {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let second = expectation(description: "second sign-in")
+        world.ring = { [world] url in
+            guard world.openedLinks.count == 1 else {
+                let isOurs = try? await signIn.receive(world.returnLink(world.openedLinks[0], "x-cancel"))
+                XCTAssertEqual(isOurs, false)
+                world.after(10) { world.approve(url) }
+                return
+            }
+            Task {
+                let ending = await signIn.signIn(pubky: Self.pubky)
+                XCTAssertEqual(ending, .signedIn)
+                second.fulfill()
+            }
+            for _ in 0 ..< 10000 where world.saved != nil {
+                await Task.yield()
+            }
+        }
+
+        let first = await signIn.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(first, .cancelled)
+        await fulfillment(of: [second], timeout: 10)
+        XCTAssertEqual(world.enrollment?.ringSession, "session-s2")
+        XCTAssertEqual(world.installs, 1)
+    }
+
+    // MARK: - Kills
+
+    func testAKillAtAnyStepAfterRingOpenedGoesOnAtTheNextLaunch() async {
+        for step in [Step.saveGrant, .accept, .saveAcceptance, .install, .saveEnrollment, .adoptStore] {
+            for killsAfterStep in [false, true] where step != .saveGrant || killsAfterStep {
+                let world = World()
+                let launch = Launch()
+                launch.killAt = step
+                launch.killsAfterStep = killsAfterStep
+                world.ring = { url in world.approve(url) }
+                _ = await PaykitRingSignIn(calls: world.calls(launch)).signIn(pubky: Self.pubky)
+                XCTAssertFalse(launch.isAlive, "\(step)")
+
+                let resumed = await PaykitRingSignIn(calls: world.calls()).resume()
+
+                XCTAssertEqual(resumed?.ending, .signedIn, "\(step) after=\(killsAfterStep)")
+                XCTAssertEqual(world.enrollment?.ringSession, "session-s1", "\(step) after=\(killsAfterStep)")
+                XCTAssertEqual(world.installs, 1, "\(step) after=\(killsAfterStep)")
+                XCTAssertEqual(world.openedLinks.count, 1, "The user approves once")
+                XCTAssertEqual(world.revoked, [])
+            }
+        }
+    }
+
+    func testAKillWhileRingIsOpenFindsTheApprovalAtTheNextLaunch() async throws {
+        let launch = Launch()
+        world.ring = { [world] url in
+            launch.isAlive = false
+            world.approve(url)
+        }
+        _ = await PaykitRingSignIn(calls: world.calls(launch)).signIn(pubky: Self.pubky)
+
+        let relaunched = PaykitRingSignIn(calls: world.calls())
+        let isOurs = try await relaunched.receive(world.returnLink(XCTUnwrap(world.openedLinks.first), "x-success"))
+        let resumed = await relaunched.resume()
+
+        XCTAssertTrue(isOurs)
+        XCTAssertEqual(resumed?.ending, .signedIn)
+    }
+
+    /// The relay hands the grant out once, so only a new approval helps.
+    func testAKillBetweenTakingAndSavingTheGrantFailsAndLeavesNothing() async {
+        let launch = Launch()
+        launch.killAt = .takeGrant
+        launch.killsAfterStep = true
+        world.ring = { [world] url in world.approve(url) }
+        _ = await PaykitRingSignIn(calls: world.calls(launch)).signIn(pubky: Self.pubky)
+
+        let resumed = await PaykitRingSignIn(calls: world.calls()).resume()
+
+        XCTAssertEqual(resumed?.ending, .failed)
+        XCTAssertNil(world.saved)
+        XCTAssertNil(world.enrollment)
+    }
+
+    func testAKillBeforeRingOpensLeavesNothingToResumeOrIsAskedAgain() async {
+        for step in [Step.begin, .prepare] {
+            let world = World()
+            let launch = Launch()
+            launch.killAt = step
+            _ = await PaykitRingSignIn(calls: world.calls(launch)).signIn(pubky: Self.pubky)
+
+            let relaunched = PaykitRingSignIn(calls: world.calls())
+            let resumed = await relaunched.resume()
+            XCTAssertNil(resumed)
+            world.ring = { url in world.approve(url) }
+            let ending = await relaunched.signIn(pubky: Self.pubky)
+            XCTAssertEqual(ending, .signedIn)
+        }
+    }
+
+    func testAKillBeforeTheRelayIsClearedClearsItAtTheNextLaunchWithoutSigningInAgain() async {
+        let launch = Launch()
+        launch.killAt = .acknowledge
+        world.ring = { [world] url in world.approve(url) }
+        let ending = await PaykitRingSignIn(calls: world.calls(launch)).signIn(pubky: Self.pubky)
+        XCTAssertEqual(ending, .signedIn)
+        for _ in 0 ..< 10000 where launch.isAlive {
+            await Task.yield()
+        }
+
+        let resumed = await PaykitRingSignIn(calls: world.calls()).resume()
+
+        XCTAssertNil(resumed)
+        await waitForAcknowledgment()
+        XCTAssertNil(world.saved)
+        XCTAssertEqual(world.approvals, [:])
+        XCTAssertEqual(world.installs, 1)
+    }
+
+    // MARK: - Clearing the relay
+
+    func testAnUnfinishedAcknowledgmentGoesOnFromItsLastReceiptAndNotTooEarly() async throws {
+        let retryAt = world.now.addingTimeInterval(30)
+        let next = DispatchApprovalReceipt(progress: Data([1]), retryAtMs: UInt64(retryAt.timeIntervalSince1970 * 1000))
+        world.acknowledgments = [.incomplete(receipt: next, error: .Server(status: 429, retryAfterMs: 30000))]
+        world.ring = { [world] url in world.approve(url) }
+
+        let ending = await PaykitRingSignIn(calls: world.calls()).signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .signedIn, "The user doesn't wait for the relay")
+        await waitForAcknowledgment()
+        XCTAssertEqual(world.acknowledged.map(\.receipt.progress), [Data([0]), Data([1])])
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(world.acknowledged.last).at, retryAt)
+        XCTAssertNil(world.saved)
+    }
+
+    // MARK: - Sign-out and wipe
+
+    func testASignOutWhileWaitingEndsTheSignInForGood() async {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let signedOut = expectation(description: "signed out")
+        world.ring = { [world] url in
+            world.after(30) {
+                Task {
+                    await signIn.stop()
+                    signedOut.fulfill()
+                }
+                for _ in 0 ..< 10000 where world.saved != nil {
+                    await Task.yield()
+                }
+                world.approve(url)
+            }
+        }
+
+        let ending = await signIn.signIn(pubky: Self.pubky)
+
+        await fulfillment(of: [signedOut], timeout: 10)
+        XCTAssertEqual(ending, .cancelled)
+        XCTAssertNil(world.saved)
+        XCTAssertNil(world.enrollment)
+        XCTAssertFalse(world.hasPendingStore)
+        XCTAssertTrue(world.cancelledRequests.contains("request-s1"))
+        let resumed = await signIn.resume()
+        XCTAssertNil(resumed)
+    }
+
+    func testAWipeWhileTheWalletInstallsBringsNoStoreBack() async {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        world.ring = { [world] url in world.approve(url) }
+        world.whileInstalling = { [world] in
+            Task { await signIn.stop() }
+            for _ in 0 ..< 10000 where world.saved != nil {
+                await Task.yield()
+            }
+        }
+
+        let ending = await signIn.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .cancelled)
+        XCTAssertEqual(world.installs, 0)
+        XCTAssertNil(world.enrollment)
+        XCTAssertNil(world.saved)
+        for _ in 0 ..< 10000 where world.revoked.isEmpty {
+            await Task.yield()
+        }
+        XCTAssertEqual(world.revoked, ["session-s1"])
+    }
+
+    func testASignOutAfterTheGrantSignsItsSessionOut() async {
+        let launch = Launch()
+        launch.killAt = .accept
+        world.ring = { [world] url in world.approve(url) }
+        _ = await PaykitRingSignIn(calls: world.calls(launch)).signIn(pubky: Self.pubky)
+        XCTAssertEqual(world.saved?.unusedSession, "session-s1")
+
+        await PaykitRingSignIn(calls: world.calls()).stop()
+
+        XCTAssertEqual(world.revoked, ["session-s1"])
+        XCTAssertNil(world.saved)
+        XCTAssertNil(world.enrollment)
+    }
+}
