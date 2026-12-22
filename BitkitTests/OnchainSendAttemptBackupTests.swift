@@ -275,6 +275,22 @@ final class OnchainSendAttemptBackupTests: XCTestCase {
         XCTAssertTrue(try decoded.restored(wallet: Self.goldenWallet()).isSparkFunding)
     }
 
+    func testAnAndroidBackupTellsWhichPaykitPaymentItsSendIs() throws {
+        let envelope = try JSONDecoder().decode(WalletBackupV1.self, from: Self.completeAttemptGolden())
+        let wire = try XCTUnwrap(envelope.paykitPaymentState?.activeOnchainAttempt)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(wire)) as? [String: Any])
+        object["requestId"] = nil
+        object["payerIdentity"] = nil
+        let ordinary = try JSONDecoder().decode(OnchainSendAttemptBackup.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertNil(try ordinary.restored(wallet: Self.goldenWallet()).requestId)
+
+        object["paykitAttemptId"] = "attempt"
+        let paykit = try JSONDecoder().decode(OnchainSendAttemptBackup.self, from: JSONSerialization.data(withJSONObject: object))
+        let restored = try paykit.restored(wallet: Self.goldenWallet())
+        XCTAssertEqual(restored.paykitAttemptId, "attempt")
+        XCTAssertEqual(try OnchainSendAttemptBackup(restored, wallet: Self.goldenWallet()).restored(wallet: Self.goldenWallet()), restored)
+    }
+
     func testCandidateFeeRatesRoundtripAndRejectForeignOrMalformedRates() throws {
         let envelope = try JSONDecoder().decode(WalletBackupV1.self, from: Self.completeAttemptGolden())
         let state = try XCTUnwrap(envelope.paykitPaymentState)
