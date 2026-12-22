@@ -85,6 +85,23 @@ final class ProfileRecoveryUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["ProfileFixturePendingID"].label, "None")
     }
 
+    func testDisconnectConfirmedAfterTheProfileCameBackSaysToTryAgain() {
+        app.terminate()
+        app.launchArguments.append("-profile-restore-under-alert")
+        app.launch()
+        XCTAssertTrue(app.staticTexts["ProfileCachedName"].waitForExistence(timeout: uiTimeout))
+        scrollToBottom()
+        app.buttons["ProfileSignOut"].tap()
+        let confirm = app.alerts.buttons["Disconnect"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: uiTimeout))
+        XCTAssertTrue(app.staticTexts["ProfileViewName"].waitForExistence(timeout: uiTimeout))
+        XCTAssertTrue(confirm.exists, "The alert stays open when the profile comes back behind it")
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["Please try again."].waitForExistence(timeout: uiTimeout))
+        XCTAssertEqual(app.staticTexts["ProfileFixtureLocalState"].label, "Credentials: present, watermark: 42, remote: 0")
+        XCTAssertEqual(app.staticTexts["ProfileFixturePendingID"].label, "None")
+    }
+
     func testFailedDisconnectRetainsSafetyStateUntilExplicitLocalCompletion() {
         XCTAssertTrue(app.staticTexts["ProfileViewName"].waitForExistence(timeout: 10))
         scrollToBottom()

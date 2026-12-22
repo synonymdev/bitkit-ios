@@ -173,8 +173,30 @@
             local.credentialsPresent
         }
 
+        /// Shows the cached name until the session is back, and brings it back while the Disconnect alert is open.
+        private let restoresUnderAlert = ProcessInfo.processInfo.arguments.contains("-profile-restore-under-alert")
+
+        override var cachedProfilePreview: PubkyProfile? {
+            restoresUnderAlert && local.credentialsPresent ? Self.savedProfile : nil
+        }
+
+        override func prepareRemoval(action: RemovalAction, contacts: ContactsManager? = nil,
+                                     expectedOwner: RemovalPresentationOwner? = nil) async throws -> RemovalConfirmation
+        {
+            let confirmation = try await super.prepareRemoval(action: action, contacts: contacts, expectedOwner: expectedOwner)
+            if restoresUnderAlert, currentSession == nil {
+                Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    restoreSession()
+                    profile = Self.savedProfile
+                }
+            }
+            return confirmation
+        }
+
         override var profileForDisplay: PubkyProfile? {
-            local.credentialsPresent ? profile ?? Self.savedProfile : nil
+            guard !restoresUnderAlert else { return profile }
+            return local.credentialsPresent ? profile ?? Self.savedProfile : nil
         }
 
         override var publicKeyForDisplay: String? {
@@ -187,6 +209,7 @@
         ) async {}
 
         override func loadProfile() async {
+            guard !restoresUnderAlert else { return }
             let operation = beginOperation("load")
             guard hasLoaded else {
                 record("\(operation) skipped initial load")

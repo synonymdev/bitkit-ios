@@ -71,24 +71,9 @@ struct ProfileView: View {
     }
 
     var body: some View {
-        Group {
-            if pubkyProfile.removalRecovery != .ready, !isSigningOut {
-                ProfileRemovalRecoveryView()
-            } else if let profile = pubkyProfile.profileForDisplay {
-                profileContent(profile)
-            } else if pubkyProfile.isLoadingProfile || !pubkyProfile.isAuthenticated, let cachedProfile = pubkyProfile.cachedProfilePreview {
-                cachedProfileContent(cachedProfile)
-            } else {
-                VStack(spacing: 0) {
-                    navigationBar
-
-                    if isRefreshing || pubkyProfile.isRestoringSession || pubkyProfile.isLoadingProfile {
-                        loadingContent
-                    } else {
-                        emptyContent
-                    }
-                }
-            }
+        // A restore swaps the content under an open Disconnect alert, so the alert hangs on a container that stays.
+        ZStack {
+            content
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay {
@@ -103,13 +88,6 @@ struct ProfileView: View {
         .bottomSafeAreaPadding()
         .background(Color.customBlack)
         .navigationBarHidden(true)
-        .task {
-            if screenOwner == nil {
-                screenOwner = pubkyProfile.removalPresentationOwner
-            }
-            await refreshProfile()
-            restoreScreenOwner()
-        }
         .onChange(of: pubkyProfile.isRestoringSession ? nil : pubkyProfile.currentSession) {
             restoreScreenOwner()
         }
@@ -132,6 +110,35 @@ struct ProfileView: View {
             Button(t("common__dialog_cancel"), role: .cancel) { pubkyProfile.cancelRemovalConfirmation(signOutConfirmation) }
         } message: {
             Text(t("profile__sign_out_description"))
+        }
+    }
+
+    private var content: some View {
+        Group {
+            if pubkyProfile.removalRecovery != .ready, !isSigningOut {
+                ProfileRemovalRecoveryView()
+            } else if let profile = pubkyProfile.profileForDisplay {
+                profileContent(profile)
+            } else if pubkyProfile.isLoadingProfile || !pubkyProfile.isAuthenticated, let cachedProfile = pubkyProfile.cachedProfilePreview {
+                cachedProfileContent(cachedProfile)
+            } else {
+                VStack(spacing: 0) {
+                    navigationBar
+
+                    if isRefreshing || pubkyProfile.isRestoringSession || pubkyProfile.isLoadingProfile {
+                        loadingContent
+                    } else {
+                        emptyContent
+                    }
+                }
+            }
+        }
+        .task {
+            if screenOwner == nil {
+                screenOwner = pubkyProfile.removalPresentationOwner
+            }
+            await refreshProfile()
+            restoreScreenOwner()
         }
     }
 
