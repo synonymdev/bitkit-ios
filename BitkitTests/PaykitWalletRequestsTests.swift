@@ -561,8 +561,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
             oneTime(payee: blocked.bytes), oneTime(payee: blocked.bytes, status: .cancelled), oneTime(payee: other.bytes),
         ])
         await wallet.set(blocked: [])
-        // A payment being prepared reads the deny list again.
-        _ = try await host.pay(request(from: other.bytes).id, plan: lightningPlan)
         await host.afterReceive(wallet)
         let allIncoming = try await host.incomingRequests()
         let allSent = try await host.sentRequests()
@@ -631,7 +629,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await reading.value
     }
 
-    func testTheDenyListIsReadOnceAfterAReceiveAndByNoList() async throws {
+    func testTheDenyListIsReadOnceAfterEachReceiveAndByNoList() async throws {
         let wallet = try XCTUnwrap(wallet)
         let host = host()
 
@@ -645,7 +643,23 @@ final class PaykitWalletRequestsTests: XCTestCase {
         _ = try await host.incomingRequests()
         _ = try await host.sentRequests()
         reads = await wallet.blockedReads
-        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(reads, 2)
+    }
+
+    func testABlockMadeInAnotherAppHidesTheContactAfterTheNextReceive() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let contact = try key(1)
+        await wallet.set(requests: [oneTime(payee: contact.bytes, status: .paid)])
+        let host = host()
+        await host.afterReceive(wallet)
+        var incoming = try await host.incomingRequests()
+        XCTAssertEqual(incoming.count, 1)
+
+        await wallet.set(blocked: [contact.bytes])
+        await host.afterReceive(wallet)
+
+        incoming = try await host.incomingRequests()
+        XCTAssertTrue(incoming.isEmpty)
     }
 
     func testAFailedReadKeepsTheLastDenyList() async throws {
@@ -658,7 +672,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await host.afterReceive(wallet)
 
         await wallet.set(blockedError: .Closed)
-        _ = try await host.pay(request(from: other.bytes).id, plan: lightningPlan)
         await host.afterReceive(wallet)
 
         let incoming = try await host.incomingRequests()
