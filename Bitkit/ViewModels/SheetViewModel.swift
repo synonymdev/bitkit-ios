@@ -14,7 +14,6 @@ enum SheetID: String, CaseIterable {
     case pubkyAuthApproval
     case notifications
     case paymentRequests
-    case subscription
     case quickpay
     case nfcIntro
     case usdtIntro
