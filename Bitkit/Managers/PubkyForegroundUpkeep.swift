@@ -4,7 +4,7 @@ import Foundation
 /// followed in the Shop become contacts without leaving the app.
 @MainActor
 struct PubkyForegroundUpkeep {
-    static let interval: Duration = .seconds(10)
+    nonisolated static let interval: Duration = .seconds(10)
 
     /// The signed-in pubky, nil while nothing may run for it.
     let publicKey: () -> String?
