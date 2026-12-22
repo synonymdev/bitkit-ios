@@ -5,6 +5,8 @@ import Foundation
 /// missing, and one this version doesn't know is written back as it was read. Shared with bitkit-android, which spells the
 /// parts the same way.
 struct PaykitWalletBackup: Codable, Equatable {
+    private static let signerIdsPart = "signerIds"
+
     private(set) var parts: [String: JSONValue]
 
     init(parts: [String: JSONValue] = [:]) {
@@ -24,20 +26,41 @@ struct PaykitWalletBackup: Codable, Equatable {
         parts.isEmpty
     }
 
-    /// Which signer of the identity this wallet is, in lowercase hex. A restored wallet carries on as that signer by it.
-    var signerId: Data? {
-        get { parts["signerId"]?.string?.hexaData }
-        set { parts["signerId"] = newValue.map { .string($0.hex) } }
+    /// Which signer of `identity` this wallet is, nil when nothing tells. A restored wallet carries on as that signer by it.
+    func signerId(of identity: Data) -> Data? {
+        signerIds[identity.hex]?.string?.hexaData
     }
 
-    /// The parts of `other` that are missing here.
+    mutating func setSignerId(_ signerId: Data, of identity: Data) {
+        signerIds[identity.hex] = .string(signerId.hex)
+    }
+
+    /// This wallet's signer ID for each identity it opened, by the identity's public key, both in lowercase hex.
+    private var signerIds: [String: JSONValue] {
+        get {
+            guard case let .object(signerIds) = parts[Self.signerIdsPart] else { return [:] }
+            return signerIds
+        }
+        set { parts[Self.signerIdsPart] = newValue.isEmpty ? nil : .object(newValue) }
+    }
+
+    /// The parts of `other` that are missing here. Signer IDs are compared identity by identity.
     func missing(from other: PaykitWalletBackup) -> PaykitWalletBackup {
-        PaykitWalletBackup(parts: other.parts.filter { $0.value != .null && (parts[$0.key] ?? .null) == .null })
+        var missing = PaykitWalletBackup(parts: Self.missing(from: other.parts, in: parts))
+        missing.signerIds = Self.missing(from: other.signerIds, in: signerIds)
+        return missing
     }
 
     /// Takes the parts of `other` that are missing here; what is here already stays.
     mutating func add(_ other: PaykitWalletBackup) {
-        parts.merge(missing(from: other).parts) { _, added in added }
+        let missing = missing(from: other)
+        let signerIds = signerIds.merging(missing.signerIds) { _, added in added }
+        parts.merge(missing.parts) { _, added in added }
+        self.signerIds = signerIds
+    }
+
+    private static func missing(from other: [String: JSONValue], in own: [String: JSONValue]) -> [String: JSONValue] {
+        other.filter { $0.value != .null && (own[$0.key] ?? .null) == .null }
     }
 }
 

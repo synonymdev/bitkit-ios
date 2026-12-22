@@ -397,14 +397,48 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         let saved = OSAllocatedUnfairLock<Data?>(initialState: nil)
         let store = PaykitWalletBackupStore(load: { saved.withLock { $0 } }, save: { data in saved.withLock { $0 = data } })
         let attempt = PaykitOpenAttempt()
-        let signerIds = PaykitSignerIdStore.backedUp(attempt, in: store)
+        let identity = Data(repeating: 0xAB, count: 32)
+        let signerIds = PaykitSignerIdStore.backedUp(attempt, identity: identity, in: store)
 
         try signerIds.save(Data([0x0A, 0xFF]))
         attempt.end()
 
         XCTAssertThrowsError(try signerIds.save(Data([2])))
         XCTAssertEqual(try signerIds.load(), Data([0x0A, 0xFF]))
-        XCTAssertEqual(try store.current().parts, ["signerId": .string("0aff")])
+        XCTAssertEqual(try store.current().parts, ["signerIds": .object([identity.hex: .string("0aff")])])
+    }
+
+    /// Opening another identity removes the store of the one before, so coming back enrolls anew.
+    func testAnIdentityOpenedAgainAfterAnotherOneRestoresItsOwnSigner() async throws {
+        let saved = OSAllocatedUnfairLock<Data?>(initialState: nil)
+        let store = PaykitWalletBackupStore(load: { saved.withLock { $0 } }, save: { data in saved.withLock { $0 = data } })
+        let (first, second) = (Account(), Account())
+        second.signerId = Data([9])
+        func open(_ account: Account, _ identity: UInt8) async throws -> FakeSteps {
+            let steps = FakeSteps(account: account)
+            let flow = PaykitEnrollmentFlow(
+                steps: steps, stateStore: MemoryStateStore(),
+                signerIds: .backedUp(PaykitOpenAttempt(), identity: Data(repeating: identity, count: 32), in: store), clientId: "bitkit.to",
+                identity: "pubky\(identity)"
+            )
+            _ = try await self.open(flow)
+            return steps
+        }
+        _ = try await open(first, 1)
+        _ = try await open(second, 2)
+
+        let again = try await open(first, 1)
+
+        XCTAssertTrue(again.isSigner)
+        XCTAssertEqual(again.calls, [.begin, .prepare, .approve, .restoreSigner, .approve, .accept, .complete])
+        XCTAssertEqual(try store.current().signerId(of: Data(repeating: 1, count: 32)), Data([2]))
+        XCTAssertEqual(try store.current().signerId(of: Data(repeating: 2, count: 32)), Data([9]))
+        let third = Account()
+        _ = try await self.open(flow(FakeSteps(account: third), MemoryStateStore()))
+        do {
+            _ = try await open(third, 3)
+            XCTFail("expected the open to fail")
+        } catch WalletError.SignerRestoreRequired {}
     }
 
     func testOfTwoPhonesTheOneSetUpLastKeepsSigningHoweverOftenEitherOpens() async throws {

@@ -265,10 +265,10 @@ final class PaykitWalletService: Sendable {
         )
         var identitySecret = secretKeyHex.hexaData
         defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
-        let flow = PaykitEnrollmentFlow(
+        let flow = try PaykitEnrollmentFlow(
             steps: PaykitSdkEnrollmentSteps(enrollment: WalletEnrollment(store: store), host: host),
             stateStore: stateStore,
-            signerIds: .backedUp(attempt),
+            signerIds: .backedUp(attempt, identity: PaykitWalletContacts.peer(identity)),
             clientId: PubkySessionService.clientID,
             identity: identity
         )
