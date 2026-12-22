@@ -2332,7 +2332,7 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
     }
 }
 
-private final class MemoryLegacyStorage: @unchecked Sendable {
+final class MemoryLegacyStorage: @unchecked Sendable {
     var data: Data?
     var proofs: Data?
     var usdtPayments: Data?

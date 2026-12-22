@@ -251,6 +251,14 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         try retained.save(to: storage)
         return retained
     }
+
+    /// Adds what another device still on 3.2 recorded since these fields were taken, so later uploads keep it too.
+    static func add(_ state: [String: JSONValue], to storage: Storage = .keychain) throws {
+        guard let data = try storage.load() else { return }
+        var retained = try JSONDecoder().decode(Self.self, from: data)
+        retained.paykitPaymentState = merged(retained.paykitPaymentState ?? [:], with: state)
+        try retained.save(to: storage)
+    }
 }
 
 // MARK: - Merging two copies
@@ -318,7 +326,7 @@ extension LegacyPaykitWalletBackup {
         let keys = Set(own.keys).union(other.keys)
         return .object(Dictionary(uniqueKeysWithValues: keys.map { key in
             (key, merged(own[key] ?? .null, with: other[key] ?? .null, by: rule(key)))
-        }))
+        }.filter { $0.1 != .null || own[$0.0] != nil }))
     }
 
     /// The entries only the other copy has, then this device's own.

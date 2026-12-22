@@ -922,6 +922,7 @@ class BackupService {
         _ additions: BackupMerge.WalletAdditions,
         transfers: TransferStorage = .shared,
         reservations: ReceiveAddressReservationStore = .shared,
+        legacyPaykit: LegacyPaykitWalletBackup.Storage = .keychain,
         defaults: UserDefaults = .standard
     ) async throws {
         guard !additions.isEmpty else { return }
@@ -937,6 +938,9 @@ class BackupService {
             additions.reservedReceiveIndexCeilings,
             legacyPublicAddresses: additions.legacyPublicAddresses
         )
+        if !additions.legacyPaykitState.isEmpty {
+            try LegacyPaykitWalletBackup.add(additions.legacyPaykitState, to: legacyPaykit)
+        }
         let accountIndexes = additions.highestWatchOnlyAccountIndexes
         if !accountIndexes.isEmpty {
             // UserDefaults is thread safe; the main actor serializes this write with the account manager's own.
