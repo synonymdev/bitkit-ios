@@ -4,6 +4,7 @@ import Combine
 import LDKNode
 import Paykit
 import SwiftUI
+import Vision
 import XCTest
 
 @MainActor
@@ -241,6 +242,29 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                 XCTAssertEqual(wallet.selectedUtxos != nil, !fails)
                 XCTAssertEqual(wallet.feeUtxos != nil, !fails)
             }
+        }
+    }
+
+    func testOnlyARequestFromBeforeARestoreSaysItMayHaveBeenCanceled() async throws {
+        snapshotAppDefaultsDomain()
+        for isHeld in [true, false] {
+            let app = AppViewModel()
+            let sheets = SheetViewModel()
+            sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+            app.scannedOnchainInvoice = invoice
+            app.selectedWalletToPayFrom = .onchain
+            app.contactPaymentContext = onchainRequest(isQuoted: false, isHeld: isHeld)
+            let wallet = ControlledSendWallet(operation: .selection)
+            wallet.sendAmountSats = 2500
+            let window = host(
+                app: app, wallet: wallet, sheets: sheets, path: .constant([]), navigation: nil, setup: SendConfirmationTestSetup()
+            )
+            defer { close(window) }
+            try await Task.sleep(for: .milliseconds(200))
+
+            let text = try renderedText(window)
+            XCTAssertTrue(text.contains("invoice-123"), "Missing the request: \(text)")
+            XCTAssertEqual(text.contains("may have been canceled"), isHeld, text)
         }
     }
 
@@ -1119,12 +1143,25 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         window.rootViewController = nil
     }
 
+    private func renderedText(_ window: UIWindow) throws -> String {
+        let view = try XCTUnwrap(window.rootViewController?.view)
+        let image = UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+        }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string.lowercased() }.joined(separator: " ")
+    }
+
     private enum LightningPrice {
         case bolt11(UInt64), lnurl(UInt64)
     }
 
     /// A request for dollars at the payee's rates, or for 2,500 sats, with what each of its endpoints costs.
-    private func onchainRequest(isQuoted: Bool = true, onchainSats: UInt64 = 2500, lightning: LightningPrice? = nil) -> ContactPaymentContext {
+    private func onchainRequest(
+        isQuoted: Bool = true, onchainSats: UInt64 = 2500, lightning: LightningPrice? = nil, isHeld: Bool = false
+    ) -> ContactPaymentContext {
         func destination(_ endpoint: String, _ payload: String, sats: UInt64) -> PaykitDestination {
             PaykitDestination(
                 appId: Data([4]), endpoint: endpoint, payload: payload, payloadHash: Data(payload.utf8), amount: PaykitBitcoin.amount(sats: sats)
@@ -1140,7 +1177,8 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             OneTimeRequest(
                 id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
                 amount: isQuoted ? Amount(asset: "usd", value: "2.50") : PaykitBitcoin.amount(sats: 2500), paymentReference: "invoice-123",
-                label: nil, proposalExpiresAtMs: nil, status: .open, held: nil, manualOnly: true, divergent: false, receipt: nil
+                label: nil, proposalExpiresAtMs: nil, status: .open, held: isHeld ? PaykitFakeRefusal(.heldAfterRestore(record: Data([3]))) : nil,
+                manualOnly: true, divergent: false, receipt: nil
             ),
             payee: "pubkycontact"
         )

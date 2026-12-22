@@ -431,6 +431,8 @@ struct SendConfirmationView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.bottom, oneOffPaymentRequest == nil ? 44 : 24)
 
+            PaymentRequestHeldNote(request: oneOffPaymentRequest)
+
             if showDetails {
                 if let route = app.paykitSwapRoute, let quote = route.quote {
                     swapRouteView(route, quote: quote)

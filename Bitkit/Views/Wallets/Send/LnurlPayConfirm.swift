@@ -72,6 +72,8 @@ struct LnurlPayConfirm: View {
                 )
                 .padding(.bottom, 32)
 
+                PaymentRequestHeldNote(request: app.contactPaymentContext?.incomingPaymentRequest)
+
                 VStack(spacing: 0) {
                     VStack(alignment: .leading) {
                         CaptionMText(t("wallet__send_invoice"))

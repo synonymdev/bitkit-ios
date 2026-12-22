@@ -646,6 +646,7 @@ struct UsdtSendView: View {
                             fundingSourceButton.frame(maxWidth: .infinity, alignment: .trailing).padding(.top, 16)
                         }
                         Spacer().frame(height: 24)
+                        PaymentRequestHeldNote(request: paymentRequest)
                         if showDetails {
                             details()
                             if let requestNote {

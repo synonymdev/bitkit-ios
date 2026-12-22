@@ -8,8 +8,7 @@ enum PaykitContactPayment: Equatable {
     private static let clockBehind = "waiting_for_list_clock_behind"
     private static let withoutDetails: Set = ["waiting_for_list", clockBehind, "no_destination"]
 
-    /// Asks for the contact's own details for this wallet first. Only a contact without any is paid at its public ones,
-    /// which the review says.
+    /// Asks for the contact's own details for this wallet first. Only a contact without any is paid at its public ones.
     static func resolve(
         _ publicKey: String,
         includesUsdt: Bool,
