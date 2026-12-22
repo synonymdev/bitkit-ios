@@ -77,10 +77,7 @@ struct OnchainSendAttemptBackup: Codable, Equatable {
         version = 1
         self.wallet = wallet
         attemptId = attempt.id.uuidString.lowercased()
-        requestId = attempt.requestId.map {
-            RequestID(paymentRequestId: $0.paymentRequestId, counterparty: $0.counterparty,
-                      billingPeriodStartsAt: $0.billingPeriodStartsAt.map(BackupTimestamp.string))
-        }
+        requestId = attempt.requestId.map(RequestID.init)
         orderId = attempt.orderId
         payerIdentity = attempt.recoveryContext?.paymentIdentity
         address = attempt.address
@@ -255,5 +252,14 @@ enum BackupTimestamp {
         else { return nil }
         // Added since 1970, as 3.2.0 did: `Date` counts from 2001, where the same fraction rounds to another instant.
         return Date(timeIntervalSince1970: whole.timeIntervalSince1970 + Double(nanoseconds) / 1_000_000_000)
+    }
+}
+
+extension OnchainSendAttemptBackup.RequestID {
+    init(_ id: OnchainSendRequestID) {
+        self.init(
+            paymentRequestId: id.paymentRequestId, counterparty: id.counterparty,
+            billingPeriodStartsAt: id.billingPeriodStartsAt.map(BackupTimestamp.string)
+        )
     }
 }
