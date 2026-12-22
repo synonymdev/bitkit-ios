@@ -454,7 +454,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let host = host()
 
         _ = try await host.pay(request.id, plan: lightningPlan, held: nil)
-        await wallet.set(payResult: refusing(PaykitFakeRefusal(kind: .other)))
+        await wallet.set(payResult: refusing(PaykitFakeRefusal(.attemptFailed)))
         _ = try await host.pay(request.id, plan: lightningPlan, held: nil)
         let afterRefusal = try await host.incomingRequests()
         XCTAssertEqual(afterRefusal.map(\.status), [.beingPaid], "Another payment Paykit refused leaves the first one's state")
@@ -489,7 +489,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
     func testARefusedPaymentLeavesTheRequestPayable() async throws {
         let request = try oneTime(payee: key(1).bytes)
         await wallet.set(requests: [request])
-        await wallet.set(payResult: refusing(PaykitFakeRefusal(kind: .other)))
+        await wallet.set(payResult: refusing(PaykitFakeRefusal(.attemptFailed)))
         let host = host()
 
         _ = try await host.pay(request.id, plan: lightningPlan, held: nil)
