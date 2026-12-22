@@ -359,6 +359,27 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertTrue(manager.contacts.isEmpty)
     }
 
+    func testOnlyALoadThatChangesTheContactsRefusesARemoval() async throws {
+        let first = contactRecord(key: "pubky" + String(repeating: "y", count: 52), name: "First")
+        let second = contactRecord(key: "pubky" + String(repeating: "n", count: 52), name: "Second")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let gate = ProfileOperationAdmission(store: ProfileRemovalStore(url: directory.appendingPathComponent("pending.json")))
+        let manager = ContactsManager(contactRecords: { [first] }, pruneUnsavedContactState: { _, _ in }, profileAdmission: gate)
+        func load(_ records: [ContactRecord]) async throws {
+            try await manager.loadContacts(for: "owner", fetchContactRecords: { records }, fetchRemoteProfile: { _ in nil })
+        }
+        let snapshot = try await manager.prepareRemovalSnapshot()
+
+        try await load([first])
+        XCTAssertNoThrow(try manager.requireCurrentRemovalSnapshot(snapshot), "The first load shows the contacts already saved")
+        try await load([first])
+        XCTAssertNoThrow(try manager.requireCurrentRemovalSnapshot(snapshot))
+
+        try await load([first, second])
+        XCTAssertThrowsError(try manager.requireCurrentRemovalSnapshot(snapshot), "A contact added since was not confirmed")
+    }
+
     func testFailedObservationRetainsPreviouslyLoadedContacts() async throws {
         let record = contactRecord(key: "pubky" + String(repeating: "y", count: 52), name: "Saved")
         let failures: [Error] = [

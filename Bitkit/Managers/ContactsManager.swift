@@ -154,6 +154,7 @@ class ContactsManager: ObservableObject {
     private var contactRefresh: (id: UUID, publicKey: String, task: Task<Void, Error>, waiters: ContactRefreshWaiters)?
     private let shopContactImporter: ShopContactImporter
     private var isApplyingProfileRefresh = false
+    private var isApplyingUnchangedLoad = false
     private var profileRefresh: ContactProfileRefresh?
     private var profileRefreshCount = 0
     /// Each contact's lookup started by a screen, under an id its result is checked against, so the result of a lookup that
@@ -223,11 +224,13 @@ class ContactsManager: ObservableObject {
         self.shopContactImporter = shopContactImporter ?? ShopContactImporter()
     }
 
-    /// Profile refreshes replace rows without counting as a change to the saved contacts.
+    /// Profile refreshes, and loads that find the same contacts, replace rows without counting as a change to the saved contacts.
     @Published var contacts: [PubkyContact] = [] {
         didSet {
             guard !isApplyingProfileRefresh else { return }
-            contactsRevision += 1
+            if !isApplyingUnchangedLoad {
+                contactsRevision += 1
+            }
             announceSavedContactsIfKeysChanged()
         }
     }
@@ -462,8 +465,7 @@ class ContactsManager: ObservableObject {
                 Logger.debug("Loaded \(records.count) SDK contact records", context: "ContactsManager")
 
                 let overrides = Self.loadContactProfileOverrides()
-                contacts = records.map { savedContact(from: $0, overrides: overrides) }.sorted(by: Self.isOrderedByName)
-                hasLoaded = true
+                applyLoadedContacts(records.map { savedContact(from: $0, overrides: overrides) }.sorted(by: Self.isOrderedByName))
                 let now = currentDate()
                 refreshContactProfiles(
                     for: records.filter { record in
@@ -485,8 +487,7 @@ class ContactsManager: ObservableObject {
                 }
                 // A failed consolidated observation is not evidence that contacts were deleted.
                 if missingDataIsEmpty, Self.isMissingContactsDataError(error) {
-                    contacts = []
-                    hasLoaded = true
+                    applyLoadedContacts([])
                     loadErrorMessage = nil
                     await pruneUnsavedContactState([], savedContactsSnapshot().isCurrent)
                     Logger.info("Contacts storage missing, treating list as empty", context: "ContactsManager")
@@ -500,6 +501,15 @@ class ContactsManager: ObservableObject {
                 throw error
             }
         }
+    }
+
+    /// The first load, or one that finds the same contacts, only shows what was already saved, so it must not refuse a
+    /// profile removal that is reading them.
+    private func applyLoadedContacts(_ loaded: [PubkyContact]) {
+        isApplyingUnchangedLoad = !hasLoaded || Set(loaded.map(\.publicKey)) == Set(contacts.map(\.publicKey))
+        contacts = loaded
+        isApplyingUnchangedLoad = false
+        hasLoaded = true
     }
 
     private func savedContact(from record: Paykit.ContactRecord, overrides: [String: PubkyProfileData]) -> PubkyContact {

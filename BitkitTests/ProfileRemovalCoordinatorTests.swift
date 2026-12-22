@@ -186,7 +186,7 @@ final class ProfileRemovalCoordinatorTests: XCTestCase {
                 throw TestError.failure("contacts")
             }
             return []
-        }, profileAdmission: admission)
+        }, pruneUnsavedContactState: { _, _ in }, profileAdmission: admission)
     }
 
     func testMissingAdoptedSourceSkipsSessionActivationAndUsesLocalCleanup() async throws {
@@ -730,6 +730,18 @@ final class ProfileRemovalCoordinatorTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(revocations.last).revoked)
         XCTAssertTrue(steps.isEmpty)
         XCTAssertNil(try store.pending())
+    }
+
+    func testContactsLoadFinishingDuringTheRemovalReadsDoesNotRefuseIt() async throws {
+        let manager = makeManager()
+        let contactsManager = contacts()
+        let confirmation = try await manager.prepareRemoval(action: .deleteProfile, contacts: contactsManager)
+        duringEligibility = { [owner] in
+            try await contactsManager.loadContacts(for: owner, fetchContactRecords: { [] }, fetchRemoteProfile: { _ in nil })
+        }
+        let completion = try await manager.confirmRemoval(confirmation)
+        XCTAssertTrue(contactsManager.hasLoaded)
+        XCTAssertTrue(manager.ownsRemovalCompletion(completion))
     }
 
     func testNewDialogCannotReplaceAConfirmedRemoval() async throws {
