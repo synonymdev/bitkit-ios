@@ -2,17 +2,26 @@ import SwiftUI
 
 struct AddContactView: View {
     @EnvironmentObject var app: AppViewModel
+    @EnvironmentObject var currency: CurrencyViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var contactsManager: ContactsManager
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
+    @EnvironmentObject var settings: SettingsViewModel
+    @EnvironmentObject var sheets: SheetViewModel
+    @Environment(HwWalletManager.self) private var hwWalletManager
 
     let publicKey: String
+    var loadPayableEndpoint: (String) async throws -> Bool = { publicKey in
+        try await PaykitContactPayment.hasPublicDestinations(publicKey, includesUsdt: SettingsViewModel.shared.isUsdtEnabled)
+    }
 
     @State private var fetchedProfile: PubkyProfile?
     @State private var isLoading = true
     @State private var isSaving = false
+    @State private var isPaying = false
     @State private var errorMessage: String?
     @State private var canRetryError = true
+    @State private var hasPayableEndpoint = false
 
     private var truncatedPublicKey: String {
         PubkyPublicKeyFormat.displayTruncated(normalizedPublicKey ?? publicKey)
@@ -48,6 +57,12 @@ struct AddContactView: View {
         .navigationBarHidden(true)
         .task {
             await loadProfile()
+        }
+        .task(id: fetchedProfile?.publicKey) { [profileKey = fetchedProfile?.publicKey] in
+            guard PaykitFeatureFlags.isUIEnabled, PaykitFeatureFlags.canPayWithoutRequest, let profileKey else { return }
+            let hasEndpoint = await (try? loadPayableEndpoint(profileKey)) == true
+            guard !Task.isCancelled, fetchedProfile?.publicKey == profileKey else { return }
+            hasPayableEndpoint = hasEndpoint
         }
     }
 
@@ -136,11 +151,22 @@ struct AddContactView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    CustomButton(title: t("common__save"), isLoading: isSaving) {
-                        await saveContact()
+                    HStack(spacing: 16) {
+                        if hasPayableEndpoint, let normalizedPublicKey {
+                            CustomButton(title: t("common__pay"), variant: .secondary, isLoading: isPaying) {
+                                await Self.payOnce(isPaying: $isPaying) {
+                                    await payContact(normalizedPublicKey)
+                                }
+                            }
+                            .accessibilityIdentifier("AddContactPay")
+                        }
+
+                        CustomButton(title: t("common__save"), isLoading: isSaving) {
+                            await saveContact()
+                        }
+                        .disabled(isSaving)
+                        .accessibilityIdentifier("AddContactSave")
                     }
-                    .disabled(isSaving)
-                    .accessibilityIdentifier("AddContactSave")
                 }
             }
         }
@@ -179,6 +205,7 @@ struct AddContactView: View {
         fetchedProfile = nil
         errorMessage = nil
         canRetryError = true
+        hasPayableEndpoint = false
 
         switch resolveAddContactValidation(
             input: publicKey,
@@ -255,13 +282,43 @@ struct AddContactView: View {
     }
 }
 
+extension AddContactView {
+    /// A payment's details can take seconds to resolve, so a second tap while one runs does nothing.
+    @MainActor
+    static func payOnce(isPaying: Binding<Bool>, _ pay: () async -> Void) async {
+        guard !isPaying.wrappedValue else { return }
+        isPaying.wrappedValue = true
+        defer { isPaying.wrappedValue = false }
+        await pay()
+    }
+
+    private func payContact(_ publicKey: String) async {
+        await PaymentNavigationHelper.openPrivateContactPayment(
+            publicKey: publicKey,
+            app: app,
+            currency: currency,
+            settings: settings,
+            alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+            isCurrent: PaymentNavigationHelper.contactPickCheck(app: app, sheets: sheets, visit: { navigation.pathGeneration }),
+            resolvePayment: { try await PaykitContactPayment.resolve(publicKey, includesUsdt: settings.isUsdtEnabled) }
+        ) { route, _ in
+            navigation.navigateBack()
+            sheets.showSheet(.send, data: SendConfig(view: route))
+        }
+    }
+}
+
 #Preview {
     NavigationStack {
         AddContactView(publicKey: "pubkyz6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK")
             .environmentObject(AppViewModel())
+            .environmentObject(CurrencyViewModel())
             .environmentObject(NavigationViewModel())
             .environmentObject(ContactsManager())
             .environmentObject(PubkyProfileManager())
+            .environmentObject(SettingsViewModel.shared)
+            .environmentObject(SheetViewModel())
+            .environment(HwWalletManager())
     }
     .preferredColorScheme(.dark)
 }

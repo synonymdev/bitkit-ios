@@ -297,6 +297,16 @@ enum PubkyService {
         return try await BitkitCore.listPubkyDirectoryPage(uri: uri, cursor: cursor, limit: limit)
     }
 
+    /// Whether `publicKey` uses an app connected to Pubky Dispatch, as its public files tell.
+    static func hasDispatchApp(publicKey: String) async throws -> Bool {
+        try await configureClient()
+        let rawKey = try BitkitCore.rawPubkyPublicKey(value: publicKey)
+        let document = try await BitkitCore.fetchPubkyFileBounded(
+            uri: "pubky://\(rawKey)\(DispatchIdentityDocument.path)", maxBytes: DispatchIdentityDocument.maxBytes
+        )
+        return try document.map(DispatchIdentityDocument.listsAnApp) ?? false
+    }
+
     // MARK: - Profile
 
     static func fetchPubkyProfileWithRevision(publicKey: String) async throws -> PubkyProfileSnapshot? {
@@ -518,6 +528,17 @@ actor PubkySessionService {
     func sessionSecret(for rawPublicKey: String) -> String? {
         guard let session, session.publicKey == rawPublicKey else { return nil }
         return session.sessionSecret
+    }
+
+    /// The current session or, before a restore, the stored one, which stays inactive: for the last calls of an identity
+    /// that leaves this phone.
+    func currentOrStoredSession() async throws -> PubkyGrantSession? {
+        if let session {
+            return session
+        }
+        guard let secret = try Keychain.loadString(key: .paykitSession), !secret.isEmpty else { return nil }
+        try await configureClient()
+        return try await backend.importSession(secret, PubkyProfileManager.activeSecretKeyHex())
     }
 
     func requireSessionSecret(expectedIdentity: String) throws -> String {

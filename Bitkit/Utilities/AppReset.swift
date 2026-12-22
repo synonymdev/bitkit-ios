@@ -63,7 +63,8 @@ final class AppReset: WipeStepExecutor {
             try await Self.withPubkySessionsHeld(
                 PubkySessionService.shared, contacts: Self.liveContacts,
                 removeV01Endpoints: { [remoteCleanup] in
-                    await remoteCleanup.run { await PaykitV01Endpoints.removeBeforeSessionEnds(by: $0) }
+                    // The wake unregistration still has to reach its own server.
+                    await remoteCleanup.run(leaving: .seconds(2)) { await PaykitV01Endpoints.removeBeforeSessionEnds(by: $0) }
                 }
             ) {
                 try await steps()
@@ -98,6 +99,7 @@ final class AppReset: WipeStepExecutor {
         contacts: ContactsManager?,
         removeV01Endpoints: () async -> Void = {},
         stopPaykitWallet: @escaping () async -> Void = { await PaykitWalletService.shared.shutdown() },
+        stopSwapWork: @escaping () async -> Void = { await PubkySwapsRouteService.stopBackgroundWork() },
         timeout: Duration = waitTimeout,
         _ body: () async throws -> Void
     ) async throws {
@@ -106,7 +108,7 @@ final class AppReset: WipeStepExecutor {
         await service.holdForWalletWipe()
         do {
             // The v0.1 endpoints go while the session is still held, even when the wallet stop times out: the reset the
-            // failure runs ends the session, so a retried wipe could no longer remove them.
+            // failure runs ends the session.
             let stopped: Result<Void, Error>
             do {
                 try await bounded("paykit wallet", timeout: timeout, stopPaykitWallet)
@@ -116,6 +118,9 @@ final class AppReset: WipeStepExecutor {
             }
             await removeV01Endpoints()
             try stopped.get()
+            // As at a sign-out, swap work polling in the background stops with the wallet, before the node and the
+            // databases it reaches go; a swap call that hangs fails the attempt rather than hold the wipe.
+            try await bounded("swap work", timeout: timeout, stopSwapWork)
             await service.resetForWalletWipe(isWiping: true)
             try await body()
         } catch {
@@ -258,10 +263,11 @@ final class RemoteCleanup {
         timeLeft = limit
     }
 
-    /// Runs `step` with the time the steps before it left, passing the moment that ends.
-    func run(_ step: @escaping (ContinuousClock.Instant) async -> Void) async {
+    /// Runs `step` with the time the steps before it left, passing the moment that ends. `reserve` stays for the steps after
+    /// it, which may reach another server.
+    func run(leaving reserve: Duration = .zero, _ step: @escaping (ContinuousClock.Instant) async -> Void) async {
         let started = ContinuousClock.now
-        let deadline = started.advanced(by: timeLeft)
+        let deadline = started.advanced(by: max(timeLeft - reserve, .zero))
         if await withDeadline(deadline, { await step(deadline) }) == nil {
             Logger.warn("Remote cleanup timed out, continuing the wipe", context: "AppReset")
         }

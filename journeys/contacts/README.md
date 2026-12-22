@@ -12,11 +12,27 @@ true); with it off, Contacts and its screens show Coming Soon (`ComingSoon`). Us
 in Bitkit, not Ring.
 
 `link-contact-after-resume.xml` checks saving a new contact, leaving and reopening Bitkit, and
-finding the contact once, without adding it again. It requires two disposable identities.
+finding the contact once, without adding it again, and reaching Request. It requires two disposable
+identities.
 
-`contact-pay-private-link-pending.xml` and `save-during-endpoint-discovery.xml` check paying a contact.
-On this branch Contact Detail and Add Contact offer no Pay and Add Contact looks up no payment
-endpoints, so both journeys only check that Pay is absent.
+`contact-pay-private-link-pending.xml` checks that a saved contact is paid through its private list
+first: while the contact has not saved this wallet back, Send opens on the contact's public
+endpoints without asking, and the private list is paid once both sides have saved each other. A
+device clock that is behind shows an error and never pays a public endpoint. It requires two disposable identities.
+
+Paying a contact without a request needs a build with `PaykitFeatureFlags.canPayWithoutRequest` set to
+true on a Paykit release that carries pay-without-request (pubky/paykit-rs#956). With the flag off, as
+in every build today, Contact Detail's Pay opens Request or Pay
+with its Pay disabled, Add Contact shows no Pay, Send offers no contact to pay, and
+`contact-pay-private-link-pending.xml` does not apply. iOS has no counterpart of Android's
+`contact-pay-font-scale-recreation.xml`: a Dynamic Type change does not recreate the screen.
+
+`save-during-endpoint-discovery.xml` checks that Add Contact saves while the peer's public endpoint
+lookup is slow, and offers Pay only once a payable endpoint is found (with `canPayWithoutRequest` and
+`canPayPublicEndpoints`).
+
+A contact that shared no private details is paid at its public endpoints only with
+`PaykitFeatureFlags.canPayPublicEndpoints` set to true too, which is off in every build today.
 
 `delete-newly-saved-contact.xml` checks deletion directly from Contact Saved and adding that
 contact again. Deleted contact screens must not remain in Back history.

@@ -2,6 +2,7 @@
 import BitkitCore
 import Combine
 import LDKNode
+import enum Paykit.PaymentOutcome
 import XCTest
 
 final class OnchainSendAttemptServiceTests: XCTestCase {
@@ -214,6 +215,35 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         XCTAssertNil(afterwards, "A new send is no longer sent to Send Pending")
     }
 
+    func testAPaykitSavingsSendWhoseFollowupFailedIsSettledAtTheNextStartup() async throws {
+        let store = MemoryAttemptStore()
+        let request = OnchainSendRequestID(paymentRequestId: "request", counterparty: "payee", billingPeriodStartsAt: nil)
+        let accepted = OnchainSendAttempt(
+            id: UUID(), walletId: walletId, requestId: request, orderId: nil, address: "bcrt1qrequest", amountSats: 1000,
+            isMaxAmount: false, status: .accepted, txid: txid,
+            followupContext: .init(feeSats: 100, feeRate: 1, tags: [], contact: nil, createdAt: 123),
+            recoveryContext: .init(inputs: [.init(txid: String(repeating: "cd", count: 32), vout: 0)],
+                                   satsPerVbyte: 1, paymentIdentity: "payer", candidateTxids: [txid])
+        )
+        try store.save([accepted])
+        let failing = OnchainSendAttemptService(store: store, localFollowup: CapturingWinningFeeFollowup())
+        do {
+            try await failing.resumeAcceptedRequestSend(requestId: request, txid: txid, onlyIfIncomplete: true)
+            XCTFail("The follow-up failed")
+        } catch {}
+        let held = try await failing.unresolvedAttempt(walletId: walletId)
+        XCTAssertEqual(held?.id, accepted.id, "A failed follow-up holds the next send")
+
+        let followup = SavingFollowup()
+        let restarted = OnchainSendAttemptService(store: store, localFollowup: followup)
+        let resolution = try await restarted.resolveAcceptedRequestSend(walletId: walletId)
+
+        XCTAssertEqual(resolution?.attemptId, accepted.id)
+        XCTAssertEqual(followup.saved.map(\.id), [accepted.id])
+        let afterwards = try await restarted.unresolvedAttempt(walletId: walletId)
+        XCTAssertNil(afterwards, "The next savings send goes ahead")
+    }
+
     func testAnAcceptedV01RequestPaymentResolvesAtStartupWithoutSendPending() async throws {
         let store = MemoryAttemptStore()
         let accepted = OnchainSendAttempt(
@@ -290,7 +320,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         // The release's first try: 2 sat/vB over the retry, on a 129 vB tx (P2WPKH output to the wallet, change).
         let release = PreparedOnchainSendDispatch(
             txid: String(repeating: "77", count: 32), inputs: [input], recipientAmountSats: 1000, miningFeeSats: 32 * 129,
-            broadcast: { .accepted(txid: String(repeating: "77", count: 32)) }
+            broadcast: { _ in .accepted(txid: String(repeating: "77", count: 32)) }
         )
         XCTAssertFalse(OnchainSendAttemptService.releaseOutbids(release, live))
         let restored = try OnchainSendAttemptBackup(live, wallet: wallet).restored(wallet: wallet)
@@ -301,6 +331,66 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         var olderBackup = restored
         olderBackup.recoveryContext?.candidateFeeSats = nil
         XCTAssertFalse(OnchainSendAttemptService.releaseOutbids(release, olderBackup))
+    }
+
+    func testReleaseAddsWalletCoinsWhenTheOriginalCoinsFallShort() {
+        func utxo(_ byte: String, _ value: UInt64) -> SpendableUtxo {
+            SpendableUtxo(outpoint: OutPoint(txid: Txid(String(repeating: byte, count: 32)), vout: 0), valueSats: value)
+        }
+        let original = utxo("11", 1200)
+        let small = utxo("22", 5000)
+        let large = utxo("33", 90000)
+        let medium = utxo("55", 20000)
+        let unconfirmed = utxo("44", 500_000)
+        let originalInput: Set = [OnchainSendInput(txid: String(repeating: "11", count: 32), vout: 0)]
+        let confirmed = Set(["22", "33", "55"].map { String(repeating: $0, count: 32) })
+        let sets = OnchainSendAttemptService.releaseInputSets(
+            spendable: [small, original, unconfirmed, large, medium], original: originalInput, confirmedTxids: confirmed
+        )
+        // The original's own coin stays even unconfirmed; an unconfirmed extra coin is never added (BIP125 rule 2).
+        XCTAssertEqual(sets.map { $0.map(\.valueSats) }, [[1200], [1200, 90000], [1200, 90000, 20000], [1200, 90000, 20000, 5000]])
+        XCTAssertTrue(OnchainSendAttemptService.releaseInputSets(
+            spendable: [small, large], original: originalInput, confirmedTxids: confirmed
+        ).isEmpty, "A release without an original coin is never built")
+    }
+
+    func testReleaseMustSpendAnOriginalCoinAndOutbidEveryCandidate() async throws {
+        let store = MemoryAttemptStore()
+        let sender = PreparedAttemptNodeMock()
+        sender.result = .unknown(txid: sender.txid)
+        _ = try await OnchainSendAttemptService(store: store).send(
+            using: sender, address: "bcrt1qrequest", amountSats: sender.amount, satsPerVbyte: 2, utxosToSpend: nil, isMaxAmount: false,
+            requestId: .init(paymentRequestId: "request", counterparty: "payee", billingPeriodStartsAt: nil), paymentIdentity: "payer"
+        )
+        let attempt = try XCTUnwrap(store.snapshot().first)
+        let inputs = try XCTUnwrap(attempt.recoveryContext?.inputs)
+        let candidateFee = try XCTUnwrap(attempt.recoveryContext?.candidateFeeSats?.values.max() ?? attempt.followupContext?.feeSats)
+        func release(_ inputs: [OnchainSendInput], fee: UInt64) -> PreparedOnchainSendDispatch {
+            .init(txid: String(repeating: "77", count: 32), inputs: inputs, recipientAmountSats: 500, miningFeeSats: fee,
+                  broadcast: { _ in .accepted(txid: String(repeating: "77", count: 32)) })
+        }
+        XCTAssertTrue(OnchainSendAttemptService.releaseOutbids(release(inputs, fee: candidateFee + 1), attempt))
+        XCTAssertFalse(OnchainSendAttemptService.releaseOutbids(release(inputs, fee: candidateFee), attempt))
+        XCTAssertFalse(OnchainSendAttemptService.releaseOutbids(
+            release([OnchainSendInput(txid: String(repeating: "99", count: 32), vout: 7)], fee: candidateFee + 1), attempt
+        ))
+    }
+
+    func testOnlyASyncFinishedAfterTheRequestCountsAsFresh() {
+        XCTAssertFalse(OnchainSendAttemptService.isOnchainSync(nil, after: 0))
+        XCTAssertFalse(OnchainSendAttemptService.isOnchainSync(1_800_000_000, after: 1_800_000_000))
+        XCTAssertTrue(OnchainSendAttemptService.isOnchainSync(1_800_000_001, after: 1_800_000_000))
+        // The requested sync's own success counts even when it finished in the same second.
+        XCTAssertTrue(OnchainSendAttemptService.isOnchainSync(1_800_000_000, after: 1_800_000_000, requestedSyncSucceeded: true))
+    }
+
+    func testAttemptChangesNotifyWalletBackup() throws {
+        defer { try? Keychain.delete(key: .onchainSendAttempts) }
+        var changes = 0
+        let observation = OnchainSendAttemptStore.walletBackupDataChangedPublisher.sink { changes += 1 }
+        defer { observation.cancel() }
+        try OnchainSendAttemptStore().save([])
+        XCTAssertEqual(changes, 1)
     }
 
     func testPublishedPreparedSendNativeEntryPointsRequireRunningNode() async throws {
@@ -413,6 +503,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         _ service: OnchainSendAttemptService, sender: PreparedAttemptNodeMock, reviewedFee: UInt64,
         reapproved: String? = nil, amountSats: UInt64 = 1000, requestId: OnchainSendRequestID? = nil,
         beforeBroadcastAttempt: () async throws -> Void = {},
+        onPrepared: (String) throws -> Void = { _ in },
         onPreDispatchFailure: (Error) async throws -> Void = { _ in }
     ) async throws -> OnchainSendResult {
         try await service.send(
@@ -420,8 +511,30 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
             isMaxAmount: false, requestId: requestId, paymentIdentity: requestId == nil ? nil : "payer",
             followupContext: .init(feeSats: reviewedFee, feeRate: 1, tags: [], contact: nil, createdAt: 1),
             reviewedMiningFeeSats: reviewedFee, reapprovedCandidateTxid: reapproved,
-            beforeBroadcastAttempt: beforeBroadcastAttempt, onPreDispatchFailure: onPreDispatchFailure
+            beforeBroadcastAttempt: beforeBroadcastAttempt, onPrepared: onPrepared, onPreDispatchFailure: onPreDispatchFailure
         )
+    }
+
+    func testTheCallerGetsThePreparedTxidBeforeAnythingIsBroadcast() async throws {
+        let service = OnchainSendAttemptService(store: MemoryAttemptStore())
+        let sender = reviewedSender()
+        var kept: (txid: String, broadcastsSoFar: Int)?
+
+        let result = try await sendReviewed(service, sender: sender, reviewedFee: 212, onPrepared: { kept = ($0, sender.broadcasts) })
+
+        XCTAssertEqual(kept?.txid, sender.txid)
+        XCTAssertEqual(kept?.broadcastsSoFar, 0, "Kept before the broadcast, so a crash after it still names the transaction")
+        XCTAssertEqual(result, .accepted(txid: sender.txid))
+
+        let refused = reviewedSender()
+        do {
+            _ = try await sendReviewed(
+                OnchainSendAttemptService(store: MemoryAttemptStore()), sender: refused, reviewedFee: 212,
+                onPrepared: { _ in throw URLError(.cannotWriteToFile) }
+            )
+            XCTFail("A txid the caller couldn't keep is never broadcast")
+        } catch OnchainSendAttemptError.preDispatch {}
+        XCTAssertEqual(refused.broadcasts, 0)
     }
 
     private func reviewedSender() -> PreparedAttemptNodeMock {
@@ -1988,7 +2101,7 @@ final class AttemptNodeMock: OnchainSending {
         return PreparedOnchainSendDispatch(txid: candidate,
                                            inputs: [OnchainSendInput(txid: String(repeating: "ef", count: 32), vout: 0)],
                                            recipientAmountSats: preparedRecipientAmountSats ?? sats, miningFeeSats: preparedMiningFeeSats)
-        {
+        { _ in
             try await self.send(address: address, sats: sats, satsPerVbyte: satsPerVbyte, utxosToSpend: utxosToSpend,
                                 isMaxAmount: isMaxAmount, expectedWalletIndex: expectedWalletIndex, expectedNode: expectedNode)
         }
@@ -2052,7 +2165,14 @@ final class PreparedAttemptNodeMock: OnchainSending {
         lastInputs = utxosToSpend?.map { OnchainSendInput(txid: $0.outpoint.txid, vout: $0.outpoint.vout) }
         try await onPrepare?()
         let candidateId = txid
-        return PreparedOnchainSendDispatch(txid: candidateId, inputs: inputs, recipientAmountSats: amount, miningFeeSats: miningFee) {
+        return PreparedOnchainSendDispatch(txid: candidateId, inputs: inputs, recipientAmountSats: amount,
+                                           miningFeeSats: miningFee)
+        { beforeSubmission in
+            do {
+                try beforeSubmission()
+            } catch {
+                throw PreparedOnchainSendNotSubmitted(underlying: error)
+            }
             self.broadcasts += 1
             try await self.onBroadcast?()
             return self.result ?? .unknown(txid: candidateId)

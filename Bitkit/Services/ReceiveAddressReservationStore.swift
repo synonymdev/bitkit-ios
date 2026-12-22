@@ -3,8 +3,9 @@ import Foundation
 import LDKNode
 import os
 
-/// Receive addresses that Paykit v0.1 handed to contacts or published as public endpoints, which stay published on
-/// homeservers, so ordinary Receive must never offer them. Reads the ledger and legacy list Paykit v0.1 wrote.
+/// Receive addresses another person holds, so ordinary Receive must never offer them: each payment request's own, and those
+/// Paykit v0.1 handed to contacts or published as public endpoints, which stay published on homeservers. Continues the
+/// ledger and legacy list Paykit v0.1 wrote.
 actor ReceiveAddressReservationStore {
     static let shared = ReceiveAddressReservationStore()
 
@@ -136,10 +137,44 @@ actor ReceiveAddressReservationStore {
 
     // MARK: - Reusable Receive
 
+    /// A fresh address of the selected type for the wallet's own Savings, never one a contact holds or Paykit published.
+    func nextSavingsAddress() async throws -> String {
+        let addressType = LDKNode.AddressType.fromStorage(defaults.string(forKey: "selectedAddressType"))
+        return try await nextNonReservedReceiveAddress(addressType: addressType) {
+            try await LightningService.shared.newAddressInfoForType($0, isCurrent: $1)
+        }
+    }
+
+    /// A payment request's own address, reserved for good: its payer keeps it, paid or not, so neither Receive nor another
+    /// request ever offers it again, also after a restore.
+    func requestAddress(
+        addressType: LDKNode.AddressType? = nil,
+        isCurrent: @escaping @Sendable () -> Bool = { true },
+        derive: Derive = { try await LightningService.shared.newAddressInfoForType($0, isCurrent: $1) }
+    ) async throws -> String {
+        let addressType = addressType ?? .fromStorage(defaults.string(forKey: "selectedAddressType"))
+        var info = try await nextNonReserved(addressType: addressType, isCurrent: isCurrent, derive: derive)
+        while info.address == reusableOnchainAddress {
+            let previousIndex = info.index
+            info = try await nextNonReserved(addressType: addressType, isCurrent: isCurrent, derive: derive)
+            guard info.index > previousIndex else { throw AppError(message: "Unable to reserve payment request address", debugMessage: nil) }
+        }
+        reserve(info.index, addressType: addressType)
+        persist()
+        Self.walletBackupDataChangedSubject.send()
+        return info.address
+    }
+
     /// Derives the next receive address past every reserved index and legacy public address.
     func nextNonReservedReceiveAddress(
         addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }, derive: Derive
     ) async throws -> String {
+        try await nextNonReserved(addressType: addressType, isCurrent: isCurrent, derive: derive).address
+    }
+
+    private func nextNonReserved(
+        addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool, derive: Derive
+    ) async throws -> LightningService.AddressDerivationInfo {
         try checkAddressAllocation(isCurrent: isCurrent)
         if let highestReserved = highestReservedReceiveIndexByAddressType()[addressType.stringValue] {
             try await operations.reveal(addressType, highestReserved, isCurrent)
@@ -163,7 +198,7 @@ actor ReceiveAddressReservationStore {
         guard !isReserved(receiveIndex: info.index, addressType: addressType) else {
             throw AppError(message: "Unable to allocate reserved payment address", debugMessage: nil)
         }
-        return info.address
+        return info
     }
 
     /// Reveals the app wallet's reserved addresses while no wipe holds wallet work: once the node runs, and once the user

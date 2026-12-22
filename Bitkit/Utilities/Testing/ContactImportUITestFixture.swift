@@ -29,8 +29,8 @@
                                 ContactImportOverviewView(profile: manager.fixtureProfile, contacts: manager.fixtureContacts)
                             case .contactImportSelect:
                                 ContactImportSelectView(contacts: manager.fixtureContacts)
-                            // Where a finished import goes on Paykit v0.2.
-                            case .profile:
+                            // Where a finished import goes once payment requests are in.
+                            case .payContacts:
                                 CaptionText(manager.savedKeys.joined(separator: ","))
                                     .accessibilityIdentifier("ContactImportFixtureCompleted")
                             default:

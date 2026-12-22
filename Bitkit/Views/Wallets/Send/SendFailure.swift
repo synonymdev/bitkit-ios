@@ -23,6 +23,10 @@ func sendFailureMessage(for error: Error) -> String {
         return PaymentFailureReason.userMessage(for: reason)
     }
 
+    if let refused = error as? PaykitSendRefused {
+        return refused.message
+    }
+
     return fallbackMessage
 }
 
@@ -54,6 +58,10 @@ func shouldResetRoutingCachesOnRetry(for error: Error) -> Bool {
 func sendFailureType(for error: Error) -> String {
     if let reason = (error as? AppError)?.paymentFailureReason {
         return compactFailureType(String(describing: reason))
+    }
+
+    if let refused = error as? PaykitSendRefused {
+        return refused.reason
     }
 
     if let appError = error as? AppError, let underlyingError = appError.underlyingError {

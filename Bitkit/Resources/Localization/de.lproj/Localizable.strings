@@ -1731,11 +1731,11 @@
 "wallet__payment_requests_see_all" = "Alle anzeigen";
 "wallet__payment_requests_empty_description" = "Du hast noch keine Zahlungen an Anbieter getätigt und hast noch keine Zahlungsanforderungen.";
 "wallet__payment_requests_empty_headline" = "Keine\n<accent>Zahlungen</accent>";
+"wallet__payment_request_status_accepted" = "Akzeptiert";
 "wallet__payment_request_status_rejected" = "Abgelehnt";
 "wallet__payment_request_status_canceled" = "Abgebrochen";
 "wallet__payment_request_status_expired" = "Abgelaufen";
 "wallet__payment_request_status_proof_submitted" = "Nachweis übermittelt";
-"wallet__payment_request_status_action_required" = "Aktion erforderlich";
 "wallet__payment_request_status_unavailable" = "Nicht verfügbar";
 "wallet__payment_request_send" = "Zahlungsanforderung senden";
 "wallet__payment_request_amount" = "Betrag";
@@ -1770,6 +1770,14 @@
 "wallet__payment_request_status_pending" = "Ausstehend";
 "wallet__payment_request_status_paid" = "Bezahlt";
 "wallet__payment_request_contact" = "Kontakt";
+"wallet__payment_request_held_after_restore" = "Diese Anfrage wurde seit deinem Backup möglicherweise storniert.";
+"wallet__payment_request_refused" = "Diese Anfrage kann gerade nicht bezahlt werden. Es wurde nichts gesendet.";
+"wallet__payment_request_identity_unconfirmed" = "Die Daten dieses Kontakts können gerade nicht geprüft werden. Es wurde nichts gesendet. Versuche es später erneut.";
+"wallet__payment_request_needs_check" = "Diese Zahlung wurde möglicherweise bereits bezahlt.";
+"wallet__payment_request_paid" = "Deine Zahlung ist durchgegangen.";
+"wallet__payment_request_failed" = "Deine Zahlung ist nicht durchgegangen. Es wurde nichts gesendet.";
+"wallet__contact_pay_clock_behind" = "Die Uhr deines Geräts geht nach. Korrigiere sie und versuche es erneut.";
+"wallet__contact_pay_refused" = "Diese Zahlung ist gerade nicht möglich. Es wurde nichts gesendet.";
 "subscriptions__active" = "Aktiv";
 "subscriptions__cancel" = "Abbrechen";
 "subscriptions__cancel_subscription" = "Abonnement kündigen";

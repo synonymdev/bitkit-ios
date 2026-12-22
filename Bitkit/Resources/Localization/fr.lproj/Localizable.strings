@@ -1744,11 +1744,11 @@
 "wallet__payment_requests_see_all" = "Tout voir";
 "wallet__payment_requests_empty_description" = "Vous n'avez encore effectué aucun paiement à des fournisseurs et n'avez aucune demande de paiement.";
 "wallet__payment_requests_empty_headline" = "Aucun historique\n<accent>de paiement</accent>";
+"wallet__payment_request_status_accepted" = "Acceptée";
 "wallet__payment_request_status_rejected" = "Refusée";
 "wallet__payment_request_status_canceled" = "Annulée";
 "wallet__payment_request_status_expired" = "Expirée";
 "wallet__payment_request_status_proof_submitted" = "Preuve envoyée";
-"wallet__payment_request_status_action_required" = "Action requise";
 "wallet__payment_request_status_unavailable" = "Indisponible";
 "wallet__payment_request_send" = "Envoyer la demande de paiement";
 "wallet__payment_request_amount" = "Montant";
@@ -1783,6 +1783,14 @@
 "wallet__payment_request_status_pending" = "En attente";
 "wallet__payment_request_status_paid" = "Payée";
 "wallet__payment_request_contact" = "Contact";
+"wallet__payment_request_held_after_restore" = "Cette demande a peut-être été annulée depuis votre sauvegarde.";
+"wallet__payment_request_refused" = "Cette demande ne peut pas être payée pour le moment. Rien n'a été envoyé.";
+"wallet__payment_request_identity_unconfirmed" = "Les informations de ce contact ne peuvent pas être vérifiées pour le moment. Rien n'a été envoyé. Réessayez plus tard.";
+"wallet__payment_request_needs_check" = "Ce paiement a peut-être déjà été effectué.";
+"wallet__payment_request_paid" = "Votre paiement a abouti.";
+"wallet__payment_request_failed" = "Votre paiement n'a pas abouti. Rien n'a été envoyé.";
+"wallet__contact_pay_clock_behind" = "L'horloge de votre appareil retarde. Corrigez-la, puis réessayez.";
+"wallet__contact_pay_refused" = "Ce paiement ne peut pas être effectué pour le moment. Rien n'a été envoyé.";
 "subscriptions__active" = "Actif";
 "subscriptions__cancel" = "Annuler";
 "subscriptions__cancel_subscription" = "Annuler l'abonnement";

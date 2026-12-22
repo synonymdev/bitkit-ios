@@ -1,0 +1,266 @@
+import Foundation
+
+/// One payment Paykit asked the wallet's method to make, saved before anything is submitted so a lookup answers
+/// `Pending`, never nothing, from the moment `pay` starts and across restarts.
+struct PaykitMethodAttempt: Codable, Equatable {
+    enum Rail: String, Codable {
+        case lightning, onchain, usdt
+    }
+
+    enum State: String, Codable {
+        /// Saved before any submission; the rail may have been reached.
+        case submitting
+        case paid
+        /// Definitively unpaid: the rail refused it before anything went out.
+        case failed
+    }
+
+    let attemptId: String
+    let endpoint: String
+    let payload: String
+    let amountValue: String
+    let rail: Rail
+    let createdAtMs: UInt64
+    var state: State = .submitting
+    /// The request, or the Billing Period of one, the payment is for; nil for a payment without a request.
+    var paysFor: String?
+    /// The invoice paid, once known: the endpoint's own, or the one an LNURL gave.
+    var bolt11: String?
+    var paymentHash: String?
+    var preimage: String?
+    var txid: String?
+    var paidAtMs: UInt64?
+    /// The fee rate the user chose for an on-chain payment.
+    var satsPerVbyte: UInt32?
+    /// An on-chain payment made from the spending balance.
+    var viaSpending = false
+    /// The most an on-chain payment from spending may pay in fees, as the user reviewed it.
+    var spendingFeeCapSats: UInt64?
+    /// The provider of the Pubky Swap that pays it from spending, as the user reviewed it; nil when Spark withdraws it.
+    var swapProvider: String?
+    /// The most an on-chain payment from savings may pay in mining fees, as the user reviewed it.
+    var savingsFeeCapSats: UInt64?
+    /// The most a Lightning payment may pay in routing fees; nil when it has no limit of its own.
+    var lightningFeeCapMsats: UInt64?
+    /// The coins the user picked for a payment from savings, the only ones it spends; nil when the wallet picks them.
+    var coins: [OnchainSendInput]?
+    /// A payment of everything in savings.
+    var sendMax: Bool?
+    /// The tags the payment gets in the activity.
+    var tags: [String]?
+    /// The transaction a hardware wallet signed for this payment, the only one it is ever made with.
+    var signedTransaction: PaykitSignedTransaction?
+    /// The most a USDT payment may pay in fees, in atomic units, as the user reviewed it.
+    var usdtFeeCap: UInt64?
+    /// The USDT quote the user reviewed, the only one sent; nil when the payment is quoted as it is made.
+    var reviewedUsdtQuoteId: String?
+    /// The USDT quote sent, saved before it is sent; the transfer it makes has the same ID.
+    var usdtQuoteId: String?
+    var usdtProof: PaykitUsdt.Proof?
+    /// The note the payment carries, shown on a swap's activity in place of the provider's invoice text.
+    var note: String?
+    /// This attempt's place among the attempts that sent its invoice, saved just before its send: a rail keeps one
+    /// status per invoice, so its failure is only the latest sender's.
+    var lightningSendOrder: UInt64?
+    /// Set with the invoice, until a rail admits this attempt's send just before it submits it. An attempt that still
+    /// waits for that sent nothing, also after a restart.
+    var awaitsLightningAdmission: Bool?
+    /// How many attempts of the invoice Spark listed just before this attempt's send, nil when Spark couldn't be read:
+    /// a Spark failure is this send's only once Spark lists more.
+    var sparkAttemptsBefore: Int?
+    /// The rail this attempt's send went out on, saved once the send returned.
+    var lightningSentOn: PaykitLightningRail?
+    /// Why the attempt failed.
+    var failureReason: String?
+
+    /// Why it failed, when the user is told more than that it did.
+    var refusal: PaykitPaymentRefusal? {
+        failureReason.flatMap(PaykitPaymentRefusal.init(rawValue:))
+    }
+}
+
+/// The Lightning rail a Paykit attempt's send went out on.
+enum PaykitLightningRail: String, Codable {
+    case ldk, spark
+}
+
+/// Where the journal keeps its attempts.
+protocol PaykitMethodJournalStoring: Sendable {
+    func load() throws -> [PaykitMethodAttempt]
+    func save(_ attempts: [PaykitMethodAttempt]) throws
+}
+
+/// A JSON file next to the Paykit store, so it goes with the store when the store is reset.
+struct PaykitMethodJournalFile: PaykitMethodJournalStoring {
+    let url: URL
+
+    static var live: PaykitMethodJournalFile {
+        PaykitMethodJournalFile(url: Env.paykitStorage.appendingPathComponent("method-journal.json"))
+    }
+
+    func load() throws -> [PaykitMethodAttempt] {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        return try JSONDecoder().decode([PaykitMethodAttempt].self, from: Data(contentsOf: url))
+    }
+
+    func save(_ attempts: [PaykitMethodAttempt]) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(attempts).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+}
+
+/// The method's attempts by Paykit attempt ID. Every write reaches the file before it returns.
+final class PaykitMethodJournal: @unchecked Sendable {
+    /// The only one over the wallet's file: a second would have its own lock, and could write over an attempt just saved.
+    static let live = PaykitMethodJournal(store: PaykitMethodJournalFile.live)
+
+    private let store: PaykitMethodJournalStoring
+    private let lock = NSLock()
+
+    init(store: PaykitMethodJournalStoring) {
+        self.store = store
+    }
+
+    func attempt(_ attemptId: String) throws -> PaykitMethodAttempt? {
+        try lock.withLock { try store.load().first { $0.attemptId == attemptId } }
+    }
+
+    func attempts() throws -> [PaykitMethodAttempt] {
+        try lock.withLock { try store.load() }
+    }
+
+    /// Payment hashes are hex, which either case spells.
+    static func isSameHash(_ hash: String?, _ other: String) -> Bool {
+        hash?.caseInsensitiveCompare(other) == .orderedSame
+    }
+
+    /// The note of the latest attempt that sent the invoice of `paymentHash`; nil for none or an empty note.
+    func note(forPaymentHash paymentHash: String) -> String? {
+        let senders = (try? attempts())?.filter { Self.isSameHash($0.paymentHash, paymentHash) } ?? []
+        let attempt = senders.max { ($0.lightningSendOrder ?? 0) < ($1.lightningSendOrder ?? 0) }
+        return attempt?.note.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Saves the invoice `attemptId` is about to send, once it is the only attempt that may: an invoice is paid once, so what
+    /// a rail shows of it is the payment of the one attempt that sent it. Throws `PaykitRailError.notSent` when another
+    /// attempt paid it or still may.
+    @discardableResult
+    func beginLightningSend(
+        _ attemptId: String,
+        bolt11: String,
+        paymentHash: String,
+        sparkAttemptsBefore: Int?
+    ) throws -> PaykitMethodAttempt? {
+        try lock.withLock {
+            var attempts = try store.load()
+            guard let index = attempts.firstIndex(where: { $0.attemptId == attemptId }) else { return nil }
+            // An attempt a lookup already closed sends nothing, so it takes no place among the invoice's senders.
+            guard attempts[index].state == .submitting else { return attempts[index] }
+            let others = attempts.filter { $0.attemptId != attemptId && $0.state != .failed && Self.isSameHash($0.paymentHash, paymentHash) }
+            guard others.isEmpty else {
+                let isPaid = others.contains { $0.state == .paid }
+                throw PaykitRailError.notSent(
+                    isPaid ? PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue : "invoice being paid by another attempt"
+                )
+            }
+            let latest = attempts.filter { Self.isSameHash($0.paymentHash, paymentHash) }.compactMap(\.lightningSendOrder).max()
+            attempts[index].bolt11 = bolt11
+            attempts[index].paymentHash = paymentHash
+            attempts[index].lightningSendOrder = latest.map { $0 + 1 } ?? 0
+            attempts[index].sparkAttemptsBefore = sparkAttemptsBefore
+            attempts[index].awaitsLightningAdmission = true
+            attempts[index].lightningSentOn = nil
+            try store.save(attempts)
+            return attempts[index]
+        }
+    }
+
+    /// Saves that a rail admitted `attemptId`'s send. Throws, so nothing goes out, when that can't be saved or the attempt
+    /// was closed or removed meanwhile.
+    func admitLightningSend(_ attemptId: String) throws {
+        let admitted = try update(attemptId) {
+            if $0.state == .submitting {
+                $0.awaitsLightningAdmission = nil
+            }
+        }
+        guard admitted?.state == .submitting else { throw PaykitRailError.notSent("attempt closed") }
+    }
+
+    /// Whose payment it is when a rail shows an attempt's invoice paid.
+    enum InvoicePayer {
+        case thisAttempt, anotherAttempt
+        /// A later attempt sent the invoice too and isn't settled yet.
+        case undecided
+    }
+
+    /// An invoice is paid once, and a rail admits a send only while no earlier one is pending or paid, so its payment is
+    /// that of the last attempt a rail admitted.
+    func payer(ofInvoiceSentBy attempt: PaykitMethodAttempt) throws -> InvoicePayer {
+        guard let hash = attempt.paymentHash else { return .undecided }
+        let others = try attempts().filter {
+            $0.attemptId != attempt.attemptId && Self.isSameHash($0.paymentHash, hash) && $0.awaitsLightningAdmission != true
+        }
+        if others.contains(where: { $0.state == .paid }) {
+            return .anotherAttempt
+        }
+        let order = attempt.lightningSendOrder ?? 0
+        return others.contains { $0.state == .submitting && ($0.lightningSendOrder ?? 0) > order } ? .undecided : .thisAttempt
+    }
+
+    /// The hardware wallets that signed payments it holds.
+    func hardwareWalletIds() throws -> Set<String> {
+        try Set(attempts().compactMap { $0.signedTransaction?.walletId })
+    }
+
+    /// Puts the payments the hardware wallet `fromWalletId` signed under its new ID.
+    func moveHardwarePayments(fromWalletId: String, toWalletId: String) throws {
+        try lock.withLock {
+            var attempts = try store.load()
+            for index in attempts.indices where attempts[index].signedTransaction?.walletId == fromWalletId {
+                attempts[index].signedTransaction?.walletId = toWalletId
+            }
+            try store.save(attempts)
+        }
+    }
+
+    /// Whether an address with `attempt`'s output script was paid, or may have been, for another request or period.
+    func hasPaidAddress(of attempt: PaykitMethodAttempt) throws -> Bool {
+        let script = PaykitBitcoin.script(ofAddress: attempt.payload)
+        return try attempts().contains {
+            $0.rail == .onchain && $0.state != .failed && $0.paysFor != nil && $0.paysFor != attempt.paysFor
+                && PaykitBitcoin.script(ofAddress: $0.payload) == script
+        }
+    }
+
+    /// Whether `attempt` is the latest to send its invoice: its send returned, and no attempt sent the invoice after it.
+    func isLatestLightningSender(_ attempt: PaykitMethodAttempt) throws -> Bool {
+        guard attempt.lightningSentOn != nil, let order = attempt.lightningSendOrder, let hash = attempt.paymentHash else {
+            return false
+        }
+        return try attempts().allSatisfy { !Self.isSameHash($0.paymentHash, hash) || ($0.lightningSendOrder ?? 0) <= order }
+    }
+
+    /// Saves `attempt` unless one with its ID is saved already; returns the saved one.
+    func begin(_ attempt: PaykitMethodAttempt) throws -> (attempt: PaykitMethodAttempt, isNew: Bool) {
+        try lock.withLock {
+            var attempts = try store.load()
+            if let saved = attempts.first(where: { $0.attemptId == attempt.attemptId }) {
+                return (saved, false)
+            }
+            attempts.append(attempt)
+            try store.save(attempts)
+            return (attempt, true)
+        }
+    }
+
+    @discardableResult
+    func update(_ attemptId: String, _ change: (inout PaykitMethodAttempt) -> Void) throws -> PaykitMethodAttempt? {
+        try lock.withLock {
+            var attempts = try store.load()
+            guard let index = attempts.firstIndex(where: { $0.attemptId == attemptId }) else { return nil }
+            change(&attempts[index])
+            try store.save(attempts)
+            return attempts[index]
+        }
+    }
+}

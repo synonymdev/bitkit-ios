@@ -12,6 +12,13 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var removeStore: @Sendable () throws -> Void
         /// Called once a start's wallet is open and current.
         var opened: @Sendable () -> Void = {}
+        /// Ends a wait the feed is in at a close, so the close never waits it out.
+        var endFeedWait: @Sendable () -> Void = {}
+        /// Called at a close once the closed wallet's feed, if any, ended.
+        var feedEnded: @Sendable () -> Void = {}
+        /// Awaited at a close after the feed: work the wallet started outside its feed, such as a payment's outcome, ends
+        /// before the close does, so none of it writes after a wipe.
+        var drain: @Sendable () async -> Void = {}
     }
 
     private enum Step {
@@ -28,13 +35,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         self.operations = operations
     }
 
-    /// `isUserRetry` lets this start restore the signer again, which a start that retries by itself may not.
-    func start(isUserRetry: Bool = false) async {
-        let attempt = currentAttempt()
-        if isUserRetry {
-            attempt.allowSignerRestore()
-        }
-        try? await run(.open(attempt))
+    func start() async {
+        try? await run(.open(currentAttempt()))
     }
 
     /// The attempt the next start runs in, until shutdown or wipe ends it.
@@ -54,6 +56,25 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     func wipe() async throws {
         endAttempt()
         try await run(.wipe)
+    }
+
+    /// Runs `body` in turn with start, shutdown and wipe while no wallet is open, so each waits for it rather than finding
+    /// the store in use or deleting it under `body`. Nil when the wallet is open or the attempt ended; a shutdown or wipe
+    /// ends `body`'s attempt at once, so it can stop early.
+    func whileClosed<T: Sendable>(_ body: @escaping @Sendable (PaykitOpenAttempt) async -> T?) async -> T? {
+        let attempt = currentAttempt()
+        let previous = tail
+        let task = Task { () -> T? in
+            await previous?.value
+            guard attempt.isCurrent, isClosed else { return nil }
+            return await body(attempt)
+        }
+        tail = Task { _ = await task.value }
+        return await task.value
+    }
+
+    private var isClosed: Bool {
+        wallet == nil
     }
 
     private func endAttempt() {
@@ -111,7 +132,11 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             self.wallet = nil
             await operations.close(wallet)
         }
+        // Also with no feed: a wake asked for meanwhile, or reads an open counted, belong to the closed wallet.
+        operations.endFeedWait()
         await feed?.value
+        await operations.drain()
+        operations.feedEnded()
     }
 }
 
@@ -134,18 +159,14 @@ final class PaykitOpenAttempt: @unchecked Sendable {
         guard isCurrent else { throw CancellationError() }
     }
 
-    /// Uses up the one signer restore of a launch, a sign-in or a tap on Retry, and none once the attempt ended. Starts that
-    /// retry by themselves share it, so two devices that can't finish enrolling never take signing from each other in turns.
+    /// Uses up the one signer restore of a launch or a sign-in, and none once the attempt ended. Every start until then
+    /// shares it, a tap on Retry too, so none takes signing back from a device that took it over since.
     func takeSignerRestore() throws {
         try lock.withLock {
             guard !ended else { throw CancellationError() }
             guard mayRestoreSigner else { throw WalletError.SignerRestoreRequired }
             mayRestoreSigner = false
         }
-    }
-
-    func allowSignerRestore() {
-        lock.withLock { mayRestoreSigner = true }
     }
 
     func write(_ body: () throws -> Void) throws {
@@ -167,5 +188,22 @@ struct PaykitAttemptStateStore: PaykitEnrollmentStateStore {
 
     func save(_ state: PaykitEnrollmentState) throws {
         try attempt.write { try base.save(state) }
+    }
+}
+
+/// Which signer of one identity this wallet is, as its wallet backup keeps it, so a restored wallet still knows.
+struct PaykitSignerIdStore {
+    /// Nil when nothing tells.
+    var load: () throws -> Data?
+    var save: (Data) throws -> Void
+
+    /// The one of `identity`, never another's. Saves stop once `attempt` ended.
+    static func backedUp(
+        _ attempt: PaykitOpenAttempt, identity: Data, in backup: PaykitWalletBackupStore = .keychain
+    ) -> PaykitSignerIdStore {
+        PaykitSignerIdStore(
+            load: { try backup.current().signerId(of: identity) },
+            save: { signerId in try attempt.write { try backup.update { $0.setSignerId(signerId, of: identity) } } }
+        )
     }
 }

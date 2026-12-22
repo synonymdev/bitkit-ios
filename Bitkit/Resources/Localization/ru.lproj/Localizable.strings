@@ -1728,11 +1728,11 @@
 "wallet__payment_requests_see_all" = "Показать Все";
 "wallet__payment_requests_empty_description" = "Вы ещё не совершали платежей поставщикам, и у вас пока нет запросов на оплату.";
 "wallet__payment_requests_empty_headline" = "Нет Истории\n<accent>Платежей</accent>";
+"wallet__payment_request_status_accepted" = "Принят";
 "wallet__payment_request_status_rejected" = "Отклонён";
 "wallet__payment_request_status_canceled" = "Отменён";
 "wallet__payment_request_status_expired" = "Истёк";
 "wallet__payment_request_status_proof_submitted" = "Подтверждение отправлено";
-"wallet__payment_request_status_action_required" = "Требуется действие";
 "wallet__payment_request_status_unavailable" = "Недоступен";
 "wallet__payment_request_send" = "Отправить Запрос на Оплату";
 "wallet__payment_request_amount" = "Сумма";
@@ -1767,6 +1767,14 @@
 "wallet__payment_request_status_pending" = "В ожидании";
 "wallet__payment_request_status_paid" = "Оплачен";
 "wallet__payment_request_contact" = "Контакт";
+"wallet__payment_request_held_after_restore" = "Возможно, этот запрос отменили после создания вашей резервной копии.";
+"wallet__payment_request_refused" = "Этот запрос сейчас нельзя оплатить. Ничего не отправлено.";
+"wallet__payment_request_identity_unconfirmed" = "Сейчас невозможно проверить данные этого контакта. Ничего не отправлено. Попробуйте позже.";
+"wallet__payment_request_needs_check" = "Возможно, этот платёж уже оплачен.";
+"wallet__payment_request_paid" = "Ваш платёж прошёл.";
+"wallet__payment_request_failed" = "Ваш платёж не прошёл. Ничего не отправлено.";
+"wallet__contact_pay_clock_behind" = "Часы вашего устройства отстают. Исправьте их и попробуйте снова.";
+"wallet__contact_pay_refused" = "Этот платёж сейчас невозможен. Ничего не отправлено.";
 "subscriptions__active" = "Активна";
 "subscriptions__cancel" = "Отмена";
 "subscriptions__cancel_subscription" = "Отменить Подписку";

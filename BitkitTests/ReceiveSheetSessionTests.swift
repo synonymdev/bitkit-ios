@@ -18,8 +18,29 @@ final class ReceiveSheetSessionTests: XCTestCase {
         XCTAssertNotEqual(firstID, secondID)
     }
 
-    func testUsdtRouteDoesNotRequireInvoiceRefresh() {
-        XCTAssertFalse(ReceiveRoute.usdt.requiresInvoiceRefresh)
+    func testPaykitAndUsdtRoutesDoNotRequireInvoiceRefresh() {
+        let draft = PaykitPaymentRequestDraft(
+            amount: PaykitAmount(asset: .btc, atomic: 1000),
+            note: "Lunch",
+            expiresAt: Date(timeIntervalSince1970: 86400)
+        )
+        let target = PaykitPaymentRequestTarget(publicKey: "pubkycontact")
+        let sent = PaykitSentRequest(
+            id: UUID(), payer: target.publicKey, sats: 1000, note: "Lunch", createdAt: Date(), expiresAt: draft.expiresAt, invoice: nil,
+            address: nil
+        )
+        let routes: [ReceiveRoute] = [
+            .usdt,
+            .requestOrPay(publicKey: target.publicKey),
+            .paymentRequestRecipient(draft),
+            .paymentRequestAmount(draft, target),
+            .paymentRequestDetails(draft, target),
+            .paymentRequestSent(sent),
+        ]
+
+        for route in routes {
+            XCTAssertFalse(route.requiresInvoiceRefresh, "\(route)")
+        }
     }
 
     func testReceiveRoutesRequireInvoiceRefresh() {

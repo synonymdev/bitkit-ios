@@ -55,6 +55,8 @@ final class UsdtWalletManager {
     var errorMessage: String?
     var isSendPresented = false
     private var core: UsdtWallet?
+    /// Core gives a quote once, so those given since the app started are kept for a payment made on one later.
+    private var quotes: [String: UsdtQuote] = [:]
     private var receiveAddressCache: (fingerprint: SHA256.Digest, address: String)?
     private let storageDirectory: URL
     private let rpcUrl: String?
@@ -171,6 +173,17 @@ final class UsdtWalletManager {
         }
     }
 
+    /// A refresh that runs now, for a screen that needs the current balance: it waits for one already running, then
+    /// refreshes before the usual interval. A rate limit still holds it off.
+    func refreshNow() async {
+        while refreshing, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard !Task.isCancelled else { return }
+        nextRefresh = now()
+        await refresh()
+    }
+
     func refresh(includeHistory: Bool = false) async {
         guard isConfigured, !wiping else { return }
         historyRefreshRequested = historyRefreshRequested || includeHistory
@@ -272,10 +285,22 @@ final class UsdtWalletManager {
         restoreReceiptWindowOpen = false
     }
 
+    /// The quote given under `id` since the app started, nil for an unknown one.
+    func quoted(_ id: String) -> UsdtQuote? {
+        quotes[id]
+    }
+
+    private func keep(_ quote: UsdtQuote) -> UsdtQuote {
+        let seconds = UInt64(max(0, now().timeIntervalSince1970))
+        quotes = quotes.filter { $0.value.expiresAt > seconds }
+        quotes[quote.id] = quote
+        return quote
+    }
+
     func quote(recipient: String, amount: String, destination: UsdtDestination) async throws -> UsdtQuote {
         try beginOperation()
         defer { finishOperation() }
-        return try await withRateLimit {
+        return try await keep(withRateLimit {
             let value = try usdtParseAmount(value: amount.replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: "."))
             let wallet = try await wallet()
             if recipient.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(wallet.receiveAddress()) == .orderedSame {
@@ -284,13 +309,13 @@ final class UsdtWalletManager {
             return try await BackgroundTime.during("usdt quoteTransfer") {
                 try await wallet.quoteTransfer(recipient: recipient, amount: value, destination: destination)
             }
-        }
+        })
     }
 
     func quoteMaximum(recipient: String, destination: UsdtDestination) async throws -> UsdtQuote {
         try beginOperation()
         defer { finishOperation() }
-        return try await withRateLimit {
+        return try await keep(withRateLimit {
             let wallet = try await wallet()
             if recipient.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(wallet.receiveAddress()) == .orderedSame {
                 throw UsdtWalletError.selfSend
@@ -298,7 +323,7 @@ final class UsdtWalletManager {
             return try await BackgroundTime.during("usdt quoteMaxTransfer") {
                 try await wallet.quoteMaxTransfer(recipient: recipient, destination: destination)
             }
-        }
+        })
     }
 
     func backupSnapshot() async throws -> String? {
@@ -345,7 +370,12 @@ final class UsdtWalletManager {
         return address
     }
 
+    /// `recheckBeforeSubmission` runs after the last await before the core queue, where the caller's task and its
+    /// cancellation are still visible; `beforeSubmission` runs on the queue, right before the submission. Core never
+    /// submits the transfer after `submissionDeadline`, also not when it tries a stored one again.
     func send(_ quote: UsdtQuote,
+              submissionDeadline: Date? = nil,
+              recheckBeforeSubmission: @MainActor () async throws -> Void = {},
               beforeSubmission: @escaping @MainActor () async throws -> Void = {}) async throws
     {
         try beginOperation()
@@ -353,12 +383,13 @@ final class UsdtWalletManager {
         return try await withRateLimit {
             let wallet = try await wallet()
             let credentials = try await loadCredentials()
+            try await recheckBeforeSubmission()
             do {
                 let transfer = try await ServiceQueue.background(.core, wrapErrors: false) {
                     try await beforeSubmission()
                     return try await wallet.sendWithDeadline(
                         quoteId: quote.id, mnemonic: credentials.0, passphrase: credentials.1,
-                        submissionDeadline: nil
+                        submissionDeadline: submissionDeadline?.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
                     )
                 }
                 transfers.removeAll { $0.id == transfer.id }
@@ -540,6 +571,7 @@ final class UsdtWalletManager {
             await withCheckedContinuation { idleWaiters.append($0) }
         }
         core = nil
+        quotes = [:]
         recoveryPaused = false
         receiveAddressCache = nil
         displayBalanceCache.clear()

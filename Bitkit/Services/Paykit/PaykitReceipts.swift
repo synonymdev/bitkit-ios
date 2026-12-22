@@ -1,0 +1,88 @@
+import Foundation
+
+/// The receipt this wallet sent for a payment of one of its requests, as far as its delivery is known.
+struct PaykitSentReceipt: Codable, Hashable {
+    enum State: String, Codable {
+        case sending, sent, failed
+    }
+
+    let msgId: String
+    var state: State = .sending
+    /// What the credited payment is known by: its Lightning payment hash, on-chain transaction IDs or USDT transfer ID.
+    var payments: [String]?
+}
+
+/// The received payments whose receipt was sent before a restore, by payment hash or transaction ID in lower case: the
+/// orders that carry their receipts don't come back with it.
+struct PaykitRestoredReceipts: @unchecked Sendable {
+    var defaults: UserDefaults = .standard
+    var orders: PaykitSentRequestStoring = PaykitSentRequestFile.live
+    static let key = "paykitRestoredReceipts"
+
+    func load() -> [String] {
+        defaults.stringArray(forKey: Self.key) ?? []
+    }
+
+    /// Every payment whose receipt was sent, for the wallet backup. Throws when the orders can't be read, so an upload
+    /// never takes that for none.
+    func all() throws -> [String] {
+        let sent = try PaykitReceipts.states(of: orders.load()).filter { $0.value == .sent }
+        return Set(load()).union(sent.keys).sorted()
+    }
+
+    /// Adds a backup's payments. A receipt this wallet still holds itself shows its own state.
+    func restore(_ payments: [String]) {
+        defaults.set(Set(load()).union(payments.map { $0.lowercased() }).sorted(), forKey: Self.key)
+        NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+    }
+}
+
+/// The receipts of received payments, for the line their activity shows.
+@Observable @MainActor
+final class PaykitReceipts {
+    static let shared = PaykitReceipts()
+
+    /// By payment hash or transaction ID, in lower case.
+    private(set) var states: [String: PaykitSentReceipt.State] = [:]
+
+    private let restored: PaykitRestoredReceipts
+
+    init(restored: PaykitRestoredReceipts = PaykitRestoredReceipts()) {
+        self.restored = restored
+    }
+
+    func state(_ payment: String) -> PaykitSentReceipt.State? {
+        states[payment.lowercased()]
+    }
+
+    /// Reads the receipts, and again at each change until cancelled.
+    func follow() async {
+        let changes = NotificationCenter.default.notifications(named: PaykitWalletRequests.changedNotification)
+        await load()
+        for await _ in changes {
+            await load()
+        }
+    }
+
+    func load() async {
+        let restored = restored
+        let loaded = await Task.detached {
+            (try? restored.orders.load()).map { orders in
+                Dictionary(uniqueKeysWithValues: restored.load().map { ($0, .sent) }).merging(Self.states(of: orders)) { _, here in here }
+            }
+        }.value
+        guard let loaded, loaded != states else { return }
+        states = loaded
+    }
+
+    nonisolated static func states(of orders: [PaykitSentRequest]) -> [String: PaykitSentReceipt.State] {
+        var states: [String: PaykitSentReceipt.State] = [:]
+        for order in orders {
+            guard let state = order.receiptState else { continue }
+            for payment in order.receipt?.payments ?? [] {
+                states[payment.lowercased()] = state
+            }
+        }
+        return states
+    }
+}

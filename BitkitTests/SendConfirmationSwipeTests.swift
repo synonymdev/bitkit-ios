@@ -337,10 +337,15 @@ final class SendConfirmationSwipeTests: XCTestCase {
     }
 
     func testAFailedHardwarePreviewLeavesConfirmOnlyForItsInitialSource() {
-        XCTAssertTrue(SendConfirmationView.leavesConfirmAfterFeeFailure(isHardwarePayment: true, afterFundingSwitch: false))
+        XCTAssertTrue(SendConfirmationView.leavesConfirmAfterFeeFailure(isHardwarePayment: true, isContactPayment: false, afterFundingSwitch: false))
         // A switch to a device that cannot pay keeps Confirm, so another source can be picked.
-        XCTAssertFalse(SendConfirmationView.leavesConfirmAfterFeeFailure(isHardwarePayment: true, afterFundingSwitch: true))
-        XCTAssertFalse(SendConfirmationView.leavesConfirmAfterFeeFailure(isHardwarePayment: false, afterFundingSwitch: false))
+        XCTAssertFalse(SendConfirmationView.leavesConfirmAfterFeeFailure(isHardwarePayment: true, isContactPayment: false, afterFundingSwitch: true))
+        XCTAssertFalse(SendConfirmationView.leavesConfirmAfterFeeFailure(isHardwarePayment: true, isContactPayment: true, afterFundingSwitch: false))
+        XCTAssertFalse(SendConfirmationView.leavesConfirmAfterFeeFailure(
+            isHardwarePayment: false,
+            isContactPayment: false,
+            afterFundingSwitch: false
+        ))
     }
 
     func testAFixedAmountSavingsCannotPayMovesToAHardwareWalletThatCovers() {
@@ -416,6 +421,27 @@ final class SendConfirmationSwipeTests: XCTestCase {
             feeRate: 5,
             isPreparingOnchainSend: true
         ))
+    }
+
+    func testPendingRequestPreparationKeepsSwipeDisabledAndLoadingWithKnownFees() {
+        for (preparingRequest, setupPending) in [(true, false), (false, true)] {
+            for walletType in [WalletType.lightning, .onchain] {
+                XCTAssertTrue(SendConfirmationView.isSwipeDisabled(
+                    walletType: walletType,
+                    isHardwarePayment: false,
+                    isHardwareConfirmationUnavailable: false,
+                    feeRate: 5,
+                    isPreparingRequest: preparingRequest,
+                    isSetupPending: setupPending
+                ))
+            }
+            XCTAssertTrue(SendConfirmationView.isSwipeLoading(
+                isFeeRateMissing: false,
+                feeRateLoadFailed: false,
+                isPreparingRequest: preparingRequest,
+                isSetupPending: setupPending
+            ))
+        }
     }
 
     func testOnchainPaymentWithoutFeeRateDisablesSwipe() {

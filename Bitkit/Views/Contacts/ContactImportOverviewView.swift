@@ -179,7 +179,7 @@ struct ContactImportOverviewView: View {
         do {
             try await contactsManager.importContacts(contacts: contacts)
             if contactsManager.completePendingImport() {
-                navigation.path = [.profile]
+                navigation.path = [.payContacts]
             }
         } catch is CancellationError {
             // A sign-out or reset stopped the import; it failed nothing the user can retry.

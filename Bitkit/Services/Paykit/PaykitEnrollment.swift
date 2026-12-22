@@ -1,56 +1,5 @@
 import Foundation
 import Paykit
-import Security
-
-/// What self-enrollment keeps across a kill: the reference and the three auth values every retry must repeat, and, once
-/// installed, the App ID. It lives in the keychain as this-device-only, so it is the marker naming this installation's
-/// App ID: a store copied to another device, or restored from a backup, finds no marker there and enrolls anew.
-/// `identity` names the Pubky public key it enrolled and `scopes` the scopes it asked for (`WalletScopes.recordKey`); a
-/// marker for another identity or other scopes, or one saved before either was recorded, starts a fresh enrollment.
-struct PaykitEnrollmentState: Codable, Equatable {
-    var reference: Data
-    var clientKey: Data
-    var authSecret: Data
-    var appId: Data?
-    var identity: String?
-    var scopes: String?
-    /// The homeserver session Pubky Ring granted with its approval, for an identity Ring signs for.
-    var ringSession: String?
-
-    static func fresh(
-        identity: String,
-        scopes: String,
-        random: (Int) throws -> Data = PaykitEnrollmentState.secureRandom
-    ) throws -> Self {
-        try Self(reference: random(16), clientKey: random(32), authSecret: random(32), appId: nil, identity: identity, scopes: scopes)
-    }
-
-    func matches(identity: String, scopes: String) -> Bool {
-        self.identity == identity && self.scopes == scopes
-    }
-
-    static func secureRandom(_ count: Int) throws -> Data {
-        var bytes = Data(count: count)
-        let status = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, count, $0.baseAddress!) }
-        guard status == errSecSuccess else { throw WalletError.RandomUnavailable }
-        return bytes
-    }
-}
-
-protocol PaykitEnrollmentStateStore {
-    func load() throws -> PaykitEnrollmentState?
-    func save(_ state: PaykitEnrollmentState) throws
-}
-
-struct KeychainPaykitEnrollmentStateStore: PaykitEnrollmentStateStore {
-    func load() throws -> PaykitEnrollmentState? {
-        try Keychain.load(key: .paykitEnrollment).map { try JSONDecoder().decode(PaykitEnrollmentState.self, from: $0) }
-    }
-
-    func save(_ state: PaykitEnrollmentState) throws {
-        try Keychain.upsert(key: .paykitEnrollment, data: JSONEncoder().encode(state))
-    }
-}
 
 /// The enrollment calls of Paykit's `WalletEnrollment` and `WalletHost`, so the resume logic can run against fakes.
 protocol PaykitEnrollmentSteps {
@@ -67,7 +16,8 @@ protocol PaykitEnrollmentSteps {
         capabilities: String,
         authSecret: Data
     ) async throws -> SelfEnrollmentApproval
-    func restoreOwnSigner(identitySecret: Data) async throws
+    /// Carries on as the signer `signerId` names and returns the ID to keep from then on.
+    func restoreOwnSigner(identitySecret: Data, signerId: Data) async throws -> Data
     func accept(reference: Data, identity: Data, claim: Data) async throws
     func complete(reference: Data) async throws -> Wallet
     func load(appId: Data) async throws -> Wallet
@@ -110,8 +60,8 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
         )
     }
 
-    func restoreOwnSigner(identitySecret: Data) async throws {
-        try await host.restoreOwnSigner(identitySecret: identitySecret)
+    func restoreOwnSigner(identitySecret: Data, signerId: Data) async throws -> Data {
+        try await host.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId)
     }
 
     func accept(reference: Data, identity: Data, claim: Data) async throws {
@@ -140,6 +90,7 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
 struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     let steps: Steps
     let stateStore: PaykitEnrollmentStateStore
+    let signerIds: PaykitSignerIdStore
     let clientId: String
     let identity: String
     var scopes = PaykitSdkEnrollmentSteps.scopes.recordKey
@@ -158,8 +109,9 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         try stateStore.load().flatMap { $0.matches(identity: identity, scopes: scopes) ? $0 : nil }
     }
 
-    /// Restores the signer here when another installation signs for the identity, or this one no longer has its signer:
-    /// after a reinstall, on a restored wallet or on a second device. `takeSignerRestore` throws when none may run.
+    /// Restores the signer here when this installation no longer has it, after a reinstall or on a restored wallet, by the
+    /// signer ID the wallet's backup kept. Without one nothing tells that this wallet signed before, so it takes nothing over
+    /// by itself. `takeSignerRestore` throws when no restore may run.
     private func enroll(
         identitySecret: Data, dispatchOrigin: String, takeSignerRestore: () throws -> Void
     ) async throws -> Steps.Wallet {
@@ -183,10 +135,12 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         do {
             approval = try await approve()
         } catch WalletError.SignerRestoreRequired {
+            guard let signerId = try signerIds.load() else { throw WalletError.SignerRestoreRequired }
             try takeSignerRestore()
-            try await steps.restoreOwnSigner(identitySecret: identitySecret)
+            try await signerIds.save(steps.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId))
             approval = try await approve()
         }
+        try signerIds.save(approval.signerId)
         try await steps.accept(reference: state.reference, identity: approval.identity, claim: approval.claim)
         let wallet = try await steps.complete(reference: state.reference)
         state.appId = info.appId
@@ -207,7 +161,7 @@ extension WalletScopes {
         var parts: [String] = []
         let flags = [
             ("pay", pay), ("request", request), ("allowance", allowance), ("allowanceExecute", allowanceExecute),
-            ("contacts", contacts), ("manageContacts", manageContacts), ("recovery", recovery),
+            ("contacts", contacts), ("manageContacts", manageContacts), ("recovery", recovery), ("swap", swap),
         ]
         parts += flags.compactMap { $0.1 ? $0.0 : nil }
         parts += requestLabels.map { "request_label:\($0)" }

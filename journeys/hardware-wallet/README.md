@@ -144,11 +144,7 @@ Walked as far as a simulator allows, against a wallet with two Trezor identities
   detail chip list `ActivityTags` (only rendered once a tag exists), All Activity tag filter
   `TagsPrompt` (not `ActivityTags` — that one is detail-screen only), explorer `ActivityTxDetails`.
 
-## Local Payment Completion
-
-The iOS `shop-onchain-proof.xml` recovery contract permits local Success after exact transaction,
-proof, and activity persistence without waiting for remote proof delivery. Unit fixtures cover
-held delivery, acknowledgement failure, and restart; the live journey does not inject these faults.
+## Broadcast faults
 
 Broadcast faults on an ordinary send are not a journey capability; the manual recipe is [broadcast-unknown-retry.md](broadcast-unknown-retry.md).
 

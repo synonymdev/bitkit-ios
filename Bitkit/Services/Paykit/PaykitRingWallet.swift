@@ -38,12 +38,9 @@ enum PaykitRingWallet {
 
     /// Its homeserver session is the one Ring granted, and only for its own pubky.
     fileprivate static func host(pubky: String, session: String, storage: URL) throws -> WalletHost {
-        try WalletHost(
+        try PaykitWalletService.walletHost(
             store: PaykitWalletStore(directory: storage),
-            homeserver: PaykitHomeserver(sessionSecret: { PubkyPublicKeyFormat.matches($0, pubky) ? session : nil }),
-            method: PaykitRefusingPaymentMethod(),
-            declaration: PaykitRefusingPaymentMethod.declaration,
-            endpoints: PaykitRefusingPaymentMethod.endpoints
+            homeserver: PaykitHomeserver(sessionSecret: { PubkyPublicKeyFormat.matches($0, pubky) ? session : nil })
         )
     }
 

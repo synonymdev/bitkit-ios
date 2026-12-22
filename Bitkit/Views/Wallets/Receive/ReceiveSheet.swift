@@ -6,12 +6,17 @@ enum ReceiveRoute: Hashable {
     case qr(tab: ReceiveQr.ReceiveTab?)
     case edit(tab: ReceiveQr.ReceiveTab, onchainOnly: Bool, keepsTagsInDraft: Bool = false)
     case tag
+    case requestOrPay(publicKey: String)
+    case paymentRequestRecipient(PaykitPaymentRequestDraft)
+    case paymentRequestAmount(PaykitPaymentRequestDraft, PaykitPaymentRequestTarget)
+    case paymentRequestDetails(PaykitPaymentRequestDraft, PaykitPaymentRequestTarget)
+    case paymentRequestSent(PaykitSentRequest)
 
     var requiresInvoiceRefresh: Bool {
         switch self {
         case .qr, .edit, .tag:
             return true
-        case .usdt:
+        case .usdt, .requestOrPay, .paymentRequestRecipient, .paymentRequestAmount, .paymentRequestDetails, .paymentRequestSent:
             return false
         }
     }
@@ -121,9 +126,51 @@ struct ReceiveSheet: View {
                 onUsdtSelectionChange: { isUsdtSelected = $0 }
             )
         case let .edit(tab, onchainOnly, keepsTagsInDraft):
-            ReceiveEdit(navigationPath: $navigationPath, sourceTab: tab, onchainOnly: onchainOnly, keepsTagsInDraft: keepsTagsInDraft)
+            ReceiveEdit(navigationPath: $navigationPath, sourceTab: tab, onchainOnly: onchainOnly, keepsTagsInDraft: keepsTagsInDraft) { draft in
+                navigationPath.append(.paymentRequestRecipient(draft))
+            }
         case .tag:
             ReceiveTag(navigationPath: $navigationPath, keepsTagsInDraft: tagEditorUsesDraft)
+        case let .requestOrPay(publicKey):
+            RequestOrPayView(publicKey: publicKey, presentationID: config.id, isCurrentRoute: { navigationPath.isEmpty }) { target in
+                navigationPath.append(.paymentRequestAmount(Self.defaultPaymentRequestDraft, target))
+            }
+        case let .paymentRequestRecipient(draft):
+            PaymentRequestRecipientView { target in
+                if draft.amount.atomic == 0 {
+                    navigationPath.append(.paymentRequestAmount(draft, target))
+                } else {
+                    navigationPath.append(.paymentRequestDetails(draft, target))
+                }
+            }
+        case let .paymentRequestAmount(draft, target):
+            PaymentRequestAmountView(
+                initialDraft: draft,
+                target: target,
+                onContinue: { updatedDraft in navigationPath.append(.paymentRequestDetails(updatedDraft, target)) },
+                allowedAssets: [.btc]
+            )
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("PaymentRequestAmount")
+        case let .paymentRequestDetails(draft, target):
+            PaymentRequestDetailsView(
+                initialDraft: draft,
+                target: target,
+                onEditAmount: { updatedDraft in
+                    if let route = navigationPath.last, case .paymentRequestDetails = route {
+                        navigationPath.removeLast()
+                    }
+                    if let route = navigationPath.last, case .paymentRequestAmount = route {
+                        navigationPath.removeLast()
+                    }
+                    navigationPath.append(.paymentRequestAmount(updatedDraft, target))
+                },
+                onSent: { request in
+                    navigationPath.append(.paymentRequestSent(request))
+                }
+            )
+        case let .paymentRequestSent(request):
+            PaymentRequestSentView(sentRequest: request)
         }
     }
 
@@ -132,5 +179,13 @@ struct ReceiveSheet: View {
             return false
         }
         return keepsTagsInDraft
+    }
+
+    static var defaultPaymentRequestDraft: PaykitPaymentRequestDraft {
+        PaykitPaymentRequestDraft(
+            amount: PaykitAmount(asset: .btc, atomic: 0),
+            note: "",
+            expiresAt: PaymentRequestExpiration.week.date(from: Date())
+        )
     }
 }

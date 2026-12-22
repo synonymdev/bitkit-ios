@@ -18,6 +18,7 @@ struct ActivityItemView: View {
     @State private var boostTxDoesExist: [String: Bool] = [:] // Maps boostTxId -> doesExist
     @State private var isCpfpChild: Bool = false
     @State private var isDetachingContact = false
+    @State private var needsPaykitCheck = false
     /// Spark sent this transaction, so LDK holds no input of it to boost.
     @State private var isSparkWithdrawal = false
     /// The USDT delivery of a Spending payment to a USDT address.
@@ -261,6 +262,7 @@ struct ActivityItemView: View {
                         ActivityCrossChainSection(record: crossChain, accentColor: accentColor)
                     }
                     contactTagsSection
+                    PaykitPaymentCheckNote(isShown: needsPaykitCheck)
                     note
                     buttons
 
@@ -271,6 +273,7 @@ struct ActivityItemView: View {
         }
         .navigationBarHidden(true)
         .padding(.horizontal, 16)
+        .paykitPaymentCheck(activityId: paykitActivityId, needsCheck: $needsPaykitCheck)
         .onChange(of: sheets.addTagSheetItem) { _, item in
             if item == nil {
                 // Add tag sheet was closed, reload tags in case they were modified
@@ -464,6 +467,14 @@ struct ActivityItemView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+        }
+    }
+
+    /// The id Paykit keeps a payment check under: the payment hash, or the txid.
+    private var paykitActivityId: String {
+        switch viewModel.activity {
+        case let .lightning(lightning): lightning.id
+        case let .onchain(onchain): onchain.txId
         }
     }
 

@@ -1741,7 +1741,6 @@
 "wallet__payment_request_status_canceled" = "Canceled";
 "wallet__payment_request_status_expired" = "Expired";
 "wallet__payment_request_status_proof_submitted" = "Proof submitted";
-"wallet__payment_request_status_action_required" = "Action required";
 "wallet__payment_request_status_unavailable" = "Unavailable";
 "wallet__payment_request_send" = "Send Payment Request";
 "wallet__payment_request_amount" = "Amount";
@@ -1777,6 +1776,14 @@
 "wallet__payment_request_status_pending" = "Pending";
 "wallet__payment_request_status_paid" = "Paid";
 "wallet__payment_request_contact" = "Contact";
+"wallet__payment_request_held_after_restore" = "This may have been canceled since your backup.";
+"wallet__payment_request_refused" = "This request can't be paid right now. Nothing was sent.";
+"wallet__payment_request_identity_unconfirmed" = "Can't check this contact's details now. Nothing was sent. Try again later.";
+"wallet__payment_request_needs_check" = "This payment may already have been paid.";
+"wallet__payment_request_paid" = "Your payment went through.";
+"wallet__payment_request_failed" = "Your payment didn't go through. Nothing was sent.";
+"wallet__contact_pay_clock_behind" = "Your device clock is behind. Correct it, then try again.";
+"wallet__contact_pay_refused" = "This payment can't be made right now. Nothing was sent.";
 "subscriptions__active" = "Active";
 "subscriptions__cancel" = "Cancel";
 "subscriptions__cancel_subscription" = "Cancel Subscription";

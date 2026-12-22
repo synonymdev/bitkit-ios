@@ -1,0 +1,27 @@
+<journey name="paykit swap route">
+  <description>
+    Proves that paying a contact whose only payment endpoint is on-chain, from a wallet whose spending balance is in
+    Lightning channels and not on Spark, routes through a Pubky Swaps provider without the user picking a swap: the
+    review names the route and shows its fee, the swap debits at most the amount plus that fee, and the contact
+    receives the exact amount on chain. A Payment Request is never paid through a swap.
+
+    Preconditions: as paykit-spark-route.xml, but the payer has no Spark balance; instead it has a spending balance
+    from an LNURL channel with bitkit-docker's LND above 25 000 sats, and the lnurl-pay profile runs too. The payee
+    has no channels and no Spark balance, so it shares only on-chain endpoints. The payer's build has
+    `PaykitFeatureFlags.canPayWithoutRequest` set to true, is launched with the -PUBKY_SWAPS_ROUTES=true argument, and
+    its PUBKY_SWAPS_PROVIDERS names a provider running against bitkit-docker's LND and funded.
+  </description>
+  <actions>
+    <action>On the payer, verify the savings balance (tag "ActivitySavings") shows 0 and the spending balance (tag "ActivitySpending") is above 25 000</action>
+    <action>Tap Send (tag "Send"), then Contact (tag "RecipientContact"), and tap the payee (tag "SendContact-" followed by its pubky)</action>
+    <action>Verify the amount screen (tag "SendAmount") offers SPENDING as the source</action>
+    <action>Enter 20000 and tap Continue (tag "ContinueAmount")</action>
+    <action>Verify the Confirm screen (tag "SendConfirm") is visible, then tap Show Details (tag "SendConfirmToggleDetails")</action>
+    <action>Verify From is Spending, the recipient (tag "ReviewContactRecipient") is the payee, and ROUTE (tag "ReviewSwapRoute") reads "Pubky Swaps" followed by the provider</action>
+    <action>Swipe to pay (tag "GRAB") and complete any PIN check</action>
+    <action>Once the provider logs "HTLC funded; awaiting client claim", mine one block on bitkit-docker's bitcoind</action>
+    <action>Verify the success screen (tag "SendSuccess") is visible</action>
+    <action>Verify the provider logs "client claimed; hold invoice settled", and bitcoind shows the claim transaction with an output of exactly 0.0002 BTC</action>
+    <action>Verify the payer's spending balance dropped by at most 20 000 plus the fee shown, and, once the claim confirms, the payee's savings shows 20 000 received</action>
+  </actions>
+</journey>
