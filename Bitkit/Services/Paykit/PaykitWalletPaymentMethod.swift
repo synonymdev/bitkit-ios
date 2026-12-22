@@ -40,9 +40,8 @@ protocol PaykitPaymentRails: Sendable {
     /// When this wallet received `paymentHash` over Lightning for at least `msats`, in Unix milliseconds; nil when it
     /// hasn't settled here for that much.
     func receivedLightning(paymentHash: String, msats: UInt64) async throws -> UInt64?
-    /// When `txid` paying at least `sats` to `address` confirmed, in Unix milliseconds; nil before it confirms. Without an
-    /// address, what it paid to addresses Bitkit handed out as Paykit endpoints counts.
-    func receivedOnchain(txid: String, address: String?, sats: UInt64) async throws -> UInt64?
+    /// When `txid` paying at least `sats` to `address` confirmed, in Unix milliseconds; nil before it confirms.
+    func receivedOnchain(txid: String, address: String, sats: UInt64) async throws -> UInt64?
 }
 
 struct PaykitRailPayment: Equatable {
@@ -667,11 +666,11 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 return nil
             }
         case (.onchain, PaykitBitcoin.Proof.onchainType):
-            // A payment to no named destination, such as a subscription period, has no payload: the payee doesn't know
-            // which of its addresses was paid. Paykit's settlement ID, the txid, keeps it from being credited twice.
-            guard let msats = PaykitBitcoin.msats(proof.amount) else { return nil }
+            // Without the address the request named, nothing ties the transaction to the payer: a peer could present a
+            // stranger's payment to an address of ours. It stays unproven, and Paykit asks again after each receive.
+            guard let address = proof.payload, let msats = PaykitBitcoin.msats(proof.amount) else { return nil }
             do {
-                return try await rails.receivedOnchain(txid: parsed.data, address: proof.payload, sats: PaykitBitcoin.satsRoundedUp(msats: msats))
+                return try await rails.receivedOnchain(txid: parsed.data, address: address, sats: PaykitBitcoin.satsRoundedUp(msats: msats))
             } catch is CancellationError {
                 throw CancellationError()
             } catch {

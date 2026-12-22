@@ -115,8 +115,6 @@ actor ReceiveAddressReservationStore {
             guard info.index > previousIndex else { throw AppError(message: "Unable to reserve payment request address", debugMessage: nil) }
         }
         reserve(info.index, addressType: addressType)
-        ledger.requestReceiveIndexesByAddressType = (ledger.requestReceiveIndexesByAddressType ?? [:])
-            .merging([addressType.stringValue: [info.index]]) { $0.union($1) }
         persist()
         Self.walletBackupDataChangedSubject.send()
         return info.address
@@ -224,30 +222,6 @@ actor ReceiveAddressReservationStore {
         return Task.isCancelled || resolved == address
     }
 
-    /// Whether `address` was handed out as a Paykit endpoint: a receive index this install reserved, or a legacy public
-    /// address. A payment request's address doesn't count: it takes that request's payment only. An index known only from a
-    /// restored backup's ceiling doesn't count, as on Android: below it lie ordinary receive addresses too. A derivation
-    /// that fails throws rather than reading as never handed out.
-    func isPaykitAddress(_ address: String) async throws -> Bool {
-        guard !address.isEmpty else { return false }
-        if legacyPublicAddressesSnapshot()?.contains(address) == true {
-            return true
-        }
-        for (addressTypeString, indexes) in ledger.reservedReceiveIndexesByAddressType {
-            guard let addressType = LDKNode.AddressType.from(string: addressTypeString),
-                  addressType.matchesAddressFormat(address, network: Env.network)
-            else { continue }
-            let requestIndexes = ledger.requestReceiveIndexesByAddressType?[addressTypeString] ?? []
-            for receiveIndex in indexes.subtracting(requestIndexes).sorted() {
-                try Task.checkCancellation()
-                if try await operations.resolve(addressType, receiveIndex) == address {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
     private func checkAddressAllocation(isCurrent: @Sendable () -> Bool) throws {
         try Task.checkCancellation()
         guard isCurrent() else { throw CancellationError() }
@@ -315,8 +289,6 @@ actor ReceiveAddressReservationStore {
         var contactAssignmentHistory: [String: [StoredAssignment]]
         var restoredReservedReceiveIndexCeilingsByAddressType: [String: UInt32]
         var publicAssignments: [String: StoredAssignment]?
-        /// The reserved indexes that payment requests hold.
-        var requestReceiveIndexesByAddressType: [String: Set<UInt32>]?
     }
 
     private struct StoredAssignment: Codable {
