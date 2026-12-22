@@ -270,7 +270,7 @@ struct ContactsListView: View {
 
     /// A failed start leaves the wallet closed, so a retry starts it again.
     private func retry() {
-        Task.detached { await PaykitWalletService.shared.start(isUserRetry: true) }
+        Task.detached { await PaykitWalletService.shared.start() }
         loadGeneration += 1
     }
 

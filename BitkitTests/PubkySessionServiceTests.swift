@@ -768,7 +768,34 @@ final class PubkySessionServiceTests: XCTestCase {
             XCTFail("A Paykit wallet that doesn't stop in time fails the attempt")
         } catch is WipeWaitTimeoutError {}
 
-        XCTAssertEqual(events.take(), ["remove session=true"], "A retried wipe would find no session to remove them with")
+        XCTAssertEqual(events.take(), ["remove session=true"], "The session exists only until the attempt fails")
+    }
+
+    /// 3.2 withdrew the endpoints with the session it had stored, also on a reset from the PIN screen.
+    @MainActor
+    func testAWipeBeforeTheSessionIsRestoredRemovesTheV01EndpointsWithTheStoredOne() async throws {
+        try Keychain.upsert(key: .paykitSession, data: Data("stored-secret".utf8))
+        let service = PubkySessionService(backend: .stub(importSession: { secret, _ in Self.grantSession(secret: secret) }))
+        let events = TeardownEvents()
+
+        try await AppReset.withPubkySessionsHeld(service, removeV01Endpoints: {
+            await PaykitV01Endpoints.removeBeforeSessionEnds(by: .now.advanced(by: .seconds(5)), service: service) { session in
+                events.record("remove \(session.publicKey) with \(session.sessionSecret)")
+            }
+        }, stopPaykitWallet: {}) {
+            let session = await service.session
+            events.record("body session=\(session != nil)")
+        }
+
+        XCTAssertEqual(events.take(), ["remove \(Self.rawPublicKey) with stored-secret", "body session=false"])
+    }
+
+    func testAnIdentityWithNoStoredSessionHasNoV01EndpointsToRemove() async {
+        let service = PubkySessionService(backend: .stub())
+
+        await PaykitV01Endpoints.removeBeforeSessionEnds(by: .now.advanced(by: .seconds(5)), service: service) { _ in
+            XCTFail("There is no session to remove them with")
+        }
     }
 
     func testASignOutEndsOnThisPhoneWhenTheServerCannotEndTheSession() async throws {

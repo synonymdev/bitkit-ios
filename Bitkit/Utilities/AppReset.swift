@@ -107,7 +107,7 @@ final class AppReset: WipeStepExecutor {
         await service.holdForWalletWipe()
         do {
             // The v0.1 endpoints go while the session is still held, even when the wallet stop times out: the reset the
-            // failure runs ends the session, so a retried wipe could no longer remove them.
+            // failure runs ends the session.
             let stopped: Result<Void, Error>
             do {
                 try await bounded("paykit wallet", timeout: timeout, stopPaykitWallet)

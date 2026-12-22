@@ -356,11 +356,11 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertTrue(second.isSigner)
     }
 
-    func testPhonesThatCannotFinishEnrollingRestoreOnceEachUntilTheUserRetries() async throws {
+    func testPhonesThatCannotFinishEnrollingRestoreOnceEachUntilTheNextSignIn() async throws {
         let account = Account()
         let phones = [FakeSteps(account: account), FakeSteps(account: account)]
         let stores = [MemoryStateStore(), MemoryStateStore()]
-        let attempts = [PaykitOpenAttempt(), PaykitOpenAttempt()]
+        var attempts = [PaykitOpenAttempt(), PaykitOpenAttempt()]
         func openBoth() async {
             for index in 0 ..< 2 {
                 phones[index].killAt = .accept
@@ -371,13 +371,13 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             phones.map { phone in phone.calls.count { $0 == .restoreSigner } }
         }
 
-        // Starts that retry by themselves, as on a reconnect.
+        // Starts that try again, as on a reconnect or a tap on Retry.
         for _ in 0 ..< 4 {
             await openBoth()
         }
         XCTAssertEqual(restores(), [1, 1])
 
-        attempts[0].allowSignerRestore()
+        attempts[0] = PaykitOpenAttempt()
         phones[0].killAt = nil
         let wallet = try await open(flow(phones[0], stores[0]), attempt: attempts[0])
 
@@ -402,20 +402,18 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertEqual(steps.calls.count { $0 == .restoreSigner }, 1)
     }
 
-    func testAFailedRestoreFailsTheOpenAndTheUsersRetryRestoresAgain() async throws {
+    func testAFailedRestoreFailsTheOpenAndTheNextSignInRestoresAgain() async throws {
         let account = Account()
         _ = try await open(flow(FakeSteps(account: account), MemoryStateStore()))
         let steps = FakeSteps(account: account)
         let stateStore = MemoryStateStore()
-        let attempt = PaykitOpenAttempt()
         steps.killAt = .restoreSigner
 
         do {
-            _ = try await open(flow(steps, stateStore), attempt: attempt)
+            _ = try await open(flow(steps, stateStore), attempt: PaykitOpenAttempt())
             XCTFail("expected the restore to fail")
         } catch is Killed {}
-        attempt.allowSignerRestore()
-        let wallet = try await open(flow(steps, stateStore), attempt: attempt)
+        let wallet = try await open(flow(steps, stateStore), attempt: PaykitOpenAttempt())
 
         XCTAssertEqual(wallet, "wallet")
         XCTAssertEqual(steps.references.count, 1)
@@ -813,7 +811,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertNil(wallet)
     }
 
-    func testOnlyTheUsersRetryOrANewSignInAllowsAnotherSignerRestore() async {
+    func testOnlyANewSignInAllowsAnotherSignerRestore() async {
         let restores = Recorder()
         let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
             open: { attempt in
@@ -828,12 +826,10 @@ final class PaykitWalletLifecycleTests: XCTestCase {
 
         await lifecycle.start()
         await lifecycle.start()
-        XCTAssertEqual(restores.events.count, 1, "A start that retries by itself restores nothing")
-        await lifecycle.start(isUserRetry: true)
-        XCTAssertEqual(restores.events.count, 2)
+        XCTAssertEqual(restores.events.count, 1, "A start that tries again takes nothing back from the device that signs now")
         await lifecycle.shutdown()
         await lifecycle.start()
-        XCTAssertEqual(restores.events.count, 3)
+        XCTAssertEqual(restores.events.count, 2)
     }
 
     func testAShutdownKeepsTheStoreAndOnlyAWipeRemovesIt() async throws {
