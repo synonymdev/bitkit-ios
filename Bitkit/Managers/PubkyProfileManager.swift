@@ -461,8 +461,8 @@ class PubkyProfileManager: ObservableObject {
             updatePromptRevision = nil
             Logger.info("Paykit session restored for \(pk)", context: "PubkyProfileManager")
             Task { await loadProfile() }
-            // Once after the update from v0.1, for the identity the first restore names, with this session's secret, so a
-            // sign-out stops it. A session change before that restore drops it (`beginSessionMutation`).
+            // With this session's secret, so a sign-out stops it. After the update from v0.1 the first restore names the
+            // identity; a session change before that restore drops that removal (`beginSessionMutation`).
             Self.removeV01EndpointsOnce(pk)
         case .restorationFailed, .restorationNeedsUpdate:
             sessionRestorationDeferred = false
@@ -738,6 +738,7 @@ class PubkyProfileManager: ObservableObject {
             throw CancellationError()
         }
         clearRingIdentityProfiles()
+        Self.removeV01EndpointsOnce(adoptedPublicKey)
 
         setProfileSetupPending(adoptedProfile == nil)
         if let adoptedProfile {
@@ -869,6 +870,7 @@ class PubkyProfileManager: ObservableObject {
         authState = .authenticated
         commitProfile(createdProfile)
         setProfileSetupPending(false)
+        Self.removeV01EndpointsOnce(publicKey)
     }
 
     func approveSignupAuth(request: PubkyAuthRequest) async throws {
@@ -932,6 +934,7 @@ class PubkyProfileManager: ObservableObject {
         authState = .authenticated
         setProfileSetupPending(true)
         Self.notifyAppStateBackupChanged()
+        Self.removeV01EndpointsOnce(publicKey)
     }
 
     private func approveSignupWithTimeout(_ timeout: Duration, operation: @escaping () async throws -> Void) async throws {
@@ -1598,7 +1601,6 @@ class PubkyProfileManager: ObservableObject {
     }
 
     static func clearLocalAppState() async {
-        endV01Removal()
         SharedPubkyKeychain.removeAllOwn()
         AdoptedPubkyReference.current = nil
         await PubkyImageCache.shared.clear()
@@ -1797,7 +1799,7 @@ class PubkyProfileManager: ObservableObject {
         UserDefaults.standard.set(profile.publicKey, forKey: Self.cachedProfileOwnerKey)
     }
 
-    /// Removes the v0.1 endpoints the update owes for a restored identity, in the background; a test seam.
+    /// Removes the v0.1 endpoints while that is owed for a restored or signed-in identity, in the background; a test seam.
     static var removeV01EndpointsOnce: @MainActor (String) -> Void = { identity in
         guard let owed = PaykitV01Endpoints.claimOwedRemoval(identity: identity) else { return }
         Task.detached { await PaykitV01Endpoints.removeClaimed(identity: owed) }
@@ -1805,9 +1807,6 @@ class PubkyProfileManager: ObservableObject {
 
     /// Drops the owed v0.1 removal before a session change, unless a restore named its identity; a test seam.
     static var dropUnnamedV01Removal: @MainActor () -> Void = { PaykitV01Endpoints.dropUnnamedOwedRemoval() }
-
-    /// Ends the owed v0.1 removal once the identity left the device; a test seam.
-    static var endV01Removal: @MainActor () -> Void = { PaykitV01Endpoints.endOwedRemoval() }
 
     /// Whether the node runs now; a test seam.
     static var isNodeRunning: @MainActor () -> Bool = { LightningService.shared.status?.isRunning == true }
