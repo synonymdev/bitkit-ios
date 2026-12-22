@@ -64,7 +64,8 @@ final class PubkySwapsRecoveryTests: XCTestCase {
         var isSparkSynced = false
         let recovery = PubkySwapsRecovery(
             restore: { _, _ in
-                guard isSparkSynced else { throw ChannelFreeRailUnavailable() }
+                // The app's own: the test target compiles one of the same name.
+                guard isSparkSynced else { throw Bitkit.ChannelFreeRailUnavailable() }
                 return PubkySwapRestoreReport(restored: ["swap-1"], known: [], finished: [], incompleteProviders: [])
             },
             pause: { _ in isSparkSynced = true }
