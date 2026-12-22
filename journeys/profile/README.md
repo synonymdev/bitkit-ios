@@ -14,6 +14,8 @@ With a contact link held during deletion, let deletion succeed and verify that t
 
 `unlink-ring-pubky.xml` verifies that a pubky adopted from Pubky Ring shows "Unlink pubky" instead of "Delete Profile" in Edit Profile, returns to profile onboarding after unlinking, and stays available in Pubky Ring. It needs Pubky Ring on the same simulator, signed by the same Apple team, which is not a listed capability. Use a disposable Ring identity; a profile created in Bitkit keeps "Delete Profile", covered by `delete-profile.xml`.
 
+`ring-removes-bitkit.xml` verifies that Bitkit says so once when Pubky Ring removed it from a pubky Ring manages, shows the profile as disconnected without signing in again by itself, and connects again only through a new approval in Pubky Ring. It needs the same Pubky Ring set-up as `unlink-ring-pubky.xml`, with an identity Ring manages and approved for Paykit.
+
 `signup-create-profile.xml` verifies that signup through staging.pubky.app can finish profile creation without a false Profile Error toast. Use a fresh, unfunded test wallet and keep the app process alive. The profile must use the same public key as the authorized signup.
 
 Delayed or failed session restoration requires network fault injection, which is not a journey-runner capability; see the PR manual checks.

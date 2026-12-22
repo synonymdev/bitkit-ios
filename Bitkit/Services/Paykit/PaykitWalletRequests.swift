@@ -186,6 +186,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let canPayWithoutRequest: @Sendable () -> Bool
     private let lnurl: PaykitLnurlPay
     private let received: PaykitReceivedPayments
+    private let isRemoved: @Sendable (Error) -> Bool
     private let now: @Sendable () -> Date
     private let lock = NSLock()
     private var outcomesTail: Task<Void, Error>?
@@ -241,9 +242,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         canPayWithoutRequest: @escaping @Sendable () -> Bool = { PaykitFeatureFlags.canPayWithoutRequest },
         lnurl: PaykitLnurlPay = .live,
         received: PaykitReceivedPayments = .live,
+        isRemoved: @escaping @Sendable (Error) -> Bool = { PaykitWalletService.isRemoved(.error($0)) },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.received = received
+        self.isRemoved = isRemoved
         self.now = now
         self.destinationWallet = destinationWallet
         self.canPayWithoutRequest = canPayWithoutRequest
@@ -707,7 +710,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         } catch {
             switch error as? WalletError {
             case .Closed: throw error
-            case let refusal? where !Self.leavesOutcomeOpen(refusal):
+            case let refusal? where isRemoved(refusal) || !Self.leavesOutcomeOpen(refusal):
                 try? dropOrder(order.id)
                 throw Self.failure(of: refusal)?.code() == Self.notAdmittedCode ? PaykitRequestsError.contactCantReceive : error
             default: return try await lookedUp(order, after: error, wallet: wallet)

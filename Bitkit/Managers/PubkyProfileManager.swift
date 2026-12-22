@@ -57,6 +57,8 @@ class PubkyProfileManager: ObservableObject {
         case restorationFailed
         /// The identity's shared Paykit state was saved by a newer Paykit, so only an app update can restore it.
         case restorationNeedsUpdate
+        /// Pubky Ring removed Bitkit from the pubky, so only the user connects it again.
+        case removedByRing
     }
 
     typealias RemoteProfileResolver = @Sendable (String) async throws -> PubkyProfile
@@ -96,6 +98,8 @@ class PubkyProfileManager: ObservableObject {
     @Published var sessionRestorationNeedsUpdate = false
     /// Retrying cannot read state saved by a newer Paykit, so the retry loop stops once a restore finds it and Profile shows why.
     @Published private(set) var restorationNeedsUpdate = false
+    /// Pubky Ring removed Bitkit from the saved pubky: no restore signs in until the user connects it again.
+    @Published private(set) var isRemovedByRing = false
     /// Foreground polling restores the saved session every minute, so each saved identity asks for the update once.
     private var updatePromptRevision: UUID?
     @Published var adoptedSourceLost = false
@@ -377,7 +381,7 @@ class PubkyProfileManager: ObservableObject {
         while !Task.isCancelled, revision == Self.sessionRevision {
             await restoreSessionIfNeeded(hasStoredIdentity: hasStoredIdentity, initializeSession: initializeSession)
             guard !Task.isCancelled, revision == Self.sessionRevision,
-                  !isAuthenticated, !restorationNeedsUpdate, (try? hasStoredIdentity()) != false
+                  !isAuthenticated, !restorationNeedsUpdate, !isRemovedByRing, (try? hasStoredIdentity()) != false
             else { return }
             let nextDelay: Duration
             if sessionRestorationDeferred, deferredRetries < 8 {
@@ -458,12 +462,15 @@ class PubkyProfileManager: ObservableObject {
             authState = .authenticated
             sessionRestorationFailed = false
             restorationNeedsUpdate = false
+            isRemovedByRing = false
             updatePromptRevision = nil
             Logger.info("Paykit session restored for \(pk)", context: "PubkyProfileManager")
             Task { await loadProfile() }
             // Once after the update from v0.1, for the identity the first restore names, with this session's secret, so a
             // sign-out stops it. A session change before that restore drops it (`beginSessionMutation`).
             Self.removeV01EndpointsOnce(pk)
+        case .removedByRing:
+            showRemovedByRing()
         case .restorationFailed, .restorationNeedsUpdate:
             sessionRestorationDeferred = false
             hasUnrestoredSession = true
@@ -486,6 +493,51 @@ class PubkyProfileManager: ObservableObject {
 
         await checkAdoptedSource()
         isInitialized = true
+    }
+
+    /// The state after a failed restore: the saved identity stays, signed out.
+    private func showRemovedByRing() {
+        sessionRestorationDeferred = false
+        hasUnrestoredSession = true
+        clearAuthenticatedState(clearCachedProfile: false)
+        isRemovedByRing = true
+    }
+
+    /// Disconnects the signed-in pubky once Pubky Ring removed Bitkit from it, and tells the user. One that isn't signed in, as
+    /// after a restart, was told already.
+    func disconnectRemovedIdentity(
+        isRemoved: (String) -> Bool = { (try? PaykitRingRemoval.stands(for: $0)) == true },
+        endSession: @escaping @Sendable () async throws -> Void = { try await PubkyService.signOut() }
+    ) async {
+        // A restore under way may still sign the pubky in.
+        while let initializationTask {
+            await initializationTask.value
+        }
+        guard isRingAdoptedIdentity, let publicKey, isRemoved(publicKey), Self.sessionMutationCount == 0,
+              (try? Self.beginSessionMutation()) != nil
+        else { return }
+        defer { Self.endSessionMutation() }
+        showRemovedByRing()
+        sessionRestorationFailed = true
+        // Bitkit's own homeserver session goes too, so nothing acts for the pubky and Ring no longer lists it.
+        do {
+            try await Task.detached { try await endSession() }.value
+        } catch {
+            Logger.warn("Failed to end the session of a removed pubky: \(error)", context: "PubkyProfileManager")
+        }
+    }
+
+    /// Asks Pubky Ring for a new approval of the pubky it removed Bitkit from, on the user's tap.
+    func reconnectRemovedIdentity(
+        visit: PaykitOpenAttempt,
+        signIn: ((String) async throws -> Void)? = nil
+    ) async throws {
+        guard isRemovedByRing, let pubky = AdoptedPubkyReference.current?.pubky else { return }
+        if let signIn {
+            try await signIn(pubky)
+        } else {
+            _ = try await signInWithRingIdentity(pubky: pubky, visit: visit)
+        }
     }
 
     /// Drops the adopted identity when its owner app has provably removed the shared record.
@@ -668,13 +720,16 @@ class PubkyProfileManager: ObservableObject {
         pubky: String,
         visit: PaykitOpenAttempt = PaykitOpenAttempt(),
         isRequestOpen: ((String) async -> Bool)? = nil,
+        isRemoved: (String) throws -> Bool = { try PaykitRingRemoval.stands(for: $0) },
         askRing: ((String) async -> PaykitRingSignIn.Ending)? = nil,
         adopt: ((String) async throws -> PubkyProfile?)? = nil
     ) async throws -> PubkyProfile? {
         let isRequestOpen = isRequestOpen ?? { await PaykitWalletService.shared.ringSignIn.isOpen(for: $0) }
         let askRing = askRing ?? { await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0, visit: visit) }
         let adopt = adopt ?? { try await self.adoptRingIdentity(pubky: $0) }
-        if await !isRequestOpen(pubky) {
+        // While a removal stands only a new approval signs in, never the shared key.
+        let isRemoved = try isRemoved(pubky)
+        if !isRemoved, await !isRequestOpen(pubky) {
             do {
                 return try await adopt(pubky)
             } catch is RingManagesIdentity {}
@@ -741,7 +796,8 @@ class PubkyProfileManager: ObservableObject {
         }
 
         let previousAdoptedIdentity = AdoptedPubkyReference.current
-        isAdoptingRingIdentity = true
+        // Connecting the saved pubky again keeps its profile on screen, not the choice.
+        isAdoptingRingIdentity = !PubkyPublicKeyFormat.matches(previousAdoptedIdentity?.pubky, pubky)
         AdoptedPubkyReference.current = (sourceApp, pubky)
         let adoptedPublicKey: String
         do {
@@ -800,6 +856,7 @@ class PubkyProfileManager: ObservableObject {
     ) async throws -> PubkyProfile? {
         invalidateProfileLoads()
         reloadCachedProfileMetadata()
+        isRemovedByRing = false
         publicKey = adoptedPublicKey
         authState = .authenticated
         Self.notifyAppStateBackupChanged()
@@ -1976,6 +2033,7 @@ class PubkyProfileManager: ObservableObject {
             clearCachedProfileMetadata()
             restorationNeedsUpdate = false
             sessionRestorationNeedsUpdate = false
+            isRemovedByRing = false
         }
         if wasAuthenticated {
             clearRingIdentityProfiles()

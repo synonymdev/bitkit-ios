@@ -16,6 +16,12 @@ struct PaykitEnrollmentState: Codable, Equatable {
     var scopes: String?
     /// The homeserver session Pubky Ring granted with its approval, for an identity Ring manages.
     var ringSession: String?
+    /// The App ID whose approval Pubky Ring took back (`PaykitRingRemoval`).
+    var removedAppId: Data?
+
+    var isRemoved: Bool {
+        appId != nil && removedAppId == appId
+    }
 
     static func fresh(
         identity: String,
