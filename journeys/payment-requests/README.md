@@ -18,8 +18,10 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
   screen's Request Payment (`PaymentRequestRequestPayment`), which ask for the recipient first. Amount,
   then details (note up to 256 characters, expiry of an hour, a day, a week or a month, the accepted
   methods), then Send Request and the Sent screen, titled Sent once the request is delivered and
-  Queued until then. A request is in bitcoin only. Savings is offered only from 547 sats
-  (`Env.dustLimit`); Spending only when Lightning can receive.
+  Queued until then. A request is priced in bitcoin or in US dollars
+  (`PaymentRequestDenominationToggle`). Another asset than its own is asked for at the rate of the
+  moment it is sent, fixed until the request expires. Savings is offered only when the amount is worth
+  547 sats (`Env.dustLimit`); Spending only when Lightning can receive; USDT only when it is enabled.
 - A payable incoming request opens the Payment Request sheet (`PaymentRequestSheet`) by itself, once
   per request, after unlock, when the app comes to the foreground, when another sheet closes, and on
   every feed read once the Paykit wallet has read its feed, so one that arrives while the app is in
@@ -65,6 +67,9 @@ at the default and accessibility-extra-extra-extra-large Dynamic Type sizes
 
 `request-note-too-long.xml` checks that a note is cut at 256 characters and the request then sends.
 
+`dollar-request.xml` checks a request priced in US dollars and the choice of its accepted methods. It
+pays nothing.
+
 `minimum-onchain-amount.xml` checks that Savings is offered only from 547 sats.
 
 `success-dismissal.xml` matches Android's journey: after paying a Lightning request the sheet closes
@@ -89,7 +94,7 @@ These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what
 - `absolute-payment-deadline.xml`: Bitkit honours no payment deadlines.
 - `accepted-device-ownership.xml`: no acceptance per install, failure screen or Retry.
 - `definite-pre-broadcast-retry.xml`: no failure screen or Try Again; a failed payment shows a toast.
-- `fixed-price-bitcoin.xml`, `fixed-quoted-confirmation.xml`: no fixed-conversion requests.
+- `fixed-price-bitcoin.xml`, `fixed-quoted-confirmation.xml`: they need a review that shows the converted amount.
 - `issuer-interoperability.xml`: the v0.1 issuer contract gate is gone.
 - `requested-resolution-failure.xml`: no preparing confirmation or retry toast.
 - `unpayable-endpoint.xml`: no pre-check; Paykit judges an already-paid address when paying.
@@ -115,9 +120,9 @@ These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what
   `PaymentRequestExpiredToast`, `PaymentRequestUnavailableToast`, `PaymentRequestWaitingForDetailsToast`.
   The "Your payment is on its way." and "This request can't be paid right now." toasts have no identifier.
 - Request flow: the amount screen `PaymentRequestAmount` (the same identifier as the sheet's amount),
-  its field `PaymentRequestAmountField`, unit `PaymentRequestAmountUnit`, Continue
+  its field `PaymentRequestAmountField`, denomination `PaymentRequestDenominationToggle`, unit `PaymentRequestAmountUnit`, Continue
   `PaymentRequestAmountContinue`; details `PaymentRequestEditAmount`, `PaymentRequestNote`,
-  `PaymentRequestAccept-savings` and `-spending`, `PaymentRequestSend`; Sent screen `PaymentRequestSent`,
+  `PaymentRequestAccept-savings`, `-spending` and `-usdt`, `PaymentRequestSend`; Sent screen `PaymentRequestSent`,
   `PaymentRequestSentCard`, `PaymentRequestStatus`, `PaymentRequestSentOk`
 - Contact Detail: `ContactPay`, its sheet `RequestOrPaySheet` with `RequestOrPayPay` and `RequestOrPayRequest`
 - Recipient picker rows: `PaymentRequestTarget-<pubky>`, Paste `PaymentRequestRecipientPaste`
