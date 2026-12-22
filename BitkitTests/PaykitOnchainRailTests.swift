@@ -239,6 +239,16 @@ final class PaykitOnchainRailTests: XCTestCase {
             _ = try await self.swap(swaps, attemptId: "attempt-3", tags: ["Food"])
         }
         XCTAssertEqual(tags.saved, [holdHash: ["Rent"]], "The payment that has the hold invoice keeps its own")
+
+        swaps.isAdmitted = true
+        swaps.whilePaying = nil
+        swaps.payError = NodeError.DuplicatePayment(message: "")
+        do {
+            _ = try await swap(swaps, attemptId: "attempt-4", tags: ["Food"])
+            XCTFail("The node has a payment of the hold invoice")
+        } catch {
+            XCTAssertEqual(tags.saved, [holdHash: ["Rent"]], "The payment the node has keeps its own")
+        }
     }
 
     /// An app that ends here never comes back to the payment, so only its record tells whether money moved.

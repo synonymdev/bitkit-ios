@@ -220,8 +220,9 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 let earlier = paymentTags.save(tags, paymentHash)
                 replaced.withLockUnchecked { $0 = .some(earlier) }
             }
-        } catch let error as PaykitRailError {
-            if let earlier = replaced.withLockUnchecked({ $0 }) {
+        } catch {
+            // The payment of an invoice that a duplicate was refused for is an earlier one.
+            if error is PaykitRailError || Self.isDuplicatePayment(error), let earlier = replaced.withLockUnchecked({ $0 }) {
                 await paymentTags.restore(earlier, paymentHash)
             }
             throw error
