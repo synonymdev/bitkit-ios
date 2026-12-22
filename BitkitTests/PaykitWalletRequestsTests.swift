@@ -1345,6 +1345,38 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(PaymentRequestDisplay.statusKey(PaykitSentRequest.Status.expired), "wallet__payment_request_status_expired")
     }
 
+    func testTheExpiryAUserPicksEndsTheRequestOnBothSides() async throws {
+        let payer = try key(2)
+        await wallet.set(sendResult: .success(SentRequest(msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: nil)))
+        let expiry = Date(timeIntervalSince1970: 4_000_000_000)
+
+        let order = try await host().sendRequest(
+            to: payer.publicKey, sats: 1500, note: "", expiresAt: expiry,
+            endpoints: [ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")]
+        )
+
+        let drafts = await wallet.drafts
+        let draft = try XCTUnwrap(drafts.first?.draft)
+        XCTAssertEqual(draft.proposalExpiresAtMs, 4_000_000_000_000, "Paykit starts no payment and takes no acceptance after it")
+        XCTAssertNil(draft.paymentDeadlineMs)
+        let received = PaykitIncomingRequest(
+            OneTimeRequest(
+                id: RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data(repeating: 1, count: 32)), record: Data([1]),
+                amount: draft.amount, paymentReference: draft.paymentReference, label: nil, proposalExpiresAtMs: draft.proposalExpiresAtMs,
+                status: .open, held: nil, manualOnly: true, divergent: false, receipt: nil
+            ),
+            payee: "pubkypayee"
+        )
+        let before = expiry.addingTimeInterval(-1)
+        XCTAssertTrue(received.shown(beingPaid: [], at: before).isPayable)
+        XCTAssertEqual(order.shownStatus(at: before), .requested)
+        let after = received.shown(beingPaid: [], at: expiry)
+        XCTAssertEqual(after.status, .expired)
+        XCTAssertFalse(after.isPayable)
+        XCTAssertFalse(after.isDeclinable)
+        XCTAssertEqual(order.shownStatus(at: expiry), .expired)
+    }
+
     func testPayeeStatusMapsOntoTheOrder() {
         let cases: [(PayeeStatus, PaykitSentRequest.Status, PaykitSentRequest.Status)] = [
             (.requested, .requested, .requested),
