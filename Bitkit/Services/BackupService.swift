@@ -2033,7 +2033,9 @@ class BackupService {
             let pubkyDeletedContacts: [String: [String]]?
         }
 
+        let wipeGeneration = try captureWipeGeneration()
         guard let data = try await fetchBackup(BackupCategory.metadata.rawValue) else { return }
+        try requireWipeGeneration(wipeGeneration)
         try DeletedContacts().merge(JSONDecoder().decode(Stored.self, from: data).pubkyDeletedContacts ?? [:])
     }
 

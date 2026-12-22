@@ -647,6 +647,33 @@ final class BackupMergeCoreTests: XCTestCase {
         XCTAssertEqual(DeletedContacts().all, ["pubkyme": ["pubkybob"]])
     }
 
+    func testAWipeDuringTheReadLeavesTheStoredDeletionsOut() async throws {
+        snapshotAppDefaults(DeletedContacts.key)
+        UserDefaults.standard.removeObject(forKey: DeletedContacts.key)
+        let copy = try metadataCopy([], createdAt: 5, deletedContacts: ["pubkyme": ["pubkybob"]])
+        let fetching = expectation(description: "read under way")
+        let (wiped, wipe) = AsyncStream<Void>.makeStream()
+        let service = try BackupService(defaults: isolatedDefaults(UUID().uuidString), fetchBackup: { _ in
+            fetching.fulfill()
+            for await _ in wiped {}
+            return copy
+        })
+
+        let read = Task { try await service.mergeStoredDeletedContacts() }
+        await fulfillment(of: [fetching], timeout: 5)
+        service.setWiping(true)
+        service.setWiping(false)
+        wipe.finish()
+
+        do {
+            try await read.value
+            XCTFail("The read belongs to the wiped wallet")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertTrue(DeletedContacts().all.isEmpty)
+    }
+
     func testAfterARestartAWriteMeetingAnotherPhonesCopyBeforeTheStartupMergeKeepsIt() async throws {
         let run = UUID().uuidString
         let defaults = try isolatedDefaults(run)
