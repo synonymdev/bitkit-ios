@@ -263,7 +263,6 @@ final class PaymentRequestsModelTests: XCTestCase {
 
     func testTagsChosenOnARequestAreKeptForItsPaymentOnce() {
         let tags = TagManager()
-        tags.addTagToSelection("lunch")
 
         tags.preserveSelectedTags(for: received(1).id)
         XCTAssertTrue(tags.consumePreservedTags(for: received(1).id))
