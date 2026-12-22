@@ -53,7 +53,17 @@ struct HwFundingBroadcastResult: Equatable {
 /// Matches Android's txid calculation: hash consensus bytes without marker, flag or witness.
 /// This identifies a signed candidate; it does not establish backend acceptance.
 enum SignedTransactionId {
+    /// What an output pays, its script in lowercase hex.
+    struct Output: Equatable {
+        let script: String
+        let sats: UInt64
+    }
+
     static func fromHex(_ hex: String) throws -> String {
+        try decode(hex).txid
+    }
+
+    static func decode(_ hex: String) throws -> (txid: String, outputs: [Output]) {
         func invalid() -> AppError {
             AppError(message: "Invalid signed transaction", debugMessage: "Malformed transaction hex")
         }
@@ -101,9 +111,13 @@ enum SignedTransactionId {
         }
         let outputCount = try compactSize()
         guard outputCount > 0, outputCount <= bytes.count / 9 else { throw invalid() }
+        var outputs: [Output] = []
         for _ in 0 ..< outputCount {
             try skip(8)
-            try skip(compactSize())
+            let sats = bytes[offset - 8 ..< offset].reversed().reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+            let length = try compactSize()
+            try skip(length)
+            outputs.append(Output(script: Data(bytes[offset - length ..< offset]).hex, sats: sats))
         }
         let baseEnd = offset
         if hasWitness {
@@ -119,6 +133,7 @@ enum SignedTransactionId {
         try skip(4)
         guard offset == bytes.count else { throw invalid() }
         let canonical = Data(bytes[0 ..< 4] + bytes[baseStart ..< baseEnd] + bytes[lockTimeStart ..< offset])
-        return SHA256.hash(data: Data(SHA256.hash(data: canonical))).reversed().map { String(format: "%02x", $0) }.joined()
+        let txid = SHA256.hash(data: Data(SHA256.hash(data: canonical))).reversed().map { String(format: "%02x", $0) }.joined()
+        return (txid, outputs)
     }
 }

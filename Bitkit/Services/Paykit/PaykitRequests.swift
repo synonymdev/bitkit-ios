@@ -136,8 +136,6 @@ protocol PaykitRequestsHost: Sendable {
         expiresAt: Date?,
         endpoints: [ListEndpoint]
     ) async throws -> PaykitSentRequest
-    /// Sends a request to `payer` for `usdtUnits` of USDT, payable to this wallet's USDT address, and keeps the order.
-    func sendRequest(to payer: String, usdtUnits: UInt64, note: String, expiresAt: Date?) async throws -> PaykitSentRequest
     /// The requests sent, newest first, without those to a blocked payer.
     func sentRequests() async throws -> [PaykitSentRequest]
     func cancelSentRequest(_ id: UUID) async throws
@@ -168,10 +166,6 @@ extension PaykitRequestsHost {
     func publicEndpoints(of _: String) async throws -> [PaykitPublicEndpoint] {
         throw PaykitRequestsError.walletUnavailable
     }
-
-    func sendRequest(to _: String, usdtUnits _: UInt64, note _: String, expiresAt _: Date?) async throws -> PaykitSentRequest {
-        throw PaykitRequestsError.walletUnavailable
-    }
 }
 
 /// The user's choice for the next payment, read by the method while Paykit pays. One payment runs at a time: a second
@@ -181,6 +175,7 @@ final class PaykitPaymentPlans: @unchecked Sendable {
 
     private let lock = NSLock()
     private var plan: PaykitPaymentPlan?
+    private var isPreview = false
     private var isPaying = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
@@ -188,8 +183,22 @@ final class PaykitPaymentPlans: @unchecked Sendable {
         lock.withLock { plan }
     }
 
+    /// Whether Paykit only asks where a payment would go: no plan is staged then, so nothing is paid.
+    var isPreviewing: Bool {
+        lock.withLock { isPreview }
+    }
+
     /// Throws `CancellationError`, paying nothing, for a payment cancelled while it waited its turn.
     func during<T>(_ plan: PaykitPaymentPlan, _ body: () async throws -> T) async throws -> T {
+        try await inTurn({ self.plan = plan }, body)
+    }
+
+    /// Runs `body`, which previews a payment, while no other payment or preview runs.
+    func previewing<T>(_ body: () async throws -> T) async throws -> T {
+        try await inTurn({ isPreview = true }, body)
+    }
+
+    private func inTurn<T>(_ stage: () -> Void, _ body: () async throws -> T) async throws -> T {
         await withCheckedContinuation { turn in
             lock.withLock {
                 if isPaying {
@@ -202,7 +211,8 @@ final class PaykitPaymentPlans: @unchecked Sendable {
         }
         defer {
             lock.withLock {
-                self.plan = nil
+                plan = nil
+                isPreview = false
                 if waiting.isEmpty {
                     isPaying = false
                 } else {
@@ -211,7 +221,7 @@ final class PaykitPaymentPlans: @unchecked Sendable {
             }
         }
         try Task.checkCancellation()
-        lock.withLock { self.plan = plan }
+        lock.withLock { stage() }
         return try await body()
     }
 }

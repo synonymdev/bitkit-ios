@@ -357,6 +357,13 @@ final class SparkWithdrawalTests: XCTestCase {
         XCTAssertFalse(SparkManager.isSparkWithdrawal(txid: "savings", isSent: true, known: ["contact"], payments: [pending]))
     }
 
+    func testAFailedWithdrawalPaidItsAddressNothing() {
+        XCTAssertTrue(SparkManager.hasWithdrawn(to: "bcrt1qcontact", in: [withdrawal(txId: "aa", status: .pending)]))
+        XCTAssertTrue(SparkManager.hasWithdrawn(to: "bcrt1qcontact", in: [withdrawal(txId: "aa", status: .completed)]))
+        XCTAssertFalse(SparkManager.hasWithdrawn(to: "bcrt1qcontact", in: [withdrawal(txId: "aa", status: .failed)]))
+        XCTAssertFalse(SparkManager.hasWithdrawn(to: "bcrt1qother", in: [withdrawal(txId: "aa", status: .completed)]))
+    }
+
     func testASparkWithdrawalsSavingsReceiptCanStillBeBoosted() {
         XCTAssertFalse(
             SparkManager.isSparkWithdrawal(txid: "transfer", isSent: false, known: ["transfer"], payments: []),

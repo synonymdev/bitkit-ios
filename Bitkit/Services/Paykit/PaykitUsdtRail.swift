@@ -12,6 +12,8 @@ protocol PaykitUsdtRail: Sendable {
     /// This wallet's Arbitrum address.
     func ownAddress() async throws -> String
     func quote(recipient: String, units: UInt64) async throws -> UsdtQuote
+    /// The quote the wallet gave under `id` since the app started, nil for one it doesn't know.
+    func quoted(_ id: String) async -> UsdtQuote?
     /// Sends the quoted transfer, whose ID is the quote's. Throws `PaykitRailError.notSent` only when nothing went out.
     func send(_ quote: UsdtQuote) async throws
     /// The transfer stored under `id`, after checking its execution; nil when the wallet never stored it.
@@ -24,7 +26,8 @@ enum PaykitUsdtRailError: Error {
     case unavailable
 }
 
-private final class SubmissionMark: @unchecked Sendable {
+/// Set once a send reaches its submission, so an error before that proves nothing went out.
+final class SubmissionMark: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
 
@@ -108,6 +111,10 @@ final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
     func quote(recipient: String, units: UInt64) async throws -> UsdtQuote {
         let amount = PaykitBitcoin.decimalString(units: units, digits: Int(PaykitUsdt.fractionDigits))
         return try await wallet().quote(recipient: recipient, amount: amount, destination: .arbitrum)
+    }
+
+    func quoted(_ id: String) async -> UsdtQuote? {
+        await manager()?.quoted(id)
     }
 
     func send(_ quote: UsdtQuote) async throws {
