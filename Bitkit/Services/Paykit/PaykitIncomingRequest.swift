@@ -54,6 +54,14 @@ struct PaykitIncomingRequest: Identifiable {
         status == .payable || status == .held
     }
 
+    /// Whether it can't be paid any more, or not by this wallet.
+    var isOver: Bool {
+        switch status {
+        case .handledElsewhere, .paid, .declined, .cancelled, .expired, .blocked, .unavailable: true
+        case .payable, .held, .beingPaid, .mayBePaid: false
+        }
+    }
+
     /// Whether the user can decline it. A blocked payee's request can only be declined.
     var isDeclinable: Bool {
         isPayable || status == .blocked

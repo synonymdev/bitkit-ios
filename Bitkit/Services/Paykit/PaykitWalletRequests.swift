@@ -272,8 +272,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             if dismissed.contains(Self.key(request.id)) {
                 shown = shown.shownDismissed()
             }
-            // As on Bitkit 3.2, nothing of a blocked contact stays in the history.
-            guard PaymentRequestDisplay.isActive(shown.status) || !blocked.contains(request.id.payee) else { return nil }
+            // As on Bitkit 3.2, nothing of a blocked contact stays listed once it is over here.
+            guard !shown.isOver || !blocked.contains(request.id.payee) else { return nil }
             return shown
         }
         return await addingPaidEndpoints(listed, wallet: wallet)

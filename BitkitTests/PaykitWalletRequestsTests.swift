@@ -553,16 +553,18 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let (blocked, other) = try (key(1), key(2))
         try orders.save([sentOrder(to: blocked.publicKey), sentOrder(to: other.publicKey)])
         let host = host()
-        // Paykit marks a blocked payee's open request itself; the ended one keeps its status.
+        // Paykit marks a blocked payee's open request itself; one that ended, or that another wallet handles, keeps its status.
         await wallet.set(requests: [
-            oneTime(payee: blocked.bytes, status: .blocked), oneTime(payee: blocked.bytes, status: .cancelled), oneTime(payee: other.bytes),
+            oneTime(payee: blocked.bytes, status: .blocked), oneTime(payee: blocked.bytes, status: .cancelled),
+            oneTime(payee: blocked.bytes, status: .beingHandledByOtherWallet), oneTime(payee: other.bytes),
+            oneTime(payee: other.bytes, status: .beingHandledByOtherWallet),
         ])
         await wallet.set(blocked: [blocked.bytes])
         await host.afterReceive(wallet)
 
         let incoming = try await host.incomingRequests()
         let sent = try await host.sentRequests()
-        XCTAssertEqual(incoming.map(\.payee), [other.publicKey])
+        XCTAssertEqual(incoming.map(\.payee), [other.publicKey, other.publicKey])
         XCTAssertEqual(sent.map(\.payer), [other.publicKey])
 
         await wallet.set(requests: [

@@ -102,10 +102,7 @@ final class PaymentRequestsModel {
 
     /// Whether the request can't be paid any more, so its review closes. A payment under way ends the review itself.
     func isOver(_ id: RequestId) -> Bool {
-        switch incoming.first(where: { $0.id == id })?.status {
-        case .handledElsewhere, .paid, .declined, .cancelled, .expired, .blocked, .unavailable: true
-        case .payable, .held, .beingPaid, .mayBePaid, nil: false
-        }
+        incoming.first { $0.id == id }?.isOver == true
     }
 
     /// Loads the requests, and again at each change until cancelled. A request being paid shows it at once, since the load
