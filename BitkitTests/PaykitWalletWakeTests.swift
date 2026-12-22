@@ -162,6 +162,15 @@ final class PaykitWalletWakeTests: XCTestCase {
             XCTFail("A lookup is never answered as never paid")
         } catch MethodError.Unknown {}
         let proof = PaykitBitcoin.Proof.lightning(preimage: String(repeating: "11", count: 32)).json
+        do {
+            _ = try await method.paidBy(
+                proof: MethodProof(
+                    endpoint: PaykitUsdt.identifier, payload: nil, amount: PaykitUsdt.amount(units: 1), attemptId: "a", proofJson: proof
+                ),
+                sender: PaykitTestIdentity.payer
+            )
+            XCTFail("A proof is never dropped as another's")
+        } catch MethodError.Unknown {}
         XCTAssertEqual(
             try method.settlementId(endpoint: PaykitBitcoin.lightningBolt11, proofJson: proof),
             try PaykitWalletPaymentMethod(rails: PaykitLivePaymentRails.shared).settlementId(

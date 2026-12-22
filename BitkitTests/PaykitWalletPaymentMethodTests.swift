@@ -512,13 +512,18 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             return nil
         }
 
-        func proof(transferId _: String, binding _: UsdtPaymentProofBinding) async throws -> UsdtPaymentProof? {
-            paymentProof
+        /// Signs for the payer and the payee of the fixtures only.
+        func proof(transferId _: String, binding: UsdtPaymentProofBinding) async throws -> UsdtPaymentProof? {
+            binding.payer == PaykitTestIdentity.payerId && binding.payee == PaykitTestIdentity.payeeId ? paymentProof : nil
         }
 
-        func verify(binding _: UsdtPaymentProofBinding, proof _: UsdtPaymentProof) async throws -> UsdtVerifiedPayment? {
+        /// The proof is signed for the payer and the payee of the fixtures, so for others it is wrong.
+        func verify(binding: UsdtPaymentProofBinding, proof _: UsdtPaymentProof) async throws -> UsdtVerifiedPayment? {
             if let error = lock.withLock({ _verifyError }) {
                 throw error
+            }
+            guard binding.payer == PaykitTestIdentity.payerId, binding.payee == PaykitTestIdentity.payeeId else {
+                throw UsdtError.InvalidPaymentProof
             }
             return verifiedPayment
         }
@@ -2228,7 +2233,8 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         func sentAttempt(_ attemptId: String) throws {
             _ = try journal.begin(PaykitMethodAttempt(
                 attemptId: attemptId, endpoint: PaykitUsdt.identifier, payload: payee,
-                amountValue: PaykitUsdt.amount(units: 1_000_000).value, rail: .usdt, createdAtMs: 500, usdtFeeCap: 20
+                amountValue: PaykitUsdt.amount(units: 1_000_000).value, rail: .usdt, createdAtMs: 500, usdtFeeCap: 20,
+                usdtPayer: PaykitTestIdentity.payerId, usdtPayee: PaykitTestIdentity.payeeId
             ))
             try journal.update(attemptId) { $0.usdtQuoteId = "quote" }
         }
@@ -2272,12 +2278,12 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(unproven, .pending, "A confirmed transfer is paid only with its proof")
         XCTAssertEqual(try journal.attempt("confirmed")?.state, .submitting)
 
-        let proof = UsdtPaymentProof(chainId: PaykitUsdt.chainId, transactionHash: "0x" + txid, receiptLogIndex: "3", signature: "0xsig")
-        usdt.paymentProof = proof
+        let proof = PaykitUsdt.Proof.fake(hash: txid)
+        usdt.paymentProof = proof.core
         let paid = try await subject.payment(attemptId: "confirmed")
-        XCTAssertEqual(paid, .paid(proofJson: PaykitUsdt.Proof(proof).json, paidAtMs: 1_700_000))
+        XCTAssertEqual(paid, .paid(proofJson: proof.json, paidAtMs: 1_700_000))
         XCTAssertEqual(try journal.attempt("confirmed")?.state, .paid)
-        XCTAssertEqual(try journal.attempt("confirmed")?.usdtProof, PaykitUsdt.Proof(proof))
+        XCTAssertEqual(try journal.attempt("confirmed")?.usdtProof, proof)
     }
 
     func testEveryUsdtTransferVerifiedForAnAttemptIsReportedWhateverPaykitIsAnswered() async throws {
@@ -2290,10 +2296,9 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             }
         )
         let own = try await usdt.ownAddress()
-        let core = UsdtPaymentProof(chainId: PaykitUsdt.chainId, transactionHash: "0x" + txid, receiptLogIndex: "3", signature: "0xsig")
         let proof = MethodProof(
             endpoint: PaykitUsdt.identifier, payload: nil, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "a",
-            proofJson: PaykitUsdt.Proof(core).json
+            proofJson: PaykitUsdt.Proof.fake(hash: txid).json
         )
         func answer(recipient: String, units: UInt64) async throws -> UInt64? {
             usdt.verifiedPayment = UsdtVerifiedPayment(
@@ -2326,7 +2331,6 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let script = try XCTUnwrap(PaykitBitcoin.script(ofAddress: address))
         let lightning = PaykitBitcoin.Proof.lightning(preimage: String(repeating: "07", count: 32))
         let hash = try XCTUnwrap(lightning.settlementId?.hex)
-        let core = UsdtPaymentProof(chainId: PaykitUsdt.chainId, transactionHash: "0x" + txid, receiptLogIndex: "3", signature: "0xsig")
         let proofs = [
             MethodProof(
                 endpoint: PaykitBitcoin.lightningLnurl, payload: nil, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "lightning",
@@ -2338,7 +2342,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             ),
             MethodProof(
                 endpoint: PaykitUsdt.identifier, payload: nil, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "usdt",
-                proofJson: PaykitUsdt.Proof(core).json
+                proofJson: PaykitUsdt.Proof.fake(hash: txid).json
             ),
         ]
         func pay(units: UInt64) async throws {
@@ -2368,11 +2372,10 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let usdt = FakeUsdt()
         let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
         let own = try await usdt.ownAddress()
-        let core = UsdtPaymentProof(chainId: PaykitUsdt.chainId, transactionHash: "0x" + txid, receiptLogIndex: "3", signature: "0xsig")
-        func proof(payload: String? = nil, json: Data = PaykitUsdt.Proof(core).json) -> MethodProof {
+        func proof(payload: String? = nil, json: Data? = nil) -> MethodProof {
             MethodProof(
                 endpoint: PaykitUsdt.identifier, payload: payload, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "a",
-                proofJson: json
+                proofJson: json ?? PaykitUsdt.Proof.fake(hash: txid).json
             )
         }
         func verified(recipient: String, amount: UInt64) -> UsdtVerifiedPayment {
@@ -2399,6 +2402,15 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let malformed = try await subject.verify(proof: proof(json: Data("{}".utf8)))
         XCTAssertNil(malformed)
 
+        var fromAnother = proof()
+        fromAnother.payer = PaykitTestIdentity.payee
+        var toAnother = proof()
+        toAnother.payee = PaykitTestIdentity.payer
+        for foreign in [fromAnother, toAnother] {
+            let answer = try await subject.verify(proof: foreign)
+            XCTAssertNil(answer, "A proof signed for another payer or payee is refused")
+        }
+
         usdt.verifiedPayment = verified(recipient: own, amount: 999_999)
         let short = try await subject.verify(proof: proof())
         XCTAssertNil(short, "A payment below the proof's amount is refused")
@@ -2423,6 +2435,87 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             _ = try await subject.verify(proof: proof())
             XCTFail("A cancelled verification is rethrown")
         } catch is CancellationError {}
+    }
+
+    func testAUsdtPaymentIsSignedForThePayerAndThePayeeSavedBeforeItIsSent() async throws {
+        let usdt = FakeUsdt()
+        rails.plan = .usdt(units: 1_000_000, feeCap: 20)
+        let journal = try XCTUnwrap(journal)
+        let savedAtSend = OSAllocatedUnfairLock<PaykitMethodAttempt?>(initialState: nil)
+        usdt.sendGate = {
+            let saved = try? journal.attempt("attempt-1")
+            savedAtSend.withLock { $0 = saved }
+        }
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let recipient = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
+        let payment = MethodPayment(
+            endpoint: PaykitUsdt.identifier, payload: recipient, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "attempt-1",
+            paymentReference: nil
+        )
+
+        let sent = try await subject.pay(payment: payment)
+        XCTAssertEqual(sent, .pending)
+        XCTAssertEqual(savedAtSend.withLock { $0?.usdtPayer }, PaykitTestIdentity.payerId)
+        XCTAssertEqual(savedAtSend.withLock { $0?.usdtPayee }, PaykitTestIdentity.payeeId)
+
+        let proof = PaykitUsdt.Proof.fake(hash: txid)
+        usdt.paymentProof = proof.core
+        usdt.storedTransfer = .some(UsdtTransfer(
+            sender: nil, id: "quote", txHash: nil, userOperationHash: nil, bridgeGuid: nil, orchestra: nil, recipient: recipient,
+            destination: .arbitrum, amount: 1_000_000, receivedAmount: 1_000_000, fee: 20, isIncoming: false, status: .confirmed,
+            timestamp: 1700
+        ))
+        let paid = try await subject.payment(attemptId: "attempt-1")
+        XCTAssertEqual(paid, .paid(proofJson: proof.json, paidAtMs: 1_700_000), "Only a proof signed for these two is given")
+    }
+
+    func testARequestOrAPeriodMayBePaidMoreInUsdtButAPaymentWithoutARequestIsExactlyItsAmount() async throws {
+        let usdt = FakeUsdt()
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let own = try await usdt.ownAddress()
+        func answer(_ paidFor: PaidFor, paying units: UInt64) async throws -> UInt64? {
+            usdt.verifiedPayment = UsdtVerifiedPayment(
+                paymentId: "payment", transferId: "transfer", sender: "0xpayer", recipient: own, amount: units, timestamp: 1700
+            )
+            var proof = MethodProof(
+                endpoint: PaykitUsdt.identifier, payload: nil, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "a",
+                proofJson: PaykitUsdt.Proof.fake(hash: txid).json
+            )
+            proof.paidFor = paidFor
+            return try await subject.verify(proof: proof)
+        }
+
+        for (paidFor, takesMore) in [(PaidFor.request, true), (.billingPeriod, true), (.unrequested, false)] {
+            let (less, exact, more) = try await (
+                answer(paidFor, paying: 999_999), answer(paidFor, paying: 1_000_000), answer(paidFor, paying: 1_000_001)
+            )
+            XCTAssertNil(less, "\(paidFor)")
+            XCTAssertNotNil(exact, "\(paidFor)")
+            XCTAssertEqual(more != nil, takesMore, "\(paidFor)")
+        }
+    }
+
+    func testOnlyUsdtSaysWhoPaidAndThatIsWhoSignedTheProof() async throws {
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: FakeUsdt(), journal: journal, now: { 1000 })
+        let stating = PaykitWakePaymentMethod.endpoints(includesUsdt: true).filter(\.statesPayer).map(\.identifier)
+        let usdt = MethodProof(
+            endpoint: PaykitUsdt.identifier, payload: nil, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "a",
+            proofJson: PaykitUsdt.Proof.fake(hash: txid).json
+        )
+        let onchain = MethodProof(
+            endpoint: p2wpkh, payload: address, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "a", proofJson: onchainProof()
+        )
+
+        let bySender = try await subject.paidBy(proof: usdt, sender: PaykitTestIdentity.payer)
+        let byAnother = try await subject.paidBy(proof: usdt, sender: PaykitTestIdentity.payee)
+
+        XCTAssertEqual(stating, [PaykitUsdt.identifier])
+        XCTAssertTrue(bySender)
+        XCTAssertFalse(byAnother)
+        do {
+            _ = try await subject.paidBy(proof: onchain, sender: PaykitTestIdentity.payer)
+            XCTFail("A no drops a proof for good, so an endpoint that doesn't show who paid gives no answer")
+        } catch MethodError.Unknown {}
     }
 
     // MARK: On-chain
@@ -3140,14 +3233,10 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let onchain = MethodProof(
             endpoint: p2wpkh, payload: address, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "a", proofJson: onchainProof()
         )
-        let usdtProof = try MethodProof(
+        let usdtProof = MethodProof(
             endpoint: PaykitUsdt.identifier, payload: nil, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "a",
-            proofJson: JSONSerialization.data(withJSONObject: [
-                "type": PaykitUsdt.Proof.type, "chain_id": PaykitUsdt.chainId, "transaction_hash": "0x" + String(repeating: "ab", count: 32),
-                "receipt_log_index": "1", "signature": "0x01",
-            ])
+            proofJson: PaykitUsdt.Proof.fake(hash: txid).json
         )
-        XCTAssertNotNil(PaykitUsdt.Proof(json: usdtProof.proofJson))
 
         rails.failLightningLookups(with: PaykitRailUnavailable())
         rails.failOnchainLookups(with: PaykitRailUnavailable())
@@ -3181,6 +3270,9 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(lightning.map(PaykitTestHex.string), preimageHash)
         XCTAssertEqual(onchain.map(PaykitTestHex.string), "01" + (PaykitBitcoin.script(ofAddress: address) ?? ""))
         XCTAssertNil(try subject.settlementId(endpoint: p2wpkh, proofJson: Data("{}".utf8)))
+        let usdt = PaykitUsdt.Proof.fake(hash: txid)
+        XCTAssertEqual(try subject.settlementId(endpoint: PaykitUsdt.identifier, proofJson: usdt.json), usdt.settlementId)
+        XCTAssertNil(try subject.settlementId(endpoint: p2wpkh, proofJson: usdt.json), "A proof counts only for its own endpoint")
     }
 }
 
