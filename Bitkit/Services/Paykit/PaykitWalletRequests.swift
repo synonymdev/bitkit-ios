@@ -564,9 +564,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
             return .outcome(outcome)
         case let .error(error):
-            if Self.leavesOutcomeOpen(error) {
+            if Self.leavesPaymentOpen(error) {
                 Logger.warn("Paykit can't tell whether a payment went out: \(PaykitWalletService.describe(error))", context: Self.context)
                 return .unknown
+            }
+            if case let .Recovery(failure) = error {
+                return .refused(code: failure.code())
             }
             guard let failure = Self.failure(of: error) else { throw error }
             Logger.warn("Paykit refused paying a request: code=\(failure.code())", context: Self.context)
@@ -582,11 +585,20 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// Whether a payment or a request may have gone out despite `error`. Besides an unknown outcome, Paykit answers the other
-    /// three also when it did and only the record of that couldn't be written.
+    /// Whether a request may have gone out despite `error`. Besides an unknown outcome, Paykit answers the other three also
+    /// when it did and only the record of that couldn't be written.
     private static func leavesOutcomeOpen(_ error: WalletError) -> Bool {
+        if case .Recovery = error {
+            return true
+        }
+        return leavesPaymentOpen(error)
+    }
+
+    /// Whether a payment may have gone out despite `error`. Paykit answers one that may have with its outcome, also when the
+    /// wallet stopped meanwhile, so an error that names what failed paid nothing.
+    private static func leavesPaymentOpen(_ error: WalletError) -> Bool {
         switch error {
-        case .OutcomeUnknown, .Recovery, .Storage, .RestoreQuestionOpen: true
+        case .OutcomeUnknown, .Storage, .RestoreQuestionOpen: true
         default: false
         }
     }
