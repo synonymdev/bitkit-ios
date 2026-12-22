@@ -2838,6 +2838,17 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         } catch is PaykitRailUnavailable {}
     }
 
+    func testASparkOutOfReachHoldsAPaymentBackOnlyUntilARestoredWalletReadItsList() throws {
+        for answer in [nil, false] {
+            XCTAssertThrowsError(try PaykitOnchainReads.hasWithdrawn(answer, isSparkUnread: true), "It may have paid before the restore") {
+                XCTAssertTrue($0 is PaykitRailUnavailable)
+            }
+            XCTAssertFalse(try PaykitOnchainReads.hasWithdrawn(answer, isSparkUnread: false), "A payment from savings doesn't wait for Spark")
+        }
+        XCTAssertTrue(try PaykitOnchainReads.hasWithdrawn(true, isSparkUnread: true))
+        XCTAssertTrue(try PaykitOnchainReads.hasWithdrawn(true, isSparkUnread: false))
+    }
+
     func testAnAddressCountsOnlyWhatPaidIt() async throws {
         func received(_ sats: Int64) async throws -> UInt64? {
             try await onchainRails([("aa", 123, [("bcrt1qrequest", sats), ("bcrt1qother", 7500)])])

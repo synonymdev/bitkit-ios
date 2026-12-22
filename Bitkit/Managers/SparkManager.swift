@@ -1283,11 +1283,10 @@ final class SparkManager: ChannelFreeLightningRail {
         return try Self.sentWithdrawalId(response.payment)
     }
 
-    /// Whether Spark lists a withdrawal to `address`; false while it can't be asked, so a payment from savings never waits
-    /// for Spark.
-    func hasWithdrawn(to address: String) async -> Bool {
+    /// Whether Spark lists a withdrawal to `address`; nil while it can't be asked.
+    func hasWithdrawn(to address: String) async -> Bool? {
         guard isReady, let payments = try? await requireSdk().listPayments(request: ListPaymentsRequest(sortAscending: false)).payments else {
-            return false
+            return nil
         }
         return Self.hasWithdrawn(to: address, in: payments)
     }

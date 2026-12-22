@@ -991,7 +991,7 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
 struct PaykitOnchainReads: Sendable {
     var payments: @Sendable () async -> [LDKNode.PaymentDetails]?
     var outputs: @Sendable (_ txid: String) async -> [LDKNode.TxOutput]?
-    /// Whether Spark or the activity, a hardware wallet's too, shows a payment to `address`.
+    /// Whether Spark or the activity, a hardware wallet's too, shows a payment to `address`. Throws while neither can tell.
     var hasSentElsewhere: @Sendable (_ address: String) async throws -> Bool = { _ in false }
 
     static func live(_ lightning: LightningService) -> Self {
@@ -1002,9 +1002,19 @@ struct PaykitOnchainReads: Sendable {
                 if try await CoreService.shared.activity.hasSentOnchain(to: address) {
                     return true
                 }
-                return await SparkManager.shared.hasWithdrawn(to: address)
+                // Read before the list, which a sync completes.
+                let isSparkUnread = await lightning.isSparkHistoryUnread()
+                return try await hasWithdrawn(SparkManager.shared.hasWithdrawn(to: address), isSparkUnread: isSparkUnread)
             }
         )
+    }
+
+    /// What Spark's answer says of a payment to an address. One it doesn't list isn't there, nor does a payment from
+    /// savings wait for a Spark that can't be asked, unless the wallet was restored and never read Spark's list since:
+    /// then nothing else may know of the payment.
+    static func hasWithdrawn(_ answer: Bool?, isSparkUnread: Bool) throws -> Bool {
+        guard answer != true, isSparkUnread else { return answer == true }
+        throw PaykitRailUnavailable()
     }
 }
 
