@@ -390,7 +390,7 @@ enum Env {
     /// Fee rates base; bitkit-core appends `/info`.
     static var blocktankClientServer: String {
         switch network {
-        case .bitcoin: "https://api1.blocktank.to/api"
+        case .bitcoin: "https://rates.bitkit.to/api"
         default: "https://rates.staging.bitkit.to/api"
         }
     }
@@ -415,7 +415,7 @@ enum Env {
 
     static var btcRatesServer: String {
         switch network {
-        case .bitcoin: "https://api1.blocktank.to/api/fx/rates/btc"
+        case .bitcoin: "https://rates.bitkit.to/api/fx/rates/btc"
         case .signet: "https://rates.staging.bitkit.to/api/fx/rates/btc"
         case .testnet: "https://rates.staging.bitkit.to/api/fx/rates/btc"
         case .regtest: "https://rates.staging.bitkit.to/api/fx/rates/btc"
