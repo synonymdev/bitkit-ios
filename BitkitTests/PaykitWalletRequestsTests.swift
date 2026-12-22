@@ -387,7 +387,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let call = try XCTUnwrap(calls.first)
         XCTAssertEqual(call.id, requestId)
         var reviewed = lightningPlan
-        reviewed.isRequestReview = true
+        reviewed.paysFor = requestId.requestHash.hex
         XCTAssertNotNil(call.stagedPlan?.request)
         reviewed.request = call.stagedPlan?.request
         XCTAssertEqual(call.stagedPlan, reviewed, "The plan is the request's review")

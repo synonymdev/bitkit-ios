@@ -22,6 +22,8 @@ struct PaykitMethodAttempt: Codable, Equatable {
     let rail: Rail
     let createdAtMs: UInt64
     var state: State = .submitting
+    /// The request, or the Billing Period of one, the payment is for; nil for a payment without a request.
+    var paysFor: String?
     /// The invoice paid, once known: the endpoint's own, or the one an LNURL gave.
     var bolt11: String?
     var paymentHash: String?
@@ -184,6 +186,15 @@ final class PaykitMethodJournal: @unchecked Sendable {
         }
         let order = attempt.lightningSendOrder ?? 0
         return others.contains { $0.state == .submitting && ($0.lightningSendOrder ?? 0) > order } ? .undecided : .thisAttempt
+    }
+
+    /// Whether an address with `attempt`'s output script was paid, or may have been, for another request or period.
+    func hasPaidAddress(of attempt: PaykitMethodAttempt) throws -> Bool {
+        let script = PaykitBitcoin.script(ofAddress: attempt.payload)
+        return try attempts().contains {
+            $0.rail == .onchain && $0.state != .failed && $0.paysFor != nil && $0.paysFor != attempt.paysFor
+                && PaykitBitcoin.script(ofAddress: $0.payload) == script
+        }
     }
 
     /// Whether `attempt` is the latest to send its invoice: its send returned, and no attempt sent the invoice after it.

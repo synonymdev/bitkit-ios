@@ -807,7 +807,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     func testEverythingInSavingsIsNeverSentForARequest() async throws {
         rails.plan = savingsPlan {
             $0.sendMax = true
-            $0.isRequestReview = true
+            $0.paysFor = "request-1"
         }
 
         do {
@@ -842,6 +842,50 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertTrue(rails.lightningSends.isEmpty)
         XCTAssertTrue(rails.onchainSends.isEmpty)
         XCTAssertTrue(rails.signedSends.isEmpty)
+    }
+
+    func testAnAddressPaidForARequestOrPeriodIsNeverPaidForAnother() async throws {
+        let ends: [(String, Result<String, Error>)] = [("paid", .success(txid)), ("in doubt", .failure(PaykitRailInDoubt()))]
+        for (name, result) in ends {
+            setUpJournal()
+            rails.onchainResult = result
+            rails.plan = savingsPlan { $0.paysFor = "request-1/period-1" }
+            _ = try? await method().pay(payment: payment(p2wpkh, payload: address))
+            XCTAssertEqual(rails.onchainSends.count, 1)
+
+            for paysFor in ["request-1/period-2", "request-2"] {
+                rails.plan = savingsPlan { $0.paysFor = paysFor }
+                let outcome = try await method().pay(payment: payment(p2wpkh, payload: address, attemptId: paysFor))
+                XCTAssertEqual(outcome, .failed, "\(name), then \(paysFor): its payee could not credit it")
+                XCTAssertEqual(try journal.attempt(paysFor)?.failureReason, PaykitPaymentRefusal.addressAlreadyPaid.rawValue)
+            }
+            XCTAssertEqual(rails.onchainSends.count, 1, name)
+        }
+    }
+
+    func testARequestIsTriedAgainAtItsAddressAfterAnAttemptThatSentNothing() async throws {
+        rails.plan = savingsPlan { $0.paysFor = "request-1" }
+        rails.onchainResult = .failure(PaykitRailError.notSent("no route"))
+        let first = try await method().pay(payment: payment(p2wpkh, payload: address))
+        XCTAssertEqual(first, .failed)
+
+        rails.onchainResult = .success(txid)
+        let second = try await method().pay(payment: payment(p2wpkh, payload: address, attemptId: "attempt-2"))
+
+        XCTAssertNotEqual(second, .failed)
+        XCTAssertEqual(rails.onchainSends.count, 2)
+    }
+
+    func testAContactIsPaidAgainAtOneAddressWithoutARequest() async throws {
+        rails.onchainResult = .success(txid)
+        rails.plan = savingsPlan { _ in }
+
+        for attemptId in ["attempt-1", "attempt-2"] {
+            let outcome = try await method().pay(payment: payment(p2wpkh, payload: address, attemptId: attemptId))
+            XCTAssertNotEqual(outcome, .failed)
+        }
+
+        XCTAssertEqual(rails.onchainSends.count, 2)
     }
 
     func testNoCoinsPickedSendsNothing() async throws {
@@ -1013,7 +1057,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
     func testTheReviewedRequestsPaymentAtAnotherAmountSendsNothing() async throws {
         rails.setHash(preimageHash, for: "lnbcrt1")
-        rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, reviewedReference: "Lunch", isRequestReview: true)
+        rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, reviewedReference: "Lunch", paysFor: "request-1")
         let changed = MethodPayment(
             endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amount: PaykitBitcoin.amount(sats: 2000),
             attemptId: "attempt-1", paymentReference: "Lunch"
@@ -1031,7 +1075,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
     func testAReviewedRequestWithoutAReferenceStillSendsNothingAtAnotherAmount() async throws {
         rails.setHash(preimageHash, for: "lnbcrt1")
-        rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, isRequestReview: true)
+        rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, paysFor: "request-1")
         let changed = MethodPayment(
             endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amount: PaykitBitcoin.amount(sats: 2000),
             attemptId: "attempt-1", paymentReference: nil
@@ -1048,7 +1092,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
     func testAnotherRequestsPaymentWhileAPlanIsHeldIsNotMade() async throws {
         rails.setHash("hash-2", for: "lnbcrt2")
-        rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, reviewedReference: "Lunch", isRequestReview: true)
+        rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, reviewedReference: "Lunch", paysFor: "request-1")
         let another = MethodPayment(
             endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt2", amount: PaykitBitcoin.amount(sats: 2000),
             attemptId: "attempt-2", paymentReference: "Gym"
@@ -1155,7 +1199,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         for (request, refusal, end) in cases {
             setUpJournal()
             rails.setHash(preimageHash, for: "lnbcrt1")
-            rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, isRequestReview: true, request: request)
+            rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, paysFor: "request-1", request: request)
             rails.sparkAttemptsGate = { end() }
             do {
                 _ = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))

@@ -119,7 +119,7 @@ final class PaykitLightningRailTests: XCTestCase {
     func testARequestThatEndsWhileSparkPreparesThePaymentIsNotPaid() async throws {
         let request = PaykitReviewedRequest(expiresAtMs: nil)
         spark.whilePreparing = { request.close() }
-        let plan = PaykitPaymentPlan(rail: .lightning, amountSats: Self.sats, isRequestReview: true, request: request)
+        let plan = PaykitPaymentPlan(rail: .lightning, amountSats: Self.sats, paysFor: "request-1", request: request)
         let method = method()
 
         do {

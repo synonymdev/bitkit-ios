@@ -94,12 +94,15 @@ enum PaykitPaymentRefusal: String {
     case requestExpired = "request expired"
     /// The request was cancelled or declined, or its payee blocked, while its payment was prepared.
     case requestClosed = "request closed"
+    /// The address was paid for another request or period, so its payee could not tell this payment from that one.
+    case addressAlreadyPaid = "address already paid"
 
     var messageKey: String {
         switch self {
         case .invoiceAlreadyPaid: "wallet__send_quickpay__already_paid"
         case .requestExpired: "wallet__payment_request_expired"
         case .requestClosed: "wallet__payment_request_unavailable"
+        case .addressAlreadyPaid: "wallet__payment_request_refused"
         }
     }
 }
@@ -190,9 +193,10 @@ struct PaykitPaymentPlan: Equatable {
     /// amount on the plan's rail under it is the reviewed payment with changed terms. Nil when paying without a request,
     /// or for a request that carries none.
     var reviewedReference: String?
-    /// The plan pays a request the user reviewed. With a request that carries no payment reference, any other amount on
-    /// the plan's rail with none may be its changed terms, so it is not paid either.
-    var isRequestReview = false
+    /// The request, or the Billing Period of one, the plan pays; nil when paying a contact without one. With a request
+    /// that carries no payment reference, any other amount on the plan's rail with none may be its changed terms, so it
+    /// is not paid either.
+    var paysFor: String?
     /// That request, so its payment stops once it can't be paid any more.
     var request: PaykitReviewedRequest?
 
@@ -423,14 +427,14 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         // request's at another amount, such as changed terms, sends nothing.
         let staged = rails.stagedPlan().flatMap { $0.covers(rail) ? $0 : nil }
         let isReviewedAmount = staged?.amountSats == PaykitBitcoin.satsRoundedUp(msats: msats)
-        if let staged, !isReviewedAmount, staged.isRequestReview, staged.reviewedReference == payment.paymentReference {
+        if let staged, !isReviewedAmount, staged.paysFor != nil, staged.reviewedReference == payment.paymentReference {
             throw MethodError.NotSubmitted(reason: "amount differs from the review")
         }
         let plan = isReviewedAmount ? staged : nil
         if let plan, plan.isSavingsOnly, rail != .onchain || plan.viaSpending {
             throw MethodError.NotSubmitted(reason: "not a savings payment")
         }
-        if let plan, plan.sendMax, plan.isRequestReview {
+        if let plan, plan.sendMax, plan.paysFor != nil {
             throw MethodError.NotSubmitted(reason: "a request's amount is fixed")
         }
         var fresh = PaykitMethodAttempt(
@@ -439,6 +443,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             spendingFeeCapSats: plan?.spendingFeeCapSats, savingsFeeCapSats: plan?.savingsFeeCapSats
         )
         fresh.note = payment.paymentReference.map(PaykitPaymentReference.note).flatMap { $0.isEmpty ? nil : $0 }
+        fresh.paysFor = plan?.paysFor
         fresh.lightningFeeCapMsats = plan?.lightningFeeCapMsats
         fresh.coins = plan?.coins?.map { OnchainSendInput(txid: $0.txid, vout: $0.vout) }
         fresh.sendMax = plan?.sendMax
@@ -551,6 +556,10 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             ? attempt.spendingFeeCapSats != nil
             : attempt.satsPerVbyte != nil && attempt.savingsFeeCapSats != nil)
         guard isReviewed else { return try markFailed(attempt, reason: Self.needsTheUser) }
+        // The proof of an on-chain payment names the address it paid, so a payee credits one request or period by it.
+        if attempt.paysFor != nil, try hasPaidAddress(of: attempt) {
+            return try markFailed(attempt, reason: PaykitPaymentRefusal.addressAlreadyPaid.rawValue)
+        }
         guard attempt.coins?.isEmpty != true else { return try markFailed(attempt, reason: "no coins picked") }
         let txid: String
         do {
@@ -669,6 +678,14 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             throw MethodError.Unknown(reason: "usdt send unanswered")
         }
         return .pending
+    }
+
+    private func hasPaidAddress(of attempt: PaykitMethodAttempt) throws -> Bool {
+        do {
+            return try journal.hasPaidAddress(of: attempt)
+        } catch {
+            throw MethodError.NotSubmitted(reason: "journal unavailable")
+        }
     }
 
     private static func giveUpLightningPlace(_ attempt: inout PaykitMethodAttempt) {

@@ -193,7 +193,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         var plan = plan
         plan.reviewedReference = request?.paymentReference
-        plan.isRequestReview = true
+        plan.paysFor = id.requestHash.hex
         plan.request = reviewed
         let result = try await plans.during(plan) { try await wallet.payRequest(id: id, options: options) }
         return try await decide(result, wallet: wallet)
