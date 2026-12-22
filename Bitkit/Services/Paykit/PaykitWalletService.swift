@@ -358,7 +358,7 @@ final class PaykitWalletService: Sendable {
             identity: identity
         )
         let wallet = try await sharingSignerId(signerIds, attempt: attempt) {
-            try await flow.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, takeSignerRestore: attempt.takeSignerRestore)
+            try await flow.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: attempt.restoringSigner)
         }
         feedReads.opened(identity: identity)
         return wallet
