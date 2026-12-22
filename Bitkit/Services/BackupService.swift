@@ -214,6 +214,7 @@ class BackupService {
     private let isSparkExitActive: () async -> Bool
     private let uploadBackup: (String, Data) async throws -> Void
     private let putMerged: PutMerged?
+    private let importedAllowanceHistory: PaykitImportedAllowanceHistory
     private let mergeStoredCopy: MergeStored
     private let applyWalletAdditions: (BackupMerge.WalletAdditions) async throws -> Void
     private let waitForBackupDelay: () async throws -> Void
@@ -266,6 +267,7 @@ class BackupService {
         applyWalletAdditions: @escaping (BackupMerge.WalletAdditions) async throws -> Void = {
             try await BackupService.applyMergedWallet($0)
         },
+        importedAllowanceHistory: PaykitImportedAllowanceHistory = PaykitImportedAllowanceHistory(),
         waitForBackupDelay: @escaping () async throws -> Void = {
             try await Task.sleep(nanoseconds: 5_000_000_000)
         },
@@ -301,6 +303,7 @@ class BackupService {
         self.putMerged = putMerged
         self.mergeStoredCopy = mergeStoredCopy
         self.applyWalletAdditions = applyWalletAdditions
+        self.importedAllowanceHistory = importedAllowanceHistory
         self.fetchBackup = fetchBackup
         self.connectionRecovery = connectionRecovery
         self.profileAdmission = profileAdmission
@@ -941,13 +944,17 @@ class BackupService {
             let stored = try await putMerged(BackupCategory.wallet.rawValue, self.mergedCopy(.wallet), { stored in
                 let local = try await LocalMergeStateUnavailable.wrapping(build)
                 let mergedData = try Self.mergeJson(.wallet, local: local, stored: stored)
+                // The other device's allowance history is kept apart, for this device's backup copy only.
+                try self.importedAllowanceHistory.refresh(local: local, merged: mergedData)
                 try await LocalMergeStateUnavailable.wrapping {
                     try await self.applyWalletAdditions(BackupMerge.walletAdditions(merged: mergedData, local: local, stored: stored))
                 }
                 merged.set(stored)
             }, {
                 let local = try await build()
-                return try BackupMerge.keepingOwnWalletState(merged: merged.applied(to: local, category: .wallet), local: local)
+                let copy = try BackupMerge.keepingOwnWalletState(merged: merged.applied(to: local, category: .wallet), local: local)
+                // Also when the merge was skipped for a copy already seen, so the other device's history stays.
+                return try self.importedAllowanceHistory.fillGaps(copy, own: local)
             })
             try self.setMergedCopy(stored, category: .wallet, wipeGeneration: wipeGeneration)
         }
@@ -1969,7 +1976,15 @@ class BackupService {
     /// Applies what the stored WALLET copy adds to this device's state, as a write's merge does, without recording the
     /// copy as seen: the next write still merges it, so its upload carries the keys this device doesn't apply. Applying
     /// again adds nothing.
+    /// Runs in the wallet writer's queue, as an upload's merge does, so the two never save the other device's allowance
+    /// history at once and an older copy's history cannot land after a newer one.
     private func mergeStoredWallet(generation: UInt64, wipeGeneration: UInt64) async throws {
+        try await walletBackupWriter.write { [self] in
+            try await mergeStoredWalletInQueue(generation: generation, wipeGeneration: wipeGeneration)
+        }
+    }
+
+    private func mergeStoredWalletInQueue(generation: UInt64, wipeGeneration: UInt64) async throws {
         let isCurrent = { [self] in
             !Task.isCancelled && !shouldSkipBackup(category: .wallet) && !hasPendingWalletRestore()
                 && stateQueue.sync { schedulingGeneration == generation && !isWiping && self.wipeGeneration == wipeGeneration }
@@ -1988,6 +2003,7 @@ class BackupService {
             throw UnreadableStoredCopy(underlying: error)
         }
         guard isCurrent() else { throw StartupMergeStopped() }
+        try importedAllowanceHistory.refresh(local: local, merged: merged)
         try await LocalMergeStateUnavailable.wrapping {
             try await applyWalletAdditions(BackupMerge.walletAdditions(merged: merged, local: local, stored: stored))
         }
