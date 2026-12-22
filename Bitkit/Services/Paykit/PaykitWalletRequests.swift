@@ -787,13 +787,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func followOrders(_ wallet: PaykitRequestsWallet) async throws {
         let records = try await ownActivity(wallet)
         var changed = false
-        var receipts: [Data: PaykitSentReceipt] = [:]
         for record in records where record.status == .proofReceived && !record.recurring && record.requestHash != nil {
             do {
-                if let msgId = try await wallet.confirmPayment(record: record.record, details: nil) {
-                    receipts[record.record] = PaykitSentReceipt(msgId: msgId, payments: takeVerifiedPayments(of: record))
-                }
+                let msgId = try await wallet.confirmPayment(record: record.record, details: nil)
                 changed = true
+                if let msgId {
+                    keepReceipt(PaykitSentReceipt(msgId: msgId, payments: takeVerifiedPayments(of: record)), of: record, in: records)
+                }
             } catch {
                 Logger.warn("Paykit payment not credited: \(PaykitWalletService.describe(error))", context: Self.context)
             }
@@ -804,17 +804,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             deliveries[msgId] = try? await wallet.messageDelivery(msgId: msgId)
         }
         try mutateOrders { orders in
+            link(&orders, to: current)
             for index in orders.indices where !sendsInFlight.contains(orders[index].id) {
-                if orders[index].requestHash == nil, let hash = Self.unlinkedRecord(of: orders[index], in: current, orders: orders) {
-                    orders[index].requestHash = hash
-                }
                 let wasSending = orders[index].status == .sending
                 if let hash = orders[index].requestHash, let record = current.first(where: { $0.requestHash == hash }) {
                     orders[index].record = record.record
                     orders[index].status = Self.status(record.status, current: orders[index].status)
-                    if let receipt = receipts[record.record] {
-                        orders[index].receipt = receipt
-                    }
                 }
                 // The payee's own record reads requested before the payer's inbox has the request: only its delivery says.
                 if wasSending, [.sending, .requested].contains(orders[index].status), let msgId = orders[index].msgId {
@@ -823,6 +818,26 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
         }
         try await followReceipts(wallet)
+    }
+
+    private func link(_ orders: inout [PaykitSentRequest], to records: [PayeeRequest]) {
+        for index in orders.indices where orders[index].requestHash == nil && !sendsInFlight.contains(orders[index].id) {
+            orders[index].requestHash = Self.unlinkedRecord(of: orders[index], in: records, orders: orders)
+        }
+    }
+
+    /// Saved as soon as Paykit credited the payment: a later pass finds it credited and gets no receipt for it again.
+    private func keepReceipt(_ receipt: PaykitSentReceipt, of record: PayeeRequest, in records: [PayeeRequest]) {
+        do {
+            try mutateOrders { orders in
+                link(&orders, to: records)
+                if let index = orders.firstIndex(where: { $0.requestHash == record.requestHash }) {
+                    orders[index].receipt = receipt
+                }
+            }
+        } catch {
+            Logger.warn("A Paykit receipt not kept: \(error)", context: Self.context)
+        }
     }
 
     private func followReceipts(_ wallet: PaykitRequestsWallet) async throws {
