@@ -158,6 +158,7 @@ struct RequestOrPayView: View {
         .navigationBarHidden(true)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("RequestOrPaySheet")
+        .task { contactsManager.refreshPaymentRequestReach() }
     }
 
     private var illustration: some View {
@@ -297,6 +298,7 @@ struct PaykitRecipientPicker<Header: View, Footer: View>: View {
         .navigationBarHidden(true)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(accessibilityIdentifier)
+        .task(id: contactsManager.contacts.map(\.publicKey)) { contactsManager.refreshPaymentRequestReach() }
     }
 
     private func emptyMessage(_ key: String) -> some View {

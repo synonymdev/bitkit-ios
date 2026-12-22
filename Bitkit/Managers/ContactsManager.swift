@@ -156,6 +156,9 @@ class ContactsManager: ObservableObject {
     nonisolated static let contactProfileFreshness: TimeInterval = 10 * 60
     /// Shortest time between two contact list updates of a background profile refresh.
     nonisolated static let contactRefreshBatchWindow: Duration = .milliseconds(300)
+    /// How long a contact's public files may take before a payment can be requested from it without them.
+    nonisolated static let paymentRequestReachTimeout: Duration = .seconds(10)
+    private nonisolated static let maxConcurrentReachChecks = 8
 
     private var contactsRevision = 0
     /// The manager's one contacts loader: callers ask for a load and wait for it, but never own one. A reset ends the
@@ -193,6 +196,7 @@ class ContactsManager: ObservableObject {
     private let deletedContacts: DeletedContacts
     private let fetchFollows: @Sendable (String) async throws -> [String]
     private let fetchRemoteProfile: @Sendable (String) async throws -> PubkyProfile?
+    private let hasDispatchApp: @Sendable (String) async throws -> Bool
     private let currentIdentity: @Sendable () async -> String?
     private let currentDate: @Sendable () -> Date
     private let walletStarts: PaykitWalletStarts
@@ -205,6 +209,7 @@ class ContactsManager: ObservableObject {
         deletedContacts: DeletedContacts = DeletedContacts(),
         fetchFollows: @escaping @Sendable (String) async throws -> [String] = { try await PubkyService.getContacts(publicKey: $0) },
         fetchRemoteProfile: @escaping @Sendable (String) async throws -> PubkyProfile? = ContactsManager.fetchRemoteContactProfile,
+        hasDispatchApp: @escaping @Sendable (String) async throws -> Bool = { try await PubkyService.hasDispatchApp(publicKey: $0) },
         currentIdentity: @escaping @Sendable () async -> String? = { await PubkyService.currentPublicKey() },
         currentDate: @escaping @Sendable () -> Date = { Date() },
         shopContactImporter: ShopContactImporter? = nil,
@@ -217,6 +222,7 @@ class ContactsManager: ObservableObject {
         self.deletedContacts = deletedContacts
         self.fetchFollows = fetchFollows
         self.fetchRemoteProfile = fetchRemoteProfile
+        self.hasDispatchApp = hasDispatchApp
         self.currentIdentity = currentIdentity
         self.currentDate = currentDate
         self.shopContactImporter = shopContactImporter
@@ -230,6 +236,11 @@ class ContactsManager: ObservableObject {
             contactsRevision += 1
         }
     }
+
+    /// What the contacts' public files told about each, absent until a contact was checked.
+    @Published private(set) var paymentRequestReach: [String: PaykitRequestReach] = [:]
+    private var paymentRequestReachChecks: Set<String> = []
+    private var paymentRequestReachGeneration = 0
 
     @Published var isLoading = false
     @Published var hasLoaded = false
@@ -304,6 +315,9 @@ class ContactsManager: ObservableObject {
         walletReloads = 0
         endRemovalSession()
         forgetResolvedProfiles(owner: nil)
+        paymentRequestReachGeneration += 1
+        paymentRequestReachChecks = []
+        paymentRequestReach = [:]
         contacts = []
         isLoading = false
         hasLoaded = false
@@ -475,6 +489,10 @@ class ContactsManager: ObservableObject {
                     for: keys.filter { overrides[$0] == nil && resolvedProfiles[$0]?.isFresh(at: now) != true }
                 )
 
+                if PaykitFeatureFlags.isUIEnabled {
+                    refreshPaymentRequestReach()
+                }
+
                 Logger.info("Loaded \(contacts.count) contacts", context: "ContactsManager")
                 return .loaded
             } catch {
@@ -489,6 +507,60 @@ class ContactsManager: ObservableObject {
             }
         }
         return .dropped
+    }
+
+    /// Checks which contacts a payment can be requested from, all but those already known to be. A contact keeps what an
+    /// earlier check told until a later one tells more.
+    func refreshPaymentRequestReach(timeout: Duration = ContactsManager.paymentRequestReachTimeout) {
+        let keys = contacts.map(\.publicKey).filter { paymentRequestReach[$0] != .reachable && !paymentRequestReachChecks.contains($0) }
+        guard !keys.isEmpty else { return }
+        paymentRequestReachChecks.formUnion(keys)
+        let generation = paymentRequestReachGeneration
+        let hasDispatchApp = hasDispatchApp
+        Task { [weak self] in
+            await withTaskGroup(of: (String, PaykitRequestReach).self) { group in
+                let check: @Sendable (String) async -> (String, PaykitRequestReach) = { key in
+                    do {
+                        return try await (key, hasDispatchApp(key) ? .reachable : .unreachable)
+                    } catch {
+                        Logger.warn(
+                            "Failed to check the Paykit apps of \(PubkyPublicKeyFormat.redacted(key)): \(error)", context: "ContactsManager"
+                        )
+                        return (key, .unknown)
+                    }
+                }
+                var waiting = keys.makeIterator()
+                for _ in 0 ..< Self.maxConcurrentReachChecks {
+                    guard let key = waiting.next() else { break }
+                    group.addTask { await check(key) }
+                }
+                while let (key, reach) = await group.next() {
+                    self?.finishReachCheck(of: key, reach: reach, generation: generation)
+                    if let next = waiting.next() {
+                        group.addTask { await check(next) }
+                    }
+                }
+            }
+        }
+        Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            self?.offerUncheckedContacts(keys, generation: generation)
+        }
+    }
+
+    private func finishReachCheck(of publicKey: String, reach: PaykitRequestReach, generation: Int) {
+        guard generation == paymentRequestReachGeneration else { return }
+        paymentRequestReachChecks.remove(publicKey)
+        if reach != .unknown || paymentRequestReach[publicKey] == nil {
+            paymentRequestReach[publicKey] = reach
+        }
+    }
+
+    private func offerUncheckedContacts(_ publicKeys: [String], generation: Int) {
+        guard generation == paymentRequestReachGeneration else { return }
+        for publicKey in publicKeys where paymentRequestReach[publicKey] == nil {
+            paymentRequestReach[publicKey] = .unknown
+        }
     }
 
     private func savedContact(publicKey: String, overrides: [String: PubkyProfileData]) -> PubkyContact {
