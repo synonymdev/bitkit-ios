@@ -181,14 +181,18 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
     func testACheckOfARemovedContactTellsNothingOfItSavedAgain() async throws {
         let calls = Calls()
         let gate = AsyncStream<Void>.makeStream()
+        let started = AsyncStream<Void>.makeStream()
         let publicKey = key("y")
         let manager = manager([publicKey]) { publicKey in
             guard await calls.add(publicKey) == 1 else { return false }
+            started.continuation.finish()
             for await _ in gate.stream {}
             return true
         }
         let saved = manager.contacts
         manager.refreshPaymentRequestReach(timeout: .milliseconds(100))
+        // The held check must be the removed contact's, however late it starts.
+        for await _ in started.stream {}
 
         manager.contacts = []
         manager.contacts = saved
