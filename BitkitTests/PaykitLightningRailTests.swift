@@ -206,6 +206,16 @@ final class PaykitLightningRailTests: XCTestCase {
         XCTAssertEqual(admissions.withLock { $0 }, 1)
     }
 
+    func testAnInvoiceWithoutAnAmountIsPaidTheSatsTheAmountRoundsUpTo() async throws {
+        let invoice =
+            "lnbcrt1p4d5kcvpp5ldcnltt7re50tv7a7jjxv0nzh9xl3e3ktuxqzf09nh2tgxdqdnmssp5xzj6kuaug34a3aqgdvnqge85vdhy9rmsvxnq8s5wpct0u2fxe49shp5plegz60wa3rk9cxru5wtzfdxq32hh50rga6aa6eeh2gl6q0z9g8qxqrrsscqpj9qyysgqt6m4mumhw8emmnw9rcrfhazxk9pewm30yyhhf9ynzl039jwt5xfn4u3n79m6z77pteygwqs57qljk26ztlm27jr5644zfm8spp3yvvqqedvrtd"
+
+        _ = try await rails.payLightning(bolt11: invoice, amountMsats: 20001, maxFeeMsats: nil, attemptId: "attempt-1", tags: []) {}
+
+        XCTAssertEqual(spark.sends, 1)
+        XCTAssertEqual(spark.sentSats, 21)
+    }
+
     func testAPaymentsTagsAreKeptUnlessItSentNothing() async throws {
         let tags = MemoryPaymentTags()
         let rails = PaykitLivePaymentRails(plans: plans, paymentTags: tags.seam)
@@ -525,6 +535,7 @@ private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     /// Whether each send went out under a derived key.
     var hasKeyedSends = false
     var routingFeeSats: UInt64 = 0
+    var sentSats: UInt64?
     var sentFeeLimitSats: UInt64?
     /// Runs as a send is prepared, before its last check.
     var whilePreparing: (() -> Void)?
@@ -539,7 +550,7 @@ private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
 
     func send(
         bolt11: String,
-        sats _: UInt64?,
+        sats: UInt64?,
         maxFeeSats: UInt64?,
         recheckBeforeSubmission: @escaping () async throws -> Void,
         beforeSubmission: @escaping () throws -> Void
@@ -555,6 +566,7 @@ private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
             throw errorAfterSubmission
         }
         sends += 1
+        sentSats = sats
         sentFeeLimitSats = maxFeeSats
         return try String(Bolt11Invoice.fromStr(invoiceStr: bolt11).paymentHash())
     }

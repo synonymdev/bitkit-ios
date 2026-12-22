@@ -521,12 +521,11 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 && usdt.isTurnedOn() && PaykitUsdt.address(payload: candidate.payload) != nil
         }
         guard let rail = Self.rail(of: candidate.identifier), !isUsdt else { return false }
-        if rail == .onchain {
-            return (!isBitcoin || amount.flatMap(PaykitBitcoin.sats) != nil) && PaykitBitcoin.isAddress(candidate.payload, of: candidate.identifier)
-        }
         let msats = isBitcoin ? amount.flatMap(PaykitBitcoin.msats) : nil
-        return (!isBitcoin || msats != nil)
-            && lightningRefusal(candidate.identifier, payload: candidate.payload, msats: judgesAmount ? msats : nil) == nil
+        guard !isBitcoin || msats != nil else { return false }
+        return rail == .onchain
+            ? PaykitBitcoin.isAddress(candidate.payload, of: candidate.identifier)
+            : lightningRefusal(candidate.identifier, payload: candidate.payload, msats: judgesAmount ? msats : nil) == nil
     }
 
     /// Why a Lightning endpoint can't be paid `msats`, as far as the wallet knows without asking anyone; nil also while
@@ -541,9 +540,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             guard PaykitUsdt.units(amount) != nil else { throw MethodError.NotSubmitted(reason: "unsupported amount") }
             return try MethodTransfer(amount: amount)
         }
-        guard let rail = Self.rail(of: endpoint), let msats = PaykitBitcoin.msats(amount),
-              rail != .onchain || PaykitBitcoin.sats(amount) != nil
-        else {
+        guard let rail = Self.rail(of: endpoint), let msats = PaykitBitcoin.msats(amount) else {
             throw MethodError.NotSubmitted(reason: "unsupported amount")
         }
         let judged = rails.preview()?.judgesAmount == false ? nil : msats
@@ -616,7 +613,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         return try await PaykitRailCancellation.$request.withValue(plan.request) {
             switch rail {
             case .lightning: try await payLightning(begun.attempt, bolt11: bolt11, msats: msats)
-            case .onchain: try await payOnchain(begun.attempt, msats: msats)
+            // An address gets whole sats: the reviewed ones, which are the payment's amount rounded up.
+            case .onchain: try await payOnchain(begun.attempt, sats: plan.amountSats)
             case .usdt: throw MethodError.NotSubmitted(reason: "unsupported endpoint")
             }
         }
@@ -688,11 +686,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         return .pending
     }
 
-    private func payOnchain(_ attempt: PaykitMethodAttempt, msats: UInt64) async throws -> MethodOutcome {
+    private func payOnchain(_ attempt: PaykitMethodAttempt, sats: UInt64) async throws -> MethodOutcome {
         try failIfCancelled(attempt)
-        guard msats % 1000 == 0 else { return try markFailed(attempt, reason: "fraction of a sat") }
         guard PaykitBitcoin.isAddress(attempt.payload, of: attempt.endpoint) else { return try markFailed(attempt, reason: "invalid address") }
-        let sats = msats / 1000
         if let signed = attempt.signedTransaction, !signed.pays(attempt.payload, sats: sats) {
             return try markFailed(attempt, reason: Self.signedForAnother)
         }

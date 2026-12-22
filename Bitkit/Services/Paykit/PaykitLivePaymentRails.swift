@@ -124,8 +124,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             }
             sats = nil
         } else {
-            guard amountMsats % 1000 == 0 else { throw PaykitRailError.notSent("fraction of a sat") }
-            sats = amountMsats / 1000
+            // The rails take whole sats here, so a fraction is rounded up, as the review showed it.
+            sats = PaykitBitcoin.satsRoundedUp(msats: amountMsats)
         }
         let invoiceHash = String(invoice.paymentHash())
         return try await tagged(tags, invoiceHash) { keepTags in

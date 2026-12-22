@@ -59,9 +59,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         },
         recordSigned: { attempt, publicKey in
             guard let signed = attempt.signedTransaction,
-                  let msats = PaykitBitcoin.msats(Amount(asset: PaykitBitcoin.asset, value: attempt.amountValue))
+                  let sats = PaykitBitcoin.satsRoundedUp(Amount(asset: PaykitBitcoin.asset, value: attempt.amountValue))
             else { return }
-            let sats = msats / 1000
             await HwSendSignView.recordPaymentResult(
                 HwFundingBroadcastResult(
                     txId: signed.txid, miningFeeSats: signed.feeSats, feeRate: UInt64(attempt.satsPerVbyte ?? 0),

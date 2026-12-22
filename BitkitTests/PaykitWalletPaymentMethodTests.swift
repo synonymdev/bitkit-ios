@@ -630,21 +630,21 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(selected.failures, [])
     }
 
-    func testSelectionFailsWhatTheBalanceCantCoverRoundingUpToWholeSatsAndOnchainForAFractionOfASat() throws {
+    func testSelectionFailsWhatTheBalanceCantCoverRoundingUpToWholeSats() throws {
         rails.plan = .spending(sats: 1000, onchainFeeCapSats: 300)
         rails.balances = (999, 5000)
         let candidates = [candidate(1, PaykitBitcoin.lightningBolt11), candidate(2, p2wpkh)]
         let amount = Amount(asset: PaykitBitcoin.asset, value: "0.00000999001")
 
         var selected = try method().selectEndpoints(candidates: candidates, amount: amount)
-        XCTAssertEqual(selected.payable, [])
+        XCTAssertEqual(selected.payable, [2])
         XCTAssertEqual(selected.failures, [EndpointFailure(id: 1, error: .NotSubmitted(reason: "balance too low"))])
 
         rails.balances = (1000, 5000)
         selected = try method().selectEndpoints(candidates: candidates, amount: amount)
-        XCTAssertEqual(selected.payable, [1])
-        XCTAssertEqual(selected.failures, [], "On-chain never takes a fraction of a sat")
-        XCTAssertThrowsError(try method().transfer(endpoint: p2wpkh, payload: address, amount: amount))
+        XCTAssertEqual(selected.payable, [1, 2])
+        XCTAssertEqual(selected.failures, [])
+        XCTAssertNoThrow(try method().transfer(endpoint: p2wpkh, payload: address, amount: amount))
     }
 
     func testOnchainFromSpendingIsHeldToNeitherTheLightningLimitNorSavings() throws {
@@ -713,7 +713,6 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let cases = [
             Case(reason: "unsupported", plan: lightning, endpoint: "btc-lightning-bolt12", amount: sats),
             Case(reason: "another asset", plan: lightning, endpoint: bolt11, amount: units),
-            Case(reason: "fraction of a sat", plan: savings, endpoint: p2wpkh, amount: Amount(asset: PaykitBitcoin.asset, value: "0.00000999001")),
             Case(reason: "expired invoice", plan: lightning, endpoint: bolt11, payload: "expired", amount: sats),
             Case(reason: "invalid address", plan: savings, endpoint: p2wpkh, payload: "no address", amount: sats),
             Case(reason: "invalid usdt address", plan: usdt, endpoint: PaykitUsdt.identifier, payload: "no address", amount: units),
@@ -798,7 +797,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(offered.payable, [0, 2, 1], "A hardware wallet may still pay it")
 
         let fraction = try subject.selectEndpoints(candidates: candidates, amount: Amount(asset: PaykitBitcoin.asset, value: "0.00000999001"))
-        XCTAssertEqual(fraction.payable, [2, 1], "On-chain takes whole sats only")
+        XCTAssertEqual(fraction.payable, [0, 2, 1], "Each is paid the sats it rounds up to")
     }
 
     func testAPreviewPutsUsdtFirstWhenThePriceIsInItOrInDollarsAndItsBalanceCoversIt() throws {
@@ -2537,17 +2536,37 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(rails.onchainSends.map(\.viaSpending), [false])
     }
 
-    func testAnOnchainPaymentOfAFractionOfASatIsNeverSent() async throws {
-        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 500)
-        let fractional = MethodPayment(
-            endpoint: p2wpkh, payload: address, amount: Amount(asset: PaykitBitcoin.asset, value: "0.00001500001"),
-            attemptId: "attempt-1", paymentReference: nil
-        )
+    func testAnOnchainPaymentOfAFractionOfASatSendsTheRoundedUpSatsTheReviewShowedOrNothing() async throws {
+        let signed = PaykitSignedTransaction.paying([(address, UInt64(1501))])
+        rails.onchainResult = .success(txid)
+        func pay(_ plan: PaykitPaymentPlan, attemptId: String) async throws -> MethodOutcome {
+            rails.plan = plan
+            return try await method().pay(payment: MethodPayment(
+                endpoint: p2wpkh, payload: address, amount: Amount(asset: PaykitBitcoin.asset, value: "0.00001500001"),
+                attemptId: attemptId, paymentReference: nil
+            ))
+        }
 
-        let outcome = try await method().pay(payment: fractional)
-
-        XCTAssertEqual(outcome, .failed)
+        do {
+            _ = try await pay(
+                PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 500, paysFor: "request-1"),
+                attemptId: "attempt-1"
+            )
+            XCTFail("A sat the review didn't show is never sent")
+        } catch let MethodError.NotSubmitted(reason) {
+            XCTAssertEqual(reason, "amount differs from the review")
+        }
         XCTAssertTrue(rails.onchainSends.isEmpty)
+
+        let sent = try await pay(
+            PaykitPaymentPlan(rail: .onchain, amountSats: 1501, satsPerVbyte: 2, savingsFeeCapSats: 500, paysFor: "request-1"),
+            attemptId: "attempt-2"
+        )
+        XCTAssertEqual(sent, .paid(proofJson: onchainProof(txid: txid), paidAtMs: nil))
+        XCTAssertEqual(rails.onchainSends.map(\.sats), [1501])
+
+        _ = try await pay(PaykitPaymentPlan(rail: .onchain, amountSats: 1501, signedTransaction: signed), attemptId: "attempt-3")
+        XCTAssertEqual(rails.signedSends, [signed], "A hardware wallet signed for the same sats")
     }
 
     func testAnOnchainPaymentCancelledBeforeItSendsFailsTheAttemptWithAMethodError() async throws {
