@@ -48,9 +48,12 @@ struct PaykitSentRequest: Codable, Identifiable, Equatable {
         orders.first { $0.hasInvoice(paymentHash: paymentHash) }?.payer
     }
 
-    /// The payer of the sent request with the on-chain `address`, which a payment received there shows as its contact.
-    static func payer(forAddress address: String, in orders: [PaykitSentRequest]) -> String? {
-        orders.first { $0.address.map { $0.caseInsensitiveCompare(address) == .orderedSame } == true }?.payer
+    /// The payer of the sent requests with these on-chain `addresses`, all paid by one transaction, which shows them as
+    /// its contact. nil when it pays requests of more than one payer.
+    static func payer(forAddresses addresses: [String], in orders: [PaykitSentRequest]) -> String? {
+        let paid = Set(addresses.map { $0.lowercased() })
+        let payers = Set(orders.filter { $0.address.map { paid.contains($0.lowercased()) } == true }.map(\.payer))
+        return payers.count == 1 ? payers.first : nil
     }
 
     private func hasInvoice(paymentHash: String) -> Bool {

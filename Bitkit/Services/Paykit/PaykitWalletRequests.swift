@@ -443,8 +443,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         notifyChanged()
     }
 
+    /// What this wallet sold. The identity's other apps, such as a shop, sell under a label and credit their own payments.
+    private func ownActivity(_ wallet: PaykitRequestsWallet) async throws -> [PayeeRequest] {
+        try await wallet.payeeActivity().filter { $0.label == nil }
+    }
+
     func followOrders(_ wallet: PaykitRequestsWallet) async throws {
-        let records = try await wallet.payeeActivity()
+        let records = try await ownActivity(wallet)
         var changed = false
         for record in records where record.status == .proofReceived && !record.recurring && record.requestHash != nil {
             do {
@@ -454,7 +459,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 Logger.warn("Paykit payment not credited: \(PaykitWalletService.describe(error))", context: Self.context)
             }
         }
-        let current = changed ? try await wallet.payeeActivity() : records
+        let current = changed ? try await ownActivity(wallet) : records
         var deliveries: [String: MessageDelivery] = [:]
         for msgId in try lock.withLock({ try orders.load() }).filter({ $0.status == .sending }).compactMap(\.msgId) {
             deliveries[msgId] = try? await wallet.messageDelivery(msgId: msgId)
