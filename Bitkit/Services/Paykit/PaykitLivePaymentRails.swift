@@ -440,11 +440,35 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
 
     private func swapStatus(_ send: PaykitRailOnchainSend) async throws -> PaykitRailOnchainStatus {
         guard let swapId = send.swapId else { return .pending }
+        return try await Self.swapStatus(
+            holdHash: send.holdHash,
+            claimTxid: { try await PubkySwapsRouteService.claimTxid(swapId: swapId) },
+            hold: { try await self.lightningPayment(paymentHash: $0) },
+            onHoldFailed: { PubkySwapsRouteService.dropFailedSwap(swapId: swapId) }
+        )
+    }
+
+    /// A claim with a txid sends the swap, and one bitkit-core failed ends it. With no claim yet, a swap whose hold
+    /// payment failed on every rail never paid the provider, so it ends now rather than when the swap's lockup times
+    /// out and its background claim stops; a hold still in flight, paid or unreadable waits for the claim. Any other error reading the claim is
+    /// thrown,
+    /// so the hold is never read without it.
+    static func swapStatus(
+        holdHash: String?,
+        claimTxid: () async throws -> String?,
+        hold: (String) async throws -> PaykitRailPayment?,
+        onHoldFailed: () -> Void
+    ) async throws -> PaykitRailOnchainStatus {
         do {
-            return try await PubkySwapsRouteService.claimTxid(swapId: swapId).map { .sent(txid: $0) } ?? .pending
+            if let txid = try await claimTxid() {
+                return .sent(txid: txid)
+            }
         } catch PubkySwapClaimError.failed {
             return .failed
         }
+        guard let holdHash, let payment = try? await hold(holdHash), payment.status == .failed else { return .pending }
+        onHoldFailed()
+        return .failed
     }
 
     private func sparkStatus(_ send: PaykitRailOnchainSend) async throws -> PaykitRailOnchainStatus {
