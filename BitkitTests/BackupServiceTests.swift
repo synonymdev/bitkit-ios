@@ -2441,12 +2441,13 @@ final class MemoryLegacyStorage: @unchecked Sendable {
     var acceptedRequests: Data?
     var allowances: Data?
     var sentReceipts: [String: Any]?
+    var paymentLists: Data?
 
     var storage: LegacyPaykitWalletBackup.Storage {
         LegacyPaykitWalletBackup.Storage(
             load: { self.data }, save: { self.data = $0 }, loadProofs: { self.proofs }, loadUsdtPayments: { self.usdtPayments },
             loadSubscriptions: { self.subscriptions }, loadAcceptedRequests: { self.acceptedRequests },
-            loadAllowances: { self.allowances }, loadSentReceipts: { self.sentReceipts }
+            loadAllowances: { self.allowances }, loadSentReceipts: { self.sentReceipts }, loadPaymentLists: { self.paymentLists }
         )
     }
 }

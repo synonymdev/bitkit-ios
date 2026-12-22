@@ -377,12 +377,9 @@ extension BackupMerge {
             highestWatchOnlyAccountIndexes = (try? container.decodeIfPresent(AllocationState.self, forKey: .watchOnlyAccountAllocationState))?
                 .highestAccountIndexByWallet ?? [:]
             paykitWallet = (try? container.decodeIfPresent(PaykitWalletBackup.self, forKey: .paykitWallet)) ?? PaykitWalletBackup()
-            var paykitState = (try? container.decodeIfPresent([String: JSONValue].self, forKey: .paykitPaymentState)) ?? [:]
-            paykitState["activeOnchainAttempt"] = nil
-            if let proofs = paykitState["pendingProofs"]?.array {
-                paykitState["pendingProofs"] = .array(proofs.filter { !LegacyPaykitWalletBackup.needsAttempt($0) })
-            }
-            legacyPaykitState = paykitState
+            legacyPaykitState = LegacyPaykitWalletBackup.withoutSend(
+                (try? container.decodeIfPresent([String: JSONValue].self, forKey: .paykitPaymentState)) ?? [:]
+            )
             legacyPaykitSdkState = try? container.decodeIfPresent(String.self, forKey: .paykitSdkBackupState)
         }
     }

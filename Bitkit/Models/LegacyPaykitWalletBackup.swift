@@ -153,6 +153,7 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         var loadAcceptedRequests: () throws -> Data?
         var loadAllowances: () throws -> Data?
         var loadSentReceipts: () -> [String: Any]?
+        var loadPaymentLists: () -> Data?
 
         static let keychain = Storage(
             load: { try Keychain.load(key: .legacyPaykitWalletBackup) },
@@ -162,7 +163,8 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
             loadSubscriptions: { try Keychain.load(key: .paykitSubscriptionState) },
             loadAcceptedRequests: { try Keychain.load(key: .paykitAcceptedPaymentRequests) },
             loadAllowances: { try Keychain.load(key: .paykitAllowanceState) },
-            loadSentReceipts: { UserDefaults.standard.dictionary(forKey: "paykitOutboundDelivery") }
+            loadSentReceipts: { UserDefaults.standard.dictionary(forKey: "paykitOutboundDelivery") },
+            loadPaymentLists: { UserDefaults.standard.data(forKey: "privatePaykitCacheState") }
         )
     }
 
@@ -179,6 +181,15 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
 
     init(_ payload: WalletBackupV1) {
         self.init(paykitSdkBackupState: payload.paykitSdkBackupState, paykitPaymentState: payload.paykitPaymentState?.legacyPaykitState)
+    }
+
+    /// The fields of a restored wallet backup. 3.2 uploaded its USDT payments with every recovery record too, so those can be
+    /// ahead of the wallet backup.
+    init(_ payload: WalletBackupV1, recoveredUsdtPayments: [JSONValue]) {
+        self.init(payload)
+        for usdt in recoveredUsdtPayments {
+            paykitPaymentState = Self.merged(paykitPaymentState ?? [:], with: ["usdt": usdt])
+        }
     }
 
     /// The `paykitPaymentState` a wallet backup writes: these fields with the live attempt, nil when there is neither.
@@ -214,7 +225,7 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
 
     /// Whether 3.2 settles this proof only through its on-chain attempt: a started one of the node wallet not yet seen
     /// accepted.
-    static func needsAttempt(_ proof: JSONValue) -> Bool {
+    private static func needsAttempt(_ proof: JSONValue) -> Bool {
         guard let fields = proof.object, fields["kind"] == .string("bitcoin-onchain-txid"), fields["paymentStarted"] == .bool(true),
               fields["onchainAcceptanceVerified"] != .bool(true)
         else { return false }
@@ -273,8 +284,10 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         // A remote backup that can't be read throws rather than counting as one without these fields.
         let fields = try remote.map { try JSONDecoder().decode(RemoteFields.self, from: $0) }
         let retained = try Self(
-            paykitSdkBackupState: fields?.paykitSdkBackupState,
-            paykitPaymentState: addingLocalRecords(from: storage, to: fields?.paykitPaymentState?.filter { $0.key != "activeOnchainAttempt" })
+            paykitSdkBackupState: fields?.paykitSdkBackupState.map {
+                keepingUsedPaymentLists(of: storage.loadPaymentLists().flatMap(usedPaymentLists), in: $0)
+            },
+            paykitPaymentState: addingLocalRecords(from: storage, to: fields?.paykitPaymentState.map(withoutSend))
         )
         // The wallet backup and the import from 3.2 can both be here: whoever comes second takes what the first one kept.
         return try updateLock.withLock {
@@ -286,10 +299,23 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         }
     }
 
+    /// The `paykitPaymentState` of an uploaded copy without its on-chain attempt and that one's proof: the attempt isn't
+    /// applied here, and may have ended on this device.
+    static func withoutSend(_ state: [String: JSONValue]) -> [String: JSONValue] {
+        var state = state
+        state["activeOnchainAttempt"] = nil
+        if let proofs = state["pendingProofs"]?.array {
+            state["pendingProofs"] = .array(proofs.filter { !needsAttempt($0) })
+        }
+        return state
+    }
+
     /// Adds what another device still on 3.2 recorded since these fields were taken, so later uploads keep it too.
     static func add(_ state: [String: JSONValue], sdkState: String? = nil, to storage: Storage = .keychain) throws {
         try update(storage) { retained in
-            retained.paykitSdkBackupState = sdkState ?? retained.paykitSdkBackupState
+            if let sdkState {
+                retained.paykitSdkBackupState = keepingUsedPaymentLists(of: retained.paykitSdkBackupState, in: sdkState)
+            }
             if !state.isEmpty {
                 retained.paykitPaymentState = merged(retained.paykitPaymentState ?? [:], with: state)
             }
@@ -323,6 +349,52 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
     }
 }
 
+// MARK: - Used payment lists
+
+private extension LegacyPaykitWalletBackup {
+    static let usedListVersions = "consumedPrivatePaymentListVersions"
+    static let usedListOwners = "consumedPrivatePaymentListOwners"
+
+    /// The private payment lists 3.2 marked as used on this device, in the fields its SDK backup state had for them.
+    static func usedPaymentLists(stored: Data) -> String? {
+        guard let contacts = (try? JSONDecoder().decode([String: JSONValue].self, from: stored))?["contacts"]?.object else { return nil }
+        func marks(_ field: String) -> JSONValue {
+            .object(contacts.compactMapValues { contact in contact.object?[field].flatMap { $0 == .null ? nil : $0 } })
+        }
+        return encoded([
+            usedListVersions: marks("consumedPrivatePaymentListVersion"), usedListOwners: marks("consumedPrivatePaymentListOwner"),
+        ])
+    }
+
+    /// The v0.1 SDK backup `state` with each contact's payment list that `other` marks as used later, or a restored 3.2 would
+    /// pay to a used address again. A state this version can't read stays as it is.
+    static func keepingUsedPaymentLists(of other: String?, in state: String) -> String {
+        func fields(_ json: String) -> [String: JSONValue]? {
+            try? JSONDecoder().decode([String: JSONValue].self, from: Data(json.utf8))
+        }
+        guard var backup = fields(state), let marks = other.flatMap(fields) else { return state }
+        var versions = backup[usedListVersions]?.object ?? [:]
+        var owners = backup[usedListOwners]?.object ?? [:]
+        let later = (marks[usedListVersions]?.object ?? [:]).filter { contact, version in
+            versions[contact].map { isGreater(version, than: $0) } ?? true
+        }
+        guard !later.isEmpty else { return state }
+        for (contact, version) in later {
+            versions[contact] = version
+            owners[contact] = marks[usedListOwners]?.object?[contact]
+        }
+        backup[usedListVersions] = .object(versions)
+        backup[usedListOwners] = .object(owners)
+        return encoded(backup) ?? state
+    }
+
+    static func encoded(_ fields: [String: JSONValue]) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return (try? encoder.encode(fields)).map { String(decoding: $0, as: UTF8.self) }
+    }
+}
+
 // MARK: - Merging two copies
 
 extension LegacyPaykitWalletBackup {
@@ -334,6 +406,9 @@ extension LegacyPaykitWalletBackup {
         case union(by: [String] = [], inBoth: MergeRule? = nil)
         /// The allowance journal's entry from the copy where its payment got further.
         case furtherPayment
+        /// The proof or USDT attempt whose payment got further. A started on-chain proof of this device's own send stays: that
+        /// send, still under way, settles it.
+        case furtherProof
         case greater
         case perKey(MergeRule)
         case fields([String: MergeRule])
@@ -341,8 +416,10 @@ extension LegacyPaykitWalletBackup {
 
     private static let mergeRules = MergeRule.fields([
         "subscriptions": .perKey(.fields(["acceptances": .union(by: ["id"]), "presentedProposalIds": .union()])),
-        "pendingProofs": .union(by: ["identity", "requestId"]),
-        "usdt": .fields(["attempts": .union(by: ["wallet", "quoteId"]), "receipts": .union(by: ["wallet", "paymentId"])]),
+        "pendingProofs": .union(by: ["identity", "requestId"], inBoth: .furtherProof),
+        "usdt": .fields([
+            "attempts": .union(by: ["wallet", "quoteId"], inBoth: .furtherProof), "receipts": .union(by: ["wallet", "paymentId"]),
+        ]),
         "acceptedOneTimeRequests": .perKey(.union()),
         "allowances": .perKey(.fields([
             "groups": .union(by: ["id"], inBoth: .fields(["allowanceIds": .union()])),
@@ -374,6 +451,8 @@ extension LegacyPaykitWalletBackup {
             }
         case .furtherPayment:
             return journalStage(other) > journalStage(own) ? other : own
+        case .furtherProof:
+            return proofStage(other) > proofStage(own) && !needsAttempt(own) ? other : own
         case .greater:
             return isGreater(other, than: own) ? other : own
         case let .perKey(entryRule):
@@ -405,6 +484,19 @@ extension LegacyPaykitWalletBackup {
     private static func journalStage(_ entry: JSONValue) -> Int {
         let stages = ["prepared", "submitted", "sending", "unknown", "sent", "failed", "succeeded"]
         return (entry.object?["stage"]?.string).flatMap(stages.firstIndex) ?? 3
+    }
+
+    /// How far the payment of a proof or a USDT attempt got: started, proven, its proof handed over.
+    private static func proofStage(_ entry: JSONValue) -> Int {
+        guard let fields = entry.object else { return 0 }
+        if fields["proofQueued"] == .bool(true) {
+            return 3
+        }
+        let isAccepted = fields["kind"] != .string("bitcoin-onchain-txid") || fields["onchainAcceptanceVerified"] == .bool(true)
+        if fields["proofData"] ?? fields["proof"] ?? .null != .null, isAccepted {
+            return 2
+        }
+        return fields["paymentStarted"] == .bool(true) ? 1 : 0
     }
 
     private static func isGreater(_ lhs: JSONValue, than rhs: JSONValue) -> Bool {
