@@ -4,7 +4,7 @@
   </description>
   <actions>
     <action>Copy a note of 300 "💜" characters to the requester's clipboard</action>
-    <action>On the requester, open the payer contact and tap Request (id "ContactRequest")</action>
+    <action>On the requester, open the payer contact, tap Pay (id "ContactPay"), then Request (id "RequestOrPayRequest")</action>
     <action>Enter 1,000 sats on the amount screen (id "PaymentRequestAmount") and tap Continue (id "PaymentRequestAmountContinue")</action>
     <action>Paste the copied note into the note field (id "PaymentRequestNote") and verify it holds 256 "💜"</action>
     <action>Tap Send Request (id "PaymentRequestSend") and verify the Sent screen (id "PaymentRequestSent") is shown; if an error toast shows instead, record its text and stop</action>

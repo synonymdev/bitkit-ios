@@ -122,6 +122,43 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(model.expirations, 0)
     }
 
+    func testARequestThatExpiredSinceTheLastLoadIsToldByTheNextOne() async {
+        host.incoming = [received(1, expiresIn: 60)]
+        await model.load()
+
+        date = start.addingTimeInterval(60)
+        await model.load()
+
+        XCTAssertTrue(model.pending.isEmpty)
+        XCTAssertEqual(model.expired, [received(1).id])
+        XCTAssertEqual(model.expirations, 1)
+    }
+
+    func testAnExpiredRequestTheUserTapsIsNotToldAgain() async throws {
+        host.incoming = [received(1, expiresIn: 60), received(2, expiresIn: 60)]
+        await model.load()
+
+        date = start.addingTimeInterval(60)
+        XCTAssertEqual(model.obstacle(toPaying: received(1).id), .expired)
+        try await model.decline(received(2))
+        await model.load()
+
+        XCTAssertTrue(model.pending.isEmpty)
+        XCTAssertEqual(model.expirations, 0)
+    }
+
+    func testARequestThatExpiresWhileItIsBeingPaidIsNotTold() async {
+        host.incoming = [received(1, expiresIn: 60)]
+        await model.load()
+
+        host.beingPaid = [received(1).id]
+        date = start.addingTimeInterval(60)
+        await model.load()
+
+        XCTAssertTrue(model.pending.isEmpty)
+        XCTAssertEqual(model.expirations, 0)
+    }
+
     func testWhatKeepsARequestFromOpeningIsNamed() async throws {
         host.incoming = [
             received(1), received(2, status: .paid), received(3, status: .expired), received(4, status: .rejected),

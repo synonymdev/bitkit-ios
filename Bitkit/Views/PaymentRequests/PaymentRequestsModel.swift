@@ -59,7 +59,8 @@ final class PaymentRequestsModel {
         entries.sorted { ($0.createdAt ?? undated) > ($1.createdAt ?? undated) }
     }
 
-    /// Why the request can't be opened to pay now, nil when it can.
+    /// Why the request can't be opened to pay now, nil when it can. The caller tells the user, so an expiry named here isn't
+    /// told a second time.
     func obstacle(toPaying id: RequestId) -> PaymentRequestObstacle? {
         guard let request = incoming.first(where: { $0.id == id })?.shown(beingPaid: host.requestsBeingPaid, at: now()) else {
             return .unavailable
@@ -71,7 +72,9 @@ final class PaymentRequestsModel {
         case .payable, .held: return nil
         case .beingPaid, .handledElsewhere, .mayBePaid: return .beingPaid
         case .paid: return .alreadyPaid
-        case .expired: return .expired
+        case .expired:
+            reportedExpirations.insert(id)
+            return .expired
         case .declined, .cancelled, .blocked, .unavailable: return .unavailable
         }
     }
@@ -120,6 +123,8 @@ final class PaymentRequestsModel {
 
     func decline(_ request: PaykitIncomingRequest) async throws {
         try await host.decline(request.id)
+        // One dismissed as it expires needs no word about the expiry.
+        reportedExpirations.insert(request.id)
         await load()
     }
 

@@ -488,7 +488,7 @@ class PubkyProfileManager: ObservableObject {
         let homeserverPubky: String
     }
 
-    private static func fetchHomegateSignupCode() async throws -> HomegateResponse {
+    nonisolated static func fetchHomegateSignupCode() async throws -> HomegateResponse {
         let url = URL(string: "\(Env.homegateUrl)/ip_verification")!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -572,14 +572,7 @@ class PubkyProfileManager: ObservableObject {
             },
             signUp: {
                 let (publicKey, secretKeyHex) = try await self.deriveKeys()
-                _ = try await Task.detached {
-                    do {
-                        return try await Self.signUpToHomeserver(secretKeyHex: secretKeyHex)
-                    } catch {
-                        Logger.info("signUp failed (likely already registered), trying signIn: \(error)", context: "PubkyProfileManager")
-                        return try await PubkyService.signIn(secretKeyHex: secretKeyHex)
-                    }
-                }.value
+                try await Task.detached { try await PubkySignUp.shared.signUpOrSignIn(secretKeyHex: secretKeyHex) }.value
                 return publicKey
             },
             createProfile: { publicKey in
@@ -623,22 +616,6 @@ class PubkyProfileManager: ObservableObject {
             Logger.warn("Failed to check the Pubky Ring key's identity record: \(error)", context: "PubkyProfileManager")
             return false
         }
-    }
-
-    private nonisolated static func signUpToHomeserver(secretKeyHex: String) async throws -> String {
-        let signupDetails: (homeserverPubky: String, signupCode: String?)
-        if let homeserverPubky = Env.e2eHomeserverPubky {
-            signupDetails = (homeserverPubky, nil)
-        } else {
-            let homegate = try await fetchHomegateSignupCode()
-            signupDetails = (homegate.homeserverPubky, homegate.signupCode)
-        }
-
-        return try await PubkyService.signUp(
-            secretKeyHex: secretKeyHex,
-            homeserverZ32: signupDetails.homeserverPubky,
-            signupCode: signupDetails.signupCode
-        )
     }
 
     /// Signs in with a pubky owned by Pubky Ring. The secret is read just-in-time and never persisted here.
@@ -777,7 +754,7 @@ class PubkyProfileManager: ObservableObject {
             Logger.warn("Sign-in with the Pubky Ring key failed: \(error)", context: "PubkyProfileManager")
             // Signup rewrites the homeserver record, so only a Ring key that was never published signs up.
             guard await Self.isUnpublishedIdentity(publicKey: publicKey) else { throw error }
-            _ = try await Self.signUpToHomeserver(secretKeyHex: secretKeyHex)
+            try await PubkySignUp.shared.signUp(secretKeyHex: secretKeyHex)
         }
     }
 
