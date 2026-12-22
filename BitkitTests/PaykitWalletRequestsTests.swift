@@ -1284,6 +1284,74 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(calls, ["receive", "pay"])
     }
 
+    @MainActor
+    func testAnAddressReplacedBetweenReviewAndTapIsReviewedAgainBeforeAnythingIsPaid() async throws {
+        let contact = try key(1)
+        func listed(_ address: String, _ sats: UInt64) -> PaykitDestination {
+            PaykitDestination(
+                appId: Data([4]), endpoint: "btc-regtest-p2wpkh", payload: address, payloadHash: Data(address.utf8),
+                amount: PaykitBitcoin.amount(sats: sats)
+            )
+        }
+        let destinations = FakeDestinations([listed("bcrt1qold", 1500)], plans: plans)
+        let host = host(destinations: destinations, canPayWithoutRequest: true)
+        let app = AppViewModel()
+        app.contactPaymentContext = ContactPaymentContext(publicKey: contact.publicKey, destinations: [listed("bcrt1qold", 1)])
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qold", amountSatoshis: 0, label: nil, message: nil, params: nil)
+        func preview(again: Bool) async throws {
+            try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: 1500), again: again, host: host) {
+                .onChain(invoice: OnChainInvoice(address: $0, amountSatoshis: 0, label: nil, message: nil, params: nil))
+            }
+        }
+        func pay() async throws -> PaykitPayment? {
+            let send = try PaykitSend(context: XCTUnwrap(app.contactPaymentContext), host: host)
+            return try await send.pay(send.plan(rail: .onchain, sats: 1500, destination: app.paykitDestination), isShown: { true })
+        }
+        try await preview(again: false)
+
+        await destinations.set(destinations: [listed("bcrt1qnew", 1500)])
+        do {
+            _ = try await pay()
+            XCTFail("The review showed another address")
+        } catch is PaykitDestinationChanged {}
+        var paid = await destinations.paid
+        XCTAssertEqual(paid.count, 0)
+
+        try await preview(again: true)
+        XCTAssertEqual(app.scannedOnchainInvoice?.address, "bcrt1qnew")
+        paid = await destinations.paid
+        XCTAssertEqual(paid.count, 0, "The new review pays nothing by itself")
+
+        let payment = try await pay()
+        paid = await destinations.paid
+        XCTAssertEqual(payment?.result, .outcome(.pending(attemptId: "a1")))
+        XCTAssertEqual(paid.map(\.options.expectedPayloadHash), [Data("bcrt1qnew".utf8)])
+    }
+
+    func testAContactsPaymentPaykitCantTellTheOutcomeOfIsNeverRefused() async throws {
+        let contact = try key(1)
+        let shown = destination("btc-regtest-p2wpkh")
+        let destinations = FakeDestinations([shown], plans: plans)
+        let host = host(destinations: destinations, canPayWithoutRequest: true)
+        let errors: [WalletError] = [
+            .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown")), .Recovery(failure: PaykitFakeFailure(code: "recovery")),
+            .Storage(failure: .Unknown), .RestoreQuestionOpen,
+        ]
+        for error in errors {
+            let answers: [Result<PaymentResult, Error>] = [
+                .failure(error), .success(PaymentResult(decision: .error(error: error), publicFailures: [])),
+            ]
+            for answer in answers {
+                await destinations.set(answer: answer)
+
+                let plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, destination: shown)
+                let result = try await host.payContact(contact.publicKey, plan: plan).result
+
+                XCTAssertEqual(result, .unknown, "\(answer)")
+            }
+        }
+    }
+
     func testAPaymentThatNamesNoDestinationIsNotMade() async throws {
         let contact = try key(1)
         let destinations = FakeDestinations([], plans: plans)
