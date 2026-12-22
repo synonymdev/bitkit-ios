@@ -662,20 +662,24 @@ class PubkyProfileManager: ObservableObject {
     }
 
     /// Signs in with a pubky the user picked from Pubky Ring: with the key Ring shares, unless Ring manages the pubky. Then
-    /// Bitkit asks Ring to approve it first, or goes on with a request that is still open.
+    /// Bitkit asks Ring to approve it first, or goes on with a request that is still open. `visit` ends when the user leaves
+    /// the screen that asked: from then on Ring isn't opened any more, and a sign-in that needs it ends without a word.
     func signInWithRingIdentity(
         pubky: String,
+        visit: PaykitOpenAttempt = PaykitOpenAttempt(),
         isRequestOpen: ((String) async -> Bool)? = nil,
-        askRing: (String) async -> PaykitRingSignIn.Ending = { await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0) },
+        askRing: ((String) async -> PaykitRingSignIn.Ending)? = nil,
         adopt: ((String) async throws -> PubkyProfile?)? = nil
     ) async throws -> PubkyProfile? {
         let isRequestOpen = isRequestOpen ?? { await PaykitWalletService.shared.ringSignIn.isOpen(for: $0) }
+        let askRing = askRing ?? { await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0, visit: visit) }
         let adopt = adopt ?? { try await self.adoptRingIdentity(pubky: $0) }
         if await !isRequestOpen(pubky) {
             do {
                 return try await adopt(pubky)
             } catch is RingManagesIdentity {}
         }
+        try visit.check()
         switch await askRing(pubky) {
         case .signedIn: return try await adopt(pubky)
         case .cancelled: throw CancellationError()

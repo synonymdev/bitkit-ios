@@ -1701,6 +1701,57 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testRingStaysClosedOnceTheUserLeftTheScreen() async {
+        let profile = makeProfile(publicKey: "pubky" + String(repeating: "y", count: 52), name: "Alice")
+        for isOpen in [false, true] {
+            let visit = PaykitOpenAttempt()
+            do {
+                _ = try await PubkyProfileManager().signInWithRingIdentity(
+                    pubky: profile.publicKey, visit: visit,
+                    isRequestOpen: { _ in
+                        if isOpen {
+                            visit.end()
+                        }
+                        return isOpen
+                    },
+                    askRing: { _ in
+                        XCTFail("Ring would open over the next screen")
+                        return .signedIn
+                    },
+                    adopt: { _ in
+                        visit.end()
+                        throw PubkyProfileManager.RingManagesIdentity()
+                    }
+                )
+                XCTFail("Bitkit may not sign in by itself")
+            } catch {
+                XCTAssertTrue(error is CancellationError, "Nothing to show")
+            }
+        }
+    }
+
+    @MainActor
+    func testAPubkyBitkitManagesIsSignedInAlsoAfterTheUserLeftTheScreen() async throws {
+        let profile = makeProfile(publicKey: "pubky" + String(repeating: "y", count: 52), name: "Alice")
+        let visit = PaykitOpenAttempt()
+
+        let adopted = try await PubkyProfileManager().signInWithRingIdentity(
+            pubky: profile.publicKey, visit: visit,
+            isRequestOpen: { _ in false },
+            askRing: { _ in
+                XCTFail("Ring has no say over it")
+                return .failed
+            },
+            adopt: { _ in
+                visit.end()
+                return profile
+            }
+        )
+
+        XCTAssertEqual(adopted?.publicKey, profile.publicKey)
+    }
+
+    @MainActor
     func testASignInThroughRingLeftOpenSignsInOnceRingApprovedBitkit() async throws {
         let (pubky, other) = ("pubky" + String(repeating: "y", count: 52), "pubky" + String(repeating: "b", count: 52))
         func adopted(_ ending: PaykitRingSignIn.Ending?, signedIn: String? = nil, isInitialized: Bool = true) async throws -> [String] {
