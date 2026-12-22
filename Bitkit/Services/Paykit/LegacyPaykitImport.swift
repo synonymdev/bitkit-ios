@@ -190,7 +190,8 @@ final class LegacyPaykitImport {
         Logger.info("Took over what Paykit v0.1 left, all: \(isAll)", context: Self.context)
     }
 
-    /// Whether `publicKey` had granted an allowance that hadn't ended. 3.2 kept the ended ones as `<contact>/<allowance ID>`.
+    /// Whether `publicKey` had granted an allowance that hadn't ended. 3.2 kept those the user proposed in groups and named one
+    /// accepted at a payee's request only in its payments, and the ended ones as `<contact>/<allowance ID>`.
     private static func hadAllowance(in state: [String: JSONValue], of publicKey: String) -> Bool {
         func strings(_ list: JSONValue?) -> [String] {
             (list?.array ?? []).compactMap(\.string)
@@ -198,10 +199,15 @@ final class LegacyPaykitImport {
         return (state["allowances"]?.object ?? [:]).contains { identity, allowances in
             guard PubkyPublicKeyFormat.matches(publicKey, identity) else { return false }
             let ended = Set(strings(allowances.object?["endedAllowanceIds"]))
-            return (allowances.object?["groups"]?.array ?? []).compactMap(\.object).contains { group in
-                let contact = group["counterparty"]?.string.map { PubkyPublicKeyFormat.normalized($0) ?? $0 } ?? ""
-                return strings(group["allowanceIds"]).contains { !ended.contains("\(contact)/\($0)") }
+            func records(_ key: String) -> [[String: JSONValue]] {
+                (allowances.object?[key]?.array ?? []).compactMap(\.object)
             }
+            func isRunning(_ id: String, in record: [String: JSONValue]) -> Bool {
+                let contact = record["counterparty"]?.string.map { PubkyPublicKeyFormat.normalized($0) ?? $0 } ?? ""
+                return !ended.contains("\(contact)/\(id)")
+            }
+            return records("groups").contains { group in strings(group["allowanceIds"]).contains { isRunning($0, in: group) } }
+                || records("automaticSpends").contains { spend in spend["allowanceId"]?.string.map { isRunning($0, in: spend) } == true }
         }
     }
 

@@ -348,14 +348,24 @@ final class LegacyPaykitImportTests: XCTestCase {
 
     // MARK: - The notice
 
-    /// The allowances `identity` granted alex, and those that ended by their contact and ID, as both apps' 3.2 wrote them.
-    private func allowances(_ identity: String, ids: [String], ended: [(contact: String, id: String)]?) -> JSONValue {
+    /// The allowances `identity` granted alex, those that paid alex by themselves, and those that ended by their contact and
+    /// ID, as both apps' 3.2 wrote them.
+    private func allowances(
+        _ identity: String, ids: [String] = [], paid: [String] = [], ended: [(contact: String, id: String)]?
+    ) -> JSONValue {
         let group = JSONValue.object([
             "id": .string("group"), "counterparty": .string("pubky\(Self.alex)"), "createdAt": .string("2026-06-22T12:00:00.000Z"),
             "allowanceIds": .array(ids.map { .string($0) }),
         ])
+        let spends = paid.map { id in
+            JSONValue.object([
+                "attemptId": .string("attempt-\(id)"), "counterparty": .string("pubky\(Self.alex)"), "allowanceId": .string(id),
+                "amountSats": .int(1500), "admittedAt": .string("2026-08-01T12:00:00.000Z"),
+            ])
+        }
         return .object([identity: .object([
-            "groups": .array([group]),
+            "groups": .array(ids.isEmpty ? [] : [group]),
+            "automaticSpends": .array(spends),
             "endedAllowanceIds": ended.map { .array($0.map { .string("pubky\($0.contact)/\($0.id)") }) } ?? .null,
         ])])
     }
@@ -379,6 +389,8 @@ final class LegacyPaykitImportTests: XCTestCase {
             ("an ended allowance", old(), ["allowances": allowances(owner, ids: ["1", "2"], ended: [(Self.alex, "2"), (Self.alex, "1")])], false),
             ("a running one whose ID ended with another contact", old(),
              ["allowances": allowances(owner, ids: ["1"], ended: [(Self.robin, "1")])], true),
+            ("one the payee asked for, known only by its payment", old(), ["allowances": allowances(owner, paid: ["1"], ended: [])], true),
+            ("an ended one the payee asked for", old(), ["allowances": allowances(owner, paid: ["1"], ended: [(Self.alex, "1")])], false),
             ("another identity's allowance", old(), ["allowances": allowances("pubky\(Self.robin)", ids: ["1"], ended: [])], false),
             ("a paid subscription", old(attempts: [attempt("a", for: "r", .succeeded, period: .july)]), [:], true),
             ("one whose next payment is late", old(attempts: [attempt("a", for: "r", .succeeded, period: .june)]), [:], true),
