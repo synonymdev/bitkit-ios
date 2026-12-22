@@ -92,11 +92,11 @@ enum PaymentRequestEntry: Identifiable {
         }
     }
 
-    /// The way the money moved, once a payment did.
+    /// The way the money moved, once a payment counts: a payer's proof alone moved none.
     var paymentDirection: Direction? {
         switch self {
         case let .incoming(request, needsCheck): request.status == .paid && !needsCheck ? .incoming : nil
-        case let .sent(request): [.proofReceived, .paid].contains(request.shownStatus()) ? .outgoing : nil
+        case let .sent(request): request.shownStatus() == .paid ? .outgoing : nil
         }
     }
 
@@ -117,7 +117,7 @@ enum PaymentRequestEntry: Identifiable {
         }
         switch request.shownStatus() {
         case .sending: return t("wallet__payment_request_sending").localizedLowercase
-        case .requested, .accepted: return t("wallet__payment_request_status_pending").localizedLowercase
+        case .requested, .accepted, .proofReceived: return t("wallet__payment_request_status_pending").localizedLowercase
         default: return nil
         }
     }

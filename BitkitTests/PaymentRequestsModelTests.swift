@@ -94,7 +94,9 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(PaymentRequestEntry.incoming(received(1, status: .paid), needsCheck: false).paymentDirection, .incoming)
         XCTAssertNil(PaymentRequestEntry.incoming(received(1, status: .paid), needsCheck: true).paymentDirection)
         XCTAssertNil(PaymentRequestEntry.sent(sent(0, status: .accepted)).paymentDirection)
-        XCTAssertEqual(PaymentRequestEntry.sent(sent(0, status: .proofReceived)).paymentDirection, .outgoing)
+        XCTAssertNil(PaymentRequestEntry.sent(sent(0, status: .proofReceived)).paymentDirection, "A proof alone is no payment")
+        XCTAssertNotNil(PaymentRequestEntry.sent(sent(0, status: .proofReceived)).amountStatus)
+        XCTAssertEqual(PaymentRequestEntry.sent(sent(0, status: .paid)).paymentDirection, .outgoing)
     }
 
     func testARequestThatExpiresWhileTheListIsOpenLeavesItByItself() async throws {
