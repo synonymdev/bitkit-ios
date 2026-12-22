@@ -527,12 +527,13 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     /// Whether this wallet pays `amount` to the endpoint, whatever its balances. One priced in another currency is
     /// payable by the rate its request agreed, which Paykit applies; without a rate `transfer` refuses it.
     private func isPayable(_ candidate: EndpointCandidate, amount: Amount?, judgesAmount: Bool) -> Bool {
+        // The payee could never confirm a payment of 0, whatever asset it is in.
+        let isZero = amount.map { $0.value.allSatisfy { "0.".contains($0) } } ?? false
+        guard !isZero else { return false }
         let isBitcoin = amount?.asset == PaykitBitcoin.asset
         let isUsdt = amount?.asset == PaykitUsdt.asset
         if candidate.identifier == PaykitUsdt.identifier {
-            // The payee could never confirm a payment of 0, whatever asset it is in.
-            let isZero = amount.map { $0.value.allSatisfy { "0.".contains($0) } } ?? false
-            return !isBitcoin && !isZero && (!isUsdt || amount.flatMap(PaykitUsdt.units) != nil)
+            return !isBitcoin && (!isUsdt || amount.flatMap(PaykitUsdt.units) != nil)
                 && usdt.isTurnedOn() && PaykitUsdt.address(payload: candidate.payload) != nil
         }
         guard let rail = Self.rail(of: candidate.identifier), !isUsdt else { return false }
@@ -1073,13 +1074,16 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         if proof.endpoint == PaykitUsdt.identifier {
             return try await verifyUsdt(proof)
         }
-        guard let parsed = PaykitBitcoin.Proof(json: proof.proofJson), let rail = Self.rail(of: proof.endpoint) else { return nil }
+        // Any payment would cover an amount of 0, so none shows that it was paid.
+        guard let parsed = PaykitBitcoin.Proof(json: proof.proofJson), let rail = Self.rail(of: proof.endpoint),
+              let msats = PaykitBitcoin.msats(proof.amount), msats > 0
+        else { return nil }
         switch (rail, parsed) {
         case (.lightning, .lightning):
             // Every node that forwards a payment learns its preimage, so it shows who paid only for an invoice this payer was
             // given. Bitkit offers no LNURL. The preimage doesn't prove the amount, which the received payment must cover.
             guard proof.endpoint == PaykitBitcoin.lightningBolt11, let invoice = proof.payload, let hash = parsed.settlementId?.hex,
-                  rails.paymentHash(bolt11: invoice)?.lowercased() == hash, let msats = PaykitBitcoin.msats(proof.amount)
+                  rails.paymentHash(bolt11: invoice)?.lowercased() == hash
             else { return nil }
             let receivedAtMs = try await Self.answered { try await self.rails.receivedLightning(paymentHash: hash, msats: msats) }
             if receivedAtMs != nil {
@@ -1089,9 +1093,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         case let (.onchain, .onchain(script, _)):
             // Without the address the request named, nothing ties the payment to the payer: a peer could present a
             // stranger's payment to an address of ours. It stays unproven, and Paykit asks again after each receive.
-            guard let address = proof.payload, PaykitBitcoin.script(ofAddress: address) == script,
-                  let msats = PaykitBitcoin.msats(proof.amount)
-            else { return nil }
+            guard let address = proof.payload, PaykitBitcoin.script(ofAddress: address) == script else { return nil }
             let received = try await Self.answered {
                 try await self.rails.receivedOnchain(address: address, sats: PaykitBitcoin.satsRoundedUp(msats: msats))
             }

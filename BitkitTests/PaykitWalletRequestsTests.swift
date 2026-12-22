@@ -507,7 +507,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             attemptId: attemptId, attempt: PaykitFakeDoubtfulAttempt(attemptId), obligation: Data([1]),
             payee: request?.payee ?? Data([2]), requestHash: request?.requestHash,
             period: nil, allowance: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: endpoint, stage: stage,
-            restored: false, paidByMethod: true, recordHeld: false, paid: nil, rate: nil, receipt: nil
+            commitPending: false, restored: false, paidByMethod: true, recordHeld: false, paid: nil, rate: nil, receipt: nil
         )
     }
 
