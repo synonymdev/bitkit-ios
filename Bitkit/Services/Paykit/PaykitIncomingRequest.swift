@@ -53,7 +53,7 @@ struct PaykitIncomingRequest: Identifiable {
 
     /// Why the payee cancelled the request, in the payee's own words, so it is shown as such and says nothing about whether
     /// the request was paid. Paykit doesn't tell yet.
-    var cancelReason: String? {
+    var stopReason: String? {
         nil
     }
 

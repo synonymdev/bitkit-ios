@@ -56,6 +56,12 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     /// The receipt sent for its payment. A paid order without one had its receipt sent before a restore.
     var receipt: PaykitSentReceipt?
 
+    /// Why the payer rejected or stopped the request, in the payer's own words, so it is shown as such and says nothing about
+    /// whether the request was paid. Paykit doesn't tell yet.
+    var stopReason: String? {
+        nil
+    }
+
     /// The payment hash of its invoice.
     var paymentHash: String? {
         invoice.flatMap { try? Bolt11Invoice.fromStr(invoiceStr: $0) }.map { String($0.paymentHash()) }
