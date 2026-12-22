@@ -145,7 +145,7 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Whether `failure` kept the wallet closed because another installation signs for the identity. Paykit answers so
-    /// before it changes anything, and only `restoreOwnSigner` or `takeOverSigning` would take signing over.
+    /// before it changes anything, and only `takeOverSigning`, which Bitkit never calls, would take signing from it.
     static func isManagedElsewhere(_ failure: Error?) -> Bool {
         switch failure as? WalletError {
         case .NotSigner, .SignerRestoreRequired: true
@@ -253,14 +253,6 @@ final class PaykitWalletService: Sendable {
         return key
     }
 
-    /// Whether an open of the current identity's wallet may take signing back. Never from Pubky Ring: the user passes a pubky
-    /// linked from it on in Ring, so its signer is restored only there.
-    static func signerRestore(
-        _ attempt: PaykitOpenAttempt, adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current
-    ) -> () throws -> Void {
-        adopted == nil ? attempt.takeSignerRestore : { throw WalletError.SignerRestoreRequired }
-    }
-
     /// Shares the signer ID of a pubky linked from Pubky Ring with Ring once `open` opened its wallet, and takes it back once
     /// another installation signs for it. A pubky made in Bitkit shares none.
     static func sharingSignerId<Wallet>(
@@ -342,7 +334,7 @@ final class PaykitWalletService: Sendable {
             identity: identity
         )
         let wallet = try await sharingSignerId(signerIds, attempt: attempt) {
-            try await flow.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, takeSignerRestore: signerRestore(attempt))
+            try await flow.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, takeSignerRestore: attempt.takeSignerRestore)
         }
         feedReads.opened(identity: identity)
         return wallet
