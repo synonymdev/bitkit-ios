@@ -228,7 +228,7 @@ inset on the address-type toast, on both platforms.
 fixture the environment lacks; [payment-requests](payment-requests/README.md#retired-on-paykit-v02) says why for each:
 `payment-requests/absolute-payment-deadline.xml`, `accepted-device-ownership.xml`,
 `definite-pre-broadcast-retry.xml`, `delete-contact-with-active-subscription.xml`,
-`fixed-price-bitcoin.xml`, `fixed-quoted-confirmation.xml`, `issuer-interoperability.xml`,
+`fixed-price-bitcoin.xml`, `issuer-interoperability.xml`,
 `payment-deadline-history.xml`, `requested-resolution-failure.xml` and `unpayable-endpoint.xml`.
 
 **`subscriptions` Discover.** The subscriptions suite covers create, review, cancel/delete and
