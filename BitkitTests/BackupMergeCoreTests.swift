@@ -622,6 +622,73 @@ final class BackupMergeCoreTests: XCTestCase {
         await restarted.stopObservingBackups()
     }
 
+    func testAContactDeletedOnAnotherPhoneIsKnownHereAndStaysInTheBackup() async throws {
+        snapshotAppDefaults(DeletedContacts.key)
+        UserDefaults.standard.removeObject(forKey: DeletedContacts.key)
+        let server = DigestStore()
+        let (mine, theirs) = (["pubkyme": ["pubkyalice"]], ["pubkyme": ["pubkybob"], "pubkyother": ["pubkyalice"]])
+        let both = ["pubkyme": ["pubkyalice", "pubkybob"], "pubkyother": ["pubkyalice"]]
+        DeletedContacts().merge(mine)
+        try await server.replaceKeepingVersion(
+            key: BackupCategory.metadata.rawValue, value: metadataCopy([], createdAt: 5, deletedContacts: theirs)
+        )
+        let service = try digestService(defaults: isolatedDefaults(UUID().uuidString), server: server, backsUpAppData: true)
+
+        let merged = await service.mergeStoredCopies(generation: 0)
+
+        XCTAssertTrue(merged)
+        XCTAssertEqual(DeletedContacts().all, both)
+        let outcome = await service.triggerBackup(category: .metadata)
+        XCTAssertTrue(outcome == .completed)
+        let written = await server.value(BackupCategory.metadata.rawValue)
+        XCTAssertEqual(try JSONDecoder().decode(MetadataBackupV1.self, from: XCTUnwrap(written)).pubkyDeletedContacts, both)
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
+    func testTheShopImportReadsTheDeletionsStoredNow() async throws {
+        snapshotAppDefaults(DeletedContacts.key)
+        UserDefaults.standard.removeObject(forKey: DeletedContacts.key)
+        let server = DigestStore()
+        let service = try digestService(defaults: isolatedDefaults(UUID().uuidString), server: server)
+
+        try await service.mergeStoredDeletedContacts()
+        XCTAssertTrue(DeletedContacts().all.isEmpty, "Without a stored copy there is nothing to add")
+        try await server.replaceKeepingVersion(
+            key: BackupCategory.metadata.rawValue, value: metadataCopy([], createdAt: 5, deletedContacts: ["pubkyme": ["pubkybob"]])
+        )
+        try await service.mergeStoredDeletedContacts()
+
+        XCTAssertEqual(DeletedContacts().all, ["pubkyme": ["pubkybob"]])
+    }
+
+    func testAWipeDuringTheReadLeavesTheStoredDeletionsOut() async throws {
+        snapshotAppDefaults(DeletedContacts.key)
+        UserDefaults.standard.removeObject(forKey: DeletedContacts.key)
+        let copy = try metadataCopy([], createdAt: 5, deletedContacts: ["pubkyme": ["pubkybob"]])
+        let fetching = expectation(description: "read under way")
+        let (wiped, wipe) = AsyncStream<Void>.makeStream()
+        let service = try BackupService(defaults: isolatedDefaults(UUID().uuidString), fetchBackup: { _ in
+            fetching.fulfill()
+            for await _ in wiped {}
+            return copy
+        })
+
+        let read = Task { try await service.mergeStoredDeletedContacts() }
+        await fulfillment(of: [fetching], timeout: 5)
+        service.setWiping(true)
+        service.setWiping(false)
+        wipe.finish()
+
+        do {
+            try await read.value
+            XCTFail("The read belongs to the wiped wallet")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertTrue(DeletedContacts().all.isEmpty)
+    }
+
     func testAfterARestartAWriteMeetingAnotherPhonesCopyBeforeTheStartupMergeKeepsIt() async throws {
         let run = UUID().uuidString
         let defaults = try isolatedDefaults(run)
@@ -710,10 +777,11 @@ final class BackupMergeCoreTests: XCTestCase {
 
     /// A service on `defaults` whose merged calls follow the VSS client's rule against `server`: a stored copy merges
     /// unless its digest is the one this phone saved, whatever its version.
-    private func digestService(defaults: UserDefaults, server: DigestStore) -> BackupService {
+    /// `backsUpAppData` writes the app's own metadata snapshot rather than one with only the tag rows.
+    private func digestService(defaults: UserDefaults, server: DigestStore, backsUpAppData: Bool = false) -> BackupService {
         BackupService(
             defaults: defaults,
-            backupData: { [self] category in
+            backupData: backsUpAppData ? nil : { [self] category in
                 guard category == .metadata else { return Data() }
                 return try await metadataCopy(Bitkit.CoreService.shared.activity.getAllPreActivityMetadata(), createdAt: 2)
             },
@@ -783,10 +851,13 @@ final class BackupMergeCoreTests: XCTestCase {
         )
     }
 
-    private func metadataCopy(_ rows: [PreActivityMetadata], createdAt: UInt64) throws -> Data {
+    private func metadataCopy(
+        _ rows: [PreActivityMetadata], createdAt: UInt64, deletedContacts: [String: [String]]? = nil
+    ) throws -> Data {
         let cache = try JSONDecoder().decode(AppCacheData.self, from: Data("{}".utf8))
         return try JSONEncoder().encode(MetadataBackupV1(
-            version: 1, createdAt: createdAt, tagMetadata: rows, cache: cache, pubkySession: nil, pubkyContactProfileOverrides: nil
+            version: 1, createdAt: createdAt, tagMetadata: rows, cache: cache, pubkySession: nil, pubkyContactProfileOverrides: nil,
+            pubkyDeletedContacts: deletedContacts
         ))
     }
 

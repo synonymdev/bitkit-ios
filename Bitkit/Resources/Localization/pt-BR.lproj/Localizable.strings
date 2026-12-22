@@ -1781,7 +1781,6 @@
 "wallet__payment_request_date" = "Data";
 "wallet__payment_request_time" = "Hora";
 "wallet__payment_request_status_pending" = "Pendente";
-"wallet__payment_request_status_pending_ask_new" = "Pendente. Peça uma nova solicitação.";
 "wallet__payment_request_status_paid" = "Paga";
 "wallet__payment_request_contact" = "Contato";
 "wallet__payment_request_held_after_restore" = "Isto pode ter sido cancelado depois do seu backup.";

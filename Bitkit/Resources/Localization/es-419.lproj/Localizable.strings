@@ -1773,7 +1773,6 @@
 "wallet__payment_request_date" = "Fecha";
 "wallet__payment_request_time" = "Hora";
 "wallet__payment_request_status_pending" = "Pendiente";
-"wallet__payment_request_status_pending_ask_new" = "Pendiente. Pide una solicitud nueva.";
 "wallet__payment_request_status_paid" = "Pagada";
 "wallet__payment_request_contact" = "Contacto";
 "wallet__payment_request_held_after_restore" = "Es posible que se haya cancelado después de tu copia de seguridad.";

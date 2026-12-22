@@ -83,7 +83,7 @@ struct AppScene: View {
     /// Set once the backup restore of the wallet being restored in this process finished, so a retried start skips it.
     @State private var didCompleteWalletBackupRestore = false
     /// Set once a restored wallet's swap routes were recovered; recovery needs a running node.
-    @State private var didRestorePubkySwaps = false
+    @State private var pubkySwapsRecovery = PubkySwapsRecovery()
     @State private var isRestoringPubkySwaps = false
     /// Why the last backup restore failed, shown on the connection recovery screen after its retry.
     @State private var restoreFailureMessage: String?
@@ -937,7 +937,7 @@ struct AppScene: View {
         walletIsInitializing = true
         didWalletBackupRestoreFail = false
         didCompleteWalletBackupRestore = false
-        didRestorePubkySwaps = false
+        pubkySwapsRecovery = PubkySwapsRecovery()
         restoreFailureMessage = nil
         defer { isWalletBackupRestoreRunning = false }
 
@@ -976,7 +976,8 @@ struct AppScene: View {
     /// Savings, since the payee's address did not survive the restore, so the user learns the payment came back; a
     /// swap still on record keeps its destination and is finished silently.
     private func restorePubkySwaps() {
-        guard PubkySwapsRouteService.isEnabled, !wipeCoordinator.isGateUp, !didRestorePubkySwaps, !isRestoringPubkySwaps else { return }
+        let recovery = pubkySwapsRecovery
+        guard PubkySwapsRouteService.isEnabled, !wipeCoordinator.isGateUp, !recovery.isComplete, !isRestoringPubkySwaps else { return }
         let identity = pubkyProfile.publicKey
         let sessionID = session.id
         // A wipe, a new app session or another identity leaves the swaps to the wallet that is here now. A restore whose
@@ -991,34 +992,19 @@ struct AppScene: View {
             // Contacts load in the Paykit session's own task, and a saved provider among them recovers its swaps.
             await contactsManager.waitUntilLoaded(timeout: .seconds(15))
             guard isCurrent() else { return }
-            var swaps: (restored: [String], known: [String])
-            var waits = 0
-            while true {
-                do {
-                    // Read at each try: contacts that weren't loaded in time may be by the next.
-                    swaps = try await PubkySwapsRouteService.restoreSwaps(contacts: contactsManager.contacts.map(\.publicKey))
-                    break
-                } catch is ChannelFreeRailUnavailable where waits < 20 {
-                    // Spark starts after the node and lists its sends only once synced; a swap paid over it needs them.
-                    waits += 1
-                    try? await Task.sleep(for: .seconds(15))
-                    guard isCurrent() else { return }
-                } catch {
-                    Logger.warn("Failed to restore Pubky Swaps routes: \(error)", context: "AppScene")
-                    return
+            await recovery.run(
+                candidates: { PubkySwapsRouteService.candidates(contacts: contactsManager.contacts.map(\.publicKey)) },
+                isCurrent: isCurrent
+            ) { restored, known in
+                // A known swap keeps the destination it was committed with, such as the payee, so it is driven silently.
+                for swapId in known {
+                    PubkySwapsRouteService.inBackground { _ = try? await PubkySwapsRouteService.awaitClaim(swapId: swapId) }
                 }
-            }
-            Logger.info("Restored \(swaps.restored.count) Pubky Swaps routes, \(swaps.known.count) known", context: "AppScene")
-            guard isCurrent() else { return }
-            didRestorePubkySwaps = true
-            // A known swap keeps the destination it was committed with, such as the payee, so it is driven silently.
-            for swapId in swaps.known {
-                PubkySwapsRouteService.inBackground { _ = try? await PubkySwapsRouteService.awaitClaim(swapId: swapId) }
-            }
-            for swapId in swaps.restored {
-                PubkySwapsRouteService.inBackground { @MainActor in
-                    guard await (try? PubkySwapsRouteService.awaitClaim(swapId: swapId)) != nil, isCurrent() else { return }
-                    app.toast(type: .info, title: t("wallet__swap_route_restored_title"), description: t("wallet__swap_route_restored_text"))
+                for swapId in restored {
+                    PubkySwapsRouteService.inBackground { @MainActor in
+                        guard await (try? PubkySwapsRouteService.awaitClaim(swapId: swapId)) != nil, isCurrent() else { return }
+                        app.toast(type: .info, title: t("wallet__swap_route_restored_title"), description: t("wallet__swap_route_restored_text"))
+                    }
                 }
             }
         }
