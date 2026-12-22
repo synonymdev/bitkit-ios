@@ -372,6 +372,16 @@ final class PaykitAppApprovalTests: XCTestCase {
         }
     }
 
+    func testAWalletThatStaysClosedAfterItsSignerRestoreIsNotTakenForOneRingManages() async {
+        let host = FakeAppHost()
+        host.openFailure = PaykitSignerRestoreUsed()
+        let approval = ringApproval(host, isOpen: false) { [secretKeyHex] in secretKeyHex }
+
+        await assertThrows(PaykitAppApprovalError.walletUnavailable) { try await approval.approve(self.shop, link: self.link()) }
+
+        XCTAssertEqual(host.calls, ["open"])
+    }
+
     private func assertRefusedAsOtherSigner(_ host: FakeAppHost, isOpen: Bool, line: UInt = #line) async {
         do {
             _ = try await ringApproval(host, isOpen: isOpen) { [secretKeyHex] in secretKeyHex }.approve(shop, link: link())
