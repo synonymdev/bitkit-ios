@@ -5,7 +5,7 @@ wallet. Deleting one removes the kept peer and its reply permission and blocks n
 blocked peer unblocks it. Contacts need the open wallet: while it is closed (a cancelled or failed
 start) Contacts shows the loading error with Retry (`ContactsRetry`), which starts the wallet again,
 and a delete fails with "Failed to delete contact". A pubky linked from Pubky Ring has contacts
-like one created in Bitkit.
+like one created in Bitkit. While Ring manages it and has not approved Bitkit, Retry opens Ring to ask.
 
 Every journey here needs a build with Paykit UI enabled (`PaykitFeatureFlags.isUIEnabled` set to
 true); with it off, Contacts and its screens show Coming Soon (`ComingSoon`).

@@ -2,6 +2,7 @@
 import enum BitkitCore.PubkyError
 import struct BitkitCore.PubkyGrantSession
 import Combine
+import enum Paykit.WalletError
 import UIKit
 import XCTest
 
@@ -1698,6 +1699,82 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertTrue(cancelled.1 is CancellationError, "Nothing to show")
         let failed = await signIn(isManaged: true, ending: .failed)
         XCTAssertTrue(failed.1 is PaykitRingSignIn.Failed)
+    }
+
+    @MainActor
+    func testARetryAsksRingOnlyWhileAnotherInstallationSignsForItsPubky() async {
+        let savedReference = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = savedReference }
+        let key = String(repeating: "y", count: 52)
+        func retry(_ failure: Error?, isRing: Bool = true, ending: PaykitRingSignIn.Ending = .signedIn) async -> ([String], Error?) {
+            AdoptedPubkyReference.current = isRing ? (SharedPubkyKeychain.ringSourceApp, key) : nil
+            let manager = PubkyProfileManager()
+            manager.publicKey = "pubky\(key)"
+            var steps: [String] = []
+            do {
+                try await manager.retryPaykitWallet(
+                    start: {
+                        steps.append("start")
+                        // Once Ring approved Bitkit, the wallet opens with that approval.
+                        return steps.contains("ask") ? nil : failure
+                    },
+                    isRequestOpen: { _ in false },
+                    askRing: {
+                        XCTAssertEqual($0, key)
+                        steps.append("ask")
+                        return ending
+                    }
+                )
+                return (steps, nil)
+            } catch {
+                return (steps, error)
+            }
+        }
+
+        for failure in [WalletError.NotSigner, .SignerRestoreRequired] {
+            let managed = await retry(failure)
+            XCTAssertEqual(managed.0, ["start", "ask", "start"])
+            XCTAssertNil(managed.1)
+            let own = await retry(failure, isRing: false)
+            XCTAssertEqual(own.0, ["start"], "Ring has no say over a pubky made in Bitkit")
+        }
+        for failure in [nil, WalletError.RuntimeUnavailable] {
+            let quiet = await retry(failure)
+            XCTAssertEqual(quiet.0, ["start"])
+            XCTAssertNil(quiet.1)
+        }
+        let cancelled = await retry(WalletError.NotSigner, ending: .cancelled)
+        XCTAssertEqual(cancelled.0, ["start", "ask"])
+        XCTAssertTrue(cancelled.1 is CancellationError, "Nothing to show")
+        let failed = await retry(WalletError.NotSigner, ending: .failed)
+        XCTAssertTrue(failed.1 is PaykitRingSignIn.Failed)
+    }
+
+    /// Ring answered after a retry whose wait had ended: Bitkit was closed, or the user left Contacts.
+    @MainActor
+    func testAnApprovalForThePubkySignedInOpensItsWallet() async throws {
+        let savedNode = PubkyProfileManager.isNodeRunning
+        let savedStart = PubkyProfileManager.startPaykitWallet
+        defer {
+            PubkyProfileManager.isNodeRunning = savedNode
+            PubkyProfileManager.startPaykitWallet = savedStart
+        }
+        var starts = 0
+        PubkyProfileManager.isNodeRunning = { true }
+        PubkyProfileManager.startPaykitWallet = { starts += 1 }
+        let pubky = "pubky" + String(repeating: "y", count: 52)
+        let manager = PubkyProfileManager()
+        manager.isInitialized = true
+        manager.publicKey = pubky
+
+        try await manager.resumeRingSignIn(resume: { (pubky, .signedIn) }, adopt: { _ in XCTFail("It is signed in already") })
+        XCTAssertEqual(starts, 1)
+
+        do {
+            try await manager.resumeRingSignIn(resume: { (pubky, .failed) })
+            XCTFail("A failure must reach the user")
+        } catch is PaykitRingSignIn.Failed {}
+        XCTAssertEqual(starts, 1)
     }
 
     @MainActor

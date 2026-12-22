@@ -51,6 +51,10 @@ struct ContactsListView: View {
         .task(id: loadGeneration) {
             await loadContacts()
         }
+        .onDisappear {
+            // As on the choice screen, leaving ends the wait for Ring that a retry started.
+            Task { await PaykitWalletService.shared.ringSignIn.pause() }
+        }
         // Contacts can arrive from any load, such as the one an opened wallet starts, not only this screen's.
         .onChange(of: contactsManager.contacts.isEmpty) { _, isEmpty in
             if !isEmpty {
@@ -249,9 +253,17 @@ struct ContactsListView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// A failed start leaves the wallet closed, so a retry starts it again.
+    /// A failed start leaves the wallet closed, so a retry starts it again, or asks Pubky Ring when Ring manages the pubky.
     private func retry() {
-        Task.detached { await PaykitWalletService.shared.start() }
+        Task {
+            do {
+                try await pubkyProfile.retryPaykitWallet()
+            } catch is CancellationError {
+                return
+            } catch {
+                app.toast(type: .error, title: t("profile__adopt_error_title"), description: AppViewModel.toastDescription(for: error))
+            }
+        }
         loadGeneration += 1
     }
 

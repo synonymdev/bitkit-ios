@@ -683,6 +683,23 @@ class PubkyProfileManager: ObservableObject {
         }
     }
 
+    /// Starts the Paykit wallet again on the user's tap. When it stays closed because another installation signs for a pubky
+    /// linked from Pubky Ring, asks Ring to approve Bitkit, as choosing the pubky does.
+    func retryPaykitWallet(
+        start: @escaping () async -> Error? = { await PaykitWalletService.shared.start() },
+        isRequestOpen: ((String) async -> Bool)? = nil,
+        askRing: (String) async -> PaykitRingSignIn.Ending = { await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0) }
+    ) async throws {
+        guard isRingAdoptedIdentity, let pubky = AdoptedPubkyReference.current?.pubky else {
+            _ = await start()
+            return
+        }
+        _ = try await signInWithRingIdentity(pubky: pubky, isRequestOpen: isRequestOpen, askRing: askRing) { _ in
+            guard await !PaykitWalletService.isManagedElsewhere(start()) else { throw RingManagesIdentity() }
+            return nil
+        }
+    }
+
     /// Ring, or another app it approved, signs for the pubky.
     struct RingManagesIdentity: Error {}
 
@@ -754,7 +771,11 @@ class PubkyProfileManager: ObservableObject {
         guard isInitialized, let (pubky, ending) = await resume() else { return }
         switch ending {
         case .signedIn:
-            guard !PubkyPublicKeyFormat.matches(publicKey, pubky) else { return }
+            guard !PubkyPublicKeyFormat.matches(publicKey, pubky) else {
+                // Asked by a retry: the pubky is signed in already, and its wallet opens with Ring's approval now.
+                Self.startPaykitWalletIfNodeRunning()
+                return
+            }
             if let adopt {
                 try await adopt(pubky)
             } else {
@@ -763,7 +784,7 @@ class PubkyProfileManager: ObservableObject {
         case .cancelled: return
         case .failed:
             // The user has gone on with another identity.
-            guard publicKey == nil else { return }
+            guard publicKey == nil || PubkyPublicKeyFormat.matches(publicKey, pubky) else { return }
             throw PaykitRingSignIn.Failed()
         }
     }
