@@ -113,42 +113,10 @@ final class BackupWalletMergeTests: XCTestCase {
             receipts: #"["m2"]"#, usdt: #"{"wallet":"w","paymentId":"u2"}"#
         )
         try LegacyPaykitWalletBackup(paykitSdkBackupState: "sdk-mine", paykitPaymentState: ours).save(to: storage.storage)
-        let build = { @Sendable () async throws -> Data in
-            let retained = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
-            return try JSONEncoder().encode(WalletBackupV1(
-                version: 1, createdAt: 1, transfers: [], watchOnlyAccounts: nil, watchOnlyAccountAllocationState: nil,
-                paykitSdkBackupState: retained.paykitSdkBackupState, paykitPaymentState: retained.paymentState(activeOnchainAttempt: nil)
-            ))
-        }
-        let stored = try JSONEncoder().encode(WalletBackupV1(
-            version: 1, createdAt: 2, transfers: [], watchOnlyAccounts: nil, watchOnlyAccountAllocationState: nil,
-            paykitSdkBackupState: "sdk-theirs", paykitPaymentState: WalletBackupPaymentState(activeOnchainAttempt: nil, legacyPaykitState: theirs)
-        ))
-        let storedCopy = Bitkit.MergedCopy.of(stored, version: 1)
-        let writes = WrittenCopies()
-        let defaults = try makeIsolatedDefaults()
-        let service = BackupService(
-            defaults: defaults,
-            backupData: { _ in try await build() },
-            putMerged: { _, seen, merge, build in
-                // Only the first write finds the other phone's copy new.
-                if await writes.copies.isEmpty, seen != storedCopy {
-                    try await merge(stored)
-                }
-                return try await writes.add(build())
-            },
-            applyWalletAdditions: { try await BackupService.applyMergedWallet($0, legacyPaykit: storage.storage, defaults: defaults) }
-        )
 
-        for _ in 0 ..< 2 {
-            let outcome = await service.triggerBackup(category: .wallet)
-            XCTAssertTrue(outcome == .completed)
-        }
+        let uploads = try await uploads(from: storage, over: legacyCopy(sdkState: "sdk-theirs", theirs))
 
-        let copies = await writes.copies
-        XCTAssertEqual(copies.count, 2)
-        for copy in copies {
-            let payload = try JSONDecoder().decode(WalletBackupV1.self, from: copy)
+        for payload in uploads {
             XCTAssertEqual(payload.paykitSdkBackupState, "sdk-mine")
             let written = try XCTUnwrap(payload.paykitPaymentState?.legacyPaykitState)
             func entries(_ field: String, _ list: String? = nil) -> [JSONValue] {
@@ -170,6 +138,71 @@ final class BackupWalletMergeTests: XCTestCase {
             let group = entries("allowances", "groups").first?.object
             XCTAssertEqual(Set(group?["allowanceIds"]?.array?.compactMap(\.string) ?? []), ["a1", "a2"])
         }
+    }
+
+    func testAProofAPhoneOnThreeTwoQueuesLaterStaysInEveryUpload() async throws {
+        let storage = MemoryLegacyStorage()
+        func proof(_ requestId: String, _ fields: String) -> String {
+            #"{"identity":"\#(identity)","requestId":{"paymentRequestId":"\#(requestId)","counterparty":"c"},"paymentStarted":true,\#(fields)}"#
+        }
+        func state(_ proofs: [String]) throws -> [String: JSONValue] {
+            try JSONDecoder().decode([String: JSONValue].self, from: Data(#"{"pendingProofs":[\#(proofs.joined(separator: ","))]}"#.utf8))
+        }
+        let (lightning, onchain) = (#""kind":"bitcoin-bolt11-preimage""#, #""kind":"bitcoin-onchain-txid""#)
+        try LegacyPaykitWalletBackup(paykitPaymentState: state([proof("both", lightning + #","proofData":"mine""#)])).save(to: storage.storage)
+        let theirs = try state([
+            proof("queued", lightning + #","proofData":"theirs""#), proof("both", lightning + #","proofData":"theirs""#),
+            proof("accepted", onchain + #","onchainAcceptanceVerified":true"#),
+            // Its attempt is never applied here: it may have ended on this phone.
+            proof("started", onchain),
+        ])
+
+        for payload in try await uploads(from: storage, over: legacyCopy(sdkState: nil, theirs)) {
+            let proofs = try XCTUnwrap(payload.paykitPaymentState?.legacyPaykitState["pendingProofs"]?.array).compactMap(\.object)
+            XCTAssertEqual(proofs.map { $0["requestId"]?.object?["paymentRequestId"]?.string }, ["queued", "accepted", "both"])
+            XCTAssertEqual(proofs.map { $0["proofData"]?.string }, ["theirs", nil, "mine"])
+        }
+        let kept = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
+        XCTAssertEqual(kept.paykitPaymentState?["pendingProofs"]?.array?.count, 3)
+    }
+
+    /// Another phone's wallet copy with these Paykit v0.1 fields.
+    private func legacyCopy(sdkState: String?, _ state: [String: JSONValue]) throws -> Data {
+        try JSONEncoder().encode(WalletBackupV1(
+            version: 1, createdAt: 2, transfers: [], watchOnlyAccounts: nil, watchOnlyAccountAllocationState: nil,
+            paykitSdkBackupState: sdkState, paykitPaymentState: WalletBackupPaymentState(activeOnchainAttempt: nil, legacyPaykitState: state)
+        ))
+    }
+
+    /// Two backups of a phone keeping `storage`, the first of which finds `stored` new.
+    private func uploads(from storage: MemoryLegacyStorage, over stored: Data) async throws -> [WalletBackupV1] {
+        let build = { @Sendable () async throws -> Data in
+            let retained = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
+            return try JSONEncoder().encode(WalletBackupV1(
+                version: 1, createdAt: 1, transfers: [], watchOnlyAccounts: nil, watchOnlyAccountAllocationState: nil,
+                paykitSdkBackupState: retained.paykitSdkBackupState, paykitPaymentState: retained.paymentState(activeOnchainAttempt: nil)
+            ))
+        }
+        let writes = WrittenCopies()
+        let defaults = try makeIsolatedDefaults()
+        let service = BackupService(
+            defaults: defaults,
+            backupData: { _ in try await build() },
+            putMerged: { _, _, merge, build in
+                if await writes.copies.isEmpty {
+                    try await merge(stored)
+                }
+                return try await writes.add(build())
+            },
+            applyWalletAdditions: { try await BackupService.applyMergedWallet($0, legacyPaykit: storage.storage, defaults: defaults) }
+        )
+        for _ in 0 ..< 2 {
+            let outcome = await service.triggerBackup(category: .wallet)
+            XCTAssertTrue(outcome == .completed)
+        }
+        let copies = await writes.copies
+        XCTAssertEqual(copies.count, 2)
+        return try copies.map { try JSONDecoder().decode(WalletBackupV1.self, from: $0) }
     }
 
     func testAMetadataUploadKeepsThisPhonesSignedOutStateOverTheOtherCopysSession() throws {
