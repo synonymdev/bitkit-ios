@@ -111,8 +111,10 @@ struct PaykitSend {
     /// Has `app` tell the pending screen of `route` how a Lightning payment ends, a swap's hold payment included. Called
     /// before the screen opens, it also reads an end that came in before: no later event reports that one.
     func follow(_ payment: PaykitPayment, to route: SendRoute, in app: AppViewModel) async {
-        guard case let .pending(paymentHash?, _, _) = route else { return }
-        await app.followPendingPayment(paymentHash) { await end(of: payment, paymentHash: paymentHash) }
+        guard case let .pending(paymentHash?, _, _) = route, let attemptId = payment.result.attemptId else { return }
+        await app.followPendingPayment(paymentHash, attemptId: attemptId, context: context) {
+            await end(of: payment, paymentHash: paymentHash)
+        }
     }
 
     /// How the Lightning payment ended, nil while it is open or can't be read.

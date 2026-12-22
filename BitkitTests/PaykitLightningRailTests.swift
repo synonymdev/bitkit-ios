@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import Combine
 import LDKNode
 import os
 import Paykit
@@ -11,6 +12,7 @@ final class PaykitLightningRailTests: XCTestCase {
     private static let invoice = ChannelFreeRailTests.invoice
     /// The invoice's own amount.
     private static let sats: UInt64 = 20
+    private let context = ContactPaymentContext(publicKey: "contact", destinations: [])
 
     private var spark: FakeSpark!
     private var plans: PaykitPaymentPlans!
@@ -335,10 +337,77 @@ final class PaykitLightningRailTests: XCTestCase {
         PaykitPaymentPlan(rail: .lightning, amountSats: Self.sats)
     }
 
+    /// Its own event and Paykit's outcome both report an end, in either order.
+    func testTheEndOfAFollowedPaymentIsToldOnce() async throws {
+        let paidEvent = Event.paymentSuccessful(paymentId: invoiceHash, paymentHash: invoiceHash, paymentPreimage: nil, feePaidMsat: nil)
+        let failedEvent = Event.paymentFailed(paymentId: invoiceHash, paymentHash: invoiceHash, reason: nil)
+        let ends: [(Event, PaymentOutcome, toast: String)] = [
+            (paidEvent, .paid(attemptId: "attempt-1", proofMessageId: nil), "PaymentSuccessToast"),
+            (failedEvent, .failed(attemptId: "attempt-1", reason: "no route"), "PaymentFailedToast"),
+        ]
+
+        for (event, outcome, toast) in ends {
+            for isScreenOpen in [true, false] {
+                for isEventFirst in [true, false] {
+                    let notices = try await notices { app, effects in
+                        if isScreenOpen {
+                            app.contactPaymentContext = self.context
+                        }
+                        if isEventFirst {
+                            app.handleLdkNodeEvent(event)
+                        }
+                        try await effects.apply(outcome, payment: nil, attempt: nil, isShown: false)
+                        if !isEventFirst {
+                            app.handleLdkNodeEvent(event)
+                        }
+                        XCTAssertNotNil(app.sendSheetPendingResolution, "The pending screen takes it")
+                    }
+                    XCTAssertEqual(notices, isScreenOpen ? [] : [toast], "\(toast), open: \(isScreenOpen), event first: \(isEventFirst)")
+                }
+            }
+        }
+    }
+
+    func testAnEndTheAppDidNotTellIsStillTold() async throws {
+        let failed = Event.paymentFailed(paymentId: invoiceHash, paymentHash: invoiceHash, reason: nil)
+        let cases: [(PaymentOutcome, [String])] = [
+            (.uncertain(attemptId: "attempt-1"), ["needsCheck"]),
+            (.paid(attemptId: "attempt-1", proofMessageId: nil), ["paid"]),
+            (.failed(attemptId: "another", reason: "no route"), ["failed"]),
+        ]
+
+        for (outcome, told) in cases {
+            let notices = try await notices { app, effects in
+                app.contactPaymentContext = self.context
+                app.handleLdkNodeEvent(failed)
+                try await effects.apply(outcome, payment: nil, attempt: nil, isShown: false)
+            }
+            XCTAssertEqual(notices, told)
+        }
+    }
+
+    /// The toasts and Paykit notices shown while `body` ends the payment the app follows.
+    private func notices(_ body: (AppViewModel, PaykitAppOutcomeEffects) async throws -> Void) async throws -> [String] {
+        let checks = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: checks) }
+        let told = OSAllocatedUnfairLock(initialState: [String]())
+        let effects = PaykitAppOutcomeEffects(
+            checks: PaykitPaymentChecks(url: checks), linkContact: { _, _ in }, notify: { notice in told.withLock { $0.append("\(notice)") } }
+        )
+        ToastWindowManager.shared.hideToast()
+        let toasts = ToastWindowManager.shared.$currentToast.compactMap { $0?.accessibilityIdentifier }.sink { id in told.withLock { $0.append(id) } }
+        defer {
+            toasts.cancel()
+            ToastWindowManager.shared.hideToast()
+        }
+        try await body(following(), effects)
+        return told.withLock { $0 }
+    }
+
     /// The app once it follows the payment, still open when Paykit stopped waiting, for the pending screen.
     private func following(in earlier: AppViewModel? = nil) async -> AppViewModel {
         let app = earlier ?? AppViewModel()
-        let send = PaykitSend(context: ContactPaymentContext(publicKey: "contact", destinations: []), rails: rails)
+        let send = PaykitSend(context: context, rails: rails)
         await send.follow(
             PaykitPayment(result: .outcome(.pending(attemptId: "attempt-1")), attempt: nil),
             to: .pending(paymentHash: invoiceHash, retryRoute: .confirm, paymentRequest: nil), in: app

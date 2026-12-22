@@ -339,6 +339,10 @@ class AppViewModel: ObservableObject {
     /// Payment hashes for which we navigated to the pending screen.
     /// When payment succeeds/fails, we show toast and publish resolution so SendPendingScreen can navigate.
     private var pendingPaymentHashes: Set<String> = []
+    /// The Paykit payments `followPendingPayment` follows, by attempt.
+    private var followedPayments: [String: FollowedPayment] = [:]
+    /// The app that follows Paykit payments, which Paykit's own notices ask before they tell how one ended.
+    private(set) weak static var followingPayments: AppViewModel?
     private(set) var isQuickPayActive = false
     private var quickPayPaymentHash: String?
 
@@ -833,25 +837,76 @@ extension AppViewModel {
         pendingPaymentHashes.insert(hash)
     }
 
-    /// Follows a payment before its pending screen opens. `end` reads how it ended if that came in before.
-    func followPendingPayment(_ hash: String, end: () async -> SendSheetPendingResolution?) async {
+    /// A Paykit payment told of once: by its pending screen while Send is still on `context`, by a toast after that.
+    private struct FollowedPayment {
+        let paymentHash: String
+        let context: ContactPaymentContext
+        /// How it ended, nil while it is open.
+        var isPaid: Bool?
+    }
+
+    /// Follows a Paykit attempt before its pending screen opens. `end` reads how it ended if that came in before.
+    func followPendingPayment(
+        _ hash: String, attemptId: String, context: ContactPaymentContext, end: () async -> SendSheetPendingResolution?
+    ) async {
         // An earlier payment of the same invoice may have ended with no screen open to take its end.
         consumeSendSheetPendingResolution(paymentHash: hash)
+        followedPayments = followedPayments.filter { $0.value.paymentHash != hash || $0.value.isPaid != nil }
+        followedPayments[attemptId] = FollowedPayment(paymentHash: hash, context: context)
+        Self.followingPayments = self
         addPendingPaymentHash(hash)
-        guard let end = await end(), pendingPaymentHashes.remove(hash) != nil else { return }
-        sendSheetPendingResolution = end
+        guard let end = await end() else { return }
+        endPendingPayment(end)
+    }
+
+    /// Whether the user is told here that a followed attempt ended as Paykit says, now or when its payment's event came.
+    func tellsEnd(ofAttempt attemptId: String, isPaid: Bool) -> Bool {
+        guard let followed = followedPayments[attemptId] else { return false }
+        if followed.isPaid == nil {
+            endPendingPayment(SendSheetPendingResolution(paymentHash: followed.paymentHash, success: isPaid))
+        }
+        return followedPayments[attemptId]?.isPaid == isPaid
     }
 
     /// Fails a pending send whose payment can no longer settle, as the payment's own failure event would.
     func failPendingPayment(_ hash: String) {
-        guard pendingPaymentHashes.remove(hash) != nil else { return }
-        sendSheetPendingResolution = SendSheetPendingResolution(paymentHash: hash, success: false, failureReason: nil)
-        toast(
-            type: .error,
-            title: t("wallet__toast_payment_failed_title"),
-            description: t("wallet__payment_failed_description"),
-            accessibilityIdentifier: "PaymentFailedToast"
-        )
+        endPendingPayment(SendSheetPendingResolution(paymentHash: hash, success: false, failureReason: nil))
+    }
+
+    private func endPendingPayment(_ resolution: SendSheetPendingResolution) {
+        if resolvePendingPayment(resolution) {
+            toastPaymentEnd(isPaid: resolution.success)
+        }
+    }
+
+    /// Hands the end of a pending payment to its screen. Answers whether a toast tells it as well.
+    private func resolvePendingPayment(_ resolution: SendSheetPendingResolution) -> Bool {
+        let hash = resolution.paymentHash
+        guard pendingPaymentHashes.remove(hash) != nil else { return false }
+        sendSheetPendingResolution = resolution
+        guard let (attemptId, followed) = followedPayments.first(where: { $0.value.paymentHash == hash && $0.value.isPaid == nil }) else {
+            return true
+        }
+        followedPayments[attemptId]?.isPaid = resolution.success
+        return !ownsContactPaymentContext(followed.context)
+    }
+
+    private func toastPaymentEnd(isPaid: Bool) {
+        if isPaid {
+            toast(
+                type: .lightning,
+                title: t("wallet__toast_payment_success_title"),
+                description: t("wallet__toast_payment_success_description"),
+                accessibilityIdentifier: "PaymentSuccessToast"
+            )
+        } else {
+            toast(
+                type: .error,
+                title: t("wallet__toast_payment_failed_title"),
+                description: t("wallet__payment_failed_description"),
+                accessibilityIdentifier: "PaymentFailedToast"
+            )
+        }
     }
 
     /// Called by SendPendingScreen when it consumes a resolution. Clears the published value.
@@ -2162,22 +2217,13 @@ extension AppViewModel {
                 feePaidMsat: feePaidMsat
             )
             let hash = outcome.invoicePaymentHash ?? paymentHash
-            let awaitingSheet = pendingPaymentHashes.contains(hash)
-            if awaitingSheet {
-                pendingPaymentHashes.remove(hash)
-                sendSheetPendingResolution = SendSheetPendingResolution(
-                    paymentHash: hash,
-                    success: true,
-                    feePaidSats: outcome.wasQuickPay ? (feePaidMsat ?? 0) / 1000 : nil
-                )
-            }
-            if awaitingSheet || outcome.wasQuickPay, !isQuickPayHandling(paymentHash: hash) {
-                toast(
-                    type: .lightning,
-                    title: t("wallet__toast_payment_success_title"),
-                    description: t("wallet__toast_payment_success_description"),
-                    accessibilityIdentifier: "PaymentSuccessToast"
-                )
+            let isToasted = resolvePendingPayment(SendSheetPendingResolution(
+                paymentHash: hash,
+                success: true,
+                feePaidSats: outcome.wasQuickPay ? (feePaidMsat ?? 0) / 1000 : nil
+            ))
+            if isToasted || outcome.wasQuickPay, !isQuickPayHandling(paymentHash: hash) {
+                toastPaymentEnd(isPaid: true)
             }
         case let .paymentFailed(paymentId, paymentHash, reason):
             let outcome = QuickPayPaymentCoordinator.shared.complete(
@@ -2186,19 +2232,12 @@ extension AppViewModel {
                 success: false
             )
             let hash = paymentHash ?? outcome.invoicePaymentHash ?? paymentId
-            let awaitingSheet = hash.map { pendingPaymentHashes.contains($0) } ?? false
-            if let hash, awaitingSheet {
-                pendingPaymentHashes.remove(hash)
-                sendSheetPendingResolution = SendSheetPendingResolution(paymentHash: hash, success: false, failureReason: reason)
-            }
+            let isToasted = hash.map {
+                resolvePendingPayment(SendSheetPendingResolution(paymentHash: $0, success: false, failureReason: reason))
+            } ?? false
             let isHandledByQuickPay = hash.map { isQuickPayHandling(paymentHash: $0) } ?? false
-            if awaitingSheet || outcome.wasQuickPay, !isHandledByQuickPay {
-                toast(
-                    type: .error,
-                    title: t("wallet__toast_payment_failed_title"),
-                    description: t("wallet__payment_failed_description"),
-                    accessibilityIdentifier: "PaymentFailedToast"
-                )
+            if isToasted || outcome.wasQuickPay, !isHandledByQuickPay {
+                toastPaymentEnd(isPaid: false)
             }
         case .paymentClaimable:
             break
