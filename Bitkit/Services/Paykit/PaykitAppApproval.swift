@@ -81,6 +81,10 @@ struct PaykitAppApproval: Sendable {
         )
     }
 
+    var approveReviewed: @Sendable (ReviewedApp, _ identitySecret: Data, GrantApprover) async throws -> AppApprovalOutcome = {
+        try await $0.approve(identitySecret: $1, grants: $2)
+    }
+
     var approveGrant: PaykitGrantApprover.Approval = PaykitGrantApprover.approveWithCore
     /// Told of a shop whose approval completed after a stop.
     var onResumed: @Sendable (WatchOnlyAccountShop) async throws -> Void = { try await WatchOnlyAccountManager.shared.finishSetup(shop: $0) }
@@ -126,7 +130,7 @@ struct PaykitAppApproval: Sendable {
         defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
         let outcome: AppApprovalOutcome
         do {
-            outcome = try await app.approve(identitySecret: identitySecret, grants: grants(secretKeyHex))
+            outcome = try await approveReviewed(app, identitySecret, grants(secretKeyHex))
         } catch let error as WalletError {
             // Only after a storage error can Paykit have kept the approval, and then resuming tells how it ended.
             guard case .Storage = error, let kept = await keptOutcome(of: shop, secretKeyHex: secretKeyHex) else { throw error }

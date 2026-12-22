@@ -209,6 +209,9 @@ final class PaykitShopConnectionTests: XCTestCase {
         } catch PubkyCompanionClaimError.RelayDeliveryFailure {}
         XCTAssertFalse(shop.host.calls.contains("approve"))
         XCTAssertEqual(try shop.answer(for: url)?.sharesUsdt, true)
+        // The shop may have the account already, so it stays watched.
+        XCTAssertEqual(manager.accounts.map(\.setupState), [.authorizing])
+        XCTAssertEqual(manager.accounts.map(\.isTrackingEnabled), [true])
 
         // The address the wallet gives next doesn't change what was already made.
         shop.currentUsdtAddress = { "0x2222222222222222222222222222222222222222" }
@@ -255,7 +258,8 @@ final class PaykitShopConnectionTests: XCTestCase {
     @MainActor
     func testAnswerThatWasNeverSentIsForgotten() async {
         for error: PubkyCompanionClaimError in [.InvalidAuthUrl(reason: ""), .InvalidClaim(reason: ""), .EncryptionFailure(reason: "")] {
-            let shop = FakeShopApproval(manager: makeManager()) { _ in throw error }
+            let manager = makeManager()
+            let shop = FakeShopApproval(manager: manager) { _ in throw error }
 
             do {
                 try await shop.connect(shopTestAuthUrl())
@@ -266,6 +270,8 @@ final class PaykitShopConnectionTests: XCTestCase {
 
             XCTAssertNil(try shop.answer(for: shopTestAuthUrl()))
             XCTAssertFalse(shop.host.calls.contains("approve"))
+            XCTAssertEqual(manager.accounts.map(\.setupState), [.pendingDelivery])
+            XCTAssertEqual(manager.accounts.map(\.isTrackingEnabled), [false])
         }
     }
 

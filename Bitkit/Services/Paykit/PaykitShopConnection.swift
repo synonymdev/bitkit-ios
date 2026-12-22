@@ -110,7 +110,8 @@ struct PaykitShopConnection {
             if Self.isBeforeSending(error) {
                 answers.byRequest[shop.requestHash] = nil
             }
-            if isNew {
+            // While an answer is kept the shop may have the account already, so it stays watched.
+            if isNew, answers.byRequest[shop.requestHash] == nil {
                 await cancelSetup(attempt)
             }
             throw error

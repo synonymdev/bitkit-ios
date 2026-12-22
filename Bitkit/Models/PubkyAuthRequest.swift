@@ -1,5 +1,6 @@
 import BitkitCore
 import Foundation
+import Paykit
 
 /// What a shop asks the seller to share with its sign-in. The raw value is the link's exact text, order included, because the
 /// relay channel the answer goes to depends on it.
