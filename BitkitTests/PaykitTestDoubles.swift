@@ -1,4 +1,5 @@
 @testable import Bitkit
+import BitkitCore
 import Foundation
 import os
 import Paykit
@@ -249,16 +250,22 @@ enum PaykitTestHex {
 /// The tags kept for Lightning payments, by payment hash.
 final class MemoryPaymentTags: @unchecked Sendable {
     private let lock = NSLock()
-    private var _saved: [String: [String]] = [:]
+    private var _saved: [String: BitkitCore.PreActivityMetadata] = [:]
 
     var saved: [String: [String]] {
-        lock.withLock { _saved }
+        lock.withLock { _saved.mapValues(\.tags) }
     }
 
     var seam: PaykitPaymentTags {
         PaykitPaymentTags(
-            save: { [self] tags, hash in lock.withLock { _saved[hash] = tags } },
-            drop: { [self] hash in lock.withLock { _saved[hash] = nil } }
+            save: { [self] tags, hash in
+                let metadata = BitkitCore.PreActivityMetadata(
+                    walletId: WalletScope.default, paymentId: hash, tags: tags, paymentHash: hash, txId: nil, address: nil, isReceive: false,
+                    feeRate: 0, isTransfer: false, channelId: nil, createdAt: 1
+                )
+                return lock.withLock { _saved.updateValue(metadata, forKey: hash) }
+            },
+            restore: { [self] earlier, hash in lock.withLock { _saved[hash] = earlier } }
         )
     }
 }

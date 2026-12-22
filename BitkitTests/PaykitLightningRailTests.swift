@@ -221,6 +221,15 @@ final class PaykitLightningRailTests: XCTestCase {
         } catch {
             XCTAssertEqual(tags.saved, [invoiceHash: ["Rent"]], "They are the earlier payment's")
         }
+        for status in [PaymentStatus.pending, .succeeded] {
+            spark.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: invoiceHash, direction: .outbound, status: status, preimage: nil)]
+            do {
+                try await pay(tags: ["Food"])
+                XCTFail("An earlier payment has the invoice")
+            } catch {
+                XCTAssertEqual(tags.saved, [invoiceHash: ["Rent"]], "\(status): the earlier payment keeps its own")
+            }
+        }
     }
 
     func testARequestThatExpiresWhileItsSendIsQueuedIsNotPaid() async throws {
