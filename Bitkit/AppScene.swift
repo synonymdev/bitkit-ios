@@ -364,17 +364,18 @@ struct AppScene: View {
                 isSheetSlidingOut = false
                 presentIfReady()
             }
-            .task {
+            .onChange(of: PaykitFeatureFlags.isUIEnabled) { _, isEnabled in handlePaykitSwitch(isEnabled) }
+            .task(id: PaykitFeatureFlags.isUIEnabled) {
                 if PaykitFeatureFlags.isUIEnabled {
                     await paymentRequests.follow()
                 }
             }
-            .task {
+            .task(id: PaykitFeatureFlags.isUIEnabled) {
                 if PaykitFeatureFlags.isUIEnabled {
                     await PaykitReceipts.shared.follow()
                 }
             }
-            .task {
+            .task(id: PaykitFeatureFlags.isUIEnabled) {
                 guard PaykitFeatureFlags.isUIEnabled else { return }
                 let changes = CoreService.shared.activity.activitiesChangedPublisher
                     .throttle(for: .seconds(2), scheduler: DispatchQueue.main, latest: true)
@@ -1169,6 +1170,21 @@ struct AppScene: View {
         } else {
             BackupService.shared.requestStopObservingBackups()
         }
+    }
+
+    /// The Dev Settings switch. Off ends what a sign-out ends, while the user stays signed in and keeps the profile.
+    private func handlePaykitSwitch(_ isEnabled: Bool) {
+        guard isEnabled else {
+            contactsManager.reset()
+            paymentRequestPresenter.reset()
+            Task {
+                await PaykitWalletService.shared.shutdown()
+                // Without its wallet the list is empty, so nothing more expires.
+                await paymentRequests.load()
+            }
+            return
+        }
+        PubkyProfileManager.startPaykitWalletIfNodeRunning()
     }
 
     /// The signed-in session whose saved contacts the foreground reads, while contacts are on. The wallet's allow list

@@ -7,7 +7,7 @@ start) Contacts shows the loading error with Retry (`ContactsRetry`), which star
 and a delete fails with "Failed to delete contact". A pubky linked from Pubky Ring cannot use
 contacts on v0.2; Contacts shows the unavailable notice (`ContactsUnavailableRing`).
 
-Every journey here needs a build with Paykit UI enabled (`PaykitFeatureFlags.isUIEnabled` set to
+Every journey here needs a build with Paykit UI enabled (`PaykitFeatureFlags.isUIAvailable` set to
 true); with it off, Contacts and its screens show Coming Soon (`ComingSoon`). Use identities created
 in Bitkit, not Ring.
 
