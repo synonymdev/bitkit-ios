@@ -48,9 +48,15 @@ final class PaykitWalletService: Sendable {
     private static let feedWaitSeconds: UInt32 = 60
     private static let retryDelay: Duration = .seconds(30)
 
-    private let lifecycle = PaykitWalletLifecycle(operations: PaykitWalletService.operations)
+    private let lifecycle: PaykitWalletLifecycle<NativeWallet>
+    /// The sign-in through Pubky Ring, which enrolls the wallet of a pubky Ring signs for.
+    let ringSignIn: PaykitRingSignIn
 
-    private init() {}
+    private init() {
+        let lifecycle = PaykitWalletLifecycle(operations: PaykitWalletService.operations)
+        self.lifecycle = lifecycle
+        ringSignIn = PaykitRingSignIn(calls: .live(closeWallet: { await lifecycle.shutdown() }))
+    }
 
     /// The open wallet, for hosts that call it directly (paykit-wake).
     var nativeWallet: NativeWallet? {
@@ -73,12 +79,15 @@ final class PaykitWalletService: Sendable {
 
     /// Ends the feed and releases the store's writer, so another handle can open it. A sign-out and a profile deletion stop
     /// here: the store and its enrollment marker stay, so the same identity opens its wallet again without enrolling anew.
+    /// A sign-in through Pubky Ring that still waits ends too.
     func shutdown() async {
+        await ringSignIn.stop()
         await lifecycle.shutdown()
     }
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.
     func wipe() async throws {
+        await ringSignIn.stop()
         try await lifecycle.wipe()
     }
 
@@ -148,11 +157,11 @@ final class PaykitWalletService: Sendable {
     }
 
     private static func openWallet(_ attempt: PaykitOpenAttempt) async throws -> NativeWallet? {
-        guard await allowsOpen(),
-              PaykitFeatureFlags.isUIEnabled,
-              let dispatchOrigin = Env.paykitDispatchOrigin,
-              let secretKeyHex = heldSecretKeyHex()
-        else { return nil }
+        guard await allowsOpen(), PaykitFeatureFlags.isUIEnabled, let dispatchOrigin = Env.paykitDispatchOrigin else { return nil }
+        if let adopted = AdoptedPubkyReference.current {
+            return try await PaykitRingWallet.open(pubky: adopted.pubky, attempt: attempt)
+        }
+        guard let secretKeyHex = heldSecretKeyHex() else { return nil }
         let identity = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
         let stateStore = PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt)
         let fileManager = FileManager.default
