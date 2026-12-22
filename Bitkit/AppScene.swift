@@ -79,6 +79,15 @@ struct AppScene: View {
     @State private var walletIsInitializing: Bool? = nil
     @State private var isWalletBackupRestoreRunning = false
     @State private var didWalletBackupRestoreFail = false
+    /// Set once the backup restore of the wallet being restored in this process finished, so a retried start skips it.
+    @State private var didCompleteWalletBackupRestore = false
+    /// Set once a restored wallet's swap routes were recovered; recovery needs a running node.
+    @State private var didRestorePubkySwaps = false
+    @State private var isRestoringPubkySwaps = false
+    /// Why the last backup restore failed, shown on the connection recovery screen after its retry.
+    @State private var restoreFailureMessage: String?
+    @ObservedObject private var connectionRecovery = ConnectionRecoveryService.shared
+    @State private var connectionEditor: ConnectionRecoveryService.Editor?
     @State private var isPinVerified: Bool = false
     @State private var showRecoveryScreen = false
     /// Lets only a return from the background retry a failed node start, not a brief inactive phase.
@@ -253,7 +262,16 @@ struct AppScene: View {
             // each bumps devicesRevision on any device or connection change.
             .onChange(of: trezorManager.devicesRevision) { _, _ in pushHardwareDevices() }
             .onChange(of: jadeManager.devicesRevision) { _, _ in pushHardwareDevices() }
+            // A merge that renamed a paired wallet wrote storage only; the managers hold their own entries.
+            .onReceive(HwKnownDeviceStorage.renamesAppliedPublisher.receive(on: DispatchQueue.main)) { _ in
+                trezorManager.loadStoredNames()
+                jadeManager.loadStoredNames()
+            }
+            // A wallet added by QR code shows its device steps above every sheet.
+            .onChange(of: HwQrSigner.shared.request) { _, _ in updateHwQrOverlay() }
+            .onChange(of: wipeCoordinator.isGateUp) { _, _ in updateHwQrOverlay() }
             .onChange(of: isPinVerified) { _, verified in
+                updateHwQrOverlay()
                 if verified {
                     showPendingProfileUpdateToast()
                     presentIfReady()
@@ -536,7 +554,14 @@ struct AppScene: View {
 
     @ViewBuilder
     private var existingWalletContent: some View {
-        if walletIsInitializing == true {
+        if let connectionEditor, connectionRecovery.isCurrent(connectionEditor) {
+            WalletConnectionRecoveryView(
+                editor: connectionEditor,
+                onBack: { self.connectionEditor = nil },
+                onRetry: retryWalletStart,
+                recovery: connectionRecovery
+            )
+        } else if walletIsInitializing == true {
             // New wallet is being created or restored
             initializingContent
         } else if wallet.isRestoringWallet {
@@ -559,20 +584,30 @@ struct AppScene: View {
     @ViewBuilder
     private var initializingContent: some View {
         if didWalletBackupRestoreFail {
-            WalletRestoreError {
-                didWalletBackupRestoreFail = false
-                await restoreWalletBackupAndStart()
-            }
+            WalletRestoreError(
+                onRetry: { _ = await retryWalletStart() },
+                onConnectionSettings: connectionRecovery.isBusy ? nil : openConnectionRecovery
+            )
         } else if case .errorStarting = wallet.nodeLifecycleState {
-            WalletRestoreError(onRetry: retryWalletStart)
+            WalletRestoreError(
+                onRetry: { _ = await retryWalletStart() },
+                onConnectionSettings: connectionRecovery.isBusy ? nil : openConnectionRecovery
+            )
         } else {
+            let initializationLifecycle = connectionRecovery.lifecycleID
             InitializingWalletView(nodeLifecycleState: $wallet.nodeLifecycleState) {
                 Logger.debug("Wallet finished initializing but node state is \(wallet.nodeLifecycleState)")
 
-                if wallet.nodeLifecycleState == .running {
+                if connectionRecovery.canFinishInitialization(
+                    lifecycle: initializationLifecycle,
+                    isRunning: wallet.nodeLifecycleState == .running,
+                    hasPendingRestore: BackupService.shared.hasPendingWalletRestore(),
+                    didFail: didWalletBackupRestoreFail
+                ) {
                     walletIsInitializing = false
                 }
             }
+            .id(connectionRecovery.isBusy)
         }
     }
 
@@ -602,6 +637,15 @@ struct AppScene: View {
         }
     }
 
+    private func openConnectionRecovery() {
+        guard !connectionRecovery.isBusy else { return }
+        do {
+            connectionEditor = try connectionRecovery.editor()
+        } catch {
+            app.toast(error)
+        }
+    }
+
     private func handleWalletExistsChange(_: Bool?) {
         Logger.info("Wallet exists state changed: \(wallet.walletExists?.description ?? "nil")")
 
@@ -616,7 +660,10 @@ struct AppScene: View {
             }
         }
 
-        guard wallet.walletExists == true, !wipeCoordinator.isGateUp else { return }
+        guard wallet.walletExists == true, !wipeCoordinator.isGateUp else {
+            connectionEditor = nil
+            return
+        }
 
         // Don't start wallet if we're in recovery mode
         guard !showRecoveryScreen else { return }
@@ -632,7 +679,7 @@ struct AppScene: View {
         }
 
         let shouldRestoreWalletBackup = wallet.isRestoringWallet || BackupService.shared.hasPendingWalletRestore()
-        if shouldRestoreWalletBackup {
+        if connectionRecovery.requiresRestrictedStartup(hasPendingRestore: shouldRestoreWalletBackup) {
             walletIsInitializing = true
         }
 
@@ -660,7 +707,26 @@ struct AppScene: View {
             }
             return
         }
+        let lifecycle = connectionRecovery.lifecycleID
+        do {
+            try await connectionRecovery.perform(cancelsWithCaller: false) {
+                await startAdmittedWallet(completingBackupRestore: completingBackupRestore, playsErrorHaptic: playsErrorHaptic)
+            }
+        } catch ConnectionRecoveryService.AdmissionError.busy {
+            return
+        } catch {
+            guard !Task.isCancelled, connectionRecovery.isCurrentLifecycle(lifecycle) else { return }
+            Logger.error(error, context: "Wallet connection recovery")
+            didWalletBackupRestoreFail = true
+            walletIsInitializing = true
+        }
+    }
+
+    private func startAdmittedWallet(completingBackupRestore: Bool, playsErrorHaptic: Bool) async {
         let hasPendingRestore = BackupService.shared.hasPendingWalletRestore()
+        if connectionRecovery.requiresRestrictedStartup(hasPendingRestore: hasPendingRestore) {
+            walletIsInitializing = true
+        }
         guard !WalletBackupRestoreGate.blocksWalletStart(
             isRestoreRunning: isWalletBackupRestoreRunning,
             hasPendingRestore: hasPendingRestore,
@@ -683,14 +749,30 @@ struct AppScene: View {
         }
 
         do {
+            let revision = try connectionRecovery.replay()
+            if revision != nil, wallet.nodeLifecycleState != .stopped, wallet.nodeLifecycleState != .initializing {
+                try await wallet.stopLightningNode()
+                try connectionRecovery.checkCurrentOperation()
+            }
             try await wallet.start()
             guard !wipeCoordinator.isGateUp else { return }
+            try connectionRecovery.checkCurrentOperation()
+            try connectionRecovery.complete(revision: revision, hasPendingRestore: BackupService.shared.hasPendingWalletRestore(),
+                                            isRunning: wallet.nodeLifecycleState == .running)
+            {
+                didWalletBackupRestoreFail = false
+                connectionEditor = nil
+            }
             try await activity.syncLdkNodePayments()
 
             // Schedule full backup after wallet create/restore to prevent epoch dates in backup status
             await BackupService.shared.scheduleFullBackup()
         } catch {
+            guard connectionRecovery.canReportOperationFailure() else { return }
             Logger.error(error, context: "Failed to start wallet")
+            if walletIsInitializing == true, connectionRecovery.canReportStartupFailure() {
+                didWalletBackupRestoreFail = true
+            }
             if playsErrorHaptic {
                 Haptics.notify(.error)
             }
@@ -796,10 +878,29 @@ struct AppScene: View {
     }
 
     private func restoreWalletBackupAndStart() async {
+        let lifecycle = connectionRecovery.lifecycleID
+        do {
+            try await connectionRecovery.perform(cancelsWithCaller: false) {
+                await restoreAdmittedWalletBackupAndStart()
+            }
+        } catch ConnectionRecoveryService.AdmissionError.busy {
+            return
+        } catch {
+            guard !Task.isCancelled, connectionRecovery.isCurrentLifecycle(lifecycle) else { return }
+            Logger.error(error, context: "Restore connection recovery")
+            didWalletBackupRestoreFail = true
+            walletIsInitializing = true
+        }
+    }
+
+    private func restoreAdmittedWalletBackupAndStart() async {
         guard !isWalletBackupRestoreRunning, !wipeCoordinator.isGateUp else { return }
         isWalletBackupRestoreRunning = true
         walletIsInitializing = true
         didWalletBackupRestoreFail = false
+        didCompleteWalletBackupRestore = false
+        didRestorePubkySwaps = false
+        restoreFailureMessage = nil
         defer { isWalletBackupRestoreRunning = false }
 
         let didRestore: Bool = if BackupService.shared.hasPendingWalletRestore() {
@@ -807,23 +908,37 @@ struct AppScene: View {
         } else {
             await restoreFromMostRecentBackup()
         }
-        guard didRestore else {
+        do {
+            try connectionRecovery.checkCurrentOperation()
+        } catch {
+            guard connectionRecovery.canReportOperationFailure() else { return }
             didWalletBackupRestoreFail = true
+            restoreFailureMessage = AppViewModel.toastDescription(for: error)
+            app.toast(error)
             return
         }
+        guard didRestore else {
+            didWalletBackupRestoreFail = true
+            restoreFailureMessage = restoreFailureMessage ?? t("onboarding__restore_error_description")
+            return
+        }
+        didCompleteWalletBackupRestore = true
 
         widgets.loadSavedWidgets()
         widgets.objectWillChange.send()
-        await pubkyProfile.initialize()
+        pubkyProfile.scheduleInitializationAfterRestore()
         await startWallet(completingBackupRestore: true)
-        restorePubkySwaps()
+        // Otherwise the node's next start recovers them.
+        if wallet.nodeLifecycleState == .running {
+            restorePubkySwaps()
+        }
     }
 
     /// Finishes swap routes a restored wallet left in flight. A swap rebuilt from its provider's listing is claimed to
     /// Savings, since the payee's address did not survive the restore, so the user learns the payment came back; a
     /// swap still on record keeps its destination and is finished silently.
     private func restorePubkySwaps() {
-        guard PubkySwapsRouteService.isEnabled, !wipeCoordinator.isGateUp else { return }
+        guard PubkySwapsRouteService.isEnabled, !wipeCoordinator.isGateUp, !didRestorePubkySwaps, !isRestoringPubkySwaps else { return }
         let identity = pubkyProfile.publicKey
         let sessionID = session.id
         // A wipe, a new app session or another identity leaves the swaps to the wallet that is here now. A restore whose
@@ -833,7 +948,8 @@ struct AppScene: View {
                 && (identity == nil || pubkyProfile.publicKey == identity)
         }
         // Tracked with the swaps' other background work, which a wipe or sign-out cancels and waits for.
-        PubkySwapsRouteService.inBackground { @MainActor in
+        isRestoringPubkySwaps = PubkySwapsRouteService.inBackground { @MainActor in
+            defer { isRestoringPubkySwaps = false }
             // Contacts load in the Paykit session's own task, and a saved provider among them recovers its swaps.
             await contactsManager.waitUntilLoaded(timeout: .seconds(15))
             guard isCurrent() else { return }
@@ -856,6 +972,7 @@ struct AppScene: View {
             }
             Logger.info("Restored \(swaps.restored.count) Pubky Swaps routes, \(swaps.known.count) known", context: "AppScene")
             guard isCurrent() else { return }
+            didRestorePubkySwaps = true
             // A known swap keeps the destination it was committed with, such as the payee, so it is driven silently.
             for swapId in swaps.known {
                 PubkySwapsRouteService.inBackground { _ = try? await PubkySwapsRouteService.awaitClaim(swapId: swapId) }
@@ -869,15 +986,60 @@ struct AppScene: View {
         }
     }
 
-    private func retryWalletStart() async {
+    /// Returns why a backup restore failed, or that an offline retry waits for the network, so the recovery screen
+    /// shows that rather than the node start failure.
+    private func retryWalletStart() async -> ConnectionRecoveryService.RetryResult {
+        let lifecycle = connectionRecovery.lifecycleID
+        restoreFailureMessage = nil
         do {
-            wallet.nodeLifecycleState = .initializing
-            try await wallet.start()
-            try wallet.setWalletExistsState()
+            try await connectionRecovery.perform(cancelsWithCaller: false) {
+                do {
+                    walletIsInitializing = true
+                    didWalletBackupRestoreFail = false
+                    let needsRestore = WalletBackupRestoreGate.retryNeedsRestore(
+                        isRestoringWallet: wallet.isRestoringWallet,
+                        didCompleteRestore: didCompleteWalletBackupRestore,
+                        hasPendingRestore: BackupService.shared.hasPendingWalletRestore()
+                    )
+                    if !needsRestore {
+                        _ = try connectionRecovery.replay()
+                    }
+                    try await wallet.stopLightningNode()
+                    try connectionRecovery.checkCurrentOperation()
+                    if needsRestore || BackupService.shared.hasPendingWalletRestore() {
+                        await restoreAdmittedWalletBackupAndStart()
+                    } else {
+                        await startAdmittedWallet(completingBackupRestore: false, playsErrorHaptic: true)
+                    }
+                    try connectionRecovery.checkCurrentOperation()
+                    if connectionRecovery.canReportStartupFailure() {
+                        didWalletBackupRestoreFail = true
+                        restoreFailureMessage = WalletBackupRestoreGate.retryFailureMessage(
+                            restoreFailure: restoreFailureMessage,
+                            isOnline: network.isConnected
+                        )
+                    }
+                    if wallet.nodeLifecycleState == .running, !BackupService.shared.hasPendingWalletRestore(), !didWalletBackupRestoreFail {
+                        connectionEditor = nil
+                    }
+                } catch {
+                    guard connectionRecovery.canReportOperationFailure() else { return }
+                    walletIsInitializing = true
+                    didWalletBackupRestoreFail = true
+                    app.toast(error)
+                }
+            }
+        } catch ConnectionRecoveryService.AdmissionError.busy {
+            return .notAdmitted
         } catch {
+            guard !Task.isCancelled, connectionRecovery.isCurrentLifecycle(lifecycle) else { return .finished(failure: nil) }
+            walletIsInitializing = true
+            didWalletBackupRestoreFail = true
             Logger.error("Failed to start wallet on retry", context: "AppScene")
+            app.toast(error)
             Haptics.notify(.error)
         }
+        return .finished(failure: restoreFailureMessage)
     }
 
     private func retryPendingWalletRestoreIfNeeded() -> Bool {
@@ -944,6 +1106,8 @@ struct AppScene: View {
                 try await BackupService.shared.restoreUsdtRecoveryAfterLegacyMigration()
                 return true
             } catch {
+                guard connectionRecovery.canReportOperationFailure() else { return false }
+                restoreFailureMessage = AppViewModel.toastDescription(for: error)
                 app.toast(error)
                 return false
             }
@@ -957,6 +1121,8 @@ struct AppScene: View {
             try await BackupService.shared.performFullRestoreFromLatestBackup()
             return true
         } catch {
+            guard connectionRecovery.canReportOperationFailure() else { return false }
+            restoreFailureMessage = AppViewModel.toastDescription(for: error)
             app.toast(error)
             return false
         }
@@ -968,6 +1134,10 @@ struct AppScene: View {
             walletIsInitializing = true
         } else if state == .running {
             app.markAppStatusInit()
+            // A restore whose first wallet start failed recovered no swaps, as that needs the node; any later start does.
+            if didCompleteWalletBackupRestore {
+                restorePubkySwaps()
+            }
             BackupService.shared.startObservingBackups()
             QuickPayPaymentCoordinator.shared.reconcileAgainstLdk()
             Task.detached { await PaykitWalletService.shared.start() }
@@ -1153,6 +1323,12 @@ struct AppScene: View {
         else { return }
         pubkyProfile.sessionRestorationNeedsUpdate = false
         app.toast(type: .error, title: t("common__error"), description: t("profile__update_required"), interruptible: false)
+    }
+
+    /// The QR overlay has its own window above the app, so it stays hidden behind the PIN lock and the wipe gate.
+    private func updateHwQrOverlay() {
+        let isUnlocked = !settings.pinEnabled || isPinVerified
+        HwQrOverlayWindow.shared.setPresented(HwQrSigner.shared.request != nil && isUnlocked && !wipeCoordinator.isGateUp)
     }
 
     /// Removes all delivered notifications from Notification Center so the app can handle them when opened.

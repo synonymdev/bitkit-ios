@@ -238,7 +238,11 @@ struct HwFundingSigner {
     }
 
     private func signOnce(walletId: String, funding tx: HwFundingTransaction) async throws -> HwFundingSignedTx {
-        try await withTimeout(timeouts.sign) {
+        // A QR wallet signs while the user moves QR codes between phone and device, at their own pace.
+        if connecting.isQrWallet(walletId: walletId) {
+            return try await funding.signFunding(walletId: walletId, funding: tx)
+        }
+        return try await withTimeout(timeouts.sign) {
             try await funding.signFunding(walletId: walletId, funding: tx)
         }
     }
@@ -857,6 +861,14 @@ final class HwSendCoordinator {
         return pendingPayment.request.isSamePayment(address: address, sats: sats) ? .retry(pendingPayment.signedTx) : .blocking
     }
 
+    /// Whether a wallet keeps a signed transaction for this payment that its review retries without composing anew, as
+    /// `retainedSendStatus` reads it: an observed or refused record asks to sign again instead. Asks about any wallet, so the
+    /// send sheet can tell before one is selected.
+    func hasRetainedSend(walletId: String, address: String, sats: UInt64) async -> Bool {
+        guard let retained = await (try? retainedSends.record(walletId: walletId)) ?? nil else { return false }
+        return retained.isSamePayment(address: address, sats: sats) && !retained.observed && !retained.retryWasRefused
+    }
+
     /// The bytes `signAndBroadcast` would rebroadcast for this payment from the sign screen. Unlike `retainedSendStatus`, which
     /// decides what the review warns about, this ignores `observed` and `retryWasRefused`: a Retry skips the review and always
     /// reuses the same bytes, so it needs no current fee rate and must keep reading Retry. A payment holding consent signs anew.
@@ -1236,6 +1248,14 @@ protocol HwTransferConnecting: Sendable {
     func needsPassphrase(walletId: String) -> Bool
     /// Reopens a hidden wallet for signing, refusing a session that resolves to a different wallet.
     func reconnectWithPassphrase(walletId: String, passphrase: String) async throws
+    /// Whether the wallet was added by QR code only, so it never connects and signs by QR codes.
+    func isQrWallet(walletId: String) -> Bool
+}
+
+extension HwTransferConnecting {
+    func isQrWallet(walletId _: String) -> Bool {
+        false
+    }
 }
 
 // MARK: - Hardware transfer capability conformances

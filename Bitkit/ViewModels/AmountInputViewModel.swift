@@ -7,6 +7,9 @@ final class AmountInputViewModel {
     var amountSats: UInt64 = 0
     var displayText: String = ""
     var errorKey: String?
+    /// The screen filled it from the recipient or a saved amount. A model kept across appearances is filled once, so
+    /// a later edit survives the screen showing again.
+    var isSeeded = false
 
     /// Optional per-screen cap (e.g. the max sendable balance in the send flow).
     /// When set, input is additionally blocked above this value, on top of `maxAmount`.

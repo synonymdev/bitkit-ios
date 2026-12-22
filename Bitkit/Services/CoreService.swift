@@ -1016,10 +1016,9 @@ class ActivityService {
         existing != .pending && update == .pending && invoice.lowercased().hasPrefix("ethereum:")
     }
 
-    /// Saves a Lightning payment's activity. An update without a cross-chain record keeps the one stored, so a USDT
-    /// send's delivery stays on its row.
     /// The cross-chain record to keep on an activity written with `update`: the stored one when there is no update or
-    /// the update is an older open read of a settled order, else the update, keeping the stored source key it lacks.
+    /// the update is an older open read of a settled order, else the update, keeping the stored source key, and for the
+    /// same settled order the delivered amount and transaction, it lacks.
     static func storedCrossChain(_ update: CrossChainTransfer?, over existing: CrossChainTransfer?) -> CrossChainTransfer? {
         guard var update else { return existing }
         guard let existing else { return update }
@@ -1028,9 +1027,15 @@ class ActivityService {
             return existing
         }
         update.sourcePubkey = update.sourcePubkey ?? existing.sourcePubkey
+        if existing.orderId == update.orderId, !isOpen(existing.status) {
+            update.deliveredAmount = update.deliveredAmount ?? existing.deliveredAmount
+            update.txHash = update.txHash ?? existing.txHash
+        }
         return update
     }
 
+    /// Saves a Lightning payment's activity. An update without a cross-chain record keeps the one stored, so a USDT
+    /// send's delivery stays on its row.
     private func processLightningPayment(
         _ payment: PaymentDetails,
         rail: LightningPaymentRail = .ldk,
@@ -1541,6 +1546,47 @@ class ActivityService {
         }
     }
 
+    /// The Lightning activity `local` with the settled USDT delivery another device backed up in `stored`, or nil when
+    /// `stored` settles nothing `local` still holds open: a USDT send from Spending whose delivery here is pending, or
+    /// missing, takes the stored settled delivery, its status, delivered amount and transaction, and never the reverse;
+    /// one settled here takes the stored status and the delivered amount or transaction it lacks.
+    static func settledUsdtDelivery(stored: LightningActivity, over local: LightningActivity) -> LightningActivity? {
+        guard local.txType == .sent, local.invoice.lowercased().hasPrefix("ethereum:"), let delivery = stored.crossChain,
+              !isOpenDelivery(delivery.status)
+        else { return nil }
+        if let own = local.crossChain, own.orderId != delivery.orderId {
+            return nil
+        }
+        var merged = local
+        if let own = local.crossChain, !isOpenDelivery(own.status) {
+            merged.crossChain = storedCrossChain(own, over: delivery)
+        } else {
+            merged.crossChain = storedCrossChain(delivery, over: local.crossChain)
+        }
+        if keepsUsdtSendStatus(existing: stored.status, update: local.status, invoice: local.invoice) {
+            merged.status = stored.status
+        }
+        return merged == local ? nil : merged
+    }
+
+    private static func isOpenDelivery(_ status: CrossChainTransferStatus) -> Bool {
+        status == .pending || status == .refundNeeded
+    }
+
+    /// Stores on the Lightning activity `stored.id` the settled USDT delivery another device backed up, as
+    /// `settledUsdtDelivery` allows. The row is read and written in one core-queue step, so a payment sync never has its
+    /// status written over from an older read. Returns whether the delivery was stored.
+    func setStoredSettledUsdtDelivery(_ stored: LightningActivity) async throws -> Bool {
+        try await ServiceQueue.background(.core) {
+            guard case let .lightning(current) = try getActivityById(walletId: stored.walletId, activityId: stored.id),
+                  let merged = Self.settledUsdtDelivery(stored: stored, over: current)
+            else { return false }
+            try updateActivity(activityId: stored.id, activity: .lightning(merged))
+            self.activitiesChangedSubject.send()
+            return true
+        }
+    }
+
     func upsert(_ activity: Activity) async throws {
         try await ServiceQueue.background(.core) {
             try upsertActivity(activity: activity)
@@ -2027,6 +2073,55 @@ class ActivityService {
             try BitkitCore.upsertPreActivityMetadata(preActivityMetadata: preActivityMetadata)
             // Rows written back after a hardware wallet's delete cascade have to reach the next
             // envelope; a restore's own upsert is inert here, since `shouldSkipBackup` gates it.
+            self.metadataChangedSubject.send()
+        }
+    }
+
+    /// Moves every pre-activity metadata row of `fromWalletId` onto `toWalletId` in one core-queue step. A payment the
+    /// target wallet already holds gets the tags on its activity, as Core does when a payment arrives; a row the target
+    /// holds for the same payment gets them added. Hardware wallet rows are kept per payment, never per address.
+    func movePreActivityMetadata(fromWalletId: String, toWalletId: String) async throws {
+        try await ServiceQueue.background(.core) {
+            let all = try BitkitCore.getAllPreActivityMetadata()
+            let moving = all.filter { $0.walletId == fromWalletId }
+            guard fromWalletId != toWalletId, !moving.isEmpty else { return }
+            let target = all.filter { $0.walletId == toWalletId }
+            let byPaymentId = Dictionary(target.map { ($0.paymentId, $0) }) { first, _ in first }
+            var rows: [String: BitkitCore.PreActivityMetadata] = [:]
+            var tagged = false
+            // Tags already put onto activities are announced even when a later write fails.
+            defer {
+                if tagged {
+                    self.activitiesChangedSubject.send()
+                }
+            }
+            for var row in moving {
+                row.tags = row.tags.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                var activityId = try [row.paymentId, row.paymentHash].compactMap { $0 }
+                    .first { try getActivityById(walletId: toWalletId, activityId: $0) != nil }
+                if activityId == nil, let txId = row.txId {
+                    activityId = try BitkitCore.getActivityByTxId(walletId: toWalletId, txId: txId)?.id
+                }
+                if let activityId {
+                    let own = try getTags(walletId: toWalletId, activityId: activityId)
+                    let added = row.tags.filter { !own.contains($0) }
+                    if !added.isEmpty {
+                        try addTags(walletId: toWalletId, activityId: activityId, tags: added)
+                        tagged = true
+                    }
+                    continue
+                }
+                var base = rows[row.paymentId] ?? byPaymentId[row.paymentId] ?? row
+                base.walletId = toWalletId
+                base.tags += row.tags.filter { !base.tags.contains($0) }
+                rows[base.paymentId] = base
+            }
+            if !rows.isEmpty {
+                try BitkitCore.upsertPreActivityMetadata(preActivityMetadata: Array(rows.values))
+            }
+            for row in moving {
+                try BitkitCore.deletePreActivityMetadata(walletId: fromWalletId, paymentId: row.paymentId)
+            }
             self.metadataChangedSubject.send()
         }
     }
