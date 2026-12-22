@@ -14,8 +14,6 @@ protocol PaykitPaymentRails: Sendable {
     func began(attemptId: String)
     /// Whether Paykit only asks where a payment would go, before the user made that choice. Nothing is paid then.
     func preview() -> PaykitPreview?
-    /// Told of the endpoints the wallet pays of those a preview offers, its first choice first.
-    func offers(_ endpoints: [PaykitPreview.Endpoint])
     /// About what `amount` in another currency is in sats at this wallet's own cached rate; nil when unknown. Never paid.
     func estimatedSats(_ amount: Amount) -> UInt64?
     /// The payment hash of a BOLT11 invoice, read locally; nil for a malformed one.
@@ -437,64 +435,60 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         if let preview = rails.preview() {
             return SelectedEndpoints(payable: endpoints(for: preview, of: candidates, amount: amount), failures: [])
         }
-        let sats = amount.flatMap(PaykitBitcoin.satsRoundedUp)
-        let balances = rails.spendableSats()
         let plan = rails.stagedPlan()
         var payable: [(id: UInt32, rank: Int)] = []
         var failures: [EndpointFailure] = []
         for candidate in candidates {
-            if candidate.identifier == PaykitUsdt.identifier {
-                if let failure = usdtFailure(candidate, amount: amount, plan: plan) {
-                    failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: failure)))
-                } else {
-                    payable.append((candidate.id, Self.rank(candidate.identifier)))
-                }
-                continue
+            switch answer(candidate, amount: amount, plan: plan) {
+            case .payable: payable.append((candidate.id, Self.rank(candidate.identifier)))
+            case let .notNow(reason): failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: reason)))
+            case .notPaid: break
             }
-            guard let rail = Self.rail(of: candidate.identifier), let sats else {
-                failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: "unsupported endpoint")))
-                continue
-            }
-            // An on-chain payment sends whole sats only.
-            if rail == .onchain, amount.flatMap(PaykitBitcoin.sats) == nil {
-                failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: "fraction of a sat")))
-                continue
-            }
-            guard let plan else {
-                failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: Self.needsTheUser)))
-                continue
-            }
-            guard plan.covers(rail) else {
-                failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: "not the rail chosen")))
-                continue
-            }
-            if rail == .onchain, !PaykitBitcoin.isAddress(candidate.payload, of: candidate.identifier) {
-                failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: "invalid address")))
-                continue
-            }
-            // A hardware wallet pays from its own coins, so this wallet's balances don't matter.
-            if let signed = plan.signedTransaction {
-                if signed.pays(candidate.payload, sats: sats) {
-                    payable.append((candidate.id, Self.rank(candidate.identifier)))
-                } else {
-                    failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: Self.signedForAnother)))
-                }
-                continue
-            }
-            // The quote the user reviewed weighed a payment from spending to an address against what can carry it, Spark's
-            // balance or a swap; the Lightning limit is neither.
-            if rail == .onchain, plan.viaSpending {
-                payable.append((candidate.id, Self.rank(candidate.identifier)))
-                continue
-            }
-            let (needed, overflow) = sats.addingReportingOverflow(rail == .onchain ? plan.savingsFeeCapSats ?? 0 : 0)
-            guard !overflow, (rail == .onchain ? balances.onchain : balances.lightning) >= needed else {
-                failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: "balance too low")))
-                continue
-            }
-            payable.append((candidate.id, Self.rank(candidate.identifier)))
         }
         return SelectedEndpoints(payable: payable.sorted { $0.rank < $1.rank }.map(\.id), failures: failures)
+    }
+
+    /// What the method says of one endpoint once the user approved the payment.
+    private enum Answer {
+        case payable
+        /// Only this wallet's own state is in the way, so other endpoints of the payee's wouldn't help.
+        case notNow(String)
+        /// Not an endpoint this wallet pays, or not one the user approved.
+        case notPaid
+    }
+
+    private func answer(_ candidate: EndpointCandidate, amount: Amount?, plan: PaykitPaymentPlan?) -> Answer {
+        guard isPayable(candidate, amount: amount, judgesAmount: true) else { return .notPaid }
+        guard let plan else { return .notNow(Self.needsTheUser) }
+        // For a price in another currency Paykit works out what the endpoint gets only after this, and then pays the reviewed
+        // amount or nothing.
+        if candidate.identifier == PaykitUsdt.identifier {
+            guard plan.rail == .usdt, let feeCap = plan.usdtFeeCap, let units = amount.flatMap(PaykitUsdt.units) ?? plan.usdtUnits else {
+                return .notPaid
+            }
+            return Self.covers(usdt.spendableUnits(), units, fee: feeCap) ? .payable : .notNow(Self.balanceTooLow)
+        }
+        guard let rail = Self.rail(of: candidate.identifier), plan.covers(rail) else { return .notPaid }
+        let sats = amount.flatMap(PaykitBitcoin.satsRoundedUp) ?? plan.amountSats
+        // A hardware wallet pays from its own coins, so this wallet's balances don't matter.
+        if let signed = plan.signedTransaction {
+            return signed.pays(candidate.payload, sats: sats) ? .payable : .notPaid
+        }
+        // The quote the user reviewed weighed a payment from spending to an address against what can carry it, Spark's
+        // balance or a swap; the Lightning limit is neither.
+        if rail == .onchain, plan.viaSpending {
+            return .payable
+        }
+        let balances = rails.spendableSats()
+        let isCovered = rail == .onchain
+            ? Self.covers(balances.onchain, sats, fee: plan.savingsFeeCapSats ?? 0)
+            : Self.covers(balances.lightning, sats, fee: 0)
+        return isCovered ? .payable : .notNow(Self.balanceTooLow)
+    }
+
+    private static func covers(_ balance: UInt64?, _ amount: UInt64, fee: UInt64) -> Bool {
+        let (needed, overflow) = amount.addingReportingOverflow(fee)
+        return !overflow && balance.map { $0 >= needed } == true
     }
 
     /// Where a payment can go before the user chose how to pay: every endpoint this wallet pays, also one its balances
@@ -512,11 +506,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             default: 2
             }
         }
-        let payable = candidates.filter { isPayable($0, amount: amount, judgesAmount: preview.judgesAmount) }
+        return candidates.filter { isPayable($0, amount: amount, judgesAmount: preview.judgesAmount) }
             .sorted { (order($0), Self.rank($0.identifier)) < (order($1), Self.rank($1.identifier)) }
-            .map { (id: $0.id, endpoint: PaykitPreview.Endpoint(identifier: $0.identifier, payload: $0.payload)) }
-        rails.offers(payable.map(\.endpoint))
-        return payable.filter { preview.only == nil || preview.only == $0.endpoint }.map(\.id)
+            .map(\.id)
     }
 
     /// Whether this wallet pays `amount` to the endpoint, whatever its balances. One priced in another currency is
@@ -541,17 +533,6 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     /// the amount in sats isn't known, for what depends on it.
     private func lightningRefusal(_ identifier: String, payload: String, msats: UInt64?) -> PaykitPaymentRefusal? {
         identifier == PaykitBitcoin.lightningLnurl ? nil : rails.invoiceRefusal(bolt11: payload, amountMsats: msats)
-    }
-
-    private func usdtFailure(_ candidate: EndpointCandidate, amount: Amount?, plan: PaykitPaymentPlan?) -> String? {
-        guard let units = amount.flatMap(PaykitUsdt.units), PaykitUsdt.address(payload: candidate.payload) != nil else {
-            return "unsupported endpoint"
-        }
-        guard usdt.isTurnedOn() else { return "usdt is off" }
-        guard let plan, plan.rail == .usdt, let feeCap = plan.usdtFeeCap else { return "not the rail chosen" }
-        let (needed, overflow) = units.addingReportingOverflow(feeCap)
-        guard !overflow, let balance = usdt.spendableUnits(), balance >= needed else { return "balance too low" }
-        return nil
     }
 
     /// Paykit takes the next endpoint when this refuses one.
@@ -1133,6 +1114,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     // MARK: Helpers
 
     private static let needsTheUser = "needs the user"
+    private static let balanceTooLow = "balance too low"
     private static let signedForAnother = "signed transaction pays something else"
 
     static func rail(of identifier: String) -> PaykitMethodAttempt.Rail? {

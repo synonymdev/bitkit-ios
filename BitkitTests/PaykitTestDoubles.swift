@@ -108,7 +108,11 @@ final class PaykitMemoryLedger: PaykitOutcomeLedgerStoring, @unchecked Sendable 
 
 final class PaykitMemoryDismissedRequests: PaykitDismissedRequestStoring, @unchecked Sendable {
     private let lock = NSLock()
-    private var keys: Set<String> = []
+    private var keys: Set<String>
+
+    init(_ keys: Set<String> = []) {
+        self.keys = keys
+    }
 
     func load() throws -> Set<String> {
         lock.withLock { keys }
