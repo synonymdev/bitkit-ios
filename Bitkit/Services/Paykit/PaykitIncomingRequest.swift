@@ -31,6 +31,8 @@ struct PaykitIncomingRequest: Identifiable {
     let note: String
     let expiresAt: Date?
     private(set) var status: Status
+    /// The endpoint it was paid to, nil unless it is paid and this wallet's payments say.
+    var paidEndpoint: String?
     /// Paid only by hand, never automatically.
     let manualOnly: Bool
 

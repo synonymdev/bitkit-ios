@@ -135,7 +135,7 @@ enum PaymentRequestEntry: Identifiable {
     var paymentOption: PaykitPaymentOption? {
         switch self {
         case let .incoming(request, _):
-            return request.isUsdt ? .usdt : nil
+            return request.isUsdt ? .usdt : request.paidEndpoint.flatMap { PaykitPaymentOption(endpoint: $0) }
         case let .sent(request):
             if request.usdtUnits != nil {
                 return .usdt

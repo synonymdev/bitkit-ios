@@ -183,13 +183,37 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let requests = try await wallet.requests()
         let blocked = lastReadDenyList(of: wallet) ?? []
         let beingPaid = requestsBeingPaid
-        return requests.compactMap { request in
+        let listed: [PaykitIncomingRequest] = requests.compactMap { request in
             // Paykit marks a blocked payee's open request from its own last read of the deny list.
             guard request.status != .blocked, let payee = try? PaykitWalletContacts.publicKey(request.id.payee) else { return nil }
             let shown = PaykitIncomingRequest(request, payee: payee).shown(beingPaid: beingPaid)
             // As on Bitkit 3.2, nothing of a blocked contact stays in the history.
             guard PaymentRequestDisplay.isActive(shown.status) || !blocked.contains(request.id.payee) else { return nil }
             return shown
+        }
+        return await addingPaidEndpoints(listed, wallet: wallet)
+    }
+
+    /// Gives each paid request the endpoint it was paid to. Only its icon needs that, so payments that can't be read
+    /// leave the list as it is.
+    private func addingPaidEndpoints(
+        _ requests: [PaykitIncomingRequest], wallet: PaykitRequestsWallet
+    ) async -> [PaykitIncomingRequest] {
+        guard requests.contains(where: { $0.status == .paid }) else { return requests }
+        let payments: [PaymentEntry]
+        do {
+            payments = try await wallet.payments()
+        } catch {
+            Logger.warn("Paykit can't tell how requests were paid: \(PaykitWalletService.describe(error))", context: Self.context)
+            return requests
+        }
+        return requests.map { request in
+            guard request.status == .paid, let payment = payments.last(where: {
+                $0.paidByMethod && $0.payee == request.id.payee && $0.requestHash == request.id.requestHash
+            }) else { return request }
+            var paid = request
+            paid.paidEndpoint = payment.endpoint
+            return paid
         }
     }
 

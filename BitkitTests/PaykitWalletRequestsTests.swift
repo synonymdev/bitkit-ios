@@ -217,8 +217,17 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return receiptMsgId
         }
 
+        private var paymentsError: WalletError?
+
+        func set(paymentsError: WalletError) {
+            self.paymentsError = paymentsError
+        }
+
         func payments() async throws -> [PaymentEntry] {
             paymentsReads += 1
+            if let paymentsError {
+                throw paymentsError
+            }
             if let paymentsDelay {
                 try await Task.sleep(for: paymentsDelay)
             }
@@ -354,11 +363,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
         )
     }
 
-    private func paymentEntry(_ attemptId: String, stage: PaymentStage = .finished, of request: RequestId? = nil) -> PaymentEntry {
+    private func paymentEntry(
+        _ attemptId: String, stage: PaymentStage = .finished, of request: RequestId? = nil,
+        endpoint: String = PaykitBitcoin.lightningBolt11
+    ) -> PaymentEntry {
         PaymentEntry(
             attemptId: attemptId, attempt: PaykitFakeDoubtfulAttempt(attemptId), obligation: Data([1]),
             payee: request?.payee ?? Data([2]), requestHash: request?.requestHash,
-            period: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: PaykitBitcoin.lightningBolt11, stage: stage,
+            period: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: endpoint, stage: stage,
             restored: false, paidByMethod: true, recordHeld: false, paid: nil, rate: nil, receipt: nil
         )
     }
@@ -542,6 +554,52 @@ final class PaykitWalletRequestsTests: XCTestCase {
         PaykitSentRequest(
             id: UUID(), payer: payer, sats: 1000, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil, status: .requested
         )
+    }
+
+    func testAPaidRequestShowsTheSpendingBalanceThatPaidIt() async throws {
+        let option = try await paymentOption(ofAPaidRequestPaidTo: PaykitBitcoin.lightningBolt11)
+        XCTAssertEqual(option, .spending)
+    }
+
+    func testAPaidRequestShowsTheSavingsBalanceThatPaidIt() async throws {
+        let option = try await paymentOption(ofAPaidRequestPaidTo: XCTUnwrap(PaykitBitcoin.onchainIdentifiers().first))
+        XCTAssertEqual(option, .savings)
+    }
+
+    func testAPaymentListThatCannotBeReadOnlyLeavesTheBalanceUnnamed() async throws {
+        let contact = try key(1)
+        await wallet.set(requests: [oneTime(payee: contact.bytes, status: .paid)])
+        await wallet.set(paymentsError: .Closed)
+
+        let requests = try await host().incomingRequests()
+
+        XCTAssertEqual(requests.map(\.status), [.paid])
+        try XCTAssertNil(PaymentRequestEntry.incoming(XCTUnwrap(requests.first), needsCheck: false).paymentOption)
+    }
+
+    func testThePaymentsAreReadOnlyWhileAListedRequestIsPaid() async throws {
+        let contact = try key(1)
+        await wallet.set(requests: [oneTime(payee: contact.bytes), oneTime(payee: contact.bytes, status: .cancelled)])
+
+        _ = try await host().incomingRequests()
+
+        let reads = await wallet.paymentsReads
+        XCTAssertEqual(reads, 0)
+    }
+
+    /// What a paid request shows after a payment of it to `endpoint`, listed after one of another payee's request.
+    private func paymentOption(ofAPaidRequestPaidTo endpoint: String) async throws -> PaykitPaymentOption? {
+        let contact = try key(1)
+        let paid = oneTime(payee: contact.bytes, status: .paid)
+        let other = RequestId(payee: Data([9]), requestHash: paid.id.requestHash)
+        let otherEndpoint = PaykitBitcoin.isLightning(endpoint) ? PaykitBitcoin.onchainIdentifiers()[0] : PaykitBitcoin.lightningBolt11
+        await wallet.set(requests: [paid])
+        await wallet.set(
+            payments: [paymentEntry("paid", of: paid.id, endpoint: endpoint), paymentEntry("other", of: other, endpoint: otherEndpoint)],
+            outcomes: []
+        )
+        let requests = try await host().incomingRequests()
+        return try PaymentRequestEntry.incoming(XCTUnwrap(requests.first), needsCheck: false).paymentOption
     }
 
     func testRequestStatusMapsWhatTheUserCanDo() {
