@@ -98,6 +98,40 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertEqual(journal.snapshot(), [earlier])
     }
 
+    /// Spark synced and lists nothing, as also when that sync couldn't read what the wallet paid before the restore.
+    func testARestoredWalletPaysARequestOnlyAtAnAddressNobodyPaid() async throws {
+        let plans = PaykitPaymentPlans()
+        let journal = PaykitMethodJournal(store: PaykitMemoryJournalStore())
+        var plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 7, savingsFeeCapSats: 300)
+        plan.paysFor = "request-1"
+        plan.coins = [LDKNode.OutPoint(txid: coin.txid, vout: coin.vout)]
+        let cases: [(attemptId: String, isUsed: @Sendable () throws -> Bool, reason: String?)] = [
+            ("attempt-1", { throw URLError(.notConnectedToInternet) }, "payment history unavailable"),
+            ("attempt-2", { true }, PaykitPaymentRefusal.addressAlreadyPaid.rawValue),
+            ("attempt-3", { false }, nil),
+        ]
+
+        for (attemptId, isUsed, reason) in cases {
+            let reads = PaykitOnchainReads(
+                payments: { [] }, outputs: { _ in nil }, mayLackWithdrawals: { true }, isUsed: { _ in try isUsed() }
+            )
+            let method = PaykitWalletPaymentMethod(rails: rails(reads: reads, plans: plans), journal: journal)
+            let outcome = try await plans.during(plan) {
+                try await method.pay(payment: MethodPayment(
+                    endpoint: "btc-regtest-p2wpkh", payload: address, amount: PaykitBitcoin.amount(sats: 1500), attemptId: attemptId,
+                    paymentReference: nil
+                ))
+            }
+            XCTAssertEqual(outcome == .failed, reason != nil, attemptId)
+            XCTAssertEqual(try journal.attempt(attemptId)?.failureReason, reason)
+            XCTAssertEqual(node.broadcasts, reason == nil ? 1 : 0, attemptId)
+        }
+
+        let known = PaykitOnchainReads(payments: { [] }, outputs: { _ in nil }, isUsed: { _ in true })
+        let isPaid = try await rails(reads: known).hasPaid(address: address)
+        XCTAssertFalse(isPaid, "A wallet that has its whole history goes by that")
+    }
+
     func testARestoredWalletPaysNoRequestUntilItsNodeSyncedAndKnowsWhatItPaid() async throws {
         let isSynced = OSAllocatedUnfairLock(initialState: false)
         let address = address

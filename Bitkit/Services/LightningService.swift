@@ -1852,6 +1852,14 @@ class LightningService: NodeLifecycleService {
         return await channelFreeRailSupported()
     }
 
+    /// Whether Spark's list can lack payments this wallet made before it was restored, for good: Spark also reports a sync
+    /// whose payment history failed, and tells the app nothing that sets the two apart. Never for a wallet that runs no
+    /// Spark.
+    func mayLackSparkPayments() async -> Bool {
+        guard sparkRestoredAt != nil else { return false }
+        return await channelFreeRailSupported()
+    }
+
     /// Reads Spark's sends after its sync, which keeps the ones made before a restore in `railAttemptsKey`.
     func listRailSendsIfUnseeded() async {
         guard sparkHistoryUnseededSince != nil else { return }

@@ -302,7 +302,9 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 return true
             }
         }
-        return false
+        // A request's address is given out for it alone, so the chain knows of any payment these lists lack.
+        guard await onchainReads.mayLackWithdrawals() else { return false }
+        return try await onchainReads.isUsed(address)
     }
 
     func sendOnchain(
@@ -1050,6 +1052,10 @@ struct PaykitOnchainReads: Sendable {
     var hasSynced: @Sendable () async -> Bool = { true }
     /// Whether Spark or the activity, a hardware wallet's too, shows a payment to `address`. Throws while neither can tell.
     var hasSentElsewhere: @Sendable (_ address: String) async throws -> Bool = { _ in false }
+    /// Whether what Spark paid before the wallet was restored can be missing from every list here.
+    var mayLackWithdrawals: @Sendable () async -> Bool = { false }
+    /// Whether a transaction in a block or the mempool ever paid `address`. Throws while the chain can't be asked.
+    var isUsed: @Sendable (_ address: String) async throws -> Bool = { _ in false }
 
     static func live(_ lightning: LightningService) -> Self {
         Self(
@@ -1063,6 +1069,12 @@ struct PaykitOnchainReads: Sendable {
                 // Read before the list, which a sync completes.
                 let isSparkUnread = await lightning.isSparkHistoryUnread()
                 return try await hasWithdrawn(SparkManager.shared.hasWithdrawn(to: address), isSparkUnread: isSparkUnread)
+            },
+            mayLackWithdrawals: { await lightning.mayLackSparkPayments() },
+            isUsed: { address in
+                try await OnChainHwService.shared.getAddressInfo(
+                    address: address, electrumUrl: OnChainHwService.getElectrumUrl(), network: OnChainHwService.appDefaultCoinType
+                ).transfers > 0
             }
         )
     }
