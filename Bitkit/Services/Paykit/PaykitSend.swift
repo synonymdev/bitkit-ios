@@ -103,9 +103,11 @@ struct PaykitSend {
         return nil
     }
 
-    /// A contact that lists no destination any more is asked again too, which says why it can't be paid.
+    /// An unsupported endpoint means that the reviewed one is gone and that none left is paid the way the user chose. A contact
+    /// that lists no destination any more is asked again too, which says why it can't be paid.
     private func isDestinationChanged(_ code: String) -> Bool {
-        ["destination_changed", "public_endpoint_changed"].contains(code) || code == "no_destination" && context.incomingPaymentRequest == nil
+        ["destination_changed", "public_endpoint_changed", "unsupported_endpoint"].contains(code)
+            || code == "no_destination" && context.incomingPaymentRequest == nil
     }
 
     /// The mining fee the payment takes, when it sent nothing because that is more than the user reviewed.

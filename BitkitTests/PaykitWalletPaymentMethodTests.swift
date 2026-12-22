@@ -618,17 +618,16 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     func testSelectionOffersOnlyTheRailThePlanChose() throws {
         rails.balances = (1_000_000, 1_000_000)
         let candidates = [candidate(1, PaykitBitcoin.lightningBolt11), candidate(2, p2wpkh)]
-        let notChosen = MethodError.NotSubmitted(reason: "not the rail chosen")
 
         rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1000, satsPerVbyte: 2, savingsFeeCapSats: 500)
         var selected = try method().selectEndpoints(candidates: candidates, amount: PaykitBitcoin.amount(sats: 1000))
         XCTAssertEqual(selected.payable, [2])
-        XCTAssertEqual(selected.failures, [EndpointFailure(id: 1, error: notChosen)])
+        XCTAssertEqual(selected.failures, [], "The user chose another way, so waiting changes nothing")
 
         rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1000)
         selected = try method().selectEndpoints(candidates: candidates, amount: PaykitBitcoin.amount(sats: 1000))
         XCTAssertEqual(selected.payable, [1])
-        XCTAssertEqual(selected.failures, [EndpointFailure(id: 2, error: notChosen)])
+        XCTAssertEqual(selected.failures, [])
     }
 
     func testSelectionFailsWhatTheBalanceCantCoverRoundingUpToWholeSatsAndOnchainForAFractionOfASat() throws {
@@ -636,16 +635,15 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         rails.balances = (999, 5000)
         let candidates = [candidate(1, PaykitBitcoin.lightningBolt11), candidate(2, p2wpkh)]
         let amount = Amount(asset: PaykitBitcoin.asset, value: "0.00000999001")
-        let fraction = EndpointFailure(id: 2, error: .NotSubmitted(reason: "fraction of a sat"))
 
         var selected = try method().selectEndpoints(candidates: candidates, amount: amount)
         XCTAssertEqual(selected.payable, [])
-        XCTAssertEqual(selected.failures, [EndpointFailure(id: 1, error: .NotSubmitted(reason: "balance too low")), fraction])
+        XCTAssertEqual(selected.failures, [EndpointFailure(id: 1, error: .NotSubmitted(reason: "balance too low"))])
 
         rails.balances = (1000, 5000)
         selected = try method().selectEndpoints(candidates: candidates, amount: amount)
         XCTAssertEqual(selected.payable, [1])
-        XCTAssertEqual(selected.failures, [fraction])
+        XCTAssertEqual(selected.failures, [], "On-chain never takes a fraction of a sat")
         XCTAssertThrowsError(try method().transfer(endpoint: p2wpkh, payload: address, amount: amount))
     }
 
@@ -685,6 +683,66 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let refused = MethodError.NotSubmitted(reason: "needs the user")
         XCTAssertEqual(selected.payable, [])
         XCTAssertEqual(selected.failures, [EndpointFailure(id: 1, error: refused), EndpointFailure(id: 2, error: refused)])
+    }
+
+    /// Paykit takes a failure as "not now" and asks the payee for nothing newer. What it finds in neither list isn't paid by
+    /// this wallet, or not by what the user approved.
+    func testTheFinalStepFailsOnlyWhatMayChangeWithoutThePayee() throws {
+        let bolt11 = PaykitBitcoin.lightningBolt11
+        let sats = PaykitBitcoin.amount(sats: 1500)
+        let units = PaykitUsdt.amount(units: 1_000_000)
+        let savings = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 300)
+        let lightning = PaykitPaymentPlan(rail: .lightning, amountSats: 1500)
+        let signed = PaykitPaymentPlan(
+            rail: .onchain, amountSats: 1500, signedTransaction: .paying([("bcrt1qg7ns03apr9xn4w7r29l8dczgqrwmg27w8sq9fn", 1500)])
+        )
+        let usdt = PaykitPaymentPlan.usdt(units: 1_000_000, feeCap: 20)
+        let short = MethodError.NotSubmitted(reason: "balance too low")
+        struct Case {
+            let reason: String
+            var plan: PaykitPaymentPlan?
+            let endpoint: String
+            var payload: String?
+            let amount: Amount
+            var usdtBalance: UInt64? = 10_000_000
+            var isUsdtOn = true
+            var balances: (UInt64, UInt64) = (1_000_000, 1_000_000)
+            var failure: MethodError?
+        }
+        let cases = [
+            Case(reason: "unsupported", plan: lightning, endpoint: "btc-lightning-bolt12", amount: sats),
+            Case(reason: "another asset", plan: lightning, endpoint: bolt11, amount: units),
+            Case(reason: "fraction of a sat", plan: savings, endpoint: p2wpkh, amount: Amount(asset: PaykitBitcoin.asset, value: "0.00000999001")),
+            Case(reason: "invalid address", plan: savings, endpoint: p2wpkh, payload: "no address", amount: sats),
+            Case(reason: "invalid usdt address", plan: usdt, endpoint: PaykitUsdt.identifier, payload: "no address", amount: units),
+            Case(reason: "on-chain chosen", plan: savings, endpoint: bolt11, amount: sats),
+            Case(reason: "lightning chosen", plan: lightning, endpoint: p2wpkh, amount: sats),
+            Case(reason: "usdt not chosen", plan: savings, endpoint: PaykitUsdt.identifier, amount: units),
+            Case(reason: "signed for another payment", plan: signed, endpoint: p2wpkh, amount: sats),
+            Case(reason: "usdt off", plan: usdt, endpoint: PaykitUsdt.identifier, amount: units, isUsdtOn: false),
+            Case(reason: "no plan", endpoint: bolt11, amount: sats, failure: .NotSubmitted(reason: "needs the user")),
+            Case(reason: "no plan, usdt", endpoint: PaykitUsdt.identifier, amount: units, failure: .NotSubmitted(reason: "needs the user")),
+            Case(reason: "spending too low", plan: lightning, endpoint: bolt11, amount: sats, balances: (1499, 1_000_000), failure: short),
+            Case(reason: "savings too low", plan: savings, endpoint: p2wpkh, amount: sats, balances: (1_000_000, 1799), failure: short),
+            Case(reason: "usdt too low", plan: usdt, endpoint: PaykitUsdt.identifier, amount: units, usdtBalance: 1_000_019, failure: short),
+            Case(reason: "usdt balance unread", plan: usdt, endpoint: PaykitUsdt.identifier, amount: units, usdtBalance: nil, failure: short),
+        ]
+        for test in cases {
+            let rail = FakeUsdt()
+            rail.turnedOn = test.isUsdtOn
+            rail.spendable = test.usdtBalance
+            rails.plan = test.plan
+            rails.balances = test.balances
+            let subject = PaykitWalletPaymentMethod(rails: rails, usdt: rail, journal: journal, now: { 1000 })
+            let payload = test.payload ?? (test.endpoint == PaykitUsdt.identifier ? usdtAddress : candidate(1, test.endpoint).payload)
+
+            let selected = try subject.selectEndpoints(
+                candidates: [EndpointCandidate(id: 1, identifier: test.endpoint, payload: payload)], amount: test.amount
+            )
+
+            XCTAssertEqual(selected.payable, [], test.reason)
+            XCTAssertEqual(selected.failures, test.failure.map { [EndpointFailure(id: 1, error: $0)] } ?? [], test.reason)
+        }
     }
 
     private let usdtAddress = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
@@ -793,20 +851,19 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(selection.payable, [2], "None is offered only to fail after the review")
     }
 
-    func testSelectionFailsUnknownEndpointsAndAmountsItCantRead() throws {
+    func testSelectionLeavesOutUnknownEndpointsAndAmountsItCantRead() throws {
         rails.balances = (1_000_000, 1_000_000)
-        let unsupported = MethodError.NotSubmitted(reason: "unsupported endpoint")
         let wrongNetwork = try method().selectEndpoints(
             candidates: [candidate(1, "btc-bitcoin-p2wpkh"), candidate(2, "btc-lightning-bolt12")],
             amount: PaykitBitcoin.amount(sats: 1000)
         )
         XCTAssertEqual(wrongNetwork.payable, [])
-        XCTAssertEqual(wrongNetwork.failures, [EndpointFailure(id: 1, error: unsupported), EndpointFailure(id: 2, error: unsupported)])
+        XCTAssertEqual(wrongNetwork.failures, [])
 
         for amount in [nil, Amount(asset: "usd", value: "1")] {
             let selected = try method().selectEndpoints(candidates: [candidate(1, PaykitBitcoin.lightningBolt11)], amount: amount)
             XCTAssertEqual(selected.payable, [])
-            XCTAssertEqual(selected.failures, [EndpointFailure(id: 1, error: unsupported)])
+            XCTAssertEqual(selected.failures, [])
         }
     }
 
@@ -1970,7 +2027,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let candidate = EndpointCandidate(id: 1, identifier: PaykitUsdt.identifier, payload: payee)
         let selected = try subject.selectEndpoints(candidates: [candidate], amount: amount)
         XCTAssertEqual(selected.payable, [])
-        XCTAssertEqual(selected.failures.map(\.id), [1])
+        XCTAssertEqual(selected.failures, [])
 
         let payment = MethodPayment(endpoint: PaykitUsdt.identifier, payload: payee, amount: amount, attemptId: "attempt-off", paymentReference: nil)
         do {
