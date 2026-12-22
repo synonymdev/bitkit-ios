@@ -2091,6 +2091,41 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(try journal.attempt("confirmed")?.usdtProof, PaykitUsdt.Proof(proof))
     }
 
+    func testEveryUsdtTransferVerifiedForAnAttemptIsReportedWhateverPaykitIsAnswered() async throws {
+        let usdt = FakeUsdt()
+        let received = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let subject = PaykitWalletPaymentMethod(
+            rails: rails, usdt: usdt, journal: journal, now: { 1000 },
+            onUsdtReceived: { attemptId, payment in
+                received.withLock { $0.append("\(attemptId) \(payment.transfer) \(payment.units) \(payment.receivedAtMs)") }
+            }
+        )
+        let own = try await usdt.ownAddress()
+        let core = UsdtPaymentProof(chainId: PaykitUsdt.chainId, transactionHash: "0x" + txid, receiptLogIndex: "3", signature: "0xsig")
+        let proof = MethodProof(
+            endpoint: PaykitUsdt.identifier, payload: nil, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "a",
+            proofJson: PaykitUsdt.Proof(core).json
+        )
+        func answer(recipient: String, units: UInt64) async throws -> UInt64? {
+            usdt.verifiedPayment = UsdtVerifiedPayment(
+                paymentId: "payment", transferId: "0xAB:17", sender: "0xpayer", recipient: recipient, amount: units, timestamp: 1700
+            )
+            return try await subject.verify(proof: proof)
+        }
+
+        let short = try await answer(recipient: own, units: 999_999)
+        XCTAssertNil(short)
+        XCTAssertEqual(received.withLock { $0 }, ["a 0xab:17 999999 1700000"], "The user sees an underpaid transfer too")
+
+        let elsewhere = try await answer(recipient: "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed", units: 1_000_000)
+        XCTAssertNil(elsewhere)
+        XCTAssertEqual(received.withLock { $0.count }, 1, "One to another address isn't ours")
+
+        let full = try await answer(recipient: own, units: 1_000_000)
+        XCTAssertEqual(full, 1_700_000)
+        XCTAssertEqual(received.withLock { $0.last }, "a 0xab:17 1000000 1700000")
+    }
+
     func testAUsdtProofVerifiesOnlyAPaymentToThisWalletOfTheFullAmount() async throws {
         let usdt = FakeUsdt()
         let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })

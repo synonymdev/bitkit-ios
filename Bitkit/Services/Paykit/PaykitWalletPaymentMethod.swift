@@ -96,6 +96,14 @@ enum PaykitRailError: Error, Equatable {
     case notSent(String)
 }
 
+/// A USDT transfer this wallet received for a Paykit attempt.
+struct PaykitUsdtReceived: Equatable {
+    /// Its ID in the activity: the transaction's hash and the transfer's log index in its block, in lower case.
+    let transfer: String
+    let units: UInt64
+    let receivedAtMs: UInt64
+}
+
 /// The amounts an LNURL-pay endpoint takes.
 struct PaykitLnurlLimits: Equatable {
     let minMsats: UInt64
@@ -353,6 +361,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     private let usdt: PaykitUsdtRail
     private let journal: PaykitMethodJournal
     private let now: @Sendable () -> UInt64
+    /// Told of each USDT transfer to this wallet that `verify` finds signed for an attempt, also one below the amount
+    /// asked for or at a time Paykit doesn't accept. It is told again each time Paykit asks again.
+    private let onUsdtReceived: @Sendable (_ attemptId: String, _ payment: PaykitUsdtReceived) -> Void
     /// Runs after a lookup has read its attempt from the journal; a test seam.
     private let afterLookupRead: (@Sendable () async -> Void)?
     private let lock = NSLock()
@@ -374,12 +385,14 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         usdt: PaykitUsdtRail = PaykitUsdtLiveRail.shared,
         journal: PaykitMethodJournal = .live,
         now: @escaping @Sendable () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) },
+        onUsdtReceived: @escaping @Sendable (_ attemptId: String, _ payment: PaykitUsdtReceived) -> Void = { _, _ in },
         afterLookupRead: (@Sendable () async -> Void)? = nil
     ) {
         self.rails = rails
         self.usdt = usdt
         self.journal = journal
         self.now = now
+        self.onUsdtReceived = onUsdtReceived
         self.afterLookupRead = afterLookupRead
     }
 
@@ -1051,8 +1064,13 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 return nil
             }
         }
-        guard let verified, verified.recipient.lowercased() == own, verified.amount >= units else { return nil }
-        return verified.timestamp * 1000
+        guard let verified, verified.recipient.lowercased() == own else { return nil }
+        let receivedAtMs = verified.timestamp * 1000
+        onUsdtReceived(
+            proof.attemptId,
+            PaykitUsdtReceived(transfer: verified.transferId.lowercased(), units: verified.amount, receivedAtMs: receivedAtMs)
+        )
+        return verified.amount >= units ? receivedAtMs : nil
     }
 
     func settlementId(endpoint _: String, proofJson: Data) throws -> Data? {
