@@ -298,7 +298,7 @@ extension OneTimeRequest {
             id: id, record: record, amount: amount, paymentReference: paymentReference, label: label,
             proposalExpiresAtMs: proposalExpiresAtMs, createdAtMs: createdAtMs, paymentDeadlineMs: paymentDeadlineMs,
             acceptedEndpointIdentifiers: nil, conversion: nil, metadataJson: nil, status: status, stopReason: stopReason, held: held,
-            manualOnly: manualOnly, divergent: divergent, receipt: receipt
+            manualOnly: manualOnly, divergent: divergent, receipt: receipt, allowance: nil
         )
     }
 }

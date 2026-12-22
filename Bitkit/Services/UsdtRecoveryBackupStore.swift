@@ -5,9 +5,9 @@ import Foundation
 struct UsdtRecoveryBackupV1: Codable {
     let version: Int
     let usdtWallet: String
-    /// Paykit v0.1 USDT payment state. Older records keep theirs until a later version migrates them; new records write an
-    /// empty one, as readers of the v0.1 format require it: the wallet backup carries what this device recorded
-    /// (`LegacyPaykitWalletBackup`). Absent from records written while it was dropped.
+    /// Paykit v0.1 USDT payment state. A restore takes what older records hold into the wallet backup, which carries what
+    /// this device recorded (`LegacyPaykitWalletBackup`); new records write an empty one, as readers of the v0.1 format
+    /// require it. Absent from records written while it was dropped.
     var paykitUsdtState: JSONValue? = nil
 
     static let emptyPaykitUsdtState = JSONValue.object(["attempts": .array([]), "receipts": .array([])])
@@ -53,10 +53,12 @@ struct UsdtRecoveryBackupStore {
         return snapshots
     }
 
+    /// Restores every record's wallet. Returns the Paykit v0.1 USDT payments 3.2 recorded beside them.
+    @discardableResult
     func restore(
         legacyWallet: String?,
         restoreWallet: (String) async throws -> Void
-    ) async throws {
+    ) async throws -> [JSONValue] {
         let records = try await snapshots()
         if let legacyWallet {
             try await restoreWallet(legacyWallet)
@@ -64,6 +66,7 @@ struct UsdtRecoveryBackupStore {
         for record in records {
             try await restoreWallet(record.usdtWallet)
         }
+        return records.compactMap(\.paykitUsdtState).filter { $0 != UsdtRecoveryBackupV1.emptyPaykitUsdtState }
     }
 
     private static func key(for data: Data) -> String {
