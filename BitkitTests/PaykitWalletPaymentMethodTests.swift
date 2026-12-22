@@ -1493,7 +1493,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
                 to: .pending(paymentHash: "aa", retryRoute: .confirm, paymentRequest: nil), in: app
             )
 
-            XCTAssertEqual(app.sendSheetPendingResolution, end, "\(status), \(attempt.rail)")
+            XCTAssertEqual(app.sendSheetPendingResolutions["aa"], end, "\(status), \(attempt.rail)")
         }
     }
 

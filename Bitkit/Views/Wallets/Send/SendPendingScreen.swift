@@ -243,7 +243,7 @@ struct SendPendingScreen: View {
                     }
                 } catch { onchainStateUnavailable = true }
             }
-            applyPendingResolutionIfNeeded(app.sendSheetPendingResolution)
+            applyPendingResolutionIfNeeded()
             await searchForActivity()
             // Completion events are one-shot. Keep the visible original operation in sync
             // with its durable result even when an event preceded subscription or initialization.
@@ -278,8 +278,8 @@ struct SendPendingScreen: View {
                 catch { return }
             }
         }
-        .onChange(of: app.sendSheetPendingResolution) { _, resolution in
-            applyPendingResolutionIfNeeded(resolution)
+        .onChange(of: paymentHash.flatMap { app.sendSheetPendingResolutions[$0] }) {
+            applyPendingResolutionIfNeeded()
         }
         .onReceive(activityList.activitiesChangedPublisher.receive(on: DispatchQueue.main)) { _ in
             Task { await refreshVisibleOrdinaryOutcome() }
@@ -623,9 +623,8 @@ struct SendPendingScreen: View {
         return true
     }
 
-    private func applyPendingResolutionIfNeeded(_ resolution: SendSheetPendingResolution?) {
-        guard let paymentHash, let resolution, resolution.paymentHash == paymentHash else { return }
-        app.consumeSendSheetPendingResolution(paymentHash: paymentHash)
+    private func applyPendingResolutionIfNeeded() {
+        guard let paymentHash, let resolution = app.consumeSendSheetPendingResolution(paymentHash: paymentHash) else { return }
         if resolution.success {
             Task { @MainActor in
                 if retryRoute == .quickpay, let feePaidSats = resolution.feePaidSats, let amountSats = wallet.sendAmountSats {

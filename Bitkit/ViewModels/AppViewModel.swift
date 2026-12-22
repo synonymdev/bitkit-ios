@@ -364,9 +364,9 @@ class AppViewModel: ObservableObject {
     private var restoreScanTip: UInt32?
     private(set) var restorePruneTask: Task<Void, Never>?
 
-    /// When a payment that was shown on the pending screen succeeds or fails, this is set so SendPendingScreen can navigate.
-    /// Consumed by SendPendingScreen via consumeSendSheetPendingResolution.
-    @Published var sendSheetPendingResolution: SendSheetPendingResolution?
+    /// How the payments shown on a pending screen ended, by payment hash, so SendPendingScreen can navigate. Each stays until
+    /// its own screen takes it via consumeSendSheetPendingResolution, as payments can overlap.
+    @Published private(set) var sendSheetPendingResolutions: [String: SendSheetPendingResolution] = [:]
 
     /// App status init - shows "ready" until node is actually running
     /// This prevents flashing error status during startup/background transitions
@@ -834,6 +834,8 @@ extension AppViewModel {
 
 extension AppViewModel {
     func addPendingPaymentHash(_ hash: String) {
+        // An earlier payment of the same invoice may have ended with no screen open to take its end.
+        consumeSendSheetPendingResolution(paymentHash: hash)
         pendingPaymentHashes.insert(hash)
     }
 
@@ -849,8 +851,6 @@ extension AppViewModel {
     func followPendingPayment(
         _ hash: String, attemptId: String, context: ContactPaymentContext, end: () async -> SendSheetPendingResolution?
     ) async {
-        // An earlier payment of the same invoice may have ended with no screen open to take its end.
-        consumeSendSheetPendingResolution(paymentHash: hash)
         followedPayments = followedPayments.filter { $0.value.paymentHash != hash || $0.value.isPaid != nil }
         followedPayments[attemptId] = FollowedPayment(paymentHash: hash, context: context)
         Self.followingPayments = self
@@ -883,7 +883,7 @@ extension AppViewModel {
     private func resolvePendingPayment(_ resolution: SendSheetPendingResolution) -> Bool {
         let hash = resolution.paymentHash
         guard pendingPaymentHashes.remove(hash) != nil else { return false }
-        sendSheetPendingResolution = resolution
+        sendSheetPendingResolutions[hash] = resolution
         guard let (attemptId, followed) = followedPayments.first(where: { $0.value.paymentHash == hash && $0.value.isPaid == nil }) else {
             return true
         }
@@ -909,10 +909,11 @@ extension AppViewModel {
         }
     }
 
-    /// Called by SendPendingScreen when it consumes a resolution. Clears the published value.
-    func consumeSendSheetPendingResolution(paymentHash hash: String) {
-        guard sendSheetPendingResolution?.paymentHash == hash else { return }
-        sendSheetPendingResolution = nil
+    /// Called by SendPendingScreen to take its payment's resolution, nil while there is none.
+    @discardableResult
+    func consumeSendSheetPendingResolution(paymentHash hash: String) -> SendSheetPendingResolution? {
+        guard sendSheetPendingResolutions[hash] != nil else { return nil }
+        return sendSheetPendingResolutions.removeValue(forKey: hash)
     }
 
     func beginQuickPay(paymentHash: String) {

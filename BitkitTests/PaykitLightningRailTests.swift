@@ -306,22 +306,43 @@ final class PaykitLightningRailTests: XCTestCase {
 
         for (event, end) in ends {
             let app = await following()
-            XCTAssertNil(app.sendSheetPendingResolution)
+            XCTAssertNil(app.sendSheetPendingResolutions[invoiceHash])
 
             app.handleLdkNodeEvent(event)
 
-            XCTAssertEqual(app.sendSheetPendingResolution, end)
+            XCTAssertEqual(app.sendSheetPendingResolutions[invoiceHash], end)
         }
     }
 
     func testAnEarlierPaymentsEndIsNotTheNextOnes() async {
         let app = await following()
         app.handleLdkNodeEvent(.paymentFailed(paymentId: invoiceHash, paymentHash: invoiceHash, reason: nil))
-        XCTAssertNotNil(app.sendSheetPendingResolution, "Its screen was closed, so nothing took it")
+        XCTAssertNotNil(app.sendSheetPendingResolutions[invoiceHash], "Its screen was closed, so nothing took it")
 
         _ = await following(in: app)
 
-        XCTAssertNil(app.sendSheetPendingResolution)
+        XCTAssertNil(app.sendSheetPendingResolutions[invoiceHash])
+    }
+
+    /// A payment dismissed while pending can end while the next one's status is still being read.
+    func testOverlappingPaymentsEachKeepTheirOwnEnd() async {
+        let failure = SendSheetPendingResolution(paymentHash: "bb", success: false, failureReason: .routeNotFound)
+        for read in [nil, failure] {
+            let app = AppViewModel()
+            await app.followPendingPayment("aa", attemptId: "attempt-1", context: context) { nil }
+
+            await app.followPendingPayment("bb", attemptId: "attempt-2", context: context) {
+                app.handleLdkNodeEvent(.paymentFailed(paymentId: "bb", paymentHash: "bb", reason: .routeNotFound))
+                app.handleLdkNodeEvent(.paymentSuccessful(paymentId: "aa", paymentHash: "aa", paymentPreimage: nil, feePaidMsat: nil))
+                return read
+            }
+
+            XCTAssertEqual(app.consumeSendSheetPendingResolution(paymentHash: "bb"), failure)
+            XCTAssertNil(app.consumeSendSheetPendingResolution(paymentHash: "bb"), "Its screen took it")
+            XCTAssertEqual(
+                app.consumeSendSheetPendingResolution(paymentHash: "aa"), SendSheetPendingResolution(paymentHash: "aa", success: true)
+            )
+        }
     }
 
     func testAPreviewStagesNothingAPaymentCouldUse() async throws {
@@ -392,7 +413,7 @@ final class PaykitLightningRailTests: XCTestCase {
                         if !isEventFirst {
                             app.handleLdkNodeEvent(event)
                         }
-                        XCTAssertNotNil(app.sendSheetPendingResolution, "The pending screen takes it")
+                        XCTAssertNotNil(app.sendSheetPendingResolutions[invoiceHash], "The pending screen takes it")
                     }
                     XCTAssertEqual(notices, isScreenOpen ? [] : [toast], "\(toast), open: \(isScreenOpen), event first: \(isEventFirst)")
                 }
