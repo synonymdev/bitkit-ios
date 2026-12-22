@@ -308,7 +308,33 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         }
         // A request's address is given out for it alone, so the chain knows of any payment these lists lack.
         guard await onchainReads.mayLackWithdrawals() else { return false }
-        return try await onchainReads.isUsed(address)
+        return try await isUsed(address)
+    }
+
+    /// A server that takes the question and never answers would outlast Paykit, which then calls a payment nobody sent
+    /// pending. The lookup doesn't heed cancellation, so the wait ends without it.
+    private func isUsed(_ address: String) async throws -> Bool {
+        let answer = FirstResult<Result<Bool, Error>>()
+        let lookup = Task {
+            do {
+                try await answer.resume(.success(onchainReads.isUsed(address)))
+            } catch {
+                answer.resume(.failure(error))
+            }
+        }
+        let deadline = Task {
+            try? await Task.sleep(for: onchainReads.lookupTimeout)
+            answer.resume(.failure(PaykitRailUnavailable()))
+        }
+        defer {
+            lookup.cancel()
+            deadline.cancel()
+        }
+        return try await withTaskCancellationHandler {
+            try await answer.value().get()
+        } onCancel: {
+            answer.resume(.failure(CancellationError()))
+        }
     }
 
     func sendOnchain(
@@ -1070,6 +1096,8 @@ struct PaykitOnchainReads: Sendable {
     var mayLackWithdrawals: @Sendable () async -> Bool = { false }
     /// Whether a transaction in a block or the mempool ever paid `address`. Throws while the chain can't be asked.
     var isUsed: @Sendable (_ address: String) async throws -> Bool = { _ in false }
+    /// How long `isUsed` may take, well below the 30 seconds Paykit waits for a payment method.
+    var lookupTimeout: Duration = .seconds(10)
 
     static func live(_ lightning: LightningService) -> Self {
         Self(
