@@ -73,16 +73,15 @@ enum PubkySwapsRouteService {
     /// does not carry the payee's address, so a restored swap claims to a fresh Savings address. bitkit-core checks
     /// each listed lockup against the Lightning payment this node sent for its hash. Swaps already on record keep the
     /// destination they were committed with.
-    static func restoreSwaps(contacts: [String]) async throws -> (restored: [String], known: [String]) {
+    static func restoreSwaps(providers: [String], payoutAddress: () async throws -> String) async throws -> PubkySwapRestoreReport {
         let (mnemonic, passphrase) = try secrets()
         // Read first: a restore Spark isn't ready for fails here, before it takes an address.
         let payments = try await sentPayments()
-        let payoutAddress = try await ReceiveAddressReservationStore.shared.nextSavingsAddress()
         let report = try await pubkySwapsRestore(
-            providers: candidates(contacts: contacts),
+            providers: providers,
             sentPayments: payments,
             electrumUrl: Env.electrumServerUrl,
-            payoutAddress: payoutAddress,
+            payoutAddress: payoutAddress(),
             feeRateSatVb: claimFeeRateSatVb,
             network: Env.bitkitCoreNetwork,
             mnemonic: mnemonic,
@@ -93,7 +92,7 @@ enum PubkySwapsRouteService {
                 "Swap lists incomplete from \(report.incompleteProviders.map(PubkyPublicKeyFormat.redacted))", context: "PubkySwapsRoute"
             )
         }
-        return (report.restored, report.known)
+        return report
     }
 
     /// The saved contacts, each asked for its swap offer; none when the wallet can't list them.
