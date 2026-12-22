@@ -545,7 +545,7 @@ struct MainNavView: View {
         switch route {
         case .contacts, .contactsIntro, .contactDetail, .contactSaved, .contactActivity, .assignActivityContact,
              .contactImportOverview, .contactImportSelect, .addContact, .editContact, .profile, .profileIntro,
-             .pubkyChoice, .createProfile, .editProfile, .payContacts, .paymentRequests, .paymentRequestDetail:
+             .pubkyChoice, .createProfile, .editProfile, .authorizedApps, .payContacts, .paymentRequests, .paymentRequestDetail:
             contactsDestination(route)
         case .settings, .support, .languageSettings, .currencySettings, .unitSettings, .transactionSpeedSettings,
              .quickpay, .quickpayIntro, .customSpeedSettings, .tagSettings, .widgetsSettings, .notifications,
@@ -718,6 +718,14 @@ struct MainNavView: View {
         case .pubkyChoice: return AnyView(PubkyChoiceView())
         case .createProfile: return AnyView(CreateProfileView())
         case .editProfile: return AnyView(EditProfileView())
+        case .authorizedApps:
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    AuthorizedAppsView()
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
         case .payContacts:
             return AnyView(Group {
                 if PaykitFeatureFlags.isUIEnabled {

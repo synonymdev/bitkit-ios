@@ -73,7 +73,7 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
 
         XCTAssertEqual(list.map(\.appId), [ownAppId, shopAppId, otherAppId, Data([4]), Data([5]), Data([6])])
         XCTAssertEqual(list.map(\.status), [.thisDevice, .connected, .expired, .disconnected, .disconnected, .connected])
-        XCTAssertEqual(list.map(\.name), [nil, "shop.test", nil, nil, nil, nil])
+        XCTAssertEqual(list.map(\.name), [PubkySessionService.clientID, "shop.test", nil, nil, nil, nil])
         XCTAssertEqual(list[1].scopes, shopScopes)
         XCTAssertEqual(list[1].expiresAt, Date(timeIntervalSince1970: 1001))
     }

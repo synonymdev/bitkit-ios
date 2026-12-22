@@ -707,35 +707,13 @@ struct PubkyAuthApprovalSheet: View {
             CaptionMText(t("pubky_auth__requested_permissions"), textColor: .white64).frame(minHeight: 18)
 
             if config.request.shop != nil {
-                permissionRow(t("pubky_auth__service_permission_request"))
-                permissionRow(t("pubky_auth__service_permission_contacts"))
-                permissionRow(t("pubky_auth__service_permission_received"))
+                PubkyServicePermissions()
             } else {
                 ForEach(Array(config.request.permissions.enumerated()), id: \.offset) { _, permission in
-                    permissionRow(permission.displayPath, access: permission.displayAccess)
+                    PubkyPermissionRow(title: permission.displayPath, access: permission.displayAccess)
                 }
             }
         }
-    }
-
-    private func permissionRow(_ title: String, access: String? = nil) -> some View {
-        HStack(spacing: 4) {
-            Image("permission-folder")
-                .resizable()
-                .scaledToFit()
-                .frame(width: 13, height: 11)
-                .frame(width: 16, height: 16)
-                .foregroundColor(.white)
-
-            BodySSBText(title)
-                .lineLimit(access == nil ? nil : 1)
-
-            Spacer()
-
-            if let access {
-                CaptionMText(access, textColor: .gray1)
-            }
-        }.frame(minHeight: 20)
     }
 
     private var trustWarning: some View {

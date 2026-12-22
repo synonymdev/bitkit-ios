@@ -137,6 +137,10 @@ struct ProfileView: View {
 
                 CustomDivider()
 
+                if Self.showsAuthorizedApps(isPaykitEnabled: PaykitFeatureFlags.isUIEnabled, isRingIdentity: pubkyProfile.isRingAdoptedIdentity) {
+                    authorizedAppsRow
+                }
+
                 VStack(alignment: .leading, spacing: 0) {
                     if !profile.links.isEmpty {
                         profileLinks(profile)
@@ -186,6 +190,21 @@ struct ProfileView: View {
             }
             .accessibilityIdentifier("ProfileShare")
         }
+    }
+
+    /// The Paykit wallet, which lists the apps, doesn't open for a pubky linked from Pubky Ring.
+    static func showsAuthorizedApps(isPaykitEnabled: Bool, isRingIdentity: Bool) -> Bool {
+        isPaykitEnabled && !isRingIdentity
+    }
+
+    private var authorizedAppsRow: some View {
+        Button {
+            navigation.navigate(.authorizedApps)
+        } label: {
+            SettingsRow(title: t("authorized_apps__title"))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("ProfileAuthorizedApps")
     }
 
     // MARK: - QR Code

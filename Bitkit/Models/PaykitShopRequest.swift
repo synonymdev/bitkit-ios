@@ -8,17 +8,21 @@ struct PaykitShopRequest: Equatable {
     /// The label the shop asks for payments under.
     let label: String
 
-    /// Nil unless the request asks for exactly a shop's rights, each once: Bitkit never approves a part of a request.
+    /// Nil unless the request asks for exactly a shop's rights: Bitkit never approves a part of a request.
     init?(_ request: AppRequestView) {
-        let labels = request.scopes.compactMap { scope -> String? in
-            guard case let .requestLabel(label) = scope else { return nil }
-            return label
-        }
-        guard request.scopes.count == 3, labels.count == 1, let label = labels.first,
-              request.scopes.contains(.settlements), request.scopes.contains(.contacts)
-        else { return nil }
+        guard let label = Self.label(in: request.scopes) else { return nil }
         appId = request.appId
         requestHash = request.requestHash
         self.label = label
+    }
+
+    /// The label of an app with exactly a shop's rights, each once; nil for every other app.
+    static func label(in scopes: [AppScope]) -> String? {
+        let labels = scopes.compactMap { scope -> String? in
+            guard case let .requestLabel(label) = scope else { return nil }
+            return label
+        }
+        guard scopes.count == 3, labels.count == 1, scopes.contains(.settlements), scopes.contains(.contacts) else { return nil }
+        return labels.first
     }
 }

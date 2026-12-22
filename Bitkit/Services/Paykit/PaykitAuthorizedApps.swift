@@ -12,6 +12,15 @@ struct PaykitAuthorizedApp: Identifiable, Equatable {
         case disconnected
     }
 
+    enum Kind: Equatable {
+        /// Requests payments for the user and can't spend.
+        case service
+        /// Pays with this identity from its own balance.
+        case wallet
+        /// This phone doesn't hold the app's certificate, or doesn't know what its rights add up to.
+        case unknown
+    }
+
     let appId: Data
     /// What the app calls itself; nil when it wasn't approved on this phone.
     let name: String?
@@ -22,6 +31,14 @@ struct PaykitAuthorizedApp: Identifiable, Equatable {
 
     var id: Data {
         appId
+    }
+
+    var kind: Kind {
+        guard let scopes else { return .unknown }
+        if PaykitShopRequest.label(in: scopes) != nil {
+            return .service
+        }
+        return scopes.contains(.pay) ? .wallet : .unknown
     }
 }
 
@@ -86,9 +103,8 @@ struct PaykitAuthorizedApps {
                 } else {
                     .connected
                 }
-                return PaykitAuthorizedApp(
-                    appId: app.appId, name: records.name(of: app.appId), scopes: app.scopes, expiresAt: expiresAt, status: status
-                )
+                let name = status == .thisDevice ? PubkySessionService.clientID : records.name(of: app.appId)
+                return PaykitAuthorizedApp(appId: app.appId, name: name, scopes: app.scopes, expiresAt: expiresAt, status: status)
             }
         return apps.filter { $0.status == .thisDevice } + apps.filter { $0.status != .thisDevice }
     }
