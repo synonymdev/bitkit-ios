@@ -833,6 +833,15 @@ extension AppViewModel {
         pendingPaymentHashes.insert(hash)
     }
 
+    /// Follows a payment before its pending screen opens. `end` reads how it ended if that came in before.
+    func followPendingPayment(_ hash: String, end: () async -> SendSheetPendingResolution?) async {
+        // An earlier payment of the same invoice may have ended with no screen open to take its end.
+        consumeSendSheetPendingResolution(paymentHash: hash)
+        addPendingPaymentHash(hash)
+        guard let end = await end(), pendingPaymentHashes.remove(hash) != nil else { return }
+        sendSheetPendingResolution = end
+    }
+
     /// Fails a pending send whose payment can no longer settle, as the payment's own failure event would.
     func failPendingPayment(_ hash: String) {
         guard pendingPaymentHashes.remove(hash) != nil else { return }

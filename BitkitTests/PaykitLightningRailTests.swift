@@ -258,6 +258,38 @@ final class PaykitLightningRailTests: XCTestCase {
         XCTAssertEqual(store.saved.first?.failureReason, PaykitPaymentRefusal.requestClosed.rawValue)
     }
 
+    func testThePendingScreenLearnsAnEndThatComesOnceItIsOpen() async {
+        let ends: [(Event, SendSheetPendingResolution)] = [
+            (
+                .paymentSuccessful(paymentId: invoiceHash, paymentHash: invoiceHash, paymentPreimage: nil, feePaidMsat: nil),
+                SendSheetPendingResolution(paymentHash: invoiceHash, success: true)
+            ),
+            (
+                .paymentFailed(paymentId: invoiceHash, paymentHash: invoiceHash, reason: .routeNotFound),
+                SendSheetPendingResolution(paymentHash: invoiceHash, success: false, failureReason: .routeNotFound)
+            ),
+        ]
+
+        for (event, end) in ends {
+            let app = await following()
+            XCTAssertNil(app.sendSheetPendingResolution)
+
+            app.handleLdkNodeEvent(event)
+
+            XCTAssertEqual(app.sendSheetPendingResolution, end)
+        }
+    }
+
+    func testAnEarlierPaymentsEndIsNotTheNextOnes() async {
+        let app = await following()
+        app.handleLdkNodeEvent(.paymentFailed(paymentId: invoiceHash, paymentHash: invoiceHash, reason: nil))
+        XCTAssertNotNil(app.sendSheetPendingResolution, "Its screen was closed, so nothing took it")
+
+        _ = await following(in: app)
+
+        XCTAssertNil(app.sendSheetPendingResolution)
+    }
+
     func testAPreviewStagesNothingAPaymentCouldUse() async throws {
         let method = method()
         let createdAt = try TimeInterval(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).secondsSinceEpoch())
@@ -301,6 +333,17 @@ final class PaykitLightningRailTests: XCTestCase {
     /// The user's choice to pay the invoice from spending.
     private var plan: PaykitPaymentPlan {
         PaykitPaymentPlan(rail: .lightning, amountSats: Self.sats)
+    }
+
+    /// The app once it follows the payment, still open when Paykit stopped waiting, for the pending screen.
+    private func following(in earlier: AppViewModel? = nil) async -> AppViewModel {
+        let app = earlier ?? AppViewModel()
+        let send = PaykitSend(context: ContactPaymentContext(publicKey: "contact", destinations: []), rails: rails)
+        await send.follow(
+            PaykitPayment(result: .outcome(.pending(attemptId: "attempt-1")), attempt: nil),
+            to: .pending(paymentHash: invoiceHash, retryRoute: .confirm, paymentRequest: nil), in: app
+        )
+        return app
     }
 
     private var invoiceHash: String {

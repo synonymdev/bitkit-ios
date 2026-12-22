@@ -1468,6 +1468,42 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testThePendingScreenLearnsAnEndThatCameBeforeItOpened() async {
+        let success = SendSheetPendingResolution(paymentHash: "aa", success: true)
+        let failure = SendSheetPendingResolution(paymentHash: "aa", success: false, failureReason: .routeNotFound)
+        rails.lightningFailureReason = .routeNotFound
+        rails.sparkAttemptCount = 1
+        // An on-chain attempt is a swap's, whose hold invoice this is.
+        let cases: [(PaykitRailPayment.Status, PaykitMethodAttempt, SendSheetPendingResolution?)] = [
+            (.succeeded, openAttempt(.lightning), success), (.succeeded, openAttempt(.onchain), success),
+            (.failed, openAttempt(.lightning), failure), (.failed, openAttempt(.onchain), failure),
+            // Spark lists only an earlier attempt's failure yet.
+            (.failed, openAttempt(.lightning, sparkAttemptsBefore: 1), nil), (.pending, openAttempt(.lightning), nil),
+        ]
+
+        for (status, attempt, end) in cases {
+            rails.lightningPaymentStatus = PaykitRailPayment(status: status, preimage: nil, timestampMs: nil)
+            let app = AppViewModel()
+
+            await PaykitSend(context: ContactPaymentContext(publicKey: "contact", destinations: []), rails: rails).follow(
+                PaykitPayment(result: .outcome(.pending(attemptId: "attempt-1")), attempt: attempt),
+                to: .pending(paymentHash: "aa", retryRoute: .confirm, paymentRequest: nil), in: app
+            )
+
+            XCTAssertEqual(app.sendSheetPendingResolution, end, "\(status), \(attempt.rail)")
+        }
+    }
+
+    private func openAttempt(_ rail: PaykitMethodAttempt.Rail, sparkAttemptsBefore: Int = 0) -> PaykitMethodAttempt {
+        var attempt = PaykitMethodAttempt(attemptId: "attempt-1", endpoint: "", payload: "", amountValue: "", rail: rail, createdAtMs: 1)
+        if rail == .lightning {
+            attempt.lightningSentOn = .spark
+            attempt.sparkAttemptsBefore = sparkAttemptsBefore
+        }
+        return attempt
+    }
+
     func testAFastFailureOfARetryIsTheRetrysWhateverTheRailsClocksSay() async throws {
         rails.setHash(preimageHash, for: "lnbcrt1")
         // The earlier attempt sent the invoice and its send returned; then the retry sends it again and fails at once.

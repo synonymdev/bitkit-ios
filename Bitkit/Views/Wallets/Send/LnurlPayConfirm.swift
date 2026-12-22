@@ -294,9 +294,11 @@ struct LnurlPayConfirm: View {
         do {
             let plan = try send.plan(lnurlSats: sats, comment: comment, tags: tagManager.selectedTagsArray)
             guard let payment = try await send.pay(plan, isShown: { app.ownsContactPaymentContext(context) }) else { return }
-            await navigationPath.append(send.route(
+            let route = await send.route(
                 after: payment, retryRoute: .lnurlPayConfirm, routingCacheResetAttempted: routingCacheResetAttempted
-            ))
+            )
+            await send.follow(payment, to: route, in: app)
+            navigationPath.append(route)
         } catch is CancellationError {
             return
         } catch {
