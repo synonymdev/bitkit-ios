@@ -1,5 +1,6 @@
 import BitkitCore
 import Foundation
+import Paykit
 
 /// A Bitkit claim an app asks for with its Pubky auth request. Paykit v0.1's Paykit access and USDT address claims are
 /// not supported: Paykit v0.2 has no identity-wide Paykit key, and its endpoints come back with their flow.

@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import os
 import Paykit
 import XCTest
 
@@ -16,23 +17,56 @@ final class PaykitContactPreviewTests: XCTestCase {
         app = AppViewModel()
     }
 
-    func testTheReviewAsksForTheEnteredAmountOnceInTheModeItOpenedIn() async throws {
-        for isPublic in [false, true] {
-            host.contactAsks = []
-            open([way(.onchain, address, sats: 1, isPublic: isPublic)])
-            host.contactAnswer = { [way = way(.onchain, address, sats: 1500, isPublic: isPublic)] _, _ in [way] }
+    func testTheReviewAsksForTheEnteredAmountOnce() async throws {
+        open([way(.onchain, address, sats: 1)])
+        host.contactAnswer = { [way = way(.onchain, address, sats: 1500)] _, _ in [way] }
 
-            let isUnchanged = try await preview(1500)
-            _ = try await preview(1500)
+        let isUnchanged = try await preview(1500)
+        _ = try await preview(1500)
 
-            XCTAssertTrue(isUnchanged)
-            XCTAssertEqual(app.paykitDestination?.units, 1500)
-            XCTAssertEqual(host.contactAsks, [.init(amount: PaykitBitcoin.amount(sats: 1500), isEntered: true, isPublic: isPublic)])
+        XCTAssertTrue(isUnchanged)
+        XCTAssertEqual(app.paykitDestination?.units, 1500)
+        XCTAssertEqual(host.contactAsks, [.init(amount: PaykitBitcoin.amount(sats: 1500), isEntered: true, isPublic: false)])
 
-            _ = try await preview(1500, again: true)
-            _ = try await preview(1600)
-            XCTAssertEqual(host.contactAsks.count, 3, "A changed destination and another amount are asked for again")
+        _ = try await preview(1500, again: true)
+        _ = try await preview(1600)
+        XCTAssertEqual(host.contactAsks.count, 3, "A changed destination and another amount are asked for again")
+    }
+
+    func testAPublicPaymentStaysPublicOnlyWhileTheContactSharedNoDetailsOfItsOwn() async throws {
+        let shared = OSAllocatedUnfairLock(initialState: false)
+        open([way(.onchain, address, sats: 1, isPublic: true)])
+        let own = way(.onchain, otherAddress, sats: 1500)
+        let listed = way(.onchain, address, sats: 1500, isPublic: true)
+        host.contactAnswer = { _, isPublic in
+            guard isPublic || shared.withLock({ $0 }) else { throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list")) }
+            return isPublic ? [listed] : [own]
         }
+
+        var isUnchanged = try await preview(1500)
+        XCTAssertTrue(isUnchanged)
+        XCTAssertEqual(app.paykitDestination?.isPublic, true)
+        XCTAssertEqual(host.contactAsks.map(\.isPublic), [false, true])
+
+        shared.withLock { $0 = true }
+        isUnchanged = try await preview(1500, again: true)
+        XCTAssertFalse(isUnchanged)
+        XCTAssertEqual(app.paykitDestination?.isPublic, false)
+        XCTAssertEqual(app.paykitDestination?.value, otherAddress)
+        XCTAssertEqual(host.contactAsks.map(\.isPublic), [false, true, false])
+    }
+
+    func testAPaymentToAContactsOwnDetailsNeverTurnsPublic() async throws {
+        open([way(.onchain, address, sats: 1)])
+        host.contactAnswer = { _, _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list")) }
+
+        do {
+            _ = try await preview(1500)
+            XCTFail("Its details are used up")
+        } catch {
+            XCTAssertEqual(error as? PaykitSendRefused, PaykitSendRefused(reason: "waiting_for_list", message: t("other__try_again")))
+        }
+        XCTAssertEqual(host.contactAsks.map(\.isPublic), [false])
     }
 
     func testARequestKeepsThePriceItNamed() async throws {

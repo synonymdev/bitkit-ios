@@ -1,4 +1,5 @@
 import Foundation
+import Paykit
 
 /// A shop's server asking to join this identity, the one kind of app Bitkit approves.
 struct PaykitShopRequest: Equatable {

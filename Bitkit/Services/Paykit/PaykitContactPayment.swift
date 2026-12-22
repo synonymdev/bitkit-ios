@@ -5,35 +5,43 @@ enum PaykitContactPayment: Equatable {
     case open([PaykitDestination])
     case failure(messageKey: String)
 
-    private static let withoutDetails: Set = ["waiting_for_list", "no_destination"]
-
-    /// Asks for the contact's own details for this wallet. Only a contact that shared none is paid at its public ones.
     static func resolve(
-        _ publicKey: String,
-        includesUsdt: Bool,
-        canPayPublicEndpoints: Bool = PaykitFeatureFlags.canPayPublicEndpoints,
-        host: PaykitRequestsHost = PaykitWalletRequests.shared
+        _ publicKey: String, includesUsdt: Bool, host: PaykitRequestsHost = PaykitWalletRequests.shared
     ) async throws -> PaykitContactPayment {
-        for isPublic in canPayPublicEndpoints ? [false, true] : [false] {
+        do {
+            let destinations = try await privateFirst {
+                try await destinations(of: publicKey, includesUsdt: includesUsdt, isPublic: $0, host: host)
+            }
+            return destinations.isEmpty ? .failure(messageKey: "slashtags__error_pay_not_opened_msg") : .open(destinations)
+        } catch let error as WalletError where PaykitWalletRequests.failure(of: error) != nil {
+            return .failure(messageKey: sharedNoDetails(error) ? "slashtags__error_pay_empty_msg" : messageKey(for: error))
+        } catch is PaykitSendRefused {
+            return .failure(messageKey: "wallet__contact_pay_refused")
+        }
+    }
+
+    /// Asks for the contact's own details for this wallet. Only a contact that shared none is asked for its public ones: a
+    /// read that failed says nothing about what it shared.
+    static func privateFirst(_ ask: (_ isPublic: Bool) async throws -> [PaykitDestination]) async throws -> [PaykitDestination] {
+        do {
+            return try await ask(false)
+        } catch let ownError as WalletError where sharedNoDetails(ownError) {
             do {
-                let destinations = try await destinations(of: publicKey, includesUsdt: includesUsdt, isPublic: isPublic, host: host)
-                return destinations.isEmpty ? .failure(messageKey: "slashtags__error_pay_not_opened_msg") : .open(destinations)
-            } catch let error as WalletError {
-                guard let code = PaykitWalletRequests.failure(of: error)?.code() else { throw error }
-                guard withoutDetails.contains(code) else { return .failure(messageKey: messageKey(for: error)) }
+                return try await ask(true)
+            } catch let error as WalletError where sharedNoDetails(error) {
+                throw ownError
             }
         }
-        return .failure(messageKey: "slashtags__error_pay_empty_msg")
+    }
+
+    private static func sharedNoDetails(_ error: WalletError) -> Bool {
+        ["waiting_for_list", "no_destination"].contains(PaykitWalletRequests.failure(of: error)?.code())
     }
 
     /// Whether a pubky lists public details this wallet can pay.
     static func hasPublicDestinations(
-        _ publicKey: String,
-        includesUsdt: Bool,
-        canPayPublicEndpoints: Bool = PaykitFeatureFlags.canPayPublicEndpoints,
-        host: PaykitRequestsHost = PaykitWalletRequests.shared
+        _ publicKey: String, includesUsdt: Bool, host: PaykitRequestsHost = PaykitWalletRequests.shared
     ) async throws -> Bool {
-        guard canPayPublicEndpoints else { return false }
         do {
             return try await !destinations(of: publicKey, includesUsdt: includesUsdt, isPublic: true, host: host).isEmpty
         } catch let error as WalletError where PaykitWalletRequests.failure(of: error) != nil {
@@ -69,8 +77,7 @@ enum PaykitContactPayment: Equatable {
                 destinations += try await host.destinations(ofContact: publicKey, amount: amount, isEntered: false, isPublic: isPublic)
             } catch let error as WalletError {
                 // One read that failed leaves open whether the contact shared details.
-                let saysWithoutDetails = PaykitWalletRequests.failure(of: error).map { withoutDetails.contains($0.code()) } ?? false
-                refusal = saysWithoutDetails ? refusal ?? error : error
+                refusal = sharedNoDetails(error) ? refusal ?? error : error
             }
         }
         if destinations.isEmpty, let refusal {

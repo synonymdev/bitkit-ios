@@ -1,34 +1,8 @@
 import Foundation
-import os
 import Paykit
 
-// Paykit's calls that approve another app's sign-in link, with the names and types of the release that adds them. Until this
-// app uses that release they only throw. This file goes with it.
-
-enum AppScope: Equatable, Hashable {
-    case pay
-    case request
-    case requestLabel(label: String)
-    case settlements
-    case recovery
-    case allowance
-    case allowanceExecute
-    case contacts
-    case manageContacts
-    case `extension`(prefix: String)
-    case swap
-    case swapProvide
-    case other(name: String)
-}
-
-struct AppRequestView {
-    var appId: Data
-    var clientId: String
-    var scopes: [AppScope]
-    var expectedSigner: Data?
-    /// 32 bytes that name this one request, for the statements signed with it.
-    var requestHash: Data
-}
+// Paykit's calls that approve another app, with the names and types of the release that adds them. Until this app uses that
+// release they only throw. This file goes with it.
 
 enum AppApprovalOutcome: Equatable, Hashable {
     case completed
@@ -58,32 +32,13 @@ protocol GrantApprover: AnyObject, Sendable {
 
 private let unavailable = WalletError.InvalidInput(field: "app approval")
 
-func readAppRequest(link: String) throws -> AppRequestView {
-    throw unavailable
-}
-
-class ReviewedApp: @unchecked Sendable {
-    struct NoPointer {}
-
-    private let isApproved = OSAllocatedUnfairLock(initialState: false)
-
-    init(noPointer: NoPointer) {}
-
-    /// Works once for each review.
+extension ReviewedApp {
     func approve(identitySecret: Data, grants: GrantApprover) async throws -> AppApprovalOutcome {
-        let isFirst = isApproved.withLock { isApproved in
-            defer { isApproved = true }
-            return !isApproved
-        }
-        throw isFirst ? unavailable : WalletError.InvalidInput(field: "reviewed app")
+        throw unavailable
     }
 }
 
 extension WalletHost {
-    func reviewApp(identitySecret: Data, link: String) async throws -> ReviewedApp {
-        throw unavailable
-    }
-
     func resumeAppApprovals(identitySecret: Data, grants: GrantApprover) async throws -> ResumedAppApprovals {
         throw unavailable
     }
