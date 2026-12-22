@@ -2232,6 +2232,15 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved, [])
     }
 
+    func testTheNoteFieldTakesNoMoreThanPaykitDoes() {
+        let family = "👨‍👩‍👧‍👦"
+        XCTAssertEqual(family.unicodeScalars.count, 7)
+
+        XCTAssertEqual(PaykitPaymentReference.capped("Lunch\n" + family), "Lunch\n" + family)
+        XCTAssertEqual(PaykitPaymentReference.capped(String(repeating: "a", count: 257)), String(repeating: "a", count: 256))
+        XCTAssertEqual(PaykitPaymentReference.capped(String(repeating: family, count: 40)), String(repeating: family, count: 36))
+    }
+
     func testARequestTheContactsDispatchRefusesSaysThatItCantReceiveOne() async throws {
         let payer = try key(2)
         await wallet.set(sendResult: .failure(WalletError.NotSent(failure: PaykitFakeFailure(code: "dispatch_not_admitted"))))

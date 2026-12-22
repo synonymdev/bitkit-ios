@@ -699,8 +699,8 @@ struct PaymentRequestDetailsView: View {
             }
         }
         .onChange(of: note) { _, value in
-            if value.count > 256 {
-                note = String(value.prefix(256))
+            if !PaykitPaymentReference.fits(value) {
+                note = PaykitPaymentReference.capped(value)
             }
         }
     }

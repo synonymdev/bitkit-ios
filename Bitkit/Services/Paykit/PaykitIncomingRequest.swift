@@ -159,6 +159,15 @@ enum PaykitPaymentReference {
 
     private static let maxLength = 256
 
+    /// The start of `note` that fits, cut between whole characters.
+    static func capped(_ note: String) -> String {
+        var length = 0
+        return String(note.prefix {
+            length += $0.unicodeScalars.count
+            return length <= maxLength
+        })
+    }
+
     /// Paykit takes no control characters, so a line break becomes a space.
     static func make(note: String, orderId: UUID) -> String {
         guard note.isEmpty else { return withoutControls(note) }
