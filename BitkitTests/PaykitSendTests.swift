@@ -208,7 +208,7 @@ final class PaykitSendTests: XCTestCase {
     func testAnLnurlIsPaidWithTheCommentAndTheTagsTheUserGaveIt() throws {
         let lnurl = PaykitDestination(
             appId: Data([4]), endpoint: PaykitBitcoin.lightningLnurl, payload: "lnurl1xyz", payloadHash: Data([5]),
-            amount: PaykitBitcoin.amount(sats: 1500)
+            amount: PaykitBitcoin.amount(sats: 4000)
         )
         let send = send(ContactPaymentContext(publicKey: "contact", destinations: [lnurl]))
 
