@@ -342,7 +342,7 @@ class PubkyProfileManager: ObservableObject {
         guard !Task.isCancelled, Self.sessionMutationCount == 0 else { return }
         guard publicKey == nil else {
             // Signed in already: a Paykit open that failed earlier, such as offline, is tried again on the return or reconnect.
-            Self.startPaykitWalletIfNodeRunning()
+            Self.startPaykitWallet()
             if let session = automaticPaykitSession, isInitialized, profile == nil, !isProfileSetupPending {
                 Task {
                     guard automaticPaykitSession == session, isInitialized, profile == nil, !isProfileSetupPending else { return }
@@ -1152,7 +1152,7 @@ class PubkyProfileManager: ObservableObject {
             Self.isProfileDeletionInFlight = false
             if Self.isWalletStartOwedAfterDeletion {
                 Self.isWalletStartOwedAfterDeletion = false
-                Self.startPaykitWalletIfNodeRunning()
+                Self.startPaykitWallet()
             }
         }
         try await operation()
@@ -1729,7 +1729,7 @@ class PubkyProfileManager: ObservableObject {
             if Self.isProfileDeletionInFlight {
                 Self.isWalletStartOwedAfterDeletion = true
             } else {
-                Self.startPaykitWalletIfNodeRunning()
+                Self.startPaykitWallet()
             }
             throw error
         }
@@ -1809,10 +1809,13 @@ class PubkyProfileManager: ObservableObject {
     /// Ends the owed v0.1 removal once the identity left the device; a test seam.
     static var endV01Removal: @MainActor () -> Void = { PaykitV01Endpoints.endOwedRemoval() }
 
-    /// Whether the node runs now; a test seam.
-    static var isNodeRunning: @MainActor () -> Bool = { LightningService.shared.status?.isRunning == true }
-    /// Starts the Paykit wallet; a test seam.
-    static var startPaykitWallet: @MainActor () -> Void = { Task.detached { await PaykitWalletService.shared.start() } }
+    /// Opens the Paykit wallet of the signed-in identity, whether or not the node runs; a test seam. The unit suite never
+    /// opens the live one.
+    static var startPaykitWallet: @MainActor () -> Void = {
+        guard !Env.isUnitTest else { return }
+        Task.detached { await PaykitWalletService.shared.start() }
+    }
+
     /// Starts a profile teardown, from which nothing signs in or opens the Paykit wallet until it ends; a test seam.
     static var beginProfileTeardown: @MainActor () async -> Void = { await PubkySessionService.shared.beginProfileTeardown() }
     /// Ends it once the identity's keys, session and local state are gone; a test seam.
@@ -1832,13 +1835,6 @@ class PubkyProfileManager: ObservableObject {
             clearCachedIdentityMetadata()
         }
         UserDefaults.standard.set(publicKey, forKey: cachedIdentityKey)
-    }
-
-    /// A node start opens the Paykit wallet; an identity that becomes active after that (sign-in, create, adopt) opens it here.
-    static func startPaykitWalletIfNodeRunning() {
-        if isNodeRunning() {
-            startPaykitWallet()
-        }
     }
 
     static func clearCachedIdentityMetadata() {

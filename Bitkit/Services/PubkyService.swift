@@ -423,7 +423,7 @@ actor PubkySessionService {
         var revoke: @Sendable (_ sessionSecret: String) async throws -> Void
         var startRepublish: @Sendable (_ publicKey: String?) -> Void
         var activateCachedIdentity: @Sendable (_ publicKey: String, _ previousPublicKey: String?) async -> Void
-        var startPaykitWalletIfNodeRunning: @Sendable () async -> Void
+        var startPaykitWallet: @Sendable () async -> Void
         /// Called when a caller joins a client setup already under way rather than starting one; a test seam.
         var joinedClientSetup: @Sendable () -> Void = {}
         /// Called when a sign-in change waits for an earlier one to end; a test seam.
@@ -462,7 +462,7 @@ actor PubkySessionService {
             revoke: { try await BitkitCore.pubkyRevokeGrantSession(sessionSecret: $0, clientId: PubkySessionService.clientID) },
             startRepublish: { PubkyIdentityRepublisher.shared.startRepublish(publicKey: $0) },
             activateCachedIdentity: { await PubkyProfileManager.activateCachedIdentity(publicKey: $0, previousPublicKey: $1) },
-            startPaykitWalletIfNodeRunning: { await PubkyProfileManager.startPaykitWalletIfNodeRunning() }
+            startPaykitWallet: { await PubkyProfileManager.startPaykitWallet() }
         )
     }
 
@@ -843,7 +843,7 @@ actor PubkySessionService {
         }
         backend.startRepublish(publicKey ?? newSession.publicKey)
         if startsPaykitWallet {
-            await backend.startPaykitWalletIfNodeRunning()
+            await backend.startPaykitWallet()
             // A teardown during the start owns the state from here; the sign-in never reports done.
             try check(epoch)
         }

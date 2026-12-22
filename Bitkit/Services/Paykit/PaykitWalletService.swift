@@ -133,6 +133,13 @@ final class PaykitWalletService: Sendable {
         PaykitWalletStarts.end()
     }
 
+    /// Opens the wallet if the sign-in didn't, and has the feed read at once: each read resumes the payments still open, which
+    /// the payment method can look up only while the node runs.
+    func nodeStarted() async {
+        await start()
+        Self.feedWaker.wake()
+    }
+
     /// Ends the feed and releases the store's writer, so another handle can open it. A sign-out and a profile deletion stop
     /// here: the store and its enrollment marker stay, so the same identity opens its wallet again without enrolling anew.
     func shutdown() async {
@@ -212,9 +219,10 @@ final class PaykitWalletService: Sendable {
 
     /// The one gate every start passes: a sign-out, reset, wipe or profile deletion is taking the identity's keys and
     /// session away, so a start meanwhile opens nothing. A wipe that failed part way keeps its gate up until it is
-    /// retried, though its session hold has ended.
+    /// retried, though its session hold has ended. A wallet restore still pending opens nothing either, as the signer its
+    /// backup names may be missing here until it ends.
     static func allowsOpen() async -> Bool {
-        guard await !PubkySessionService.shared.isTeardownRunning else { return false }
+        guard await !PubkySessionService.shared.isTeardownRunning, !BackupService.shared.hasPendingWalletRestore() else { return false }
         return await MainActor.run { WipeCoordinator.shared.allowsWalletWork && !PubkyProfileManager.isProfileDeletionInFlight }
     }
 
@@ -303,7 +311,9 @@ final class PaykitWalletService: Sendable {
                 let step = feedStep(stopped: report.stopped, more: report.more, recordsUnlisted: report.recordsUnlisted != nil)
                 if step != .readAgain {
                     if !hasResumedPayments {
-                        hasResumedPayments = await resumePayments(wallet)
+                        // Without the node a payment can't be looked up, so the resume is owed again.
+                        let isNodeRunning = LightningService.shared.isRunning
+                        hasResumedPayments = await resumePayments(wallet) && isNodeRunning
                     }
                     await PaykitWalletRequests.shared.afterReceive(wallet, end: PaykitFeedReadEnd(report), returnedAt: returnedAt)
                 }
