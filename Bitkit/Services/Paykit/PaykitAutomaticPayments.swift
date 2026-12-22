@@ -353,8 +353,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     /// Active, on Bitkit's own terms, and not paused.
     private static func pays(_ allowance: AllowanceView) -> Bool {
-        allowance.status == .accepted && allowance.role == .allower && allowance.blocked != true && !allowance.confirmationNeeded
-            && !allowance.resumeNeeded && allowance.terms.flatMap(PaykitAllowance.bitkitLimits) != nil
+        allowance.isPayable && allowance.blocked != true && !allowance.confirmationNeeded && !allowance.resumeNeeded
     }
 
     /// Whether a payment sent now can go out: a channel that reconnected, or Spark once it is connected, covers it. A stopped

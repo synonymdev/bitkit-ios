@@ -2200,4 +2200,3 @@
 "subscriptions__allowances_paused_history_description" = "Bitkit zatím nedokáže ověřit každou platbu z vaší peněženky, proto limity neplatí automaticky. Každou žádost zaplaťte sami.";
 "paykit__ledger_alarm_title" = "Platby pozastaveny";
 "paykit__ledger_alarm_description" = "Váš server Pubky nahlásil problém, proto jsou platby pozastaveny. Přesuňte svůj profil na jiný server, abyste mohli znovu platit.";
-"subscriptions__allowance_unsupported_terms" = "Tento limit má omezení, která Bitkit nedokáže zobrazit, takže ho zde nelze přijmout ani potvrdit. Požádej o limit na platbu a měsíční limit v bitcoinu.";

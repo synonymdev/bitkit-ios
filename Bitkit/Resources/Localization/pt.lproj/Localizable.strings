@@ -1860,4 +1860,3 @@
 "subscriptions__allowances_paused_history_description" = "A Bitkit ainda não consegue verificar todos os pagamentos feitos a partir da sua carteira, por isso as mesadas não pagam automaticamente. Pague cada pedido você mesmo.";
 "paykit__ledger_alarm_title" = "Pagamentos em pausa";
 "paykit__ledger_alarm_description" = "O seu servidor Pubky reportou um problema, por isso os pagamentos estão em pausa. Mova o seu perfil para outro servidor para voltar a pagar.";
-"subscriptions__allowance_unsupported_terms" = "Esta permissão tem limites que a Bitkit não consegue mostrar, por isso não pode ser aceite nem confirmada aqui. Pede um limite por pagamento e um mensal em bitcoin.";

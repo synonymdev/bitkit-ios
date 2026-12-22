@@ -2197,4 +2197,3 @@
 "subscriptions__allowances_paused_history_description" = "Bitkit kann noch nicht jede Zahlung aus deinem Wallet prüfen, daher zahlen Freibeträge nicht automatisch. Bezahle jede Anfrage selbst.";
 "paykit__ledger_alarm_title" = "Zahlungen pausiert";
 "paykit__ledger_alarm_description" = "Dein Pubky-Server hat ein Problem gemeldet, daher sind Zahlungen pausiert. Verschiebe dein Profil auf einen anderen Server, um wieder zu zahlen.";
-"subscriptions__allowance_unsupported_terms" = "Dieses Kontingent hat Limits, die Bitkit nicht anzeigen kann, daher kann es hier nicht angenommen oder bestätigt werden. Bitte um ein Limit pro Zahlung und pro Monat in Bitcoin.";

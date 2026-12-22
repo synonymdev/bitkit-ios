@@ -586,7 +586,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
     }
 
-    func testOnlyBitkitsOwnTermsCanBeShownAndAccepted() throws {
+    func testAnAllowanceThisWalletWouldPayUnderIsListedOnlyWithLimitsBitkitCanShow() throws {
         let own = PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000)
         XCTAssertNotNil(PaykitAllowance.bitkitLimits(own))
 
@@ -618,11 +618,52 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             XCTAssertNil(PaykitAllowance.bitkitLimits(terms))
         }
 
-        var other = try view(1, status: .proposed, proposedHere: false)
-        other.terms = daily
-        let allowance = try XCTUnwrap(PaykitAllowance(other))
-        XCTAssertFalse(allowance.hasBitkitTerms)
+        XCTAssertNotNil(try PaykitAllowance(view(1)))
+        for terms in [daily, lifetime, usdt, nil] {
+            var other = try view(1)
+            other.terms = terms
+            XCTAssertNil(PaykitAllowance(other))
+        }
+        XCTAssertNil(try PaykitAllowance(view(1, role: .other)))
+
+        var paidByThem = try view(1, role: .allowee)
+        paidByThem.terms = daily
+        let allowance = try XCTUnwrap(PaykitAllowance(paidByThem), "Whoever pays set its limits, and it costs this wallet nothing")
         XCTAssertNil(allowance.monthlyLimitSats, "A daily limit is never shown as a monthly one")
+        paidByThem.terms = usdt
+        XCTAssertNil(PaykitAllowance(paidByThem))
+    }
+
+    func testNothingIsAnsweredResumedOrConfirmedUnderAnAllowanceThatIsNotListed() async throws {
+        var asked = try view(1, status: .proposed, proposedHere: false)
+        asked.terms?.lifetimeAmountLimit = PaykitBitcoin.amount(sats: 1)
+        var offered = try view(2, role: .allowee, status: .proposed, proposedHere: false)
+        offered.terms?.asset = PaykitUsdt.asset
+        var accepted = try view(3)
+        accepted.terms = asked.terms
+        var held = try view(4, confirmationNeeded: true)
+        held.terms = asked.terms
+        var restored = try view(5)
+        restored.terms = asked.terms
+        restored.resumeNeeded = true
+        await wallet.set(views: [asked, offered, accepted, held, restored])
+        await wallet.set(resumes: [Data([4]): resumeOffer(4), Data([5]): resumeOffer(5)])
+        let host = host()
+
+        await host.afterReceive(wallet)
+        try await host.resumeAutomaticPayments()
+
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, [])
+        let resumed = await wallet.resumed
+        XCTAssertEqual(resumed, [])
+        XCTAssertEqual(told.withLock { $0 }, [])
+        let listed = try await host.allowances()
+        XCTAssertEqual(listed, [])
+        let presented = try await host.proposalForPresentation()
+        XCTAssertNil(presented)
+        let pause = try await host.automaticPaymentPause()
+        XCTAssertNil(pause)
     }
 
     // MARK: Paused automatic payments

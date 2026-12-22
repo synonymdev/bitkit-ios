@@ -2211,4 +2211,3 @@
 "subscriptions__allowances_paused_history_description" = "Bitkit ne peut pas encore vérifier chaque paiement effectué depuis votre portefeuille, les allocations ne paient donc pas automatiquement. Payez chaque demande vous-même.";
 "paykit__ledger_alarm_title" = "Paiements suspendus";
 "paykit__ledger_alarm_description" = "Votre serveur Pubky a signalé un problème, les paiements sont donc suspendus. Déplacez votre profil vers un autre serveur pour payer à nouveau.";
-"subscriptions__allowance_unsupported_terms" = "Cette allocation a des limites que Bitkit ne peut pas afficher, elle ne peut donc pas être acceptée ni confirmée ici. Demande une limite par paiement et une limite mensuelle en bitcoin.";

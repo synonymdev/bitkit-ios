@@ -2083,4 +2083,3 @@
 "subscriptions__allowances_paused_history_description" = "Bitkit aún no puede comprobar todos los pagos realizados desde tu monedero, así que las asignaciones no pagan automáticamente. Paga cada solicitud tú mismo.";
 "paykit__ledger_alarm_title" = "Pagos en pausa";
 "paykit__ledger_alarm_description" = "Tu servidor Pubky informó de un problema, así que los pagos están en pausa. Mueve tu perfil a otro servidor para volver a pagar.";
-"subscriptions__allowance_unsupported_terms" = "Esta asignación tiene límites que Bitkit no puede mostrar, así que no se puede aceptar ni confirmar aquí. Pide un límite por pago y uno mensual en bitcoin.";

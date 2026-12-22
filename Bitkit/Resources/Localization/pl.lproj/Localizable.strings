@@ -2210,4 +2210,3 @@
 "subscriptions__allowances_paused_history_description" = "Bitkit nie może jeszcze sprawdzić każdej płatności z Twojego portfela, więc limity nie płacą automatycznie. Opłacaj każde żądanie samodzielnie.";
 "paykit__ledger_alarm_title" = "Płatności wstrzymane";
 "paykit__ledger_alarm_description" = "Twój serwer Pubky zgłosił problem, więc płatności są wstrzymane. Przenieś swój profil na inny serwer, aby znów płacić.";
-"subscriptions__allowance_unsupported_terms" = "Ten limit ma ograniczenia, których Bitkit nie może pokazać, więc nie można go tu zaakceptować ani potwierdzić. Poproś o limit na płatność i limit miesięczny w bitcoinie.";

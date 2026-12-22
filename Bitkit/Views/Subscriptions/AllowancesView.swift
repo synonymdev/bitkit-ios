@@ -780,17 +780,14 @@ struct AllowanceReviewView: View {
                     await respond(.decline)
                 }
                 .accessibilityIdentifier("AllowanceDecline")
-                // Only Bitkit's own terms are shown truly, so only those can be accepted here.
-                if entry.hasBitkitTerms {
-                    CustomButton(
-                        title: t("subscriptions__allowance_accept"),
-                        isDisabled: answering != nil,
-                        isLoading: answering == .accept
-                    ) {
-                        await respond(.accept)
-                    }
-                    .accessibilityIdentifier("AllowanceAccept")
+                CustomButton(
+                    title: t("subscriptions__allowance_accept"),
+                    isDisabled: answering != nil,
+                    isLoading: answering == .accept
+                ) {
+                    await respond(.accept)
                 }
+                .accessibilityIdentifier("AllowanceAccept")
             }
             .padding(.vertical, 16)
         }
@@ -809,8 +806,7 @@ struct AllowanceReviewView: View {
     }
 
     private var explanation: String {
-        guard entry.hasBitkitTerms else { return t("subscriptions__allowance_unsupported_terms") }
-        return entry.isAllower
+        entry.isAllower
             ? t("subscriptions__allowance_request_explanation", variables: ["name": counterpartyName])
             : t("subscriptions__allowance_offer_explanation", variables: ["name": counterpartyName])
     }

@@ -307,6 +307,20 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments, [])
     }
 
+    func testARequestUnderLimitsBitkitCantShowComesToTheUserLikeAnyOther() async throws {
+        var other = try allowance()
+        other.terms?.lifetimeAmountLimit = PaykitBitcoin.amount(sats: 100_000)
+        let service = await service(paying: [other])
+        let request = try request()
+
+        await read([request], by: service)
+
+        XCTAssertEqual(payer.payments, [])
+        XCTAssertEqual(told.withLock { $0 }, [], "No limit was reached")
+        let covered = await service.covered(among: [request])
+        XCTAssertEqual(covered, .init(), "Neither hidden nor waiting")
+    }
+
     func testADeletedContactIsNeverPaidAutomatically() async throws {
         canPay.withLock { $0 = false }
         let service = try await service(paying: [allowance()])

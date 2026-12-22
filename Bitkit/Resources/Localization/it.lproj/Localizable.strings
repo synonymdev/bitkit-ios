@@ -2171,4 +2171,3 @@
 "subscriptions__allowances_paused_history_description" = "Bitkit non può ancora verificare ogni pagamento effettuato dal tuo wallet, quindi le allowance non pagano automaticamente. Paga tu ogni richiesta.";
 "paykit__ledger_alarm_title" = "Pagamenti in pausa";
 "paykit__ledger_alarm_description" = "Il tuo server Pubky ha segnalato un problema, quindi i pagamenti sono in pausa. Sposta il tuo profilo su un altro server per pagare di nuovo.";
-"subscriptions__allowance_unsupported_terms" = "Questa allowance ha limiti che Bitkit non può mostrare, quindi non può essere accettata né confermata qui. Chiedi un limite per pagamento e uno mensile in bitcoin.";

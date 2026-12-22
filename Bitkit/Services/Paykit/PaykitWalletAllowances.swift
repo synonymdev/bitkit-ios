@@ -37,7 +37,7 @@ struct PaykitAllowance: Identifiable, Hashable {
 
     let record: Data
     let counterparty: String
-    let role: AllowanceRole?
+    let role: AllowanceRole
     private let recordedStatus: Status
     let perPaymentMaxSats: UInt64?
     let monthlyLimitSats: UInt64?
@@ -47,9 +47,6 @@ struct PaykitAllowance: Identifiable, Hashable {
     let autoPaidSats: UInt64?
     let activeFrom: Date?
     let expiresAt: Date?
-    /// The terms are Bitkit's own (bitcoin, a whole-sat per-payment maximum and one limit per calendar month, nothing
-    /// else capped). Others can't be shown truly, so they can't be accepted here.
-    let hasBitkitTerms: Bool
 
     var id: Data {
         record
@@ -90,20 +87,24 @@ struct PaykitAllowance: Identifiable, Hashable {
         return .active
     }
 
+    /// Nil for one Bitkit can't show truly: without bitcoin terms, or where this wallet would pay within other limits than
+    /// Bitkit's own.
     init?(_ view: AllowanceView, limits picked: PaykitAllowanceLimits? = nil) {
-        guard let counterparty = try? PaykitWalletContacts.publicKey(view.counterparty) else { return nil }
+        guard let counterparty = try? PaykitWalletContacts.publicKey(view.counterparty), let role = view.role, role != .other,
+              let terms = view.terms, terms.asset == PaykitBitcoin.asset
+        else { return nil }
+        let bitkitLimits = Self.bitkitLimits(terms)
+        guard role == .allowee || bitkitLimits != nil else { return nil }
         record = view.record
         self.counterparty = counterparty
-        role = view.role
+        self.role = role
         recordedStatus = Self.status(view.status, proposedHere: view.proposedHere)
-        let terms = view.terms.flatMap(Self.bitkitLimits)
-        hasBitkitTerms = terms != nil
-        perPaymentMaxSats = terms?.perPayment
-        monthlyLimitSats = terms?.monthly
+        perPaymentMaxSats = bitkitLimits?.perPayment
+        monthlyLimitSats = bitkitLimits?.monthly
         limits = picked
         autoPaidSats = view.totals.flatMap { PaykitBitcoin.sats($0.paid) }
-        activeFrom = view.terms?.activeFrom.flatMap(Self.date)
-        expiresAt = view.terms?.expiresAt.flatMap(Self.date)
+        activeFrom = terms.activeFrom.flatMap(Self.date)
+        expiresAt = terms.expiresAt.flatMap(Self.date)
     }
 
     private static func date(_ value: String) -> Date? {
@@ -115,6 +116,8 @@ struct PaykitAllowance: Identifiable, Hashable {
         return formatter.date(from: value)
     }
 
+    /// Nil for other terms than Bitkit's own: bitcoin, a whole-sat maximum for each payment and one limit for each calendar
+    /// month, nothing else capped.
     static func bitkitLimits(_ terms: AllowanceTerms) -> (perPayment: UInt64, monthly: UInt64)? {
         guard terms.asset == PaykitBitcoin.asset, terms.lifetimeAmountLimit == nil, terms.periodLimits.count == 1,
               terms.activeFrom == nil, terms.expiresAt == nil, terms.allowedPaymentEndpointIdentifiers == nil,
@@ -136,6 +139,13 @@ struct PaykitAllowance: Identifiable, Hashable {
         case .ended: .ended
         case .conflicted, .awaitingConflictCheck, .other: .conflicted
         }
+    }
+}
+
+extension AllowanceView {
+    /// Accepted, and this wallet pays under it within Bitkit's own limits. Under others nothing is confirmed, resumed or paid.
+    var isPayable: Bool {
+        status == .accepted && role == .allower && terms.flatMap(PaykitAllowance.bitkitLimits) != nil
     }
 }
 
@@ -337,10 +347,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         }
     }
 
-    /// An Allowance with other terms than Bitkit's never pays automatically, so there is nothing to resume.
     private static func isPaused(_ allowance: AllowanceView) -> Bool {
-        allowance.status == .accepted && allowance.role == .allower && (allowance.resumeNeeded || allowance.confirmationNeeded)
-            && allowance.terms.flatMap(PaykitAllowance.bitkitLimits) != nil
+        allowance.isPayable && (allowance.resumeNeeded || allowance.confirmationNeeded)
     }
 
     /// A sign-out or wipe ends this identity's Allowances on the device: what was held for them goes, and screens reload.
@@ -384,9 +392,10 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     }
 
     /// An Allowance a contact offers to pay under costs this wallet nothing, so it is accepted without asking and the user
-    /// is told. Each is marked before it is accepted, so one accepted by a call that was cut short is still told, once.
+    /// is told. Each is marked before it is accepted, so one accepted by a call that was cut short is still told, once. One
+    /// that isn't listed stays unanswered.
     private func acceptOffers(_ allowances: [AllowanceView], wallet: PaykitAllowancesWallet) async {
-        for offer in allowances where offer.status == .proposed && offer.role == .allowee && !offer.proposedHere {
+        for offer in allowances where PaykitAllowance(offer)?.isOfferFromAllower == true {
             guard !Task.isCancelled, isEnabled() else { return }
             do {
                 try mutateState { $0.unannouncedOffers.insert(offer.record.hex) }
@@ -463,8 +472,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// grant, which the host retries until it succeeds (Paykit host guide, "Allowances"). One that needs confirming waits
     /// for the user.
     static func needsResume(_ allowance: AllowanceView) -> Bool {
-        allowance.status == .accepted && allowance.role == .allower && !allowance.consented && !allowance.confirmationNeeded
-            && !allowance.resumeNeeded
+        allowance.isPayable && !allowance.consented && !allowance.confirmationNeeded && !allowance.resumeNeeded
     }
 
     static func isNotResumed(_ error: Error) -> Bool {
