@@ -761,10 +761,10 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         let payments = await onchainReads.history()
         try Task.checkCancellation()
         guard let payments else { throw PaykitRailUnavailable() }
-        var received: UInt64 = 0
-        var txids: [String] = []
+        var earlier: [OnchainPart] = []
         var hasUnreadable = false
         for block in Self.confirmedBlocks(payments) {
+            var parts: [OnchainPart] = []
             for txid in block.txids {
                 let outputs = await onchainReads.outputs(txid)
                 try Task.checkCancellation()
@@ -773,20 +773,57 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                     continue
                 }
                 let paid = Self.paidSats(outputs, to: address)
-                guard paid > 0 else { continue }
-                // One that covers the amount paid it alone, whatever else its block or an earlier one brought.
-                if paid >= sats {
-                    return PaykitOnchainReceived(confirmedAtMs: block.confirmedAt * 1000, txids: [txid])
+                if paid > 0 {
+                    parts.append(OnchainPart(txid: txid, sats: paid))
                 }
-                received = received.saturatingAdd(paid)
-                txids.append(txid)
             }
-            if received >= sats {
-                return PaykitOnchainReceived(confirmedAtMs: block.confirmedAt * 1000, txids: txids)
+            if Self.total(earlier + parts) >= sats {
+                let needed = Self.needed(sats, earlier: earlier, last: parts)
+                return PaykitOnchainReceived(confirmedAtMs: block.confirmedAt * 1000, txids: needed.map(\.txid))
             }
+            earlier += parts
         }
         guard !hasUnreadable else { throw PaykitRailUnavailable() }
         return nil
+    }
+
+    /// What one transaction paid to a request's address.
+    private struct OnchainPart: Equatable {
+        let txid: String
+        let sats: UInt64
+
+        static func isSmaller(_ one: OnchainPart, _ other: OnchainPart) -> Bool {
+            (one.sats, one.txid) < (other.sats, other.txid)
+        }
+
+        static func isLarger(_ one: OnchainPart, _ other: OnchainPart) -> Bool {
+            one.sats == other.sats ? one.txid < other.txid : one.sats > other.sats
+        }
+    }
+
+    private static func total(_ parts: [OnchainPart]) -> UInt64 {
+        parts.reduce(0) { $0.saturatingAdd($1.sats) }
+    }
+
+    /// The payments that covered `sats`, the same ones each time and none it doesn't need. Of `last`, the block that
+    /// reached it, that is the smallest one that covers what the `earlier` blocks left open, else its largest ones.
+    private static func needed(_ sats: UInt64, earlier: [OnchainPart], last: [OnchainPart]) -> [OnchainPart] {
+        let missing = sats - total(earlier)
+        var reached: [OnchainPart] = []
+        if let one = last.sorted(by: OnchainPart.isSmaller).first(where: { $0.sats >= missing }) {
+            reached = [one]
+        } else {
+            for part in last.sorted(by: OnchainPart.isLarger) where total(reached) < missing {
+                reached.append(part)
+            }
+        }
+        var surplus = total(earlier + reached) - sats
+        var kept = earlier
+        for part in earlier.sorted(by: OnchainPart.isSmaller) where part.sats <= surplus {
+            surplus -= part.sats
+            kept.removeAll { $0 == part }
+        }
+        return kept + reached
     }
 
     // MARK: Helpers

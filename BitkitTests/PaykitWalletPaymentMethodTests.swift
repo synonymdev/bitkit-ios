@@ -3047,6 +3047,25 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
     }
 
+    func testOnlyThePaymentsTheAmountNeedsPaidIt() async throws {
+        let address = "bcrt1qrequest"
+        let cases: [(payments: [(txid: String, height: UInt32, sats: Int64)], paidBy: [String], why: String)] = [
+            ([("aa", 200, 1000), ("bb", 200, 4000), ("cc", 200, 6000)], ["cc", "bb"], "The largest of a block first"),
+            ([("aa", 200, 2222), ("bb", 200, 4000), ("cc", 100, 6000)], ["cc", "bb"], "The smallest that covers the rest"),
+            ([("aa", 200, 12222), ("bb", 200, 10000)], ["bb"], "The smallest that covers it all"),
+            ([("bb", 200, 10000), ("aa", 200, 10000)], ["aa"], "The lowest ID of equal ones"),
+            ([("aa", 100, 1000), ("bb", 100, 6000), ("cc", 200, 4000)], ["bb", "cc"], "Nor an earlier one it doesn't need"),
+        ]
+        for (payments, paidBy, why) in cases {
+            for listed in [payments, payments.reversed()] {
+                let received = try await onchainRails(listed.map { ($0.txid, $0.height, [(address, $0.sats)]) })
+                    .receivedOnchain(address: address, sats: 10000)
+
+                XCTAssertEqual(received, PaykitOnchainReceived(confirmedAtMs: 2_000_000, txids: paidBy), why)
+            }
+        }
+    }
+
     func testAPaymentSpentSinceStillCounts() async throws {
         // The spend is listed too and pays someone else: what the address holds now never counts, only what it received.
         let rails = onchainRails([("aa", 100, [("bcrt1qrequest", 1500)]), ("bb", 200, [("bcrt1qsomeone", 1400)])])
