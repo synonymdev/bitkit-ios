@@ -28,6 +28,7 @@ struct OrphanedKeychainGuard {
         hasRNMnemonic: { try MigrationsService.shared.hasRNMnemonic() },
         wipeKeychain: {
             SharedPubkyKeychain.removeAllOwn()
+            SharedSignerId.removeAll()
             try Keychain.wipeEntireKeychain()
         },
         removeRNKeychain: { MigrationsService.shared.cleanupRNKeychain() }

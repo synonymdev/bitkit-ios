@@ -254,11 +254,6 @@ struct AddContactView: View {
                 app.toast(type: .error, title: t("contacts__add_error_invalid_key"))
                 return
             }
-            // A scanned, pasted or typed key reaches this screen for a Ring identity too, whose contacts never load.
-            guard !pubkyProfile.isRingAdoptedIdentity else {
-                app.toast(type: .error, title: t("contacts__nav_title"), description: t("contacts__unavailable_ring"))
-                return
-            }
 
             try await contactsManager.addContact(
                 publicKey: normalizedPublicKey,

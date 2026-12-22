@@ -2284,4 +2284,3 @@
 "onboarding__connection_settings" = "Connection settings";
 "onboarding__connection_saved" = "Saved. Retry to continue restoring.";
 "wallet__balance_updating" = "Updating balance…";
-"contacts__unavailable_ring" = "Contacts aren't available yet for a pubky linked from Pubky Ring.";
