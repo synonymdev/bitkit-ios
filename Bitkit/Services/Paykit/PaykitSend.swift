@@ -39,6 +39,14 @@ struct PaykitSend {
         )
     }
 
+    /// Pays `sats` by the swap the review showed, for at most the fee shown.
+    func plan(swap: PaykitSwapRoute, sats: UInt64) throws -> PaykitPaymentPlan {
+        var plan = try plan(rail: .onchain, sats: sats, destination: context.destination(.onchain, value: swap.endpoint.value))
+        plan.viaSpending = true
+        plan.spendingFeeCapSats = swap.reviewedFeeSats
+        return plan
+    }
+
     /// Pays `sats` to the LNURL the review showed, with the comment and the tags the user gave it.
     func plan(lnurlSats sats: UInt64, comment: String, tags: [String]) throws -> PaykitPaymentPlan {
         var plan = try plan(rail: .lightning, sats: sats, destination: context.destination(.lnurl))

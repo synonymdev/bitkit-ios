@@ -8,6 +8,12 @@ struct PaykitSwapRoute: Equatable {
     let endpoint: BitkitCore.PaykitEndpoint
     var quote: PubkySwapRouteQuote?
     var providerName: String?
+
+    /// The most the quoted swap can cost, its hold invoice's routing included: the fee the user reviews and the payment
+    /// keeps to.
+    var reviewedFeeSats: UInt64? {
+        quote.map { PubkySwapsRouteService.reviewedFeeSats(sats: $0.deliveredSat, debitSats: $0.debitSat) }
+    }
 }
 
 /// How a swap's claim wait ended without a claim: bitkit-core failed the swap, or the wait ran out with the outcome

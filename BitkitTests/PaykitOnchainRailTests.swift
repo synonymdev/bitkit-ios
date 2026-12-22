@@ -325,6 +325,17 @@ final class PaykitOnchainRailTests: XCTestCase {
         }
     }
 
+    func testASwapNeverCostsMoreThanTheReviewedFee() async {
+        let swaps = FakeSwaps(address: address, sats: 1500, sends: sends)
+        swaps.debitSats = 1733
+        await assertInDoubt { _ = try await self.swap(swaps) }
+        XCTAssertEqual(swaps.maxFeeSats, 67, "233 sats for the swap and at most 67 for its hold invoice's routing make the 300 reviewed")
+
+        swaps.debitSats = 1734
+        await assertNotSent("no swap route", attemptId: "attempt-2") { _ = try await self.swap(swaps, attemptId: "attempt-2") }
+        XCTAssertEqual(swaps.steps.suffix(2), ["pay", "quote"], "The dearer quote is never committed")
+    }
+
     // MARK: Hardware wallet
 
     func testASignedTransactionIsBroadcastAsItIs() async throws {

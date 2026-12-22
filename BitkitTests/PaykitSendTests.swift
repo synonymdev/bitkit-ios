@@ -307,6 +307,20 @@ final class PaykitSendTests: XCTestCase {
         )
     }
 
+    // MARK: Swaps
+
+    func testASwapIsPaidForAtMostTheFeeShown() throws {
+        let swap = swapRoute(sats: 20000, swapFeeSats: 100)
+        XCTAssertEqual(swap.reviewedFeeSats, 351, "100 for the swap, 201 and 50 to route its hold invoice")
+
+        let plan = try send(contact).plan(swap: swap, sats: 20000)
+
+        XCTAssertEqual(plan.rail, .onchain)
+        XCTAssertEqual(plan.amountSats, 20000)
+        XCTAssertTrue(plan.viaSpending)
+        XCTAssertEqual(plan.spendingFeeCapSats, 351)
+    }
+
     // MARK: Warnings
 
     /// 3.2.1's warnings: over half of the balance, over $100 when that is on, and a fee over $10 or over half of the amount.
@@ -398,6 +412,15 @@ final class PaykitSendTests: XCTestCase {
 
     private var contact: ContactPaymentContext {
         ContactPaymentContext(publicKey: "contact", destinations: destinations)
+    }
+
+    private func swapRoute(sats: UInt64, swapFeeSats: UInt64) -> PaykitSwapRoute {
+        let endpoint = PaykitEndpoint(methodId: "btc-regtest-p2wpkh", value: address)
+        return PaykitSwapRoute(endpoint: endpoint, quote: PubkySwapRouteQuote(
+            providerPubky: "provider", quoteId: "quote-1", endpoint: endpoint, deliveredSat: sats, lockSat: sats, debitSat: sats + swapFeeSats,
+            serviceFeeSat: swapFeeSats, providerOnchainFeeSat: 0, claimFeeSat: 0, totalFeeSat: swapFeeSats, atomicity: "", validUntilUnix: 0,
+            providersQuoted: 1
+        ))
     }
 
     private lazy var request: ContactPaymentContext = {

@@ -798,7 +798,7 @@ struct SendConfirmationView: View {
                             .frame(width: 16, height: 16)
                             .padding(.trailing, 4)
                         BodySSBText("\(t("fee__instant__title")) (")
-                        MoneyText(sats: Int(quote.totalFeeSat), size: .bodySSB, symbol: true, symbolColor: .textPrimary)
+                        MoneyText(sats: Int(clamping: route.reviewedFeeSats ?? 0), size: .bodySSB, symbol: true, symbolColor: .textPrimary)
                         BodySSBText(")")
                     }
                 }
@@ -1177,12 +1177,7 @@ struct SendConfirmationView: View {
         let destination = app.paykitDestination
         var plan: PaykitPaymentPlan
         if let swap = app.paykitSwapRoute, let quote = swap.quote {
-            plan = try send.plan(
-                rail: .onchain, sats: wallet.sendAmountSats ?? quote.deliveredSat,
-                destination: send.context.destination(.onchain, value: swap.endpoint.value)
-            )
-            plan.viaSpending = true
-            plan.spendingFeeCapSats = PubkySwapsRouteService.reviewedFeeSats(sats: quote.deliveredSat, debitSats: quote.debitSat)
+            plan = try send.plan(swap: swap, sats: wallet.sendAmountSats ?? quote.deliveredSat)
         } else if let leg = app.paykitRoute?.serviceLeg {
             plan = try send.plan(rail: .onchain, sats: wallet.sendAmountSats ?? leg.deliveredSat, destination: destination)
             plan.viaSpending = true

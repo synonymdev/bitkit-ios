@@ -509,7 +509,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         do {
             // The hold invoice's routing fee is part of the reviewed fee: it may spend what the swap's own fee leaves of it.
             guard let quote = try await swaps.quote(address, sats, spendableSats().lightning),
-                  maxFeeSats.map({ quote.debitSat <= sats.saturatingAdd($0) }) ?? true
+                  maxFeeSats.map({ PubkySwapsRouteService.reviewedFeeSats(sats: sats, debitSats: quote.debitSat) <= $0 }) ?? true
             else {
                 throw notSent(attemptId, "no swap route")
             }
