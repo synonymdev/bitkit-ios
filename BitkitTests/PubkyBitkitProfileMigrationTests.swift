@@ -114,6 +114,37 @@ final class PubkyBitkitProfileMigrationTests: XCTestCase {
         }
     }
 
+    func testDeletingTheProfileSignsInAgainOnceWhenTheSessionEnded() async throws {
+        for (stored, keepsProfile, expected) in [
+            (snapshot(revision: "r0"), false, ["profile", "copy"]), (nil, false, ["copy"]), (snapshot(revision: "r0"), true, ["copy"]),
+        ] {
+            let io = ProfileIOStub(copy: .success(copy), pubkyProfile: stored)
+            let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: publicKey))
+            await io.endSession(canSignIn: true)
+
+            try await store.deleteProfile(expectedIdentity: publicKey, keepPubkyAppProfile: keepsProfile)
+
+            let deleted = await io.deleted
+            let signIns = await io.signIns
+            XCTAssertEqual(deleted, expected)
+            XCTAssertEqual(signIns, 1)
+        }
+    }
+
+    func testDeletingTheProfileOfAnIdentityWhoseKeyBitkitDoesNotHoldFailsWithoutASecondTry() async {
+        let io = ProfileIOStub(copy: .success(copy), pubkyProfile: snapshot(revision: "r0"))
+        let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: publicKey))
+        await io.endSession(canSignIn: false)
+
+        do {
+            try await store.deleteProfile(expectedIdentity: publicKey, keepPubkyAppProfile: false)
+            XCTFail("Nothing could be deleted")
+        } catch {}
+
+        let deleted = await io.deleted
+        XCTAssertEqual(deleted, [])
+    }
+
     func testTagChangeTheCopyRefusesIsReportedAndKeepsStoredTags() async throws {
         let io = ProfileIOStub(
             copy: .success(copy),
@@ -411,6 +442,10 @@ private actor ProfileIOStub {
     private var nextCopyReadError: Error?
     private(set) var published: [(update: PubkyProfileUpdate, revision: String?)] = []
     private(set) var copyWrites: [PubkyProfileData] = []
+    private(set) var deleted: [String] = []
+    private(set) var signIns = 0
+    private var isSessionEnded = false
+    private var canSignIn = false
 
     init(copy: Result<PubkyProfileData?, Error>, pubkyProfile: PubkyProfileSnapshot? = nil, copyWriteError: Error? = nil) {
         self.copy = copy
@@ -424,7 +459,10 @@ private actor ProfileIOStub {
             fetchPubkyProfile: { _ in await self.pubkyProfile },
             publishPubkyProfile: { update, revision, identity in await self.publish(update, revision: revision, identity: identity) },
             fetchBitkitProfile: { _ in try await self.readCopy() },
-            publishBitkitProfile: { data, _ in try await self.writeCopy(data) }
+            publishBitkitProfile: { data, _ in try await self.writeCopy(data) },
+            deletePubkyProfile: { _, _ in try await self.delete("profile") },
+            deleteBitkitProfile: { _ in try await self.delete("copy") },
+            reauthenticate: { _ in try await self.reauthenticate() }
         )
     }
 
@@ -434,6 +472,26 @@ private actor ProfileIOStub {
 
     func changeElsewhere(to profile: PubkyProfileSnapshot?) {
         pubkyProfile = profile
+    }
+
+    /// Ends the session, so the homeserver refuses a delete until a sign-in, which `canSignIn` allows.
+    func endSession(canSignIn: Bool) {
+        isSessionEnded = true
+        self.canSignIn = canSignIn
+    }
+
+    private func delete(_ document: String) throws {
+        guard !isSessionEnded else { throw PubkyError.Identity(reason: "Pubky session rejected") }
+        deleted.append(document)
+        if document == "profile" {
+            pubkyProfile = nil
+        }
+    }
+
+    private func reauthenticate() throws {
+        signIns += 1
+        guard canSignIn else { throw PubkyServiceError.identityChanged }
+        isSessionEnded = false
     }
 
     /// Makes the store's next read of the copy fail with `error`.

@@ -105,6 +105,9 @@ actor PubkyAppProfileStore {
         let publishPubkyProfile: @Sendable (PubkyProfileUpdate, String?, String) async throws -> PubkyProfileSnapshot
         let fetchBitkitProfile: @Sendable (String) async throws -> PubkyProfileData?
         let publishBitkitProfile: @Sendable (PubkyProfileData, String) async throws -> Void
+        let deletePubkyProfile: @Sendable (_ revision: String, _ identity: String) async throws -> Void
+        let deleteBitkitProfile: @Sendable (String) async throws -> Void
+        let reauthenticate: @Sendable (String) async throws -> Void
 
         static let live = Self(
             currentPublicKey: { await PubkyService.currentPublicKey() },
@@ -120,7 +123,10 @@ actor PubkyAppProfileStore {
                     PubkyAppProfileStore.bitkitProfileDocument(from: data),
                     expectedIdentity: identity
                 )
-            }
+            },
+            deletePubkyProfile: { try await PubkyService.deletePubkyProfile(expectedRevision: $0, expectedIdentity: $1) },
+            deleteBitkitProfile: { try await PubkyService.deleteBitkitProfileCopy(expectedIdentity: $0) },
+            reauthenticate: { try await PubkyService.reauthenticate(expectedIdentity: $0) }
         )
     }
 
@@ -408,14 +414,14 @@ actor PubkyAppProfileStore {
         if writeGate.hasWritesInFlight(key) {
             await withCheckedContinuation { writeGate.onWritesSettled(key, $0) }
         }
-        if !keepPubkyAppProfile, let revision = try await PubkyService.fetchPubkyProfileWithRevision(publicKey: key)?.revision {
-            try await withPubkyAppScope(key) {
-                try await PubkyService.deletePubkyProfile(expectedRevision: revision, expectedIdentity: key)
+        try await withPubkyAppScope(key) {
+            if !keepPubkyAppProfile, let revision = try await profileIO.fetchPubkyProfile(key)?.revision {
+                try await profileIO.deletePubkyProfile(revision, key)
+                profilesByRevision[key] = nil
+                revisionOrder[key] = nil
             }
-            profilesByRevision[key] = nil
-            revisionOrder[key] = nil
+            try await profileIO.deleteBitkitProfile(key)
         }
-        try await PubkyService.deleteBitkitProfileCopy(expectedIdentity: key)
     }
 
     private func migrate(_ data: PubkyProfileData, publicKey: String, generation: Int) async -> PubkyProfileSnapshot? {
@@ -583,13 +589,14 @@ actor PubkyAppProfileStore {
         }
     }
 
-    /// Sessions from builds before pubky.app profile writes lack its scope; sign in again once to gain it, only while
-    /// `identity` is still signed in, so a sign-out that lands meanwhile is never undone.
+    /// The homeserver refuses an ended session, and one from a build before pubky.app profile writes lacks its scope: signs in
+    /// again once and repeats `operation`, only while `identity` is still signed in, so a sign-out that lands meanwhile is
+    /// never undone.
     private func withPubkyAppScope<T>(_ identity: String, _ operation: () async throws -> T) async throws -> T {
         do {
             return try await operation()
         } catch PubkyError.Identity {
-            try await PubkyService.reauthenticate(expectedIdentity: identity)
+            try await profileIO.reauthenticate(identity)
             return try await operation()
         }
     }
