@@ -2599,6 +2599,58 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(confirms.count, 2, "A receipt once kept isn't asked for again")
     }
 
+    /// The host after a wallet backup brought a request back whose payment Paykit credited before: without its receipt.
+    private func hostWithRestoredReceiptedRequest(now: @escaping @Sendable () -> Date = { Date() }) async throws -> PaykitWalletRequests {
+        let order = sentOrder()
+        orders = PaykitMemorySentRequests()
+        wallet = FakeWallet(plans: plans, orders: orders)
+        await wallet.set(activity: [[payee(1, hash: order.requestHash, status: .receipted, attemptId: "a1")]])
+        let host = host(now: now)
+        try host.restore([XCTUnwrap(PaykitBackedUpRequest(order)?.order(id: order.id))])
+        return host
+    }
+
+    func testARestoredRequestGetsItsReceiptFromPaykitOnce() async throws {
+        let host = try await hostWithRestoredReceiptedRequest()
+        await wallet.set(receiptMsgId: "receipt", duringConfirm: { host.paymentVerified(attemptId: "a1", payments: ["txid"]) })
+
+        for _ in 0 ..< 3 {
+            await host.afterReceive(wallet)
+        }
+
+        XCTAssertEqual(orders.saved.first?.status, .paid)
+        // Paykit no longer knows how a receipt from before the restore was delivered.
+        XCTAssertEqual(orders.saved.first?.receipt, PaykitSentReceipt(msgId: "receipt", state: .sent, payments: ["txid"]))
+        let confirmed = await wallet.confirmedRecords
+        XCTAssertEqual(confirmed.count, 1)
+    }
+
+    func testARestoredRequestGetsItsReceiptOnceTheWalletHasItsPaymentsAgain() async throws {
+        let clock = TestClock(paidAt)
+        let host = try await hostWithRestoredReceiptedRequest(now: { clock.date })
+        await host.afterReceive(wallet)
+        XCTAssertNil(orders.saved.first?.receipt, "A wallet that hasn't synced confirms no payment")
+
+        clock.date = paidAt.addingTimeInterval(5 * 60)
+        await wallet.set(receiptMsgId: "receipt", duringConfirm: { host.paymentVerified(attemptId: "a1", payments: ["txid"]) })
+        await host.afterReceive(wallet)
+
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["txid": .sent])
+    }
+
+    func testAReceiptWhosePaymentIsNeverConfirmedIsNotAskedForWithoutEnd() async throws {
+        let clock = TestClock(paidAt)
+        let host = try await hostWithRestoredReceiptedRequest(now: { clock.date })
+        for minute in 0 ..< 60 {
+            clock.date = paidAt.addingTimeInterval(TimeInterval(minute * 60))
+            await host.afterReceive(wallet)
+        }
+
+        XCTAssertEqual(orders.saved.first?.status, .paid)
+        let confirmed = await wallet.confirmedRecords
+        XCTAssertEqual(confirmed.count, 10)
+    }
+
     /// The feed carries what every app of the identity sold, and a shop credits its own payments.
     func testAShopsPaymentIsNeitherConfirmedNorTakenForThisWalletsOwn() async throws {
         let payer = try key(2)
