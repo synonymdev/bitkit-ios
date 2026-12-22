@@ -137,7 +137,7 @@ final class OnchainSendAttemptBackupTests: XCTestCase {
         XCTAssertEqual(restored.recoveryContext?.inputs.first?.vout, UInt32.max)
         XCTAssertEqual(restored.amountSats, 1234)
         XCTAssertFalse(restored.localFollowupComplete)
-        XCTAssertTrue(restored.canRetrySamePayment)
+        XCTAssertFalse(restored.canRetrySamePayment, "A request's send is only released, never paid again")
         let remappedWire = try OnchainSendAttemptBackup(restored, wallet: Self.goldenWallet())
         let again = try remappedWire.restored(wallet: Self.goldenWallet())
         XCTAssertEqual(again, restored)
