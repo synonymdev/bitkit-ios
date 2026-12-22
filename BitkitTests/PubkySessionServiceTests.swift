@@ -479,11 +479,26 @@ final class PubkySessionServiceTests: XCTestCase {
         AdoptedPubkyReference.current = (sourceApp: "ring", pubky: Self.rawPublicKey)
         do {
             try await service.ensureDispatchSession(secretKeyHex: "secret-key")
-            XCTFail("A Ring identity is never signed in here")
+            XCTFail("The key of an identity held before the link must not sign in")
         } catch PubkyServiceError.identityChanged {}
         AdoptedPubkyReference.current = nil
         let recorded = await calls.entries
         XCTAssertEqual(recorded, [])
+    }
+
+    func testADispatchSignInForALinkedPubkyUsesTheSharedKeyAndKeepsNoCopy() async throws {
+        let secretKeyHex = String(repeating: "01", count: 32)
+        let pubky = try SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: secretKeyHex)
+        let service = PubkySessionService(backend: .stub(signIn: { _ in Self.grantSession(secret: "new-secret") }))
+        // Under Bitkit's own source, the only one a test can write.
+        SharedPubkyKeychain.publishOwn(pubky: pubky, secretKeyHex: secretKeyHex)
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ownSourceApp, pubky)
+        defer { SharedPubkyKeychain.removeOwn(pubky: pubky) }
+
+        try await service.ensureDispatchSession(secretKeyHex: secretKeyHex)
+
+        XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "new-secret")
+        XCTAssertNil(try Keychain.loadString(key: .pubkySecretKey))
     }
 
     func testASignInCalledDuringAFailingSignOutIsRefused() async throws {

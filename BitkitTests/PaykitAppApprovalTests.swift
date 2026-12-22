@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import os
 import Paykit
 import XCTest
 
@@ -335,6 +336,73 @@ final class PaykitAppApprovalTests: XCTestCase {
         XCTAssertEqual(resumed.map(\.outcome), [.completed])
     }
 
+    // MARK: - A pubky linked from Pubky Ring
+
+    /// Reads the key as the wallet does: the one Ring shares, never that of an identity Bitkit held before.
+    private func ringApproval(_ host: FakeAppHost, isOpen: Bool = true, sharedKey: @escaping @Sendable () -> String?) -> PaykitAppApproval {
+        var approval = approval(host, opensWith: false, isOpen: isOpen)
+        approval.secretKeyHex = {
+            PaykitWalletService.heldSecretKeyHex(
+                adopted: (SharedPubkyKeychain.ringSourceApp, "pubky"), storedKey: { String(repeating: "22", count: 32) },
+                sharedKey: { _, _ in sharedKey() }
+            )
+        }
+        return approval
+    }
+
+    func testAPubkyFromRingIsApprovedAndResumedWithTheKeyRingShares() async throws {
+        let host = FakeAppHost()
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let approval = ringApproval(host) { [secretKeyHex] in
+            reads.withLock { $0 += 1 }
+            return secretKeyHex
+        }
+
+        let outcome = try await approval.approve(shop, link: link())
+        await approval.resume()
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertEqual(host.calls, ["review", "prepare", "approve", "prepare", "resume"])
+        XCTAssertEqual(host.identitySecrets, Array(repeating: secretKeyHex.hexaData, count: 3))
+        XCTAssertEqual(reads.withLock { $0 }, 2, "Read again for each use")
+    }
+
+    func testAPubkyRingManagesIsNotApprovedHere() async {
+        let openWallet = FakeAppHost()
+        openWallet.reviewErrors = [WalletError.NotSigner]
+        openWallet.resumeErrors = [WalletError.NotSigner]
+        await assertRefusedAsOtherSigner(openWallet, isOpen: true)
+        let resumed = await ringApproval(openWallet) { [secretKeyHex] in secretKeyHex }.resume()
+        XCTAssertTrue(resumed.isEmpty)
+        XCTAssertEqual(openWallet.calls, ["review", "prepare", "resume"])
+
+        for failure in [WalletError.NotSigner, .SignerRestoreRequired] {
+            let closedWallet = FakeAppHost()
+            closedWallet.openFailure = failure
+            await assertRefusedAsOtherSigner(closedWallet, isOpen: false)
+            XCTAssertEqual(closedWallet.calls, ["open"])
+        }
+    }
+
+    private func assertRefusedAsOtherSigner(_ host: FakeAppHost, isOpen: Bool, line: UInt = #line) async {
+        do {
+            _ = try await ringApproval(host, isOpen: isOpen) { [secretKeyHex] in secretKeyHex }.approve(shop, link: link())
+            XCTFail("Expected a refusal", line: line)
+        } catch {
+            guard case WalletError.NotSigner = error else { return XCTFail("Unexpected error \(error)", line: line) }
+        }
+    }
+
+    func testNothingIsSentOnceRingSharesTheKeyNoMore() async {
+        let host = FakeAppHost()
+        let approval = ringApproval(host) { nil }
+
+        await assertThrows(PaykitAppApprovalError.walletUnavailable) { try await approval.approve(self.shop, link: self.link()) }
+        await approval.resume()
+
+        XCTAssertEqual(host.calls, [])
+    }
+
     // MARK: - Grants
 
     func testGrantIsMadeForExactlyWhatPaykitAsksFor() async throws {
@@ -426,6 +494,7 @@ private extension PaykitAppApproval {
 final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     var isOpen = true
     var opensWith = true
+    var openFailure: Error?
     var reviewErrors: [Error] = []
     var resumeErrors: [Error] = []
     var resumed: [ResumedAppApproval] = []
@@ -448,13 +517,14 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
         calls.append(call)
     }
 
-    func approval(secretKeyHex: String) -> PaykitAppApproval {
+    func approval(secretKeyHex: String?) -> PaykitAppApproval {
         var approval = PaykitAppApproval()
         approval.secretKeyHex = { secretKeyHex }
         approval.host = { self.isOpen ? self : nil }
         approval.openWallet = {
             self.record("open")
             self.isOpen = self.opensWith
+            return self.openFailure
         }
         approval.prepareGrants = { _ in self.record("prepare") }
         approval.approveReviewed = { app, identitySecret, _ in try self.approve(app, identitySecret: identitySecret) }
@@ -491,6 +561,7 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
 
     func resumeAppApprovals(identitySecret: Data, grants: GrantApprover) async throws -> ResumedAppApprovals {
         record("resume")
+        identitySecrets.append(identitySecret)
         if !resumeErrors.isEmpty {
             throw resumeErrors.removeFirst()
         }

@@ -68,11 +68,12 @@ struct PaykitAppApproval: Sendable {
     /// Sent on the main thread for each approval that ended after its own call did.
     static let ended = PassthroughSubject<ResumedAppApproval, Never>()
 
+    /// The key the Paykit wallet opens with: Bitkit's own, or the one Pubky Ring shares for a pubky linked from it.
     var secretKeyHex: @Sendable () -> String? = { PaykitWalletService.heldSecretKeyHex() }
     /// The host of the open Paykit wallet; nil while none is open.
     var host: @Sendable () async -> PaykitAppApprovalHost? = { await PaykitWalletService.shared.host }
-    /// Opens the Paykit wallet, which enrolls this identity's own Bitkit the first time.
-    var openWallet: @Sendable () async -> Void = { await PaykitWalletService.shared.start() }
+    /// Opens the Paykit wallet, which enrolls this identity's own Bitkit the first time, and answers with what kept it closed.
+    var openWallet: @Sendable () async -> Error? = { await PaykitWalletService.shared.start() }
     /// What a grant needs first, done before Paykit asks for one: the grant itself has less than a minute.
     var prepareGrants: @Sendable (_ secretKeyHex: String) async throws -> Void = { secretKeyHex in
         try await PubkyService.configureClient()
@@ -102,10 +103,11 @@ struct PaykitAppApproval: Sendable {
     func open(checking check: (_ secretKeyHex: String) throws -> Void = { _ in }) async throws -> String {
         guard let secretKeyHex = secretKeyHex() else { throw PaykitAppApprovalError.walletUnavailable }
         try check(secretKeyHex)
-        if await host() == nil {
-            await openWallet()
+        guard await host() == nil else { return secretKeyHex }
+        let failure = await openWallet()
+        guard await host() != nil else {
+            throw PaykitWalletService.isManagedElsewhere(failure) ? WalletError.NotSigner : PaykitAppApprovalError.walletUnavailable
         }
-        guard await host() != nil else { throw PaykitAppApprovalError.walletUnavailable }
         return secretKeyHex
     }
 

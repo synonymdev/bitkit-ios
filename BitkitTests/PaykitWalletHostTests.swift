@@ -393,6 +393,83 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertEqual(old.signerId, Data([1]))
     }
 
+    /// After a reinstall the signer ID in the backup tells whether Bitkit is still the signer or Ring took over.
+    func testAPubkyLinkedFromRingRestoresItsSignerOnlyWhileThatIsStillBitkit() async throws {
+        let pubky = String(repeating: "y", count: 52)
+        let (account, backup) = (Account(), Backup())
+        SharedSignerId.removeAll()
+        defer { SharedSignerId.removeAll() }
+        func openAfterReinstall(_ steps: FakeSteps) async throws -> String {
+            let attempt = PaykitOpenAttempt()
+            return try await PaykitWalletService.sharingSignerId(
+                backup.signerIds, attempt: attempt, adopted: (SharedPubkyKeychain.ringSourceApp, pubky)
+            ) {
+                try await open(flow(steps, MemoryStateStore(), backup), attempt: attempt)
+            }
+        }
+        _ = try await openAfterReinstall(FakeSteps(account: account))
+
+        let ours = FakeSteps(account: account)
+        let wallet = try await openAfterReinstall(ours)
+        XCTAssertEqual(wallet, "wallet")
+        XCTAssertTrue(ours.isSigner)
+        XCTAssertEqual(SharedSignerId.shared(for: pubky), "02", "Ring compares it with the public record")
+
+        let ring = UUID()
+        (account.signer, account.signerId) = (ring, Data([9]))
+        do {
+            _ = try await openAfterReinstall(FakeSteps(account: account))
+            XCTFail("expected the open to fail")
+        } catch {
+            XCTAssertTrue(PaykitWalletService.isManagedElsewhere(error), "Bitkit asks Ring")
+        }
+        XCTAssertEqual(account.signer, ring)
+        XCTAssertNil(SharedSignerId.shared(for: pubky))
+    }
+
+    func testOnlyAPubkyLinkedFromRingSharesItsSignerIdWhileBitkitSigns() async {
+        let pubky = String(repeating: "y", count: 52)
+        let ring = (sourceApp: SharedPubkyKeychain.ringSourceApp, pubky: pubky)
+        let other = (sourceApp: "other.app", pubky: pubky)
+        let backup = Backup()
+        SharedSignerId.removeAll()
+        defer { SharedSignerId.removeAll() }
+        func open(
+            _ adopted: (sourceApp: String, pubky: String)?, failure: Error? = nil, attempt: PaykitOpenAttempt = PaykitOpenAttempt()
+        ) async -> String? {
+            _ = try? await PaykitWalletService.sharingSignerId(backup.signerIds, attempt: attempt, adopted: adopted) {
+                if let failure {
+                    throw failure
+                }
+                return "wallet"
+            }
+            return SharedSignerId.shared(for: pubky)
+        }
+
+        let withoutId = await open(ring)
+        XCTAssertNil(withoutId, "Nothing to share")
+        backup.signerId = Data(repeating: 0xAB, count: 16)
+        for adopted in [nil, other] {
+            let shared = await open(adopted)
+            XCTAssertNil(shared)
+        }
+        let ended = PaykitOpenAttempt()
+        ended.end()
+        let afterSignOut = await open(ring, attempt: ended)
+        XCTAssertNil(afterSignOut, "A sign-out came first")
+        let first = await open(ring)
+        XCTAssertEqual(first, String(repeating: "ab", count: 16))
+        backup.signerId = Data(repeating: 0xCD, count: 16)
+        let changed = await open(ring)
+        XCTAssertEqual(changed, String(repeating: "cd", count: 16))
+        for failure in [WalletError.RuntimeUnavailable, .SignerRestoreRequired] {
+            let kept = await open(ring, failure: failure)
+            XCTAssertEqual(kept, changed, "\(failure) doesn't say that another installation signs")
+        }
+        let passedOn = await open(ring, failure: WalletError.NotSigner)
+        XCTAssertNil(passedOn)
+    }
+
     func testAnEndedAttemptKeepsNoSignerId() throws {
         let saved = OSAllocatedUnfairLock<Data?>(initialState: nil)
         let store = PaykitWalletBackupStore(load: { saved.withLock { $0 } }, save: { data in saved.withLock { $0 = data } })
@@ -731,7 +808,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         let wipe = Task { try await lifecycle.wipe() }
         await waitUntil { recorder.attempt?.isCurrent == false }
         recorder.release()
-        await start.value
+        _ = await start.value
         try await wipe.value
 
         XCTAssertEqual(recorder.events, ["marker refused", "close wallet1", "remove store"])
@@ -760,7 +837,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertEqual(recorder.events, ["wake"], "The start waits for the wake, so it never finds the store in use")
         recorder.release()
         _ = await wake.value
-        await start.value
+        _ = await start.value
         let wakeWhileOpen = await lifecycle.whileClosed { _ -> Bool? in true }
         XCTAssertNil(wakeWhileOpen, "No wake opens a second handle while the app holds the wallet")
         await lifecycle.shutdown()
@@ -918,13 +995,35 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         let shutdown = Task { await lifecycle.shutdown() }
         await waitUntil { recorder.attempt?.isCurrent == false }
         recorder.release()
-        await start.value
-        await queued.value
+        _ = await start.value
+        _ = await queued.value
         await shutdown.value
 
         XCTAssertEqual(recorder.events, ["marker refused", "close wallet1"])
         let wallet = await lifecycle.wallet
         XCTAssertNil(wallet)
+    }
+
+    func testAStartAnswersWithWhatKeptTheWalletClosed() async {
+        for (failure, wallet) in [(WalletError.SignerRestoreRequired, nil), (nil, nil), (nil, "wallet")] as [(WalletError?, String?)] {
+            let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+                open: { _ in
+                    if let failure {
+                        throw failure
+                    }
+                    return wallet
+                },
+                close: { _ in },
+                feed: { _ in },
+                removeStore: {}
+            ))
+
+            let answer = await lifecycle.start()
+
+            XCTAssertEqual(PaykitWalletService.isManagedElsewhere(answer), failure != nil)
+            XCTAssertEqual(answer == nil, failure == nil)
+            await lifecycle.shutdown()
+        }
     }
 
     func testOnlyANewSignInAllowsAnotherSignerRestore() async {
@@ -1124,26 +1223,45 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(reset(marker, store: false, database: false), Reset(dropMarker: true))
     }
 
-    func testTheWalletOpensOnlyForAnIdentityBitkitHoldsTheKeyOf() {
-        XCTAssertEqual(PaykitWalletService.heldSecretKeyHex(isLinkedFromRing: false, storedKey: { "key" }), "key")
-        XCTAssertNil(
-            PaykitWalletService.heldSecretKeyHex(isLinkedFromRing: true, storedKey: { "key" }),
-            "Ring signs for a pubky linked from it, so nothing here enrolls it or restores its signer"
-        )
-        XCTAssertNil(PaykitWalletService.heldSecretKeyHex(isLinkedFromRing: false, storedKey: { nil }), "No stored key")
-        XCTAssertNil(PaykitWalletService.heldSecretKeyHex(isLinkedFromRing: false, storedKey: { "" }), "An empty stored key")
+    func testTheWalletOpensWithTheKeyBitkitHoldsOrTheOneRingShares() {
+        let ring = (sourceApp: SharedPubkyKeychain.ringSourceApp, pubky: "pubkyA")
+        func key(adopted: (sourceApp: String, pubky: String)? = nil, stored: String? = nil, shared: String? = nil) -> String? {
+            PaykitWalletService.heldSecretKeyHex(adopted: adopted, storedKey: { stored }, sharedKey: { sourceApp, pubky in
+                XCTAssertEqual([sourceApp, pubky], [ring.sourceApp, ring.pubky])
+                return shared
+            })
+        }
+
+        XCTAssertEqual(key(stored: "key", shared: "shared"), "key")
+        XCTAssertNil(key(), "No stored key")
+        XCTAssertNil(key(stored: ""), "An empty stored key")
+        XCTAssertEqual(key(adopted: ring, stored: "key", shared: "shared"), "shared", "Never the key of an identity held before the link")
+        XCTAssertNil(key(adopted: ring, stored: "key"), "Ring no longer shares it")
     }
 
-    func testAfterAnUpgradeFrom32TheWalletStaysClosedForAnIdentityLinkedFromRing() {
+    func testAfterAnUpgradeFrom32TheWalletOpensForAnIdentityLinkedFromRing() {
         snapshotAppDefaults("adoptedPubkySourceApp", "adoptedPubkyPubky")
-        // As 3.2 stores the link, next to the key of an identity Bitkit held before it.
+        // As 3.2 stores the link.
+        let pubky = "pubky" + String(repeating: "y", count: 52)
         UserDefaults.standard.set("app.pubkyring", forKey: "adoptedPubkySourceApp")
-        UserDefaults.standard.set("pubky" + String(repeating: "y", count: 52), forKey: "adoptedPubkyPubky")
-        XCTAssertNil(PaykitWalletService.heldSecretKeyHex(storedKey: { "key" }), "Ring's identity is never signed for")
+        UserDefaults.standard.set(pubky, forKey: "adoptedPubkyPubky")
 
-        UserDefaults.standard.removeObject(forKey: "adoptedPubkySourceApp")
-        UserDefaults.standard.removeObject(forKey: "adoptedPubkyPubky")
-        XCTAssertEqual(PaykitWalletService.heldSecretKeyHex(storedKey: { "key" }), "key", "An identity made in Bitkit")
+        let key = PaykitWalletService.heldSecretKeyHex(sharedKey: { $0 == "app.pubkyring" && $1 == pubky ? "shared" : nil })
+
+        XCTAssertEqual(key, "shared")
+    }
+
+    func testOnlyAnotherInstallationSigningMeansTheIdentityIsManagedElsewhere() {
+        for failure in [WalletError.NotSigner, WalletError.SignerRestoreRequired] {
+            XCTAssertTrue(PaykitWalletService.isManagedElsewhere(failure))
+        }
+        let others: [Error?] = [
+            nil, WalletError.EnrollmentConflict, WalletError.ApprovalRefused, WalletError.RuntimeUnavailable,
+            WalletError.Storage(failure: .InUse), PubkyServiceError.identityChanged, CancellationError(),
+        ]
+        for failure in others {
+            XCTAssertFalse(PaykitWalletService.isManagedElsewhere(failure), "\(String(describing: failure)) says nothing about the signer")
+        }
     }
 
     func testAHomeserverDeleteSucceedsOnlyOnceTheFileIsGone() async {

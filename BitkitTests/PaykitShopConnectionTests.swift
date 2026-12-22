@@ -126,6 +126,33 @@ final class PaykitShopConnectionTests: XCTestCase {
     }
 
     @MainActor
+    func testNothingIsSharedForAPubkyAnotherAppManages() async {
+        let manager = makeManager()
+        let shop = FakeShopApproval(manager: manager) { _ in XCTFail("Nothing must be sent") }
+        shop.host.reviewErrors = [WalletError.NotSigner]
+
+        do {
+            try await shop.connect(shopTestAuthUrl())
+            XCTFail("Expected a refusal")
+        } catch WalletError.NotSigner {
+            XCTAssertTrue(manager.accounts.isEmpty)
+            XCTAssertEqual(shop.host.calls, ["review"])
+        } catch {
+            XCTFail("Unexpected error \(error)")
+        }
+    }
+
+    @MainActor
+    func testNothingIsSharedWhileTheKeyOfThePubkyCantBeRead() async {
+        let manager = makeManager()
+        let shop = FakeShopApproval(manager: manager, secretKeyHex: nil) { _ in XCTFail("Nothing must be sent") }
+
+        await assertThrows(PaykitAppApprovalError.walletUnavailable) { try await shop.connect(shopTestAuthUrl()) }
+        XCTAssertTrue(manager.accounts.isEmpty)
+        XCTAssertEqual(shop.host.calls, [])
+    }
+
+    @MainActor
     func testShopWithoutAClaimIsApprovedWithoutAnAccount() async throws {
         let manager = makeManager()
         let shop = FakeShopApproval(manager: manager) { _ in XCTFail("The link asks for no answer") }
@@ -468,7 +495,8 @@ struct FakeShopApproval {
     nonisolated static let certificate = Data(repeating: 0xCE, count: 668)
 
     let manager: Bitkit.WatchOnlyAccountManager
-    let secretKeyHex: String
+    /// Nil when Bitkit can't read the key of the pubky, as when Pubky Ring no longer shares it.
+    let secretKeyHex: String?
     let usdtAddress: String?
     var outcome: Result<AppApprovalOutcome, Error>
     var requestHash: Data?
@@ -482,7 +510,7 @@ struct FakeShopApproval {
     private let deliver: @MainActor (Message) async throws -> Void
 
     init(
-        manager: Bitkit.WatchOnlyAccountManager, secretKeyHex: String = shopTestSecretKeyHex, usdtAddress: String? = nil,
+        manager: Bitkit.WatchOnlyAccountManager, secretKeyHex: String? = shopTestSecretKeyHex, usdtAddress: String? = nil,
         outcome: Result<AppApprovalOutcome, Error> = .success(.completed), deliver: @escaping @MainActor (Message) async throws -> Void = { _ in }
     ) {
         self.manager = manager
