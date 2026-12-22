@@ -960,6 +960,7 @@
 "pubky_auth__service_unconfirmed" = "Revise el servicio. Si no está conectado, vuelva a iniciar sesión desde él.";
 "pubky_auth__service_sign_in_again" = "Vuelva a iniciar sesión desde el servicio.";
 "pubky_auth__service_other_signer" = "Otra aplicación o dispositivo administra este pubky. Apruebe la solicitud allí.";
+"pubky_auth__service_label_taken" = "Ya hay otra aplicación conectada con este nombre. Desconéctela en Aplicaciones autorizadas y vuelva a iniciar sesión desde el servicio.";
 "profile__auth_error_signup_code_rejected" = "El homeserver no aceptó este código de registro. Vuelva a intentarlo o use otro enlace de registro.";
 "wallet__onchain_abandon" = "Cancelar pago vencido";
 "wallet__onchain_abandon_note" = "La solicitud de este pago ya no está activa. Bitkit primero revisa la red y luego devuelve las monedas del pago a tu billetera para que el pago original nunca se confirme. Esto tiene una comisión de red.";

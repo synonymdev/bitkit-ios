@@ -959,6 +959,7 @@
 "pubky_auth__service_unconfirmed" = "Sprawdź usługę. Jeśli nie masz połączenia, zaloguj się z niej ponownie.";
 "pubky_auth__service_sign_in_again" = "Zaloguj się ponownie z usługi.";
 "pubky_auth__service_other_signer" = "Tym pubky zarządza inna aplikacja lub inne urządzenie. Zatwierdź żądanie tam.";
+"pubky_auth__service_label_taken" = "Pod tą nazwą jest już połączona inna aplikacja. Odłącz ją w Autoryzowanych aplikacjach, a następnie zaloguj się ponownie z usługi.";
 "profile__auth_error_signup_code_rejected" = "Serwer domowy nie zaakceptował tego kodu rejestracyjnego. Spróbuj ponownie lub użyj innego linku rejestracyjnego.";
 "wallet__onchain_abandon" = "Anuluj wygasłą płatność";
 "wallet__onchain_abandon_note" = "Żądanie płatności nie jest już aktywne. Bitkit najpierw sprawdza sieć, a potem odsyła monety z tej płatności do Twojego portfela, aby pierwotna płatność nigdy nie została potwierdzona. Wiąże się to z opłatą sieciową.";

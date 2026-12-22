@@ -11,6 +11,8 @@ enum PaykitAppApprovalError: Error {
     case dropped
     /// The app is approved, though nothing tells whether its sign-in went through.
     case unconfirmed
+    /// Another connected app asks for payments under the same label.
+    case labelTaken
 }
 
 /// The `WalletHost` calls about the identity's other apps, so they can run against a fake.
@@ -85,13 +87,6 @@ struct PaykitAppApproval: Sendable {
     var progress = PaykitAppApprovalProgress.shared
     var now: @Sendable () -> Date = { Date() }
 
-    /// Approves the shop whose sign-in `link` the user accepted.
-    func approve(_ shop: PaykitShopRequest, link: String) async throws -> AppApprovalOutcome {
-        let secretKeyHex = try await open(link: link)
-        let app = try await review(link: link, secretKeyHex: secretKeyHex)
-        return try await approve(app, of: shop, secretKeyHex: secretKeyHex)
-    }
-
     /// The key that signs for `link`, with the Paykit wallet open; throws when the link names another pubky.
     func open(link: String) async throws -> String {
         try await open { secretKeyHex in
@@ -113,6 +108,14 @@ struct PaykitAppApproval: Sendable {
     /// Paykit's own check of the request in `link`. Nothing is signed or sent for it.
     func review(link: String, secretKeyHex: String) async throws -> ReviewedApp {
         try await callSigner(secretKeyHex) { try await $0.reviewApp(identitySecret: $1, link: link) }
+    }
+
+    /// Refuses a shop that would share its label with another connected app: nothing would tell their payment requests apart.
+    func requireFreeLabel(for shop: PaykitShopRequest, secretKeyHex: String) async throws {
+        let apps = try await callSigner(secretKeyHex) { try await $0.apps(identitySecret: $1) }
+        let scope = AppScope.requestLabel(label: shop.label)
+        guard !apps.contains(where: { $0.standing == .listed && $0.appId != shop.appId && $0.scopes?.contains(scope) == true })
+        else { throw PaykitAppApprovalError.labelTaken }
     }
 
     /// Approves the shop the user accepted. A review is approved once: another try needs a new review and the user's next yes.

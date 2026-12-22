@@ -431,6 +431,15 @@ final class PaykitAppApprovalTests: XCTestCase {
     }
 }
 
+private extension PaykitAppApproval {
+    /// The steps a shop without a claim goes through.
+    func approve(_ shop: PaykitShopRequest, link: String) async throws -> AppApprovalOutcome {
+        let secretKeyHex = try await open(link: link)
+        let app = try await review(link: link, secretKeyHex: secretKeyHex)
+        return try await approve(app, of: shop, secretKeyHex: secretKeyHex)
+    }
+}
+
 /// Paykit's side of an approval; it records the calls and answers what the test sets.
 final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     var isOpen = true

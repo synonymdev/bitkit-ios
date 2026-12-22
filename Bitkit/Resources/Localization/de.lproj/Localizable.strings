@@ -957,6 +957,7 @@
 "pubky_auth__service_unconfirmed" = "Prüfe den Dienst. Falls du nicht verbunden bist, melde dich von dort erneut an.";
 "pubky_auth__service_sign_in_again" = "Bitte melde dich vom Dienst aus erneut an.";
 "pubky_auth__service_other_signer" = "Eine andere App oder ein anderes Gerät verwaltet diesen pubky. Genehmige die Anfrage dort.";
+"pubky_auth__service_label_taken" = "Unter diesem Namen ist bereits eine andere App verbunden. Trenne sie unter Autorisierte Apps und melde dich dann vom Dienst aus erneut an.";
 "profile__auth_error_signup_code_rejected" = "Der Homeserver hat diesen Registrierungscode nicht akzeptiert. Versuche es erneut oder verwende einen anderen Registrierungslink.";
 "wallet__onchain_abandon" = "Abgelaufene Zahlung stornieren";
 "wallet__onchain_abandon_note" = "Die Zahlungsanforderung ist nicht mehr aktiv. Bitkit prüft zuerst das Netzwerk und schickt die Coins der Zahlung dann zurück in deine Wallet, damit die ursprüngliche Zahlung nie bestätigt wird. Dafür fällt eine Netzwerkgebühr an.";

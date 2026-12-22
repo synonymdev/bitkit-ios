@@ -874,6 +874,7 @@
 "pubky_auth__service_unconfirmed" = "Verifique o serviço. Se não estiver ligado, inicie sessão novamente a partir dele.";
 "pubky_auth__service_sign_in_again" = "Inicie sessão novamente a partir do serviço.";
 "pubky_auth__service_other_signer" = "Outra aplicação ou dispositivo gere este pubky. Aprove o pedido aí.";
+"pubky_auth__service_label_taken" = "Já existe outra aplicação ligada com este nome. Desligue-a em Aplicações autorizadas e inicie sessão novamente a partir do serviço.";
 "profile__auth_error_signup_code_rejected" = "O homeserver não aceitou este código de registo. Tente novamente ou utilize outra ligação de registo.";
 "watch_only_accounts__active_section" = "Contas ativas";
 "watch_only_accounts__copy_xpub" = "Copiar xpub";

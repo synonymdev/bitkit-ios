@@ -42,6 +42,7 @@ struct PaykitShopConnection {
     var accountManager = WatchOnlyAccountManager.shared
     var answers = PaykitShopAnswers.shared
     var approval = PaykitAppApproval()
+    var records = PaykitAppRecords()
     var sign: Sign = { label, fields in
         guard let wallet = await PaykitWalletService.shared.nativeWallet else { throw PaykitAppApprovalError.walletUnavailable }
         return try await wallet.signStatement(label: label, fields: fields)
@@ -67,10 +68,12 @@ struct PaykitShopConnection {
         isUsdtEnabled: () -> Bool
     ) async throws -> AppApprovalOutcome {
         guard let shop = request.shop else { throw PubkyAuthRequestError.unsupportedAppRequest }
-        guard let claim = request.bitkitClaim else { return try await approval.approve(shop, link: request.rawUrl) }
         let secretKeyHex = try await approval.open(link: request.rawUrl)
         // Before anything is shared, so a link Paykit refuses gets nothing.
         let app = try await approval.review(link: request.rawUrl, secretKeyHex: secretKeyHex)
+        try await approval.requireFreeLabel(for: shop, secretKeyHex: secretKeyHex)
+        records.setName(request.clientID, of: shop.appId)
+        guard let claim = request.bitkitClaim else { return try await approval.approve(app, of: shop, secretKeyHex: secretKeyHex) }
         let seller = try Seller(secretKeyHex: secretKeyHex)
         let owner = seller.shop(appId: shop.appId)
         let made = answer(for: shop)

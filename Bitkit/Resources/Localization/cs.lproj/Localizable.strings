@@ -959,6 +959,7 @@
 "pubky_auth__service_unconfirmed" = "Zkontrolujte službu. Pokud nejste připojeni, přihlaste se z ní znovu.";
 "pubky_auth__service_sign_in_again" = "Přihlaste se prosím ze služby znovu.";
 "pubky_auth__service_other_signer" = "Tento pubky spravuje jiná aplikace nebo zařízení. Schvalte požadavek tam.";
+"pubky_auth__service_label_taken" = "Pod tímto názvem je už připojena jiná aplikace. Odpojte ji v Autorizovaných aplikacích a pak se ze služby přihlaste znovu.";
 "profile__auth_error_signup_code_rejected" = "Homeserver tento registrační kód nepřijal. Zkuste to znovu nebo použijte jiný registrační odkaz.";
 "wallet__onchain_abandon" = "Zrušit platbu po vypršení platnosti";
 "wallet__onchain_abandon_note" = "Žádost o tuto platbu už není aktivní. Bitkit nejprve zkontroluje síť a pak vrátí mince z této platby do vaší peněženky, aby se původní platba nikdy nepotvrdila. Stojí to síťový poplatek.";

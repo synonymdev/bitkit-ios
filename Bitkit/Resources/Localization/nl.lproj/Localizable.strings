@@ -957,6 +957,7 @@
 "pubky_auth__service_unconfirmed" = "Controleer de dienst. Als u niet verbonden bent, log dan opnieuw in vanuit de dienst.";
 "pubky_auth__service_sign_in_again" = "Log opnieuw in vanuit de dienst.";
 "pubky_auth__service_other_signer" = "Een andere app of een ander apparaat beheert deze pubky. Keur het verzoek daar goed.";
+"pubky_auth__service_label_taken" = "Er is al een andere app onder deze naam verbonden. Ontkoppel die in Geautoriseerde apps en log daarna opnieuw in vanuit de dienst.";
 "profile__auth_error_signup_code_rejected" = "De homeserver heeft deze aanmeldcode niet geaccepteerd. Probeer het opnieuw of gebruik een andere aanmeldlink.";
 "wallet__onchain_abandon" = "Verlopen betaling annuleren";
 "wallet__onchain_abandon_note" = "Het verzoek voor deze betaling is niet meer actief. Bitkit controleert eerst het netwerk en stuurt de munten van de betaling dan terug naar je wallet, zodat de oorspronkelijke betaling nooit bevestigd kan worden. Hiervoor betaal je netwerkkosten.";

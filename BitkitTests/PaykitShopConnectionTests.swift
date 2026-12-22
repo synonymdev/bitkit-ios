@@ -136,6 +136,54 @@ final class PaykitShopConnectionTests: XCTestCase {
         XCTAssertTrue(manager.accounts.isEmpty)
     }
 
+    // MARK: - Two shops under one label
+
+    @MainActor
+    func testShopWithTheLabelOfAConnectedOneIsRefusedBeforeAnythingIsShared() async {
+        for claim in [PubkyAuthClaim.watchOnlyAccountV1, nil] {
+            let manager = makeManager()
+            let shop = FakeShopApproval(manager: manager) { _ in XCTFail("Nothing must be sent") }
+            shop.host.apps = [connectedShop(8, label: "shop-1")]
+
+            await assertThrows(PaykitAppApprovalError.labelTaken) { try await shop.connect(shopTestAuthUrl(claim: claim)) }
+
+            XCTAssertTrue(manager.accounts.isEmpty)
+            XCTAssertEqual(shop.host.calls, ["review"])
+        }
+    }
+
+    @MainActor
+    func testLabelIsFreeForItsOwnShopAndAfterADisconnect() async throws {
+        let others = [
+            connectedShop(7, label: "shop-1"),
+            connectedShop(8, label: "shop-2"),
+            connectedShop(8, label: "shop-1", .revoking(atDispatch: false)),
+            connectedShop(8, label: "shop-1", .removed),
+        ]
+        for other in others {
+            let shop = FakeShopApproval(manager: makeManager())
+            shop.host.apps = [other]
+
+            let outcome = try await shop.connect(shopTestAuthUrl())
+
+            XCTAssertEqual(outcome, .completed, "\(other.standing)")
+        }
+    }
+
+    @MainActor
+    func testApprovedShopKeepsTheNameItGaveItself() async throws {
+        let shop = FakeShopApproval(manager: makeManager())
+        try await shop.connect(shopTestAuthUrl())
+        XCTAssertEqual(shop.records.name(of: Data(repeating: 7, count: 16)), "shop.test")
+    }
+
+    private func connectedShop(_ shop: UInt8, label: String, _ standing: AppStandingView = .listed) -> AppSummaryView {
+        AppSummaryView(
+            appId: Data(repeating: shop, count: 16), standing: standing,
+            scopes: [.requestLabel(label: label), .settlements, .contacts], expiresAtMs: 1, appRecordPath: "/pub/\(shop)"
+        )
+    }
+
     // MARK: - Trying again
 
     @MainActor
@@ -423,6 +471,7 @@ struct FakeShopApproval {
     var isUsdtEnabled: () -> Bool = { true }
     var sign: @MainActor (_ label: String, _ fields: [Data]) -> Data = { Data(SHA512.hash(data: signedBytes($0, $1))) }
     let host = FakeAppHost()
+    let records = PaykitAppRecords(defaults: UserDefaults(suiteName: "FakeShopApproval") ?? .standard)
     private let answers = PaykitShopAnswers()
     private let deliver: @MainActor (Message) async throws -> Void
 
@@ -440,7 +489,7 @@ struct FakeShopApproval {
 
     private var connection: PaykitShopConnection {
         PaykitShopConnection(
-            accountManager: manager, answers: answers, approval: host.approval(secretKeyHex: secretKeyHex),
+            accountManager: manager, answers: answers, approval: host.approval(secretKeyHex: secretKeyHex), records: records,
             sign: { [sign] label, fields in await SignedStatement(signature: sign(label, fields), certificate: Self.certificate) },
             deliver: { [deliver] _, claim, message in try await deliver(Message(claim: claim, bytes: message)) }
         )

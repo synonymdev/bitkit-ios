@@ -947,6 +947,7 @@
 "pubky_auth__service_unconfirmed" = "Check the service. If you aren't connected, sign in from it again.";
 "pubky_auth__service_sign_in_again" = "Please sign in from the service again.";
 "pubky_auth__service_other_signer" = "Another app or device manages this pubky. Approve the request there.";
+"pubky_auth__service_label_taken" = "A different app is already connected under this name. Disconnect it in Authorized Apps, then sign in from the service again.";
 "profile__auth_error_signup_code_rejected" = "The homeserver did not accept this signup code. Try again or use another signup link.";
 "watch_only_accounts__active_section" = "Active accounts";
 "watch_only_accounts__copy_xpub" = "Copy xpub";
