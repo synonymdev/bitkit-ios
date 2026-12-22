@@ -393,24 +393,38 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertEqual(old.signerId, Data([1]))
     }
 
-    /// Also with a signer ID in the backup, as once the user passed the pubky on in Ring.
-    func testAPubkyLinkedFromRingNeverTakesItsSignerBack() async throws {
+    /// After a reinstall the signer ID in the backup tells whether Bitkit is still the signer or Ring took over.
+    func testAPubkyLinkedFromRingRestoresItsSignerOnlyWhileThatIsStillBitkit() async throws {
+        let pubky = String(repeating: "y", count: 52)
         let (account, backup) = (Account(), Backup())
-        let ring = (sourceApp: SharedPubkyKeychain.ringSourceApp, pubky: "pubkyA")
-        _ = try await open(flow(FakeSteps(account: account), MemoryStateStore(), backup))
-        let steps = FakeSteps(account: account)
+        SharedSignerId.removeAll()
+        defer { SharedSignerId.removeAll() }
+        func openAfterReinstall(_ steps: FakeSteps) async throws -> String {
+            let attempt = PaykitOpenAttempt()
+            return try await PaykitWalletService.sharingSignerId(
+                backup.signerIds, attempt: attempt, adopted: (SharedPubkyKeychain.ringSourceApp, pubky)
+            ) {
+                try await open(flow(steps, MemoryStateStore(), backup), attempt: attempt)
+            }
+        }
+        _ = try await openAfterReinstall(FakeSteps(account: account))
 
+        let ours = FakeSteps(account: account)
+        let wallet = try await openAfterReinstall(ours)
+        XCTAssertEqual(wallet, "wallet")
+        XCTAssertTrue(ours.isSigner)
+        XCTAssertEqual(SharedSignerId.shared(for: pubky), "02", "Ring compares it with the public record")
+
+        let ring = UUID()
+        (account.signer, account.signerId) = (ring, Data([9]))
         do {
-            _ = try await flow(steps, MemoryStateStore(), backup).open(
-                identitySecret: Data([9]), dispatchOrigin: "https://dispatch.example",
-                takeSignerRestore: PaykitWalletService.signerRestore(PaykitOpenAttempt(), adopted: ring)
-            )
+            _ = try await openAfterReinstall(FakeSteps(account: account))
             XCTFail("expected the open to fail")
-        } catch WalletError.SignerRestoreRequired {}
-
-        XCTAssertEqual(steps.calls, [.begin, .prepare, .approve])
-        XCTAssertEqual(backup.saved, [Data([1])])
-        XCTAssertNoThrow(try PaykitWalletService.signerRestore(PaykitOpenAttempt(), adopted: nil)())
+        } catch {
+            XCTAssertTrue(PaykitWalletService.isManagedElsewhere(error), "Bitkit asks Ring")
+        }
+        XCTAssertEqual(account.signer, ring)
+        XCTAssertNil(SharedSignerId.shared(for: pubky))
     }
 
     func testOnlyAPubkyLinkedFromRingSharesItsSignerIdWhileBitkitSigns() async {
