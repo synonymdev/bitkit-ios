@@ -132,12 +132,26 @@ final class SparkRelaunchActivityTests: XCTestCase {
     func testAnOnchainPaymentToARequestsAddressNamesItsPayer() {
         let payer = "pubky" + String(repeating: "y", count: 52)
         let address = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
-        let order = PaykitSentRequest(
-            id: UUID(), payer: payer, sats: 20, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: address
-        )
+        let order = onchainOrder(payer: payer, address: address)
 
-        XCTAssertEqual(PaykitSentRequest.payer(forAddress: address.uppercased(), in: [order]), payer)
-        XCTAssertNil(PaykitSentRequest.payer(forAddress: "bcrt1qother", in: [order]), "Only the request sent with that address names its payer")
+        XCTAssertEqual(PaykitSentRequest.payer(forAddresses: ["bcrt1qchange", address.uppercased()], in: [order]), payer)
+        XCTAssertNil(PaykitSentRequest.payer(forAddresses: ["bcrt1qother"], in: [order]), "Only the request sent with that address names its payer")
+    }
+
+    func testOneTransactionPayingRequestsOfTwoPayersNamesNeither() {
+        let payer = "pubky" + String(repeating: "y", count: 52)
+        let other = "pubky" + String(repeating: "o", count: 52)
+        let orders = [
+            onchainOrder(payer: payer, address: "bcrt1qone"), onchainOrder(payer: payer, address: "bcrt1qtwo"),
+            onchainOrder(payer: other, address: "bcrt1qthree"),
+        ]
+
+        XCTAssertEqual(PaykitSentRequest.payer(forAddresses: ["bcrt1qone", "bcrt1qtwo"], in: orders), payer)
+        XCTAssertNil(PaykitSentRequest.payer(forAddresses: ["bcrt1qone", "bcrt1qthree"], in: orders))
+    }
+
+    private func onchainOrder(payer: String, address: String) -> PaykitSentRequest {
+        PaykitSentRequest(id: UUID(), payer: payer, sats: 20, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: address)
     }
 
     func testASwapHoldPaymentIsRecordedWithTheSwapsAmountFeeAndNote() async throws {

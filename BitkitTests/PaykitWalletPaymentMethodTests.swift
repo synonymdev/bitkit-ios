@@ -45,7 +45,6 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _onchainLookupGate: (@Sendable () async -> Void)?
         private var _receivedLightning: [String: (at: UInt64, msats: UInt64)] = [:]
         private var _receivedOnchain: (txid: String, address: String, paidSats: UInt64, at: UInt64)?
-        private var _onchainLookups: [String?] = []
         private var _onchainLookupError: Error?
         private var _lightningLookupError: Error?
         private var _lightningSends: [LightningSend] = []
@@ -165,10 +164,6 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             locked { _onchainLookupError = error }
         }
 
-        var onchainLookups: [String?] {
-            locked { _onchainLookups }
-        }
-
         func setReceivedOnchain(txid: String, address: String, paidSats: UInt64, at: UInt64) {
             locked { _receivedOnchain = (txid, address, paidSats, at) }
         }
@@ -268,14 +263,12 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             return locked { _receivedLightning[paymentHash].flatMap { msats <= $0.msats ? $0.at : nil } }
         }
 
-        /// Without an address, the payment to the one known address counts, as one to a Paykit endpoint would.
-        func receivedOnchain(txid: String, address: String?, sats: UInt64) async throws -> UInt64? {
+        func receivedOnchain(txid: String, address: String, sats: UInt64) async throws -> UInt64? {
             if let error = locked({ _onchainLookupError }) {
                 throw error
             }
             return locked {
-                _onchainLookups.append(address)
-                guard let received = _receivedOnchain, received.txid == txid, address.map({ $0 == received.address }) ?? true,
+                guard let received = _receivedOnchain, received.txid == txid, address == received.address,
                       sats <= received.paidSats
                 else {
                     return nil
@@ -2008,26 +2001,44 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertNil(wrongKind)
     }
 
-    func testVerifyAsksTheRailWithNoAddressWhenTheProofNamesNone() async throws {
+    func testAPaymentToOneOfOurAddressesCreditsNoRequestThatNamesNoAddress() async throws {
+        // A contact names a transaction someone else paid to our public address.
         rails.setReceivedOnchain(txid: txid, address: address, paidSats: 1500, at: 1234)
-        func proof(sats: UInt64) -> MethodProof {
-            MethodProof(
-                endpoint: p2wpkh, payload: nil, amount: PaykitBitcoin.amount(sats: sats), attemptId: "a",
-                proofJson: PaykitBitcoin.Proof.onchain(txid: txid).json
-            )
+        let proof = MethodProof(
+            endpoint: p2wpkh, payload: nil, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "a",
+            proofJson: PaykitBitcoin.Proof.onchain(txid: txid).json
+        )
+
+        let credited = try await method().verify(proof: proof)
+
+        XCTAssertNil(credited)
+    }
+
+    func testANamedAddressCountsOnlyWhatPaidIt() async throws {
+        func output(_ address: String, sats: Int64) -> LDKNode.TxOutput {
+            LDKNode.TxOutput(scriptpubkey: "", scriptpubkeyType: "v0_p2wpkh", scriptpubkeyAddress: address, value: sats, n: 0)
+        }
+        let payment = LDKNode.PaymentDetails(
+            id: "1", kind: .onchain(txid: txid, status: .confirmed(blockHash: "00", height: 1, timestamp: 1234)),
+            amountMsat: 9_000_000, feePaidMsat: 0, direction: .inbound, status: .succeeded, latestUpdateTimestamp: 1234
+        )
+        func received(_ requestSats: Int64) async throws -> UInt64? {
+            let outputs = [output("bcrt1qrequest", sats: requestSats), output("bcrt1qother", sats: 7500)]
+            let reads = PaykitOnchainReads(payments: { [payment] }, outputs: { [txid = self.txid] in $0 == txid.lowercased() ? outputs : nil })
+            return try await PaykitLivePaymentRails(onchainReads: reads)
+                .receivedOnchain(txid: txid.uppercased(), address: "bcrt1qrequest", sats: 1500)
         }
 
-        let paid = try await method().verify(proof: proof(sats: 1500))
-        let tooMuch = try await method().verify(proof: proof(sats: 1501))
+        let paid = try await received(1500)
+        let short = try await received(1499)
 
-        XCTAssertEqual(paid, 1234, "A subscription period names no destination, so its proof carries no address")
-        XCTAssertNil(tooMuch)
-        XCTAssertEqual(rails.onchainLookups, [nil, nil])
+        XCTAssertEqual(paid, 1_234_000)
+        XCTAssertNil(short, "The wallet's inbound amount, change included, never counts")
     }
 
     func testAnOnchainLookupThatFailsLeavesTheProofUnprovenAndCancellationIsPassedOn() async throws {
         let proof = MethodProof(
-            endpoint: p2wpkh, payload: nil, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "a",
+            endpoint: p2wpkh, payload: address, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "a",
             proofJson: PaykitBitcoin.Proof.onchain(txid: txid).json
         )
         rails.failOnchainLookups(with: PaykitRailUnavailable())
@@ -2051,8 +2062,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
                 withUnsafeCurrentTask { $0?.cancel() }
                 return []
             },
-            outputs: { _ in [] },
-            isPaykitAddress: { _ in true }
+            outputs: { _ in [] }
         ))
         let check = Task { try await rails.receivedOnchain(txid: txid, address: address, sats: 1) }
 
@@ -2097,71 +2107,6 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
                 XCTAssertTrue(error is CancellationError)
             }
         }
-    }
-
-    func testAnAddresslessProofCountsOnlyOutputsToAddressesHandedOutAsPaykitEndpoints() async throws {
-        let paykitAddress = "bcrt1qpaykit"
-        let fresh = "bcrt1qfresh"
-        func output(_ address: String, sats: Int64) -> LDKNode.TxOutput {
-            LDKNode.TxOutput(scriptpubkey: "", scriptpubkeyType: "v0_p2wpkh", scriptpubkeyAddress: address, value: sats, n: 0)
-        }
-        let lookups = OSAllocatedUnfairLock<[String]>(initialState: [])
-        func rails(
-            outputs: [LDKNode.TxOutput],
-            isPaykitAddress: @escaping @Sendable (String) async throws -> Bool = { $0 == "bcrt1qpaykit" }
-        ) -> PaykitLivePaymentRails {
-            let payment = LDKNode.PaymentDetails(
-                id: "1", kind: .onchain(txid: txid, status: .confirmed(blockHash: "00", height: 1, timestamp: 1234)),
-                amountMsat: 9_000_000, feePaidMsat: 0, direction: .inbound, status: .succeeded, latestUpdateTimestamp: 1234
-            )
-            return PaykitLivePaymentRails(onchainReads: PaykitOnchainReads(
-                payments: { [payment] },
-                outputs: { txid in
-                    lookups.withLock { $0.append(txid) }
-                    return outputs
-                },
-                isPaykitAddress: isPaykitAddress
-            ))
-        }
-
-        let paid = try await rails(outputs: [output(paykitAddress, sats: 1500), output(fresh, sats: 7500)])
-            .receivedOnchain(txid: txid.uppercased(), address: nil, sats: 1500)
-        let short = try await rails(outputs: [output(paykitAddress, sats: 1499), output(fresh, sats: 7500)])
-            .receivedOnchain(txid: txid, address: nil, sats: 1500)
-        // A Spark withdrawal, a Spark exit sweep or a channel close or sweep pays a fresh address only.
-        let own = try await rails(outputs: [output(fresh, sats: 9000)]).receivedOnchain(txid: txid, address: nil, sats: 1500)
-        let named = try await rails(outputs: [output(fresh, sats: 9000)]).receivedOnchain(txid: txid, address: fresh, sats: 1500)
-
-        XCTAssertEqual(paid, 1_234_000)
-        XCTAssertNil(short, "The wallet's inbound amount, change included, never counts")
-        XCTAssertNil(own)
-        XCTAssertEqual(named, 1_234_000, "A proof naming its address counts what paid that address")
-        XCTAssertEqual(Set(lookups.withLock { $0 }), [txid.lowercased()], "Looked up by the lowercase txid")
-
-        do {
-            _ = try await rails(outputs: [output(paykitAddress, sats: 1500)], isPaykitAddress: { _ in throw PaykitRailUnavailable() })
-                .receivedOnchain(txid: txid, address: nil, sats: 1500)
-            XCTFail("A failed address lookup never reads as an address Bitkit never handed out")
-        } catch {}
-    }
-
-    func testALegacyPublicAddressIsAPaykitAddressAndAFreshOneIsNot() async throws {
-        let suite = "PaykitAddresses-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(["bcrt1qlegacy"], forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey)
-        let store = ReceiveAddressReservationStore(defaults: defaults, operations: .init(
-            resolve: { _, index in "bcrt1qreserved\(index)" },
-            reveal: { _, _, _ in }
-        ))
-
-        let legacy = try await store.isPaykitAddress("bcrt1qlegacy")
-        XCTAssertTrue(legacy)
-        let fresh = try await store.isPaykitAddress("bcrt1qfresh")
-        XCTAssertFalse(fresh)
-        await store.restoreBackup(["nativeSegwit": 2])
-        let underCeiling = try await store.isPaykitAddress("bcrt1qreserved1")
-        XCTAssertFalse(underCeiling, "An index known only from a restored backup's ceiling never counts")
     }
 
     func testSettlementIdNamesTheProofsSettlement() throws {

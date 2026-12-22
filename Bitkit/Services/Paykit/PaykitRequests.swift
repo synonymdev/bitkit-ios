@@ -13,6 +13,15 @@ enum PaykitPayResult: Equatable {
     case refused(code: String)
     /// Paykit can't tell whether the payment went out: it may have, so it is shown as on its way, never as unsent.
     case unknown
+
+    /// Whether money left or may have, so the request is not offered for payment again.
+    var mayHaveGoneOut: Bool {
+        switch self {
+        case let .outcome(outcome): PaykitOutcomeRank(outcome) != .failed
+        case .unknown: true
+        case .mayBePaid, .refused: false
+        }
+    }
 }
 
 /// A request this identity sent: the host's own order, kept before Paykit sends it.
@@ -48,9 +57,12 @@ struct PaykitSentRequest: Codable, Identifiable, Equatable {
         orders.first { $0.hasInvoice(paymentHash: paymentHash) }?.payer
     }
 
-    /// The payer of the sent request with the on-chain `address`, which a payment received there shows as its contact.
-    static func payer(forAddress address: String, in orders: [PaykitSentRequest]) -> String? {
-        orders.first { $0.address.map { $0.caseInsensitiveCompare(address) == .orderedSame } == true }?.payer
+    /// The payer of the sent requests with these on-chain `addresses`, all paid by one transaction, which shows them as
+    /// its contact. nil when it pays requests of more than one payer.
+    static func payer(forAddresses addresses: [String], in orders: [PaykitSentRequest]) -> String? {
+        let paid = Set(addresses.map { $0.lowercased() })
+        let payers = Set(orders.filter { $0.address.map { paid.contains($0.lowercased()) } == true }.map(\.payer))
+        return payers.count == 1 ? payers.first : nil
     }
 
     private func hasInvoice(paymentHash: String) -> Bool {
@@ -83,6 +95,8 @@ protocol PaykitContactPayWallet: Sendable {
 /// The payer and payee calls the request flows make on the open Paykit wallet.
 protocol PaykitRequestsHost: Sendable {
     func incomingRequests() async throws -> [PaykitIncomingRequest]
+    /// The requests a payment is under way for, from the user's tap until Paykit's own record shows how it ended.
+    var requestsBeingPaid: Set<RequestId> { get }
     /// Pays the request, staging `plan` for the method. `held` is the request's own, which the Pay screen told the user about.
     func pay(_ id: RequestId, plan: PaykitPaymentPlan, held: PaymentRefusal?) async throws -> PaykitPayResult
     func decline(_ id: RequestId) async throws
@@ -110,6 +124,10 @@ protocol PaykitRequestsHost: Sendable {
 }
 
 extension PaykitRequestsHost {
+    var requestsBeingPaid: Set<RequestId> {
+        []
+    }
+
     func payContact(
         _: String,
         plan _: PaykitPaymentPlan,
