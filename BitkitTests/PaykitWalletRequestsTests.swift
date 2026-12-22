@@ -1311,14 +1311,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
     }
 
     func testAPaymentReadsTheFeedFirstUnlessItWasJustRead() async throws {
-        let time = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1000))
-        let host = host(now: { time.withLock { $0 } })
+        let now = Date(timeIntervalSince1970: 1000)
+        let host = host(now: { now })
         let wallet = try XCTUnwrap(wallet)
         let cases: [(age: TimeInterval?, reads: Bool)] = [(nil, true), (0, false), (4, false), (5, true), (-1, true)]
         for (age, reads) in cases {
             if let age {
                 // What runs after the receive can take a while, which its age counts too.
-                await host.afterReceive(wallet, end: .complete, returnedAt: time.withLock { $0 }.addingTimeInterval(-age))
+                await host.afterReceive(wallet, end: .complete, returnedAt: now.addingTimeInterval(-age))
             }
             let before = await wallet.calls.count
 
@@ -2023,6 +2023,49 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.map(\.requestHash), [nil, hash])
         let calls = await wallet.calls
         XCTAssertEqual(calls, ["receive"])
+    }
+
+    func testOfTwoUnclearSendsToOnePayerForOneAmountOnlyTheOneWithARecordWasSent() async throws {
+        let payer = try key(2)
+        let hash = Data(repeating: 5, count: 32)
+        // The note, and the invoice and address of the two: without a note only their references differ.
+        let cases: [(note: String, first: (String, String), second: (String, String))] = [
+            ("", ("lnbcrt1same", "bcrt1qsame"), ("lnbcrt1same", "bcrt1qsame")),
+            ("Coffee", ("lnbcrt1first", "bcrt1qsame"), ("lnbcrt1second", "bcrt1qsame")),
+            ("Coffee", ("lnbcrt1same", "bcrt1qfirst"), ("lnbcrt1same", "bcrt1qsecond")),
+        ]
+        for (note, first, second) in cases {
+            for sentIndex in 0 ..< 2 {
+                let unclear = [first, second].map { invoice, address in
+                    PaykitSentRequest(
+                        id: UUID(), payer: payer.publicKey, sats: 1500, note: note, createdAt: Date(), expiresAt: nil, invoice: invoice,
+                        address: address
+                    )
+                }
+                let sent = unclear[sentIndex]
+                orders = PaykitMemorySentRequests(unclear)
+                wallet = FakeWallet(plans: plans, orders: orders)
+                let draft = try RequestDraft(
+                    amount: PaykitBitcoin.amount(sats: 1500),
+                    destination: .endpoints(endpoints: [
+                        ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: XCTUnwrap(sent.invoice)),
+                        ListEndpoint(identifier: "btc-regtest-p2wpkh", payload: XCTUnwrap(sent.address)),
+                    ]),
+                    paymentReference: PaykitPaymentReference.make(note: note, orderId: sent.id), proposalExpiresAtMs: nil,
+                    paymentDeadlineMs: nil, acceptedEndpointIdentifiers: nil, conversion: nil, recurrence: nil, periodDeadlineS: nil,
+                    perPeriodEndpoints: false, metadataJson: nil, inviteCode: nil
+                )
+                await wallet.set(activity: [[Self.record(of: (payer.bytes, draft), hash: hash)]])
+
+                await host().afterReceive(wallet)
+
+                let other = 1 - sentIndex
+                XCTAssertEqual(orders.saved[sentIndex].status, .requested, "\(note) \(first) \(second)")
+                XCTAssertEqual(orders.saved[sentIndex].requestHash, hash)
+                XCTAssertEqual(orders.saved[other].status, .failed, "\(note) \(first) \(second)")
+                XCTAssertNil(orders.saved[other].requestHash)
+            }
+        }
     }
 
     func testOnlyAReadOfTheWholeFeedSaysThatNoRequestIsMissing() {
