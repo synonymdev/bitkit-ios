@@ -72,7 +72,8 @@ protocol PaykitPaymentRails: Sendable {
     /// hasn't settled here for that much.
     func receivedLightning(paymentHash: String, msats: UInt64) async throws -> UInt64?
     /// The confirmed payments to `address` that, added up in the order they confirmed and spent ones included, first
-    /// reached `sats`; nil while they don't. Throws when that can't be told now.
+    /// reached `sats`, none that isn't needed; nil while they don't. Throws when that can't be told now. What savings sent
+    /// there itself is no payment; what came in from spending, a swap or a hardware wallet is, as from any other wallet.
     func receivedOnchain(address: String, sats: UInt64) async throws -> PaykitOnchainReceived?
 }
 

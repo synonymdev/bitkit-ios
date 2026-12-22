@@ -135,8 +135,9 @@ struct WalletBackupPaymentState: Codable, Equatable {
     }
 }
 
-/// The Paykit v0.1 fields of the wallet backup that this version no longer reads. Every wallet backup writes them back
-/// unchanged, so a later version can still migrate them. Kept in the keychain, which a wipe clears.
+/// The Paykit v0.1 fields of the wallet backup that this version no longer reads. Every wallet backup writes them back,
+/// but for a proof `paymentState` leaves out, so a later version can still migrate them. Kept in the keychain, which a wipe
+/// clears.
 struct LegacyPaykitWalletBackup: Codable, Equatable {
     var paykitSdkBackupState: String?
     /// `paykitPaymentState` without its on-chain attempt, which comes from the live attempt.
@@ -183,40 +184,61 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
     /// The `paykitPaymentState` a wallet backup writes: these fields with the live attempt, nil when there is neither.
     ///
     /// 3.2.0 restores an attempt that pays a v0.1 request only beside its started on-chain proof. Without that proof this
-    /// throws, which defers the upload as 3.2.0 did, rather than write a backup 3.2.0 refuses.
+    /// throws, which defers the upload as 3.2.0 did, rather than write a backup 3.2.0 refuses. A started on-chain proof goes
+    /// up only with its attempt: restored without it, 3.2 never backs up the wallet again.
     func paymentState(activeOnchainAttempt: OnchainSendAttemptBackup?) throws -> WalletBackupPaymentState? {
         guard paykitPaymentState != nil || activeOnchainAttempt != nil else { return nil }
-        let state = paykitPaymentState ?? [:]
+        var state = paykitPaymentState ?? [:]
+        let pendingProofs = state["pendingProofs"]?.array ?? []
+        var attemptProof: JSONValue?
         var activeAttempt = activeOnchainAttempt
         // Only a v0.1 request payment names its payer; a v0.2 one has no v0.1 proof to keep.
         if let attempt = activeOnchainAttempt, let request = attempt.requestId, attempt.payerIdentity != nil {
-            let proofs = (state["pendingProofs"]?.array ?? []).compactMap(\.object)
-            guard let proof = proofs.first(where: { Self.proof($0, startedFor: attempt, request: request) }) else {
+            guard let proof = pendingProofs.compactMap(\.object).first(where: {
+                Self.proof($0, startedBy: attempt.payerIdentity, for: request, to: attempt.address, amountSats: attempt.amountSats)
+            }) else {
                 throw OnchainSendAttemptError.unresolved
             }
+            attemptProof = .object(proof)
             // The attempt keeps its period's start as a date, which rounds a fraction the proof still spells out.
             activeAttempt?.requestId = .init(
                 paymentRequestId: request.paymentRequestId, counterparty: request.counterparty,
                 billingPeriodStartsAt: proof["requestId"]?.object?["billingPeriodStartsAt"]?.string
             )
         }
+        if !pendingProofs.isEmpty {
+            state["pendingProofs"] = .array(pendingProofs.filter { $0 == attemptProof || !Self.needsAttempt($0) })
+        }
         return WalletBackupPaymentState(activeOnchainAttempt: activeAttempt, legacyPaykitState: state)
+    }
+
+    /// Whether 3.2 settles this proof only through its on-chain attempt: a started one of the node wallet not yet seen
+    /// accepted.
+    static func needsAttempt(_ proof: JSONValue) -> Bool {
+        guard let fields = proof.object, fields["kind"] == .string("bitcoin-onchain-txid"), fields["paymentStarted"] == .bool(true),
+              fields["onchainAcceptanceVerified"] != .bool(true)
+        else { return false }
+        return isNodeWallet(fields["onchainWalletId"])
+    }
+
+    private static func isNodeWallet(_ walletId: JSONValue?) -> Bool {
+        [nil, .null, .string(WalletScope.default)].contains(walletId)
     }
 
     /// The match 3.2.0's restore looks for: the payer's started on-chain proof of this request, to this address and amount.
     private static func proof(
-        _ fields: [String: JSONValue], startedFor attempt: OnchainSendAttemptBackup, request: OnchainSendAttemptBackup.RequestID
+        _ fields: [String: JSONValue], startedBy payer: String?, for request: OnchainSendAttemptBackup.RequestID,
+        to address: String, amountSats: String
     ) -> Bool {
-        guard let identity = fields["identity"]?.string, let payer = attempt.payerIdentity, PubkyPublicKeyFormat.matches(identity, payer),
+        guard let identity = fields["identity"]?.string, let payer, PubkyPublicKeyFormat.matches(identity, payer),
               let id = fields["requestId"]?.object,
               id["paymentRequestId"] == .string(request.paymentRequestId), id["counterparty"] == .string(request.counterparty),
               samePeriodStart(id["billingPeriodStartsAt"]?.string, request.billingPeriodStartsAt),
               fields["kind"] == .string("bitcoin-onchain-txid"), fields["paymentStarted"] == .bool(true),
-              fields["onchainAddress"] == .string(attempt.address),
-              number(fields["onchainAmountSats"]).map(String.init) == attempt.amountSats
+              fields["onchainAddress"] == .string(address),
+              number(fields["onchainAmountSats"]).map(String.init) == amountSats
         else { return false }
-        let walletId = fields["onchainWalletId"] ?? .null
-        return walletId == .null || walletId == .string(WalletScope.default)
+        return isNodeWallet(fields["onchainWalletId"])
     }
 
     private static func number(_ value: JSONValue?) -> UInt64? {
@@ -259,11 +281,39 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
     }
 
     /// Adds what another device still on 3.2 recorded since these fields were taken, so later uploads keep it too.
-    static func add(_ state: [String: JSONValue], to storage: Storage = .keychain) throws {
-        guard let data = try storage.load() else { return }
-        var retained = try JSONDecoder().decode(Self.self, from: data)
-        retained.paykitPaymentState = merged(retained.paykitPaymentState ?? [:], with: state)
-        try retained.save(to: storage)
+    static func add(_ state: [String: JSONValue], sdkState: String? = nil, to storage: Storage = .keychain) throws {
+        try update(storage) { retained in
+            retained.paykitSdkBackupState = sdkState ?? retained.paykitSdkBackupState
+            if !state.isEmpty {
+                retained.paykitPaymentState = merged(retained.paykitPaymentState ?? [:], with: state)
+            }
+        }
+    }
+
+    /// Drops the proof of a v0.1 request's send that was released, as nothing sends that proof any more.
+    static func retireProof(of attempt: OnchainSendAttempt, in storage: Storage = .keychain) throws {
+        guard let request = attempt.requestId.map(OnchainSendAttemptBackup.RequestID.init),
+              let payer = attempt.recoveryContext?.paymentIdentity
+        else { return }
+        try update(storage) { retained in
+            guard let proofs = retained.paykitPaymentState?["pendingProofs"]?.array else { return }
+            retained.paykitPaymentState?["pendingProofs"] = .array(proofs.filter { entry in
+                guard let fields = entry.object else { return true }
+                return !proof(fields, startedBy: payer, for: request, to: attempt.address, amountSats: String(attempt.amountSats))
+            })
+        }
+    }
+
+    private static let updateLock = NSLock()
+
+    /// Changes the fields kept on this device, if any, one change at a time.
+    private static func update(_ storage: Storage, _ change: (inout Self) -> Void) throws {
+        try updateLock.withLock {
+            guard let data = try storage.load() else { return }
+            var retained = try JSONDecoder().decode(Self.self, from: data)
+            change(&retained)
+            try retained.save(to: storage)
+        }
     }
 }
 

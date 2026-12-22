@@ -20,6 +20,7 @@ struct PaykitWalletContacts: PaykitContactsHost {
     private let wallet: @Sendable () async -> PaykitContactsWallet?
     /// Told each deny list read here, so the request lists follow an unblock at once.
     private let denyListRead: @Sendable (Set<Data>, AnyObject) -> Void
+    private let turns = Turns()
 
     init(
         wallet: @escaping @Sendable () async -> PaykitContactsWallet? = { await PaykitWalletService.shared.nativeWallet },
@@ -48,12 +49,14 @@ struct PaykitWalletContacts: PaykitContactsHost {
         try await wallet.keepPeer(peer: peer)
     }
 
-    func saveContactUnlessBlocked(publicKey: String) async throws -> Bool {
+    func saveContactUnlessBlocked(publicKey: String, isDeleted: @escaping @Sendable () -> Bool) async throws -> Bool {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet()
-        guard try await !allowList(wallet).deny.contains(peer) else { return false }
-        try await wallet.keepPeer(peer: peer)
-        return true
+        return try await turns.run {
+            guard !isDeleted(), try await !allowList(wallet).deny.contains(peer) else { return false }
+            try await wallet.keepPeer(peer: peer)
+            return true
+        }
     }
 
     /// Removes the reply grant and, last, the kept peer, each only when it applies: a delete cut short leaves the contact
@@ -61,12 +64,29 @@ struct PaykitWalletContacts: PaykitContactsHost {
     func removeContact(publicKey: String) async throws {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet()
-        let allowed = try await allowList(wallet).peers.first { $0.pubky == peer }
-        if allowed?.reply != nil {
-            try await wallet.removeReply(peer: peer)
+        try await turns.run {
+            let allowed = try await allowList(wallet).peers.first { $0.pubky == peer }
+            if allowed?.reply != nil {
+                try await wallet.removeReply(peer: peer)
+            }
+            if allowed?.kept == true {
+                try await wallet.removeKeptPeer(peer: peer)
+            }
         }
-        if allowed?.kept == true {
-            try await wallet.removeKeptPeer(peer: peer)
+    }
+
+    /// Runs one operation after the other, in the order they came.
+    private actor Turns {
+        private var last: Task<Void, Never>?
+
+        func run<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+            let previous = last
+            let turn = Task {
+                await previous?.value
+                return try await operation()
+            }
+            last = Task { _ = await turn.result }
+            return try await turn.value
         }
     }
 
