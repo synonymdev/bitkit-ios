@@ -234,6 +234,34 @@ final class BackupWalletMergeTests: XCTestCase {
         }
     }
 
+    func testThePaymentListsThisPhoneUsedStayUsedInEveryUpload() async throws {
+        func sdkState(_ state: String, _ versions: String, _ owners: String) -> String {
+            #"{"consumedPrivatePaymentListOwners":\#(owners),"consumedPrivatePaymentListVersions":\#(versions),"sdkState":"\#(state)"}"#
+        }
+        let uploaded = try legacyCopy(
+            sdkState: sdkState("uploaded", #"{"alice":4,"bob":7}"#, #"{"alice":"a4","bob":"b7"}"#), [:]
+        )
+        let storage = MemoryLegacyStorage()
+        // 3.2 used alice's and carol's lists after its last upload, and none of dave's.
+        storage.paymentLists = Data(#"""
+        {"contacts":{"alice":{"remoteEndpoints":[],"consumedPrivatePaymentListVersion":5},
+                     "carol":{"remoteEndpoints":[],"consumedPrivatePaymentListVersion":1,"consumedPrivatePaymentListOwner":"c1"},
+                     "dave":{"remoteEndpoints":[]}}}
+        """#.utf8)
+        let first = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { uploaded }
+        let used = sdkState("uploaded", #"{"alice":5,"bob":7,"carol":1}"#, #"{"bob":"b7","carol":"c1"}"#)
+        XCTAssertEqual(first.paykitSdkBackupState, used)
+
+        // The first upload after the update still finds 3.2's own copy.
+        let uploads = try await uploads(from: storage, over: uploaded)
+        XCTAssertEqual(uploads.map(\.paykitSdkBackupState), [used, used])
+
+        let later = try legacyCopy(sdkState: sdkState("later", #"{"alice":6,"bob":7}"#, #"{"alice":"a6"}"#), [:])
+        let laterUploads = try await self.uploads(from: storage, over: later)
+        let expected = sdkState("later", #"{"alice":6,"bob":7,"carol":1}"#, #"{"alice":"a6","carol":"c1"}"#)
+        XCTAssertEqual(laterUploads.map(\.paykitSdkBackupState), [expected, expected])
+    }
+
     /// Only a phone on 3.2 changes the v0.1 SDK state, so another one than this phone's is always newer.
     func testTheSdkStateAPhoneOnThreeTwoBacksUpLaterReplacesThisPhones() async throws {
         for (own, theirs, expected) in [("first", "later", "later"), (nil, "later", "later"), ("first", nil, "first")] {

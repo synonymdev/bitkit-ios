@@ -147,6 +147,7 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         var loadAcceptedRequests: () throws -> Data?
         var loadAllowances: () throws -> Data?
         var loadSentReceipts: () -> [String: Any]?
+        var loadPaymentLists: () -> Data?
 
         static let keychain = Storage(
             load: { try Keychain.load(key: .legacyPaykitWalletBackup) },
@@ -156,7 +157,8 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
             loadSubscriptions: { try Keychain.load(key: .paykitSubscriptionState) },
             loadAcceptedRequests: { try Keychain.load(key: .paykitAcceptedPaymentRequests) },
             loadAllowances: { try Keychain.load(key: .paykitAllowanceState) },
-            loadSentReceipts: { UserDefaults.standard.dictionary(forKey: "paykitOutboundDelivery") }
+            loadSentReceipts: { UserDefaults.standard.dictionary(forKey: "paykitOutboundDelivery") },
+            loadPaymentLists: { UserDefaults.standard.data(forKey: "privatePaykitCacheState") }
         )
     }
 
@@ -267,7 +269,9 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         // A remote backup that can't be read throws rather than counting as one without these fields.
         let fields = try remote.map { try JSONDecoder().decode(RemoteFields.self, from: $0) }
         let retained = try Self(
-            paykitSdkBackupState: fields?.paykitSdkBackupState,
+            paykitSdkBackupState: fields?.paykitSdkBackupState.map {
+                keepingUsedPaymentLists(of: storage.loadPaymentLists().flatMap(usedPaymentLists), in: $0)
+            },
             paykitPaymentState: addingLocalRecords(from: storage, to: fields?.paykitPaymentState.map(withoutSend))
         )
         try retained.save(to: storage)
@@ -288,7 +292,9 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
     /// Adds what another device still on 3.2 recorded since these fields were taken, so later uploads keep it too.
     static func add(_ state: [String: JSONValue], sdkState: String? = nil, to storage: Storage = .keychain) throws {
         try update(storage) { retained in
-            retained.paykitSdkBackupState = sdkState ?? retained.paykitSdkBackupState
+            if let sdkState {
+                retained.paykitSdkBackupState = keepingUsedPaymentLists(of: retained.paykitSdkBackupState, in: sdkState)
+            }
             if !state.isEmpty {
                 retained.paykitPaymentState = merged(retained.paykitPaymentState ?? [:], with: state)
             }
@@ -319,6 +325,52 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
             change(&retained)
             try retained.save(to: storage)
         }
+    }
+}
+
+// MARK: - Used payment lists
+
+private extension LegacyPaykitWalletBackup {
+    static let usedListVersions = "consumedPrivatePaymentListVersions"
+    static let usedListOwners = "consumedPrivatePaymentListOwners"
+
+    /// The private payment lists 3.2 marked as used on this device, in the fields its SDK backup state had for them.
+    static func usedPaymentLists(stored: Data) -> String? {
+        guard let contacts = (try? JSONDecoder().decode([String: JSONValue].self, from: stored))?["contacts"]?.object else { return nil }
+        func marks(_ field: String) -> JSONValue {
+            .object(contacts.compactMapValues { contact in contact.object?[field].flatMap { $0 == .null ? nil : $0 } })
+        }
+        return encoded([
+            usedListVersions: marks("consumedPrivatePaymentListVersion"), usedListOwners: marks("consumedPrivatePaymentListOwner"),
+        ])
+    }
+
+    /// The v0.1 SDK backup `state` with each contact's payment list that `other` marks as used later, or a restored 3.2 would
+    /// pay to a used address again. A state this version can't read stays as it is.
+    static func keepingUsedPaymentLists(of other: String?, in state: String) -> String {
+        func fields(_ json: String) -> [String: JSONValue]? {
+            try? JSONDecoder().decode([String: JSONValue].self, from: Data(json.utf8))
+        }
+        guard var backup = fields(state), let marks = other.flatMap(fields) else { return state }
+        var versions = backup[usedListVersions]?.object ?? [:]
+        var owners = backup[usedListOwners]?.object ?? [:]
+        let later = (marks[usedListVersions]?.object ?? [:]).filter { contact, version in
+            versions[contact].map { isGreater(version, than: $0) } ?? true
+        }
+        guard !later.isEmpty else { return state }
+        for (contact, version) in later {
+            versions[contact] = version
+            owners[contact] = marks[usedListOwners]?.object?[contact]
+        }
+        backup[usedListVersions] = .object(versions)
+        backup[usedListOwners] = .object(owners)
+        return encoded(backup) ?? state
+    }
+
+    static func encoded(_ fields: [String: JSONValue]) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return (try? encoder.encode(fields)).map { String(decoding: $0, as: UTF8.self) }
     }
 }
 
