@@ -23,7 +23,9 @@ final class ProfileRecoveryUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["ProfileViewName"].waitForExistence(timeout: uiTimeout))
         assertReadOnlyControls()
 
+        let popup = app.descendants(matching: .any)["ProfilePubkyCopiedToast"].firstMatch
         for id in ["ProfileCopy", "ProfileQRCode"] {
+            XCTAssertTrue(popup.waitForNonExistence(timeout: 5))
             scrollToTop()
             app.buttons["ProfileFixtureResetClipboard"].tap()
             app.buttons["ProfileFixtureClipboard"].tap()
@@ -31,23 +33,12 @@ final class ProfileRecoveryUITests: XCTestCase {
             let copy = app.buttons[id]
             XCTAssertTrue(copy.isEnabled)
             copy.tap()
-            let popup = app.descendants(matching: .any)["ProfilePubkyCopiedToast"].firstMatch
             XCTAssertTrue(popup.waitForExistence(timeout: uiTimeout))
             popup.tap()
             XCTAssertTrue(popup.waitForNonExistence(timeout: uiTimeout))
             app.buttons["ProfileFixtureClipboard"].tap()
             waitForClipboard("profile-recovery-fixture")
         }
-
-        scrollToBottom()
-        app.buttons["ProfileSignOut"].tap()
-        app.alerts.buttons["Disconnect"].tap()
-        waitForStatus("Disconnecting")
-        XCTAssertTrue(app.staticTexts["ProfileViewName"].exists)
-        app.buttons["ProfileFixtureFail"].tap()
-        waitForStatus("Idle")
-        XCTAssertTrue(app.staticTexts["ProfileViewName"].exists)
-        waitForErrorToast("Disconnect Profile")
 
         app.buttons["ProfileFixtureRestore"].tap()
         XCTAssertEqual(app.buttons["ProfileFixtureRestore"].value as? String, "Restored")
@@ -76,17 +67,91 @@ final class ProfileRecoveryUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["ProfileFixtureEditing"].waitForExistence(timeout: uiTimeout))
     }
 
+    func testRestoredProfileDisconnectReachesOriginalOwnerCleanup() {
+        XCTAssertTrue(app.staticTexts["ProfileViewName"].waitForExistence(timeout: 10))
+        app.buttons["ProfileFixtureRestore"].tap()
+        XCTAssertEqual(app.buttons["ProfileFixtureRestore"].value as? String, "Restored")
+        scrollToBottom()
+        app.buttons["ProfileSignOut"].tap()
+        let confirm = app.alerts.buttons["Disconnect"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        let state = app.staticTexts["ProfileFixtureLocalState"]
+        XCTAssertEqual(state.label, "Credentials: present, watermark: 42, remote: 0")
+        confirm.tap()
+        let prepared = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "Credentials: present, watermark: 42, remote: 1"), object: state
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [prepared], timeout: 5), .completed)
+        XCTAssertEqual(app.staticTexts["ProfileFixturePendingID"].label, "None")
+    }
+
+    func testDisconnectConfirmedAfterTheProfileCameBackSaysToTryAgain() {
+        app.terminate()
+        app.launchArguments.append("-profile-restore-under-alert")
+        app.launch()
+        XCTAssertTrue(app.staticTexts["ProfileCachedName"].waitForExistence(timeout: uiTimeout))
+        scrollToBottom()
+        app.buttons["ProfileSignOut"].tap()
+        let confirm = app.alerts.buttons["Disconnect"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: uiTimeout))
+        XCTAssertTrue(app.staticTexts["ProfileViewName"].waitForExistence(timeout: uiTimeout))
+        XCTAssertTrue(confirm.exists, "The alert stays open when the profile comes back behind it")
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["Please try again."].waitForExistence(timeout: uiTimeout))
+        XCTAssertEqual(app.staticTexts["ProfileFixtureLocalState"].label, "Credentials: present, watermark: 42, remote: 0")
+        XCTAssertEqual(app.staticTexts["ProfileFixturePendingID"].label, "None")
+    }
+
+    func testFailedDisconnectRetainsSafetyStateUntilExplicitLocalCompletion() {
+        XCTAssertTrue(app.staticTexts["ProfileViewName"].waitForExistence(timeout: 10))
+        scrollToBottom()
+        app.buttons["ProfileSignOut"].tap()
+        app.alerts.buttons["Disconnect"].tap()
+        waitForStatus("Disconnecting")
+        let pending = app.staticTexts["ProfileFixturePendingID"].label
+        XCTAssertNotEqual(pending, "None")
+        XCTAssertEqual(app.staticTexts["ProfileFixtureLocalState"].label, "Credentials: present, watermark: 42, remote: 0")
+        app.buttons["ProfileFixtureFail"].tap()
+        waitForStatus("Idle")
+        // The fixture holds the failure toast over its buttons until it is dragged away.
+        waitForErrorToast("Disconnect Profile")
+        let disconnect = app.buttons["ProfileRecoveryDisconnect"]
+        XCTAssertTrue(disconnect.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["ProfileFixturePendingID"].label, pending)
+        XCTAssertEqual(app.staticTexts["ProfileFixtureLocalState"].label, "Credentials: present, watermark: 42, remote: 0")
+        XCTAssertFalse(app.staticTexts["ProfileViewName"].exists)
+        app.buttons["ProfileFixtureRestore"].tap()
+        XCTAssertEqual(app.buttons["ProfileFixtureRestore"].value as? String, "Unavailable")
+        XCTAssertEqual(app.staticTexts["ProfileFixturePendingID"].label, pending)
+
+        disconnect.tap()
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertEqual(app.staticTexts["ProfileFixturePendingID"].label, pending)
+        disconnect.tap()
+        app.alerts.buttons["Disconnect"].tap()
+        waitForStatus("Disconnecting")
+        XCTAssertEqual(app.staticTexts["ProfileFixturePendingID"].label, pending)
+        app.buttons["ProfileFixtureLoad"].tap()
+        waitForStatus("Idle")
+        XCTAssertEqual(app.staticTexts["ProfileFixtureLocalState"].label, "Credentials: cleared, watermark: 0, remote: 0")
+        XCTAssertEqual(app.staticTexts["ProfileFixturePendingID"].label, "None")
+        XCTAssertFalse(disconnect.exists)
+        XCTAssertTrue(app.staticTexts["ProfileFixtureCompleted"].waitForExistence(timeout: 5))
+    }
+
     private func assertReadOnlyControls() {
-        scrollToTop()
+        scrollToBottom()
         let edit = app.buttons["ProfileEdit"]
         XCTAssertTrue(edit.waitForExistence(timeout: uiTimeout))
         XCTAssertFalse(edit.isEnabled)
+        XCTAssertTrue(app.scrollViews.firstMatch.frame.contains(edit.frame))
         edit.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertFalse(app.staticTexts["ProfileFixtureEditing"].exists)
         scrollToBottom()
         let addTag = app.buttons["ProfileAddTag"]
         XCTAssertTrue(addTag.exists)
         XCTAssertFalse(addTag.isEnabled)
+        XCTAssertTrue(app.scrollViews.firstMatch.frame.contains(addTag.frame))
         addTag.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertFalse(app.textFields["AddTagInput"].exists)
         XCTAssertFalse(app.buttons["Tag-public-tag-delete"].exists)

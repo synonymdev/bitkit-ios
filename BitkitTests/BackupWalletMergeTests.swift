@@ -318,6 +318,7 @@ final class BackupWalletMergeTests: XCTestCase {
         let storedCopy = Bitkit.MergedCopy.of(stored, version: 1)
         return BackupService(
             defaults: defaults,
+            walletRestoreGate: restoreGate,
             backupData: { _ in local },
             putMerged: { _, seen, merge, build in
                 if seen != storedCopy {
@@ -329,7 +330,6 @@ final class BackupWalletMergeTests: XCTestCase {
             applyWalletAdditions: { additions in
                 try await BackupService.applyMergedWallet(additions, reservations: reservations, defaults: defaults)
             },
-            walletRestoreGate: restoreGate,
             fetchBackup: { $0 == BackupCategory.wallet.rawValue ? stored : nil }
         )
     }

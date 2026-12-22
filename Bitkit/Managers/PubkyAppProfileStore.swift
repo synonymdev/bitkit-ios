@@ -301,13 +301,40 @@ actor PubkyAppProfileStore {
                 // which the next save waits for and a deletion refuses or waits for. Its outcome leaves the unread flag
                 // alone, which a load may have set since.
                 let id = UUID()
-                copyRefreshes[key, default: [:]][id] = Task {
+                // It outlives the caller's admission scope, so it keeps that scope until it ends, and writes nothing once
+                // the profile was removed. Inside a session transition, such as creating the identity, it runs before the
+                // transition ends instead, which it must not keep open.
+                let admission = ProfileOperationAdmission.shared
+                let runsInTransition = admission.isInSessionTransition
+                let scope = runsInTransition ? nil : try? admission.capture()
+                let refresh = Task {
+                    if runsInTransition {
+                        do {
+                            try await publishCopy(profile, expectedIdentity: key, generation: generation)
+                        } catch {
+                            Logger.warn("Failed to update Bitkit profile copy: \(error)", context: "PubkyAppProfileStore")
+                        }
+                        copyRefreshes[key]?[id] = nil
+                        return
+                    }
+                    defer {
+                        if let scope {
+                            admission.release(scope)
+                        }
+                    }
                     do {
-                        try await publishCopy(profile, expectedIdentity: key, generation: generation)
+                        guard let scope else { throw ProfileRemovalStore.StoreError.changed }
+                        try await admission.withScope(scope, revokeOnCancellation: false) {
+                            try await publishCopy(profile, expectedIdentity: key, generation: generation)
+                        }
                     } catch {
                         Logger.warn("Failed to update Bitkit profile copy: \(error)", context: "PubkyAppProfileStore")
                     }
                     copyRefreshes[key]?[id] = nil
+                }
+                copyRefreshes[key, default: [:]][id] = refresh
+                if runsInTransition {
+                    await refresh.value
                 }
                 // This save read the copy itself and keeps its tags in the profile it stores, so they are readable
                 // again, unless a load found otherwise meanwhile. A save that writes the copy at once clears the flag
@@ -460,7 +487,14 @@ actor PubkyAppProfileStore {
     /// Deletes the identity's Bitkit profile copy and, unless `keepPubkyAppProfile`, its pubky.app profile. Writes already
     /// under way finish first, and no load or save writes while it runs or, when it started before, after it, so
     /// neither profile is written back once deleted.
-    func deleteProfile(expectedIdentity: String, keepPubkyAppProfile: Bool) async throws {
+    /// A profile removal passes `reauthenticates: false`, since signing in again would leave a session its logout misses; a
+    /// session from before pubky.app writes then keeps its pubky.app profile.
+    func deleteProfile(
+        expectedIdentity: String,
+        keepPubkyAppProfile: Bool,
+        reauthenticates: Bool = true,
+        deleteBitkitCopy: (() async throws -> Void)? = nil
+    ) async throws {
         let key = Self.normalized(expectedIdentity)
         writeGate.beginDeletion(key)
         defer { writeGate.endDeletion(key) }
@@ -468,13 +502,22 @@ actor PubkyAppProfileStore {
             await withCheckedContinuation { writeGate.onWritesSettled(key, $0) }
         }
         if !keepPubkyAppProfile, let revision = try await PubkyService.fetchPubkyProfileWithRevision(publicKey: key)?.revision {
-            try await withPubkyAppScope(key) {
-                try await PubkyService.deletePubkyProfile(expectedRevision: revision, expectedIdentity: key)
+            do {
+                try await withPubkyAppScope(key, reauthenticates: reauthenticates) {
+                    try await PubkyService.deletePubkyProfile(expectedRevision: revision, expectedIdentity: key)
+                }
+                profilesByRevision[key] = nil
+                revisionOrder[key] = nil
+            } catch let error as PaykitError where !reauthenticates {
+                guard case .Identity = error else { throw error }
+                Logger.warn("Kept the pubky.app profile of a session without its scope", context: "PubkyAppProfileStore")
             }
-            profilesByRevision[key] = nil
-            revisionOrder[key] = nil
         }
-        try await PubkyService.deletePaykitProfile(expectedIdentity: key)
+        if let deleteBitkitCopy {
+            try await deleteBitkitCopy()
+        } else {
+            try await PubkyService.deletePaykitProfile(expectedIdentity: key)
+        }
     }
 
     /// Runs a write of a load or save that started at `generation`, refused during a deletion or after one that began
@@ -498,11 +541,13 @@ actor PubkyAppProfileStore {
 
     /// Sessions from builds before pubky.app profile writes lack its scope; sign in again once to gain it, only while
     /// `identity` is still signed in, so a sign-out that lands meanwhile is never undone.
-    private func withPubkyAppScope<T>(_ identity: String, _ operation: () async throws -> T) async throws -> T {
+    private func withPubkyAppScope<T>(
+        _ identity: String, reauthenticates: Bool = true, _ operation: () async throws -> T
+    ) async throws -> T {
         do {
             return try await operation()
         } catch let error as PaykitError {
-            guard case .Identity = error else { throw error }
+            guard reauthenticates, case .Identity = error else { throw error }
             try await PubkyService.reauthenticate(expectedIdentity: identity)
             return try await operation()
         }
