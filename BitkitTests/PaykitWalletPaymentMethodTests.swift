@@ -2928,6 +2928,13 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertNil(short, "The wallet's inbound amount, change included, never counts")
     }
 
+    func testAPaymentTheWalletSentToTheAddressIsNotReceived() async throws {
+        let sent = try await onchainRails([("aa", 123, [("bcrt1qrequest", 1500)])], direction: .outbound)
+            .receivedOnchain(address: "bcrt1qrequest", sats: 1500)
+
+        XCTAssertNil(sent)
+    }
+
     func testPartPaymentsAddUpAndTheOneThatReachesTheAmountDatesThem() async throws {
         let address = "bcrt1qrequest"
         let parts = onchainRails([
