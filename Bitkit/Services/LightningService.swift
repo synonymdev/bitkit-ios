@@ -248,10 +248,23 @@ class LightningService: NodeLifecycleService {
 
     // Cached values to avoid blocking LDK calls on main thread
     // MainActor isolated to prevent data races between background writes and UI reads
-    @MainActor private var cachedStatus: NodeStatus?
     @MainActor private var cachedBalances: BalanceDetails?
     @MainActor private var cachedPeers: [PeerDetails]?
     @MainActor private var cachedChannels: [ChannelDetails]?
+    @MainActor private var cachedStatus: NodeStatus? {
+        didSet {
+            let isRunning = cachedStatus?.isRunning == true
+            runningState.withLock { $0 = isRunning }
+        }
+    }
+
+    private let runningState = OSAllocatedUnfairLock(initialState: false)
+
+    /// Whether there is a node and its cached status says that it runs, for callers off the main actor that can't wait for the
+    /// LDK queue.
+    var isRunning: Bool {
+        hasNode && runningState.withLock { $0 }
+    }
 
     /// Guards the event callback and the rail events waiting for it, which the node and the rail set from different threads.
     private let eventCallbackLock = NSLock()
