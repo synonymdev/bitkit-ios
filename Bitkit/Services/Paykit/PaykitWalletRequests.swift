@@ -45,7 +45,11 @@ extension NativeWallet: PaykitRequestsWallet {
 extension PaykitFeedReadEnd {
     init(_ report: WalletReceiveReport) {
         let keepsBatches = report.events.contains {
-            if case .delivery(.keptBatchesWaiting) = $0.data { true } else { false }
+            if case .delivery(.keptBatchesWaiting) = $0.data {
+                true
+            } else {
+                false
+            }
         }
         // Entries a refused certificate holds back aren't in the records either.
         self = if report.stopped || report.certificateRefused != nil {
@@ -1052,7 +1056,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 let msgId = try await wallet.confirmPayment(record: record.record, details: nil)
                 changed = true
                 if let msgId {
-                    keepReceipt(PaykitSentReceipt(msgId: msgId, payments: takeVerifiedPayments(of: record)), of: record, in: records)
+                    keepReceipt(PaykitSentReceipt(msgId: msgId, payments: takeVerifiedPayments(of: record)), of: record)
                 }
             } catch {
                 Logger.warn("Paykit payment not credited: \(PaykitWalletService.describe(error))", context: Self.context)
@@ -1064,7 +1068,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             deliveries[msgId] = try? await wallet.messageDelivery(msgId: msgId)
         }
         try mutateOrders { orders in
-            link(&orders, to: current)
             for index in orders.indices where !sendsInFlight.contains(orders[index].id) {
                 let wasSending = orders[index].status == .sending
                 if let hash = orders[index].requestHash, let record = current.first(where: { $0.requestHash == hash }) {
@@ -1081,18 +1084,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         try await followReceipts(wallet)
     }
 
-    private func link(_ orders: inout [PaykitSentRequest], to records: [PayeeRequest]) {
-        for index in orders.indices where orders[index].requestHash == nil && !sendsInFlight.contains(orders[index].id) {
-            orders[index].requestHash = Self.unlinkedRecord(of: orders[index], in: records, orders: orders)
-        }
-    }
-
     /// Saved as soon as Paykit credited the payment: a later pass finds it credited and gets no receipt for it again.
-    private func keepReceipt(_ receipt: PaykitSentReceipt, of record: PayeeRequest, in records: [PayeeRequest]) {
+    private func keepReceipt(_ receipt: PaykitSentReceipt, of record: PayeeRequest) {
         do {
             try mutateOrders { orders in
-                link(&orders, to: records)
                 if let index = orders.firstIndex(where: { $0.requestHash == record.requestHash }) {
+                    orders[index].receipt = receipt
+                } else if let index = orders.firstIndex(where: {
+                    // The end of its send is still unclear, but what was paid was requested.
+                    $0.requestHash == nil && !sendsInFlight.contains($0.id) && Self.record(of: $0, in: [record], orders: orders) != nil
+                }) {
+                    orders[index].link(record)
                     orders[index].receipt = receipt
                 }
             }

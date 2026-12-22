@@ -48,7 +48,11 @@ enum PaykitContactPayment: Equatable {
         case "waiting_for_list_clock_behind": return "wallet__contact_pay_clock_behind"
         case "unsupported_endpoint": return "slashtags__error_pay_not_opened_msg"
         case let code:
-            let otherwise = if case .RetryLater = error { "other__try_again" } else { "wallet__contact_pay_refused" }
+            let otherwise = if case .RetryLater = error {
+                "other__try_again"
+            } else {
+                "wallet__contact_pay_refused"
+            }
             return PaymentRequestDisplay.refusalKey(code ?? "", otherwise: otherwise)
         }
     }
