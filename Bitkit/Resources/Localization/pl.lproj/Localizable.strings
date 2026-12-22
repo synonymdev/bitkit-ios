@@ -1811,6 +1811,7 @@
 "subscriptions__description_placeholder" = "Czego dotyczy ta subskrypcja?";
 "subscriptions__empty_description" = "Obecnie nie masz żadnych aktywnych subskrypcji od żadnych dostawców.";
 "subscriptions__empty_headline" = "Twoje\n<accent>subskrypcje</accent>";
+"subscriptions__ended_by_update" = "Ta aktualizacja zakończyła Twoje wcześniejsze subskrypcje i przydziały. Skonfiguruj je ponownie. Wcześniejszych otwartych żądań płatności nie można już opłacić.";
 "subscriptions__every_days" = "Co {count} dni";
 "subscriptions__every_months" = "Co {count} mies.";
 "subscriptions__every_weeks" = "Co {count} tyg.";

@@ -54,6 +54,8 @@ final class LegacyPaykitImport {
     /// Identities with nothing left to take over before the next start.
     private var finished: Set<String> = []
     private var retryAt: Date?
+    /// Whom to tell that the update ended their subscriptions and allowances, and whether everything else is in.
+    private var dueNotice: (publicKey: String, identity: Data, isAll: Bool)?
 
     /// `readDeletions` adds what the user deleted on another device.
     init(
@@ -79,12 +81,31 @@ final class LegacyPaykitImport {
     func reset() {
         finished = []
         retryAt = nil
+        dueNotice = nil
     }
 
     /// The names 3.2 had for `publicKey`'s contacts, by their public keys.
     func contactNames(of publicKey: String) -> [String: String] {
         guard let identity = try? PaykitWalletContacts.peer(publicKey), let backup = try? saved.current() else { return [:] }
         return backup.legacyContactNames(of: identity).filter { !$0.value.isEmpty }
+    }
+
+    /// Calls `show` once for each identity whose subscriptions or allowances the update ended. The import isn't done before,
+    /// so when the app closes behind the PIN screen, the next start finds the notice still due.
+    func showDueNotice(for publicKey: String, _ show: () -> Void) {
+        guard let notice = dueNotice, PubkyPublicKeyFormat.matches(notice.publicKey, publicKey) else { return }
+        dueNotice = nil
+        show()
+        do {
+            try saved.update {
+                $0.setLegacyNoticeShown(of: notice.identity)
+                if notice.isAll {
+                    $0.setLegacyImportDone(of: notice.identity)
+                }
+            }
+        } catch {
+            Logger.warn("The notice about Paykit v0.1 not saved as shown: \(error)", context: Self.context)
+        }
     }
 
     /// Takes over what is still missing for `publicKey`. Returns whether all that can be read now is in, so that others may
@@ -159,10 +180,39 @@ final class LegacyPaykitImport {
         }
         try check()
 
-        if isAll {
+        let hadPlans = Self.hadAllowance(in: backup?.paykitPaymentState ?? [:], of: publicKey)
+            || Self.hadSubscription(in: old, at: currentDate())
+        if try hadPlans && !saved.current().isLegacyNoticeShown(of: identity) {
+            dueNotice = (publicKey, identity, isAll)
+        } else if isAll {
             try saved.update { $0.setLegacyImportDone(of: identity) }
         }
         Logger.info("Took over what Paykit v0.1 left, all: \(isAll)", context: Self.context)
+    }
+
+    /// Whether `publicKey` had granted an allowance that hadn't ended.
+    private static func hadAllowance(in state: [String: JSONValue], of publicKey: String) -> Bool {
+        func strings(_ list: JSONValue?) -> [String] {
+            (list?.array ?? []).compactMap(\.string)
+        }
+        return (state["allowances"]?.object ?? [:]).contains { identity, allowances in
+            guard PubkyPublicKeyFormat.matches(publicKey, identity) else { return false }
+            let ended = Set(strings(allowances.object?["endedAllowanceIds"]))
+            return (allowances.object?["groups"]?.array ?? []).contains { group in
+                strings(group.object?["allowanceIds"]).contains { !ended.contains($0) }
+            }
+        }
+    }
+
+    /// Whether a subscription, the user's own or one they paid, was still running at `date`. The old state doesn't tell, so
+    /// one counts until a whole period went by without a payment.
+    private static func hadSubscription(in old: LegacyPaykitBackup, at date: Date) -> Bool {
+        let paid = old.paymentAttempts.filter { $0.outcome != .failed }.map { ($0.periodStartsAt, $0.periodEndsAt) }
+            + old.receipts.map { ($0.periodStartsAt, $0.periodEndsAt) }
+        return paid.contains { start, end in
+            guard let start = start.flatMap(BackupTimestamp.date), let end = end.flatMap(BackupTimestamp.date) else { return false }
+            return end.addingTimeInterval(end.timeIntervalSince(start)) > date
+        }
     }
 
     private func walletBackup() async -> LegacyPaykitWalletBackup? {

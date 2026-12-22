@@ -172,7 +172,7 @@ class ContactsManager: ObservableObject {
     /// Sent whenever a load completes, the loader stops or a reset comes, so each waiting caller checks its turn again.
     private let loadSignal = CurrentValueSubject<Void, Never>(())
     private let shopContactImporter: ShopContactImporter
-    private let legacyPaykitImport: LegacyPaykitImport
+    let legacyPaykitImport: LegacyPaykitImport
     /// The names Bitkit 3.2 had for the owner's contacts, shown for those without an edit or a public name.
     private var legacyNames: [String: String] = [:]
     private var isApplyingProfileRefresh = false

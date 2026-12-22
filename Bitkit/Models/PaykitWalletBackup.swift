@@ -118,6 +118,15 @@ struct PaykitWalletBackup: Codable, Equatable {
         setLegacyImport("rows", to: .object(kept.merging(new) { _, new in new }), of: identity)
     }
 
+    /// The user was told that the update ended their subscriptions and allowances.
+    func isLegacyNoticeShown(of identity: Data) -> Bool {
+        legacyImport(of: identity)["notice"] == .bool(true)
+    }
+
+    mutating func setLegacyNoticeShown(of identity: Data) {
+        setLegacyImport("notice", to: .bool(true), of: identity)
+    }
+
     mutating func setLegacyImportDone(of identity: Data) {
         setLegacyImport("done", to: .bool(true), of: identity)
     }

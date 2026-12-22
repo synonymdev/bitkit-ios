@@ -1775,6 +1775,7 @@
 "subscriptions__description_placeholder" = "A cosa serve questo abbonamento?";
 "subscriptions__empty_description" = "Al momento non hai abbonamenti attivi con nessun fornitore.";
 "subscriptions__empty_headline" = "Benvenuto negli\n<accent>Abbonamenti</accent>";
+"subscriptions__ended_by_update" = "Questo aggiornamento ha terminato i tuoi abbonamenti e plafond precedenti. Impostali di nuovo. Le richieste di pagamento aperte in precedenza non possono più essere pagate.";
 "subscriptions__every_days" = "Ogni {count} giorni";
 "subscriptions__every_months" = "Ogni {count} mesi";
 "subscriptions__every_weeks" = "Ogni {count} settimane";

@@ -161,7 +161,7 @@ final class PaykitWalletBackupTests: XCTestCase {
         }
         let rows = #"{"1":{"contact":"pubkya","value":"1","asset":"usd","at":5,"kind":"pending"},"2":{"contact":"pubkya","kind":"later"}}"#
         let stored = try JSONDecoder().decode(
-            PaykitWalletBackup.self, from: Data(#"{"legacyImport":{"\#(identity.hex)":{"rows":\#(rows)}}}"#.utf8)
+            PaykitWalletBackup.self, from: Data(#"{"legacyImport":{"\#(identity.hex)":{"rows":\#(rows),"notice":true}}}"#.utf8)
         )
         XCTAssertEqual(stored.legacyPayments(of: identity), [payment("1", .pending)])
 
@@ -171,6 +171,7 @@ final class PaykitWalletBackupTests: XCTestCase {
 
         XCTAssertEqual(backup.legacyPayments(of: identity), [payment("1", .paid)], "What is here stays")
         XCTAssertNotNil(backup.parts["legacyImport"]?.object?[identity.hex]?.object?["rows"]?.object?["2"])
+        XCTAssertTrue(backup.isLegacyNoticeShown(of: identity), "Shown on one phone is shown")
     }
 
     /// Two phones, one wallet: the new phone took signing over, then the old one writes the shared backup again.

@@ -1698,6 +1698,7 @@
 "subscriptions__description_placeholder" = "¿Para qué es esta suscripción?";
 "subscriptions__empty_description" = "Por ahora no tiene ninguna suscripción activa de ningún proveedor.";
 "subscriptions__empty_headline" = "Bienvenido a\n<accent>Suscripciones</accent>";
+"subscriptions__ended_by_update" = "Esta actualización ha finalizado sus suscripciones y asignaciones anteriores. Configúrelas de nuevo. Las solicitudes de pago abiertas de antes ya no se pueden pagar.";
 "subscriptions__every_days" = "Cada {count} días";
 "subscriptions__every_months" = "Cada {count} meses";
 "subscriptions__every_weeks" = "Cada {count} semanas";

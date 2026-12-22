@@ -283,6 +283,7 @@ struct AppScene: View {
                 if verified {
                     showPendingExpiryToast()
                     showPendingProfileUpdateToast()
+                    showPendingSubscriptionsEndedToast()
                     presentIfReady()
                     Task { await hwWalletManager.reconnectOnForeground() }
                 }
@@ -346,6 +347,7 @@ struct AppScene: View {
             .onChange(of: scenePhase) { _, phase in
                 showPendingExpiryToast()
                 showPendingProfileUpdateToast()
+                showPendingSubscriptionsEndedToast()
                 if phase == .active {
                     presentIfReady()
                 }
@@ -1228,6 +1230,7 @@ struct AppScene: View {
                 if contactImport?.id == id {
                     contactImport = nil
                 }
+                showPendingSubscriptionsEndedToast()
             }
             do {
                 try await contactsManager.importSavedContacts(for: session.publicKey) {
@@ -1491,6 +1494,18 @@ struct AppScene: View {
         else { return }
         pubkyProfile.sessionRestorationNeedsUpdate = false
         app.toast(type: .error, title: t("common__error"), description: t("profile__update_required"), interruptible: false)
+    }
+
+    /// Tells once, from the import, that the update ended the user's subscriptions and allowances. It stays until closed.
+    private func showPendingSubscriptionsEndedToast() {
+        guard scenePhase == .active, isPinVerified || !settings.pinEnabled, let session = pubkyProfile.automaticPaykitSession
+        else { return }
+        contactsManager.legacyPaykitImport.showDueNotice(for: session.publicKey) {
+            app.toast(
+                type: .info, title: t("subscriptions__title"), description: t("subscriptions__ended_by_update"), autoHide: false,
+                accessibilityIdentifier: "SubscriptionsEndedToast", interruptible: false
+            )
+        }
     }
 
     /// The QR overlay has its own window above the app, so it stays hidden behind the PIN lock and the wipe gate.

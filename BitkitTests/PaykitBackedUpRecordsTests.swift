@@ -93,17 +93,21 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
                 kind: .received
             ),
         ]
+        XCTAssertFalse(backup.isLegacyNoticeShown(of: identity))
 
         backup.addLegacyContacts([alice: "Alice", nameless: ""], blocked: [], of: identity)
         backup.addLegacyPayments(payments, of: identity)
+        backup.setLegacyNoticeShown(of: identity)
         backup.setLegacyImportDone(of: identity)
 
         XCTAssertEqual(backup.parts["legacyImport"]?.object?[identity.hex], sample.parts["legacyImport"]?.object?[identity.hex])
         XCTAssertEqual(sample.legacyContactNames(of: identity), [alice: "Alice", nameless: ""])
         XCTAssertEqual(sample.legacyPayments(of: identity).sorted { $0.at < $1.at }, payments)
+        XCTAssertTrue(sample.isLegacyNoticeShown(of: identity))
         XCTAssertTrue(sample.isLegacyImportDone(of: identity))
         XCTAssertEqual(sample.legacyContactNames(of: otherIdentity), [alice: "Bob"], "Each identity has its own")
         XCTAssertEqual(sample.legacyPayments(of: otherIdentity), [])
+        XCTAssertFalse(sample.isLegacyNoticeShown(of: otherIdentity))
         XCTAssertFalse(sample.isLegacyImportDone(of: otherIdentity))
     }
 

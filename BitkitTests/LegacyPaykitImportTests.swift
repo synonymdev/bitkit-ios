@@ -231,6 +231,13 @@ final class LegacyPaykitImportTests: XCTestCase {
         }
     }
 
+    /// How often the notice shows when the app is open and unlocked after `legacyImport` ran.
+    private func noticesShown(_ legacyImport: LegacyPaykitImport, for publicKey: String? = nil) -> Int {
+        var count = 0
+        legacyImport.showDueNotice(for: publicKey ?? Self.owner) { count += 1 }
+        return count
+    }
+
     // MARK: - What comes over
 
     func testBlocksComeBeforeContactsAndItRunsOnce() async throws {
@@ -337,6 +344,114 @@ final class LegacyPaykitImportTests: XCTestCase {
 
         XCTAssertEqual(try payments, ["a1": .paid, "a2": .paid])
         XCTAssertTrue(try isDone)
+    }
+
+    // MARK: - The notice
+
+    private func allowances(_ identity: String, ids: [String], ended: [String]?) -> JSONValue {
+        func list(_ ids: [String]) -> JSONValue {
+            .array(ids.map { .string($0) })
+        }
+        return .object([identity: .object([
+            "groups": .array([.object(["id": .string("group"), "allowanceIds": list(ids)])]), "endedAllowanceIds": ended.map(list) ?? .null,
+        ])])
+    }
+
+    func testOnlyWhoHadARunningSubscriptionOrAllowanceIsTold() async throws {
+        let owner = "pubky\(Self.owner)"
+        now = try XCTUnwrap(BackupTimestamp.date("2026-08-20T12:00:00Z"))
+        let oneTime = old(attempts: [attempt("a", for: "r", .unresolved)], receipts: [receipt("e", for: "s"), receipt("m", for: "t", madeHere: true)])
+        let request = JSONValue.object(["paymentRequestId": .string("r"), "counterparty": .string(Self.alex)])
+        let openRequests: [String: JSONValue] = [
+            "acceptedOneTimeRequests": .object([owner: .array([request])]), "pendingProofs": .array([request]),
+            "subscriptions": .object([owner: .object([
+                "acceptances": .array([.object(["id": request, "acceptedAt": .string("2026-08-19T12:00:00Z")])]),
+            ])]),
+        ]
+        let cases: [(String, LegacyPaykitBackup, [String: JSONValue], Bool)] = [
+            ("nothing", old(), [:], false),
+            ("open requests, and a subscription never paid", oneTime, openRequests, false),
+            ("a running allowance", old(), ["allowances": allowances(owner, ids: ["1", "2"], ended: ["1"])], true),
+            ("a running allowance without a list of ended ones", old(), ["allowances": allowances(owner, ids: ["1"], ended: nil)], true),
+            ("an ended allowance", old(), ["allowances": allowances(owner, ids: ["1", "2"], ended: ["2", "1"])], false),
+            ("another identity's allowance", old(), ["allowances": allowances("pubky\(Self.robin)", ids: ["1"], ended: [])], false),
+            ("a paid subscription", old(attempts: [attempt("a", for: "r", .succeeded, period: .july)]), [:], true),
+            ("one whose next payment is late", old(attempts: [attempt("a", for: "r", .succeeded, period: .june)]), [:], true),
+            ("one whose payment failed", old(attempts: [attempt("a", for: "r", .failed, period: .july)]), [:], false),
+            ("one only a receipt tells of", old(receipts: [receipt("e", for: "r", period: .july)]), [:], true),
+            ("the user's own", old(receipts: [receipt("e", for: "r", madeHere: true, period: .july)]), [:], true),
+        ]
+        for (name, old, paymentState, isTold) in cases {
+            saved.withLock { $0 = nil }
+            state = .success(old)
+            walletBackup = backupWithCopy(paymentState)
+            let legacyImport = start()
+
+            try await run(legacyImport)
+
+            XCTAssertEqual(noticesShown(legacyImport), isTold ? 1 : 0, name)
+            XCTAssertTrue(try isDone, name)
+        }
+
+        saved.withLock { $0 = nil }
+        now = try XCTUnwrap(BackupTimestamp.date("2026-08-21T12:00:01Z"))
+        state = .success(old(attempts: [attempt("a", for: "r", .succeeded, period: .june)]))
+        let legacyImport = start()
+        try await run(legacyImport)
+        XCTAssertEqual(noticesShown(legacyImport), 0, "A whole period went by without a payment")
+    }
+
+    func testAnAppClosedBehindThePinScreenStillShowsTheNoticeOnceAtTheNextStart() async throws {
+        walletBackup = backupWithCopy(["allowances": allowances(Self.owner, ids: ["1"], ended: [])])
+        state = .success(current)
+
+        let isIn = try await run(start())
+
+        XCTAssertTrue(isIn, "The Shop's sellers don't wait for the notice")
+        XCTAssertFalse(try isDone)
+
+        let nextStart = start()
+        try await run(nextStart)
+        XCTAssertEqual(noticesShown(nextStart, for: Self.robin), 0, "Not to another identity")
+        XCTAssertEqual(noticesShown(nextStart), 1)
+        XCTAssertEqual(noticesShown(nextStart), 0)
+        XCTAssertTrue(try isDone)
+        await assertLists(saved: [Self.alex], blocked: [Self.robin, Self.blocked])
+
+        let laterStart = start()
+        try await run(laterStart)
+        XCTAssertEqual(noticesShown(laterStart), 0)
+        XCTAssertEqual(fetches.count, 2)
+    }
+
+    func testTheNoticeShownFromTheBackupsCopyIsNotShownAgainFromTheHomeserver() async throws {
+        walletBackup = backupWithCopy(["allowances": allowances(Self.owner, ids: ["1"], ended: [])])
+        copy = .success(uploaded)
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        let offline = start()
+        try await run(offline)
+        XCTAssertEqual(noticesShown(offline), 1)
+        XCTAssertFalse(try isDone, "The homeserver is still to be asked")
+
+        state = .success(current)
+        let online = start()
+        try await run(online)
+
+        XCTAssertEqual(noticesShown(online), 0)
+        XCTAssertTrue(try isDone)
+    }
+
+    func testANoticeNotShownYetGoesWithASignOut() async throws {
+        walletBackup = backupWithCopy(["allowances": allowances(Self.owner, ids: ["1"], ended: [])])
+        state = .success(current)
+        let legacyImport = start()
+        try await run(legacyImport)
+
+        legacyImport.reset()
+
+        XCTAssertEqual(noticesShown(legacyImport), 0)
+        try await run(legacyImport)
+        XCTAssertEqual(noticesShown(legacyImport), 1)
     }
 
     // MARK: - What can't be read
