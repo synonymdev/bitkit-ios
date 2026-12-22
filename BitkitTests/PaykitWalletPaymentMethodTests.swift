@@ -227,6 +227,16 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             plan
         }
 
+        private var _begun: [String] = []
+
+        var begun: [String] {
+            locked { _begun }
+        }
+
+        func began(attemptId: String) {
+            locked { _begun.append(attemptId) }
+        }
+
         private var _isPreview = false
         private var _estimate: UInt64?
 
@@ -795,6 +805,20 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertTrue(rails.lightningSends.isEmpty)
         XCTAssertTrue(rails.onchainSends.isEmpty)
         XCTAssertTrue(usdt.sent.isEmpty)
+    }
+
+    func testAPreviewOffersAnOnchainEndpointOnlyWithAnAddressOfItsKindAndNetwork() throws {
+        rails.isPreview = true
+        let endpoint = "btc-regtest-p2wpkh"
+        let candidates = [
+            EndpointCandidate(id: 1, identifier: endpoint, payload: "bcrt1qqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0scjhmyt"),
+            EndpointCandidate(id: 2, identifier: endpoint, payload: "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"),
+            EndpointCandidate(id: 3, identifier: endpoint, payload: "tb1q6rhpng9evdsfnn833a4f4vej0asu6dk5j2xqd0"),
+        ]
+
+        let selection = try method().selectEndpoints(candidates: candidates, amount: PaykitBitcoin.amount(sats: 1500))
+
+        XCTAssertEqual(selection.payable, [2], "None is offered only to fail after the review")
     }
 
     func testSelectionFailsUnknownEndpointsAndAmountsItCantRead() throws {

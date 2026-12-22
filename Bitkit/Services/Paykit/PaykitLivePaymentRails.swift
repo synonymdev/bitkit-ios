@@ -72,6 +72,10 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         plans.current
     }
 
+    func began(attemptId: String) {
+        plans.began(attemptId: attemptId)
+    }
+
     func isPreviewing() -> Bool {
         plans.isPreviewing
     }

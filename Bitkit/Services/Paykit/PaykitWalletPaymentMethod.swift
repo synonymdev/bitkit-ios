@@ -10,6 +10,8 @@ protocol PaykitPaymentRails: Sendable {
     func spendableSats() -> (lightning: UInt64, onchain: UInt64)
     /// The choice the user made for the payment Paykit is about to make, if one is staged.
     func stagedPlan() -> PaykitPaymentPlan?
+    /// Keeps the attempt that pays the staged plan, which Paykit's answer doesn't always name.
+    func began(attemptId: String)
     /// Whether Paykit only asks where a payment would go, before the user made that choice. Nothing is paid then.
     func isPreviewing() -> Bool
     /// About what `amount` in another currency is in sats at this wallet's own cached rate; nil when unknown. Never paid.
@@ -263,6 +265,8 @@ struct PaykitSignedTransaction: Codable, Equatable {
 struct PaykitPaymentPlan: Equatable {
     let rail: PaykitMethodAttempt.Rail
     let amountSats: UInt64
+    /// Where the review sent the payment, so Paykit pays that endpoint or nothing; nil when Paykit chooses it.
+    var destination: PaykitDestination?
     var satsPerVbyte: UInt32?
     /// An on-chain endpoint paid from the spending balance. With `rail` Lightning, the spending balance pays either
     /// kind of endpoint: Lightning first, an on-chain one within `spendingFeeCapSats`.
@@ -575,6 +579,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         fresh.tags = plan?.tags
         fresh.lnurlComment = plan?.lnurlComment
         fresh.signedTransaction = plan?.signedTransaction
+        if plan != nil {
+            rails.began(attemptId: payment.attemptId)
+        }
         beginPaying(payment.attemptId)
         var isMarkedPaying = true
         defer {
@@ -755,6 +762,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             rail: .usdt, createdAtMs: now(), usdtFeeCap: plan?.rail == .usdt ? plan?.usdtFeeCap : nil,
             reviewedUsdtQuoteId: plan?.usdtQuoteId
         )
+        if plan?.usdtUnits == units {
+            rails.began(attemptId: payment.attemptId)
+        }
         beginPaying(payment.attemptId)
         var isMarkedPaying = true
         defer {

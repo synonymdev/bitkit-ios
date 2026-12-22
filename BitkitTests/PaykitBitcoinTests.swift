@@ -122,24 +122,6 @@ final class PaykitBitcoinTests: XCTestCase {
         }
     }
 
-    func testAContactsPublicOnchainEndpointIsOfferedOnlyWithAnAddressOfItsKind() {
-        let valid = PaykitPublicEndpoint(appId: Data(), identifier: "btc-regtest-p2wpkh", payload: "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x")
-        let wrongKind = PaykitPublicEndpoint(
-            appId: Data(), identifier: "btc-regtest-p2wpkh", payload: "bcrt1qqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0scjhmyt"
-        )
-        let wrongNetwork = PaykitPublicEndpoint(
-            appId: Data(),
-            identifier: "btc-regtest-p2wpkh",
-            payload: "tb1q6rhpng9evdsfnn833a4f4vej0asu6dk5j2xqd0"
-        )
-
-        XCTAssertEqual(ContactPaymentRefusal.payable([wrongKind, valid, wrongNetwork], network: .regtest), [valid])
-        let testnet = PaykitPublicEndpoint(appId: Data(), identifier: "btc-testnet-p2wpkh", payload: "tb1q6rhpng9evdsfnn833a4f4vej0asu6dk5j2xqd0")
-        XCTAssertEqual(
-            ContactPaymentRefusal.payable([valid, testnet], network: .testnet), [testnet], "The network asked for decides, not the build's"
-        )
-    }
-
     func testAContactWhoseDetailsCantBeCheckedHasItsOwnText() {
         let other = "wallet__contact_pay_refused"
         XCTAssertEqual(PaymentRequestDisplay.refusalKey("identity_unconfirmed", otherwise: other), "wallet__payment_request_identity_unconfirmed")

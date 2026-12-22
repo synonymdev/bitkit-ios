@@ -29,6 +29,12 @@ enum PaykitPayResult: Equatable {
     }
 }
 
+/// What paying came to, with the attempt that paid. Paykit's own answer doesn't always name the attempt.
+struct PaykitPayment: Equatable {
+    let result: PaykitPayResult
+    let attempt: PaykitMethodAttempt?
+}
+
 /// A request this identity sent: the host's own order, kept before Paykit sends it.
 struct PaykitSentRequest: Codable, Identifiable, Hashable {
     enum Status: String, Codable {
@@ -105,18 +111,15 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     }
 }
 
-/// A public endpoint a payee's app publishes, as the payer reads it.
-struct PaykitPublicEndpoint: Hashable {
-    let appId: Data
-    let identifier: String
-    let payload: String
-}
-
-/// The wallet calls for paying without a request (pubky/paykit-rs#956). `NativeWallet` takes them on in the Paykit
-/// release that has them; until then nothing provides them.
-protocol PaykitContactPayWallet: Sendable {
+/// The wallet calls that show where a payment would go before the user approves it, and that pay a contact without a
+/// request. `NativeWallet` takes them on in the next Paykit releases; until then nothing provides them.
+protocol PaykitDestinationWallet: Sendable {
+    /// Where paying the request would go now. Refuses what paying it would, and pays nothing.
+    func requestDestinations(id: RequestId, options: PaymentOptions) async throws -> [PaykitDestination]
+    /// Where paying the contact `amount` would go now: to its private list, or to its public endpoints once `options`
+    /// confirms them.
+    func contactDestinations(payee: Data, amount: Amount, options: PaymentOptions) async throws -> [PaykitDestination]
     func payWithoutRequest(payee: Data, amount: Amount, options: PaymentOptions) async throws -> PaymentResult
-    func payeePublicEndpoints(payee: Data, unconfirmedIdentityConfirmed: Bool) async throws -> [PaykitPublicEndpoint]
 }
 
 /// The payer and payee calls the request flows make on the open Paykit wallet.
@@ -125,8 +128,11 @@ protocol PaykitRequestsHost: Sendable {
     func incomingRequests() async throws -> [PaykitIncomingRequest]
     /// The requests a payment is under way for, from the user's tap until Paykit's own record shows how it ended.
     var requestsBeingPaid: Set<RequestId> { get }
-    /// Pays the request, staging `plan` for the method. `held` is the request's own, which the Pay screen told the user about.
-    func pay(_ id: RequestId, plan: PaykitPaymentPlan, held: PaymentRefusal?) async throws -> PaykitPayResult
+    /// The ways the request can be paid now, the wallet's first choice first. `held` is the request's own, which the review
+    /// tells the user about.
+    func destinations(of id: RequestId, held: PaymentRefusal?) async throws -> [PaykitDestination]
+    /// Pays the request exactly as the user approved it.
+    func pay(_ id: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment
     func decline(_ id: RequestId) async throws
     /// Sends a request to `payer` for `sats`, payable to `endpoints`, and keeps the order.
     func sendRequest(
@@ -139,15 +145,10 @@ protocol PaykitRequestsHost: Sendable {
     /// The requests sent, newest first, without those to a blocked payer.
     func sentRequests() async throws -> [PaykitSentRequest]
     func cancelSentRequest(_ id: UUID) async throws
-    /// Pays a contact the plan's amount without a request: to its private list, or to `publicEndpoint` when the user
-    /// chose one of its public endpoints.
-    func payContact(
-        _ publicKey: String,
-        plan: PaykitPaymentPlan,
-        publicEndpoint: PaykitPublicEndpoint?
-    ) async throws -> PaykitPayResult
-    /// The public endpoints a contact may be paid at now.
-    func publicEndpoints(of publicKey: String) async throws -> [PaykitPublicEndpoint]
+    /// The ways a contact can be paid `amount` now without a request: from its private list, or at its public endpoints.
+    func destinations(ofContact publicKey: String, amount: Amount, isPublic: Bool) async throws -> [PaykitDestination]
+    /// Pays a contact without a request exactly as the user approved it.
+    func payContact(_ publicKey: String, plan: PaykitPaymentPlan) async throws -> PaykitPayment
 }
 
 extension PaykitRequestsHost {
@@ -155,15 +156,15 @@ extension PaykitRequestsHost {
         []
     }
 
-    func payContact(
-        _: String,
-        plan _: PaykitPaymentPlan,
-        publicEndpoint _: PaykitPublicEndpoint?
-    ) async throws -> PaykitPayResult {
+    func destinations(of _: RequestId, held _: PaymentRefusal?) async throws -> [PaykitDestination] {
         throw PaykitRequestsError.walletUnavailable
     }
 
-    func publicEndpoints(of _: String) async throws -> [PaykitPublicEndpoint] {
+    func destinations(ofContact _: String, amount _: Amount, isPublic _: Bool) async throws -> [PaykitDestination] {
+        throw PaykitRequestsError.walletUnavailable
+    }
+
+    func payContact(_: String, plan _: PaykitPaymentPlan) async throws -> PaykitPayment {
         throw PaykitRequestsError.walletUnavailable
     }
 }
@@ -176,11 +177,21 @@ final class PaykitPaymentPlans: @unchecked Sendable {
     private let lock = NSLock()
     private var plan: PaykitPaymentPlan?
     private var isPreview = false
+    private var begunAttemptId: String?
     private var isPaying = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
     var current: PaykitPaymentPlan? {
         lock.withLock { plan }
+    }
+
+    /// The attempt that pays the current plan, nil before the method began one.
+    var attemptId: String? {
+        lock.withLock { begunAttemptId }
+    }
+
+    func began(attemptId: String) {
+        lock.withLock { begunAttemptId = attemptId }
     }
 
     /// Whether Paykit only asks where a payment would go: no plan is staged then, so nothing is paid.
@@ -213,6 +224,7 @@ final class PaykitPaymentPlans: @unchecked Sendable {
             lock.withLock {
                 plan = nil
                 isPreview = false
+                begunAttemptId = nil
                 if waiting.isEmpty {
                     isPaying = false
                 } else {
