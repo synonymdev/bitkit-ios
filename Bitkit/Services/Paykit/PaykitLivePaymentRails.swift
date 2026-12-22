@@ -626,15 +626,26 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         if let confirmed = ([candidate] + (send.retriedTxids ?? [])).first(where: { Self.confirmedAt(payments, txid: $0) != nil }) {
             return .sent(txid: confirmed)
         }
-        return Self.releaseEnded(send, payments: payments) ? .unsent : .pending
+        return await Self.releaseEnded(send, payments: payments, inputs: onchainReads.inputs) ? .unsent : .pending
     }
 
-    /// Whether the user released the send's inputs back to the wallet and that release confirmed, or a coin of it was
-    /// already spent elsewhere, so no candidate can confirm any more.
-    static func releaseEnded(_ send: PaykitRailOnchainSend, payments: [LDKNode.PaymentDetails]) -> Bool {
+    /// Whether the user canceled the send and a transaction that is none of its candidates, the release or another one,
+    /// confirmed with one of its coins, so no candidate can confirm any more. Until it confirms, one still can.
+    static func releaseEnded(
+        _ send: PaykitRailOnchainSend, payments: [LDKNode.PaymentDetails], inputs: (_ txid: String) async -> [OnchainSendInput]?
+    ) async -> Bool {
         guard send.released == true else { return false }
-        guard let releaseTxid = send.releaseTxid else { return true }
-        return confirmedAt(payments, txid: releaseTxid) != nil
+        if let releaseTxid = send.releaseTxid, confirmedAt(payments, txid: releaseTxid) != nil {
+            return true
+        }
+        guard let coins = send.releasedInputs, !coins.isEmpty else { return false }
+        for payment in payments {
+            guard case let .onchain(txid, .confirmed) = payment.kind, let spent = await inputs(txid) else { continue }
+            if !Set(coins).isDisjoint(with: spent) {
+                return true
+            }
+        }
+        return false
     }
 
     /// The node never sees a hardware wallet's transaction, so the chain shows whether it went out.
@@ -904,6 +915,8 @@ struct PaykitRailOnchainSend: Codable, Equatable {
     /// The user released a savings send's inputs back to the wallet, through `releaseTxid` when one was broadcast.
     var released: Bool?
     var releaseTxid: String?
+    /// The coins of a released savings send, which every candidate of it spends.
+    var releasedInputs: [OnchainSendInput]?
 
     /// Whether `other` records this same send, perhaps with more learned about it since, rather than one that replaced it.
     func isSameSend(as other: PaykitRailOnchainSend) -> Bool {
@@ -1009,9 +1022,9 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
         }
     }
 
-    /// Records that the savings send of `requestId` had its inputs released back to the wallet, through `releaseTxid` when
+    /// Records that the savings send of `requestId` had its `inputs` released back to the wallet, through `releaseTxid` when
     /// one was broadcast.
-    func released(requestId: OnchainSendRequestID, releaseTxid: String?) {
+    func released(requestId: OnchainSendRequestID, releaseTxid: String?, inputs: [OnchainSendInput]?) {
         lock.withLock {
             guard var sends = try? load(),
                   let attemptId = sends.first(where: {
@@ -1020,6 +1033,7 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
             else { return }
             sends[attemptId]?.released = true
             sends[attemptId]?.releaseTxid = releaseTxid
+            sends[attemptId]?.releasedInputs = inputs
             try? store(sends)
         }
     }
@@ -1054,10 +1068,11 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
     }
 }
 
-/// What `PaykitLivePaymentRails.receivedOnchain` reads: the node's payments and a transaction's outputs.
+/// What `PaykitLivePaymentRails` reads on-chain: the node's payments, and a transaction's outputs and inputs.
 struct PaykitOnchainReads: Sendable {
     var payments: @Sendable () async -> [LDKNode.PaymentDetails]?
     var outputs: @Sendable (_ txid: String) async -> [LDKNode.TxOutput]?
+    var inputs: @Sendable (_ txid: String) async -> [OnchainSendInput]? = { _ in nil }
     /// Whether the node ever synced on-chain, without which its list is empty whatever it paid or received.
     var hasSynced: @Sendable () async -> Bool = { true }
     /// Whether Spark or the activity, a hardware wallet's too, shows a payment to `address`. Throws while neither can tell.
@@ -1067,6 +1082,10 @@ struct PaykitOnchainReads: Sendable {
         Self(
             payments: { await lightning.listPayments() },
             outputs: { await lightning.getTransactionDetails(txid: $0, walletIndex: lightning.currentWalletIndex)?.outputs },
+            inputs: {
+                await lightning.getTransactionDetails(txid: $0, walletIndex: lightning.currentWalletIndex)?.inputs
+                    .map { OnchainSendInput(txid: $0.txid, vout: $0.vout) }
+            },
             hasSynced: { await lightning.hasSyncedOnchain() },
             hasSentElsewhere: { address in
                 if try await CoreService.shared.activity.hasSentOnchain(to: address) {

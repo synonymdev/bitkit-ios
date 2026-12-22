@@ -215,6 +215,42 @@ final class PaykitOnchainRailTests: XCTestCase {
         }
     }
 
+    /// Another transaction took one of its coins, and could still drop out for the canceled one to confirm.
+    func testAPaymentCanceledWhileACoinOfItWasSpentElsewhereIsPayableAgainOnlyOnceThatSpendConfirmed() async throws {
+        let other = String(repeating: "12", count: 32)
+        let coin = coin
+        let confirmed = OSAllocatedUnfairLock(initialState: [String]())
+        let methodJournal = PaykitMethodJournal(store: PaykitMemoryJournalStore([PaykitMethodAttempt(
+            attemptId: "attempt-1", endpoint: "btc-regtest-p2wpkh", payload: address, amountValue: "0.000015", rail: .onchain, createdAtMs: 1
+        )]))
+        let method = PaykitWalletPaymentMethod(
+            rails: rails(reads: PaykitOnchainReads(
+                payments: { confirmed.withLock { $0 }.map(Self.confirmedPayment) }, outputs: { _ in [] },
+                inputs: { $0 == other ? [coin] : nil }
+            )),
+            journal: methodJournal
+        )
+        node.result = .unknown(txid: node.txid)
+        await assertInDoubt { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
+        let attempt = try XCTUnwrap(journal.snapshot().first)
+        let wallet = ReleaseWalletMock()
+        wallet.spentElsewhere = true
+
+        try await OnchainFundingReleaseService(
+            attemptService: OnchainSendAttemptService(store: journal, localFollowup: NoFollowup()), paykitSends: sends, sparkExit: { _ in nil }
+        ).abandonUnbroadcastOnchainPayment(
+            context: OnchainSendPendingContext(attemptId: attempt.id, walletId: attempt.walletId, txid: attempt.txid), wallet: wallet
+        ) { _ in }
+        XCTAssertEqual(wallet.broadcasts, 0)
+        XCTAssertEqual(journal.snapshot().count, 0)
+        var outcome = try await method.payment(attemptId: "attempt-1")
+        XCTAssertEqual(outcome, .pending, "Nothing rules it out yet")
+
+        confirmed.withLock { $0 = [other] }
+        outcome = try await method.payment(attemptId: "attempt-1")
+        XCTAssertEqual(outcome, .failed, "The request is payable again")
+    }
+
     func testAPaymentIsNotSentAgainOnceItsRequestEndedOrItIsBeingCanceled() async throws {
         let payment = InterruptedPayment()
         let methodJournal = PaykitMethodJournal(store: PaykitMemoryJournalStore([PaykitMethodAttempt(

@@ -69,8 +69,8 @@ actor OnchainFundingReleaseService {
         if attempt.releaseApproved != true {
             attempt = try await attemptService.approveRelease(attempt)
         }
-        // No candidate is known, yet a coin is spent: an earlier release, or another transaction, already made the
-        // original unconfirmable, including one whose ID a restart or a restore lost.
+        // No candidate is known, yet a coin is spent: by an earlier release or another transaction, including one whose ID a
+        // restart or a restore lost.
         if try await wallet.originalCoinSpentElsewhere(attempt) {
             try await finishRelease(attempt, context: context)
             return
@@ -94,8 +94,8 @@ actor OnchainFundingReleaseService {
         guard try await attemptService.pendingAttempt(context: context) == attempt else { throw OnchainSendAttemptError.unresolved }
         try await attemptService.abandonUnbroadcast(attempt)
         if let requestId = attempt.requestId {
-            // A Paykit payment's lookup then follows the release, not the original that can no longer confirm.
-            paykitSends.released(requestId: requestId, releaseTxid: attempt.releaseTxid)
+            // A Paykit payment's lookup then waits for a confirmed spend of these coins, as until then the original can confirm.
+            paykitSends.released(requestId: requestId, releaseTxid: attempt.releaseTxid, inputs: attempt.recoveryContext?.inputs)
         }
         Logger.info("Released funding \(attempt.txid ?? "") through \(attempt.releaseTxid ?? "")", context: "OnchainFundingRelease")
     }
