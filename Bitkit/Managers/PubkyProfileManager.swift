@@ -1373,9 +1373,7 @@ class PubkyProfileManager: ObservableObject {
     private func loadReadOnlyProfile() async {
         guard sessionRestorationDeferred, Self.sessionMutationCount == 0 else { return }
         let revision = Self.sessionRevision
-        let pk = await Task.detached {
-            Self.activeSecretKeyHex().flatMap { try? Self.publicKeyFromSecretKey($0) }
-        }.value
+        let pk = await Task.detached { Self.storedPublicKey() }.value
         guard revision == Self.sessionRevision, Self.sessionMutationCount == 0,
               sessionRestorationDeferred, publicKey == nil
         else { return }
@@ -2010,6 +2008,18 @@ class PubkyProfileManager: ObservableObject {
         return loadSharedSecret(adopted.sourceApp, adopted.pubky)
     }
 
+    /// The public key of the identity this phone is set up with, also while it has no session. A pubky another app holds is
+    /// known by its reference, so its key is never read for it.
+    nonisolated static func storedPublicKey(
+        loadKeychainString: (KeychainEntryType) throws -> String? = { try Keychain.loadString(key: $0) },
+        adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current
+    ) -> String? {
+        if let secretKeyHex = try? loadKeychainString(.pubkySecretKey), !secretKeyHex.isEmpty {
+            return try? publicKeyFromSecretKey(secretKeyHex)
+        }
+        return adopted.flatMap { PubkyPublicKeyFormat.normalized($0.pubky) }
+    }
+
     nonisolated static func hasLocalSecretKey(for publicKey: String?) -> Bool {
         guard let publicKey,
               let secretKeyHex = activeSecretKeyHex(),
@@ -2018,32 +2028,6 @@ class PubkyProfileManager: ObservableObject {
             return false
         }
 
-        let prefixedPublicKey = rawPublicKey.hasPrefix("pubky") ? rawPublicKey : "pubky\(rawPublicKey)"
-        return PubkyPublicKeyFormat.matches(prefixedPublicKey, publicKey)
-    }
-
-    nonisolated static func hasPrivatePaymentAccess(
-        for publicKey: String?,
-        loadKeychainString: (KeychainEntryType) throws -> String? = {
-            guard let data = try Keychain.load(key: $0) else { return nil }
-            guard let value = String(data: data, encoding: .utf8) else { throw KeychainError.failedToLoad }
-            return value
-        },
-        adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
-        loadSharedSecret: (String, String) throws -> String? = {
-            try SharedPubkyKeychain.readSecret(sourceApp: $0, pubky: $1)
-        }
-    ) throws -> Bool {
-        guard let publicKey else { return false }
-        let secretKeyHex: String? = if let localSecret = try loadKeychainString(.pubkySecretKey), !localSecret.isEmpty {
-            localSecret
-        } else if let adopted {
-            try loadSharedSecret(adopted.sourceApp, adopted.pubky)
-        } else {
-            nil
-        }
-        guard let secretKeyHex else { return false }
-        let rawPublicKey = try PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex)
         let prefixedPublicKey = rawPublicKey.hasPrefix("pubky") ? rawPublicKey : "pubky\(rawPublicKey)"
         return PubkyPublicKeyFormat.matches(prefixedPublicKey, publicKey)
     }
