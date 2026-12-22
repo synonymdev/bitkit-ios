@@ -226,6 +226,18 @@ enum PubkySwapsRouteService {
 
     /// The swaps advancing in the background in this process, each once.
     private static let advancing = OSAllocatedUnfairLock<Set<String>>(initialState: [])
+    /// The swaps whose hold payment failed in this process: the provider never funds them, so nothing advances them.
+    private static let dropped = OSAllocatedUnfairLock<Set<String>>(initialState: [])
+
+    /// Stops the claim of a swap whose hold payment failed: its polling ends at its next step and no new one starts.
+    static func dropFailedSwap(swapId: String) {
+        dropped.withLock { _ = $0.insert(swapId) }
+    }
+
+    static func isDropped(swapId: String) -> Bool {
+        dropped.withLock { $0.contains(swapId) }
+    }
+
     /// Swap work polling in the background, which a wipe or sign-out cancels and waits for, and the stops under way, during
     /// which no new work starts.
     private struct BackgroundWork {
@@ -265,7 +277,7 @@ enum PubkySwapsRouteService {
     }
 
     private static func advanceInBackground(swapId: String, wallet: Int) {
-        guard advancing.withLock({ $0.insert(swapId).inserted }) else { return }
+        guard !isDropped(swapId: swapId), advancing.withLock({ $0.insert(swapId).inserted }) else { return }
         let started = inBackground {
             defer { advancing.withLock { _ = $0.remove(swapId) } }
             do {
@@ -297,6 +309,7 @@ enum PubkySwapsRouteService {
         var lastFailure: Error = AppError(message: "Swap \(swapId) not claimed yet", debugMessage: nil)
         while true {
             try Task.checkCancellation()
+            guard !isDropped(swapId: swapId) else { throw CancellationError() }
             // A wipe, or a restore of another wallet, ends the polling: the swap is that earlier wallet's.
             let (mnemonic, passphrase) = try secrets()
             guard Self.fingerprint(mnemonic, passphrase) == wallet else { throw CancellationError() }
