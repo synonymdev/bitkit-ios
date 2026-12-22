@@ -734,6 +734,9 @@ class ActivityService {
             let channelId = existingOnchain?.channelId ?? resolvedChannelId
             let transferTxId = existingOnchain?.transferTxId
             var contact = existingOnchain?.contact ?? resolvedContact
+            if contact == nil, payment.direction == .outbound {
+                contact = Self.sentPaymentContacts.contact(forPayment: txid)
+            }
             let feeRate = existingOnchain?.feeRate ?? 1
             let address = resolvedAddress ?? existingOnchain?.address ?? "Loading..."
             let doesExist = existingOnchain?.doesExist ?? true
@@ -790,6 +793,9 @@ class ActivityService {
 
             try BitkitCore.upsertOnchainActivityPreservingFeeRate(activity: onchain)
             self.updateBoostTxIdsCache(for: .onchain(onchain))
+            if payment.direction == .outbound {
+                Self.sentPaymentContacts.forget(payment: txid)
+            }
             self.activitiesChangedSubject.send()
         }
     }
@@ -1092,7 +1098,7 @@ class ActivityService {
 
         let contact = if let existingContact = existingLightning?.contact {
             existingContact
-        } else if payment.direction == .outbound, let sentContact = Self.sentPaymentContacts.contact(forPaymentHash: payment.id) {
+        } else if payment.direction == .outbound, let sentContact = Self.sentPaymentContacts.contact(forPayment: payment.id) {
             sentContact
         } else {
             await privatePaykitContactPublicKey(
@@ -1159,7 +1165,7 @@ class ActivityService {
             self.activitiesChangedSubject.send()
         }
         if payment.direction == .outbound, ln.contact != nil, payment.status != .pending {
-            Self.sentPaymentContacts.forget(paymentHash: payment.id)
+            Self.sentPaymentContacts.forget(payment: payment.id)
         }
     }
 
@@ -1632,9 +1638,11 @@ class ActivityService {
         feeIsExact: Bool = false,
         preserveExistingContact: Bool = false
     ) async -> Bool {
-        let normalizedContact = contact.map { PubkyPublicKeyFormat.normalized($0) ?? $0 }
         do {
             return try await ServiceQueue.background(.core) {
+                // A payment Paykit reported paid before its activity was written left its payee.
+                let contact = contact ?? Self.sentPaymentContacts.contact(forPayment: txid)
+                let normalizedContact = contact.map { PubkyPublicKeyFormat.normalized($0) ?? $0 }
                 if let existing = try? BitkitCore.getActivityByTxId(walletId: walletId, txId: txid) {
                     var updated = existing
                     if feeIsExact {
@@ -1682,6 +1690,7 @@ class ActivityService {
                 )
                 try upsertActivity(activity: .onchain(onchain))
                 self.updateBoostTxIdsCache(for: .onchain(onchain))
+                Self.sentPaymentContacts.forget(payment: txid)
                 self.activitiesChangedSubject.send()
                 Logger.info("Created sent onchain activity for txid \(txid) from send result", context: "ActivityService")
                 return true
@@ -3060,7 +3069,7 @@ class CoreService {
     }
 }
 
-/// The contact a Lightning send pays, remembered by payment hash before it goes out.
+/// The contact a send pays, remembered for its activity by payment hash or, on-chain, by txid.
 /// Shared across actors: every read-modify-write holds `lock`.
 struct SentPaymentContacts: @unchecked Sendable {
     private static let key = "sentPaymentContacts"
@@ -3068,22 +3077,22 @@ struct SentPaymentContacts: @unchecked Sendable {
     private static let lock = NSLock()
     let defaults: UserDefaults
 
-    func remember(_ contact: String, forPaymentHash paymentHash: String) {
+    func remember(_ contact: String, forPayment id: String) {
         Self.lock.withLock {
             var contacts = defaults.dictionary(forKey: Self.key) as? [String: String] ?? [:]
-            contacts[paymentHash.lowercased()] = contact
+            contacts[id.lowercased()] = contact
             defaults.set(contacts, forKey: Self.key)
         }
     }
 
-    func contact(forPaymentHash paymentHash: String) -> String? {
-        (defaults.dictionary(forKey: Self.key) as? [String: String])?[paymentHash.lowercased()]
+    func contact(forPayment id: String) -> String? {
+        (defaults.dictionary(forKey: Self.key) as? [String: String])?[id.lowercased()]
     }
 
-    func forget(paymentHash: String) {
+    func forget(payment id: String) {
         Self.lock.withLock {
             guard var contacts = defaults.dictionary(forKey: Self.key) as? [String: String],
-                  contacts.removeValue(forKey: paymentHash.lowercased()) != nil
+                  contacts.removeValue(forKey: id.lowercased()) != nil
             else { return }
             defaults.set(contacts, forKey: Self.key)
         }
