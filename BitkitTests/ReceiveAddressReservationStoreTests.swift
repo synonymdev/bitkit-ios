@@ -37,6 +37,60 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         XCTAssertTrue(restoredUnavailable, "An address under a restored ceiling stays out of Receive")
     }
 
+    func testARequestsAddressIsNeverOfferedAgainEitherSideOfARestore() async throws {
+        let wallet = AddressWallet()
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: wallet.operations)
+        var changes = 0
+        let observation = ReceiveAddressReservationStore.walletBackupDataChangedPublisher.sink { changes += 1 }
+
+        let first = try await store.requestAddress(addressType: .nativeSegwit, derive: wallet.derive)
+        observation.cancel()
+        XCTAssertGreaterThan(changes, 0, "A new reservation reaches the wallet backup")
+        let second = try await store.requestAddress(addressType: .nativeSegwit, derive: wallet.derive)
+        let receive = try await store.nextNonReservedReceiveAddress(addressType: .nativeSegwit, derive: wallet.derive)
+        XCTAssertEqual(Set([first, second, receive]).count, 3)
+        let isUnavailable = await store.isUnavailableForReusableReceive(address: first)
+        XCTAssertTrue(isUnavailable)
+
+        // Neither request was paid, so the restored wallet's sync finds nothing at their addresses.
+        let snapshot = await store.backupSnapshot()
+        let restoredWallet = AddressWallet()
+        let restored = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: restoredWallet.operations)
+        await restored.restoreBackup(snapshot)
+        let nextRequest = try await restored.requestAddress(addressType: .nativeSegwit, derive: restoredWallet.derive)
+        let nextReceive = try await restored.nextNonReservedReceiveAddress(addressType: .nativeSegwit, derive: restoredWallet.derive)
+
+        XCTAssertTrue(Set([first, second]).isDisjoint(with: [nextRequest, nextReceive]))
+        XCTAssertNotEqual(nextRequest, nextReceive)
+    }
+
+    func testARequestNeverTakesTheAddressReceiveShows() async throws {
+        let defaults = try makeIsolatedDefaults()
+        defaults.set(AddressWallet.address(0), forKey: "onchainAddress")
+        let wallet = AddressWallet()
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: wallet.operations)
+
+        let request = try await store.requestAddress(addressType: .nativeSegwit, derive: wallet.derive)
+
+        XCTAssertEqual(request, AddressWallet.address(1))
+        XCTAssertEqual(defaults.string(forKey: "onchainAddress"), AddressWallet.address(0))
+    }
+
+    func testARequestsAddressTakesOnlyThatRequestsPayment() async throws {
+        let defaults = try makeIsolatedDefaults()
+        try seedLedger(defaults, reservedIndexes: [0])
+        let wallet = AddressWallet()
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: wallet.operations)
+        let request = try await store.requestAddress(addressType: .nativeSegwit, derive: wallet.derive)
+
+        let restarted = ReceiveAddressReservationStore(defaults: defaults, operations: wallet.operations)
+        let isRequestCounted = try await restarted.isPaykitAddress(request)
+        let isEarlierCounted = try await restarted.isPaykitAddress(AddressWallet.address(0))
+
+        XCTAssertFalse(isRequestCounted, "A proof that names no address can't claim another person's request payment")
+        XCTAssertTrue(isEarlierCounted)
+    }
+
     func testEveryMonitoredTypeIsRevealedUpToItsHighestReservedAddress() async throws {
         let defaults = try makeIsolatedDefaults()
         defaults.set("nativeSegwit", forKey: "selectedAddressType")
