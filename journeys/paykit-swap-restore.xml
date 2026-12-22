@@ -5,8 +5,8 @@
     payee's address does not survive the restore), and tells the user the payment was returned to Savings.
 
     Preconditions: as paykit-swap-route.xml, with the provider running against bitkit-docker (`--no-homeserver`) and
-    the build's PUBKY_SWAPS_PROVIDERS naming it, on a throwaway regtest wallet restored from a recovery phrase. Pay a
-    20 000 sat request through the swap route as in paykit-swap-route.xml, wait until the provider logs "HTLC funded;
+    the build's PUBKY_SWAPS_PROVIDERS naming it, on a throwaway regtest wallet restored from a recovery phrase. Pay the
+    contact 20 000 sats through the swap route as in paykit-swap-route.xml, wait until the provider logs "HTLC funded;
     awaiting client claim", and force-stop the app before any block is mined.
     Then delete the app, reset the simulator's keychain (`xcrun simctl keychain &lt;udid&gt; reset`), reinstall it, launch it
     with the same arguments, and enter the same recovery phrase on the restore screen. On iOS the toast shows as soon

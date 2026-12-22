@@ -83,8 +83,8 @@ leaves no error toast or duplicate payment; closing a later unpaid request sends
 `refused-request-retry.xml` makes a Lightning payment fail by closing the requester, then pays the same
 request with Retry. It needs a Lightning channel on both instances.
 
-`request-summary.xml` checks From and For on the review, the recipient and note under its details, the Sent screen, and the request's status on
-its details.
+`request-summary.xml` checks From and For on the review, the recipient and note under its details, the
+Sent screen, and the request's status on its details.
 
 `expiry-toast.xml` checks the one toast for a request that expires unopened.
 
