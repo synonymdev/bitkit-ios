@@ -20,7 +20,8 @@ final class PaykitShopAnswers {
 }
 
 /// Connects the shop whose sign-in link the user accepted: shares the account it watches and, if the user agreed, their USDT
-/// address, each signed by this app, and then approves the shop.
+/// address, each signed by this app, and then approves the shop. When Pubky Ring manages the pubky, Ring approves the shop
+/// first, and the account is shared once it has.
 @MainActor
 struct PaykitShopConnection {
     typealias Sign = @Sendable (_ label: String, _ fields: [Data]) async throws -> SignedStatement
@@ -43,6 +44,9 @@ struct PaykitShopConnection {
     var answers = PaykitShopAnswers.shared
     var approval = PaykitAppApproval()
     var records = PaykitAppRecords()
+    var ring = PaykitRingShopApproval.shared
+    /// Ends when the user leaves the sheet: from then on Pubky Ring isn't opened anymore.
+    var visit = PaykitOpenAttempt()
     var sign: Sign = { label, fields in
         guard let wallet = await PaykitWalletService.shared.nativeWallet else { throw PaykitAppApprovalError.walletUnavailable }
         return try await wallet.signStatement(label: label, fields: fields)
@@ -61,28 +65,40 @@ struct PaykitShopConnection {
         return answer
     }
 
+    /// Who approves the shop.
+    private enum Signer {
+        case bitkit(ReviewedApp)
+        /// With what Ring said; nil before it was asked.
+        case ring(AppApprovalOutcome?)
+    }
+
+    /// Nil once Ring has the link: `ring` tells how that ended, and then this goes on with the same link and choice.
     func connect(
         _ request: PubkyAuthRequest,
         choice: Choice,
         usdtAddress: () async throws -> String,
         isUsdtEnabled: () -> Bool
-    ) async throws -> AppApprovalOutcome {
+    ) async throws -> AppApprovalOutcome? {
         guard let shop = request.shop else { throw PubkyAuthRequestError.unsupportedAppRequest }
         let secretKeyHex = try await approval.open(link: request.rawUrl)
-        // Before anything is shared, so a link Paykit refuses gets nothing.
-        let app = try await approval.review(link: request.rawUrl, secretKeyHex: secretKeyHex)
-        try await approval.requireFreeLabel(for: shop, secretKeyHex: secretKeyHex)
-        records.setName(request.clientID, of: shop.appId)
-        guard let claim = request.bitkitClaim else { return try await approval.approve(app, of: shop, secretKeyHex: secretKeyHex) }
         let seller = try Seller(secretKeyHex: secretKeyHex)
+        // Before anything is shared, so a link Paykit refuses gets nothing.
+        let signer = try await signer(of: request.rawUrl, shop: shop, seller: seller, secretKeyHex: secretKeyHex)
+        records.setName(request.clientID, of: shop.appId)
         let owner = seller.shop(appId: shop.appId)
         let made = answer(for: shop)
 
         var sharedAddress: String?
-        if made == nil, claim.sharesUsdt, isUsdtEnabled(), let approvedAddress = choice.usdtAddress {
+        if made == nil, request.bitkitClaim?.sharesUsdt == true, isUsdtEnabled(), let approvedAddress = choice.usdtAddress {
             sharedAddress = try await usdtAddress()
             guard sharedAddress == approvedAddress else { throw PubkyAuthRequestError.invalidPaymentDetails }
         }
+        if case .ring(nil) = signer {
+            guard visit.isCurrent else { throw PaykitRingShopApproval.Ending.failed }
+            try await ring.ask(link: request.rawUrl, pubky: seller.pubky, choice: choice)
+            return nil
+        }
+        guard let claim = request.bitkitClaim else { return try await approve(shop, by: signer, secretKeyHex: secretKeyHex) }
 
         let account = try await account(for: request, owner: owner, made: made, choice: choice)
         let attempt = try accountManager.acquireSetupAuthorizationAttempt(id: account.id)
@@ -109,6 +125,7 @@ struct PaykitShopConnection {
         } catch {
             if Self.isBeforeSending(error) {
                 answers.byRequest[shop.requestHash] = nil
+                ring.end()
             }
             // While an answer is kept the shop may have the account already, so it stays watched.
             if isNew, answers.byRequest[shop.requestHash] == nil {
@@ -117,11 +134,41 @@ struct PaykitShopConnection {
             throw error
         }
 
-        let outcome = try await approval.approve(app, of: shop, secretKeyHex: secretKeyHex)
-        if isNew, outcome == .completed {
+        let outcome = try await approve(shop, by: signer, secretKeyHex: secretKeyHex)
+        // Ring finishes its own approval, so there the account is all that was left.
+        let isFinished = if case .ring = signer {
+            true
+        } else {
+            outcome == .completed
+        }
+        if isNew, isFinished {
             try await accountManager.markSetupActive(attempt: attempt)
         }
         return outcome
+    }
+
+    /// Ring is asked only for a pubky linked from it that Bitkit may not sign for. What it approved isn't reviewed again.
+    private func signer(of link: String, shop: PaykitShopRequest, seller: Seller, secretKeyHex: String) async throws -> Signer {
+        if let outcome = try ring.outcome(of: link, pubky: seller.pubky) {
+            return .ring(outcome)
+        }
+        do {
+            let app = try await approval.review(link: link, secretKeyHex: secretKeyHex)
+            try await approval.requireFreeLabel(for: shop, secretKeyHex: secretKeyHex)
+            return .bitkit(app)
+        } catch WalletError.NotSigner where ring.isLinked(seller.pubky) {
+            return .ring(nil)
+        }
+    }
+
+    private func approve(_ shop: PaykitShopRequest, by signer: Signer, secretKeyHex: String) async throws -> AppApprovalOutcome? {
+        switch signer {
+        case let .bitkit(app):
+            return try await approval.approve(app, of: shop, secretKeyHex: secretKeyHex)
+        case let .ring(outcome):
+            ring.end()
+            return outcome
+        }
     }
 
     /// An answer keeps its account; otherwise an unfinished setup goes on before the user's choice counts.

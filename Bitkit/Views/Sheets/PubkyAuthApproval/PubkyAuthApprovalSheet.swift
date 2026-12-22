@@ -56,8 +56,11 @@ func pubkyAuthApprovalFailureDescription(_ error: Error) -> String {
         t("profile__auth_error_signup_code_rejected")
     case PubkyError.Transport, PubkyCompanionClaimError.RelayDeliveryFailure:
         t("pubky_auth__identity_unavailable_desc")
-    case PaykitAppApprovalError.dropped, WalletError.ApprovalRefused:
+    case PaykitAppApprovalError.dropped, WalletError.ApprovalRefused,
+         PaykitRingShopApproval.Ending.refused, PaykitRingShopApproval.Ending.timedOut:
         t("pubky_auth__service_sign_in_again")
+    case PaykitRingShopApproval.Ending.failed:
+        t("other__try_again")
     case _ where PaykitShopConnection.isBeforeSending(error):
         t("pubky_auth__service_sign_in_again")
     case PaykitAppApprovalError.unconfirmed:
@@ -77,7 +80,7 @@ func pubkyAuthApprovalFailureDescription(_ error: Error) -> String {
 func pubkyAuthEndsShopLink(_ error: Error) -> Bool {
     switch error {
     case PaykitAppApprovalError.dropped, PaykitAppApprovalError.unconfirmed, PaykitAppApprovalError.labelTaken,
-         WalletError.ApprovalRefused: true
+         WalletError.ApprovalRefused, PaykitRingShopApproval.Ending.timedOut: true
     default: pubkyAuthIsUnusableShopLink(error) || PaykitShopConnection.isBeforeSending(error)
     }
 }
@@ -147,7 +150,8 @@ struct PubkyAuthApprovalSheetItem: SheetItem {
 @MainActor
 struct PubkyAuthShopAuthorization {
     var patience: Duration = .seconds(5)
-    let approve: @MainActor () async throws -> AppApprovalOutcome
+    /// Nil once Pubky Ring has the shop's link: its return starts the approval again.
+    let approve: @MainActor () async throws -> AppApprovalOutcome?
     let show: (PubkyAuthApprovalSheet.ApprovalState) -> Void
 
     func run() async throws {
@@ -162,6 +166,7 @@ struct PubkyAuthShopAuthorization {
         switch outcome {
         case .completed: show(.success)
         case .pending: show(.finishing)
+        case nil: show(.authorize)
         case .unconfirmed: throw PaykitAppApprovalError.unconfirmed
         case .dropped: throw PaykitAppApprovalError.dropped
         }
@@ -188,6 +193,14 @@ struct PubkyAuthApprovalSheet: View {
     @State private var shareUsdt: Bool
     @State private var existingAccounts: [WatchOnlyAccountRecord] = []
     @State private var selectedAccountId: UUID?
+    /// The user's stay for the approval that runs. Pubky Ring isn't opened once it ended.
+    @State private var visit = PaykitOpenAttempt()
+
+    private let ring = PaykitRingShopApproval.shared
+
+    private var isApprovedByRing: Bool {
+        ring.approvedLink == config.request.rawUrl
+    }
 
     private var createsIdentity: Bool {
         Self.requiresIdentityCreation(for: config.request, profile: pubkyProfile)
@@ -225,12 +238,13 @@ struct PubkyAuthApprovalSheet: View {
         self.config = config
         let answer = config.request.shop.flatMap { PaykitShopConnection().answer(for: $0) }
         _answer = State(initialValue: answer)
-        _state = State(initialValue: Self.initialState(for: config.request, answer: answer))
+        let isApprovedByRing = PaykitRingShopApproval.shared.approvedLink == config.request.rawUrl
+        _state = State(initialValue: Self.initialState(for: config.request, answer: answer, isApprovedByRing: isApprovedByRing))
         _shareUsdt = State(initialValue: config.request.bitkitClaim?.sharesUsdt == true && Env.isUsdtEnabled && UsdtPreference.isEnabled())
     }
 
-    static func initialState(for request: PubkyAuthRequest, answer: PaykitShopAnswer? = nil) -> ApprovalState {
-        request.bitkitClaim != nil && answer == nil ? .watchOnlyConsent : .authorize
+    static func initialState(for request: PubkyAuthRequest, answer: PaykitShopAnswer? = nil, isApprovedByRing: Bool = false) -> ApprovalState {
+        request.bitkitClaim != nil && answer == nil && !isApprovedByRing ? .watchOnlyConsent : .authorize
     }
 
     static func requiresIdentityCreation(for request: PubkyAuthRequest, profile: PubkyProfileManager) -> Bool {
@@ -257,7 +271,7 @@ struct PubkyAuthApprovalSheet: View {
     }
 
     private var hasReceivingDetails: Bool {
-        Self.initialState(for: config.request, answer: answer) == .watchOnlyConsent
+        Self.initialState(for: config.request, answer: answer, isApprovedByRing: isApprovedByRing) == .watchOnlyConsent
     }
 
     private var showsBackButton: Bool {
@@ -299,6 +313,13 @@ struct PubkyAuthApprovalSheet: View {
                 sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Shop approval ended")
             }
         }
+        .onChange(of: isApprovedByRing, initial: true) { _, isApproved in
+            // Whatever the sheet shows by now: the user has authorized the shop here and in Ring.
+            guard isApproved, state.canDismiss, !showsOutcome else { return }
+            state = .authorizing
+            Task { await authorizeShop() }
+        }
+        .onDisappear { visit.end() }
         .interactiveDismissDisabled(!state.canDismiss)
         .fullScreenCover(isPresented: $isShowingAuthCheck) {
             AuthCheck(
@@ -855,7 +876,10 @@ struct PubkyAuthApprovalSheet: View {
     /// Approves the shop, whether or not the user stays to see how it ends.
     @MainActor
     private func authorizeShop() async {
-        let choice = PaykitShopConnection.Choice(
+        let visit = PaykitOpenAttempt()
+        self.visit = visit
+        let link = config.request.rawUrl
+        let choice = ring.approvedChoice(for: link) ?? PaykitShopConnection.Choice(
             accountName: watchOnlyAccountName,
             accountId: offersAccountChoice ? selectedAccountId : nil,
             usdtAddress: shareUsdt && settings.isUsdtEnabled ? usdtAddress : nil
@@ -863,7 +887,7 @@ struct PubkyAuthApprovalSheet: View {
         do {
             try await PubkyAuthShopAuthorization(
                 approve: { [request = config.request, usdt, settings] in
-                    try await PaykitShopConnection().connect(
+                    try await PaykitShopConnection(visit: visit).connect(
                         request, choice: choice, usdtAddress: { try await usdt.receiveAddress() }, isUsdtEnabled: { settings.isUsdtEnabled }
                     )
                 },

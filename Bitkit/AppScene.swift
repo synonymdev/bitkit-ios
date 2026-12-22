@@ -483,7 +483,7 @@ struct AppScene: View {
         }
     }
 
-    /// A return from Pubky Ring only wakes the sign-in that waits for it: it is never routed, shown or logged.
+    /// A return from Pubky Ring only wakes the sign-in or the shop that waits for it: it is never routed, shown or logged.
     private func receiveDeepLink(_ url: URL) {
         guard PaykitRingLink.isReturn(url) else {
             app.retainDeepLink(url, whileLocked: isLockedForDeepLinks)
@@ -492,8 +492,15 @@ struct AppScene: View {
         Task {
             if await PaykitWalletService.shared.ringSignIn.receive(url) {
                 await resumeRingSignIn()
+            } else {
+                continueRingShopApproval(PaykitRingShopApproval.shared.receive(url))
             }
         }
+    }
+
+    private func continueRingShopApproval(_ answer: (link: String, ending: PaykitRingShopApproval.Ending)?) {
+        guard let answer else { return }
+        app.continueShopApproval(link: answer.link, after: answer.ending, whileLocked: isLockedForDeepLinks)
     }
 
     private func resumeRingSignIn() async {
@@ -754,6 +761,7 @@ struct AppScene: View {
 
             let initializePubkyTask = Task {
                 await pubkyProfile.initialize()
+                continueRingShopApproval(PaykitRingShopApproval.shared.resume())
                 await resumeRingSignIn()
             }
 
